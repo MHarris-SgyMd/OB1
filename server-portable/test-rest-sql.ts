@@ -9146,6 +9146,7 @@ console.log("\n[49] The support records' backfill (SMD-5645 PR 3, db/backfill-su
     return { out, err, code };
   };
   const made: string[] = [];
+  let standingBefore: string[] = [];
   try {
     // The sources: a note edited through the key (its edit records the fingerprint before), a log edited by its text
     // alone (a raw insert's key is null, and its edit records no fingerprint: decision D's fall-back to the text), a
@@ -9201,6 +9202,9 @@ console.log("\n[49] The support records' backfill (SMD-5645 PR 3, db/backfill-su
     const fpDesign = await fpOf(design), fpNoteNow = await fpOf(note);
 
     const recordsBefore = await records();
+    // Review pass 2: the full runs record every derived thought the database holds, other sections' too; those are
+    // put back as they were, below.
+    standingBefore = (await sql`SELECT id::text AS id FROM thought_facets WHERE kind = 'support'`).map((r: { id: string }) => r.id);
     const dry = await run("--dry-run", "--list");
     const recordsAfterDry = await records();
     const one = await run("--thought", later, "--dry-run");
@@ -9221,7 +9225,7 @@ console.log("\n[49] The support records' backfill (SMD-5645 PR 3, db/backfill-su
         && mine(dry.out).some((l) => l.startsWith(`${summary}: 2 sources, at ${fpSummary0.slice(0, 12)}`) && l.includes(`${note} at ${fpNote0.slice(0, 12)} (earlier)`))
         && one.code === 0 && /^1 derived thought with no support record: 1 to record \(1 source: 0 at a version before the one they hold now, 0 no longer standing\), 0 left loose$/m.test(one.out),
       `the dry run lists what it would write and writes nothing: the summary at its capture's version, the note in it earlier, the summary resting on a forgotten note left loose, the thought with a record not listed; --thought takes one (${dry.code} ${mine(dry.out).join(" | ")} ${dry.err.trim()} | ${one.out.trim()})`);
-    assert(real.code === 0 && /^recorded \d+; by then 0 had a record, 0 listed no source/m.test(real.out) && /left loose \((?:.*, )?[1-9]\d* a version nothing dates/.test(real.out)
+    assert(real.code === 0 && /^recorded \d+; by then 0 had a record, 0 had another derived_from/m.test(real.out) && /left loose \((?:.*, )?[1-9]\d* a version nothing dates/.test(real.out)
         && mine(dry.out).some((l) => l.startsWith(`${review}:`) && l.includes(`${draft} at ${fpDraft.slice(0, 12)} (gone)`))
         && entry(gRec, memo)?.source_fingerprint === fpMemo1 && gRec?.entries.length === 3
         && sRec?.coverage === "unknown" && sRec.fingerprint === fpSummary0 && sRec.writer.name === "backfill-support"
@@ -9276,31 +9280,35 @@ console.log("\n[49] The support records' backfill (SMD-5645 PR 3, db/backfill-su
     }
     const fpPlan1 = await fpOf(plan);
     const lineOf = (out: string, id: string) => out.split("\n").find((l) => l.startsWith(`${id}:`)) ?? "";
-    const N050 = "050_thought_actor_on_the_row.sql";
-    const hadLedger = Boolean((await sql`SELECT to_regclass('schema_migrations') IS NOT NULL AS h`)[0].h);
-    const was050 = hadLedger ? ((await sql`SELECT applied_at::text AS t FROM schema_migrations WHERE name = ${N050}`)[0]?.t as string | undefined) : undefined;
-    const ledgerAt = async (at: string) => {
-      await sql`CREATE TABLE IF NOT EXISTS schema_migrations (name text PRIMARY KEY, sha256 text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())`;
-      await sql`INSERT INTO schema_migrations (name, sha256, applied_at) VALUES (${N050}, 'test-rest-sql [49]', ${at}::timestamptz)
-                ON CONFLICT (name) DO UPDATE SET applied_at = EXCLUDED.applied_at`;
-    };
+    // The boundary the brain records (055's ob1_config.audit_seq_exact_since, read by ob1_thought_events_in_order):
+    // long ago, every row is read by seq; a day from now, every row by time. Put back as it was (review pass 2: pass 1
+    // staged a ledger, which the script no longer reads).
+    const wasSince = String((await sql`SELECT value FROM ob1_config WHERE key = 'audit_seq_exact_since'`)[0]?.value ?? "");
+    const sinceAt = async (at: string) => { await sql`UPDATE ob1_config SET value = ${at} WHERE key = 'audit_seq_exact_since'`; };
     let bySeq = { out: "", err: "", code: -1 }, byTime = { out: "", err: "", code: -1 };
     try {
-      await ledgerAt("2000-01-01T00:00:00Z");
+      await sinceAt("2000-01-01 00:00:00.000000+00");
       bySeq = await run("--dry-run", "--list");
-      await ledgerAt(new Date(Date.now() + 86_400_000).toISOString());
+      await sinceAt(new Date(Date.now() + 86_400_000).toISOString());
       byTime = await run("--dry-run", "--list");
     } finally {
-      if (!hadLedger) await sql.unsafe("DROP TABLE IF EXISTS schema_migrations");
-      else if (was050 !== undefined) await sql`UPDATE schema_migrations SET applied_at = ${was050}::timestamptz WHERE name = ${N050}`;
-      else await sql`DELETE FROM schema_migrations WHERE name = ${N050}`;
+      if (wasSince) await sinceAt(wasSince);
     }
-    assert(fpPlan1 !== fpPlan0 && lineOf(bySeq.out, racing).includes(`${plan} at ${fpPlan0.slice(0, 12)} (earlier)`)
+    assert(wasSince !== "" && fpPlan1 !== fpPlan0 && lineOf(bySeq.out, racing).includes(`${plan} at ${fpPlan0.slice(0, 12)} (earlier)`)
         && lineOf(byTime.out, racing).includes(`${plan} at ${fpPlan1.slice(0, 12)}`) && !lineOf(byTime.out, racing).includes("(earlier)")
         && lineOf(bySeq.out, steady).includes(`${budget} at ${fpBudget0.slice(0, 12)} (earlier)`) && lineOf(byTime.out, steady).includes(`${budget} at ${fpBudget0.slice(0, 12)} (earlier)`),
       `the log's order: an edit begun before a summary's capture and written after it is after the capture by seq, so the summary read the plan as it was; read as a row from before 050, by its time, the edit comes first; a plain edit after a capture is after it either way (${lineOf(bySeq.out, racing)} | ${lineOf(byTime.out, racing)} | ${lineOf(bySeq.out, steady)} | ${lineOf(byTime.out, steady)} ${byTime.err.trim()})`);
+
+    // Review pass 2: --limit bounds the records a run writes, not the thoughts it plans: with the plan and the budget's
+    // summaries to record and two thoughts left loose, two runs of one each record both, whichever ids come first.
+    const firstBatch = await run("--limit", "1");
+    const secondBatch = await run("--limit", "1");
+    assert(firstBatch.code === 0 && /^--limit 1: writing the first 1 of the 2, in id order$/m.test(firstBatch.out) && /^recorded 1;/m.test(firstBatch.out)
+        && secondBatch.code === 0 && /^recorded 1;/m.test(secondBatch.out) && (await recordOf(racing)) !== undefined && (await recordOf(steady)) !== undefined,
+      `--limit 1 writes one record a run, every thought still planned, so two runs record both and pass the loose ones by (${firstBatch.out.trim().replace(/\n/g, " | ")} || ${secondBatch.out.trim().replace(/\n/g, " | ")})`);
   } finally {
     for (const id of made) await sql`DELETE FROM thoughts WHERE id = ${id}::uuid`;
+    await sql`DELETE FROM thought_facets WHERE kind = 'support' AND payload->'writer'->>'name' = 'backfill-support' AND NOT (id::text = ANY(${sql.array(standingBefore, "TEXT")}::text[]))`;
   }
 }
 

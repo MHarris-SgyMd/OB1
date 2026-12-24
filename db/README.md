@@ -2936,17 +2936,19 @@ thought that has none, at the versions its sources had when it named them, so
 coverage `unknown`, marked backfilled (writer `backfill-support`, recipe
 `{model: "backfill", prompt_version: "backfill-support/1"}`). A source's version
 is read from `thought_audit`: the event that last added it to the thought's
-`derived_from` gives a place in the log's order (`seq` after 050; before it, the
-time and then `seq`, as 050 says), and the source's first later event that moved
-its text or key gives the version before it (the fingerprint it records, else
-that of the text it records), or, with none, the version now. A thought nothing
-dates (a forget redacted the text a version would be read from, or no event adds
-a source) is left loose and counted. It writes the facet itself, since
-`record_support` refuses a source's earlier version (`SOURCE_MOVED`): a
-transaction a thought, under `record_support`'s advisory lock, leaving a record
-written meanwhile as it is. Board-sync's dated sections are recorded too, and
-board-sync replaces each with its own record when it next visits the ticket.
-Needs 182:
+`derived_from` gives a place in the log's order, the one a fold replays
+(`ob1_thought_events_in_order`: `seq` since 055's recorded boundary, the time
+and then `seq` before it), and the source's first later event that moved its
+text or key gives the version before it (the fingerprint it records, else that
+of the text it records), or, with none, the version now. A thought nothing dates
+(a forget redacted the text a version would be read from, or no event adds a
+source) is left loose and counted. It writes the facet itself, since
+`record_support` refuses a source's earlier version (`SOURCE_MOVED`): the plan
+read once with no lock, then a transaction a thought under `record_support`'s
+advisory lock, leaving a record written meanwhile as it is and a thought whose
+`derived_from` moved since for the next run. Board-sync's dated sections are
+recorded too, and board-sync replaces each with its own record when it next
+visits the ticket. Needs 182:
 
 ```bash
 bun backfill-support.ts --url … --dry-run --list   # what it would write, a line a thought; writes nothing
