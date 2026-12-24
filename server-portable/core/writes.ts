@@ -259,10 +259,11 @@ async function liveSubset(store: ThoughtStore, ids: string[]): Promise<string[] 
  * name — what the agent was CALLED when it wrote, which a later rename would
  * otherwise erase — the stable id migration 010 resolved it to (absent when
  * the registry could not answer; see agents.ts), the door (046's origin), and
- * who carried it when it was forwarded (SMD-2284, `act`). One place, so a
+ * who carried it when it was forwarded (SMD-2284, `act`) or the `run` key that
+ * made it in a run, with the run's digest (SMD-5501, `run`). One place, so a
  * field added to the actor reaches every write.
  */
-export const actorOf = (ctx: Ctx, principal: Principal) => ({ name: principal.name, agentId: principal.agentId, via: ctx.door, ...(principal.act ? { act: principal.act } : {}) });
+export const actorOf = (ctx: Ctx, principal: Principal) => ({ name: principal.name, agentId: principal.agentId, via: ctx.door, ...(principal.act ? { act: principal.act } : {}), ...(principal.run ? { run: principal.run } : {}) });
 
 /** A whole-content embedding that fell back to the head window (embed.ts): what an edit or a capture reply says about it. */
 export type HeadWindow = { fellBack: boolean; refused: boolean; error?: string };

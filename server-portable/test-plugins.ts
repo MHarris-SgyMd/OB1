@@ -304,11 +304,13 @@ console.log("\n[4] The operation over REST: the gate, the input held to its sche
   assert(r.status === 403 && r.body.code === "FORBIDDEN" && r.body.needs === "read" && calls.length === 0, `a capture key → 403 FORBIDDEN needs read, and nothing runs (${r.status} ${JSON.stringify(r.body)})`);
   r = await json(await hit(enabled, "/v1/plugins/example/recent"));
   assert(r.status === 401 && r.body.code === "UNAUTHORIZED", "no key → 401");
-  // A service's key is no caller's at a plugin's route either: a forwarder's (SMD-2284), and the run path's two, which
-  // nothing reads yet (SMD-5499).
+  // A service's key is no caller's at a plugin's route either: a forwarder's (SMD-2284), and the coordinator's, which
+  // nothing reads yet (SMD-5499), are unknown keys there; a run key, half of a run's pair (SMD-5501), is refused as no
+  // declaration's call, since no run reaches a plugin's operation yet.
   for (const key of ["fwd-raw", "run-raw", "coord-raw"]) {
     r = await json(await hit(enabled, "/v1/plugins/example/recent", { key }));
-    assert(r.status === 401 && r.body.code === "UNAUTHORIZED" && calls.length === 0, `${key} alone → 401, and nothing runs (${r.status} ${JSON.stringify(r.body)})`);
+    const [status, code] = key === "run-raw" ? [403, "CALL_NOT_DECLARED"] : [401, "UNAUTHORIZED"];
+    assert(r.status === status && r.body.code === code && calls.length === 0, `${key} alone → ${status} ${code}, and nothing runs (${r.status} ${JSON.stringify(r.body)})`);
   }
   r = await json(await hit(enabled, "/v1/plugins/example/recent?limit=50", { key: "read-raw" }));
   assert(r.status === 400 && r.body.code === "REFUSED_INPUT" && calls.length === 0, `a limit past its schema → 400 REFUSED_INPUT (${JSON.stringify(r.body)})`);

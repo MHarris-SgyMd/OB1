@@ -14614,6 +14614,159 @@
         ]
       }
     },
+    "/v1/run-input": {
+      "post": {
+        "operationId": "run_input",
+        "summary": "A run's input, once per handle",
+        "description": "A workflow's first node fetches its run's input with its plugin's `run` key and the handle its trigger was sent, in the body (SMD-5501). Answered once per handle: the input, and `run`, the value every later call of this execution sends in `x-brain-run` beside the same key (the run's id and, after a dot, the execution the handle began). The handle is then spent. Served inside the stack only: no public route reaches it.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "handle"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "handle": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{32}$"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The run's input and its pair's value.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "run",
+                    "input"
+                  ],
+                  "properties": {
+                    "run": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{32}\\.[1-9][0-9]{0,8}$"
+                    },
+                    "input": {}
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not JSON, or not the handle alone (REFUSED_INPUT).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No `run` key (UNAUTHORIZED, `credential: \"run\"`), a revoked one (REVOKED, `credential: \"run\"`), a forwarder slot beside it (UNAUTHORIZED, `credential: \"forwarder\"`), a run past its deadline (RUN_PAST_DEADLINE), or one whose caller the agent registry has revoked, or whose caller's key the key list no longer holds at a scope covering the run's (RUN_CALLER_REVOKED). Nothing is spent.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The `run` key's agent names no plugin in the registry (RUN_KEY_NO_PLUGIN), or another plugin than the run's (RUN_WRONG_PLUGIN). Nothing is spent.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No open run holds the handle: none, a replaced one, or one whose run closed (NO_SUCH_HANDLE).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "A method this path does not take (METHOD_NOT_ALLOWED); `Allow` names those it does.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The handle was spent by an earlier fetch (HANDLE_SPENT).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than 4 KiB (REFUSED_INPUT).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A fault (FAILED, with its message; no retryable until SMD-2461).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Retry, after Retry-After: the agent registry is busy (BUSY, naming the caller's key as `name` to a forwarder; with `credential: \"forwarder\"` on the forwarder's lookup), capture's store fault (STORE_UNAVAILABLE), a bearer token while the authorization server's keys cannot be read (BUSY with `credential: \"token\"`, Retry-After 30), or EMBEDDING_PROVIDER_UNAVAILABLE, EMBEDDING_PROVIDER_ERROR, SUPERSEDES_UNJUDGED, REPLAYING, THOUGHT_EVIDENCE_BUSY, THOUGHT_MENTIONS_BUSY, CLAIM_UNATTRIBUTED, CLAIM_CAP_UNATTRIBUTED, SUBJECT_REPO_UNATTRIBUTED, RELEASE_HOLDER_UNATTRIBUTED, LISTEN_ORDER_UNATTRIBUTED, LOGGED_SEARCHES_UNATTRIBUTED, PRIORITY_UNATTRIBUTED, ITEM_UNATTRIBUTED, APPROVAL_UNATTRIBUTED, PROVENANCE_UNATTRIBUTED, CLAIMS_UNREADABLE, ORDER_UNAVAILABLE — CLAIM_UNATTRIBUTED, PRIORITY_UNATTRIBUTED, ITEM_UNATTRIBUTED, CLAIM_CAP_UNATTRIBUTED, RELEASE_HOLDER_UNATTRIBUTED, SUBJECT_REPO_UNATTRIBUTED, LISTEN_ORDER_UNATTRIBUTED, LOGGED_SEARCHES_UNATTRIBUTED, APPROVAL_UNATTRIBUTED and PROVENANCE_UNATTRIBUTED with Retry-After for `registry_away` alone, and EMBEDDING_PROVIDER_ERROR while the embedding provider does not answer; their other causes, EMBEDDING_PROVIDER_ERROR's provider answering an error (its key, its model, its address, a gateway's body, or a setting it will not take), and CLAIMS_UNREADABLE (the database role lacks the claims group) and ORDER_UNAVAILABLE (order due on a brain before migration 129), wait on an operator and carry none.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying.",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "run": []
+          }
+        ]
+      }
+    },
     "/v1/plugins": {
       "get": {
         "operationId": "plugins",
@@ -14941,6 +15094,12 @@
         "type": "http",
         "scheme": "bearer",
         "description": "A caller's key, or, on a stack configured with the authorization server, an access token it issued for this REST core (`<origin>/api`): the key scope its `brain:` scopes name, the caller `oauth:<sub>+<client>`, the subject and the client it signed in through, or a service's `oauth:<sub>` alone (SMD-2286, SMD-3064)."
+      },
+      "run": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "x-brain-key",
+        "description": "A plugin's run-scope key. With a handle, at POST /v1/run-input alone, one fetch of a run of its plugin's input. With an open run's pair value in x-brain-run, the run's caller, bounded by the run's scope and the calls its declaration lists, on the core operations' routes; every other route refuses it (CALL_NOT_DECLARED). Alone it grants nothing. Read only inside the stack: the public routes delete x-brain-run and leave out /v1/run-input."
       },
       "forwarder": {
         "type": "apiKey",

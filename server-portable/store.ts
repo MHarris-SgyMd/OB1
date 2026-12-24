@@ -3197,6 +3197,12 @@ export type Actor = {
    */
   act?: { name: string; agentId?: string };
   /**
+   * The run a write was made through (SMD-5501): the sha256 of its id, in hex, never the id, which is a bearer
+   * secret while the run is open (docs/brain-coordinator.md, "Identity"). The actor stays the run's caller, and
+   * `act` the `run` key that carried it. Lands in thought_audit.actor_context as `run`, no column of its own.
+   */
+  run?: string;
+  /**
    * "capture" on a write by a key that cannot read (SMD-2638). Lands in
    * thought_audit.actor_context as `scope`, where migration 082's lapse reads
    * it: a pointer such a key wrote onto its own thought is cleared when
@@ -3241,6 +3247,7 @@ export function actorPayload(actor: Actor | undefined): Record<string, unknown> 
     ...(actor.egress !== undefined ? { egress: actor.egress } : {}),
     // agent_id, not agentId — the trigger's spelling, as for the actor itself.
     ...(actor.act !== undefined ? { act: { name: actor.act.name, ...(actor.act.agentId !== undefined ? { agent_id: actor.act.agentId } : {}) } } : {}),
+    ...(actor.run !== undefined ? { run: actor.run } : {}),
     ...(actor.scope !== undefined ? { scope: actor.scope } : {}),
     ...(actor.vectorFailed !== undefined ? { vector_failed: actor.vectorFailed } : {}),
     ...(actor.background !== undefined ? { background: actor.background } : {}),
@@ -4473,8 +4480,98 @@ export interface ThoughtStore {
    */
   registryKind?(agentId: string): Promise<string | null>;
 
+  /**
+   * Opens a run (SMD-5501; migration 180): its row in coordinator_runs and its input, with the first handle's digest,
+   * in coordinator_run_inputs, in one transaction, so no run is open without its input. The id and the handle are
+   * the caller's to mint (core/runs.ts); the store keeps the id's digest in the run's row and the id itself in the
+   * input's row until the run closes (row 16), and the handle's digest alone. Migration 180's triggers refuse what
+   * the database can say is wrong (a deadline not ahead, a bound past the caller's scope); a throw is the refusal.
+   * Optional for a test's fake.
+   */
+  openRun?(run: RunOpen): Promise<RunOpened>;
+
+  /**
+   * The fetch of a run's input by its handle (SMD-5501; row 15): answered once per handle, the handle spent in the
+   * same transaction as the read, so a second fetch with it finds it spent. Refused, and nothing spent, for a handle
+   * no open run holds (none, replaced, or its run closed and its input gone), a `run` key whose agent names no plugin
+   * or another plugin than the run's, a run past its deadline, or a run whose caller's key the registry has revoked or
+   * `callerStands` (the REST core's reading of the key list) no longer stands by. Optional for a test's fake.
+   */
+  fetchRunInput?(handle: string, runKeyHash: string, callerStands?: (caller: RunCaller) => boolean): Promise<RunFetch>;
+
+  /**
+   * What a run is now, for its pair's next call (SMD-5501): its caller, declaration and bound, whether it is open
+   * and inside its deadline, how many handles it has had, whether its caller's key is revoked, and which plugin the
+   * presenting `run` key's agent names. Null for an id that names no run. A read, nothing locked.
+   */
+  runStanding?(runId: string, runKeyHash: string): Promise<RunStanding | null>;
+
+  /**
+   * `fn` with the run's row held (SMD-5501; row 16, "nothing the REST core accepted for a run commits after the run
+   * closes"): the row taken FOR SHARE in a transaction of its own, on a pool apart from the store's, and its standing
+   * read under that lock and handed to `fn`, which decides whether to make the call. The lock is held until `fn`
+   * settles, so a close, an UPDATE of the row, waits for every call accepted before it, and each later call reads
+   * the run closed, while the hold's session lives. On a pool of its own, so held calls and the writes they make
+   * never wait on each other in a cycle. Optional for a test's fake.
+   */
+  withRunHeld?<T>(runId: string, runKeyHash: string, fn: (standing: RunStanding | null) => Promise<T>): Promise<T>;
+
   close(): Promise<void>;
 }
+
+/** A scope a run's caller and bound may be (migration 180's CHECKs): a caller's, never a service's. */
+export type RunScope = "read" | "capture" | "write";
+
+/** A run as the REST core opens it (SMD-5501): openRun's argument. */
+export type RunOpen = {
+  /** The run's id, 128 random bits as 32 lower-case hex digits: a bearer secret while the run is open. */
+  runId: string;
+  /** The first handle, 128 random bits as 32 lower-case hex digits: kept only as its digest. */
+  handle: string;
+  /** The caller, as the REST core checked it: a key's name, scope, digest and agent, and who carried it; a hook's or a task's service principal holds no key. */
+  caller: { name: string; scope: RunScope; keyHash: string | null; agentId: string | null; actName: string | null; actAgentId: string | null };
+  plugin: string;
+  declarationKind: "operation" | "hook" | "task";
+  declaration: string;
+  bound: RunScope;
+  class: "live" | "background";
+  /** Seconds from the database's clock to the deadline. */
+  deadlineSeconds: number;
+  /** The run's input: any JSON value. */
+  input: unknown;
+};
+
+/** An opened run's deadline, by the database's clock. */
+export type RunOpened = { deadline: string };
+
+/** A fetch's answer: the input, the run's id and the execution its handle began; or why it was refused, nothing spent. */
+export type RunFetch =
+  | { status: "ok"; runId: string; execution: number; input: unknown }
+  | { status: "no_handle" | "spent" | "key_no_plugin" | "wrong_plugin" | "past_deadline" | "caller_revoked" };
+
+/** Who a run's caller is, as the REST core asks whether the key list still stands by it. */
+export type RunCaller = { callerName: string; callerKeyHash: string | null; bound: RunScope };
+
+/** A run as its next call finds it (runStanding, withRunHeld). */
+export type RunStanding = {
+  plugin: string;
+  declarationKind: "operation" | "hook" | "task";
+  declaration: string;
+  callerName: string;
+  callerScope: RunScope;
+  callerKeyHash: string | null;
+  callerAgentId: string | null;
+  actName: string | null;
+  actAgentId: string | null;
+  bound: RunScope;
+  open: boolean;
+  withinDeadline: boolean;
+  /** How many handles the run has had: the execution a call must carry. Null once the input's row is gone (the run closed). */
+  handlesMade: number | null;
+  callerRevoked: boolean;
+  /** The plugin the presenting `run` key's agent names in the registry's metadata (`ob1_agents.metadata.plugin`), or null. */
+  keyPlugin: string | null;
+};
 
 /** A plugin's SQL (SMD-2310): a tagged template whose values are bound parameters, answered as rows. */
 export type PluginSql = <R = Record<string, unknown>>(strings: TemplateStringsArray, ...values: unknown[]) => Promise<R[]>;
@@ -4553,6 +4650,7 @@ const STORE_OPERATIONS: Record<Exclude<keyof ThoughtStore, "kind">, boolean> = {
   resetCaptureStamp: true, recordThoughtMentions: true, reviewProposal: true, reviewSettledPart: true, claimWork: true, renewClaim: true, releaseClaim: true, claimTokenIs: true, listClaims: true, setClaimWaiting: true, unreleasedClaimsOn: true, claimedNeighbours: true, closedTicket: true, claimLease: true, claimsMadeSince: true, assertPriority: true, clearPriority: true, priorityRecord: true, priorityItem: true, effectivePriority: true, agenda: true, reviewList: true, logAgenda: true, logPlanContext: true, openItem: true, updateItem: true, setItemStatus: true, proposeItemClose: true, decideItemClose: true, itemHistory: true, listItems: true, recordDeliverable: true, verifyDeliverable: true, deliverableHistory: true, approveTicket: true, withdrawTicketApproval: true, ticketApprovals: true, recordTicketText: true, withdrawTicketText: true, ticketTextProvenance: true, thoughtValidity: true, thoughtVersions: true, recordSupport: true, thoughtVersion: true, supportOf: true, supportDependents: true, thoughtImpact: true, derivedFromOf: true, resolveAgent: true, captureActorOf: true, takenFromCapturer: true, existingIds: true, thoughtsNamed: true, keyAtText: true, traceProvenance: true,
   prioritySpan: true, setPriorityWeights: true, setWorkClaimCap: true, setSubjectRepo: true, releaseHolderClaims: true, listPriorityFindings: true, pendingMarksOn: true, reviewPriorityFinding: true, findDerivatives: true, supersededAmong: true, windowsAmong: true, settledPartsAmong: true, ticketStatusInputs: true, threadPage: true, threadPlaces: true, subjectRepo: true, relationsAmong: true, relationsPage: true, thoughtEntities: true, findEntities: true, entityPage: true, listEntities: true, entityCounts: true, entityPath: true, listSupersessionProposals: true, listSettledParts: true, listChanges: true, logSearch: true, logActions: true,
   pluginTx: true, trustCeiling: true, registryKind: true, revokedKeys: true, orderListenEnd: true, latestListenOrders: true, jobSink: false, close: false,
+  openRun: true, fetchRunInput: true, runStanding: true, withRunHeld: true,
 };
 
 /**

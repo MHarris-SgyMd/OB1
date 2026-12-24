@@ -2854,8 +2854,10 @@ sweep refused for one run closes none. `prune_coordinator_runs(days)` (7 by
 default) deletes the runs closed longer ago, a root once every child of it is
 closed and as old. The `runs` group grants the four DML verbs on both tables to
 the REST core's role and no other group grants them; a plain `--grant` leaves
-it out, and nothing is carried to a role granted before 180. No server calls
-them yet: SMD-5501 opens, resolves and closes runs, and adds preflight's row.
+it out, and nothing is carried to a role granted before 180. The REST core
+opens a run, serves its input once per handle and resolves a run's pair, each
+call with the run's row held (SMD-5501 PR 1, `server-portable/core/runs.ts`);
+closing a run, the sweep and preflight's row are SMD-5501's PR 2.
 Needs nothing beyond Postgres's `sha256()`; a re-apply keeps every row.
 test-schema [163], test-upgrade [20dh].
 
