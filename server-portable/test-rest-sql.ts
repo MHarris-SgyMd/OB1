@@ -9150,11 +9150,11 @@ console.log("\n[49] The support records' backfill (SMD-5645 PR 3, db/backfill-su
   try {
     // The sources: a note edited through the key (its edit records the fingerprint before), a log edited by its text
     // alone (a raw insert's key is null, and its edit records no fingerprint: decision D's fall-back to the text), a
-    // design never edited, and a draft deleted since.
+    // design never edited, a draft deleted since, and a note a forget redacts below.
     const note = await ins("[49] backfill: the release note"), log = await ins("[49] backfill: the build log"), design = await ins("[49] backfill: the design"),
       draft = await ins("[49] backfill: the draft"), secret = await ins("[49] backfill: a note to forget");
     made.push(note, log, design, draft, secret);
-    // The note gets its key, so its edit below records the fingerprint before (a raw insert's is null).
+    // The note gets its key, so its edit below records the fingerprint before.
     await sql`UPDATE thoughts SET content_fingerprint = content_fingerprint_of(content) WHERE id = ${note}::uuid`;
     const fpNote0 = await fpOf(note), fpLog0 = await fpOf(log), fpDraft = await fpOf(draft);
     // The dependents, captured as the session hook's were before 1.16.0: derived_from alone.
@@ -9196,8 +9196,8 @@ console.log("\n[49] The support records' backfill (SMD-5645 PR 3, db/backfill-su
     const recorded = await rest("POST", "/v1/thoughts", { content: "[49] backfill: a summary the server recorded", derived_from: [design], derived_from_versions: {} });
     const rid = String(recorded.body.id); made.push(rid);
     const ridRecord = await recordOf(rid);
-    // A forget strips the note from the summary resting on it, and redacts its text: 181's ledger still lists it, and
-    // nothing dates the version the summary read, so that summary stays loose.
+    // A forget strips the note to forget from the summary resting on it, and redacts its text: the forget ledger still
+    // lists it (181 reads it back), and nothing dates the version the summary read, so that summary stays loose.
     const forgot = await rest("POST", `/v1/thoughts/${secret}/forget`, { confirm: secret });
     const fpDesign = await fpOf(design), fpNoteNow = await fpOf(note);
 
@@ -9236,7 +9236,7 @@ console.log("\n[49] The support records' backfill (SMD-5645 PR 3, db/backfill-su
         && entry(lRec, note)?.source_fingerprint === fpNoteNow && (await recordOf(leaning)) === undefined
         && entry(kRec, spec)?.source_fingerprint === fpSpecKey && entry(kRec, sketch)?.source_fingerprint === fpSketch
         && ridAfter?.id === ridRecord?.id,
-      `the backfill records each at the version its sources had when it named them — the note before its edit (the fingerprint the edit recorded), the log before its (by the text it held), the design as it stands, the deleted draft by the text it held, the later summary's note as it is now, a spec read at its stale key (the fingerprint its later edit recorded, not its text's), a sketch keyed since at the key it was given, a memo added by an edit, removed and added again at its version then (not at the summary's capture, nor at a later edit sending it again) — every source in no set, coverage unknown, written by backfill-support with the backfill's recipe, at the summary's version at capture; the forgotten note's summary left loose; the server's record left as it is (${real.out.trim()} ${real.err.trim()} | ${JSON.stringify([sRec?.entries, sRec?.fingerprint === fpSummary0, rRec?.entries.length, lRec?.entries.length, kRec?.entries, gRec?.entries])})`);
+      `the backfill records each at the version its sources had when it named them — the note before its edit (the fingerprint the edit recorded), the log before its (by the text it held), the design as it stands, the deleted draft by the text it held, the later summary's note as it is now, a spec read at its stale key (the fingerprint its later edit recorded, not its text's), a sketch keyed since at the key it was given, a memo removed and added again by an edit at its version then (not at the summary's capture, nor at a later edit sending it again) — every source in no set, coverage unknown, written by backfill-support with the backfill's recipe, at the summary's version at capture; the forgotten note's summary left loose; the server's record left as it is (${real.out.trim()} ${real.err.trim()} | ${JSON.stringify([sRec?.entries, sRec?.fingerprint === fpSummary0, rRec?.entries.length, lRec?.entries.length, kRec?.entries, gRec?.entries])})`);
     assert(viaNote(summary)?.via === "support" && viaNote(summary)?.version === "earlier" && viaNote(later)?.version === "current"
         && summarySupport.origin === "support" && summarySupport.thoughtMoved === true && leaningSupport.origin === "derived_from"
         && second.code === 0 && mine(second.out).length === 1 && mine(second.out)[0] === `${leaning}: left loose, a version nothing dates`,
@@ -9253,9 +9253,7 @@ console.log("\n[49] The support records' backfill (SMD-5645 PR 3, db/backfill-su
 
     // Review pass 1: the log's order. An edit whose transaction started before a summary's capture and wrote after
     // it: after 050 seq orders them, so the summary read the text before the edit; a row from before 050 is read by
-    // its time, which puts that edit first. Beside it, a plain edit after a capture, after it either way. The suite's
-    // database has no ledger (its migrations are applied as files): the runs are given one naming 050 long ago
-    // (every row after it) and then a day from now (every row before it), and the ledger found is put back as it was.
+    // its time, which puts that edit first. Beside it, a plain edit after a capture, after it either way.
     const plan = await ins("[49] backfill: the plan"), budget = await ins("[49] backfill: the budget");
     made.push(plan, budget);
     const fpPlan0 = await fpOf(plan), fpBudget0 = await fpOf(budget);

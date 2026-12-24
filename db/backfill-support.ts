@@ -12,7 +12,7 @@
  *
  *   bun db/backfill-support.ts --url "$DATABASE_URL" --dry-run    # counts what it would write; writes nothing
  *   bun db/backfill-support.ts --url "$DATABASE_URL"              # writes them
- *   bun db/backfill-support.ts --url … --thought <id> --list      # one thought, its record shown
+ *   bun db/backfill-support.ts --url … --thought <id> --list      # one thought, its record written and shown
  *
  * The record (decision C): every source in no set (182), relation derived_from, coverage unknown, as the server's
  * own record of a capture's versions. Its sources are the ones `thought_support_entries` lists for the thought (its
@@ -28,8 +28,8 @@
  * with none, the source's version now. The record's own fingerprint is the thought's version at the last of those
  * places, read the same way, so a thought edited since reads `thought_moved`. A thought is left loose, through
  * its `derived_from` as before, and counted, where nothing dates a version: no event adds a source (a log not kept:
- * a thought restored without its audit, or written with the triggers off), or a forget redacted the text a version would be read from (decision D). One past 200
- * sources is left too, as the validator caps a record.
+ * a thought restored without its audit, or written with the triggers off), or a forget redacted the text a version
+ * would be read from (decision D). One past 200 sources is left too, as the validator caps a record.
  *
  * The record is written directly (an INSERT on thought_facets), not through record_support, which refuses a
  * source fingerprint that isn't the source's now (SOURCE_MOVED): the decided exception (SMD-5645's plan). Each
@@ -82,8 +82,8 @@ type Plan = { thought: string; entries: { source_id: string; source_fingerprint:
 /**
  * Each thought's sources and their versions, as one query: the thoughts `thought_support_entries` lists through
  * derived_from (a thought with a standing record is listed through the record: 173's rule), `only` alone where
- * given. The log is read in its
- * own order, the one a fold replays: `ob1_thought_events_in_order` (060; its body now 162's) over the thought and its sources, by
+ * given. The log is read in its own order, the one a fold replays: `ob1_thought_events_in_order` (060; its body now
+ * 162's) over the thought and its sources, by
  * seq since 055's recorded boundary (`ob1_config.audit_seq_exact_since`, when 050 began numbering rows in the order
  * they were written) and by time and then seq before it (review pass 2: pass 1 derived the boundary itself, from the
  * ledger, where the brain records it once). `added` is the place, in that order, of the thought's last event that
