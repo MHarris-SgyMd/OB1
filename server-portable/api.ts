@@ -92,7 +92,7 @@ if (SERVES_ON_BUN && listen.problem) {
 // REST core's own address on the `runs` network, which compose names in OB1_RUN_LISTEN_HOST. A value that will not
 // serve stops the server before it starts, in words, as OB1_LISTEN_HOST's does.
 const runListen = SERVES_ON_BUN
-  ? await runListenFrom(process.env.OB1_RUN_LISTEN_HOST, process.env.OB1_RUN_PORT, async (name) => (await lookup(name, { all: true })).map((a) => a.address), ADDRESSES, Number(process.env.PORT || 8000))
+  ? await runListenFrom(process.env.OB1_RUN_LISTEN_HOST, process.env.OB1_RUN_PORT, async (name) => (await lookup(name, { all: true })).map((a) => a.address), Object.entries(networkInterfaces()).flatMap(([iface, list]) => (list ?? []).map((a) => ({ address: a.address, iface }))), Number(process.env.PORT || 8000))
   : null;
 if (runListen && "problem" in runListen) {
   console.error(runListen.problem);

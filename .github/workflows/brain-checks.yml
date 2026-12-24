@@ -3454,6 +3454,9 @@ jobs:
           [ "$served" = 200 ] || { echo "a run call from a container on runs was not served past the run door: $served" >&2; exit 1; }
           runs_ip=$(docker inspect -f '{{with index .NetworkSettings.Networks "open-brain_runs"}}{{.IPAddress}}{{end}}' "$(docker compose -f compose.yaml ps -q api)")
           [ -n "$runs_ip" ] || { echo "the REST core has no address on open-brain_runs" >&2; exit 1; }
+          # The address is the run listener's: a container on runs reaches it there, so the refusals below are of it (review pass 2).
+          at_ip=$(docker run --rm --network open-brain_runs --entrypoint bun "$IMAGE" -e "$ask" "http://$runs_ip:8001/health")
+          [ "$at_ip" = '200 {"status":"ok"}' ] || { echo "a container on runs did not reach the run listener at $runs_ip: $at_ip" >&2; exit 1; }
           control=$(docker compose -f compose.yaml exec -T coordinator bun -e "$ask" http://api:8000/health)
           [ "$control" = '200 {"status":"ok"}' ] || { echo "the coordinator did not reach the main listener, so its refusals below prove nothing: $control" >&2; exit 1; }
           for target in http://api:8001/health http://run.ob1.internal.:8001/health "http://$runs_ip:8001/health"; do
