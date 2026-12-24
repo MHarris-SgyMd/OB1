@@ -184,7 +184,7 @@ What bounds each run is the run, not the workflow: the calls its declaration lis
   - **a second listener** the REST core binds to its own address on `runs`, which serves run calls alone: the fetch of a run's input and the calls a run's id makes. A container on any other network cannot connect to it;
   - **the main listener refuses every run credential:** a run-scope key, `x-brain-run` and the fetch's route.
 
-  n8n's other calls (its templates' capture and read keys, the import runner) stay on `egress`. Not built yet: SMD-5670's second PR builds the network and the listener, and SMD-5501 serves its run routes there. Declined: one listener refusing a run call by its source address, which needs the `runs` subnet pinned (stacks would collide) and is a check, where the second listener is a closed door.
+  n8n's other calls (its templates' capture and read keys, the import runner) stay on `egress`. Built (SMD-5670 PR 2): `server-portable/run-listener.ts` reads the run listener's address, `OB1_RUN_LISTEN_HOST`, and its port, `OB1_RUN_PORT` (8001). The address compose sets is `run.ob1.internal`, the REST core's alias on `runs` alone. The REST app's door answers `RUN_LISTENER_ONLY` (403) to a run call on the main listener and `RUN_CALLS_ONLY` (404) to anything on the run listener but a run call or its keyless liveness. A run-scope key sent alone is refused on the main listener by the caller check, as no caller (401, as a wrong key is, so a leaked one learns nothing there). SMD-5501 serves its run routes on the run listener, and admits a run-scope key through the run door alone. Declined: one listener refusing a run call by its source address, which needs the `runs` subnet pinned (stacks would collide) and is a check, where the second listener is a closed door.
 
 This answers `orchestration-tool.md` decision 7's objection to the brain's tools behind n8n: no caller reads as n8n's key.
 
@@ -212,7 +212,7 @@ Plugin tables stay where SMD-2310 put them: schema `plugin_<name>`, owned by rol
   7. each HTTP Request node's own timeout no longer than the execution timeout, and the execution timeout no longer than the deadline, since n8n's execution timeout does not stop a node mid-request and the node's own does (measured 2026-12-18, "Timeouts" in `brain-coordinator-measured.md`; the repo sets no execution timeout today, and the import template sets a node's own);
   8. credentials only the trigger key's, on the Webhook trigger alone, its own plugin's `run` key's and those the manifest declares; every one but the trigger key's pinned to its host, and none pinned to a host of the stack but `api` (so not `ollama`, `jev`, `orchestration-runner`, the coordinator or n8n itself);
   9. node types from an allowlist, with no Code node, no AI node, and none of Execute Workflow, Respond to Webhook, Wait or the n8n API node;
-  10. every HTTP Request node credentialed, with a literal host, and every brain call made with the `run` credential to `http://api:8000`;
+  10. every HTTP Request node credentialed, with a literal host, and every brain call made with the `run` credential to the run listener, `http://run.ob1.internal:8001` (SMD-5670; `http://api:8000` before it);
   11. the trigger's header auth set, and its answer the last node's.
 
   Provisioning refuses a plugin workflow that breaks any of these, as it refuses a misplaced brain credential today. Its brain-scope rule, which takes only capture and read (`deploy/orchestration/provision.ts`), gains `run` for plugin workflows alone. The Code node is barred because it runs arbitrary JavaScript, network calls included, that the credential rules cannot see. Expressions are code in every node too, which is why hosts must be literal. Whether n8n keeps credentials from a Code node has not been measured.
@@ -364,7 +364,7 @@ Each step is its own PR. The ports run in parallel with handlers (decided 2026-1
    - the `run` and `coordinate` scopes (built, SMD-5499: `recordedScope` records them with none), a `run` key per plugin, and the dispatch and trigger keys;
    - a run's input kept by the REST core, its fetch answered once per handle, and a new handle for a retry;
    - `x-brain-run` deleted wherever `x-brain-forwarder` is, with the checker's pins for that stripping extended to it, and the fetch's route kept off the same routes: left out of the `/api` overlay and the edge, and out of reach of the hooks overlay, which keeps its prefix (built, SMD-5497);
-   - the `runs` network that the REST core and n8n alone share, the REST core's run listener on it, and its main listener refusing run credentials (SMD-5670);
+   - the `runs` network that the REST core and n8n alone share, the REST core's run listener on it, and its main listener refusing run credentials (built, SMD-5670);
    - declarations' call lists (built for operations and hooks, SMD-5498 PR 1), chained runs (the parent column, the depth, admission against the root and the child's own plugin's cap);
    - an implementation kind `workflow` in `plugin-sdk.ts`;
    - the coordinator's dispatch;

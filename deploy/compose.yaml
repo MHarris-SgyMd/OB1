@@ -991,6 +991,12 @@ services:
     command: ["api.ts"]
     environment:
       <<: [*server-env, *plugin-env, *hook-env, *otel-env]
+      # The run listener (SMD-5670): run calls are n8n's alone, served on a
+      # second listener the REST core binds to its own address on `runs`,
+      # which this name resolves to there and nowhere else. Its port is
+      # OB1_RUN_PORT, 8001 unless set. The main listener refuses run calls.
+      OB1_RUN_LISTEN_HOST: ${OB1_RUN_LISTEN_HOST:-run.ob1.internal}
+      OB1_RUN_PORT: ${OB1_RUN_PORT:-}
     stop_grace_period: ${OB1_STOP_GRACE:-10}s
     depends_on:
       postgres:
@@ -1019,6 +1025,8 @@ services:
       egress: {}
       mesh:
         aliases: [api.ob1.internal]
+      runs:
+        aliases: [run.ob1.internal]
     # The image's own check, the same keyless GET of /health (SMD-1849), named
     # here too: a server image from before it POSTs to the MCP endpoint at /,
     # which the REST core answers 404 (NO_ROUTE).
@@ -1796,13 +1804,15 @@ services:
       # the webhooks and the MCP endpoint, behind the owner's password and the
       # keys provisioning stores. No TLS here (SMD-1846 is the one origin).
       - "${N8N_BIND:-127.0.0.1}:${N8N_PORT:-5678}:5678"
-    # `egress` alone: the vendors its workflows name, the brain's REST core as
+    # `egress`: the vendors its workflows name, the brain's REST core as
     # `api:8000` (SMD-2295) and the import runner as
-    # `orchestration-runner:8090`. Not the mesh, where every backend the proxy
-    # reaches is (a canary of another project joined it from SMD-2294 to
-    # SMD-2874, its server `server` too).
-    # `egress` is this project's own.
-    networks: [egress]
+    # `orchestration-runner:8090`. And `runs`, which it and the REST core
+    # alone join, for run calls alone, to the REST core's run listener as
+    # `run.ob1.internal:8001` (SMD-5670). Not the mesh, where every backend
+    # the proxy reaches is (a canary of another project joined it from
+    # SMD-2294 to SMD-2874, its server `server` too).
+    # `egress` and `runs` are this project's own.
+    networks: [egress, runs]
     volumes:
       # The store: workflows, encrypted credentials, each workflow's cursor
       # (static data) and run history, in n8n's default SQLite. Back it up
@@ -2406,6 +2416,10 @@ networks:
   #   auth-egress  outward, the authorization server's alone.
   #   front  internal: the forwarder, the break-glass listener and the proxy
   #          alone, where each reaches the proxy as proxy.ob1.internal.
+  #   runs   internal: the REST core and n8n alone, for run calls: the REST
+  #          core's run listener answers there alone, as run.ob1.internal,
+  #          so a run call is n8n's (SMD-5670; docs/brain-coordinator.md,
+  #          "Inside the stack means n8n alone").
   #   telemetry  internal: the observability profile's collector and
   #          pg-exporter alone, where the collector scrapes it (SMD-1849
   #          PR 3b).
@@ -2426,6 +2440,8 @@ networks:
   auth-egress: {}
   edge: {}
   front:
+    internal: true
+  runs:
     internal: true
   telemetry:
     internal: true

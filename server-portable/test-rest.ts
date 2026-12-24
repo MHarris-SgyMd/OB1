@@ -19,7 +19,8 @@ import { RESERVED_META } from "./core/writes.ts";
 import { META_BYTES_MAX, META_DEPTH_MAX, META_KEYS_MAX, META_SCALAR_KEYS, ok, refuse, TICKET_META_KEYS } from "./core/refusal.ts";
 import type { AgentOutcome } from "./agents.ts";
 import { ROUTES, pathFields } from "./rest/routes.ts";
-import { createRestApp, inputFromQuery, headerKeys, REFUSAL_STATUS } from "./rest/app.ts";
+import { createRestApp, inputFromQuery, headerKeys, REFUSAL_STATUS, RUN_HEADER, RUN_INPUT_PATH } from "./rest/app.ts";
+import { runListenFrom } from "./run-listener.ts";
 import { openApiDocument } from "./rest/openapi.ts";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
 import { setSystemTime } from "bun:test";
@@ -2114,6 +2115,140 @@ console.log("\n[16] The served idle timeout is Bun's ceiling: its 10 s default c
   assert(held === "200 done", `at 255, a 14-second GET is answered (${held})`);
   // A tripwire: when a Bun bump stops cutting, this fails — revisit IDLE_TIMEOUT_S here and in mcp-server/index.ts, and sse.ts's comment (SMD-2931).
   assert(/^cut: .*ECONNRESET|^cut: .*closed/i.test(cut), `…where Bun's default cuts it, the connection reset — the setting's reason, still true on this runtime; if this fails after a Bun bump, revisit IDLE_TIMEOUT_S (api.ts, mcp-server/index.ts) and sse.ts's comment (${cut})`);
+}
+
+console.log("\n[17] Run calls are n8n's alone (SMD-5670): the run listener serves run calls and its liveness alone, on the one address OB1_RUN_LISTEN_HOST names; the main listener refuses run calls; a run listener that cannot serve stops the server at start, the value never said");
+{
+  // In process, the door as api.ts's run server hands it: the fetch's second argument.
+  const RUN = { door: "run" as const };
+  const call = async (path: string, init: RequestInit, env?: typeof RUN) => json(await app.fetch(new Request(`http://api${path}`, init), env));
+  const read = { "x-brain-key": "read-raw" };
+  let r = await call("/v1/whoami", { headers: { ...read, [RUN_HEADER]: "a run's id" } });
+  assert(r.status === 403 && r.body.code === "RUN_LISTENER_ONLY", `the main listener refuses a call carrying a run's id, whatever key beside it (${JSON.stringify(r)})`);
+  r = await call(RUN_INPUT_PATH, { method: "POST", headers: { "x-brain-key": "run-raw", "content-type": "application/json" }, body: "{}" });
+  assert(r.status === 403 && r.body.code === "RUN_LISTENER_ONLY", `the main listener refuses the fetch of a run's input, before the caller's key is checked (${JSON.stringify(r)})`);
+  r = await call(`${RUN_INPUT_PATH}/x`, { method: "POST" });
+  assert(r.status === 404 && r.body.code === "NO_ROUTE", `…and only that path: one under it is no run call, so the main listener answers it as any unrouted path (${JSON.stringify(r)})`);
+  r = await call("/v1/whoami", { headers: read });
+  assert(r.status === 200, `the main listener still serves every other call (${JSON.stringify(r)})`);
+  r = await call("/health", {}, RUN);
+  assert(r.status === 200 && r.body.status === "ok", `the run listener answers its liveness (${JSON.stringify(r)})`);
+  r = await call("/v1/whoami", { headers: read }, RUN);
+  assert(r.status === 404 && r.body.code === "RUN_CALLS_ONLY", `the run listener refuses a call that is no run call, a sound key or not (${JSON.stringify(r)})`);
+  r = await call(RUN_INPUT_PATH, { method: "POST", headers: { "x-brain-key": "run-raw", "content-type": "application/json" }, body: "{}" }, RUN);
+  assert(r.status === 404 && r.body.code === "NO_ROUTE", `the run listener lets the fetch of a run's input through its door, to the route SMD-5501 builds: NO_ROUTE until then (${JSON.stringify(r)})`);
+  r = await call("/v1/whoami", { headers: { ...read, [RUN_HEADER]: "a run's id" } }, RUN);
+  assert(r.status === 200, `…and a call carrying a run's id, which SMD-5501 resolves to its run: today the key alone answers (${JSON.stringify(r)})`);
+  // Review pass 1: a run-scope key sent alone is refused on the main listener too, in any header a key rides, as no
+  // caller: 401, as a wrong key is, so a leaked one learns nothing there. SMD-5501 admits it through the run door alone.
+  for (const headers of [{ "x-brain-key": "run-raw" }, { "x-access-key": "run-raw" }, { authorization: "Bearer run-raw" }] as Record<string, string>[]) {
+    r = await call("/v1/whoami", { headers });
+    const wrong = await call("/v1/whoami", { headers: Object.fromEntries(Object.entries(headers).map(([k, v]) => [k, v.replace("run-raw", "not-a-key")])) });
+    assert(r.status === 401 && r.body.code === wrong.body.code, `the main listener refuses a run-scope key sent alone, in ${Object.keys(headers)[0]}, as it refuses a wrong key (${JSON.stringify(r)} vs ${JSON.stringify(wrong)})`);
+  }
+  r = await call("/health", { headers: read }, RUN);
+  assert(r.status === 404 && r.body.code === "RUN_CALLS_ONLY", `the run listener answers its keyless liveness alone: a keyed /health, the brain's record, is no run call (${JSON.stringify(r)})`);
+  const head = await app.fetch(new Request("http://api/health", { method: "HEAD" }), RUN);
+  assert(head.status === 200 && (await head.text()) === "", `the run listener answers a keyless HEAD /health, its liveness too, with no body (${head.status})`);
+  r = await call("/health", { method: "POST" }, RUN);
+  assert(r.status === 404 && r.body.code === "RUN_CALLS_ONLY", `…and its liveness is a GET or a HEAD: a keyless POST /health is no run call either (${JSON.stringify(r)})`);
+  r = await call("/v1/whoami", {}, RUN);
+  assert(r.status === 404 && r.body.code === "RUN_CALLS_ONLY", `the run listener refuses a call that is no run call with no key too (${JSON.stringify(r)})`);
+  // Where the run listener listens, with a lookup and this host's addresses given.
+  // This host: eth0 on one network (10.0.1.5, fd00:1::5), eth1 on another (10.0.2.5, fd00:2::5), each with a link-local address.
+  const host = [["lo", "127.0.0.1"], ["eth0", "10.0.1.5"], ["eth0", "fd00:1::5"], ["eth0", "fe80::1"], ["eth1", "10.0.2.5"], ["eth1", "fd00:2::5"], ["eth1", "fe80::2"]].map(([iface, address]) => ({ iface, address }));
+  const listenAt = (addresses: string[], port = "") => runListenFrom("run.example", port, async () => addresses, host, 8000);
+  const where = await Promise.all([
+    listenAt(["10.0.2.5", "fd00:2::5"]), listenAt(["10.0.1.5", "10.0.2.5"]), listenAt(["fe80::2"]), listenAt(["10.0.2.5", "192.0.2.9"]),
+    listenAt(["10.0.2.5"], "0x1F41"), listenAt(["10.0.2.5"], "8001.0"), listenAt(["10.0.2.5"], " 8002 "),
+    listenAt(["10.0.1.5", "fd00:2::5"]), listenAt(["fd00:2::5"]),
+    runListenFrom("FD00:2:0:0:0:0:0:5", "", async () => [], host, 8000),
+    runListenFrom("run.example", "", async () => ["fd00:2::5", "fd00:2::6"], [...host, { iface: "eth1", address: "fd00:2::6" }], 8000),
+  ]);
+  const said = (w: unknown) => JSON.stringify(w);
+  assert(said(where[0]) === said({ host: "10.0.2.5", port: 8001 }), `a name with an IPv4 and an IPv6 address on one interface (a network with IPv6 on) listens on the IPv4 one, not stopping the server (${said(where[0])})`);
+  assert(/more than one network/.test(said(where[1])), `a name with addresses on two interfaces, two networks, stops it (${said(where[1])})`);
+  assert(/more than one network/.test(said(where[7])), `…an IPv4 address on one and an IPv6 address on another too, never the IPv4 one taken (review pass 2) (${said(where[7])})`);
+  assert(said(where[8]) === said({ host: "fd00:2::5", port: 8001 }), `a name with one IPv6 address of this host listens there (${said(where[8])})`);
+  assert(said(where[9]) === said({ host: "fd00:2::5", port: 8001 }), `a literal IPv6 address in another spelling (upper case, uncompressed) is this host's, as it spells it (review pass 3) (${said(where[9])})`);
+  assert(/several addresses of this host on its network and no one IPv4 address/.test(said(where[10])), `two IPv6 addresses on one interface and no IPv4 one: refused, said as one network's, not two (${said(where[10])})`);
+  assert(/not an address of this host/.test(said(where[2])), `a link-local IPv6 address, every interface's, is none of this host's to bind (${said(where[2])})`);
+  assert(said(where[3]) === said({ host: "10.0.2.5", port: 8001 }), `an address of another host beside this host's one is passed over (${said(where[3])})`);
+  assert(/is not a port/.test(said(where[4])) && /is not a port/.test(said(where[5])) && said(where[6]) === said({ host: "10.0.2.5", port: 8002 }), `a port is digits alone, blanks trimmed: 0x1F41 and 8001.0 stop it (${said(where.slice(4))})`);
+
+  // A real `bun api.ts` with a run listener on 127.0.0.1 alone, at a port picked free; its main listener serveChild's.
+  const free = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response() });
+  const runPort = free.port as number;
+  free.stop(true);
+  const [second, child] = await Promise.all([
+    secondLoopback(),
+    serveChild(import.meta.dir, "api.ts", { OPENROUTER_API_KEY: "stub", MCP_ACCESS_KEYS: `r:read:${hashKey("read-raw")}`, OB1_RUN_LISTEN_HOST: "127.0.0.1", OB1_RUN_PORT: String(runPort) }),
+  ]);
+  const seen: Record<string, unknown> = {};
+  let out = "";
+  try {
+    const ask = async (port: number, path: string, headers: Record<string, string>) => {
+      const res = await fetch(`http://127.0.0.1:${port}${path}`, { headers, signal: AbortSignal.timeout(5_000) });
+      return `${res.status} ${((await res.json()) as { code?: string }).code ?? "-"}`;
+    };
+    seen.runHealth = await healthAt("127.0.0.1", runPort, REST_HEALTH_BODY);
+    seen.runOther = await ask(runPort, "/v1/whoami", read);
+    seen.mainRun = await ask(child.port, "/v1/whoami", { ...read, [RUN_HEADER]: "a run's id" });
+    seen.mainOther = await ask(child.port, "/v1/whoami", read);
+    seen.runElsewhere = await healthAt(second, runPort, REST_HEALTH_BODY);
+  } finally {
+    out = await child.stop();
+    child.kill();
+  }
+  assert(child.up && child.port !== runPort, `bun api.ts came up, its main listener at a port of its own, not the run listener's (${child.port} vs ${runPort}; ${out.slice(-300)})`);
+  assert(seen.runHealth === "the child" && seen.runOther === "404 RUN_CALLS_ONLY", `its run listener answers its liveness and refuses a call that is no run call (${JSON.stringify(seen)})`);
+  assert(seen.mainRun === "403 RUN_LISTENER_ONLY" && seen.mainOther === "200 -", `its main listener refuses a run call and serves the rest (${JSON.stringify(seen)})`);
+  assert(second !== null && (String(seen.runElsewhere).startsWith("refused") || String(seen.runElsewhere).endsWith(", another")), `the run listener is bound to the one address named, so another of this host's (${second}) does not reach it (${JSON.stringify(seen)})`);
+  assert(/SIGTERM: no longer accepting/.test(out) && !/error/i.test(out.split("\n").filter((l) => !l.startsWith('{"ts"')).join("\n")), `the stop stops both listeners and exits, saying nothing amiss (${out.slice(-400)})`);
+
+  // The stop waits on the run listener's calls too: a search carried with a run's id (through the run door) and held
+  // in flight by a provider that answers no embedding for 5 s is counted in flight when the stop begins (SMD-2250).
+  {
+    const slow = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: async () => { await Bun.sleep(5_000); return Response.json({ data: [{ embedding: [0] }] }); } });
+    const held = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response() });
+    const heldPort = held.port as number;
+    held.stop(true);
+    const api = await serveChild(import.meta.dir, "api.ts", {
+      OB1_STOP_GRACE: "3", MCP_ACCESS_KEYS: `w:write:${hashKey("write-raw")}`, OPENROUTER_API_KEY: "stub",
+      OB1_LLM_BASE_URL: `http://127.0.0.1:${slow.port}/v1`, OB1_LLM_LOCAL: "1",
+      OB1_RUN_LISTEN_HOST: "127.0.0.1", OB1_RUN_PORT: String(heldPort),
+    });
+    let said = "";
+    try {
+      const inFlight = fetch(`http://127.0.0.1:${heldPort}/v1/search`, { method: "POST", headers: { "x-brain-key": "write-raw", [RUN_HEADER]: "a run's id", "content-type": "application/json" }, body: JSON.stringify({ query: "a search on the run listener" }) })
+        .then((r) => `answered ${r.status}`, () => "cut off");
+      await Bun.sleep(400);
+      said = await api.stop();
+      await inFlight;
+    } finally {
+      api.kill();
+      slow.stop(true);
+    }
+    assert(api.up && /SIGTERM: no longer accepting; 1 request in flight/.test(said), `the stop counts a call in flight on the run listener, so it waits on it as on the main listener's (${said.split("\n").find((l) => l.includes("no longer accepting")) ?? said.slice(-300)})`);
+  }
+
+  // Each that cannot serve stops before it serves, in words, the value never shown.
+  const PLANTED = "Wq4ZrNv8Kd2LpX";
+  const start = (env: Record<string, string>) => exitAndOutput(Bun.spawn([process.execPath, "--no-env-file", "api.ts"], {
+    cwd: import.meta.dir, stdout: "pipe", stderr: "pipe",
+    env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "", PORT: "0", OPENROUTER_API_KEY: "stub", ...env, OB1_LISTEN_HOST: "127.0.0.1" },
+  }));
+  const [notHere, noName, notPort, samePort] = await Promise.all([
+    start({ OB1_RUN_LISTEN_HOST: "192.0.2.1" }),
+    start({ OB1_RUN_LISTEN_HOST: `${PLANTED}.invalid` }),
+    start({ OB1_RUN_LISTEN_HOST: "127.0.0.1", OB1_RUN_PORT: PLANTED }),
+    start({ PORT: String(runPort), OB1_RUN_LISTEN_HOST: "127.0.0.1", OB1_RUN_PORT: String(runPort) }),
+  ]);
+  const refused = (got: { code: number | "still running"; said: string }, words: string) => got.code === 2 && got.said.includes(words) && !got.said.includes("Started") && !got.said.includes(PLANTED) && !got.said.includes("192.0.2");
+  assert(refused(notHere, "OB1_RUN_LISTEN_HOST (a value not shown) is not an address of this host"), `a run listener at an address this host does not have: exit 2 in words (${notHere.code}; ${notHere.said.slice(0, 300)})`);
+  assert(refused(noName, "OB1_RUN_LISTEN_HOST (a value not shown) does not resolve"), `a name that does not resolve: exit 2, asking whether the container is on the runs network (${noName.code}; ${noName.said.slice(0, 300)})`);
+  assert(refused(notPort, "OB1_RUN_PORT (a value not shown) is not a port"), `a port that is no port: exit 2 in words (${notPort.code}; ${notPort.said.slice(0, 300)})`);
+  assert(refused(samePort, "OB1_RUN_PORT is the main listener's PORT"), `the main listener's own port: exit 2 in words (${samePort.code}; ${samePort.said.slice(0, 300)})`);
 }
 
 report();

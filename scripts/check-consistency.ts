@@ -7705,6 +7705,10 @@ const API_ROLE: TransportRole = {
     ["./auth.ts", new Set(["listenHostFrom", "routable"])],
     // This host's addresses, so an OB1_LISTEN_HOST it does not have stops the server in words (SMD-3323): no store.
     ["node:os", new Set(["networkInterfaces"])],
+    // The run listener's address on the `runs` network, read as OB1_LISTEN_HOST's is (SMD-5670): a name resolved and
+    // held to this host's addresses, no store.
+    ["node:dns/promises", new Set(["lookup"])],
+    ["./run-listener.ts", new Set(["runListenFrom"])],
     ["./core/index.ts", "*"], ["./shutdown.ts", "*"], ["./jobs.ts", "*"], ["./rest/app.ts", "*"],
     // The authorization server's token check, built from the environment (SMD-2286): authorization, as auth.ts is, no store.
     ["./oauth-token.ts", new Set(["remoteChecker", "tokenSettings", "TokenCheck"])],
@@ -9666,7 +9670,7 @@ const SERVICE_BUILDS: Record<string, unknown> = {
 };
 /** The networks each file defines, exactly; a file not named here defines none. */
 const FILE_NETWORKS: Record<string, Mapping> = {
-  "compose.yaml": { mesh: { internal: true }, data: { internal: true }, egress: {}, "auth-egress": {}, edge: {}, front: { internal: true }, telemetry: { internal: true } },
+  "compose.yaml": { mesh: { internal: true }, data: { internal: true }, egress: {}, "auth-egress": {}, edge: {}, front: { internal: true }, runs: { internal: true }, telemetry: { internal: true } },
   "compose.host-ports.yaml": { "postgres-port": {} },
   "compose.grafana-port.yaml": { "grafana-port": {} },
 };
@@ -9676,7 +9680,8 @@ const SERVICE_NETWORKS: Record<string, Record<string, Mapping | string[]>> = {
   "compose.yaml": {
     postgres: ["data"],
     migrate: ["data"],
-    api: { data: {}, egress: {}, mesh: { aliases: [meshName("api")] } },
+    // On `runs` too, with n8n alone, where its run listener answers as run.ob1.internal (SMD-5670).
+    api: { data: {}, egress: {}, mesh: { aliases: [meshName("api")] }, runs: { aliases: ["run.ob1.internal"] } },
     mcp: { mesh: { aliases: [meshName("mcp")] } },
     // The operator GUI (SMD-2280): a client of the REST core, reached by the proxy alone.
     app: { mesh: { aliases: ["app.ob1.internal"] } },
@@ -9684,7 +9689,7 @@ const SERVICE_NETWORKS: Record<string, Record<string, Mapping | string[]>> = {
     ollama: ["egress"],
     "ollama-pull": ["egress"],
     jev: ["egress"],
-    n8n: ["egress"],
+    n8n: ["egress", "runs"],
     "orchestration-runner-role": ["data"],
     "orchestration-runner": ["data", "egress"],
     auth: { mesh: { aliases: ["auth.ob1.internal"] }, "auth-egress": {} },
@@ -9901,7 +9906,7 @@ const ROUTE_TABLE_PROBES: [string, string, string, string][] = [
   ["compose.yaml's Postgres on the mesh too, beside every backend the proxy reaches", "compose.yaml", "    networks: [data]\n    # As the servers': with none, a reboot", "    networks: [data, mesh]\n    # As the servers': with none, a reboot"],
   ["the authorization server on the stack's shared egress, beside Ollama, Jev, n8n and the runner", "compose.yaml", "        aliases: [auth.ob1.internal]\n      auth-egress: {}\n", "        aliases: [auth.ob1.internal]\n      egress: {}\n"],
   ["a new compose.yaml service that names no network, under a profile of its own, which lands on compose's default network (review pass 1)", "compose.yaml", "\nnetworks:\n  # The ADR's networks", "  debug:\n    image: oven/bun:1.4.3-alpine\n    profiles: [\"debug\"]\n    logging: *logging\n\nnetworks:\n  # The ADR's networks"],
-  ["n8n on compose's default network again", "compose.yaml", "    networks: [egress]\n    volumes:\n      # The store", "    networks: [egress, default]\n    volumes:\n      # The store"],
+  ["n8n on compose's default network again", "compose.yaml", "    networks: [egress, runs]\n    volumes:\n      # The store", "    networks: [egress, runs, default]\n    volumes:\n      # The store"],
   ["compose.host-ports.yaml putting Postgres on the stack's egress", "compose.host-ports.yaml", "    networks: [postgres-port]\n", "    networks: [postgres-port, egress]\n"],
   ["compose.host-ports.yaml's Postgres network named as another project's", "compose.host-ports.yaml", "\nnetworks:\n  postgres-port: {}\n", "\nnetworks:\n  postgres-port:\n    name: open-brain-canary_data\n    external: true\n"],
   ["a !override on lgtm's networks in compose.grafana-port.yaml, which compose honours and Bun.YAML reads past", "compose.grafana-port.yaml", "  lgtm:\n    networks: [grafana-port]\n", "  lgtm:\n    networks: !override [grafana-port]\n"],

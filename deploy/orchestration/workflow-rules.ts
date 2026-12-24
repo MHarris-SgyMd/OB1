@@ -26,7 +26,8 @@
  *      last pinned to one outside host;
  *   9. node types from an allowlist;
  *  10. every HTTP Request node credentialed, with a literal host, and every
- *      brain call made with the `run` credential to `http://api:8000`;
+ *      brain call made with the `run` credential to the REST core's run
+ *      listener, `http://run.ob1.internal:8001` (SMD-5670);
  *  11. the trigger's header auth set, and its answer the last node's.
  * A problem numbered 0 is the file's shape, which stands for what belongs to
  * no one rule: a file the rules cannot be read from, a key they do not read,
@@ -62,10 +63,14 @@
  * Pure: no file, no network, no environment.
  */
 
-/** The REST core's service name on `egress`, which a brain call's host is. */
-export const BRAIN_HOST = "api";
-/** The REST core as a workflow names it: that host and its port. */
-export const BRAIN_ORIGIN = `http://${BRAIN_HOST}:8000`;
+/**
+ * The REST core's name on the `runs` network, which a brain call's host is: every call a workflow makes with its `run`
+ * credential is a run call, which the REST core serves on its run listener there alone, and its main listener, `api:8000`
+ * on `egress`, refuses (SMD-5670; docs/brain-coordinator.md, "Inside the stack means n8n alone").
+ */
+export const BRAIN_HOST = "run.ob1.internal";
+/** The REST core's run listener as a workflow names it: that host and its port. */
+export const BRAIN_ORIGIN = `http://${BRAIN_HOST}:8001`;
 /** The fetch of a run's input, under the REST core. The route is the REST core's to name, as RUN_INPUT_PATH in server-portable/rest/app.ts (SMD-5497), and check 31 fails if this is another. */
 export const RUN_INPUT_PATH = "/v1/run-input";
 /** The one field of the trigger's body a workflow reads, and the fetch's one body field. */
@@ -1041,8 +1046,9 @@ export const PLANTED: Planted[] = [
   { name: "a user name in the URL's authority", rules: [10], plant: (w) => { node(w, VENDOR).parameters.url = "https://api.vendor.example@evil.example/v1/status"; }, says: "its URL is" },
   { name: "the run credential sent to an outside host", rules: [10], plant: (w) => { node(w, BRAIN).parameters.url = "https://api.vendor.example/v1/thoughts"; }, says: "sends the run credential" },
   { name: "the run credential sent to the brain's name on another port", rules: [10], plant: (w) => { node(w, BRAIN).parameters.url = "http://api:8001/v1/thoughts"; }, says: "sends the run credential" },
-  { name: "the run credential sent to the brain's name over https", rules: [10], plant: (w) => { node(w, BRAIN).parameters.url = "https://api:8000/v1/thoughts"; }, says: "sends the run credential" },
-  { name: "the run credential sent to another service of the stack on the brain's port", rules: [10], plant: (w) => { node(w, BRAIN).parameters.url = "http://ollama:8000/v1/thoughts"; }, says: "sends the run credential" },
+  { name: "the run credential sent to the brain's name over https", rules: [10], plant: (w) => { node(w, BRAIN).parameters.url = "https://run.ob1.internal:8001/v1/thoughts"; }, says: "sends the run credential" },
+  { name: "the run credential sent to the REST core's main listener, which refuses run calls (SMD-5670)", rules: [10], plant: (w) => { node(w, BRAIN).parameters.url = "http://api:8000/v1/thoughts"; }, says: "sends the run credential" },
+  { name: "the run credential sent to another service of the stack on the brain's port", rules: [10], plant: (w) => { node(w, BRAIN).parameters.url = "http://ollama:8001/v1/thoughts"; }, says: "sends the run credential" },
   { name: "a brain call with the vendor's credential", rules: [10], plant: (w) => { node(w, VENDOR).parameters.url = `${BRAIN_ORIGIN}/v1/stats`; }, says: "calls the brain with credential" },
   { name: "a brain call with a credential no manifest declares", rules: [8, 10], plant: (w) => { node(w, VENDOR).parameters.url = `${BRAIN_ORIGIN}/v1/stats`; }, facts: { credentials: [] }, says: "calls the brain with credential" },
   { name: "the vendor's credential sent to another host", rules: [10], plant: (w) => { node(w, VENDOR).parameters.url = "https://api.other.example/v1/status"; }, says: "it is pinned to" },
@@ -1097,7 +1103,7 @@ export const PLANTED: Planted[] = [
  * file. The planted cases are built from this module's own constants, so a constant misspelled would misspell them too;
  * this text is not, and must pass as it stands.
  */
-export const PASSING_TEXT = `{"name":"example: one thought","settings":{"executionOrder":"v1","saveDataSuccessExecution":"none","saveDataErrorExecution":"none","saveManualExecutions":false,"saveExecutionProgress":false,"executionTimeout":20},"nodes":[{"id":"5b0e5502-0001-4e4c-8f20-000000000001","name":"Run","type":"n8n-nodes-base.webhook","typeVersion":2,"position":[0,0],"webhookId":"5b0e5502-0009-4e4c-8f20-000000000009","parameters":{"httpMethod":"POST","path":"example/one-thought","authentication":"headerAuth","responseMode":"lastNode","options":{}},"credentials":{"httpHeaderAuth":{"id":"ob1trigger","name":"OB1 run trigger"}}},{"id":"5b0e5502-0002-4e4c-8f20-000000000002","name":"Fetch the input","type":"n8n-nodes-base.httpRequest","typeVersion":4.2,"position":[220,0],"parameters":{"method":"POST","url":"http://api:8000/v1/run-input","authentication":"genericCredentialType","genericAuthType":"httpHeaderAuth","sendBody":true,"contentType":"json","specifyBody":"keypair","bodyParameters":{"parameters":[{"name":"handle","value":"={{ $json.body.handle }}"}]},"options":{"timeout":5000,"sendCredentialsOnCrossOriginRedirect":false,"response":{"response":{"responseFormat":"json"}}}},"credentials":{"httpHeaderAuth":{"id":"ob1run:example","name":"OB1 run — example"}}},{"id":"5b0e5502-0004-4e4c-8f20-000000000004","name":"List one thought","type":"n8n-nodes-base.httpRequest","typeVersion":4.2,"position":[660,0],"parameters":{"method":"GET","url":"http://api:8000/v1/thoughts?limit=1","authentication":"genericCredentialType","genericAuthType":"httpHeaderAuth","sendHeaders":true,"headerParameters":{"parameters":[{"name":"x-brain-run","value":"={{ $('Fetch the input').item.json.run }}"}]},"options":{"timeout":5000,"sendCredentialsOnCrossOriginRedirect":false,"response":{"response":{"responseFormat":"json"}}}},"credentials":{"httpHeaderAuth":{"id":"ob1run:example","name":"OB1 run — example"}}},{"id":"5b0e5502-0005-4e4c-8f20-000000000005","name":"Answer","type":"n8n-nodes-base.set","typeVersion":3.4,"position":[880,0],"parameters":{"assignments":{"assignments":[{"id":"5b0e5502-0006-4e4c-8f20-000000000006","name":"count","value":"={{ $json.total }}","type":"number"}]},"options":{}}}],"connections":{"Run":{"main":[[{"node":"Fetch the input","type":"main","index":0}]]},"Fetch the input":{"main":[[{"node":"List one thought","type":"main","index":0}]]},"List one thought":{"main":[[{"node":"Answer","type":"main","index":0}]]}}}`;
+export const PASSING_TEXT = `{"name":"example: one thought","settings":{"executionOrder":"v1","saveDataSuccessExecution":"none","saveDataErrorExecution":"none","saveManualExecutions":false,"saveExecutionProgress":false,"executionTimeout":20},"nodes":[{"id":"5b0e5502-0001-4e4c-8f20-000000000001","name":"Run","type":"n8n-nodes-base.webhook","typeVersion":2,"position":[0,0],"webhookId":"5b0e5502-0009-4e4c-8f20-000000000009","parameters":{"httpMethod":"POST","path":"example/one-thought","authentication":"headerAuth","responseMode":"lastNode","options":{}},"credentials":{"httpHeaderAuth":{"id":"ob1trigger","name":"OB1 run trigger"}}},{"id":"5b0e5502-0002-4e4c-8f20-000000000002","name":"Fetch the input","type":"n8n-nodes-base.httpRequest","typeVersion":4.2,"position":[220,0],"parameters":{"method":"POST","url":"http://run.ob1.internal:8001/v1/run-input","authentication":"genericCredentialType","genericAuthType":"httpHeaderAuth","sendBody":true,"contentType":"json","specifyBody":"keypair","bodyParameters":{"parameters":[{"name":"handle","value":"={{ $json.body.handle }}"}]},"options":{"timeout":5000,"sendCredentialsOnCrossOriginRedirect":false,"response":{"response":{"responseFormat":"json"}}}},"credentials":{"httpHeaderAuth":{"id":"ob1run:example","name":"OB1 run — example"}}},{"id":"5b0e5502-0004-4e4c-8f20-000000000004","name":"List one thought","type":"n8n-nodes-base.httpRequest","typeVersion":4.2,"position":[660,0],"parameters":{"method":"GET","url":"http://run.ob1.internal:8001/v1/thoughts?limit=1","authentication":"genericCredentialType","genericAuthType":"httpHeaderAuth","sendHeaders":true,"headerParameters":{"parameters":[{"name":"x-brain-run","value":"={{ $('Fetch the input').item.json.run }}"}]},"options":{"timeout":5000,"sendCredentialsOnCrossOriginRedirect":false,"response":{"response":{"responseFormat":"json"}}}},"credentials":{"httpHeaderAuth":{"id":"ob1run:example","name":"OB1 run — example"}}},{"id":"5b0e5502-0005-4e4c-8f20-000000000005","name":"Answer","type":"n8n-nodes-base.set","typeVersion":3.4,"position":[880,0],"parameters":{"assignments":{"assignments":[{"id":"5b0e5502-0006-4e4c-8f20-000000000006","name":"count","value":"={{ $json.total }}","type":"number"}]},"options":{}}}],"connections":{"Run":{"main":[[{"node":"Fetch the input","type":"main","index":0}]]},"Fetch the input":{"main":[[{"node":"List one thought","type":"main","index":0}]]},"List one thought":{"main":[[{"node":"Answer","type":"main","index":0}]]}}}`;
 
 /**
  * Each planted case run: the rules it broke, against the rules it names. Empty when every case is caught as itself, every
