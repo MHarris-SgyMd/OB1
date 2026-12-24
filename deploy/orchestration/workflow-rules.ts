@@ -7,7 +7,7 @@
  * model servers. These rules do, read from the workflow's JSON and what its
  * manifest declares (WorkflowFacts), with nothing run. Check 31
  * (scripts/check-consistency.ts) reads every workflow file against them, and
- * provisioning is to read them before it loads one (SMD-5502's second PR).
+ * provisioning (provision.ts) reads an enabled plugin's before it loads one.
  * One module, so the two read the same rules, in the same words.
  *
  * The eleven rules are the record's, by its numbers:
@@ -55,8 +55,8 @@
  * origin (rule 10). By default the node follows the redirect itself, to
  * another host of the stack too. Where the credential is pinned to its host
  * in n8n, n8n refuses a redirect to another host outright (both run on
- * 2.40.6); the rules cannot see that pin, and provisioning is to make it
- * (SMD-5502's second PR). A compromised n8n holds every credential whatever
+ * 2.40.6); the rules cannot see that pin, and provisioning makes it for
+ * every credential but the trigger key's. A compromised n8n holds every credential whatever
  * a workflow says ("What n8n can do").
  *
  * Pure: no file, no network, no environment.
@@ -70,8 +70,10 @@ export const BRAIN_ORIGIN = `http://${BRAIN_HOST}:8000`;
 export const RUN_INPUT_PATH = "/v1/run-input";
 /** The one field of the trigger's body a workflow reads, and the fetch's one body field. */
 export const HANDLE_FIELD = "handle";
-/** The trigger key's credential, as a workflow file names it: the `id` of the node's credential entry (its `name` is free). Provisioning is to put n8n's own id in its place. */
+/** The trigger key's credential, as a workflow file names it: the `id` of the node's credential entry (its `name` is free). Provisioning puts n8n's own id in its place. */
 export const TRIGGER_CREDENTIAL_ID = "ob1trigger";
+/** The header the trigger key travels in: what provisioning writes into that credential, and what the coordinator's dispatch is to send (SMD-5504). The rules do not read it: it is in n8n's credential, not in a workflow's file. */
+export const TRIGGER_HEADER = "x-ob1-trigger";
 /** A plugin's `run` key's credential, as a workflow file names it (its `id`): this, then the plugin's name. */
 export const RUN_CREDENTIAL_PREFIX = "ob1run:";
 export const runCredentialId = (plugin: string) => `${RUN_CREDENTIAL_PREFIX}${plugin}`;
@@ -622,7 +624,7 @@ export function triggerPath(workflow: unknown): string | undefined {
  * replaces a workflow by its name, so the second would take the first's
  * place. Each problem names the later file and the one that came first. The
  * set is every workflow file of the tree for check 31; for provisioning it
- * is to be every one it loads.
+ * is every one it loads.
  */
 export function workflowSetProblems(files: readonly { file: string; workflow: unknown }[]): (WorkflowProblem & { file: string })[] {
   const out: (WorkflowProblem & { file: string })[] = [];
@@ -663,7 +665,8 @@ export const LISTED: Readonly<Record<string, readonly string[]>> = {
 //
 // One workflow that keeps every rule, and a list of changes to it, each of
 // which breaks the rules it names and no other. Check 31's self-check runs
-// them, and provisioning's is to: a report these cases need, once it stops
+// them, and provisioning's runs those it can state through a plugin's
+// files and its credentials' pins: a report these cases need, once it stops
 // being made, fails there and not in a review.
 
 /** The facts the planted cases are read under: the example plugin, a declaration that is not idempotent with a 30 s deadline, and one outside credential. */

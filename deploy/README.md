@@ -5681,6 +5681,20 @@ cd server-portable && bun keygen.ts --name n8n --scope capture && cd ..
 #   a restart keeps the old keys)
 ```
 
+**A plugin's workflows** (SMD-5502) load in the same run: those of the
+plugins `OB1_PLUGINS` names, from `plugins/<name>/workflows/` in the
+checkout, each read first against the rules check 31 reads
+([plugins/README.md](../plugins/README.md), "Loading into n8n", which has
+the whole of it). They need two kinds of key that `--init` does not write
+and nothing mints yet (SMD-5675): `OB1_TRIGGER_KEY`, one random value
+(`openssl rand -hex 32`), and in `OB1_RUN_KEYS` a `run`-scope brain key for
+each such plugin, as `plugin=key` pairs separated by spaces (`bun keygen.ts
+--name run-<plugin> --scope run`, its line into `MCP_ACCESS_KEYS`). A plugin
+with a workflow file and no key refuses the run; a brain with no plugin
+workflow needs neither. Provision again after `OB1_PLUGINS` changes: a
+plugin taken out of it keeps its workflows published in n8n until then.
+Nothing starts a plugin's workflow yet (SMD-5504).
+
 `--url` names n8n's origin where it is not `http://127.0.0.1:$N8N_PORT`. A
 user and password in it (`http://user:pass@host`, for a front before n8n)
 are sent as Basic on every request, beside n8n's own key or session, on any
