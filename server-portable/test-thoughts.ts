@@ -30,7 +30,7 @@ import { buildMessages, describeExtractWindow, documentHeader, ENTITY_EXTRACTION
 import { foldForQuote, plainText } from "./quote-fold.ts";
 import { oneLine } from "./one-line.ts";
 import { actorKindOf, buildJudgeMessages, cleanForDisplay, consolidateKey, CONSOLIDATE_PROMPT, CONSOLIDATE_PROMPT_VERSION, CONTENT_LIMIT_CHARS, DEFAULT_MIN_CONFIDENCE, evidenceIn, evidenceRuns, judgedRecipe, outdatesConfidence, ownWords, parseJudgement, proposalConfidence, proposalVerdict, REASON_MAX, relationConfidence, relationVerdict, staleStandingOf, staleStandings, staleStandingsText, staleStandingText, valueDistribution, VERDICTS, withoutMarkdown, wrapSide, type Judgement, type StaleStandingRow, type TokenLogprob } from "./consolidate.ts";
-import { asidesOf, capJudgement, checkParts, consolidatePassKey, decideJudgement, decideKey, decidePair, DECIDE_PROMPT, DECIDE_VERSION, foldEvolves, LINK_ANSWER, LINK_HEAD, linkMessages, MEDIATED_TEST, movedWords, onlyQuoted, parseLink, parseParts, partAnswer, isDecideKey, decideKeyModels, DECIDE_KEY_TAIL_SQL, partsClaimsFor, partsStanding, partsStandingSql, partsWaitWords, repooled, settleAnswer, settleRefusal, unsettledWords, PART_RULE, PART_WORDS, partJudged, partWriteFault, PARTS_HEAD, PARTS_MAX, PARTS_RULES, PARTS_RULES_SHA256, partsJudgement, partsMessages, partsNote, partStands, partsToRecord, PASS_WRITER, PutBacks, quoteIn, RECORD_RULE, refusedWords, stands, verdictDistribution, wholeOf, WRITER_HEAD, writerMessages, writerRules } from "./consolidate-decide.ts";
+import { asidesOf, capJudgement, checkParts, partNoteEnd, type PartNote, consolidatePassKey, decideJudgement, decideKey, decidePair, DECIDE_PROMPT, DECIDE_VERSION, foldEvolves, LINK_ANSWER, LINK_HEAD, linkMessages, MEDIATED_TEST, movedWords, onlyQuoted, parseLink, parseParts, partAnswer, isDecideKey, decideKeyModels, DECIDE_KEY_TAIL_SQL, partsClaimsFor, partsStanding, partsStandingSql, partsWaitWords, repooled, settleAnswer, settleRefusal, unsettledWords, PART_RULE, PART_WORDS, partJudged, partWriteFault, PARTS_HEAD, PARTS_MAX, PARTS_RULES, PARTS_RULES_SHA256, partsJudgement, partsMessages, partsNote, partStands, partsToRecord, PASS_WRITER, PutBacks, quoteIn, RECORD_RULE, refusedWords, stands, verdictDistribution, wholeOf, WRITER_HEAD, writerMessages, writerRules } from "./consolidate-decide.ts";
 import { resolveJevConfig } from "./jev.ts";
 import { promptHash, proposalRecipe, subjectRecipe } from "./lineage.ts";
 import { askOwnSubject, heldAs, HOOK_NOT_TICKETS, isTicket, metadataTicket, type NamedIn, OWN_ANSWER, OWN_HEAD, OWN_RULES, ownSubjectMessages, ownSubjectsOf, ruleSubject, sessionHeaderTickets, SUBJECT_ANSWERS_READ, SUBJECT_PROMPT_VERSION, SUBJECT_SET_MAX, subjectCurrent, subjectKey, subjectKeyValid, subjectModelKey, subjectPoolKey, subjectPrompt, subjectReasoning, subjectReasoningOn, subjectRuleKey, TICKETS_FROM, unscopedKey } from "./subject.ts";
@@ -2526,8 +2526,8 @@ console.log("\n[15] Decide mode (SMD-3115): the tier's verdict; on its outdates 
     "a part stands when both quotes passed, both were read back, it is the first naming of its statement and the statement is the only run of its words: not with any one of the six undone");
   // Version 8 (SMD-5667): a statement that is not the only run of its words in its thought does not stand. A read
   // shows a part at the first run of its words, which can be about another item (on the canary, a status phrase used
-  // for four tickets in one note). The rules tell the writer to copy until the phrase occurs once; the check drops
-  // what it still names so, the dump says why, and the statement is kept as an aside, so a part that waits on it stays.
+  // for four tickets in one note). No rule asks the writer for it (a sentence that did was tried and taken out); the
+  // check drops such a part, the dump says why, and the statement is kept as an aside, so a part that waits on it stays.
   const runsOlder = `${mdOlder}\n\n| Brain | Latency |\n| -- | -- |\n| stable | p95 is 240 ms |\n| canary | p95 is 240 ms |`;
   const runsShort = { ...A2, stale: "p95 is 240 ms" };
   const runsAnswer = parseParts(ans([runsShort, A2])), runsChk = checkParts(runsAnswer, runsOlder, mdNewer);
@@ -2620,6 +2620,34 @@ console.log("\n[15] Decide mode (SMD-3115): the tier's verdict; on its outdates 
   assert(wholes[0]?.shows?.stale === A1typed.stale && wholes[0].held === undefined && wholes[1]?.held === "no part" && wholes[1].shows === undefined && wholes[2]?.held === "against" && wholes[2].shows === undefined
       && wholes[3]?.held === "against" && wholes[4] === null,
     `what a whole the writer said comes to: the part that shows it, no part in it, a part against it, and nothing where it said none (${wholes.map((w) => (w === null ? "none" : w.held ?? "shown")).join()})`);
+  // Review pass 1 (SMD-5667): the second-run test and a whole. A part against a whole need only be shown: one dropped
+  // for a second run still says the other thought holds a later statement, and holds the whole back as under version
+  // 7 (the pass proposed that whole). The part that shows a whole must stand: the whole is written beside its row.
+  const runsAgainst = parseParts(ans([B1, runsShort], "no", "yes")), runsAgainstChk = checkParts(runsAgainst, runsOlder, mdNewer), runsHeld = partsJudgement(pp, runsAgainst, runsAgainstChk, runsOlder, mdNewer);
+  const runsFalls = parseParts(ans([runsShort], "yes")), runsNoShow = partsJudgement(pp, runsFalls, checkParts(runsFalls, runsOlder, mdNewer), runsOlder, mdNewer);
+  assert(runsAgainstChk.map(partStands).join() === "true,false" && wholeOf(runsAgainst, runsAgainstChk)?.held === "against" && runsHeld.verdict === "related" && proposalVerdict(runsHeld) === null && runsHeld.parts?.length === 1
+      && runsHeld.reason === "the writer said the newer thought falls whole, and a part in the other thought stands against it" && partsNote("writer", runsAgainst, runsAgainstChk).against === true
+      && wholeOf(runsFalls, checkParts(runsFalls, runsOlder, mdNewer))?.held === "no part" && runsNoShow.verdict === "related" && proposalVerdict(runsNoShow) === null && runsNoShow.parts === undefined
+      && runsNoShow.reason === "the writer said the older thought falls whole, and no part in it stands",
+    `a part dropped for a second run still holds a whole back, and shows none: no whole is written without the row beside it (${runsHeld.verdict}: ${runsHeld.reason}; ${runsNoShow.verdict}: ${runsNoShow.reason})`);
+  // …and the edges of the test a mutant sweep found unheld (review pass 1). A statement both thoughts hold fails its
+  // quote, and is neither sole nor marked, though it stands once in its own thought. A second run past what the
+  // writer was sent is not counted. A part found and not read back says so, not that it stands twice.
+  const runsBoth = parseParts(ans([{ ...A2, stale: "Latency p95 is" }])), runsBothChk = checkParts(runsBoth, mdOlder, mdNewer);
+  const runsFar = `${mdOlder}\n\n${"pad ".repeat(1600)}\nAgain: p95 is 240 ms.`, runsFarChk = checkParts(runsOnly, runsFar, mdNewer);
+  const runsUnread = partsJudgement(pp, runsOnly, checkParts(runsOnly, runsOlder, mdNewer).map((c) => ({ ...c, statement: null })), runsOlder, mdNewer);
+  assert(evidenceRuns("Latency p95 is", mdOlder) === 1 && runsBothChk[0].stale_found === false && runsBothChk[0].sole === false && partsNote("writer", runsBoth, runsBothChk).parts?.[0].more_runs === undefined
+      && runsFar.lastIndexOf("p95 is 240 ms") > 6000 && evidenceRuns(runsShort.stale, runsFar) === 1 && runsFarChk[0].sole && partStands(runsFarChk[0])
+      && runsUnread.reason === "no part the writer named was read back in its thought's own characters",
+    `a statement whose quote failed is not marked as standing twice, a run past the text the writer was sent is not counted, and a part not read back is said to be that (${JSON.stringify(runsBothChk[0].sole)}, ${evidenceRuns(runsShort.stale, runsFar)}, ${runsUnread.reason})`);
+  // The pass's summary counts each part by one end (partNoteEnd), so its counts add up to the parts read: a part
+  // dropped for a second run was read and in none of them (review pass 1).
+  const endsAnswer = parseParts(ans([runsShort, A2, A2, { ...A1, stale: "never written there" }, B1])), endsChk = checkParts(endsAnswer, runsOlder, mdNewer), endsNote = partsNote("writer", endsAnswer, endsChk).parts ?? [];
+  const noteOf = (o: Partial<PartNote>) => ({ stale_found: true, shown_found: true, own: { statement: true, shown_by: true }, ...o });
+  assert(endsNote.map(partNoteEnd).join() === "more_runs,stands,repeated,quotes,stands" && endsNote.every((n, i) => (partNoteEnd(n) === "stands") === partStands(endsChk[i]))
+      && partNoteEnd(noteOf({ own: { statement: false, shown_by: true } })) === "not_own" && partNoteEnd(noteOf({ own: { statement: true, shown_by: false }, more_runs: true })) === "not_own"
+      && partNoteEnd(noteOf({ repeated: true, more_runs: true })) === "repeated" && partNoteEnd(noteOf({ shown_found: false, more_runs: true })) === "quotes" && partNoteEnd(noteOf({})) === "stands",
+    `each part's note has one end, the first test it failed, and "stands" for the parts the pass records and no other (${endsNote.map(partNoteEnd).join()})`);
   const noneNamed = partsJudgement(pp, parseParts(ans([])), [], mdOlder, mdNewer), failed = parseParts(ans([{ ...A1, stale: "never written there" }])), noneStand = partsJudgement(pp, failed, checkParts(failed, mdOlder, mdNewer), mdOlder, mdNewer);
   // Review pass 4: the statements the answer quotes in items that make no row, on the judgement (`aside`), for the
   // pass's test of each part that waits. Review pass 5: each read back in its thought's own characters, as a

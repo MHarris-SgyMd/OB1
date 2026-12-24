@@ -283,7 +283,7 @@ import { appendFileSync } from "node:fs";
 import { ProviderError, resolveEmbedConfig, type EmbedEnv } from "../server-portable/embed.ts";
 import { installBackgroundSlots } from "../server-portable/slots.ts";
 import { localKnob, ROW_UNITS } from "../server-portable/egress.ts";
-import { consolidatePassKey, decidePair, movedWords, partAnswer, partHeldSql, partJudged, PARTS_MAX, partUndecidedSql, partWaitsSql, partWriteError, partWriteFault, PutBacks, refusedWords, repooled, settleAnswer, settleRefusal, unsettledWords, type DecideNote } from "../server-portable/consolidate-decide.ts";
+import { consolidatePassKey, decidePair, movedWords, partAnswer, partHeldSql, partJudged, partNoteEnd, PARTS_MAX, partUndecidedSql, partWaitsSql, partWriteError, partWriteFault, PutBacks, refusedWords, repooled, settleAnswer, settleRefusal, unsettledWords, type DecideNote } from "../server-portable/consolidate-decide.ts";
 import { DecisionRefused, resolveDecideTier, type DecideTier, type JevConfig, type JevEnv } from "../server-portable/jev.ts";
 import { blanketGate, classifyError, egressDescription, egressRefusal, fault, isOut, probeChat, ProbeRefused, probeRefusal, probeTier, ProviderDown, ProviderOutage, JUDGE_REQUEST_FIELDS, requestShapeRefused, SUSPECT_WINDOW, timedOut, Unreturned, waitOutProvider, type FollowerRefusal, type Probe, type StartResult } from "./worker-bootstrap.ts";
 import { actorKindOf, judgedRecipe, CONSOLIDATE_PROMPT_VERSION, VERDICTS, judgePair, passSettledNote, proposalConfidence, proposalVerdict, relationConfidence, relationVerdict, JUDGE_LOGPROBS, DEFAULT_CANDIDATES, DEFAULT_MIN_CONFIDENCE, DEFAULT_MIN_SIMILARITY, PASS_SETTLED_PREFIX, type Judgement } from "../server-portable/consolidate.ts";
@@ -1131,7 +1131,7 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
     // Review pass 1: of the rows that already held a statement, the ones a reviewer had rejected; the items past the
     // twelve an answer is read to, apart from the items that were no part; and the parts whose write threw, or that
     // were still to write when one did.
-    writerParts: 0, wholeSaid: 0, wholeAgainst: 0, partsNamed: 0, partsDropped: 0, partsOver: 0, partsRepeated: 0, partsQuotesFailed: 0, partsNotOwn: 0,
+    writerParts: 0, wholeSaid: 0, wholeAgainst: 0, partsNamed: 0, partsDropped: 0, partsOver: 0, partsRepeated: 0, partsQuotesFailed: 0, partsNotOwn: 0, partsMoreRuns: 0,
     partsRecorded: 0, partsReplaced: 0, partsStood: 0, partsStoodRejected: 0, partsGone: 0, partsMoved: 0, partsRefused: 0, partsThrew: 0,
     // 067: the stale rows this run met — replaced in place (proposed again),
     // settled after a judgement that proposes nothing, settled because the
@@ -1509,6 +1509,7 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
    * for the judgement to come. Not where the answer was not read (review pass 1): the writer's, or the link step's,
    * which caps the pair with no part asked for. And not a part whose statement the answer names again in an item
    * that makes no row (review pass 4): one whose quotes fail the check or whose showing words are not read back,
+   * one whose statement stands more than once in its thought (version 8, SMD-5667),
    * one that is no part by its shape, one past the twelve read. The writer still names the statement, the pass
    * cannot record what it said of it, and a removal is for good.
    * Each such item's statement is read back in its thought's own characters, as a recorded part's is (asidesOf:
@@ -1572,7 +1573,7 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
       if (notRead || namedAside.has(wp.id) || more > 0 || notReadBack.has(wp.holder)) {
         partEnds.set(wp.id, namedAside.has(wp.id) ? "aside" : notRead || more > 0 ? "unread" : "notBack");
         unsettled.push(notRead ? `the answer for its pair with ${c.older_id} could not be read, and the part is kept`
-          : namedAside.has(wp.id) ? `the answer for its pair with ${c.older_id} names its statement again in an item that is not recorded (a quote that fails the check or is not read back, an item that is no part, or one after the ${PARTS_MAX} read), and the part is kept`
+          : namedAside.has(wp.id) ? `the answer for its pair with ${c.older_id} names its statement again in an item that is not recorded (a quote that fails the check or is not read back, a statement that stands more than once in its thought, an item that is no part, or one after the ${PARTS_MAX} read), and the part is kept`
           : more > 0 ? `the answer for its pair with ${c.older_id} was not read whole (${more} more item(s) of it quote a statement than the pass keeps), and the part is kept`
           : `the answer for its pair with ${c.older_id} quotes a statement of the part's thought that was not read back in the thought's own characters, in an item that is not recorded: the pass cannot say which statement it names, and the part is kept`);
         judgedAway = true;
@@ -2223,9 +2224,13 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
           totals.partsNamed += named.length;
           totals.partsDropped += writer.dropped ?? 0;
           totals.partsOver += writer.over ?? 0;
-          totals.partsRepeated += named.filter((p) => p.repeated).length;
-          totals.partsQuotesFailed += named.filter((p) => !(p.stale_found && p.shown_found)).length;
-          totals.partsNotOwn += named.filter((p) => p.stale_found && p.shown_found && !(p.own.statement && p.own.shown_by)).length;
+          // Each part by its one end (partNoteEnd), so the summary's counts add up to the parts read. Review pass 1
+          // (SMD-5667): a part dropped for a second run of its statement was counted read and in no count after.
+          const ends = named.map(partNoteEnd);
+          totals.partsRepeated += ends.filter((e) => e === "repeated").length;
+          totals.partsQuotesFailed += ends.filter((e) => e === "quotes").length;
+          totals.partsNotOwn += ends.filter((e) => e === "not_own").length;
+          totals.partsMoreRuns += ends.filter((e) => e === "more_runs").length;
           if (writer.falls === "older" || writer.falls === "newer") totals.wholeSaid++;
           if (writer.against) totals.wholeAgainst++;
           if (j.verdict === "outdates") totals.writerStood++;
@@ -2770,6 +2775,7 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
         `, ${totals.partsStood} already held${totals.partsStoodRejected ? ` (${totals.partsStoodRejected} of them rejected by a reviewer)` : ""}, ${totals.partsQuotesFailed} with a quote that did not check out` +
         `${totals.partsNotOwn ? `, ${totals.partsNotOwn} whose words were not read back in the thought's own characters` : ""}` +
         `${totals.partsRepeated ? `, ${totals.partsRepeated} named twice in one answer` : ""}` +
+        `${totals.partsMoreRuns ? `, ${totals.partsMoreRuns} whose statement stands more than once in its thought` : ""}` +
         `${totals.partsGone ? `, ${totals.partsGone} with a thought gone` : ""}` +
         `${totals.partsMoved ? `, ${totals.partsMoved} of a text that moved while the pair was judged` : ""}` +
         `${totals.partsRefused ? `, ${totals.partsRefused} refused by the store` : ""}` +
