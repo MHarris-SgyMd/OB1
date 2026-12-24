@@ -3433,9 +3433,12 @@ jobs:
       # SMD-5670: run calls are n8n's alone. The REST core's run listener
       # answers on `runs` alone: a container there, from the stack's server
       # image (standing in for n8n, which this job does not run), reaches it
-      # as run.ob1.internal; the proxy on `mesh` and the coordinator on
-      # `egress` reach neither its port at the REST core's address on their
-      # network nor its name; and the main listener refuses a run call.
+      # as run.ob1.internal, and a run call it makes is served past the run
+      # door; the coordinator on `egress`, which reaches the main listener,
+      # and the proxy on `mesh` reach the run listener neither by name, nor at
+      # the REST core's address on their network, nor at its address on
+      # `runs` (review pass 1: a route between networks would carry that);
+      # and the main listener refuses a run call.
       - name: The REST core's run listener answers on the runs network alone
         working-directory: deploy
         run: |
@@ -3444,11 +3447,20 @@ jobs:
           ask='const r = await fetch(process.argv[1], { signal: AbortSignal.timeout(5000) }).then(async (r) => `${r.status} ${await r.text()}`, (e) => `refused ${e.code ?? e.name}`); console.log(r);'
           on_runs=$(docker run --rm --network open-brain_runs --entrypoint bun "$IMAGE" -e "$ask" http://run.ob1.internal.:8001/health)
           [ "$on_runs" = '200 {"status":"ok"}' ] || { echo "a container on runs did not reach the run listener: $on_runs" >&2; exit 1; }
-          for target in http://api:8001/health http://run.ob1.internal.:8001/health; do
+          # A run call, carrying a run's id beside a sound key: past the run door, served (SMD-5501 resolves the id; until then the key answers).
+          # shellcheck disable=SC2016 # a script for bun, not the shell
+          run_call='const r = await fetch(process.argv[1], { headers: { "x-brain-key": process.env.OB1_SMOKE_KEY, "x-brain-run": "a run id" }, signal: AbortSignal.timeout(5000) }).then((r) => r.status, (e) => `refused ${e.code ?? e.name}`); console.log(r);'
+          served=$(docker run --rm --network open-brain_runs -e OB1_SMOKE_KEY --entrypoint bun "$IMAGE" -e "$run_call" http://run.ob1.internal.:8001/v1/whoami)
+          [ "$served" = 200 ] || { echo "a run call from a container on runs was not served past the run door: $served" >&2; exit 1; }
+          runs_ip=$(docker inspect -f '{{with index .NetworkSettings.Networks "open-brain_runs"}}{{.IPAddress}}{{end}}' "$(docker compose -f compose.yaml ps -q api)")
+          [ -n "$runs_ip" ] || { echo "the REST core has no address on open-brain_runs" >&2; exit 1; }
+          control=$(docker compose -f compose.yaml exec -T coordinator bun -e "$ask" http://api:8000/health)
+          [ "$control" = '200 {"status":"ok"}' ] || { echo "the coordinator did not reach the main listener, so its refusals below prove nothing: $control" >&2; exit 1; }
+          for target in http://api:8001/health http://run.ob1.internal.:8001/health "http://$runs_ip:8001/health"; do
             got=$(docker compose -f compose.yaml exec -T coordinator bun -e "$ask" "$target")
             case "$got" in refused*) ;; *) echo "the coordinator, on egress, reached $target: $got" >&2; exit 1;; esac
           done
-          for target in http://api.ob1.internal.:8001/health http://run.ob1.internal.:8001/health; do
+          for target in http://api.ob1.internal.:8001/health http://run.ob1.internal.:8001/health "http://$runs_ip:8001/health"; do
             if docker compose -f compose.yaml exec -T proxy wget -qO- -T 5 "$target" > /dev/null 2>&1; then echo "the proxy, on mesh, reached $target" >&2; exit 1; fi
           done
           said=$(docker compose -f compose.yaml exec -T proxy wget -qO- -T 5 --header "x-brain-key: $OB1_SMOKE_KEY" --header 'x-brain-run: a run id' http://api.ob1.internal.:8000/v1/whoami 2>&1 || true)

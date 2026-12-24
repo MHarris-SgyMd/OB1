@@ -362,15 +362,19 @@ export function createRestApp(deps: RestDeps): Hono<RestEnv> {
 
   // Run calls are n8n's alone (SMD-5670; docs/brain-coordinator.md, "Inside the
   // stack means n8n alone"): the run listener, on the `runs` network that the
-  // REST core and n8n alone join, serves them and nothing else but its
+  // REST core and n8n alone join, serves them and nothing else but its keyless
   // liveness, and the main listener, which every other container reaches,
-  // refuses them. After the request's line begins, so each refusal has one.
-  // SMD-5501 serves the run calls themselves; until then one passed here is
-  // answered as any unbuilt route is.
+  // refuses them. A key of the `run` scope sent alone is refused there too, by
+  // the caller check as no caller (401, as a wrong key, so a leaked one is told
+  // nothing); SMD-5501 admits it through this run door alone (review pass 1).
+  // After the request's line begins, so a refusal has one, a keyless /health's
+  // aside (that middleware lets it pass unrecorded). SMD-5501 serves the run
+  // calls themselves; until then one passed here is answered as any unbuilt
+  // route is.
   app.use("*", async (c, next) => {
     const onRun = c.env?.door === "run";
     const runCall = isRunCall(c.req.raw, c.req.path);
-    if (onRun && !runCall && c.req.path !== "/health") return refuse(c, 404, { code: "RUN_CALLS_ONLY" });
+    if (onRun && !runCall && !(c.req.path === "/health" && headerKeys(c.req.raw).length === 0)) return refuse(c, 404, { code: "RUN_CALLS_ONLY" });
     if (!onRun && runCall) return refuse(c, 403, { code: "RUN_LISTENER_ONLY" });
     return next();
   });

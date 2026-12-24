@@ -20,6 +20,7 @@ import { META_BYTES_MAX, META_DEPTH_MAX, META_KEYS_MAX, META_SCALAR_KEYS, ok, re
 import type { AgentOutcome } from "./agents.ts";
 import { ROUTES, pathFields } from "./rest/routes.ts";
 import { createRestApp, inputFromQuery, headerKeys, REFUSAL_STATUS, RUN_HEADER, RUN_INPUT_PATH } from "./rest/app.ts";
+import { runListenFrom } from "./run-listener.ts";
 import { openApiDocument } from "./rest/openapi.ts";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
 import { setSystemTime } from "bun:test";
@@ -2138,6 +2139,27 @@ console.log("\n[17] Run calls are n8n's alone (SMD-5670): the run listener serve
   assert(r.status === 404 && r.body.code === "NO_ROUTE", `the run listener lets the fetch of a run's input through its door, to the route SMD-5501 builds: NO_ROUTE until then (${JSON.stringify(r)})`);
   r = await call("/v1/whoami", { headers: { ...read, [RUN_HEADER]: "a run's id" } }, RUN);
   assert(r.status === 200, `…and a call carrying a run's id, which SMD-5501 resolves to its run: today the key alone answers (${JSON.stringify(r)})`);
+  // Review pass 1: a run-scope key sent alone is refused on the main listener too, in any header a key rides, as no
+  // caller: 401, as a wrong key is, so a leaked one learns nothing there. SMD-5501 admits it through the run door alone.
+  for (const headers of [{ "x-brain-key": "run-raw" }, { "x-access-key": "run-raw" }, { authorization: "Bearer run-raw" }] as Record<string, string>[]) {
+    r = await call("/v1/whoami", { headers });
+    const wrong = await call("/v1/whoami", { headers: Object.fromEntries(Object.entries(headers).map(([k, v]) => [k, v.replace("run-raw", "not-a-key")])) });
+    assert(r.status === 401 && r.body.code === wrong.body.code, `the main listener refuses a run-scope key sent alone, in ${Object.keys(headers)[0]}, as it refuses a wrong key (${JSON.stringify(r)} vs ${JSON.stringify(wrong)})`);
+  }
+  r = await call("/health", { headers: read }, RUN);
+  assert(r.status === 404 && r.body.code === "RUN_CALLS_ONLY", `the run listener answers its keyless liveness alone: a keyed /health, the brain's record, is no run call (${JSON.stringify(r)})`);
+  // Where the run listener listens, with a lookup and this host's addresses given.
+  const listenAt = (addresses: string[], port = "") => runListenFrom("run.example", port, async () => addresses, ["127.0.0.1", "10.0.1.5", "10.0.2.5", "fd00::5", "fe80::5"], 8000);
+  const where = await Promise.all([
+    listenAt(["10.0.2.5", "fd00::5"]), listenAt(["10.0.1.5", "10.0.2.5"]), listenAt(["fe80::5"]), listenAt(["10.0.2.5", "192.0.2.9"]),
+    listenAt(["10.0.2.5"], "0x1F41"), listenAt(["10.0.2.5"], "8001.0"), listenAt(["10.0.2.5"], " 8002 "),
+  ]);
+  const said = (w: unknown) => JSON.stringify(w);
+  assert(said(where[0]) === said({ host: "10.0.2.5", port: 8001 }), `a name with an IPv4 and an IPv6 address of this host (a network with IPv6 on) listens on the IPv4 one, not stopping the server (${said(where[0])})`);
+  assert(/more than one address/.test(said(where[1])), `a name with two IPv4 addresses of this host, two networks, stops it (${said(where[1])})`);
+  assert(/not an address of this host/.test(said(where[2])), `a link-local IPv6 address, every interface's, is none of this host's to bind (${said(where[2])})`);
+  assert(said(where[3]) === said({ host: "10.0.2.5", port: 8001 }), `an address of another host beside this host's one is passed over (${said(where[3])})`);
+  assert(/is not a port/.test(said(where[4])) && /is not a port/.test(said(where[5])) && said(where[6]) === said({ host: "10.0.2.5", port: 8002 }), `a port is digits alone, blanks trimmed: 0x1F41 and 8001.0 stop it (${said(where.slice(4))})`);
 
   // A real `bun api.ts` with a run listener on 127.0.0.1 alone, at a port picked free; its main listener serveChild's.
   const free = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response() });
