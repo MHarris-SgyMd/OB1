@@ -3054,6 +3054,47 @@ console.log("\n[25] claimedNeighbours reads the claimed tickets near a page's ti
   }
 }
 
+console.log("\n[26] ticketApprovals' copy text (SMD-5658 PR 2a): under a role holding only the capture, server and claims groups, as 174 says its read needs, one ticket's read asked includeText carries the title and description its hashes are of; a cursor with a ticket refused on that read too, as on the read without text (review pass 1)");
+{
+  const admin = new SQL({ url: URL_, max: 1 });
+  const { grantStatements } = await import("../db/grants.mjs");
+  const { ApprovalInputRefused } = await import("./approvals.ts");
+  const ROLE = "smd5658_copy_reader", T = "SMD-99431";
+  const issue = { identifier: T, title: "[26] Read the copy's text, «quoted»", description: "Line one.\r\nLine two ✓\n", updatedAt: "2026-12-23T10:00:00.000Z" };
+  let reader: SqlStore | null = null;
+  // The cleanup opens before anything is made, and drops only what stands (review pass 2, as [25]'s pass 4): a role
+  // left by an interrupted run is dropped first, and a failure before the role exists still closes the connection.
+  let id: string | null = null;
+  try {
+    await admin.unsafe(`DROP ROLE IF EXISTS ${ROLE}`);
+    [{ id }] = await admin`INSERT INTO thoughts (content) VALUES (${`${T} — [26] a ticket`}) RETURNING id`;
+    await admin`SELECT record_thought_source(${id}::uuid, 'linear', ${T}, ${JSON.stringify(issue)}, 'application/vnd.linear.issue+json')`;
+    await admin.unsafe(`CREATE ROLE ${ROLE} LOGIN PASSWORD 'copy'`);
+    await admin.unsafe(`GRANT USAGE ON SCHEMA public TO ${ROLE}`);
+    for (const st of grantStatements(ROLE, { groups: ["capture", "server", "claims"] })) await admin.unsafe(st);
+    reader = new SqlStore(URL_.replace(/\/\/[^@]*@/, `//${ROLE}:copy@`), { max: 1 });
+    const read = await reader.ticketApprovals({ ticket: T.toLowerCase(), includeText: true });
+    const copy = (read as { copy: { title?: string; description?: string | null; titleSha256?: string } }).copy;
+    let cursor: unknown;
+    try { cursor = await reader.ticketApprovals({ ticket: T, beforeSeq: 3, includeText: true }); } catch (e) { cursor = e; }
+    assert(read.ticket === T && copy.title === issue.title && copy.description === issue.description
+        && copy.titleSha256 === createHash("sha256").update(issue.title).digest("hex")
+        && cursor instanceof ApprovalInputRefused && cursor.problem === "cursor",
+      `a role of the capture, server and claims groups reads the copy's text beside its hashes, a CR LF and the marks kept as Linear wrote them; a cursor with a ticket is ApprovalInputRefused (cursor) on the text read too (${JSON.stringify(copy.description)}; ${cursor instanceof Error ? cursor.message.slice(0, 80) : JSON.stringify(cursor).slice(0, 80)})`);
+  } finally {
+    try {
+      await reader?.close();
+      if (id) await admin`DELETE FROM thoughts WHERE id = ${id}::uuid`;
+      if ((await admin`SELECT 1 FROM pg_roles WHERE rolname = ${ROLE}`).length) {
+        await admin.unsafe(`DROP OWNED BY ${ROLE}`);
+        await admin.unsafe(`DROP ROLE ${ROLE}`);
+      }
+    } finally {
+      await admin.close();
+    }
+  }
+}
+
 await store.close();
 
 report();

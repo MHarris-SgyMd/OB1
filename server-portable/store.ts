@@ -4078,8 +4078,12 @@ export interface ThoughtStore {
    */
   approveTicket(opts: { ticket: string; policy?: string; reasons?: string; titleSha256?: string; descriptionSha256?: string; actor?: Actor }): Promise<ApproveAnswer>;
   withdrawTicketApproval(opts: { ticket: string; actor?: Actor }): Promise<WithdrawAnswer>;
-  /** One ticket's approvals (with `ticket`), or a page of every ticket's open ones (without; `beforeSeq` the cursor). */
-  ticketApprovals(opts: { ticket?: string; beforeSeq?: number }): Promise<ApprovalsRead>;
+  /**
+   * One ticket's approvals (with `ticket`), or a page of every ticket's open ones (without; `beforeSeq` the cursor).
+   * `includeText` (with `ticket`, SMD-5658): the copy carries the title and description its hashes are of, read in the
+   * same statement and checked against them.
+   */
+  ticketApprovals(opts: { ticket?: string; beforeSeq?: number; includeText?: boolean }): Promise<ApprovalsRead>;
   /**
    * Ticket text provenance (SMD-5001 PR 2, migration 176): record_ticket_text and withdraw_ticket_text, one statement
    * each, the actor as the writer's envelope with the write scope stated (176 reads the key through 174's

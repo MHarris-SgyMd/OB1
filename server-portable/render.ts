@@ -5216,10 +5216,25 @@ export const renderWithdrawTicketApproval = (o: Outcome<WithdrawTicketApprovalRe
   : [`Withdrew ${v.withdrawn.length} approval${v.withdrawn.length === 1 ? "" : "s"}; each stays in the ticket's history:`, ...v.withdrawn.map((a) => `- ${approvalLine(a)}`)].join("\n"),
   approvalRefusal, AS_JSON);
 
-export const renderTicketApprovals = (o: Outcome<TicketApprovalsResult, TicketApprovalsCode>): Reply => render(o, (v) =>
+// SMD-5658 (review pass 1): the copy's text is served over REST alone, to a client that shows it to a person (the
+// operator GUI). An MCP answer carries neither field, in its lines or its value: the value is structuredContent, which
+// Claude Code, VS Code and Codex hand the model alone (this file's header), and an approvals read is no place for a
+// ticket's whole text, of any length, unmarked. An agent reads a ticket's words where the brain already gives them,
+// its board-sync thought, with the trust its writer has, or in Linear (review pass 2: the brain keeps them from no
+// model). The lines say where the text is instead.
+const COPY_TEXT_OVER_REST = " Its title and description, asked with include_text, are served over REST alone (GET /v1/approvals?ticket=…&include_text=true), for a client that shows them to a person; an MCP answer carries neither, and the ticket's words are in its board-sync thought.";
+const withoutCopyText = (v: TicketApprovalsResult): TicketApprovalsResult =>
+  v.ticket === null || "problem" in v.copy ? v
+  : { ...v, copy: { titleSha256: v.copy.titleSha256, descriptionSha256: v.copy.descriptionSha256, copiedAt: v.copy.copiedAt, linearUpdatedAt: v.copy.linearUpdatedAt } };
+export const renderTicketApprovals = (o: Outcome<TicketApprovalsResult, TicketApprovalsCode>): Reply => {
+  const textAsked = o.ok && o.value.ticket !== null && !("problem" in o.value.copy) && o.value.copy.title !== undefined;
+  return renderTicketApprovalsOf(o.ok ? { ...o, value: withoutCopyText(o.value) } : o, textAsked);
+};
+const renderTicketApprovalsOf = (o: Outcome<TicketApprovalsResult, TicketApprovalsCode>, textAsked: boolean): Reply => render(o, (v) =>
   v.ticket !== null
     ? [
-      "problem" in v.copy ? `${v.ticket}: the brain holds no readable copy of its text (${v.copy.problemCode}).` : `${v.ticket}: its text as board-sync copied it at ${v.copy.copiedAt}${v.copy.linearUpdatedAt ? `, the ticket as Linear held it at ${quoted(v.copy.linearUpdatedAt, 40)}` : ""} (title ${v.copy.titleSha256.slice(0, 12)}…, description ${v.copy.descriptionSha256.slice(0, 12)}…).`,
+      "problem" in v.copy ? `${v.ticket}: the brain holds no readable copy of its text (${v.copy.problemCode}).` : `${v.ticket}: its text as board-sync copied it at ${v.copy.copiedAt}${v.copy.linearUpdatedAt ? `, the ticket as Linear held it at ${quoted(v.copy.linearUpdatedAt, 40)}` : ""} (title ${v.copy.titleSha256.slice(0, 12)}…, description ${v.copy.descriptionSha256.slice(0, 12)}…).`
+        + (textAsked ? COPY_TEXT_OVER_REST : ""),
       v.approvals.length ? `Approvals, oldest first (${v.approvals.length}${v.historyTruncated ? `; ${v.closedMore} older closed ones not shown` : ""}):` : "No approvals.",
       ...v.approvals.map((a) => `- ${approvalLine(a)}; ${approvalState(a)}`),
     ].join("\n")
