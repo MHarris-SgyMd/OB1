@@ -47,7 +47,8 @@
  */
 import { createHash, createHmac, pbkdf2Sync, randomBytes } from "node:crypto";
 import { commandLine } from "./cli.ts";
-import { GRANT_LOCK, quoteIdent } from "./config.mjs";
+import { GRANT_LOCK } from "./grants.mjs";
+import { quoteIdent } from "./plan-config.mjs";
 import { closeThenExit, databaseUrl, openSql } from "./connect.ts";
 
 /** A refusal inside the transaction: exit 2, nothing changed. */

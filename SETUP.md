@@ -437,6 +437,19 @@ so test a guess at a key; and of any caller's name, whether an operator has
 ordered that name's listen streams ended (`end_listen_streams`), and when.
 Nothing more. Give it to no client.
 
+Two more, `--scope run` and `--scope coordinate`, are no caller's either: they
+are for the run path the coordinator's record draws
+([`docs/brain-coordinator.md`](docs/brain-coordinator.md), SMD-3477). n8n will
+hold a run key per plugin. Alone, it will grant nothing; with an open run's
+id, it will act as that run's caller, held to the run's bound. The coordinator
+will hold the coordinate key: it will open the runs of declared tasks and report
+a run's end. Nothing reads either yet (SMD-5499): every server refuses each as
+it refuses an unknown key, so a stack needs neither until runs are built. Add
+neither line to `MCP_ACCESS_KEYS` before then. A release from before these
+scopes fails its preflight on either line, and its `api` does not start. So a
+rollback to one, or a brain still on one, would be down. Take the lines out
+before rolling back.
+
 That matters because the key can travel in the URL (`?key=…`). Claude Desktop's
 custom connectors are URL-only, so Daemonic Brain keeps that form — but query
 strings reach access logs, browser history and shell history. A read-only key limits what
@@ -526,6 +539,32 @@ key is classified its rows say unknown, and preflight's `audit events` counts
 them; `SELECT backfill_thought_audit_events();` fills the rows written before
 the classification. A key can be classified before its first request.
 
+An approval for the agent runner counts only from an operator-kind key
+(SMD-5000). On a stack that is already running, one command makes such a key
+(SMD-5658). It mints the key, adds its line to `MCP_ACCESS_KEYS` after a 0600
+backup of the env file, recreates the api, checks `/v1/whoami` from inside the
+api's container and classifies the key `operator`. If a step before the
+classification fails or is interrupted, it puts the env file back (unless
+another hand changed it meanwhile, which it says), recreates the api on it and
+removes the key file; if whoami already reached the REST core, the name stays
+registered, and it says to take another `--name` next time. A classification
+that isn't read back is said, with the psql call to make. It writes the raw key
+to `~/.config/open-brain/operator.key` (0600) and never prints it.
+`scripts/agent-runner/approve.ts` reads the key from that file.
+
+```bash
+bun --no-env-file deploy/operator-key.ts --env-file deploy/.env --name maintainer \
+  -- podman compose -f deploy/compose.yaml
+```
+
+Give it the stack's compose command after `--`, the one its `up` runs, with
+the same files, profiles and project. It refuses a command whose `up` of the
+api would recreate or create the api or any service the api depends on, as the
+stack stands (compose's `--dry-run`, Docker Compose 2.17 or later), so the
+recreate it makes changes the api's keys and nothing else. A file that changes
+only other services (the proxy's `/api` route, say) passes, and that `up`
+leaves those services as they are.
+
 The shipped defaults are **local**: `qwen3-embedding:4b` at 1024 dimensions for
 embeddings and `qwen2.5:7b` for metadata, both via Ollama, with no credential
 needed. To use OpenRouter instead, set all four — `OB1_LLM_BASE_URL=https://openrouter.ai/api/v1`,
@@ -609,6 +648,22 @@ needs a TLS proxy or a tunnel in front. One on this host (caddy, cloudflared,
 `127.0.0.1:8000` itself, and the loopback default serves it. Only a proxy on another machine needs `SERVER_BIND=0.0.0.0` in
 `deploy/.env` — it opens the stack's one published port, in front of the proxy, to the
 network, with the key in clear on every request until the proxy.
+
+Whatever stands in front must carry an event stream without buffering it or
+cutting it. The MCP server answers in event streams, and holds one open for
+each connected client that asks for one, as Claude Code does, with a comment
+written on it every 15 seconds (SMD-4347): the stream's end, when the MCP
+server is stopped or replaced, is what has a client list its tools again.
+Cloudflare's documentation says its quick tunnel does not carry event streams.
+What was measured through one, with a probe client and not a real one: four
+streams carried and read for under a minute each (SMD-4493); and one held 50
+minutes and then ended, not by the server and for a cause not shown, where two
+beside it, straight through the published port, lasted the hour (SMD-5202,
+once). A named tunnel, Tailscale Funnel and a TLS proxy were not measured. A
+client whose stream is cut opens it again and lists again, and Claude Code's
+documentation has a client that reopens five times in an hour wait about six
+hours for a new list, its calls going on meanwhile (`deploy/README.md`,
+"What the servers log").
 
 A write key sees every tool; a read key sees all but the ones that write. `capture_thought`,
 `update_thought` and `delete_thought` are never registered for a read key, so

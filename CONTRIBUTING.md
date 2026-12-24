@@ -38,8 +38,8 @@ This is a first-class path, not a workaround. Some of the best contributions com
 - **Primitives** are reusable concept guides that get referenced by multiple extensions. They teach a pattern (like RLS or shared access) once, so extensions can link to them instead of re-explaining. A primitive should be referenced by at least 2 extensions. [Propose one here](../../issues/new?template=primitive-submission.yml).
 - **Recipes** are standalone builds — they add a capability without being part of the learning path. No ordering, no prerequisites beyond a working brain. Open for community contributions.
   - Standalone means no recipe imports another recipe's files. Code two recipes need lives once, in `recipes/_shared/`, and both import it from there. That directory is not a contribution: it has no `metadata.json`, and holds only code two or more recipes use, with its tests.
-  - Today it holds the LLM atomizer, its Claude CLI spawn and an email-address parser, shared by `atomizer` and `gmail-smart-pull` (SMD-1317, SMD-4723).
-  - Spawn the Claude CLI through `recipes/_shared/claude-cli.mjs` and nowhere else. `scripts/check-consistency.ts` check 59 fails a JavaScript, TypeScript, Python or shell file under `recipes/` that reads `CLAUDE_CLI_PATH`, or starts `claude` by name in the shapes a copy of the spawn takes: a spawn call, an argv, a command string handed to an exec, or a shell command line. Naming the variable in a hint, or exporting it to configure the shared spawn, is fine. It is a heuristic: a spawn of a name held in a variable set elsewhere, or of a command assembled from parts, passes it.
+  - Today it holds the LLM atomizer and an email-address parser, shared by `atomizer` and `gmail-smart-pull` (SMD-1317, SMD-4723).
+  - No recipe runs the Claude CLI: an agent CLI fed untrusted text is not a text provider (SMD-5449). The atomizer's providers are the HTTP APIs. `scripts/check-consistency.ts` check 59 fails a JavaScript, TypeScript, Python or shell file under `recipes/` that reads `CLAUDE_CLI_PATH`, or starts `claude` by name in the shapes a spawn takes: a spawn call, an argv, a command string handed to an exec, or a shell command line. Naming the variable in a hint is fine. It is a heuristic: a spawn of a name held in a variable set elsewhere, or of a command assembled from parts, passes it.
 - **Plugins** add operations to the brain itself (SMD-2310). A plugin is a manifest in `plugins/<name>/`, not a server: the brain's REST core and MCP server serve its operations behind the brain's own keys and scopes, and its tables live in a Postgres schema of its own. A contribution that would once have been its own MCP server with its own keys is a plugin now. See [plugins/README.md](plugins/README.md).
 - **Skills** are standalone agent behaviors packaged as plain-text prompt/skill files. They are smaller than recipes: no full build required, just a reusable behavior you can install into Claude Code, Codex, Cursor, or a similar client. Open for community contributions.
 - If a prompt/skill behavior is reusable across multiple contributions, its canonical home is `skills/`. Recipes and other contributions should depend on it with `requires_skills` instead of keeping the canonical copy in their own folder. Recipe-local `*.skill.md` files are still allowed for tightly coupled glue, but they are not the preferred pattern for reusable behavior.
@@ -129,7 +129,7 @@ PORT=8787 BRAIN_URL='https://<brain-host>/api' BRAIN_KEY='…' MCP_ACCESS_KEYS='
 \```
 ```
 
-**GRANT step** — Every contribution that creates tables MUST say how a role other than the tables' owner is granted them, because nothing grants the connecting role anything by default (`db/README.md`, "Grants for a capturing role"). The recipes in this tree list their tables in `ROLE_GRANTS.recipes` (`db/config.mjs`) and the file in `CONTRIB_SCHEMA_FILES` (`db/test-support.ts`), so `bun db/migrate.ts --grant <role>` issues them with the core tables (SMD-1810); an extension is a plugin, its tables made under its own role (SMD-2311), and the `extensions` group is retired. A contribution that cannot do that gives the lines by hand:
+**GRANT step** — Every contribution that creates tables MUST say how a role other than the tables' owner is granted them, because nothing grants the connecting role anything by default (`db/README.md`, "Grants for a capturing role"). The recipes in this tree list their tables in `ROLE_GRANTS.recipes` (`db/grants.mjs`) and their SQL file in `CONTRIB_SCHEMA_FILES` (`db/test-support.ts`), so `bun db/migrate.ts --grant <role>` grants their tables to the role along with the core tables (SMD-1810). An extension is a plugin, and its tables are made under its own role (SMD-2311); the `extensions` group is retired. A contribution that cannot do that gives the lines by hand:
 
 ```sql
 grant select, insert, update, delete on table public.your_table to your_role;
@@ -148,7 +148,7 @@ grant select, insert, update, delete on table public.your_table to your_role;
 
 **Plugins** additionally require (curated: discuss with maintainers first):
 - A manifest in `index.ts` built with `server-portable/plugin-sdk.ts`, imported and listed in `plugins/registry.ts`, its `name` the directory's
-- Each operation's scope (`read`, `capture` or `write`), REST method and path, zod input and output, and a handler that reaches the brain's thoughts through `ctx.call` and its own tables through `ctx.db` alone
+- Each operation's scope (`read`, `capture` or `write`), REST method and path, zod input and output, the core operations it calls (`calls`, each within its scope), and a handler that reaches the brain's thoughts through `ctx.call`, within those calls, and its own tables through `ctx.db` alone
 - Its tables, if any, as `migrations/NNN_name.sql`, which the migrator runs as the plugin's own role in its own schema
 - A README saying how to turn it on (`OB1_PLUGINS`) and what each operation answers
 - Tests over the REST core with the plugin enabled, as `server-portable/test-plugins.ts` and `test-plugins-sql.ts` drive the example
@@ -322,7 +322,10 @@ than by editing a hand-numbered FORK.md section:
   PR whose change in those directories, test files (`test-*.ts`, `*.test.ts`)
   and Markdown aside, comes with no fragment added or modified; the refusal
   names the files that asked (SMD-1857). The one landing that passes without a fragment is a release
-  cut, which records itself in `releases.json` instead (SMD-1860).
+  cut, which records itself in `releases.json` instead (SMD-1860). It also
+  refuses a PR whose merge changes a numbered record a release carries, as a
+  merge does when a release numbered the record the PR adds to: that PR ships
+  its slice as a new fragment instead (`changes/README.md`; SMD-4656).
 - **A removal names its side of the version contract.** This applies to a
   fragment that removes or renames a URL, route, port or setting in a file a
   release ships, a flag or named value of a command a shipped image runs, or

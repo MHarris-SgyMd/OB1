@@ -49,11 +49,12 @@
  * on stop. Touches nothing in the product.
  */
 
-import { seededRandom } from "../db/test-support.ts";
 import {
-  PgEngine, externalEngines, dedupTopK, recallAt, nowMs,
-  type Point, type Filter, type Store, type ExternalEngine, type PgIndexKind,
+  PgEngine, externalEngines, dedupTopK, recallAt, nowMs, pct, mean,
+  type Filter, type Store, type ExternalEngine, type PgIndexKind,
 } from "./store-backends.ts";
+// synth-corpus.ts, not eval-corpus.ts: this harness has never loaded the `.env` files.
+import { synthPoints, synthQueries, synthArms, SYNTH_TIERS } from "./synth-corpus.ts";
 
 const DIM = Number(process.env.OB1_STORE_DIM ?? 1024);
 const SCALES = (process.env.OB1_STORE_SCALES ?? "1000000")
@@ -69,31 +70,6 @@ const EFFORT = Number(process.env.OB1_STORE_EFFORT ?? 200);
 // DiskANN last: its build is the one that can crash the backend at scale, and
 // the loop records that failure only after the safe indexes have been measured.
 const PG_INDEXES = (process.env.OB1_STORE_PG_INDEXES ?? "hnsw,ivfflat,diskann").split(",") as PgIndexKind[];
-/** Selectivity tiers planted by share, mirroring db/bench-hnsw.ts. */
-const TIERS = [
-  { key: "t50", share: 0.5 }, { key: "t10", share: 0.1 }, { key: "t1", share: 0.01 }, { key: "t01", share: 0.001 },
-];
-
-const pct = (xs: number[], p: number) => {
-  if (!xs.length) return NaN;
-  const s = [...xs].sort((a, b) => a - b);
-  return s[Math.min(s.length - 1, Math.floor((p / 100) * s.length))];
-};
-const mean = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : NaN);
-
-/** Deterministic point stream — regenerable per store so every store sees identical vectors. */
-function* gen(n: number, seed: number): Generator<Point> {
-  const { rnd, unitVector } = seededRandom(seed);
-  for (let i = 0; i < n; i++) {
-    const r = rnd();
-    const tiers = TIERS.filter((t) => r < t.share).map((t) => t.key);
-    yield { ref: `r${i}`, labels: [], tiers, embedding: unitVector(DIM) };
-  }
-}
-function queryVectors(seed: number): number[][] {
-  const { unitVector } = seededRandom(seed);
-  return Array.from({ length: Q }, () => unitVector(DIM));
-}
 
 type Cell = { recall: number; p50: number; p95: number };
 type Row = { store: string; effort: string; buildS: string; bytes: number; cells: Map<string, Cell>; e2e95?: number; note?: string };
@@ -118,8 +94,9 @@ async function measure(store: Store, queries: number[][], exact: Map<string, str
 for (const N of SCALES) {
   const SEED = 20260916 + N;
   const QSEED = 777 + N;
-  const arms: { name: string; f: Filter }[] = [{ name: "unfiltered", f: null }, ...TIERS.map((t) => ({ name: t.key, f: { key: "tiers" as const, value: t.key } }))];
-  const queries = queryVectors(QSEED);
+  // The arms: no filter, then each of SYNTH_TIERS (planted by share, mirroring db/bench-hnsw.ts).
+  const arms: { name: string; f: Filter }[] = synthArms();
+  const queries = synthQueries(Q, DIM, QSEED);
   const pg = new PgEngine(DIM, `scale${N}`);
   const externals = externalEngines(DIM, `scale${N}`);
   const rows: Row[] = [];
@@ -128,14 +105,14 @@ for (const N of SCALES) {
   try {
     await Promise.all([pg.start(), ...externals.map((e) => e.start())]);
     console.log(`  loading (streamed, identical vectors into pg + ${externals.map((e) => e.name).join(", ")})…`);
-    const pgLoad = await pg.load(gen(N, SEED));
+    const pgLoad = await pg.load(synthPoints(N, DIM, SEED));
     console.log(`  pg load ${(pgLoad / 1000).toFixed(1)}s`);
     // Load each external tolerantly (streamed from the same seed → identical
     // vectors); one that fails to load/build is dropped with a note.
     const liveExternals: ExternalEngine[] = [];
     for (const e of externals) {
       try {
-        await e.load(gen(N, SEED));
+        await e.load(synthPoints(N, DIM, SEED));
         liveExternals.push(e);
         console.log(`  ${e.name} load ${(e.stat.loadMs / 1000).toFixed(1)}s, index ${(e.stat.buildMs / 1000).toFixed(1)}s, ${(e.stat.indexBytes / 1e6).toFixed(0)}MB`);
       } catch (err) {
@@ -234,7 +211,7 @@ function report(N: number, rows: Row[], arms: { name: string; f: Filter }[], tab
   const ms = (x: number) => (isNaN(x) ? "—" : x.toFixed(2));
   for (const r of rows) {
     const un = r.cells.get("unfiltered")!;
-    const fp95 = mean(TIERS.map((t) => r.cells.get(t.key)!.p95));
+    const fp95 = mean(SYNTH_TIERS.map((t) => r.cells.get(t.key)!.p95));
     console.log(`| ${r.store} | ${r.effort} | ${ms(un.p95)} | ${ms(fp95)} | ${r.e2e95 !== undefined ? ms(r.e2e95) : "n/a (single store)"} |`);
   }
 

@@ -24,17 +24,19 @@ import { randomBytes } from "node:crypto";
 import { homedir } from "node:os";
 import { lstatSync, renameSync, rmSync } from "node:fs";
 import { basename, join, relative, resolve } from "node:path";
-import { buildBrief, buildResumeBrief, buildReviewBrief, buildSecondReviewBrief, ticketProblem, type BriefTicket } from "./brief.ts";
+import { buildBrief, buildResumeBrief, buildReviewBrief, buildSecondReviewBrief, feedbackModelText, ticketProblem, type BriefNeighbours, type BriefTicket } from "./brief.ts";
 import { copyBundleIn, importBundle, refOf, verifyBundle } from "./bundle.ts";
 import { CLONE_MAIN, prepareClone } from "./clone.ts";
 import { preparePackages, type InstallRun } from "./packages.ts";
 import { SUITES, installsFor, type Suite, type SuitesOutcome } from "./suites.ts";
 import { HOST_PATH_CHECK, gate, type Commitlint, type GitRun, type ScanSecrets } from "./gate.ts";
-import { branchFor, bundleFile, clonePath, diffFile, reviewCheckout, runDir, suitesCheckout, suitesInstallCheckout, runId, SESSION_UNENDED, startRecord, updateRecord, writeNoFollow, type GateSummary, type Outcome, type RunRecord, type SessionCost, type Step } from "./record.ts";
+import { branchFor, bundleFile, clonePath, CLAUDE_CODE_CAP, diffFile, reviewCheckout, runDir, suitesCheckout, suitesInstallCheckout, runId, SESSION_UNENDED, startRecord, updateRecord, writeNoFollow, type GateSummary, type Outcome, type ReviewCounts, type RunRecord, type SessionCost, type Step } from "./record.ts";
 import { shownText } from "./guard.ts";
 import type { SessionOutcome } from "./session.ts";
-import { hostPathList, maskTokens, oneLine, realOrNull, scrubPaths, type HostPath } from "./text.ts";
+import { hostPathList, maskTokens, oneLine, realOrNull, scrubHost, scrubNames, scrubPaths, type HostPath } from "./text.ts";
 import { BOUND_WORDS, boundedDiff, sizeProblem, type SizeRefusal } from "./size.ts";
+import { OBJECT_ID, rebaseOnto, workflowsEntry } from "./rebase.ts";
+import type { FeedbackItem } from "./rework.ts";
 
 /** One session run, as the orchestrator asks for it. The caller turns this into a SessionSpec and calls session.ts's `runSession`; the self-check stubs it. */
 export type SessionRequest = {
@@ -46,6 +48,8 @@ export type SessionRequest = {
   maxBudgetUsd: number;
   /** The session's time limit, in milliseconds. */
   timeLimitMs: number;
+  /** `--max-turns` for this session (RunLimits `maxTurns`), which a worker's brief names (SMD-5313). */
+  maxTurns: number;
   /** The session id to resume — the worker's for its resume, the review's for its second read (SMD-4573) — else undefined. */
   resume?: string;
 };
@@ -83,6 +87,30 @@ export type RunDeps = {
    * as `<run>`: by run() for the gate, by live.ts for the body.
    */
   hostPaths: HostPath[];
+  /**
+   * The runner's own user name (SMD-5247; live-run.ts `ExecCtx.user`), which the PR body shows as `<user>`: run()
+   * replaces it in the review's words and hands it to the suites step, and live.ts hands it to the body (publish.ts).
+   * Not the gate's: the base already holds the name in a test label and a handle, so the gate would fail an edit to
+   * those lines. Null when none is known.
+   */
+  hostUser: string | null;
+  /**
+   * This host's names (SMD-5270; live-run.ts `ExecCtx.hostNames`, text.ts hostNameSpellings), which the PR body shows
+   * as `<host>`: handed on where hostUser is, and replaced before it. The gate's too, unlike the user name: it refuses a
+   * commit whose message or added lines hold one the base doesn't (gate.ts checkHostPaths). None, and no name is
+   * replaced or looked for.
+   */
+  hostNames: string[];
+  /**
+   * `main` as GitHub has it now, fetched into the bare repository and kept there as github.ts GITHUB_MAIN_REF alone
+   * (SMD-5306, SMD-5327 PR 2b review pass 6; github.ts `fetchMain`): read once the gate has passed, so a commit whose
+   * workflow files differ from `main`'s is put on `main`
+   * and gated again (`ontoMain`) before the suites run and the publish pushes it. Given only to a run asked to publish
+   * (live-run.ts); without it the gated commit is published as it is. `kept: false` (the ref's write failed; review
+   * pass 7) changes nothing here but a note in the record naming its detail (review pass 8): step 7 reads the commit as
+   * it did before the ref.
+   */
+  mainNow?: () => Promise<{ ok: true; sha: string; kept?: boolean; detail?: string } | { ok: false; detail: string }>;
   /** The clock, for the run id and the record's timestamps; the self-check pins it. */
   now: () => Date;
 };
@@ -107,6 +135,8 @@ export type RunLimits = {
   resumeMs: number;
   /** The least of the review's time that must be left for its second read, as secondReviewMinUsd is of its budget (5 minutes). */
   secondReviewMinMs: number;
+  /** Each session's turns (`--max-turns`, 200), the worker's briefs naming it (SMD-5313). */
+  maxTurns: number;
 };
 
 /** The run's fixed facts: the ticket, the base, and the identities and limits the sessions and the gate need. */
@@ -118,6 +148,8 @@ export type RunInput = {
   base: string;
   /** The claim the run works under, or null in cut 2b (no claim). It appears in the worker's brief; null reads there as a local run. */
   claimId: string | null;
+  /** The work next door, from the live run's read after its claim (SMD-5137 PR 3b), for the worker's brief; absent, it says nothing. */
+  neighbours?: BriefNeighbours;
   /** The runner's bare repository: cloned for the worker, imported into, and read by the gate. */
   bareRepo: string;
   /** The bot the session's commits must be by (the clone's identity and the gate's branch check). */
@@ -126,6 +158,8 @@ export type RunInput = {
   sizeCapBytes: number;
   limits: RunLimits;
   deps: RunDeps;
+  /** What the run runs on, for its record (record.ts `runner`, SMD-5250): the install's commit (null: unread) and the pinned Claude Code version. Absent, the record keeps none. */
+  runner?: { commit: string | null; pinned: string };
 };
 
 /**
@@ -142,8 +176,10 @@ export type ResumeKind = "none" | "taken" | "way-out" | "no-commit" | "not-taken
  * model text it fences (the worker's report, the resume's words, and the review's findings).
  */
 export type Publishable = {
-  /** The commit the gate passed (record.ts `head`): the imported branch's (`resolveHead`), or a taken resume's. */
+  /** The commit the gate passed (record.ts `head`): the imported branch's (`resolveHead`), or a taken resume's, or those commits put on `main` (SMD-5306, `ontoMain`). */
   head: string;
+  /** The base the commit was gated against: the run's own, or `main` as GitHub had it when the commits were put on it (SMD-5306). The PR body names it. */
+  base: string;
   /** The worker's report on the commit gated: the resumed run's when its commit was taken (the first run's if it said nothing), else the first run's, whose commit is the one gated. */
   workerReport: string;
   /** How the one resume ended (`none` when none ran). */
@@ -180,7 +216,7 @@ export type Publishable = {
 export type ReviewUnread = "empty" | "unparsed" | null;
 
 /** What a run asks of the container suites' seam (RunDeps `suites`). */
-export type SuitesRequest = { checkout: string; installCheckout: string; bareRepo: string; branch: string; base: string; head: string; suites: Suite[]; installs: string[]; deadline: number; runDir: string };
+export type SuitesRequest = { checkout: string; installCheckout: string; bareRepo: string; branch: string; base: string; head: string; suites: Suite[]; installs: string[]; deadline: number; runDir: string; hostUser: string | null; hostNames: string[] };
 
 /**
  * The runner's container suites for a gated commit (SMD-4998): every listed suite (suites.ts SUITES), whatever the
@@ -188,13 +224,116 @@ export type SuitesRequest = { checkout: string; installCheckout: string; bareRep
  * install is the base's. A seam that throws is said as not run: the step never stops a publish.
  */
 async function containerSuites(dir: string, base: string, head: string, branch: string, input: RunInput, deps: RunDeps): Promise<SuitesOutcome> {
-  // The reason goes into the public PR body: the host's paths in git's words or an error's are placeholders.
-  const scrub = (t: string): string => scrubPaths(t, [[dir, "<run>"], [input.bareRepo, "<repository>"], [homedir(), "~"]]);
+  // The reason goes into the public PR body: the host's paths, its names and the user name in an error's words are
+  // placeholders, put in before the cut (SMD-5247 review pass 2, SMD-5270).
+  const scrub = (t: string): string => scrubNames(scrubPaths(t, [[dir, "<run>"], [input.bareRepo, "<repository>"], [homedir(), "~"]]), deps.hostUser, deps.hostNames);
   try {
-    return await deps.suites({ checkout: suitesCheckout(dir), installCheckout: suitesInstallCheckout(dir), bareRepo: input.bareRepo, branch, base, head, suites: SUITES, installs: installsFor(SUITES), deadline: deps.now().getTime() + input.limits.suitesMs, runDir: dir });
+    return await deps.suites({ checkout: suitesCheckout(dir), installCheckout: suitesInstallCheckout(dir), bareRepo: input.bareRepo, branch, base, head, suites: SUITES, installs: installsFor(SUITES), deadline: deps.now().getTime() + input.limits.suitesMs, runDir: dir, hostUser: deps.hostUser, hostNames: deps.hostNames });
   } catch (e) {
     return { kind: "not-run", why: `the step failed: ${trunc(scrub(String((e as Error)?.message ?? e)))}` };
   }
+}
+
+/** The file, in the run's directory, that holds a commit's message while `ontoMain` makes its copy on `main` (removed after). */
+export const REBASE_MESSAGE = "rebase-message.txt";
+
+/** What `ontoMain` takes: the run's directory, repository, base, gated commit, branch and bot; git; the read of `main`; and the gate, over a base and a commit. */
+export type OntoMainArgs = {
+  dir: string;
+  bareRepo: string;
+  base: string;
+  head: string;
+  branch: string;
+  bot: { name: string; email: string };
+  git: GitRun;
+  mainNow: NonNullable<RunDeps["mainNow"]>;
+  gateAt: (base: string, head: string) => { summary: GateSummary; checks: number };
+};
+
+/**
+ * Put the gated commits on `main` as GitHub has it now, where its workflow files differ from the gated commit's
+ * (SMD-5306; docs, step 7). GitHub reads a new branch against `main` as it is now, so a workflow `main` changed after the
+ * run's base reads as the branch's change, which the runner's App may not make, and the push is refused. The gate
+ * refuses any `.github/` path on the branch, so such a difference is always `main`'s.
+ *
+ * Read `main` (`mainNow`), compare `.github/workflows` at it and at the gated commit (rebase.ts `workflowsEntry`), and,
+ * where they differ, put the commits on it (`rebaseOnto`), point the branch there while it is still at the gated commit,
+ * and gate the new commit with `main` as its base. Returns the new commit, its base and its gate's number of checks, its
+ * record's `head`, `gate` and `rebase` written. Anything short of that returns null and keeps the commit the gate passed,
+ * on the run's base, its branch where it was: a `main` that couldn't be read or compared, or whose workflows are the
+ * commit's, is a note; a conflict, a git failure or a gate the new commit fails is the record's `rebase` too, and GitHub
+ * will refuse that commit's push (live.ts says why). Never throws for `mainNow`'s sake.
+ */
+export async function ontoMain(a: OntoMainArgs): Promise<{ base: string; head: string; checks: number } | null> {
+  const note = (text: string): void => { updateRecord(a.dir, (r) => { r.notes.push(text); }); };
+  let read: Awaited<ReturnType<OntoMainArgs["mainNow"]>>;
+  try {
+    read = await a.mainNow();
+  } catch (e) {
+    read = { ok: false, detail: `the read threw: ${String((e as Error)?.message ?? e)}` };
+  }
+  if (!read.ok) {
+    note(`main as GitHub has it couldn't be read, so the gated commit is kept on the run's base: ${trunc(maskTokens(read.detail))}`);
+    return null;
+  }
+  // Read but not kept as its ref (github.ts fetchMain's `kept: false`): this step goes on as before the ref, and a person
+  // reads why in the record, since a round's gate proves its main by that ref (SMD-5327 PR 2b review pass 8).
+  if (read.kept === false) note(`main as GitHub has it was read but not kept in the bare repository, which this run doesn't need and a rework round's gate does: ${trunc(maskTokens(read.detail ?? "no detail given"))}`);
+  const onto = read.sha;
+  if (!OBJECT_ID.test(onto)) {
+    note(`main as GitHub has it was read as no commit id, so the gated commit is kept on the run's base`);
+    return null;
+  }
+  if (onto === a.base) return null;
+  const from = a.head;
+  const mine = workflowsEntry(a.git, a.bareRepo, from);
+  const theirs = workflowsEntry(a.git, a.bareRepo, onto);
+  if ("problem" in mine || "problem" in theirs) {
+    const problem = "problem" in mine ? mine.problem : "problem" in theirs ? theirs.problem : "";
+    note(`main on GitHub at ${onto} couldn't be compared with the gated commit, so the gated commit is kept on the run's base: ${trunc(problem)}`);
+    return null;
+  }
+  if (mine.entry === theirs.entry) {
+    note(`main on GitHub is at ${onto}, with the gated commit's workflow files, so the gated commit is kept on the run's base`);
+    return null;
+  }
+  const changed = `main on GitHub at ${onto} changed a workflow file since the run's base`;
+  const rb = rebaseOnto(a.git, a.bareRepo, { base: a.base, head: from, onto, bot: a.bot, scratch: join(a.dir, REBASE_MESSAGE) });
+  if (!rb.ok) {
+    updateRecord(a.dir, (r) => {
+      r.rebase = rb.conflict !== null ? { onto, from, outcome: "conflict", at: rb.conflict } : { onto, from, outcome: "failed" };
+      r.notes.push(`${changed}, but the gated commits couldn't be put on it (${trunc(rb.problem)}): the gated commit is kept, and GitHub will refuse its push`);
+    });
+    return null;
+  }
+  // The branch moves to the new commit only while it is still at the gated one, plainly, as every ref the runner sets.
+  const ref = refOf(a.branch);
+  const set = a.git(["-C", a.bareRepo, "update-ref", "--no-deref", ref, rb.head, from]);
+  if (set.code !== 0) {
+    updateRecord(a.dir, (r) => {
+      r.rebase = { onto, from, outcome: "failed", head: rb.head };
+      r.notes.push(`${changed}; the commits were put on it as ${rb.head}, but ${ref} couldn't be moved there (${trunc(set.stderr)}): the gated commit is kept, and GitHub will refuse its push`);
+    });
+    return null;
+  }
+  // The record names the commit the gate reads before it reads it, as for the first gate.
+  updateRecord(a.dir, (r) => { r.head = rb.head; });
+  const g = a.gateAt(onto, rb.head);
+  if (!g.summary.pass) {
+    const back = a.git(["-C", a.bareRepo, "update-ref", "--no-deref", ref, from, rb.head]);
+    updateRecord(a.dir, (r) => {
+      r.head = from;
+      r.rebase = { onto, from, outcome: "gate-failed", head: rb.head, failed: g.summary.failed };
+      r.notes.push(`${changed}; the commits put on it as ${rb.head} failed the gate (${g.summary.failed.join(", ")}): the gated commit is kept, and GitHub will refuse its push${back.code === 0 ? "" : `; ${ref} couldn't be moved back to it (${trunc(back.stderr)}), so it names ${rb.head}`}`);
+    });
+    return null;
+  }
+  updateRecord(a.dir, (r) => {
+    r.gate = g.summary;
+    r.rebase = { onto, from, outcome: "rebased", head: rb.head };
+    r.notes.push(`${changed}: the gated commits were put on it as ${rb.head}, and the gate passed on them (${g.checks} checks)`);
+  });
+  return { base: onto, head: rb.head, checks: g.checks };
 }
 
 /**
@@ -369,8 +508,16 @@ const FORMAT_CHARS = /\p{Cf}/gu;
  * another word. Single-character classes, so nothing backtracks past linear time.
  */
 const CODE_LEAD = /^[\s>*_`#|+\-]*(?:\d{1,4}[.)][\s*_`]*)?$/;
-/** What follows the code on an answer: the finding's label (`F` and its number), markdown allowed around it, a colon and the answer. */
-const ANSWER_TAIL = /^[*_`]*\s+[*_`]*F(\d{1,4})[*_`]*\s*:(.*)$/i;
+/**
+ * What follows the code on an answer: the label (`F` and its number, or a rework round's `R` and its number, SMD-5327
+ * PR 2b), markdown allowed around it, a colon and the answer. One label alone, so an answer by another is no answer.
+ */
+const ANSWER_TAILS: Record<AnswerLabel, RegExp> = {
+  F: /^[*_`]*\s+[*_`]*F(\d{1,4})[*_`]*\s*:(.*)$/i,
+  R: /^[*_`]*\s+[*_`]*R(\d{1,4})[*_`]*\s*:(.*)$/i,
+};
+/** The labels an answer is read by: a first run's findings (`F`), a rework round's feedback items (`R`). */
+export type AnswerLabel = "F" | "R";
 /** What follows the code on a new problem: `new`, markdown allowed around it, a colon and the problem. */
 const NEW_TAIL = /^[*_`]*\s+[*_`]*new[*_`]*\s*:(.*)$/i;
 /** What follows the code on a first read's finding: `finding`, markdown allowed around it, a colon and the finding (SMD-5130). */
@@ -429,26 +576,34 @@ function openedWith(lead: string): string {
  * - `answered` says which findings had any answer: the run takes the resume only when every finding has one.
  * - `<code> new: ...` lists a new problem (`added`), but for an empty one or one saying there is none. An answer to a
  *   label past the last finding is listed as one too (`F<n>: ...`), so nothing the read says of the changes is lost.
+ * - `label` is the one answers are read by: `F` for a first run's findings, `R` for a rework round's feedback items
+ *   (SMD-5327 PR 2b, brief.ts buildRoundReviewBrief). A line answering by the other label is no answer. With `R`, an
+ *   answer to an item past the last one is not listed as a new problem: it answers feedback the maintainer never
+ *   gave, so it must not resume the worker (`roundResumeFindings`; review pass 1). New problems come by `new:`.
+ * - `stray` keeps those answers past the last item, `R<n>: ...` each, so the round's record and its PR comment can show
+ *   what the review said of them (PR 2c, SMD-5328; review pass 2); `roundResumeFindings` doesn't read it. With `F` it
+ *   is always empty, its answers past the last finding being in `added` as before.
  */
-export function parseSecondReview(report: string, count: number, code: string): { addressed: boolean[]; answered: boolean[]; answers: string[]; added: string[] } {
+export function parseSecondReview(report: string, count: number, code: string, label: AnswerLabel = "F"): { addressed: boolean[]; answered: boolean[]; answers: string[]; added: string[]; stray: string[] } {
   const yes = new Set<number>();
   const no = new Set<number>();
   const answers: string[][] = Array.from({ length: count }, () => []);
   const added: string[] = [];
-  if (code === "") return { addressed: [], answered: [], answers: [], added: [] };
+  const stray: string[] = [];
+  if (code === "") return { addressed: [], answered: [], answers: [], added: [], stray: [] };
   for (const raw of report.split(LINE_END)) {
     const line = raw.replace(FORMAT_CHARS, "").trimEnd();
     const at = line.indexOf(code);
     if (at < 0 || !CODE_LEAD.test(line.slice(0, at))) continue;
     const opened = openedWith(line.slice(0, at));
     const after = line.slice(at + code.length);
-    const t = ANSWER_TAIL.exec(after);
+    const t = ANSWER_TAILS[label].exec(after);
     const n = t ? Number(t[1]) : 0;
     if (t && n >= 1) {
       const answer = unwrapped(opened, t[2]!);
       const bare = bareOf(answer);
       if (bare === "") continue;
-      if (n > count) added.push(`F${n}: ${answer}`);
+      if (n > count) (label === "F" ? added : stray).push(`${label}${n}: ${answer}`);
       else if (BARE_ADDRESSED.test(bare)) yes.add(n);
       else {
         no.add(n);
@@ -469,7 +624,33 @@ export function parseSecondReview(report: string, count: number, code: string): 
     answered: numbers.map((n) => yes.has(n) || no.has(n)),
     answers: answers.map((r) => r.join("; ")),
     added,
+    stray,
   };
+}
+
+/**
+ * The findings a rework round's review leaves for the worker's one resume (SMD-5327 PR 2b; the maintainer's call,
+ * 2026-12-17): each feedback item the review answered open, or left unanswered, with the maintainer's words and the
+ * review's, and each new problem it listed. `parsed` is `parseSecondReview` of the review's report, read with the label
+ * `R` over `items`. One finding a line (the resume brief lists them so, and the second read labels them F1, F2 …), so an
+ * item's text is folded onto one line. The text is the one the brief carries (brief.ts `feedbackModelText`, built from
+ * GitHub's `bodyHTML`; SMD-5327 PR 2b-2), never the Markdown: brief.ts `feedbackProblem` has refused an item it can't
+ * build. None when every item was addressed and nothing new was found.
+ *
+ * The caller first checks the review produced a report: its answer code on some line. A review that took its way out,
+ * or wrote no report, reads here as every item unanswered and would resume the worker on all of them, where a first
+ * run sends a review with no report to a person (review pass 1).
+ */
+export function roundResumeFindings(parsed: ReturnType<typeof parseSecondReview>, items: FeedbackItem[]): string[] {
+  const line = (t: string): string => t.replace(/\s+/g, " ").trim();
+  // The file as GitHub gives it, never changed (review pass 9): feedbackProblem has refused one with a line break.
+  const where = (item: FeedbackItem): string => (item.kind === "line" ? ` on ${item.path ?? "a file not given"}${typeof item.line === "number" ? ` line ${item.line}` : ""}` : "");
+  const open = items.flatMap((item, i) => {
+    if (parsed.addressed[i] === true) return [];
+    const said = parsed.answered[i] === true ? `the review's answer: ${line(parsed.answers[i] ?? "")}` : "the review left it unanswered";
+    return [`R${i + 1} (the maintainer's ${item.kind === "comment" ? "comment" : item.kind === "review" ? "review" : "line comment"}${where(item)}): ${line(feedbackModelText(item))} — ${said}`];
+  });
+  return [...open, ...parsed.added.map((a) => `a new problem the review found: ${line(a)}`)];
 }
 
 /** A fresh answer code for one second read: `R` and ten hex digits, made by the runner after the resumed worker ended. */
@@ -661,6 +842,17 @@ function removeWorkTreesOrThrow(dir: string, timeoutMs: number): string | null {
 }
 
 /**
+ * The Claude Code version and the model a session's start event named, as its record entry keeps them (record.ts
+ * `claudeCode`, SMD-5250): each shown as text, capped, a value that isn't a string written as JSON (a missing one as
+ * `undefined`). Null when the session never started (no start event).
+ */
+export function claudeCodeOf(init: SessionOutcome["init"]): { version: string; model: string } | null {
+  if (init === null) return null;
+  const text = (v: unknown): string => shownText(typeof v === "string" ? v : JSON.stringify(v) ?? String(v), CLAUDE_CODE_CAP);
+  return { version: text(init.version), model: text(init.model) };
+}
+
+/**
  * Writes a session of `role` as started (record.ts `SESSION_UNENDED`) before it starts, so a run that stops during it
  * leaves a record saying so: the day's spend then counts its role at no less than its ceiling (gates.ts `runSpend`).
  * Throws as updateRecord does, and then the session never starts.
@@ -687,6 +879,7 @@ function recordSession(dir: string, role: "worker" | "review", out: SessionOutco
   updateRecord(dir, (r) => {
     const entry: SessionCost = { role, turns, costUsd, ended };
     if (out.refused.length) entry.refusedEdits = out.refused.length;
+    entry.claudeCode = claudeCodeOf(out.init);
     let started = r.sessions.length - 1;
     while (started >= 0 && !(r.sessions[started].role === role && r.sessions[started].ended === SESSION_UNENDED)) started--;
     if (started >= 0) r.sessions[started] = entry;
@@ -841,7 +1034,8 @@ export async function run(input: RunInput): Promise<RunResult> {
   const branch = branchFor(ticket.identifier, ticket.title);
   const runName = runId(deps.now());
   // The ceilings its sessions get, kept so the day's count and a report read the run by its own limits (SMD-4963).
-  startRecord(state, { run: runName, ticket: ticket.identifier, base, branch, ceilings: { workerUsd: limits.workerBudgetUsd, reviewUsd: limits.reviewBudgetUsd } });
+  // And what it runs on, so runs on another install or Claude Code can be told apart (SMD-5250).
+  startRecord(state, { run: runName, ticket: ticket.identifier, base, branch, ceilings: { workerUsd: limits.workerBudgetUsd, reviewUsd: limits.reviewBudgetUsd }, ...(input.runner ? { runner: input.runner } : {}) });
   const dir = runDir(state, runName);
   // The claim the run works under, so a later step (a retried publish, step 0's reconcile) finds it from the record.
   if (input.claimId !== null) updateRecord(dir, (r) => { r.claimId = input.claimId; });
@@ -851,7 +1045,10 @@ export async function run(input: RunInput): Promise<RunResult> {
     const record = updateRecord(dir, (r) => {
       r.step = step;
       r.outcome = outcome;
-      if (outcome !== null) r.endedAt = deps.now().toISOString();
+      const at = deps.now().toISOString();
+      if (outcome !== null) r.endedAt = at;
+      // The run's own work ends here whatever follows (a publish, and its PR's end days on): a report's time (SMD-4091).
+      r.workEndedAt = at;
       if (note) r.notes.push(note);
     });
     // A tree left behind (a directory the agent or the install locked) is said, not thrown: the run's outcome stands.
@@ -879,10 +1076,15 @@ export async function run(input: RunInput): Promise<RunResult> {
   // Step 5 — work: the worker session in the clone, with the brief. Its bundle goes to the worker's temp directory.
   updateRecord(dir, (r) => { r.step = "work"; });
   const bundlePath = join(deps.workerTmp, "branch.bundle");
+  // The worker's checkpoint after each commit (SMD-5313): beside the done bundle, never in its place, so a way out
+  // (no done bundle) still reads as one.
+  const checkpointPath = join(deps.workerTmp, "checkpoint.bundle");
   const claimForBrief = input.claimId ?? "(none yet — a local run; the claim is cut 2c)";
-  const workerBrief = buildBrief({ ticket, clonePath: clone, branch, base, claimId: claimForBrief, bundlePath, installed });
+  // The worker's limits, built once: its brief names them and its session is started with them (SMD-5313).
+  const workerLimits = { timeMs: limits.workerMs, turns: limits.maxTurns, budgetUsd: limits.workerBudgetUsd };
+  const workerBrief = buildBrief({ ticket, clonePath: clone, branch, base, claimId: claimForBrief, bundlePath, installed, ...(input.neighbours ? { neighbours: input.neighbours } : {}), pacing: { limits: workerLimits, checkpointPath } });
   startSession(dir, "worker");
-  const w = await deps.runWorker({ root: clone, prompt: workerBrief, maxBudgetUsd: limits.workerBudgetUsd, timeLimitMs: limits.workerMs });
+  const w = await deps.runWorker({ root: clone, prompt: workerBrief, maxBudgetUsd: workerLimits.budgetUsd, timeLimitMs: workerLimits.timeMs, maxTurns: workerLimits.turns });
   const wEnd = recordSession(dir, "worker", w, null);
   // The API not answering before the worker made any tool call is the environment's: Anthropic did not answer before
   // the work started (docs, "On a failure"), so the label is kept for a later run. An API error that refused this
@@ -939,7 +1141,7 @@ export async function run(input: RunInput): Promise<RunResult> {
   const reviewBrief = buildReviewBrief({ ticket, diff: diff1.text, reviewCheckout: review, code: reviewCode });
   const reviewStarted = deps.now().getTime();
   startSession(dir, "review");
-  const rev = await deps.runReview({ root: review, prompt: reviewBrief, maxBudgetUsd: limits.reviewBudgetUsd, timeLimitMs: limits.reviewMs });
+  const rev = await deps.runReview({ root: review, prompt: reviewBrief, maxBudgetUsd: limits.reviewBudgetUsd, timeLimitMs: limits.reviewMs, maxTurns: limits.maxTurns });
   const firstReadMs = deps.now().getTime() - reviewStarted;
   const revEnd = recordSession(dir, "review", rev, null);
   // Only a review that finished has findings. An error result's text is the API's or Claude Code's, not the review's
@@ -981,13 +1183,14 @@ export async function run(input: RunInput): Promise<RunResult> {
   const unread = reviewSessionId === null ? "the review session gave no id to resume it by" : room.ok ? null : room.why;
   if (decision.resume && sessionId !== null && reviewSessionId !== null && unread === null) {
     updateRecord(dir, (r) => { r.notes.push(`review: ${findings.length} finding(s); resuming the worker to address them ($${decision.budgetUsd.toFixed(2)} left)`); });
-    const resumeBrief = buildResumeBrief({ findings, branch, bundlePath });
+    const resumeLimits = { timeMs: limits.resumeMs, turns: limits.maxTurns, budgetUsd: decision.budgetUsd };
+    const resumeBrief = buildResumeBrief({ findings, branch, bundlePath, limits: resumeLimits, checkpointPath });
     // Clear the first run's bundle so the resume must write a fresh one: a resume that writes none (e.g. it takes the
     // way out) is then said to have written none (takeResume), instead of the stale bundle being read as a resume that
     // made no new commit.
     rmSync(bundlePath, { force: true });
     startSession(dir, "worker");
-    const r2 = await deps.runWorker({ root: clone, prompt: resumeBrief, maxBudgetUsd: decision.budgetUsd, timeLimitMs: limits.resumeMs, resume: sessionId });
+    const r2 = await deps.runWorker({ root: clone, prompt: resumeBrief, maxBudgetUsd: resumeLimits.budgetUsd, timeLimitMs: resumeLimits.timeMs, maxTurns: resumeLimits.turns, resume: sessionId });
     const r2End = recordSession(dir, "worker", r2, num(w.result?.totalCostUsd));
     const take: ResumeTake = r2End.kind === "finished" ? takeResume({ dir, bundlePath, bareRepo, branch, base, head, sizeCapBytes, git }) : { takeable: false, why: `the resumed worker ${r2End.why}`, kind: "not-taken" };
     if (take.takeable) {
@@ -1004,7 +1207,7 @@ export async function run(input: RunInput): Promise<RunResult> {
         // The answer code is made now, after the resumed worker ended: nothing it wrote can hold it.
         const code = answerCode();
         startSession(dir, "review");
-        const rev2 = await deps.runReview({ root: review, prompt: buildSecondReviewBrief({ findings, diff: own.ok ? own.text : "", code }), maxBudgetUsd: room.budgetUsd, timeLimitMs: room.timeMs, resume: reviewSessionId });
+        const rev2 = await deps.runReview({ root: review, prompt: buildSecondReviewBrief({ findings, diff: own.ok ? own.text : "", code }), maxBudgetUsd: room.budgetUsd, timeLimitMs: room.timeMs, maxTurns: limits.maxTurns, resume: reviewSessionId });
         const rev2End = recordSession(dir, "review", rev2, num(rev.result?.totalCostUsd));
         if (rev2End.kind !== "finished") refused = `the review's second read did not finish (the review session ${rev2End.why})`;
         else {
@@ -1055,13 +1258,30 @@ export async function run(input: RunInput): Promise<RunResult> {
   }
   // The review's own findings, each addressed only as its second read said, an open one with that read's answer
   // (`not a finding` included, so a person sees it); then the second read's new ones, open; and an unparsed report's
-  // text, and any coded line in neither form, open, so a person reads what the review said (SMD-5130).
+  // text, and any coded line in neither form, open, so a person reads what the review said (SMD-5130). The review's
+  // words have this host's paths, its names and the user name replaced here, before the runner's own words frame them:
+  // a name that is one of those words (`review`, `runner`) would garble the framing, so the PR body gives these the
+  // paths alone (SMD-5247 review pass 4, SMD-5270).
+  const bodyPaths = [...hostPathList([[dir, "<run>"]], realOrNull), ...deps.hostPaths];
+  const theirs = (t: string): string => scrubNames(scrubHost(t, bodyPaths), deps.hostUser, deps.hostNames);
   const reviewFindings = [
-    ...findings.map((summary, i) => ({ summary: !addressed[i] && answers[i] ? `${summary} (the review's second read answered: ${answers[i]})` : summary, fixed: addressed[i] === true })),
-    ...added.map((summary) => ({ summary, fixed: false })),
-    ...(unparsed !== null && unparsed !== "" ? [{ summary: `The review's report, which the runner couldn't read as findings (no line in the form its brief asks for):\n${unparsed}`, fixed: false }] : []),
-    ...unreadLines.map((line) => ({ summary: `A line of the review's report the runner couldn't read as a finding: ${line}`, fixed: false })),
+    ...findings.map((summary, i) => ({ summary: !addressed[i] && answers[i] ? `${theirs(summary)} (the review's second read answered: ${theirs(answers[i])})` : theirs(summary), fixed: addressed[i] === true })),
+    ...added.map((summary) => ({ summary: theirs(summary), fixed: false })),
+    ...(unparsed !== null && unparsed !== "" ? [{ summary: `The review's report, which the runner couldn't read as findings (no line in the form its brief asks for):\n${theirs(unparsed)}`, fixed: false }] : []),
+    ...unreadLines.map((line) => ({ summary: `A line of the review's report the runner couldn't read as a finding: ${theirs(line)}`, fixed: false })),
   ];
+  // The review and the worker's checks as counts, for a report of the run (SMD-4091): kept before the gate, so a run the
+  // gate fails has them too. No text of a finding or a command: both are model text.
+  const reviewCounts: ReviewCounts = {
+    read: !reviewed ? "unfinished" : reviewUnread ?? (reading?.kind === "findings" ? "findings" : "none"),
+    findings: findings.length,
+    addressed: addressed.filter(Boolean).length,
+    added: added.length,
+    open: reviewFindings.filter((f) => !f.fixed).length,
+    resume: resumeKind,
+  };
+  const checkCounts = { ran: checks.length, passed: checks.filter((c) => c.ok === true).length, failed: checks.filter((c) => c.ok === false).length, unended: checks.filter((c) => c.ok === null).length };
+  updateRecord(dir, (r) => { r.review = reviewCounts; r.checks = checkCounts; });
   // The branch in the bare repository, which the hand-back names, is the commit the gate reads: set here, once, as a
   // plain ref, never through a symbolic ref (no session can write the bare repository; a crash or a bug could leave one).
   const set = git(["-C", bareRepo, "update-ref", "--no-deref", refOf(branch), head]);
@@ -1072,50 +1292,63 @@ export async function run(input: RunInput): Promise<RunResult> {
 
   // Step 7 — gate: on the imported commit, with the runner's own tools; nothing in it comes from the branch. The commit
   // is recorded before the gate reads it, so a record at step gate always names what was gated.
-  const gated = head;
-  updateRecord(dir, (r) => { r.step = "gate"; r.head = gated; });
-  const result = gate({
+  const firstGated = head;
+  updateRecord(dir, (r) => { r.step = "gate"; r.head = firstGated; });
+  // The gate on a commit over a base: the run's own first, and again on the commits put on `main` (SMD-5306).
+  const gateAt = (onBase: string, commit: string) => gate({
     bareRepo,
-    base,
-    branch: gated,
+    base: onBase,
+    branch: commit,
     bot,
     ticket: { identifier: ticket.identifier, verify: ticket.verify },
     workerReport,
     reviewFindings,
     sizeCapBytes,
-    hostPaths: [...hostPathList([[dir, "<run>"]], realOrNull), ...deps.hostPaths],
+    hostPaths: bodyPaths,
+    hostNames: deps.hostNames,
     deps: { git, commitlint: deps.commitlint, scanSecrets: deps.scanSecrets },
   });
-  const summary: GateSummary = { pass: result.pass, failed: result.checks.filter((c) => !c.pass).map((c) => c.name), ciCheckFiles: result.ciCheckFiles };
-  // Where a host path was found, for the person the run goes to (SMD-5199): the commit, and its message or the file of
-  // the added line, with the path's placeholder, never the path.
+  const summaryOf = (g: ReturnType<typeof gate>): GateSummary => ({ pass: g.pass, failed: g.checks.filter((c) => !c.pass).map((c) => c.name), ciCheckFiles: g.ciCheckFiles });
+  const result = gateAt(base, firstGated);
+  const summary = summaryOf(result);
+  // Where a host path or name was found, for the person the run goes to (SMD-5199, SMD-5270): the commit, and its
+  // message or the file of the added line, with the path's placeholder or `<host>`, never the path or the name.
   const pathsFound = result.checks.find((c) => c.name === HOST_PATH_CHECK && !c.pass);
-  updateRecord(dir, (r) => { r.gate = summary; if (pathsFound) r.notes.push(`the gate found this host's paths: ${pathsFound.detail}`); });
+  updateRecord(dir, (r) => { r.gate = summary; if (pathsFound) r.notes.push(`the gate found this host's paths or names: ${pathsFound.detail}`); });
   if (!result.pass) return finish("gate", "work-failure", `the gate failed: ${summary.failed.join(", ")}`, false);
+
+  // `main` as GitHub has it now (SMD-5306): where its workflow files differ from the gated commit's, GitHub would refuse
+  // the push, so the commits are put on it and gated again, before the suites, which then run on what is published.
+  // Anything short of that keeps the commit the gate passed, on the run's base.
+  const moved = deps.mainNow ? await ontoMain({ dir, bareRepo, base, head: firstGated, branch, bot, git, mainNow: deps.mainNow, gateAt: (b, h) => { const g = gateAt(b, h); return { summary: summaryOf(g), checks: g.checks.length }; } }) : null;
+  const gated = moved?.head ?? firstGated;
+  const gatedBase = moved?.base ?? base;
+  const passedChecks = moved?.checks ?? result.checks.length;
 
   // The runner's own suites (SMD-4998): those the worker's sandbox can't run (a stub server on 127.0.0.1), in containers
   // with no network, on the gated commit. Their results go into the PR body; none of them stops the publish.
-  const suites = await containerSuites(dir, base, gated, branch, input, deps);
+  const suites = await containerSuites(dir, gatedBase, gated, branch, input, deps);
   updateRecord(dir, (r) => { r.suites = suites.kind === "ran" ? { kind: "ran", results: suites.results.map(({ suite, ok, ms, note }) => ({ suite, ok, ms, note })) } : suites; });
 
   // The gate passed. The run stops here: the commit is in the bare repository on the branch, and publishing it (→
   // "published") is the caller's (live.ts).
-  const passed = finish("gate", null, `the gate passed (${result.checks.length} checks) on ${gated}; the branch is in the bare repository.`, true);
+  const passed = finish("gate", null, `the gate passed (${passedChecks} checks) on ${gated}; the branch is in the bare repository.`, true);
   // The diff's stat for the PR body, taken with the runner's own git as every diff is (no external diff, no textconv,
   // renames read as a delete and an add, as the gate reads them). The commit is within the runner's bounds by now, so
   // its stat is too. A stat that can't be taken leaves the body without one, which is no reason to stop a publish.
-  const stat = git(["-C", bareRepo, "diff", "--stat=200", "--no-renames", "--no-ext-diff", "--no-textconv", base, gated]);
+  const stat = git(["-C", bareRepo, "diff", "--stat=200", "--no-renames", "--no-ext-diff", "--no-textconv", gatedBase, gated]);
   const diffStat = stat.code === 0 ? stat.stdout : "";
   return {
     ...passed,
     publishable: {
       head: gated,
+      base: gatedBase,
       workerReport,
       resume: resumeKind,
       resumeReport,
       diffStat,
       openFindings: reviewFindings.filter((f) => !f.fixed).map((f) => f.summary),
-      addressed: findings.filter((_, i) => addressed[i]),
+      addressed: findings.filter((_, i) => addressed[i]).map(theirs),
       installed,
       checks: checks.slice(-CHECKS_CAP),
       checksOmitted: Math.max(0, checks.length - CHECKS_CAP),

@@ -5,10 +5,10 @@
 // tools.json from this for deploy/smoke.sh (bash, no bun in the deploy job), and
 // check-consistency.ts round-trips the two so they cannot drift.
 
-import type { Scope } from "./auth.ts";
+import type { ClientScope, Scope } from "./auth.ts";
 
-/** A tool's scope is a key's scope: one literal union, so a fourth scope is added once (tenth review pass). */
-export type ToolScope = Scope;
+/** A tool's scope is a caller's key scope (auth.ts ClientScope): one literal union, so a new caller's scope is added once (tenth review pass); a service's scope names no tool (SMD-5499). */
+export type ToolScope = ClientScope;
 
 export interface ToolEntry {
   readonly name: string;
@@ -57,8 +57,19 @@ export const TOOLS = [
   { name: "list_items", scope: "read" },
   // Deliverables (SMD-1715 PR 2, migration 134): the read is any key's; the writers below a write key's alone, as 134 refuses any other.
   { name: "deliverable_history", scope: "read" },
+  // Ticket approvals (SMD-5000 PR 1b, migration 174): the read is any key's; the writers below a write key's alone, as 174 refuses any other.
+  { name: "ticket_approvals", scope: "read" },
+  // Ticket text provenance (SMD-5001 PR 2, migration 176): the read is any key's; the writers below a write key's alone, as 176 refuses any other.
+  { name: "ticket_text_provenance", scope: "read" },
   // The validity read (SMD-3887 PR 2b, migration 149): a thought's state on three axes, labels only.
   { name: "validity", scope: "read" },
+  // The revalidation read (SMD-3900 PR 1): ids at the versions a client read them, moved or not, fit to act on or why not.
+  { name: "revalidate", scope: "read" },
+  // Support records (SMD-3896 PR 2, migration 173): a thought's support and its dependents, one level deep.
+  { name: "thought_support", scope: "read" },
+  { name: "thought_dependents", scope: "read" },
+  // What correcting a thought touches (SMD-3897 PR 2, migration 177): every recorded dependency, walked down and paged.
+  { name: "thought_impact", scope: "read" },
   // The agenda (SMD-3669, migration 123): a read over every kind of open item, ranked by effective priority.
   { name: "agenda", scope: "read" },
   // plan_context (SMD-2684): what the brain holds for a request, in one read — knowledge, board, tools and gaps.
@@ -67,6 +78,14 @@ export const TOOLS = [
   { name: "thread", scope: "read" },
   // Judged relations (SMD-2726; SMD-3306 PR 7a-2b).
   { name: "relations", scope: "read" },
+  // SMD-2993 PR 1: the entity graph, read — a thought's entities, and an entity with its thoughts and neighbours.
+  { name: "thought_entities", scope: "read" },
+  { name: "entity", scope: "read" },
+  // SMD-2993 PR 2: the entity listing (by type, by name, the most recently seen or the most mentioned) and its counts.
+  { name: "list_entities", scope: "read" },
+  { name: "entity_counts", scope: "read" },
+  // SMD-2993 PR 3: the bounded path between two entities.
+  { name: "entity_path", scope: "read" },
   { name: "capture_thought", scope: "capture" },
   // A capture-only key states a priority on a thought it captured (decision 10, migration 116), and 116 refuses it any other.
   { name: "set_priority", scope: "capture" },
@@ -99,7 +118,13 @@ export const TOOLS = [
   { name: "review_priority_finding", scope: "write" },
   { name: "capture_deliverable", scope: "write" },
   { name: "verify_deliverable", scope: "write" },
+  { name: "approve_ticket", scope: "write" },
+  { name: "withdraw_ticket_approval", scope: "write" },
+  { name: "record_ticket_text", scope: "write" },
+  { name: "withdraw_ticket_text", scope: "write" },
   { name: "review_supersession_proposal", scope: "write" },
+  // SMD-4446 PR 3b-2 (migration 171): a reviewer's decision on a settled part, open to any write key as a proposal's is.
+  { name: "review_settled_part", scope: "write" },
   { name: "retry_failed", scope: "write" },
   { name: "release_stale_leases", scope: "write" },
   { name: "run_worker", scope: "write" },
@@ -122,8 +147,11 @@ export const UNLOCKS: Readonly<Record<Scope, readonly ToolScope[]>> = {
   read: ["read"],
   capture: ["capture"],
   write: ["read", "capture", "write"],
-  // A forwarder's key reaches no tool (SMD-2284); no server admits it as a caller.
+  // A service's key reaches no tool: a forwarder's (SMD-2284), n8n's run key and the coordinator's (SMD-5499); no
+  // server admits one as a caller.
   forward: [],
+  run: [],
+  coordinate: [],
 };
 
 const SCOPE_OF: ReadonlyMap<ToolName, ToolScope> = new Map(TOOLS.map((t) => [t.name, t.scope]));

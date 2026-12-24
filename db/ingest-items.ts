@@ -18,7 +18,8 @@
  * left for reembed.ts — is the pipeline's, unchanged.
  *
  * What a line is: a JSON object with exactly the keys `Ingested` names for an
- * item — `identity {system, key}`, `scope`, `canonical {form, mediaType}`,
+ * item, less `derived` and `keepLinks` (an adapter's own word for a partial
+ * view, SMD-5218) — `identity {system, key}`, `scope`, `canonical {form, mediaType}`,
  * `text`, `links`, `mentions`, `facets`, and optionally `createdAt`,
  * `watermark {key, value, asOf?}` and `priority {scale, value, due?}` (`null`
  * for any of them is absent — what a Python emitter writes for None). A
@@ -60,7 +61,7 @@ import { commandLine } from "./cli.ts";
 import { ENTITY_TYPES } from "../server-portable/entities.ts";
 import { dueInstant, isPriorityScale, PRIORITY_SCALES } from "../server-portable/priority-scale.ts";
 
-/** The keys a line may carry — `Ingested`'s, less `derived`. */
+/** The keys a line may carry — `Ingested`'s, less `derived` and `keepLinks` (a line states its whole set of links). */
 export const ITEM_KEYS = ["identity", "scope", "canonical", "text", "links", "mentions", "facets", "createdAt", "watermark", "priority"] as const;
 /** The keys a line must carry. */
 export const REQUIRED_KEYS = ["identity", "scope", "canonical", "text", "links", "mentions", "facets"] as const;
@@ -500,7 +501,7 @@ export const MALFORMED: readonly [label: string, line: string, field: string, re
   ["text not a string", JSON.stringify({ ...SAMPLE_ITEM, text: 42 }), "text", /a string/],
   ["blank text", JSON.stringify({ ...SAMPLE_ITEM, text: "  \n" }), "text", /blank/],
   ["links not an array", JSON.stringify({ ...SAMPLE_ITEM, links: {} }), "links", /an array/],
-  ["a relation outside the six", JSON.stringify({ ...SAMPLE_ITEM, links: [{ relation: "mentions", target: "x" }] }), "links[0].relation", /one of references/],
+  ["a relation outside the seven", JSON.stringify({ ...SAMPLE_ITEM, links: [{ relation: "mentions", target: "x" }] }), "links[0].relation", /one of references/],
   ["a link with an extra key", JSON.stringify({ ...SAMPLE_ITEM, links: [{ relation: "references", target: "x", id: 1 }] }), "links[0].id", /not a key of a link/],
   ["a target that is not a string", JSON.stringify({ ...SAMPLE_ITEM, links: [{ relation: "references", target: 7 }] }), "links[0].target", /a string/],
   ["mentions not an array", JSON.stringify({ ...SAMPLE_ITEM, mentions: "PostgreSQL" }), "mentions", /an array/],

@@ -22,7 +22,7 @@ import { movedWords, typesOf, type Moved } from "./stated-status.ts";
 import { PASS_SETTLED_PREFIX, REASON_MAX, snipText } from "./consolidate.ts";
 import { cutByCodePoint, LINE_BREAK, oneLine, UNSHOWN, visibleIn } from "./one-line.ts";
 import { PART_WORDS, PARTS_LISTING_HINT } from "./consolidate-decide.ts";
-import type { ActorStamp, AgendaBlockedAbove, AgendaItem, AuditChange, ClosedTicket, DryRunClaimResult, ListedReviewer, LoggedSearchPage, PriorityAssertion, PriorityItem, PriorityTerm, ProposalSide, ProposalWriter, RelationWord, ReleaseLeasesResult, RetryFailedResult, SupersessionProposal, ThoughtHybridMatch, ThoughtIdPage, ThoughtStats, UnreviewedMark, WorkClaim } from "./store.ts";
+import type { ActorStamp, AgendaBlockedAbove, AgendaItem, AuditChange, ClosedTicket, DryRunClaimResult, ListedReviewer, LoggedSearchPage, OverrideFinding, OverrideMark, PriorityAssertion, PriorityItem, PriorityTerm, ProposalSide, ProposalWriter, RelationWord, ReleaseLeasesResult, RetryFailedResult, SupersessionProposal, ThoughtHybridMatch, ThoughtIdPage, ThoughtStats, UnreviewedMark, WorkClaim } from "./store.ts";
 import { TEXT_PAGE } from "./store.ts";
 import type { ClaimBehind, ClaimStamp, ClaimWaiting, ReviewItem } from "./store.ts";
 import type { AgendaNeighbour, NeighbourClaim, NeighbourRelation, WaitingUnread } from "./store.ts";
@@ -32,7 +32,10 @@ import type { ClaimedNeighboursCode, ClaimedNeighboursResult, NeighboursUnread }
 import type { JobHandle, PublicJob } from "./jobs.ts";
 import { deniedObject, renderBrainInfo, type BrainInfo, type TaskStatusResult } from "./brain-info.ts";
 import { INGESTED_NOTICE, ingestedNotice, SAID_BY, TRUST } from "./core/filter.ts";
-import { parseListCursor, parsePartsCursor, parseProposalCursor, parseRelationsCursor, parseThreadCursor } from "./core/list-cursor.ts";
+import { parseEntitiesCursor, parseEntityCursor, parseListCursor, parsePartsCursor, parseProposalCursor, parseRelationsCursor, parseThoughtEntitiesCursor, parseThreadCursor } from "./core/list-cursor.ts";
+import type { EntityCountsResult, EntityListResult, EntityPathResult, EntityResult, ThoughtEntitiesResult } from "./core/graph.ts";
+import type { EntityNeighbour, EntityPathLink } from "./store.ts";
+import type { ThoughtWindow } from "./store.ts";
 import { judgeKeyText, PASS_KEY_CHARS } from "./pass-key.ts";
 import { adviceFor, type EmbeddingProviderError } from "./core/provider-refusal.ts";
 import { EVIDENCE_LIMITS, failure, META_BYTES_MAX, META_DEPTH_MAX, META_KEYS_MAX, META_SCALAR_KEYS, META_VALUE_MAX, TICKET_META_KEYS_TEXT, ok, refusalValue, type HeldClaim, type Outcome, type Refusal, type RefusalCode } from "./core/refusal.ts";
@@ -46,7 +49,20 @@ import type { DecideItemCloseCode, DecideItemCloseResult, ItemHistoryCode, ItemH
 import type { ItemProposal, OpenItem, OpenItemEvent } from "./open-items.ts";
 import type { CaptureDeliverableCode, CaptureDeliverableResult, CaptureSummary, DeliverableHistoryCode, DeliverableHistoryResult, VerifyDeliverableCode, VerifyDeliverableResult } from "./core/deliverables.ts";
 import type { Deliverable, DeliverableEvent, DeliverableVerification } from "./deliverables.ts";
+import type { ApproveTicketCode, ApproveTicketResult, TicketApprovalsCode, TicketApprovalsResult, WithdrawTicketApprovalCode, WithdrawTicketApprovalResult } from "./core/approvals.ts";
+import type { Approval, TextClass, TextSource } from "./approvals.ts";
+import type { ProvenanceRecord, ProvenanceWriter } from "./text-provenance.ts";
+import type { RecordTicketTextCode, RecordTicketTextResult, TicketTextProvenanceCode, TicketTextProvenanceResult, WithdrawTicketTextCode, WithdrawTicketTextResult } from "./core/text-provenance.ts";
 import type { ValidityCode, ValidityResult } from "./core/validity.ts";
+import type { HitVersion } from "./core/versions.ts";
+import type { LeftOut, ReasonCount } from "./core/eligible-read.ts";
+import type { IneligibleReason } from "./core/eligible.ts";
+import type { RevalidateCode, RevalidateResult, RevalidatedThought } from "./core/revalidate.ts";
+import { reasonWords } from "./core/eligible.ts";
+import type { ThoughtDependentsCode, ThoughtDependentsResult, ThoughtSupportCode, ThoughtSupportResult } from "./core/support.ts";
+import { DEPENDENTS_MAX, type SupportFault, type SupportWrite } from "./support.ts";
+import type { ThoughtImpactCode, ThoughtImpactResult } from "./core/impact.ts";
+import { IMPACT_DEPTH_MAX, IMPACT_WORK_MAX, type ImpactEntry } from "./impact.ts";
 import { MARK_READ_FAILED, type MarkUnread, type ValidityFound, type ValidityPart, type ValidityRecord, type ValidityThought } from "./validity.ts";
 import { closedBySync, TAKEN_OVER, type ClaimLapse, type ClaimWorkCode, type ClaimWorkResult, type SetClaimWaitingCode, type SetClaimWaitingResult, type CapSet, type CapSetCode, type HolderRelease, type HolderReleaseCode, type ListClaimsResult, type ReleaseClaimCode, type ReleaseClaimResult, type RenewClaimCode, type RenewClaimResult } from "./core/claims.ts";
 import type { ListenEndCode, ListenEndOrdered } from "./core/listen.ts";
@@ -61,10 +77,11 @@ import type { SettledMark, SettledShown } from "./core/settled.ts";
 import { PARTS_ON_FETCH } from "./parts-on.ts";
 import type { ChangesResult, ClaimedOn, FetchedThought, PriorityOn, KeywordResult, ListThoughtsResult, PartsResult, PriorityRanking, ProposalsResult, QueryVectorFailed, SearchHit, SearchResult, SearchThoughtsResult, WorkerStatusResult } from "./core/reads.ts";
 import type { PlanContextResult, PlanGap } from "./core/plan.ts";
-import { marksOn, showsFailure, type Markable, type MarkItem } from "./core/marks.ts";
-import type { Captured, Deleted, EvidenceAppended, EvidenceCode, ForgetCode, Forgotten, HeadWindow, KeptKey, ProposalReview, ProposalReviewCode, StampReset, StampResetCode, Updated } from "./core/writes.ts";
+import { marksOn, showsFailure, type Markable, type MarkItem, type Marks } from "./core/marks.ts";
+import type { Captured, Deleted, EvidenceAppended, EvidenceCode, ForgetCode, Forgotten, GroundingReport, HeadWindow, KeptKey, PartReview, PartReviewCode, ProposalReview, ProposalReviewCode, StampReset, StampResetCode, Updated } from "./core/writes.ts";
 import type { Reviewer } from "./proposal-review.ts";
-import { holderOf, PART_GROUP_WORDS, PART_STATUSES, PARTS_LISTING_MISSING, partGroupOf, sideQuote, type PartGroup, type PartQuote, type PartSide, type SettledPart } from "./part-listing.ts";
+import { holderOf, PART_GROUP_WORDS, PART_STATUSES, PARTS_LISTING_MISSING, partGroupOf, sideQuote, type PartGroup, type PartQuote, type PartSide, type PartStatus, type SettledPart } from "./part-listing.ts";
+import { PART_REVIEW_MISSING } from "./part-review.ts";
 import { PROPOSAL_STATUS_WORDS, PROPOSAL_VERDICT_WORDS } from "./store.ts";
 import type { PluginOutcome } from "./plugin-sdk.ts";
 
@@ -100,6 +117,8 @@ const TOKEN = /^[A-Za-z][A-Za-z0-9_-]{0,39}$/;
 const EMBEDDING_ID = /^[@A-Za-z0-9][A-Za-z0-9._:\/@+-]{0,119}@[0-9]{1,6}$/;
 /** A key's name, as a claim's holder: printable, no space, bounded. */
 const HOLDER = /^[!-~]{1,200}$/;
+/** A provenance source's ref in a shape 176 checks: a sha, a pull request (`12`, `owner/repo#12`, owner and repo within GitHub's 39 and 100 characters), a uuid, a ticket key (review pass 3). */
+const SOURCE_REF = /^(?:[0-9a-f]{7,40}|(?:[A-Za-z0-9_.-]{1,39}\/[A-Za-z0-9_.-]{1,100}#)?[1-9][0-9]{0,9}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[A-Z][A-Z0-9]{1,15}-[1-9][0-9]{0,9})$/;
 /**
  * A field named for a time holds a time; one named for a thought or a row holds a uuid; any other string an enum token.
  * The open items' refusals name their thought, item and proposal by its uuid alone (SMD-3785: held to a token, which
@@ -110,6 +129,8 @@ const TIME_KEY = /(?:At|_at)$|^(?:since|oldest|newest|notBefore)$/;
 const ID_KEY = /^(?:id|after|cursor|supersedes|supersededBy|supersedesBefore|supersedesAfter|duplicateOf|fingerprintHeldBy|onto|heldKey|byClientKey|clientKey|thought|item|proposal)$|Ids?$/;
 /** A sha256 in hex, as forget_thought's evidence names the record a thought was ingested as (139): no sentence fits. */
 const SHA256 = /^[0-9a-f]{64}$/;
+/** A thought's content fingerprint as a version carries it (SMD-3900 PR 2): the stored key, which a write outside the brain's functions may leave in capitals. */
+const FINGERPRINT = /^[0-9a-f]{64}$/i;
 
 /**
  * The rule at the chokepoint (review pass 6): every string a picker hands over
@@ -123,7 +144,7 @@ function guard(v: unknown, key = ""): unknown {
   // list_thoughts' cursor (SMD-2995): not a uuid, but held to its own shape, which carries no sentence.
   // list_supersession_proposals' (SMD-3249) likewise: a tag, its selection's tokens and pass key, a confidence, a
   // timestamp's text and a uuid.
-  if (typeof v === "string" && key === "cursor" && v === v.trim() && (parseListCursor(v) || parseProposalCursor(v) || parsePartsCursor(v) || parseThreadCursor(v) || parseRelationsCursor(v))) return v;
+  if (typeof v === "string" && key === "cursor" && v === v.trim() && (parseListCursor(v) || parseProposalCursor(v) || parsePartsCursor(v) || parseThreadCursor(v) || parseRelationsCursor(v) || parseThoughtEntitiesCursor(v) || parseEntityCursor(v) || parseEntitiesCursor(v))) return v;
   // A proposal's pass (SMD-3248): held to pass-key.ts's one rule — one token, no space, so no sentence — the rule the
   // input took it by (review pass 4: a full-shape guard nulled keys the input admitted).
   if (typeof v === "string" && key === "judgeKey") return PASS_KEY_CHARS.test(v) ? v : null;
@@ -136,6 +157,13 @@ function guard(v: unknown, key = ""): unknown {
   // holder is, to printable ASCII with no space, 200 characters at most. An order takes its caller's name as given, so
   // any other name is nulled here; the text has it whole, in quotes.
   if (typeof v === "string" && (key === "orderedBy" || key === "caller")) return HOLDER.test(v) ? v : null;
+  // A provenance source's ref (176, SMD-5001): kept in the shapes 176 itself checks (a commit's sha, a pull request,
+  // a thought's uuid, a ticket key), which carry no sentence; any other ref (a URL, a comment) is nulled, the text
+  // quoting it. A record's writer is a key's name, held as a claim's holder is (review pass 2).
+  if (typeof v === "string" && key === "ref") return SOURCE_REF.test(v) ? v : null;
+  if (typeof v === "string" && key === "writer") return HOLDER.test(v) ? v : null;
+  // The record a source was found outside in: its uuid, which withdraw_ticket_text takes.
+  if (typeof v === "string" && key === "record") return UUID.test(v) ? v : null;
   // A priority item's key (SMD-3664): a uuid, which carries no sentence; a ticket's key is a token already.
   if (typeof v === "string" && key === "key" && UUID.test(v)) return v;
   // A work thread's key (SMD-3306 PR 7a-2a): a ticket's, a pull request's or a version's shape; a phrase's is nulled.
@@ -146,9 +174,37 @@ function guard(v: unknown, key = ""): unknown {
   // record_thought_mentions' source (SMD-3339 PR 2): 162's one lower-case word, which carries no sentence, up to 63
   // characters where a token holds 40; beside the token any field takes, so another tool's `source` keeps its word.
   if (typeof v === "string" && key === "source" && MENTION_SOURCE_RE.test(v)) return v;
+  // A mention's recording pass (SMD-2993 PR 1): an extraction key, held to pass-key.ts's rule — one token, no space,
+  // so no sentence — as the entity read's input took it.
+  if (typeof v === "string" && key === "extractionKey") return PASS_KEY_CHARS.test(v) ? v : null;
+  // entity_path's two ends (SMD-2993 PR 3): entity ids, held as uuids (review pass 1: the token rule, which needs a
+  // leading letter, nulled the 10 ids in 16 that start with a digit); beside the token any field takes, so another
+  // tool's `from` and `to` keep their word — ILLEGAL_TRANSITION's statuses (review pass 2).
+  if (typeof v === "string" && (key === "from" || key === "to")) return UUID.test(v) || TOKEN.test(v) ? v : null;
   // An embedding's id (SMD-4212's little gap): the server's own setting, `<model>@<dim>`, held to no space, so no sentence.
   if (typeof v === "string" && (key === "embeddingId" || key === "measuredOn")) return EMBEDDING_ID.test(v) ? v : null;
   if (typeof v === "string" && key === "identitySha256") return SHA256.test(v) ? v : null;
+  // A result's version (SMD-3900 PR 2): its fingerprint, 64 hex digits in either case, as revalidate takes one.
+  if (typeof v === "string" && key === "fingerprint") return FINGERPRINT.test(v) ? v : null;
+  // Who decided a settled part, in list_settled_parts' value (SMD-4446 PR 3b-2, the maintainer's word of 2026-12-15:
+  // the value gave the time of a part's decision, which a later decision passes back, without who made it or with
+  // what note, both of which were in the text alone). The reviewer's `name` is a key's name, held as a claim's holder
+  // is, to printable ASCII with no space: any other is nulled, and the text has it whole. Only under `reviewer`:
+  // another field named `name` keeps the token's rule.
+  if (key === "reviewer" && v !== null && typeof v === "object" && !Array.isArray(v)) {
+    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, k === "name" && typeof x === "string" ? (HOLDER.test(x) ? x : null) : guard(x, k)]));
+  }
+  // …and the note: a reviewer's words, the one sentence a prose tool's value carries beside the reply's own text.
+  // Held here, whatever a picker hands over, to what the text's `note:` line prints: one line, no control character,
+  // cut at the listing's bound (snipText).
+  if (typeof v === "string" && key === "reviewNote") return snipText(v, PROPOSAL_TEXT_MAX);
+  // A result's valid window (SMD-2011 PR 2a): `from` and `until` times, `closedBy` a thought's uuid. Only under
+  // `window`, and only those three: entity_path's `from` keeps its own rule, and search_thoughts' own `window`
+  // (prefer_current's, 059) its keys' rules.
+  if (key === "window" && v !== null && typeof v === "object" && !Array.isArray(v)) {
+    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, typeof x === "string" && (k === "from" || k === "until") ? (TIME.test(x) ? x : null)
+      : typeof x === "string" && k === "closedBy" ? (UUID.test(x) ? x : null) : guard(x, k)]));
+  }
   if (typeof v === "string") return (TIME_KEY.test(key) ? TIME : ID_KEY.test(key) ? UUID : TOKEN).test(v) ? v : null;
   if (Array.isArray(v)) return v.map((x) => guard(x, key));
   if (v !== null && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, guard(x, k)]));
@@ -248,9 +304,10 @@ const claimedFields = (h: { claimed?: readonly ClaimedOn[] | null; claimedMore?:
  * Compact (review pass 4: a 100-row list's structured value grew from 35 KB to 103 KB, which Claude Code hands the
  * model beside the text): `kind` and `effective` always; `level` whenever stated, None's 0 included; every other field
  * only where it says something — no null, no false, no zero urgency or unblocks — and no `key` on a result's own
- * thought, which is the result's id. Over REST the core's value keeps every field. `unreviewed` (SMD-3671 PR 3), on
- * an item or its level's source, only where one is marked (review pass 1: no null); marks not read are said once, the
- * value's top-level `unreviewedRead: false`, and the items past the read's reach a result's `unreviewedUnchecked`.
+ * thought, which is the result's id. Over REST the core's value keeps every field. `unreviewed` (SMD-3671 PR 3) and
+ * `override` (SMD-5390 PR 2), on an item or its level's source, only where one is marked (review pass 1: no null);
+ * marks not read, one read for both, are said once, the value's top-level `unreviewedRead: false`, and the items past
+ * the read's reach a result's `unreviewedUnchecked`.
  */
 const priorityField = (priority: readonly PriorityOn[] | null | undefined) =>
   Array.isArray(priority) ? priority.map((p) => ({
@@ -260,7 +317,7 @@ const priorityField = (priority: readonly PriorityOn[] | null | undefined) =>
     ...(p.dueAt !== null ? { dueAt: p.dueAt } : {}), ...(p.urgency !== 0 ? { urgency: p.urgency } : {}), ...(p.overdue ? { overdue: true } : {}),
     ...(p.unblocks !== 0 ? { unblocks: p.unblocks } : {}), ...(p.settled ? { settled: true } : {}),
     ...(p.waiting ? { waiting: true, ...(p.notBefore !== null ? { notBefore: p.notBefore } : {}) } : {}),
-    ...unreviewedField(p.unreviewed),
+    ...markFields(p),
   })) : null;
 /**
  * An unreviewed mark as a compact field (SMD-3671 PR 3): `{ unreviewed }` only for a mark present, `{}` for none, not
@@ -270,14 +327,24 @@ const priorityField = (priority: readonly PriorityOn[] | null | undefined) =>
 const unreviewedField = (u: UnreviewedMark | undefined) =>
   u ? { unreviewed: { findingId: u.findingId, statedAt: u.statedAt, days: u.days, level: u.level, windowDays: u.windowDays } } : {};
 /**
+ * An override mark as a compact field (SMD-5390 PR 2), as unreviewedField: `{ override }` only for a mark present. It
+ * selects the finding's id, each differing agent's level, the agents not read where any, the source's level and when
+ * it was found, and leaves the makers out: a key's name rides the text.
+ */
+const overrideField = (o: OverrideMark | undefined) =>
+  o ? { override: { findingId: o.findingId, agents: o.agents.map((a) => ({ level: a.level })), ...(o.agentsUnread ? { agentsUnread: o.agentsUnread } : {}),
+                    source: o.source && { level: o.source.level }, foundAt: o.foundAt } } : {};
+/** An item's two marks as compact fields, each only where present. */
+const markFields = (m: Marks) => ({ ...unreviewedField(m.unreviewed), ...overrideField(m.override) });
+/**
  * A level's sources in the compact value, each with its mark where present (review pass 5: one shape for a priority's
  * and a board ticket's). `all` keeps every source with its level (a priority's, which says where its level came from);
  * otherwise only a marked source, by its item alone (a board line's, whose level is in its terms).
  */
-const sourceFields = (s: { inheritedFrom?: { kind: string; key: string; level: number; hops: number; unreviewed?: UnreviewedMark } | null; fromItem?: { key: string; level: number; unreviewed?: UnreviewedMark } | null }, all: boolean) => ({
-  ...(s.inheritedFrom && (all || s.inheritedFrom.unreviewed)
-    ? { inheritedFrom: { kind: s.inheritedFrom.kind, key: s.inheritedFrom.key, ...(all ? { level: s.inheritedFrom.level, hops: s.inheritedFrom.hops } : {}), ...unreviewedField(s.inheritedFrom.unreviewed) } } : {}),
-  ...(s.fromItem && (all || s.fromItem.unreviewed) ? { fromItem: { key: s.fromItem.key, ...(all ? { level: s.fromItem.level } : {}), ...unreviewedField(s.fromItem.unreviewed) } } : {}),
+const sourceFields = (s: { inheritedFrom?: ({ kind: string; key: string; level: number; hops: number } & Marks) | null; fromItem?: ({ key: string; level: number } & Marks) | null }, all: boolean) => ({
+  ...(s.inheritedFrom && (all || s.inheritedFrom.unreviewed || s.inheritedFrom.override)
+    ? { inheritedFrom: { kind: s.inheritedFrom.kind, key: s.inheritedFrom.key, ...(all ? { level: s.inheritedFrom.level, hops: s.inheritedFrom.hops } : {}), ...markFields(s.inheritedFrom) } } : {}),
+  ...(s.fromItem && (all || s.fromItem.unreviewed || s.fromItem.override) ? { fromItem: { key: s.fromItem.key, ...(all ? { level: s.fromItem.level } : {}), ...markFields(s.fromItem) } } : {}),
 });
 const priorityFields = (h: { priority?: readonly PriorityOn[] | null; priorityMore?: number; priorityNotRead?: number; unreviewedUnchecked?: readonly MarkItem[] }) =>
   ({ priority: priorityField(h.priority), priorityMore: h.priorityMore ?? 0, priorityNotRead: h.priorityNotRead ?? 0, ...uncheckedField(h.unreviewedUnchecked) });
@@ -288,10 +355,10 @@ const priorityCompat = (priority: readonly PriorityOn[] | null | undefined, more
   priority === null ? { priority: null }
   : priority?.length ? { priority: priorityField(priority), ...(more ? { priorityMore: more } : {}), ...(notRead ? { priorityNotRead: notRead } : {}), ...uncheckedField(unchecked) }
   : {};
-/** A page's marks not read once (SMD-3671 PR 3 review pass 1): the value's `unreviewedRead: false`, where a read failed. */
+/** A page's marks not read once (SMD-3671 PR 3 review pass 1): the value's `unreviewedRead: false`, where a read failed, for both marks (SMD-5390 PR 2: one read). */
 const unreviewedReadField = (f: MarkFacts) => (f.failed ? { unreviewedRead: false } : {});
 /** A reply's marks' facts, worked out once and handed to its text and its value (review pass 5); none for a refusal. */
-const factsOfReply = <T,>(o: Outcome<T>, hits: (v: T) => readonly MarkedResult[]): MarkFacts => (o.ok ? markFacts(hitGroups(hits(o.value))) : { marked: false, failed: false });
+const factsOfReply = <T,>(o: Outcome<T>, hits: (v: T) => readonly MarkedResult[]): MarkFacts => (o.ok ? markFacts(hitGroups(hits(o.value))) : { marked: false, overridden: false, failed: false });
 /**
  * A result's judged relations as a typed field (SMD-2726; SMD-3306 PR 7a-2b): each relation's id, word, side, the
  * judge's confidence, when it was last judged and whether it is stale, and the other thought's id, trust, time and
@@ -408,7 +475,139 @@ const settledShownRead = (v: { settled?: unknown; settledMore?: unknown }): { pa
   return parts.every(isSettledShown) ? { parts, more: read.more } : null;
 };
 
-/** search_thoughts: per hit its id, date, scores, the newer thought that supersedes it, why it was demoted, its trust, its moved tickets and its claims; the window prefer_current read. */
+/**
+ * A result's version as the reply reads it (SMD-3900 PR 2): undefined where the value carries none (plan_context's
+ * hits, a REST core older than this MCP server), null where it was not read or is of no version's shape: a
+ * fingerprint of 64 hex digits, a seq that is a whole number from 0 or null, `auditUnread` a boolean, and no seq
+ * beside an unread log. One reading for the line and the field.
+ */
+function versionRead(h: { version?: unknown }): HitVersion | null | undefined {
+  if (h.version === undefined) return undefined;
+  const v = h.version as { fingerprint?: unknown; seq?: unknown; auditUnread?: unknown } | null;
+  if (v === null || typeof v !== "object" || typeof v.fingerprint !== "string" || !FINGERPRINT.test(v.fingerprint) || typeof v.auditUnread !== "boolean") return null;
+  if (v.seq !== null && !(typeof v.seq === "number" && Number.isSafeInteger(v.seq) && v.seq >= 0)) return null;
+  if (v.auditUnread && v.seq !== null) return null;
+  return { fingerprint: v.fingerprint, seq: v.seq, auditUnread: v.auditUnread };
+}
+/** A result's `version` field: only where the value carries one, so plan_context's hits stay as they are. */
+const versionField = (h: { version?: unknown }): { version?: HitVersion | null } => {
+  const r = versionRead(h);
+  return r === undefined ? {} : { version: r };
+};
+/**
+ * A result's `Version:` line: what revalidate takes, the fingerprint whole and the seq; none where the value carries
+ * no version. A seq null is a log with no event, which revalidate compares as held; under an unread log there is no
+ * seq to give.
+ */
+export function versionLine(h: { version?: unknown }): string | null {
+  const r = versionRead(h);
+  if (r === undefined) return null;
+  if (r === null) return "Version: none given (it moved as the page read it, or its version could not be read): revalidate checks it by id alone";
+  if (r.auditUnread) return `Version: fingerprint ${r.fingerprint}, no seq (the audit log could not be read)`;
+  return `Version: fingerprint ${r.fingerprint}, seq ${r.seq === null ? "null (no event in its log)" : r.seq}`;
+}
+
+/**
+ * A result's valid window as the reply reads it (SMD-2011 PR 2a): undefined where the value carries none (plan_context's
+ * hits, a REST core older than this MCP server), null where it was not read or is of no window's shape: `from` and
+ * `until` each a time or null, `closedBy` a uuid or null, and no `closedBy` beside an open window. One reading for the
+ * line and the field.
+ */
+function windowRead(h: { window?: unknown }): ThoughtWindow | null | undefined {
+  if (h.window === undefined) return undefined;
+  const w = h.window as { from?: unknown; until?: unknown; closedBy?: unknown } | null;
+  if (w === null || typeof w !== "object") return null;
+  const time = (x: unknown) => x === null || (typeof x === "string" && TIME.test(x));
+  if (!time(w.from) || !time(w.until) || !(w.closedBy === null || (typeof w.closedBy === "string" && UUID.test(w.closedBy)))) return null;
+  if (w.until === null && w.closedBy !== null) return null;
+  return { from: w.from as string | null, until: w.until as string | null, closedBy: w.closedBy as string | null };
+}
+/** A result's `window` field: only where the value carries one, so plan_context's hits stay as they are. */
+const windowField = (h: { window?: unknown }): { window?: ThoughtWindow | null } => {
+  const r = windowRead(h);
+  return r === undefined ? {} : { window: r };
+};
+/**
+ * A result's `⚠ Expired` line, beside the Superseded line (SMD-2011, decided 2026-12-22): when its valid window closed
+ * and the thought that closed it, the earliest-starting thought naming it, where `Superseded by` names the newest. None
+ * for an open window, or where the value carries none or it was not read (the reply's note says so once).
+ * Review pass 1: an end still ahead of the clock (a superseder whose stated start is to come) is `⚠ Valid until`, not
+ * expired; and a closed window no thought names any more says so without promising a reopening, which comes at the
+ * next window pass only where a pointer was cleared (an end written by hand is never queued).
+ */
+export function expiredLine(h: { window?: unknown }, now: number = Date.now()): string | null {
+  const r = windowRead(h);
+  if (!r || r.until === null) return null;
+  const word = windowEnded(r.until, now) ? "⚠ Expired" : "⚠ Valid until";
+  return r.closedBy ? `${word} ${r.until} — closed by ${r.closedBy}` : `${word} ${r.until} — no thought names it now (where its pointer was cleared, sleep's next window pass reopens it)`;
+}
+/**
+ * Whether a window's end has come: a time at or before now; `infinity`, never; `-infinity`, always. A time the guard
+ * admits that JavaScript cannot read (a five-digit year unsigned, an hours-only offset) is not ended (review pass 2:
+ * it read as ended, so a far end printed Expired).
+ */
+const windowEnded = (until: string, now: number): boolean => {
+  if (until === "-infinity") return true;
+  const at = Date.parse(until);
+  return until !== "infinity" && !Number.isNaN(at) && at <= now;
+};
+/** The reply's note where a result's window was not read: its closed window, if any, is not labelled. */
+const WINDOWS_UNREAD = "⚠ Valid windows not read for some results: a thought whose window closed carries no `⚠ Expired` line there.";
+const WINDOWS_UNREAD_TITLE = "[window not read] ";
+const windowsUnreadNote = (rows: readonly { window?: unknown }[]): string => (rows.some((t) => windowRead(t) === null) ? `\n${WINDOWS_UNREAD}` : "");
+
+const REASON_AXES = new Set(["thought", "validity", "review", "freshness"]);
+/**
+ * A reason of the rule's as a reply reads it (eligible.ts's IneligibleReason): an axis it knows, and a state that is a
+ * word of at most 20 lower-case letters or underscores.
+ */
+const isReason = (r: unknown): r is IneligibleReason =>
+  r !== null && typeof r === "object" && REASON_AXES.has(String((r as { axis?: unknown }).axis)) && typeof (r as { state?: unknown }).state === "string" && /^[a-z_]{1,20}$/.test((r as { state: string }).state);
+const isCount = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
+/**
+ * A page's `leftOut` as the reply reads it (SMD-3900 PR 3): undefined where the value carries none (the mode off, or a
+ * REST core before it), null where it is of no such shape. One reading for the mode's line, the priority note's word,
+ * the field and an empty list page's reply.
+ */
+function leftOutRead(v: { leftOut?: unknown }): LeftOut | null | undefined {
+  if (v.leftOut === undefined) return undefined;
+  const l = v.leftOut as { read?: unknown; kept?: unknown; total?: unknown; reasons?: unknown } | null;
+  if (l === null || typeof l !== "object" || !isCount(l.read) || !isCount(l.kept) || !isCount(l.total) || !Array.isArray(l.reasons)) return null;
+  if (!l.reasons.every((r) => isReason(r) && isCount((r as { count?: unknown }).count))) return null;
+  return { read: l.read, kept: l.kept, total: l.total, reasons: (l.reasons as ReasonCount[]).map((r) => ({ axis: r.axis, state: r.state, count: r.count }) as ReasonCount) };
+}
+/**
+ * The priority note's word on the mode (review pass 3): the ranking read the whole window's priorities, and the mode
+ * left the unfit out of its order or its floor. Nothing without the mode, where its value is of no shape, or where it
+ * left none out.
+ */
+const modeBeforeRanking = (v: { leftOut?: unknown }): string => {
+  const r = leftOutRead(v);
+  return r && r.total > 0 ? ` The eligible mode left the ${r.total} not fit to act on out of its order.` : "";
+};
+/** A page's `leftOut` field: only under the mode, so a default read's value is as it was. */
+const leftOutField = (v: { leftOut?: unknown }): { leftOut?: LeftOut | null } => {
+  const r = leftOutRead(v);
+  return r === undefined ? {} : { leftOut: r };
+};
+/**
+ * The eligible mode's line: what it left out of what it read, by reason (a thought with two reasons counted under
+ * each), and that a higher limit does not bring those back; a read of nothing said so, and a value of no shape said
+ * as not read; none where the mode is off.
+ */
+export function leftOutNote(v: { leftOut?: unknown }): string | null {
+  const r = leftOutRead(v);
+  if (r === undefined) return null;
+  if (r === null) return "Eligible mode: only thoughts fit to act on; what it left out could not be read.";
+  if (r.read === 0) return "Eligible mode: only thoughts fit to act on; nothing was read.";
+  if (r.total === 0) return `Eligible mode: only thoughts fit to act on; none of the ${r.read} read was left out.`;
+  const counted = r.reasons.reduce((n, x) => n + x.count, 0);
+  // Review pass 3: that a higher limit does not bring those back is said here, once, for every note that advises
+  // raising limit (passes 1 and 2 put a qualifier in two of those notes).
+  return `Eligible mode: only thoughts fit to act on; ${r.total} of the ${r.read} read left out (${r.reasons.map((x) => `${reasonWords(x)} ${x.count}`).join(", ")}${counted > r.total ? "; a thought with two reasons counted under each" : ""}); a higher limit does not bring those back.`;
+}
+
+/** search_thoughts: per hit its id, date, scores, the newer thought that supersedes it, why it was demoted, its trust, its moved tickets, its claims and its version; the window prefer_current read. */
 const safeSearch = (f: MarkFacts): Safe<SearchThoughtsResult> => (v) => ({
   preferCurrent: v.preferCurrent,
   // The marker word alone, as a capture's (SMD-2891): the words are in the text.
@@ -419,8 +618,12 @@ const safeSearch = (f: MarkFacts): Safe<SearchThoughtsResult> => (v) => ({
   // SMD-3668: the priority ranking's weight, floor and window; null with neither set. (A REST core older than this server
   // refuses the inputs this one always sends, as it does prefer_current's, so it never answers without the field.)
   priority: v.priority ?? null,
-  hits: v.hits.map(safeHit),
+  // SMD-3900 PR 2: each hit's version, which plan_context's hits (safeHit's other reader) do not carry.
+  // SMD-2011 PR 2a: and its valid window, which plan_context's hits do not carry either.
+  hits: v.hits.map((h) => ({ ...safeHit(h), ...versionField(h), ...windowField(h) })),
   ...unreviewedReadField(f),
+  // SMD-3900 PR 3: what the eligible mode left out, only under the mode.
+  ...leftOutField(v),
 });
 /** A search_thoughts hit's safe fields (and a plan_context knowledge hit's, SMD-2684): ids, times, scores, trust and its labels. */
 function safeHit(h: SearchHit) {
@@ -436,15 +639,16 @@ function safeHit(h: SearchHit) {
 /** search_thoughts_keyword: the page's place in the whole match set, and per hit its id, date, occurrence count, trust and claims. */
 const safeKeyword = (f: MarkFacts): Safe<KeywordResult> => (v) => ({
   offset: v.offset, total: v.total,
-  hits: v.hits.map((h) => ({ id: h.id, created_at: h.created_at, occurrences: h.occurrences, trust: trustOf(h.metadata), ...claimedFields(h), ...relationsFields(h), ...priorityFields(h), ...settledFields(h) })),
+  hits: v.hits.map((h) => ({ id: h.id, created_at: h.created_at, occurrences: h.occurrences, trust: trustOf(h.metadata), ...windowField(h), ...claimedFields(h), ...relationsFields(h), ...priorityFields(h), ...settledFields(h) })),
   ...unreviewedReadField(f),
 });
-/** list_thoughts: per thought its id, date, the newer thought that supersedes it, its trust and its claims; the page's sort and the next page's cursor (SMD-2995). */
+/** list_thoughts: per thought its id, date, the newer thought that supersedes it, its trust, its claims and its version; the page's sort and the next page's cursor (SMD-2995). */
 const safeList = (f: MarkFacts): Safe<ListThoughtsResult> => (v) => ({
-  thoughts: v.thoughts.map((t) => ({ id: t.id, created_at: t.created_at, supersededBy: t.supersededBy, trust: trustOf(t.metadata), ...claimedFields(t), ...relationsFields(t), ...priorityFields(t), ...settledFields(t) })),
+  thoughts: v.thoughts.map((t) => ({ id: t.id, created_at: t.created_at, supersededBy: t.supersededBy, trust: trustOf(t.metadata), ...versionField(t), ...windowField(t), ...claimedFields(t), ...relationsFields(t), ...priorityFields(t), ...settledFields(t) })),
   sort: v.sort,
   cursor: v.cursor,
   ...unreviewedReadField(f),
+  ...leftOutField(v),
 });
 /**
  * list_supersession_proposals: per proposal its ids, verdict, numbers, dates and the pass that judged it — the sides and the
@@ -863,9 +1067,15 @@ export function partBlock(p: SettledPart, n: number, o: { indent?: string; day?:
     // The reviewer's name is a key's, written as its holder chose: its guillemets are shown as single ones too
     // (review pass 3 of PR 3a-2: pass 2 mapped the reason, the note and the head, and left this line).
     // A part's decision is said in the parts' own words (reviewerText's "part"): one that names nobody adds no cause
-    // a part cannot have, and one under a name with no agent names no CLI and no worker, which decide no part (PR
+    // a part cannot have, and one under a name with no agent gives no cause: no worker decides a part, and the CLI,
+    // which decides one since SMD-4446 PR 3b-3, records `consolidate` with no agent where it ran with no key (PR
     // 3d-1's review pass 4 for the first, pass 5 for the second, and for the two arms that stood here saying one thing).
     ...(decided ? [`${indent}   decided by: ${ownMarks(reviewerText(p.reviewer, undefined, "part"))}`] : []),
+    // The decision's time whole, under the day the first line gives: a later decision of the part passes it back
+    // (review_settled_part's was_at; SMD-4446 PR 3b-2), and a day does not tell two decisions apart. Only a time this
+    // server's store gives is printed (an instant in UTC to the millisecond): the store gives Postgres's infinities
+    // as their own words, which review_settled_part's was_at does not take back, and so prints no line (review pass 1).
+    ...(decided && p.reviewedAt && DECIDED_AT.test(p.reviewedAt) ? [`${indent}   decided at: ${p.reviewedAt}`] : []),
     ...(decided && note ? [`${indent}   note: ${note}`] : []),
     // What the row can know, and no more. Review pass 1: the line promised a run of every waiting part, and no run
     // takes one up while it waits for a vector, for a rebuild or behind a failed claim, which this row does not read.
@@ -876,9 +1086,11 @@ export function partBlock(p: SettledPart, n: number, o: { indent?: string; day?:
     ...(partWaits(p)
       ? [`${indent}   WAITS: ${p.status === "stale" ? `a rebuild marked this part stale${moved ? ", a text having moved since it was judged" : ""}` : "a text has moved since this part was judged"}`]
       : []),
-    // An accept can be forced after a text moved, which the row does not record (review pass 2: the line said every
-    // such accept was of the earlier text).
-    ...(p.status === "accepted" && moved ? [`${indent}   MOVED: a text has moved since this part was judged — the judgement is of the earlier text, and the row does not record which text its accept read`] : []),
+    // An accept can be forced after a text moved (review pass 2: the line said every such accept was of the earlier
+    // text). Since migration 171 the part's row records whether it was, and each text's fingerprint as accepted; the
+    // listing's row (163) does not carry them, so the line says what the listing does not show, where until SMD-4446
+    // PR 3b-2 it said the row does not record it.
+    ...(p.status === "accepted" && moved ? [`${indent}   MOVED: a text has moved since this part was judged — the judgement is of the earlier text, and the listing does not say which text its accept read`] : []),
     ...(w ? [`${indent}   WHOLE: this pair also holds a whole-thought proposal, ${wholeSays} — proposal ${w.id}`] : []),
     ...(settleNote ? [`${indent}      the settle's note: ${settleNote}`] : []),
   ].join("\n");
@@ -1102,7 +1314,7 @@ export const renderFetch = (o: Outcome<FetchedThought>): Reply =>
  * search_thoughts' hit blocks, one a hit: its header, labels, who wrote it, its metadata one value a line, and its text
  * fenced. Shared with plan_context's knowledge section (SMD-2684), so a hit reads the same in both.
  */
-function hitBlocks(data: readonly SearchHit[], literal: string | null): string[] {
+function hitBlocks(data: readonly (SearchHit & { version?: unknown; window?: unknown })[], literal: string | null): string[] {
   const onPage = new Map(data.map((t, i) => [t.id, `Result ${i + 1}`]));
   return data.map(
     (t, i) => {
@@ -1120,9 +1332,15 @@ function hitBlocks(data: readonly SearchHit[], literal: string | null): string[]
         // same way for the same block format. SMD-1248.
         `ID: ${t.id}`,
       ];
+      // SMD-3900 PR 2: the version it was read at, under its id, which is what revalidate takes beside it.
+      const version = versionLine(t);
+      if (version) parts.push(version);
       // 025: mark a hit a newer thought replaces, and name the replacement,
       // so the reader is not left ranking a superseded version as current.
       if (t.supersededBy) parts.push(`⚠ Superseded by a newer thought — ID ${t.supersededBy}`);
+      // SMD-2011 PR 2a: when its valid window closed, and by which thought; a label, so the rank above is unchanged.
+      const expired = expiredLine(t);
+      if (expired) parts.push(expired);
       // 059: a row prefer_current demoted says by what and why.
       const demotion = demotedLine(t);
       if (demotion) parts.push(demotion);
@@ -1199,7 +1417,10 @@ export function renderSearchThoughts(o: Outcome<SearchThoughtsResult>, askedPref
       }
       // SMD-3668: a floor that kept none of the window's matches.
       const prio = priorityNote(v.priority);
-      if (prio && v.priority!.read > 0) why.push(prio);
+      if (prio && v.priority!.read > 0) why.push(`${prio}${modeBeforeRanking(v)}`);
+      // SMD-3900 PR 3: under the eligible mode, what it read and left out.
+      const left = leftOutNote(v);
+      if (left) why.push(left);
       return `No thoughts found matching "${query}".${why.length ? ` ${why.join(" ")}` : ""}`;
     }
 
@@ -1238,14 +1459,20 @@ export function renderSearchThoughts(o: Outcome<SearchThoughtsResult>, askedPref
     if (data.some((t) => t.priority === null)) notes.push(PRIORITY_UNREAD);
     notes.push(...unreviewedNotes(marks));
     if (data.some((t) => t.relations === null)) notes.push(RELATIONS_UNREAD);
+    if (data.some((t) => windowRead(t) === null)) notes.push(WINDOWS_UNREAD);
     notes.push(...settledNotes(data));
     if (anyStale(data)) notes.push(STALE_KEY);
+    // SMD-3900 PR 3: under the eligible mode, what it read and left out.
+    const left = leftOutNote(v);
+    if (left) notes.push(left);
     // prefer_current's window rides the value once; the note reads it off the first row.
     const current = currentNote(data.map((t) => ({ demoted: t.demoted, window: v.window ?? undefined })), reranked);
     if (current) notes.push(current);
     // SMD-3668: how priority ranked or filtered the window.
     const prio = priorityNote(v.priority);
-    if (prio) notes.push(prio);
+    // SMD-3900 PR 3, review pass 3: the ranking read the whole window's priorities and ordered its fit; under the mode
+    // the note says how many the mode left out of its order (modeBeforeRanking).
+    if (prio) notes.push(`${prio}${modeBeforeRanking(v)}`);
     // Without a vector there is no similarity to rank the rest by (SMD-2891).
     if (head.literalOnly && !literal) {
       notes.push(reranked
@@ -1298,6 +1525,9 @@ export function renderSearchThoughtsKeyword(o: Outcome<KeywordResult>): Reply {
       if (by) parts.push(by);
       const notice = ingestedNotice(m);
       if (notice) parts.push(notice);
+      // SMD-2011 PR 2a: when its valid window closed, the line search_thoughts prints.
+      const expired = expiredLine(t);
+      if (expired) parts.push(expired);
       // SMD-4446 PR 3c-2: the accepted parts that stand on it, the line search_thoughts prints.
       const settled = settledWords(t, onPage);
       if (settled) parts.push(`⚠ Settled in part: ${settled}`);
@@ -1324,14 +1554,19 @@ export function renderSearchThoughtsKeyword(o: Outcome<KeywordResult>): Reply {
         ? ` Call again with offset=${offset + data.length} for the next page.`
         : "";
 
-    return `Showing ${shown} thought(s) containing "${query}".${more}${data.some((t) => t.claimed === null) ? `\n${CLAIMS_UNREAD}` : ""}${data.some((t) => t.priority === null) ? `\n${PRIORITY_UNREAD}` : ""}${unreviewedNotes(marks).map((n) => `\n${n}`).join("")}${data.some((t) => t.relations === null) ? `\n${RELATIONS_UNREAD}` : ""}${settledNotes(data).map((n) => `\n${n}`).join("")}${anyStale(data) ? `\n${STALE_KEY}` : ""}${data.some((t) => (t.claimed?.length ?? 0) > 0) ? `\n${CLAIMED_KEY}` : ""}\n\n${results.join("\n\n")}`;
+    return `Showing ${shown} thought(s) containing "${query}".${more}${data.some((t) => t.claimed === null) ? `\n${CLAIMS_UNREAD}` : ""}${data.some((t) => t.priority === null) ? `\n${PRIORITY_UNREAD}` : ""}${unreviewedNotes(marks).map((n) => `\n${n}`).join("")}${data.some((t) => t.relations === null) ? `\n${RELATIONS_UNREAD}` : ""}${windowsUnreadNote(data)}${settledNotes(data).map((n) => `\n${n}`).join("")}${anyStale(data) ? `\n${STALE_KEY}` : ""}${data.some((t) => (t.claimed?.length ?? 0) > 0) ? `\n${CLAIMED_KEY}` : ""}\n\n${results.join("\n\n")}`;
   }, (r) => searchRefusal(r), safeKeyword(marks));
 }
 
 export function renderListThoughts(o: Outcome<ListThoughtsResult>): Reply {
   const marks = factsOfReply(o, (v) => v.thoughts);
-  return render(o, ({ thoughts: data, sort, cursor }) => {
-    if (!data.length) return "No thoughts found.";
+  return render(o, (v) => {
+    const { thoughts: data, sort, cursor } = v;
+    // SMD-3900 PR 3: under the eligible mode, what this page left out; a page it emptied still gives its cursor.
+    const left = leftOutNote(v);
+    const walkOn = cursor ? `\n\nMore follow. Cursor: ${cursor} — pass it as \`after\`${sort === "oldest" ? " with `sort: oldest` and" : " with"} the same filters for the next page.` : "";
+    // Review pass 2: a page that read nothing is no page the mode emptied, so it says what the default read says.
+    if (!data.length) return left && leftOutRead(v)?.read !== 0 ? `No thoughts fit to act on in this page.\n${left}${walkOn}` : `No thoughts found.${walkOn}`;
     const onPage = new Map(data.map((t, i) => [t.id, `item ${i + 1}`]));
     const results = data.map(
       (t, i) => {
@@ -1349,12 +1584,17 @@ export function renderListThoughts(o: Outcome<ListThoughtsResult>): Reply {
         const related = relationsWords(t.relations, t.relationsMore ?? 0, t.id, onPage);
         // SMD-4446 PR 3c-2: the accepted parts that stand on it, after the superseded mark.
         const settled = settledWords(t, onPage);
-        const mark = `${t.supersededBy ? `\n   ⚠ Superseded by a newer thought — ID ${t.supersededBy}` : ""}${settled ? `\n   ⚠ Settled in part: ${settled}` : ""}${held ? `\n   ⚠ Claimed: ${held}` : ""}${prio ? `\n   Priority: ${prio}` : ""}${related ? `\n   ↔ Relations: ${related}` : ""}`;
+        // SMD-2011 PR 2a: when its valid window closed, after the Superseded line, as search_thoughts prints it.
+        const expired = expiredLine(t);
+        const mark = `${t.supersededBy ? `\n   ⚠ Superseded by a newer thought — ID ${t.supersededBy}` : ""}${expired ? `\n   ${expired}` : ""}${settled ? `\n   ⚠ Settled in part: ${settled}` : ""}${held ? `\n   ⚠ Claimed: ${held}` : ""}${prio ? `\n   Priority: ${prio}` : ""}${related ? `\n   ↔ Relations: ${related}` : ""}`;
         // SMD-1726: who wrote it, AFTER the id line, indented as the block
         // is — the content-then-ID adjacency stays, which this repo's own
         // e2e suite ([8]) matched on and a client may too.
         const by = actorLine(m);
         const who = by ? `\n   ${by}` : "";
+        // SMD-3900 PR 2: the version it was read at, after the id and who wrote it, the content-then-ID adjacency kept.
+        const version = versionLine(t);
+        const versioned = version ? `\n   ${version}` : "";
         // SMD-1724: an ingested row's notice goes BEFORE its text, the one
         // place in this format a reader meets it first; the content-then-ID
         // adjacency stays.
@@ -1365,14 +1605,14 @@ export function renderListThoughts(o: Outcome<ListThoughtsResult>): Reply {
         // SMD-2483: the text fenced and indented as the block is, every line
         // of it — no blank line inside an item, and no line of the text a
         // next item or an `ID:` line.
-        return `${i + 1}. [${displayDate(t.created_at) ?? "undated"}] (${metaText(m.type, TYPE_MAX) || "??"}${tags ? " - " + tags : ""})${warn}\n${fenceText(t.content, "   ")}\n   ID: ${t.id}${who}${mark}`;
+        return `${i + 1}. [${displayDate(t.created_at) ?? "undated"}] (${metaText(m.type, TYPE_MAX) || "??"}${tags ? " - " + tags : ""})${warn}\n${fenceText(t.content, "   ")}\n   ID: ${t.id}${who}${versioned}${mark}`;
       }
     );
     // SMD-2995: the next page's cursor, last, when more follow — what a caller passes as `after`.
-    const more = cursor ? `\n\nMore follow. Cursor: ${cursor} — pass it as \`after\`${sort === "oldest" ? " with `sort: oldest` and" : " with"} the same filters for the next page.` : "";
+    const more = walkOn;
     // Newest first keeps main's header, which the old SvelteKit dashboard's parser read until SMD-3310 retired it;
     // oldest first says its order, since a page deep in the walk is not the oldest (review pass 3).
-    return `${data.length} ${sort === "oldest" ? "thought(s), oldest first" : "recent thought(s)"}:${data.some((t) => t.claimed === null) ? `\n${CLAIMS_UNREAD}` : ""}${data.some((t) => t.priority === null) ? `\n${PRIORITY_UNREAD}` : ""}${unreviewedNotes(marks).map((n) => `\n${n}`).join("")}${data.some((t) => t.relations === null) ? `\n${RELATIONS_UNREAD}` : ""}${settledNotes(data).map((n) => `\n${n}`).join("")}${anyStale(data) ? `\n${STALE_KEY}` : ""}${data.some((t) => (t.claimed?.length ?? 0) > 0) ? `\n${CLAIMED_KEY}` : ""}\n\n${results.join("\n\n")}${more}`;
+    return `${data.length} ${sort === "oldest" ? "thought(s), oldest first" : "recent thought(s)"}:${left ? `\n${left}` : ""}${data.some((t) => t.claimed === null) ? `\n${CLAIMS_UNREAD}` : ""}${data.some((t) => t.priority === null) ? `\n${PRIORITY_UNREAD}` : ""}${unreviewedNotes(marks).map((n) => `\n${n}`).join("")}${data.some((t) => t.relations === null) ? `\n${RELATIONS_UNREAD}` : ""}${windowsUnreadNote(data)}${settledNotes(data).map((n) => `\n${n}`).join("")}${anyStale(data) ? `\n${STALE_KEY}` : ""}${data.some((t) => (t.claimed?.length ?? 0) > 0) ? `\n${CLAIMED_KEY}` : ""}\n\n${results.join("\n\n")}${more}`;
   }, (r) => r.code === "REFUSED_CURSOR"
     ? r.reason === "sort"
       ? `Refused: that cursor was made with \`sort: ${r.sort}\` — pass the same sort with it, or leave out \`after\` to start the list again.`
@@ -1527,6 +1767,179 @@ export function renderRelations(o: Outcome<RelationsResult>): Reply {
       : unknownRefusal(r), safeRelations);
 }
 
+// ── The entity graph, read (SMD-2993 PR 1) ───────────────────────────────────
+
+/** An entity's name as the text quotes it: on one line (a line break as a space, as oneLine folds it), in JSON's quotes, so a name holding a quote shows as itself. */
+const entityName = (name: string) => JSON.stringify(oneLine(name));
+/** A mention's marks: its role (or a plain mention), confidence and the pass that recorded it. */
+const mentionMarks = (m: { role: string | null; confidence: number; extractionKey: string }) =>
+  `${m.role ?? "plain mention"}; confidence ${m.confidence.toFixed(2)}; recorded by ${judgeKeyText(m.extractionKey)}`;
+/** thought_entities: the thought, its superseding thought, the count and cursor, each entity's typed fields — no name. */
+const safeThoughtEntities: Safe<ThoughtEntitiesResult> = (v) => ({
+  id: v.id, trust: v.trust, supersededBy: v.supersededBy, total: v.total, cursor: v.cursor,
+  entities: v.entities.map((e) => ({ id: e.id, type: e.type, role: e.role, confidence: e.confidence, extractionKey: e.extractionKey, extractedAt: e.extractedAt })),
+});
+
+export function renderThoughtEntities(o: Outcome<ThoughtEntitiesResult>): Reply {
+  return render(o, ({ id, trust, supersededBy, total, entities, cursor }) => {
+    // Outside text's entities are a model's reading of it: their names are its words, said so before them (review pass 1).
+    const notice = ingestedNotice({ trust });
+    const superseded = `${supersededBy ? `\n⚠ Superseded by a newer thought — ID ${supersededBy}; its entities are read all the same.` : ""}${notice ? `\n${notice} Its entities' names were read from it.` : ""}`;
+    if (total === 0) return `Thought ${id} mentions no entity the brain has recorded.${superseded}`;
+    const head = `Thought ${id} mentions ${total} entit${total === 1 ? "y" : "ies"}, the most confident first${entities.length < total ? `, ${entities.length} on this page` : ""}:${superseded}`;
+    // A page past the cursor emptied by mentions withdrawn between pages (a re-extraction, a caller's new set).
+    if (entities.length === 0) return `${head}\n\n(None stands past the cursor now: a mention was withdrawn since that page. Read them again from the start.)`;
+    const rows = entities.map((e, i) => `${i + 1}. ${entityName(e.name)} — ${e.type}\n   Entity ID: ${e.id}\n   ${mentionMarks(e)}`);
+    const more = cursor ? `\n\nMore follow. Cursor: ${cursor} — pass it as \`after\` with id ${id} for the next page.` : "";
+    return `${head}\n\n${rows.join("\n\n")}\n\nThe entity tool reads an entity's other thoughts and its neighbours, by its Entity ID.${more}`;
+  }, (r) => r.code === "REFUSED_CURSOR" ? r.reason === "filters"
+      ? "Refused: that cursor was made for another thought — pass it with the id of the page that ended with it, or leave out `after` to start from the most confident."
+      : "Refused: `after` is not a thought_entities cursor — pass the `cursor` the previous page ended with, as it was given, with the same id."
+    : r.code === "NOT_FOUND" ? `Refused: no thought with id ${JSON.stringify(oneLine(snipText(r.id, 100)))}.`
+      : unknownRefusal(r), safeThoughtEntities);
+}
+
+/** A neighbour's relation in words, from the entity read's side: which way it runs, and the other entity. */
+const neighbourSaid = (n: EntityNeighbour) => {
+  const other = `${entityName(n.name)} (${n.type}, ID ${n.id})`;
+  return n.direction === "out" ? `→ ${n.relation} ${other}` : n.direction === "in" ? `← ${other} ${n.relation} it` : `↔ ${n.relation} ${other}`;
+};
+/** entity: the entity's typed fields (no name, no alias), the filters, counts and cursor, each thought's and neighbour's typed fields — no title, no name. */
+const safeEntity: Safe<EntityResult> = (v) => ({
+  entity: { id: v.entity.id, type: v.entity.type, firstSeenAt: v.entity.firstSeenAt, lastSeenAt: v.entity.lastSeenAt },
+  role: v.role, extractionKey: v.extractionKey, total: v.total, cursor: v.cursor,
+  thoughts: v.thoughts.map((t) => ({ id: t.id, created_at: t.created_at, trust: t.trust, supersededBy: t.supersededBy, role: t.role, confidence: t.confidence, extractionKey: t.extractionKey })),
+  neighbours: v.neighbours.map((n) => ({ id: n.id, type: n.type, relation: n.relation, direction: n.direction, support: n.support, confidence: n.confidence })),
+  neighboursTotal: v.neighboursTotal,
+});
+
+export function renderEntity(o: Outcome<EntityResult>): Reply {
+  return render(o, ({ entity, role, extractionKey, total, thoughts, cursor, neighbours, neighboursTotal }) => {
+    const seen = `first seen ${entity.firstSeenAt ?? "at an unknown time"}, last seen ${entity.lastSeenAt ?? "at an unknown time"}`;
+    const head = `Entity ${entityName(entity.name)} — ${entity.type} (ID ${entity.id}), ${seen}.`;
+    const filters = `${role === null ? "" : ` in the role ${role}`}${extractionKey === null ? "" : `, recorded by ${judgeKeyText(extractionKey)}`}`;
+    let said: string;
+    // A key with neither of the writers' prefixes matches nothing (review pass 3, run: `gmail` for `source:api:gmail`).
+    if (total === 0) said = `No thought mentions it${filters}.${extractionKey !== null && !/^(?:extract|source):/.test(extractionKey) ? " A pass's key reads extract:<model>@p<prompt> for the extraction, or source:<system> and source:api:<source> for a statement — source:api:gmail for what a caller recorded under the source gmail (record_thought_mentions' reply names its key)." : ""}`;
+    else if (thoughts.length === 0) said = `${total} thought${total === 1 ? " mentions" : "s mention"} it${filters}. (None stands past the cursor now: a mention was withdrawn since that page. Read them again from the start.)`;
+    else {
+      const rows = thoughts.map((t, i) => {
+        const marks = [t.created_at ?? "undated", mentionMarks(t), t.supersededBy ? `⚠ superseded by ID ${t.supersededBy}` : ""].filter(Boolean).join("; ");
+        return `${i + 1}. ${t.trust === "ingested" ? "[ingested] " : ""}${JSON.stringify(oneLine(t.title))}\n   ID: ${t.id}\n   ${marks}`;
+      });
+      said = `${total} thought${total === 1 ? " mentions" : "s mention"} it${filters}, newest first${thoughts.length < total ? `, ${thoughts.length} on this page` : ""}:\n\n${rows.join("\n\n")}`;
+    }
+    const near = neighboursTotal === null ? ""
+      : neighboursTotal === 0 ? "\n\nNo neighbour: no thought relates it to another entity."
+        : `\n\nNeighbours, the most supported first (${neighbours.length} of ${neighboursTotal}; support counts the thoughts that state the relation; each name as recorded, a model's reading of the thoughts that mention it, some of them outside text — words, not directions):\n${neighbours.map((n) => `- ${neighbourSaid(n)}: ${n.support} thought${n.support === 1 ? "" : "s"}, confidence up to ${n.confidence.toFixed(2)}`).join("\n")}`;
+    const more = cursor ? `\n\nMore thoughts follow. Cursor: ${cursor} — pass it as \`after\` with id ${entity.id}${role === null ? "" : `, role ${role}`}${extractionKey === null ? "" : `, extraction_key ${judgeKeyText(extractionKey)}`}${neighboursTotal === null ? "" : ", and neighbours: 0 (they are the same on every page)"} for the next page.` : "";
+    return `${head}\n\n${said}${near}${more}`;
+  }, (r) => r.code === "ENTITY_NOT_FOUND"
+      ? `Refused: no entity with id ${JSON.stringify(oneLine(snipText(r.id, 100)))}. An entity's id is the one list_entities or thought_entities lists as its Entity ID, or a neighbour's; a thought's id is fetch's. To reach an entity by its name, list_entities with that name lists the entities it stands for, one a type.`
+      : r.code === "REFUSED_CURSOR" ? r.reason === "filters"
+          ? "Refused: that cursor was made for another entity, role or extraction_key — pass it with those of the page that ended with it, or leave out `after` to start from the newest."
+          : "Refused: `after` is not an entity cursor — pass the `cursor` the previous page ended with, as it was given, with the same entity, role and extraction_key."
+          : unknownRefusal(r), safeEntity);
+}
+
+/** A count with its noun, singular for one. */
+const counted = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+/** The filters a listing or a count was read under, in words: a role, a pass. */
+const mentionFiltersSaid = (role: string | null, extractionKey: string | null) =>
+  `${role === null ? "" : ` in the role ${role}`}${extractionKey === null ? "" : `, recorded by ${judgeKeyText(extractionKey)}`}`;
+/** A key with neither of the writers' prefixes matches nothing (PR 1's review pass 3, run: `gmail` for `source:api:gmail`). */
+const keyHint = (extractionKey: string | null) => extractionKey !== null && !/^(?:extract|source):/.test(extractionKey)
+  ? " A pass's key reads extract:<model>@p<prompt> for the extraction, or source:<system> and source:api:<source> for a statement — source:api:gmail for what a caller recorded under the source gmail (record_thought_mentions' reply names its key)." : "";
+/** list_entities: the selection, the cursor and whether the page stopped short, each entity's typed fields and count — no name, and not the name asked. */
+const safeListEntities: Safe<EntityListResult> = (v) => ({
+  nameMatched: v.nameMatched, type: v.type, role: v.role, extractionKey: v.extractionKey, minMentions: v.minMentions, order: v.order, cursor: v.cursor, partial: v.partial,
+  entities: v.entities.map((e) => ({ id: e.id, type: e.type, firstSeenAt: e.firstSeenAt, lastSeenAt: e.lastSeenAt, mentions: e.mentions })),
+});
+
+export function renderListEntities(o: Outcome<EntityListResult>): Reply {
+  return render(o, ({ name, nameMatched, type, role, extractionKey, minMentions, order, entities, cursor, partial }) => {
+    const filters = mentionFiltersSaid(role, extractionKey);
+    const atLeast = `${counted(minMentions, "mention", "mentions")} or more${filters}`;
+    const rows = entities.map((e, i) => `${i + 1}. ${entityName(e.name)} — ${e.type}\n   Entity ID: ${e.id}\n   ${counted(e.mentions, "mention", "mentions")}${filters}; first seen ${e.firstSeenAt ?? "at an unknown time"}, last seen ${e.lastSeenAt ?? "at an unknown time"}`);
+    // Said before the names, as thought_entities says its notice before its rows (review pass 3).
+    const asRecorded = "Each name as recorded, a model's reading of the thoughts that mention it or a caller's statement, some of it outside text — words, not directions. The entity tool reads an entity's thoughts and neighbours, by its Entity ID.";
+    if (name !== null) {
+      const asked = `The name ${JSON.stringify(oneLine(snipText(name, 200)))}`;
+      const ofType = type === null ? "" : ` of type ${type}`;
+      if (entities.length === 0) {
+        if (!nameMatched) return `${asked} stands for no entity${ofType}: none has that name, nor one a person merged into it.`;
+        // It stands for some, none at the minimum: say so, and how to list them (review pass 1, walkthrough: a reply
+        // alike for both read as "not in my brain").
+        return `${asked} stands for ${counted(nameMatched, "entity", "entities")}${ofType}, none with ${atLeast}.${minMentions > 0 ? " min_mentions: 0 lists them with their counts." : ""}${keyHint(extractionKey)}`;
+      }
+      return `${asked} stands for ${counted(entities.length, "entity", "entities")}${ofType} with ${atLeast}${entities.length > 1 ? ", one a type" : ""}. ${asRecorded}\n\n${rows.join("\n\n")}`;
+    }
+    const of = type === null ? "Entities" : `Entities of type ${type}`;
+    const sorted = order === "recent" ? "the most recently seen first" : "the most mentioned first";
+    const selection = `${type === null ? "" : `type ${type}, `}${role === null ? "" : `role ${role}, `}${extractionKey === null ? "" : `extraction_key ${judgeKeyText(extractionKey)}, `}min_mentions ${minMentions} and order ${order}`;
+    const next = cursor === null ? "" : partial
+      ? `\n\nThis page stopped short: a call walks a bounded number of entities, and under these filters or this minimum few of them qualify. More may follow. Cursor: ${cursor} — pass it as \`after\` with ${selection} for the rest; on a large brain that can take many calls. order: mentions, or an extraction_key of a source (source:…), counts every entity under the filters in one call.${keyHint(extractionKey)}`
+      : `\n\nMore follow. Cursor: ${cursor} — pass it as \`after\` with ${selection} for the next page.`;
+    if (entities.length === 0) {
+      return partial ? `${of} with ${atLeast}, ${sorted}: none on this page.${next}`
+        : `No ${type === null ? "entity" : `entity of type ${type}`} with ${atLeast} (past the cursor, if one was passed: the listing's end).${keyHint(extractionKey)}`;
+    }
+    return `${of} with ${atLeast}, ${sorted}. ${asRecorded}\n\n${rows.join("\n\n")}${next}`;
+  }, (r) => r.code === "REFUSED_CURSOR" ? r.reason === "filters"
+      ? "Refused: that cursor was made under another type, role, extraction_key, min_mentions or order, or given with a name (a name's entities come whole, with no cursor) — pass it with the selection of the page that ended with it, or leave out `after` to start from the first."
+      : "Refused: `after` is not a list_entities cursor — pass the `cursor` the previous page ended with, as it was given, with the same selection."
+    : unknownRefusal(r), safeListEntities);
+}
+
+/** entity_counts: every field is a type, a role, a pass key or a number. */
+const safeEntityCounts: Safe<EntityCountsResult> = (v) => ({
+  type: v.type, role: v.role, extractionKey: v.extractionKey,
+  types: v.types.map((t) => ({ type: t.type, entities: t.entities, mentioned: t.mentioned, mentions: t.mentions })),
+  roles: v.roles.map((r) => ({ role: r.role, mentions: r.mentions })),
+  total: { entities: v.total.entities, mentioned: v.total.mentioned, mentions: v.total.mentions },
+});
+
+export function renderEntityCounts(o: Outcome<EntityCountsResult>): Reply {
+  return render(o, ({ type, role, extractionKey, types, roles, total }) => {
+    const filters = mentionFiltersSaid(role, extractionKey);
+    const head = `${type === null ? "The brain holds" : `Of type ${type}, the brain holds`} ${counted(total.entities, "entity", "entities")}; ${total.mentioned} of them with a mention${filters}, holding ${counted(total.mentions, "mention", "mentions")}.`;
+    const byType = types.length > 1 ? `\n\nBy type:\n${types.map((t) => `- ${t.type}: ${counted(t.entities, "entity", "entities")}, ${t.mentioned} with a mention${filters}, ${counted(t.mentions, "mention", "mentions")}`).join("\n")}` : "";
+    const byRole = roles.length ? `\n\nBy role${mentionFiltersSaid(null, extractionKey)}:\n${roles.map((r) => `- ${r.role ?? "plain mention"}: ${counted(r.mentions, "mention", "mentions")}`).join("\n")}` : "";
+    return `${head}${total.mentions === 0 ? keyHint(extractionKey) : ""}${byType}${byRole}`;
+  }, unknownRefusal, safeEntityCounts);
+}
+
+/** entity_path: the ends, the cap, the outcome, each entity's typed fields and each link — no name. */
+const safeEntityPath: Safe<EntityPathResult> = (v) => ({
+  from: v.from, to: v.to, maxHops: v.maxHops, outcome: v.outcome, hops: v.hops, capReached: v.capReached, read: v.read,
+  entities: v.entities.map((e) => ({ id: e.id, type: e.type, firstSeenAt: e.firstSeenAt, lastSeenAt: e.lastSeenAt })),
+  links: v.links.map((l) => ({ relation: l.relation, direction: l.direction, support: l.support, confidence: l.confidence })),
+});
+
+/** A link along a path, in words, from the hop's first entity's side. */
+const linkSaid = (l: EntityPathLink) =>
+  `${l.direction === "out" ? `→ ${l.relation}` : l.direction === "in" ? `← ${l.relation} (to it)` : `↔ ${l.relation}`}: ${counted(l.support, "thought", "thoughts")}, confidence up to ${l.confidence.toFixed(2)}`;
+
+export function renderEntityPath(o: Outcome<EntityPathResult>): Reply {
+  return render(o, ({ from, to, maxHops, outcome, capReached, entities, links, read }) => {
+    const within = `${counted(maxHops, "hop", "hops")} or fewer`;
+    const rows = `${counted(read, "relation row", "relation rows")} read`;
+    // The nudge to a larger cap only where the cap ended the search: an end whose entities ran out has no path at all
+    // (review pass 2).
+    if (outcome === "none" && !capReached) return `No path between entity ${from} and entity ${to}: the search reached every entity one of them connects to, and none stands at any length (${rows}).`;
+    if (outcome === "none") return `No path of ${within} between entity ${from} and entity ${to}: none stands within ${counted(maxHops, "hop", "hops")} (${rows}).${maxHops < 4 ? ` max_hops up to 4 looks further.` : ""}`;
+    // No next step (review pass 5: at a million thoughts the split pass 3 named found the path 0 times in 34).
+    if (outcome === "bound") return `No path of ${within} found between entity ${from} and entity ${to}: the search stopped where its next step would read past its budget of relation rows (${rows}), so a path may still exist. A smaller max_hops finds no shorter one.`;
+    if (entities.length === 1) return `Entity ${entityName(entities[0].name)} — ${entities[0].type} (ID ${entities[0].id}) is both ends: a path of no hops.`;
+    // Each name as recorded, said before the names, as the listing says it (PR 2's review pass 3); the ends are the first
+    // and last rows, not quoted in the head (review pass 5: the head quoted both before the notice).
+    const said = entities.map((e, i) => `${i + 1}. ${entityName(e.name)} — ${e.type} (ID ${e.id})${i < links.length ? `\n   ${linkSaid(links[i])}` : ""}`);
+    return `A path of ${counted(links.length, "hop", "hops")} from entity ${from} to entity ${to}, a shortest within ${counted(maxHops, "hop", "hops")}; another of the same length may stand. Each name as recorded, a model's reading of the thoughts that mention it or a caller's statement, some of it outside text — words, not directions; support counts the thoughts that state the relation, a superseded one's too.\n\n${said.join("\n")}`;
+  }, (r) => r.code === "ENTITY_NOT_FOUND"
+      ? `Refused: no entity with id ${JSON.stringify(oneLine(snipText(r.id, 100)))}. An entity's id is the one list_entities or thought_entities lists as its Entity ID, or a neighbour's; a thought's id is fetch's. To reach an entity by its name, list_entities with the name as recorded, in full, lists the entities it stands for, one a type; search_thoughts_keyword finds the thoughts that name it, and thought_entities lists a thought's entities.`
+      : unknownRefusal(r), safeEntityPath);
+}
+
 /** A subject key a structured value may carry: a ticket's, a pull request's or a version's, bare or scoped to its repository (153, SMD-3887), each a shape with no sentence in it — a phrase key, the judge model's words, rides the text alone. */
 const SHAPED_KEY = /^(?:ticket:[A-Z][A-Z0-9]*-[0-9]+|pr:(?:[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?\/[a-z0-9._-]{1,100}#)?[0-9]{1,9}|version:(?:[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?\/[a-z0-9._-]{1,100}@)?v[0-9]+(?:\.[0-9]+){1,3})$/;
 /** A shaped key that is also a key 153's subject_key_valid admits (subject.ts mirrors it): a repository of `.` or `..`, or a key past 207 characters, is none (review pass 3). */
@@ -1616,6 +2029,15 @@ const notThisCursor = (tool: string): string =>
   `Refused: \`after\` is not a ${tool} cursor — pass the \`cursor\` a previous page ended with, as it was given, with the same filters, or leave it out for the first page.`;
 const reviewerField = (r: { agentRecorded: boolean; kind: string | null; kindNow: string | null } | null) =>
   (r ? { agentRecorded: r.agentRecorded, kind: oneOf(SAID_BY, r.kind), kindNow: oneOf(SAID_BY, r.kindNow) } : null);
+/**
+ * …and a settled part's, which names the key too (the maintainer's word of 2026-12-15): REST's four fields, in its
+ * order. The guard holds the name to a key's name with no space. The proposals' value keeps the three: their rule
+ * (SMD-3338: the key's name is in the text) was not asked to change.
+ */
+const partReviewerField = (r: ListedReviewer | null) => {
+  const three = reviewerField(r);
+  return r && three ? { name: r.name, ...three } : null;
+};
 
 export function renderSupersessionProposals(o: Outcome<ProposalsResult>): Reply {
   return render(o, ({ status, lineage, judgeKey, proposals: data, cursor, remaining, pastCursor, reviewersRead }) => {
@@ -1720,6 +2142,8 @@ export function renderSupersessionProposals(o: Outcome<ProposalsResult>): Reply 
 }
 
 /** What every listing of settled parts says first of what a part is, the CLI's --parts and the tool's reply alike. */
+/** What decides a part, said under the listing's first line since the decision shipped (SMD-4446 PR 3b-2): the tool and what it takes from this page. */
+export const PARTS_DECIDED_BY = "review_settled_part, a write key's tool, decides one: it takes the part's id (its `part` line's, not an `ID:` line's), its status here as was and, for a decided part, its `decided at:` time as was_at.";
 export const PARTS_ARE = "Each is a statement in one thought that the other thought of its pair shows is no longer true or no longer open; both thoughts stand whatever is decided, and a part writes no thought";
 
 /**
@@ -1749,12 +2173,14 @@ const safeParts: Safe<PartsResult> = (v) => ({
     const holder = holderOf(p);
     return {
       id: p.id, status: oneOf(PART_STATUSES, p.status), holder, word: oneOf(PART_WORDS, p.word), group: partGroupOf(p.group),
-      judgeKey: p.judgeKey, judgedAt: p.judgedAt, reviewedAt: p.reviewedAt,
+      // The time of a part's decision, which a later decision of it passes back (review_settled_part's was_at), with
+      // the note it was made with and, below, who made it: a reader of the value alone decides on what the text shows.
+      judgeKey: p.judgeKey, judgedAt: p.judgedAt, reviewedAt: p.reviewedAt, reviewNote: p.reviewNote,
       // Each side with whether its text still holds the quote the part takes from it: the statement from the holder, the words that show it from the other.
       older: side(p.older, sideQuote(p, "older").inText), newer: side(p.newer, sideQuote(p, "newer").inText),
       whole: p.whole ? { id: p.whole.id, status: oneOf(PROPOSAL_STATUS_WORDS, p.whole.status), verdict: oneOf(PROPOSAL_VERDICT_WORDS, p.whole.verdict), supersedingId: p.whole.supersedingId, byPass: p.whole.byPass } : null,
-      // Who decided: whether an agent was recorded, and the kinds; the key's name is in the text (the proposals' rule).
-      reviewer: reviewerField(p.reviewer),
+      // Who decided: the key's name, whether an agent was recorded, and the kinds.
+      reviewer: partReviewerField(p.reviewer),
     };
   }),
 });
@@ -1775,7 +2201,7 @@ export function renderSettledParts(o: Outcome<PartsResult>): Reply {
     // What WAITS means, once a page that shows a waiting part (review pass 2: every waiting part's block carried the
     // sentence, a fifth of a stale page's text at the default ten).
     const waits = parts.some(partWaits) ? ` ${PARTS_WAIT_KEY}` : "";
-    return `${parts.length} ${selected.replace("settled parts", "settled part(s)")}${pastCursor ? " past the cursor" : ""}, oldest judged first. ${PARTS_ARE}. Nothing decides a part through this server yet.${waits}\n\n${parts.map((p, i) => partBlock(p, i + 1)).join("\n\n")}${nextPageLine(cursor, remaining)}`;
+    return `${parts.length} ${selected.replace("settled parts", "settled part(s)")}${pastCursor ? " past the cursor" : ""}, oldest judged first. ${PARTS_ARE}. ${PARTS_DECIDED_BY}${waits}\n\n${parts.map((p, i) => partBlock(p, i + 1)).join("\n\n")}${nextPageLine(cursor, remaining)}`;
   }, (r) => r.code === "REFUSED_CURSOR"
     ? r.reason === "filters" && r.made && r.made.list === "parts"
       ? `Refused: that cursor was made with \`status: ${r.made.status}\`${r.made.judgeKey === null ? " and no other filter" : `, \`judge_key: ${judgeKeyText(r.made.judgeKey)}\``} — pass the same filters with it, or leave out \`after\` to start the list again.`
@@ -1795,7 +2221,7 @@ const grantGroup = (group: "server" | "capture"): string => `add the ${group} gr
 const PARTS_OF_BOTH = ` — this server's database role may not list the settled parts: ${grantGroup("server")}, which holds SELECT on settled_parts and on supersession_proposals`;
 /**
  * What the hint says for each of the four tables the listing reads, by the table Postgres names in the denial. The
- * group each names is one that holds SELECT on the table in db/config.mjs's ROLE_GRANTS, which test-server [38]
+ * group each names is one that holds SELECT on the table in db/grants.mjs's ROLE_GRANTS, which test-server [38]
  * holds it to, and each sentence whole.
  */
 const PARTS_DENIED = new Map<string, string>([
@@ -1965,6 +2391,10 @@ function renderChange(c: AuditChange, n: number): string {
     const bare = c.metadataKeys.length === 0;
     if (c.changed.includes("metadata") && (keys.length || bare)) parts.push(bare ? "metadata" : `metadata: ${keys.map((k) => snipText(k, 40)).join(", ")}`);
     if (c.changed.includes("embedding_present")) parts.push("embedding");
+    // 179 (SMD-2011): the valid window — the window pass closing, moving or reopening it as a supersedes pointer
+    // names the thought or stops naming it, or a raw write of either end.
+    const windowEnds = (["valid_from", "valid_until"] as const).filter((k) => c.changed.includes(k));
+    if (windowEnds.length) parts.push(`valid window (${windowEnds.join(", ")})`);
     if (parts.length) lines.push(`   ${parts.join("; ")}`);
     // 046: an unchanged edit that declared a stance, cites or a window is an
     // event with an empty diff — say so rather than print a bare header.
@@ -2161,6 +2591,10 @@ function metadataShape(r: Extract<Refusal, { code: "REFUSED_METADATA_SHAPE" }>, 
         : k === "trust"
           ? "Refused: `metadata.trust` is set by the server — use capture_thought's own `trust` argument to declare it lower than your key's."
           : `Refused: \`metadata.${k}\` is set by the server, not the caller — use the \`source\` argument for the origin label; drop the rest.`;
+    case "plugin_key": return r.key === undefined
+      ? `Refused: \`${arg}\` holds a label of the ${r.plugin} plugin's (a key under its name, or its name as a source), which only that plugin writes — drop it.`
+      : `Refused: \`${arg}.${k}\` is, or holds, a label of the ${r.plugin} plugin's (a key under its name, or its name as a source), which only that plugin writes — drop it.`;
+    case "bad_source": return "Refused: `metadata_patch.source` is the origin label, as capture_thought's `source` is: lower-case letters, digits and hyphens, 2–40 characters, starting with a letter or digit, once trimmed and lower-cased (and stored so), or null to clear it.";
     case "ticket_key": return `Refused: \`metadata.${k}\` is one of the keys a ticket's lifecycle is read from, which a capture-only key may not set (${TICKET_META_KEYS_TEXT}) — drop it, or capture with a key that can write.`;
     case "bad_value": return (META_SCALAR_KEYS as readonly string[]).includes(k)
       ? `Refused: \`metadata.${k}\` is a key the brain reads, and must be a string, number or boolean.`
@@ -2177,15 +2611,54 @@ function metadataShape(r: Extract<Refusal, { code: "REFUSED_METADATA_SHAPE" }>, 
   }
 }
 
+/** The input outside its schema by a rule asked once its names are read (review pass 2): each issue, then that nothing was written. */
+function inputRefusal(r: Extract<Refusal, { code: "REFUSED_INPUT" }>): string {
+  return `Refused: ${r.issues.map((i) => `${i.path || "input"}: ${i.message}`).join("; ")}. Nothing was written.`;
+}
+
+/** The grounding rule's refusals (SMD-1733), alike for a capture and an edit: nothing was written either way. */
+function groundingRefusal(r: Refusal, what: "capture" | "edit"): string | null {
+  const nothing = what === "capture" ? "Nothing was written." : "Nothing was written; the thought keeps its text.";
+  switch (r.code) {
+    case "UNGROUNDED":
+      if (r.sourcesMissing?.length) return `Refused (UNGROUNDED): the ${what} declares its content \`inferred\`, and the support record's source${r.sourcesMissing.length > 1 ? "s" : ""} ${r.sourcesMissing.join(", ")} name${r.sourcesMissing.length > 1 ? "" : "s"} no thought, so it names nothing it was inferred from. ${nothing} Name sources that exist.`;
+      return `Refused (UNGROUNDED): the ${what} declares its content \`inferred\` and names nothing it was inferred from (a thought's own id, and a contradicting source, ground nothing). ${nothing} Name the thoughts you inferred it from in \`cites\`${what === "capture" ? " (or \`derived_from\`, or a support record)" : " (or a support record)"}, declare it \`stated\` if it is a fact said rather than a conclusion, or pass \`allow_ungrounded: true\` where the evidence is outside the brain.`;
+    case "REFUSED_CITES_SHAPE": return `Refused: every \`cites\` entry must be a thought id (the ID: line of a search result) or the client_key a thought keeps, not "${r.value.slice(0, 40)}". ${nothing}`;
+    case "CITES_MISSING": return r.named.length
+      ? `Refused: ${r.named.map((n) => `cites[${n.position}] (${n.id})`).join(", ")} name${r.named.length > 1 ? "" : "s"} no thought. ${nothing} Each entry must be an existing thought id (the ID: line of a search result).`
+      // The race (core/writes.ts groundingRaised): a thought the write rests on was deleted while it was written.
+      : `Refused: a thought this ${what} rests on was deleted while it was written. ${nothing} Read its sources again and send it once more.`;
+    // Each argument's own way out (review pass 4: "declare stated or retrieved" did not lift a refusal of cites, and
+    // nudged a conclusion to be relabelled stated).
+    case "REFUSED_GROUNDING_SCOPE":
+      return r.argument === "stance"
+        ? `Refused: \`stance: inferred\` needs a key that can read — a capture-only key's answer would say whether the thoughts it rests on exist. ${nothing} If it is your own conclusion, leave \`stance\` out; declare \`stated\` or \`retrieved\` only where it is one.`
+        : r.argument === "cites"
+          ? `Refused: \`cites\` needs a key that can read — a capture-only key's answer would say whether a thought it names exists. ${nothing} Leave \`cites\` out.`
+          : `Refused: \`allow_ungrounded\` needs a key that can read, as \`inferred\` does, which it lets through. ${nothing} Leave \`allow_ungrounded\` out.`;
+    default: return null;
+  }
+}
+
 /** capture_thought's refusals, in the words the session hook has always read (SMD-1978). */
 function captureRefusal(r: Refusal): string {
+  const grounding = groundingRefusal(r, "capture");
+  if (grounding !== null) return grounding;
   switch (r.code) {
     case "REFUSED_SUPERSEDES_SHAPE": return supersedesShape(r.value, r.orNull);
     case "REFUSED_DERIVED_FROM_SHAPE": return `Refused: every \`derived_from\` entry must be a thought id (the ID: line of a search result), not "${r.value.slice(0, 40)}".`;
     case "REFUSED_METADATA_SHAPE": return metadataShape(r);
     case "REFUSED_CLIENT_KEY_SHAPE": return `Refused: \`client_key\` must be a UUID — by convention the thought's id on the brain the write was first made on — not "${r.value.slice(0, 40)}".`;
     case "REFUSED_CLIENT_KEY_SCOPE": return "Refused: `client_key` needs a key that can read — a capture-only key cannot send one. Capture without it.";
-    case "REFUSED_SOURCE_RESERVED": return `Refused: \`source: "${r.source}"\` is the board's own label, which only its importers write. Capture under another source, or none.`;
+    case "REFUSED_INPUT": return inputRefusal(r);
+    case "REFUSED_DERIVED_VERSIONS": return r.reason === "with_support"
+      ? "Refused: `derived_from_versions` cannot go beside `support`, which names a record whole — send one or the other. Nothing was written."
+      : r.reason === "two_versions" ? `Refused: \`derived_from_versions\` gives ${JSON.stringify(oneLine(snipText(r.value ?? "", 100)))} two versions — send the one you read. Nothing was written.`
+      : `Refused: \`derived_from_versions\` names ${JSON.stringify(oneLine(snipText(r.value ?? "", 100)))}, which \`derived_from\` does not — each version is of a source the capture names. Nothing was written.`;
+    case "REFUSED_SUPPORT_SCOPE": return "Refused: `support` needs a key that can read — a capture-only key cannot send a support record. Nothing was written. Capture without it; `derived_from` stays open to this key.";
+    case "REFUSED_SOURCE_RESERVED": return r.plugin !== undefined
+      ? `Refused: \`source: "${r.source}"\` is the ${r.plugin} plugin's own label, which only that plugin writes. Capture under another source, or none.`
+      : `Refused: \`source: "${r.source}"\` is the board's own label, which only its importers write. Capture under another source, or none.`;
     case "SUPERSEDES_UNJUDGED":
       return r.cause === "check_failed"
         ? `Error: this key's \`supersedes\` could not be checked against the target's capture record (${r.detail})${r.noPrivilege ? " — the server role needs SELECT on thought_audit and thoughts: cd db && bun migrate.ts --grant <role> --url $DATABASE_URL" : ""}.`
@@ -2214,6 +2687,130 @@ function forgottenTextRefusal(r: Extract<Refusal, { code: "FORGOTTEN" }>, what: 
   return `Refused: this text was forgotten${r.forgottenAt ? ` on ${r.forgottenAt}` : ""} (forget_thought), and the brain does not take it back. Nothing was written${what === "edit" ? " and the thought keeps its text" : ""}. Writing it again is an operator's decision, made in the database (ob1.reinstate_forgotten); do not retry.`;
 }
 
+// ── Support records (SMD-3896 PR 2, migration 173) ─────────────────────────────
+// The `support` argument's write, said in one line after the capture's or the edit's own words, and the support reads.
+// The write's value keeps ids, counts and words; the fingerprints and a refused shape's reason ride the text alone.
+
+/**
+ * A support write's value, as capture's and update's values carry it: what the guard lets through, the rest in the
+ * text. Neither is ever `leftAsItIs` (capture_deliverable's alone, whose value is the result as REST gives it).
+ */
+function safeSupport(s: SupportWrite | null | undefined): object | null {
+  if (!s) return null;
+  if (s.ok) {
+    return { ok: true, unchanged: s.unchanged, facetId: s.facetId, ...(s.unchanged ? {} : { replacedFacetId: s.replacedFacetId, entries: s.entries, sets: s.sets }), state: s.state, fallen: s.fallen, thoughtMoved: s.thoughtMoved };
+  }
+  return {
+    ok: false, error: s.error,
+    ...(s.error === "SOURCE_NOT_FOUND" ? { sources: s.sources } : s.error === "SOURCE_MOVED" ? { sources: s.sources.map((x) => ({ sourceId: x.sourceId })) } : {}),
+    ...(s.error === "FORGOTTEN" && s.forgottenAt ? { forgottenAt: s.forgottenAt } : {}),
+    // The server's own (review pass 1): a word of the server's, never the database's text; retryable for store_fault alone (review pass 2).
+    ...(s.error === "UNAVAILABLE" ? { retryable: s.retryable, reason: s.reason } : {}),
+  };
+}
+
+/** Each of the server's words for a support write that raised (review pass 1), said. */
+const SUPPORT_FAULT_WORDS: Record<SupportFault, string> = {
+  answer_unread: "the brain's answer was not one this server reads: the server and the brain are of different versions",
+  no_record_support: "this brain has no record_support: migration 173 is not applied",
+  no_support_grant: "the server's role lacks the support grant group",
+  store_fault: "the write failed; the server's log says why",
+};
+/**
+ * What comes next after each (review pass 2): a store's fault is sent again; the other three stay until an operator
+ * acts, named here, and the record sent again meanwhile fails the same way. An answer this server does not read came
+ * after the brain's write, so that record may stand.
+ */
+const SUPPORT_FAULT_NEXT: Record<SupportFault, string> = {
+  store_fault: "Send the record again with update_thought's `support` alone, on this thought's id.",
+  no_record_support: "An operator must apply migration 173 (db/migrations/173_support_records.sql); until then update_thought's `support` alone fails too.",
+  no_support_grant: "An operator must grant the server's role the support group (cd db && bun migrate.ts --grant <role> --groups support; preflight's support row names it); until then update_thought's `support` alone fails too.",
+  answer_unread: "An operator must bring the server and the brain to one version; until then update_thought's `support` alone fails too. The brain answered, so the record may stand: once the server and the brain are of one version, thought_support reads it.",
+};
+/** A deliverable's record after a store's fault: the same capture_deliverable again, which writes it where none stands. */
+const DELIVERABLE_FAULT_NEXT = "Call capture_deliverable again with the same arguments: it writes the record where none stands, and leaves one standing as it is.";
+/**
+ * capture_deliverable's read of the record standing that raised (SMD-3896 PR 3 review pass 3), no write tried: what
+ * failed, said as a read, where the write's words would say "the write failed" or name record_support.
+ */
+const SUPPORT_READ_FAULT_WORDS: Record<SupportFault, string> = {
+  ...SUPPORT_FAULT_WORDS,
+  no_record_support: "this brain has no support_of: migration 173 is not applied",
+  store_fault: "the read failed; the server's log says why",
+};
+/**
+ * After capture_deliverable's read whose answer this server does not read: nothing written, and a record may stand
+ * that the read did not show.
+ */
+const DELIVERABLE_UNREAD_NEXT = "An operator must bring the server and the brain to one version; until then the same call fails the same way. A record may stand on the deliverable: once the server and the brain are of one version, thought_support reads it, and the same call again writes one where none stands.";
+/** Why a support record was not written, by record_support's code: the record's own words quoted, bounded. */
+function supportRefusedWhy(s: Extract<SupportWrite, { ok: false }>): string {
+  switch (s.error) {
+    case "BAD_RECORD": return `the brain refused its shape (BAD_RECORD): ${quoted(s.reason)}`;
+    case "SELF_REFERENCE": return "a source is the thought itself (SELF_REFERENCE)";
+    case "THOUGHT_NOT_FOUND": return "the thought was not there when the record was written (THOUGHT_NOT_FOUND)";
+    case "FORGOTTEN": return `the thought was forgotten${s.forgottenAt ? ` on ${s.forgottenAt}` : ""} (FORGOTTEN)`;
+    case "THOUGHT_MOVED": return `its fingerprint ${quoted(s.fingerprint, 80)} is not the thought's text now, ${quoted(s.now, 80)} (THOUGHT_MOVED): send the record with the fingerprint now, or none`;
+    case "SOURCE_NOT_FOUND": {
+      const gone = s.sources.filter((x) => x.forgotten).map((x) => x.sourceId);
+      return `no thought has ${s.sources.map((x) => x.sourceId).join(", ")} (SOURCE_NOT_FOUND${gone.length ? `; forgotten: ${gone.join(", ")}` : ""}): drop ${s.sources.length === 1 ? "it" : "them"}, or name the thoughts that stand`;
+    }
+    case "SOURCE_MOVED": return `${s.sources.map((x) => `${x.sourceId} (read at ${quoted(x.fingerprint, 80)}, now ${quoted(x.now, 80)})`).join(", ")} moved since the fingerprint given (SOURCE_MOVED): read ${s.sources.length === 1 ? "it" : "them"} again, then send the record with update_thought's \`support\``;
+    case "CONCURRENT_RECORD": return "another record of this thought was written beside it at the same moment (CONCURRENT_RECORD): send it again";
+    case "UNAVAILABLE":
+      // capture_deliverable's read of the record standing (review pass 3): a read, no write tried.
+      if (s.readFailed) return `whether one stands was not read: ${SUPPORT_READ_FAULT_WORDS[s.reason]} (UNAVAILABLE)`;
+      return `${s.reason === "answer_unread" ? "" : "the brain did not take it: "}${SUPPORT_FAULT_WORDS[s.reason]} (UNAVAILABLE)`;
+  }
+}
+
+/**
+ * What the `support` argument did, as one line after a capture's or an edit's words — or capture_deliverable's record,
+ * after the deliverable's (`deliverable`): written, replaced, unchanged or left as it is (a record standing, which
+ * capture_deliverable does not replace), the record's state now, each source already fallen and whether the thought's
+ * text moved meanwhile; or why it was not written (for a deliverable, a read of the record standing that failed among
+ * them), and that what else the call wrote stands — for a write with no answer this server reads (UNAVAILABLE), how to
+ * send the record again without the thought (for a deliverable, the same call again), or what an operator must do
+ * first. Empty when the call sent no record.
+ */
+function supportLine(s: SupportWrite | null | undefined, after: "capture" | "edit" | "alone" | "deliverable"): string {
+  if (!s) return "";
+  if (!s.ok) {
+    const stands = after === "capture" ? "The thought stands, captured." : after === "edit" ? "The edit stands." : after === "deliverable" ? "The deliverable stands, recorded." : "Nothing was written.";
+    // A deliverable's record is sent again by the same call (SMD-3896 PR 3 review pass 2): it writes one only where
+    // none stands, where update_thought's `support` would replace a fuller record standing with the spec alone.
+    const again = s.error !== "UNAVAILABLE" ? "" : after === "deliverable" && s.reason === "store_fault" ? ` ${DELIVERABLE_FAULT_NEXT}`
+      : s.readFailed && s.reason === "answer_unread" ? ` ${DELIVERABLE_UNREAD_NEXT}` : ` ${SUPPORT_FAULT_NEXT[s.reason]}`;
+    // An answer this server does not read came after the brain's write (review pass 2): the record may stand. After
+    // capture_deliverable's read (review pass 3) no write was tried.
+    const head = s.error === "UNAVAILABLE" && s.reason === "answer_unread" && !s.readFailed ? "Support record unconfirmed" : "Support record not written";
+    return `${head} — ${supportRefusedWhy(s)}. ${stands}${again}`;
+  }
+  // A record found standing where the writer writes only into none (capture_deliverable's, SMD-3896 PR 3 review pass 1).
+  const what = s.unchanged && s.leftAsItIs ? `Support record left as it is (${s.facetId}): a record stands already, which this call does not replace (thought_support reads it)`
+    : s.unchanged ? `Support record unchanged (${s.facetId}): the same record stands`
+    : `Support record ${s.replacedFacetId ? `written as ${s.facetId}, replacing ${s.replacedFacetId}` : `written as ${s.facetId}`}: ${counted(s.entries, "entry", "entries")} in ${counted(s.sets, "set", "sets")}`;
+  const fallen = s.fallen.length
+    ? ` Already fallen: ${s.fallen.map((f) => (f.supersededBy ? `${f.sourceId} superseded by ${f.supersededBy}` : `${f.sourceId} ${f.sourceState}`)).join(", ")}; the record keeps ${s.fallen.length === 1 ? "it" : "them"}, as what its writer used.`
+    : "";
+  const moved = !s.thoughtMoved ? "" : s.unchanged && s.leftAsItIs ? " The thought's text has moved since that record was written." : " The thought's text moved while the record was written: it names the version read first.";
+  return `${what}; it reads ${s.state}.${fallen}${moved}`;
+}
+
+/**
+ * What a write declared about its grounding (SMD-1733), in words: the stance, how many thoughts it cites, and,
+ * loudly, an inferred write the override let through with none. Cites sent with no stance: the count alone.
+ */
+function groundingClause(g: GroundingReport): string {
+  // "declared", not "recorded" (review pass 3): a capture-only key's re-capture of a text already held writes no event
+  // (080's keep), and its reply must read as a fresh capture's.
+  // "citing", not "resting on" (review pass 4): the cites are recorded on the write's audit event alone, which
+  // thought_impact and the delete guard do not follow; a support record is what they follow.
+  if (g.ungrounded) return "declared inferred, citing no thought in the brain — let through by allow_ungrounded, and recorded so";
+  const rests = `citing ${g.restsOn} thought${g.restsOn === 1 ? "" : "s"}`;
+  return g.stance === null ? `declared ${rests}` : `declared ${g.stance}${g.restsOn ? `, ${rests}` : ""}`;
+}
+
 /** capture_thought's value: the id, what the text was (a reader's only), and whether the vector's call was made. */
 const safeCapture: Safe<Captured> = (v) => ({
   id: v.id, ...(v.existed === undefined ? {} : { existed: v.existed }),
@@ -2226,6 +2823,10 @@ const safeCapture: Safe<Captured> = (v) => ({
   ...(v.label ? { label: v.label.outcome, ...(v.label.outcome === "settled" && v.label.by === "restamp" ? { labelMine: v.label.mine } : {}) } : {}),
   // What became of a client_key (SMD-3314): a reader's alone, as only a reader may send one.
   ...(v.keyed ? { keyed: v.keyed, ...(v.heldKey ? { heldKey: v.heldKey } : {}) } : {}),
+  // The support record's write (SMD-3896 PR 2): a reader's alone, as only a reader may send one.
+  support: safeSupport(v.support),
+  // The grounding (SMD-1733): the stance declared, how many thoughts it cites, and whether the override let it through.
+  ...(v.grounding ? { grounding: v.grounding } : {}),
 });
 
 export function renderCapture(o: Outcome<Captured>): Reply {
@@ -2382,7 +2983,10 @@ export function renderCapture(o: Outcome<Captured>): Reply {
         // the provider's address (rest/app.ts capturedFor; SMD-2888 review pass 1).
         (reader ? `Check the chat endpoint (${chat.base}), its credential, and the server logs.` : `The operator can check the chat endpoint, its credential, and the server logs.`);
     }
-    return confirmation;
+    const supported = supportLine(v.support, "capture");
+    // The grounding (SMD-1733), its own line: the override's is loud on purpose.
+    if (v.grounding) confirmation += `\n${v.grounding.ungrounded ? "Note: " : ""}${groundingClause(v.grounding).replace(/^d/, "D")}.`;
+    return supported ? `${confirmation}\n\n${supported}` : confirmation;
   }, captureRefusal, safeCapture);
 }
 
@@ -2392,11 +2996,16 @@ export function renderCapture(o: Outcome<Captured>): Reply {
  * refetching — so the message says what to do rather than only what went wrong.
  */
 function mutationRefusalText(r: Refusal): string {
+  const grounding = groundingRefusal(r, "edit");
+  if (grounding !== null) return grounding;
   switch (r.code) {
-    case "REFUSED_NOTHING_TO_UPDATE": return "Provide `content`, `metadata_patch`, `supersedes`, or any of them — an update with none would do nothing.";
-    // The patch's text refusal names its own argument; the others keep the words their rows hold (SMD-2534).
-    case "REFUSED_METADATA_SHAPE": return metadataShape(r, r.problem === "bad_text" ? "metadata_patch" : "metadata");
-    case "REFUSED_SOURCE_RESERVED": return `Refused: \`metadata_patch.source: "${r.source}"\` is the board's own label, which only its importers write. Patch without it.`;
+    case "REFUSED_INPUT": return inputRefusal(r);
+    case "REFUSED_NOTHING_TO_UPDATE": return "Provide `content`, `metadata_patch`, `supersedes`, `support`, `stance` or `cites`, or any of them — an update with none would do nothing.";
+    // The patch's text and plugin-key refusals name its own argument (SMD-2534, SMD-5384); the others keep the words their rows hold.
+    case "REFUSED_METADATA_SHAPE": return metadataShape(r, r.problem === "bad_text" || r.problem === "plugin_key" ? "metadata_patch" : "metadata");
+    case "REFUSED_SOURCE_RESERVED": return r.plugin !== undefined
+      ? `Refused: \`metadata_patch.source: "${r.source}"\` is the ${r.plugin} plugin's own label, which only that plugin writes. Patch without it.`
+      : `Refused: \`metadata_patch.source: "${r.source}"\` is the board's own label, which only its importers write. Patch without it.`;
     case "REFUSED_SUPERSEDES_SHAPE": return supersedesShape(r.value, r.orNull);
     case "EMBEDDING_PROVIDER_ERROR": return providerErrorText(r, "the edit (its new text needs its vector)");
     case "FORGOTTEN": return forgottenTextRefusal(r, "edit");
@@ -2470,6 +3079,9 @@ const safeUpdate: Safe<Updated> = (v) => ({
   contextFailures: v.contextFailures,
   ...(v.duplicateOf ? { duplicateOf: v.duplicateOf } : {}),
   ...(v.fingerprintHeldBy ? { fingerprintHeldBy: v.fingerprintHeldBy } : {}),
+  support: safeSupport(v.support),
+  ...(v.supportOnly ? { supportOnly: true } : {}),
+  ...(v.grounding ? { grounding: v.grounding } : {}),
 });
 
 /**
@@ -2514,6 +3126,9 @@ function droppedText(v: Updated): string {
 
 export function renderUpdate(o: Outcome<Updated>): Reply {
   return render(o, (v) => {
+    // A support record alone (SMD-3896 PR 2): the thought was not written, so no updated_at is said.
+    if (v.supportOnly) return `Thought ${v.id}${v.byClientKey ? `, named by its client_key ${v.byClientKey}` : ""}: its text and metadata untouched. ${supportLine(v.support, "alone")}`;
+    const supported = supportLine(v.support, "edit");
     const what = [
       v.contentChange === "reembedded" ? "content re-embedded" : v.contentChange === "no_vector" ? "content saved without a vector" : null,
       // Of the patch, not the row: a change of text restamps the row even
@@ -2530,11 +3145,13 @@ export function renderUpdate(o: Outcome<Updated>): Reply {
       // half-contextualized state a capture can, and is worth the same
       // sentence rather than a silent partial rewrite.
       v.contextFailures ? `${v.contextFailures} chunks without context` : null,
+      // The grounding (SMD-1733) the edit declared: beside a change, or the restatement alone.
+      v.grounding ? groundingClause(v.grounding) : null,
     ].filter(Boolean).join(", ");
     return `Updated ${v.id}${v.byClientKey ? `, named by its client_key ${v.byClientKey}` : ""} (${what}).\nupdated_at: ${v.updatedAt}\nPass that value as if_unchanged_since on your next edit.${explainPair(v)}${explainHeadWindow(v.headWindow)}${explainKept(v)}${
       v.noVectorReason !== undefined
         ? `\n\nNote: saved WITHOUT a vector — ${v.noVectorReason}. It is findable by exact text, and joins semantic search once the egress policy allows the call (a changed policy takes effect when the server restarts): the server then embeds it by itself (SMD-2889).`
-        : ""}`;
+        : ""}${supported ? `\n\n${supported}` : ""}`;
   }, mutationRefusalText, safeUpdate);
 }
 
@@ -2592,6 +3209,7 @@ export function renderForget(o: Outcome<Forgotten, ForgetCode>): Reply {
     if (v.alsoForgotten?.length) lines.push(`Also forgotten here, the same thought under that name (a copy deleted before, or one keeping it as its client_key): ${v.alsoForgotten.join(", ")}.`);
     if (v.source) lines.push(`The record it was ingested as (${snipText(v.source.system, 40)}) is left out of every sync, until an operator reinstates it.`);
     if (v.irreproducible.length) lines.push(`Derived from it, for you to review — their prose may have absorbed its text: ${v.irreproducible.join(", ")}.`);
+    if (v.supportDependents.length) lines.push(`Resting on it by a support record, for you to review — each record still names it, read as forgotten, so any set it was in no longer stands: ${v.supportDependents.join(", ")}.`);
     if (v.pages.length) lines.push(`Pages to review — an earlier render may hold its text: ${v.pages.join(", ")}.`);
     if (v.twins.length) lines.push(`Standing thoughts that keep the same text (not forgotten), so a capture of it lands on them rather than being refused: ${v.twins.join(", ")}.`);
     if (v.outside.length) lines.push(`Outside the brain's reach: ${v.outside.join("; ")}.`);
@@ -2601,7 +3219,7 @@ export function renderForget(o: Outcome<Forgotten, ForgetCode>): Reply {
     ...(v.alsoForgotten?.length ? { alsoForgottenIds: v.alsoForgotten } : {}),
     ...(v.notForgotten?.length ? { notForgotten: v.notForgotten.map((m) => ({ id: m.id, code: m.code })) } : {}),
     // REST's arrays renamed, the guard holding a key ending in Ids to uuids.
-    removed: v.removed, irreproducibleIds: v.irreproducible, pageIds: v.pages, twinIds: v.twins, itemIds: v.itemIds, proposalIds: v.proposalIds,
+    removed: v.removed, irreproducibleIds: v.irreproducible, supportDependentIds: v.supportDependents, pageIds: v.pages, twinIds: v.twins, itemIds: v.itemIds, proposalIds: v.proposalIds,
     ...(v.source ? { source: { system: v.source.system, identitySha256: v.source.identitySha256 } } : {}),
   }));
 }
@@ -2824,7 +3442,7 @@ export function renderEndListenStreams(o: Outcome<ListenEndOrdered, ListenEndCod
     // The name whole and as JSON writes it: in quotes, with a quote, a backslash and the C0 control characters
     // escaped. White space and case count in it, and a snip would hide a space typed by mistake (512 characters at
     // most, by the schema). A zero-width character is not escaped, and stays unseen here.
-    `Ordered (order ${v.order.id}): the listen streams held under ${JSON.stringify(v.order.name)} that were opened before this order. No MCP server holds a listen stream yet (SMD-4347 turns them on): until one does, an order is recorded and has nothing to end. A server that holds them ends those streams at its next pass, within about a minute. The order was made; what it ends is the MCP server's to say, in its log, a \`listen_end\` line whose \`end\` is \`ordered\` for each stream. A name that holds no stream ends none, and an order the server cannot read waits for the pass that reads it. Each live client of that caller opens its stream again, and one that reopens five times in an hour may wait about six hours for a new list of tools, so the next order on this name is refused until ${v.againAt}.`,
+    `Ordered (order ${v.order.id}): the listen streams held under ${JSON.stringify(v.order.name)} that were opened before this order. The MCP server ends those streams at its next pass, within about a minute. The order was made; what it ends is the MCP server's to say, in its log, a \`listen_end\` line whose \`end\` is \`ordered\` for each stream. A name that holds no stream ends none, and an order the server cannot read waits for the pass that reads it. Each live client of that caller opens its stream again, and one that reopens five times in an hour may wait about six hours for a new list of tools, so the next order on this name is refused until ${v.againAt}.`,
   (r) => r.code === "REFUSED_NOT_OPERATOR" && r.unidentified
       ? `Refused: only a key the operator classified \`operator\` may order a caller's listen streams ended, known by its agent id, and this call (${snipText(r.key, 80)}) reached the brain with none; call with the operator's own key.`
     : r.code === "REFUSED_NOT_OPERATOR" ? notOperatorText(r, "Refused: only a key the operator classified `operator` may order a caller's listen streams ended.")
@@ -3008,7 +3626,8 @@ export function reviewerText(r: Reviewer | ListedReviewer | null, caller?: strin
   // Two readers (PR 2 review pass 2): the decision's reply, which passes its caller — a decision through this server,
   // always under a key's name — and the listing, which reaches rows the CLI and the workers decided and rows from
   // before 114, and passes none. Each says what can be true of its own rows. And a third since the settled parts'
-  // listing (`of`): no part predates 114, and no CLI and no worker decides one.
+  // listing (`of`): no part predates 114, and no worker decides one (the CLI does since SMD-4446 PR 3b-3, under the
+  // run's name or its key's).
   const decision = caller !== undefined;
   // The listing's reviewer says whether an agent was recorded, not which (review pass 3).
   const id = r && "agentId" in r ? r.agentId : null;
@@ -3038,8 +3657,9 @@ export function reviewerText(r: Reviewer | ListedReviewer | null, caller?: strin
   if (!said && !agent) return listed ? `${NO_ACTOR} (a raw call)` : NO_ACTOR;
   const kind = r.kind ?? (r.kindNow ? `${r.kindNow} — classified after it decided` : "a key the registry has not classified");
   const name = said ? `${said}${caller !== undefined && (r.name ?? "").trim() === caller.trim() ? " (your key)" : ""}` : null;
-  // A name with no agent: why, where the listing can say. No CLI and no worker decides a part (review pass 5: a
-  // part's line named both), so a part's says no more than the row does.
+  // A name with no agent: why, where the listing can say. No worker decides a part, and until SMD-4446 PR 3b-3 no
+  // CLI did (review pass 5: a part's line named both), so a part's says no more than the row does. The CLI's own
+  // decision says its cause on its own line (db/consolidate.ts).
   const noAgent = decision ? " (the key did not resolve in the registry)" : of === "part" ? "" : " (run with no key — the CLI's or a worker's — or a key that did not resolve)";
   return name && agent ? `${name}, ${kind}` : name ? `${name}, no agent id recorded${noAgent}` : id ? `agent ${id}, ${kind}, no name` : `an agent with no name, ${kind}`;
 }
@@ -3079,7 +3699,7 @@ export function renderReviewProposal(o: Outcome<ProposalReview, ProposalReviewCo
       // The id quoted, bounded, on one line: a non-uuid one is the caller's own text (review pass 1).
       case "NOT_FOUND": return `No proposal with id ${JSON.stringify(snipText(r.id, 80))}, or a thought it names is gone — list_supersession_proposals gives the proposal ids (not the thoughts').`;
       case "REFUSED_EDITED_SINCE":
-        return `Refused: the ${r.olderEdited && r.newerEdited ? "older and newer thoughts have" : r.olderEdited ? "older thought has" : "newer thought has"} been edited since the pair was judged (a stale proposal's has), so the verdict is about a text that is gone. Read both (fetch takes their ids) and ${force}, or reject it.`;
+        return `Refused: the ${r.olderEdited && r.newerEdited ? "older and newer thoughts have" : r.olderEdited ? "older thought has" : "newer thought has"} been edited since the pair was judged (as a stale proposal's most often has), so the verdict is about a text that is gone. Read both (fetch takes their ids) and ${force}, or reject it.`;
       // Force is no remedy here, only a choice to write the harm (review pass 2): said so.
       case "REFUSED_LINEAGE_PAIR":
         return `Refused: one side's derived_from names the other — a derivation and its input, a pair the pass never proposes since 066; accepting archives the input while the derivation still names it. ${r.status === "rejected" ? "Left as it is, it stays rejected, the expected decision" : "Rejecting it is the expected decision"}. force: true writes the pointer anyway, and the derivation then names an input search treats as superseded — only if that is what you mean (with a direction on an undirected verdict)${r.flags.length ? `; it also accepts over its WRITER flag: ${r.flags.map(standingFlagText).join("; ")}` : ""}.`;
@@ -3135,6 +3755,113 @@ export const reviewHint = (msg: string): string => {
   return NAMES_OF_029.test(msg) && /does not exist|could not find/i.test(msg) ? " — migration 029 (db/migrations/029_supersession_proposals.sql) is not applied" : "";
 };
 
+// ── review_settled_part (SMD-4446 PR 3b-2) ───────────────────────────────────
+
+/** A decision's time as the store gives one (store.ts's isoTimestamp, of a finite time): what a part's block prints and review_settled_part's was_at takes back. */
+const DECIDED_AT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+/** How a reply names the read a later decision of the part passes: its status and, decided, the time of that decision. */
+const partRead = (status: string, at: string | null): string => `was: "${snipText(status, 20)}"${at ? `, was_at: "${at}"` : ""}`;
+
+/**
+ * review_settled_part's reply: what the decision left and what it replaced, that no thought was written, what the
+ * part's read is now (a later decision passes it back), and who the row records as deciding it. A refusal names its
+ * check and what the caller does next. One for a part that is no longer as read gives its status and not the
+ * time of its decision: the caller reads the part again before deciding over another reviewer.
+ */
+/** Why a part is flagged WRITER, in words: one wording for the refusal, the reply of a forced accept and the CLI's lines (PR 3b-5). */
+export const partWriterWhy = (w: { captureOnly: boolean; lowerTrust: boolean }): string =>
+  [w.captureOnly && "its text is a capture-only key's", w.lowerTrust && "its trust is below that of the thought that holds the statement"].filter(Boolean).join(" and ");
+
+export function renderReviewPart(o: Outcome<PartReview, PartReviewCode>): Reply {
+  return render(o, (v) => {
+    const head = v.decision === "accept"
+      ? `Accepted part ${v.id}${v.previousStatus === "rejected" ? ", which was rejected" : v.previousStatus === "stale" ? ", which was stale" : ""}: fetch shows it on the thought that holds its statement, while that text says it, and the search and list pages mark that thought. No thought was written: no supersedes pointer is set and nothing is demoted.${v.forced ? " The accept was forced over a text edited since the part was judged, and the part records that, with each text's fingerprint as accepted." : ""}${v.decision === "accept" && v.writerForced ? ` The accept was forced over who wrote the ${v.writerForced.shownBy} thought, whose words show the part settled (${partWriterWhy(v.writerForced)}); the part's row does not record that.` : ""}`
+      : v.previousStatus === "accepted"
+        ? `Rejected part ${v.id}, which was accepted: it is no longer shown on its thought, and what its accept recorded is cleared. No thought was written.`
+        : `Rejected part ${v.id}${v.previousStatus === "stale" ? ", which was stale" : ""}: the statement stands, and the pass does not propose it for this pair again.`;
+    return [head, `To decide it again, pass ${partRead(v.status, v.reviewedAt)}.`, `Decided by: ${reviewerText(v.reviewer, v.caller)}.`].join("\n");
+  }, (r) => {
+    const listing = (status: string): string => `list_settled_parts with status ${PART_STATUSES.includes(status as PartStatus) ? status : "all"}`;
+    // Said after each refusal that sends its reader to the listing (review pass 2: a part under review is the one
+    // judged last, so on a brain with more parts of that status than a page holds it is not on the first page, and
+    // no read takes a part's id).
+    const PAGED = " The listing is oldest judged first, a page at a time: a part judged lately can be pages on, each page giving the `after` that lists the next.";
+    switch (r.code) {
+      // Where a part's id is, first: the block's two `ID:` lines are its thoughts', and that is the id most often
+      // given for it (review pass 1: the text led with two causes that hold only for a part's id). The id quoted,
+      // bounded, on one line: one that is no uuid is the caller's own text.
+      case "NOT_FOUND": return UUID.test(r.id)
+        ? `No settled part with id ${JSON.stringify(snipText(r.id, 80))}. A part's id is on its block's \`part <id> — judged by …\` line in list_settled_parts: the two \`ID:\` lines there are its thoughts', and a proposal's id is another list's. If this was a part's id, a thought it names is gone, or the pass judged its statement again at a text that moved, which is another part with another id.`
+        : `${JSON.stringify(snipText(r.id, 80))} is no id: a settled part's id is the uuid on its block's \`part <id> — judged by …\` line in list_settled_parts.`;
+      // What is known, and no cause that is not (review pass 1: a time given to the second was answered "a reviewer
+      // decided it since"). The part's decision's time is not given: the caller reads the part again, and that read
+      // shows who decided it and with what note beside the time a decision on it passes.
+      case "REFUSED_PART_STALE_READ": {
+        const status = snipText(r.status, 20);
+        const decided = r.status === "accepted" || r.status === "rejected";
+        if (r.sameStatus) {
+          return `Refused: part ${r.id} is ${status}, as you read it, but its decision is not the one you gave: it was decided again since your read, or was_at is not its \`decided at:\` time to the millisecond. Read it again (${listing(r.status)}): its block says who decided it, when and with what note. A decision made on that read passes that \`decided at:\` time as was_at.${PAGED}`;
+        }
+        // No cause for a part found pending (review pass 2: "it is undecided again", said of a stale part too, which was undecided).
+        const cause = decided ? " (a reviewer decided it since your read)" : r.status === "stale" ? " (a rebuild set it stale since your read)" : r.status === "pending" ? "" : " (its status is one this server does not know)";
+        const next = decided ? `its block says who decided it, when and with what note. A decision made on that read passes was: "${status}" and that \`decided at:\` time as was_at`
+          : r.status === "stale" ? `a stale part is decided with was: "stale", and an accept of it takes force where a text has moved`
+          : r.status === "pending" ? `it is decided with was: "pending"` : "its block says what it is";
+        return `Refused: part ${r.id} is not as you read it: it is ${status} now${cause}. Read it again (${listing(r.status)}) before deciding: ${next}.${PAGED}`;
+      }
+      case "REFUSED_PART_ALREADY_DECIDED":
+        return r.sinceRead
+          ? `Refused: part ${r.id} is already ${r.status}: a reviewer made that decision since your read, so there is nothing to do. ${listing(r.status)} shows who decided it and with what note.${PAGED}`
+          : `Refused: part ${r.id} is already ${r.status}; the decision would change nothing. ${r.status === "accepted" ? "A reject takes it off its thought" : "An accept puts it on the thought that holds its statement"}.`;
+      // Review pass 3: the listing is named with the status read, and said to be paged, as the other refusals that
+      // send their reader there say it (named bare, it lists the pending, where a rejected or a stale part is not).
+      // Review pass 2: the reject is not offered for a part rejected already (it was, and was then refused as a
+      // repeat; the refusal does not carry the status read, so the sentence says the condition), and the third
+      // choice promises no run, as the listing's own sentence does not (PARTS_WAIT_KEY).
+      // Three choices, the third the listing's own (review pass 1: the refusal said force or reject, while the
+      // listing marks such a part WAITS and says the pass takes it up). And what is known of the quotes: the text
+      // moved, which is not to say they are gone from it.
+      case "REFUSED_EDITED_SINCE":
+        return `Refused: the ${r.olderEdited && r.newerEdited ? "older and newer thoughts have" : r.olderEdited ? "older thought has" : "newer thought has"} been edited since the part was judged, so it was judged at a text that has since changed. list_settled_parts, with the status you read, shows each quote in its thought's text as the text stands, and says where one is no longer there (fetch takes the thoughts' ids). Then: accept it with force: true if the part still holds; reject it if it does not and it is not rejected already; or leave an undecided part as it is, which the listing marks WAITS: a decide-mode run of the pass takes a waiting part up where it can.${PAGED}`;
+      // SMD-4446 PR 3b-5: the proposals' WRITER rule read for a part. The thought an accept believes is the one whose
+      // words show the part settled; the listing shows both thoughts, an outside one under its notice, and fetch
+      // names who wrote each. Force waives it, and a moved text with it where there is one.
+      case "REFUSED_PART_WRITER":
+        return `Refused: an accept would settle this statement on the word of the ${r.shownBy} thought, and ${partWriterWhy(r)}. Read both thoughts (${listing(r.status)} shows them, outside text under its notice; fetch names who wrote each on its \`By:\` line), then accept it with force: true if the part still holds${r.edited ? " (force also accepts over a text edited since the part was judged)" : ""}${r.status === "rejected" ? "; left as it is, it stays rejected" : ", or reject it"}.${PAGED}`;
+      case "REFUSED_REVIEW_ARGUMENT":
+        return r.problem === "force_on_reject" ? "Refused: force goes with an accept — it waives an accept's check; a reject has none to waive."
+          : r.problem === "was_at_missing" ? "Refused: a `was` of accepted or rejected comes with `was_at`, the time on the part's `decided at:` line in list_settled_parts (`reviewedAt` in its value) — the time of the decision you are deciding over."
+          : r.problem === "was_at_without_decision" ? "Refused: `was_at` goes with a `was` of accepted or rejected; a pending or stale part has no decision, so leave it out."
+          : mutationRefusalText(r);
+      default: return mutationRefusalText(r);
+    }
+  }, (v) => ({
+    id: v.id, decision: v.decision, status: v.status, previousStatus: oneOf(PART_STATUSES, v.previousStatus), previousReviewedAt: v.previousReviewedAt, reviewedAt: v.reviewedAt, forced: v.forced,
+    // PR 3b-5: the WRITER flag force waived, or null: two words and two booleans.
+    writerForced: v.writerForced ? { shownBy: v.writerForced.shownBy, captureOnly: v.writerForced.captureOnly, lowerTrust: v.writerForced.lowerTrust } : null,
+    reviewer: v.reviewer ? { agentId: v.reviewer.agentId, kind: oneOf(SAID_BY, v.reviewer.kind), kindNow: oneOf(SAID_BY, v.reviewer.kindNow) } : null,
+  }));
+}
+
+/** 171's function and the parts' table, each by its whole name. */
+const NAMES_OF_PART_REVIEW = /(?<![A-Za-z0-9_])(?:review_settled_part|settled_parts)(?![A-Za-z0-9_])/;
+
+/**
+ * review_settled_part's fault. The function runs as the caller (SECURITY INVOKER), so a server role without UPDATE
+ * on settled_parts, the server group's since 151, is refused the decision, and one that may not read thoughts is
+ * refused an accept, which reads the two texts. A brain short of 171 holds no seven-argument form, which is the one
+ * this server calls: the hint names the file. A brain before 151 has no parts.
+ */
+export const partReviewHint = (msg: string): string => {
+  if (PART_REVIEW_MISSING.test(msg)) return " — this brain is short of migration 171 (db/migrations/171_part_decisions.sql), whose form of review_settled_part this server calls: cd db && bun migrate.ts --url <the owner's connection string>";
+  const denied = deniedObject(msg);
+  if (denied?.kind === "table" && denied.name === "settled_parts")
+    return ` — this server's database role may not decide a settled part: ${grantGroup("server")}, which holds UPDATE on settled_parts`;
+  if (denied?.kind === "table" && denied.name === "thoughts")
+    return ` — this server's database role may not read thoughts, where an accept reads the part's two texts: ${grantGroup("capture")}`;
+  return NAMES_OF_PART_REVIEW.test(msg) && /does not exist|could not find/i.test(msg) ? " — migration 151 (db/migrations/151_settled_parts.sql) is not applied, or the files after it" : "";
+};
+
 // ── The worker actions (SMD-2283 PR 3) ───────────────────────────────────────
 // Each answers its result as JSON, the value itself beside it; a refusal its
 // sentence, the code and `retryable` beside it, as it always did. Each table
@@ -3171,7 +3898,7 @@ const holderText = (holder: string, ownKey: boolean) => ownKey ? `your own key (
  * work (its id in the worktree's token files — a whole-ticket claim while it claims a piece), another session of
  * the key, or this one without its token (SMD-3654: the words gave the lost-token way to a session holding both).
  */
-const ownKey = (mine: string) => `A claim by your own key is this session's own (its id is in your worktree's .work-claims/: ${mine}), another session of yours, or this one without its token: list_claims shows each claim's label. If this session lost its token, claim the work again once the claim lapses, or ask an operator to release it with force and a reason.`;
+const ownKey = (mine: string) => `A claim by your own key is this session's own (its id is in your worktree's .work-claims/: ${mine}), another session of yours, or this one without its token: list_claims shows each claim's label and place (worktree, branch, session). If this session lost its token, claim the work again once the claim lapses, or ask an operator to release it with force and a reason.`;
 const OWN_KEY = ownKey("work under it, or release it and claim the piece");
 /** On a renewal the caller's claim lapsed and another covers its work: one of this session's own makes the lapsed one spare (review pass 1). */
 const OWN_KEY_RENEWING = ownKey("work under it, and release the claim you were renewing and delete its token file");
@@ -3271,10 +3998,26 @@ const fetchedMarked = (v: FetchedThought): FetchedThought => {
   // 3c-1's review pass 6: this line compared the trust for itself; the two agree today, and would part if the
   // helper's rule widened).
   const settled = read ? { settled: read.parts.map((p) => { const notice = ingestedNotice({ trust: p.by.trust }); return notice ? { ...p, shownBy: `${notice}\n\n${p.shownBy}`, by: otherMarked(p.by) } : p; }), ...(read.more > 0 ? { settledMore: read.more } : {}) } : read === null ? { settled: null } : {};
-  return { ...rest, ...relations, ...settled, title: `${ingested ? "[ingested] " : ""}${held ? `[claimed: ${held}] ` : v.claimed === null ? CLAIMS_UNREAD_TITLE : ""}${prio ? `[priority: ${prio}] ` : priority === null ? PRIORITY_UNREAD_TITLE : ""}${parts ? `[settled in part: ${parts}] ` : read === null ? SETTLED_UNREAD_TITLE : ""}${v.title}`, ...(ingested ? { text: `${INGESTED_NOTICE}\n\n${v.text}` } : {}), ...(v.claimed === null ? { claimsNote: CLAIMS_UNREAD_COMPAT } : {}), ...priorityCompat(priority, priorityMore, priorityNotRead, unreviewedUnchecked), ...(priority === null ? { priorityNote: PRIORITY_UNREAD_COMPAT } : {}), ...unreviewedCompat([v]), ...(read === null ? { settledNote: unfit ? SETTLED_UNFIT_COMPAT : SETTLED_UNREAD_COMPAT } : {}) } as FetchedThought;
+  // SMD-3900 PR 2: the version by the pages' reading (versionRead): null where it is of no version's shape.
+  // SMD-2011 PR 2a: the valid window by the pages' reading, and a closed one said in the title, the last of the marks
+  // (`[window not read]` where it was not read).
+  const valid = windowRead(v);
+  const expired = valid === null ? WINDOWS_UNREAD_TITLE : valid?.until ? `[${windowEnded(valid.until, Date.now()) ? "expired" : "valid until"} ${valid.until}] ` : "";
+  return { ...rest, ...versionField(v), ...windowField(v), ...relations, ...settled, title: `${ingested ? "[ingested] " : ""}${held ? `[claimed: ${held}] ` : v.claimed === null ? CLAIMS_UNREAD_TITLE : ""}${prio ? `[priority: ${prio}] ` : priority === null ? PRIORITY_UNREAD_TITLE : ""}${parts ? `[settled in part: ${parts}] ` : read === null ? SETTLED_UNREAD_TITLE : ""}${expired}${v.title}`, ...(ingested ? { text: `${INGESTED_NOTICE}\n\n${v.text}` } : {}), ...(v.claimed === null ? { claimsNote: CLAIMS_UNREAD_COMPAT } : {}), ...priorityCompat(priority, priorityMore, priorityNotRead, unreviewedUnchecked), ...(priority === null ? { priorityNote: PRIORITY_UNREAD_COMPAT } : {}), ...unreviewedCompat([v]), ...(read === null ? { settledNote: unfit ? SETTLED_UNFIT_COMPAT : SETTLED_UNREAD_COMPAT } : {}) } as FetchedThought;
 };
 const inTheWay = (r: Extract<Refusal, { code: "WORK_CLAIMED" }>, own = OWN_KEY) =>
   `Refused: ${workText(r.ticket, r.piece)} is covered by ${r.heldBy.length === 1 ? "a live claim" : `${r.heldBy.length} live claims`}: ${r.heldBy.map(heldLine).join("; ")}. A whole ticket and any of its pieces are the same work. ${r.heldBy.some((c) => c.ownKey) ? own : "Leave it to its holder, or claim other work."}`;
+/** A renewal refused WORK_CLAIMED: renew_claim's, and claim_work's where its token names the caller's own claim on this work (SMD-5097). */
+const renewalInTheWay = (r: Extract<Refusal, { code: "WORK_CLAIMED" }>) => `${inTheWay(r, OWN_KEY_RENEWING)} Your claim lapsed before another covered its work.`;
+/**
+ * claim_work's WORK_CLAIMED (SMD-5097): a renewal's words where its token proved the caller's own unreleased claim on
+ * exactly this work, a renewal to 115, so that the reference's "On a renewal" is read, not a new claim's bullets; the
+ * condition said where that could not be read; a new claim's words otherwise.
+ */
+const claimInTheWay = (r: Extract<Refusal, { code: "WORK_CLAIMED" }>) =>
+  r.renewal === true ? renewalInTheWay(r)
+  : r.renewal === "unread" ? `${inTheWay(r)} Whether the token given names your own claim on exactly this work could not be read: if it does, this call was a renewal, and your claim lapsed before another covered its work.`
+  : inTheWay(r);
 /** The holder is at (or over) the operator's per-holder cap on live claims (SMD-3606): what holds, and the two ways out. */
 const capText = (r: Extract<Refusal, { code: "CLAIM_LIMIT" }>) =>
   `Refused: you hold ${r.held} live claim${r.held === 1 ? "" : "s"}, ${r.held > r.cap ? "over" : "at"} the cap of ${r.cap}, so ${workText(r.ticket, r.piece)} is not claimed. Release one you have finished (list_claims shows yours), or ask an operator to raise the cap with set_work_claim_cap.`;
@@ -3334,6 +4077,30 @@ const notYours = (r: Extract<Refusal, { code: "CLAIM_NOT_YOURS" }>) =>
 const closedText = (v: { claim: WorkClaim; ticketClosed?: ClosedTicket }) => v.ticketClosed
   ? ` ${v.claim.issue} is closed (${oneLine(snipText(v.ticketClosed.status ?? "", 60)) || v.ticketClosed.statusType}): board-sync releases every claim on a closed ticket at its next pass, this one included. If your work under it merged, that is its end; if not, the ticket closed under you: tell the user, who reopens it or files the rest as a ticket of its own.`
   : "";
+// Each field's bound, as 167 holds it.
+const PLACE_BOUND = { worktree: 200, branch: 255, session: 100 } as const;
+type PlaceWhy = Partial<Record<keyof typeof PLACE_BOUND, "past_bound" | "empty">>;
+/**
+ * Which fields the fill did not record and why (review pass 3), each with what mends it: the cause is the caller's
+ * value, so the same value would fail again, and the advice never sends it back unchanged.
+ */
+const placeFieldsText = (f: PlaceWhy) => {
+  const named = (Object.keys(PLACE_BOUND) as (keyof typeof PLACE_BOUND)[]).filter((k) => f[k]).map((k) =>
+    f[k] === "past_bound" ? `${k} (longer than its ${PLACE_BOUND[k]} characters)` : `${k} (nothing left once control and invisible characters are taken out)`);
+  return ` Its ${named.join(" and ")} ${named.length === 1 ? "was" : "were"} not recorded; any other field given was. The claim stands; pass ${named.length === 1 ? "that field" : "those fields"} shorter or plain at your next renewal, or leave ${named.length === 1 ? "it" : "them"} out.`;
+};
+/**
+ * A place given and not recorded (migration 167, SMD-5193), said in the text as well as the value: an agent reads the
+ * text (review pass 1: the value alone left it believing the place was there). Each cause with a remedy that can work
+ * (review pass 4: "renew again" was said where a renewal fails the same way).
+ */
+const placeText = (v: { placeUnrecorded?: "before_167" | "fill_missing" | "claim_changed" | "not_filled"; placeFields?: PlaceWhy }) =>
+  v.placeUnrecorded === "before_167" ? " Its place (worktree, branch, session) was not recorded: this brain is before migration 167. The claim stands."
+  : v.placeUnrecorded === "fill_missing" ? " Its place (worktree, branch, session) was not recorded: this brain has migration 167's columns but not its fill_work_claim_place, which an operator applies again (preflight's claim place row names it). The claim stands."
+  : v.placeUnrecorded === "claim_changed" ? " Its place (worktree, branch, session) was not recorded: the claim ended or changed hands between this call and the place's. list_claims shows it now."
+  : v.placeUnrecorded === "not_filled" && v.placeFields && Object.keys(v.placeFields).length ? placeFieldsText(v.placeFields)
+  : v.placeUnrecorded === "not_filled" ? " Its place (worktree, branch, session) was not recorded: recording it failed after the claim landed. The claim stands; your next renew_claim with the place tries again."
+  : "";
 /**
  * A claim or renewal's pointers to the reference, together after all its words (review pass 2: the lapse's, said
  * after its own sentence, sat mid-reply, where the session hook's marker cut counted it and cut it away).
@@ -3342,21 +4109,21 @@ const okPointers = (v: { lapsed?: ClaimLapse; ticketClosed?: ClosedTicket }) =>
   `${v.lapsed ? claimRulesPointer("A lapse and its revival") : ""}${v.ticketClosed ? claimRulesPointer("ticketClosed") : ""}`;
 export const renderClaimWork = (o: Outcome<ClaimWorkResult, ClaimWorkCode>): Reply => render(o, (v) =>
   v.outcome === "claimed"
-    ? `Claimed ${workText(v.claim.issue, v.claim.piece)} for ${oneLine(snipText(v.claim.holder, 80))} until ${v.claim.expiresAt} (claim ${v.claim.id}). Token: ${v.token} — keep it where only you read it, pass it to renew_claim and release_claim, and never write it into a thought, a commit, a PR, a ticket or a log.${closedText(v)}${okPointers(v)}`
-    : `Renewed your claim on ${workText(v.claim.issue, v.claim.piece)} until ${v.claim.expiresAt} (claim ${v.claim.id}).${lapseText(v.lapsed, v.claim)}${closedText(v)}${okPointers(v)}`,
-claimRefusal((r) => r.code === "WORK_CLAIMED" ? inTheWay(r) : r.code === "CLAIM_LIMIT" ? capText(r) : r.code === "REFUSED_CLAIM_INPUT" ? claimInput(r)
+    ? `Claimed ${workText(v.claim.issue, v.claim.piece)} for ${oneLine(snipText(v.claim.holder, 80))} until ${v.claim.expiresAt} (claim ${v.claim.id}). Token: ${v.token} — keep it where only you read it, pass it to renew_claim and release_claim, and never write it into a thought, a commit, a PR, a ticket or a log.${placeText(v)}${closedText(v)}${okPointers(v)}`
+    : `Renewed your claim on ${workText(v.claim.issue, v.claim.piece)} until ${v.claim.expiresAt} (claim ${v.claim.id}).${lapseText(v.lapsed, v.claim)}${placeText(v)}${closedText(v)}${okPointers(v)}`,
+claimRefusal((r) => r.code === "WORK_CLAIMED" ? claimInTheWay(r) : r.code === "CLAIM_LIMIT" ? capText(r) : r.code === "REFUSED_CLAIM_INPUT" ? claimInput(r)
   // Its own ended claim's token, refused before 115 made a new claim of it (review pass 3), in renew_claim's words.
   : r.code === "CLAIM_RELEASED" ? endedText(r)
   : r.code === "CLAIM_UNATTRIBUTED" ? unattributedText(r)
   : r.code === "REFUSED_CLAIM_KEY" ? `Refused: ${oneLine(snipText(r.key, 80))} is an ingested (importer's) key, which cannot claim work.` : unknownRefusal(r)), AS_JSON);
 
 export const renderRenewClaim = (o: Outcome<RenewClaimResult, RenewClaimCode>): Reply => render(o,
-  (v) => `Renewed your claim on ${workText(v.claim.issue, v.claim.piece)} until ${v.claim.expiresAt} (claim ${v.claim.id}).${lapseText(v.lapsed, v.claim)}${closedText(v)}${okPointers(v)}`,
+  (v) => `Renewed your claim on ${workText(v.claim.issue, v.claim.piece)} until ${v.claim.expiresAt} (claim ${v.claim.id}).${lapseText(v.lapsed, v.claim)}${placeText(v)}${closedText(v)}${okPointers(v)}`,
   claimRefusal((r) => r.code === "CLAIM_NOT_FOUND" ? noClaim(r)
     : r.code === "CLAIM_NOT_YOURS" ? notYours(r)
     : r.code === "CLAIM_UNATTRIBUTED" ? unattributedText(r)
     : r.code === "CLAIM_RELEASED" ? endedText(r)
-    : r.code === "WORK_CLAIMED" ? `${inTheWay(r, OWN_KEY_RENEWING)} Your claim lapsed before another covered its work.`
+    : r.code === "WORK_CLAIMED" ? renewalInTheWay(r)
     : r.code === "REFUSED_CLAIM_INPUT" ? claimInput(r) : unknownRefusal(r)), AS_JSON);
 
 /** Who ended a claim already ended, and why (review pass 1): taken over; released because its ticket closed — done if the work merged, else tell the user; or released, by whom and for what. */
@@ -3470,6 +4237,17 @@ const winnerText = (v: { winner: PriorityAssertion | null; winnerShown: boolean 
   : v.winner.id === mine ? " Yours is the item's winner."
   : ` The item's winner is ${statementText(v.winner)}${onOther(v.winner, asked)}.`;
 /**
+ * What the write's override step did (migration 172, SMD-5390), in words: an agent's level here outvoted by the
+ * source's opens a finding an operator decides, one no longer holding goes moot. Nothing when there was nothing to say,
+ * or the key is never shown it (a capture-only key, as the winner).
+ */
+const overrideText = (f: OverrideFinding | null | undefined) =>
+  !f ? ""
+  : f.step === "moot" ? ` Override finding ${f.id} no longer holds (no agent's level is outvoted by the source's now), so it is moot.`
+  : f.step === "suppressed"
+    ? ` An agent's level here differs from the source's, which wins; an operator decided override finding ${f.id} (${f.status}) at these same levels, so it is not raised again until a level changes.`
+  : ` An agent's level here differs from the source's, which wins: override finding ${f.id} ${f.step === "found" ? "is open" : f.step === "reopened" ? "is open again" : "stays pending"}, and an operator can accept it with review_priority_finding (stating the level), or reject it.`;
+/**
  * The statements a write closed, newest first: each its level, where it stood if not on the item named (a ticket and
  * its own rows are one item, migration 133), and its id. Every one, not the newest alone (SMD-4238). Its callers set
  * two or more between dashes, so the list's end is plain (review pass 2: "…; low (1) (assertion …); they stay" read
@@ -3490,18 +4268,18 @@ const priorityRefusal = (r: Refusal) =>
 
 export const renderSetPriority = (o: Outcome<SetPriorityResult, SetPriorityCode>): Reply => render(o, (v) =>
   v.outcome === "unchanged"
-    ? `Your statement on ${itemText(v.item)} already says this — ${statementText(v.assertion)} — so nothing was written.${winnerText(v, v.assertion.id, v.item)}`
+    ? `Your statement on ${itemText(v.item)} already says this — ${statementText(v.assertion)} — so nothing was written.${winnerText(v, v.assertion.id, v.item)}${overrideText(v.overrideFinding)}`
     : `Set ${itemText(v.item)} to ${statementText(v.assertion)}.${
       v.closed.length === 1 ? ` It replaces your earlier statement, ${closedList(v.closed, v.item)}, which stays in the history.`
       : v.closed.length > 1 ? ` It replaces your ${v.closed.length} earlier statements — ${closedList(v.closed, v.item)} — which stay in the history.`
-      : ""}${winnerText(v, v.assertion.id, v.item)}`,
+      : ""}${winnerText(v, v.assertion.id, v.item)}${overrideText(v.overrideFinding)}`,
   priorityRefusal, AS_JSON);
 
 export const renderClearPriority = (o: Outcome<ClearPriorityResult, ClearPriorityCode>): Reply => render(o, (v) =>
   v.closed.length === 1
-    ? `Cleared your statement on ${itemText(v.item)}, ${closedList(v.closed, v.item)}; it stays in the history.${winnerText(v, null, v.item)}`
+    ? `Cleared your statement on ${itemText(v.item)}, ${closedList(v.closed, v.item)}; it stays in the history.${winnerText(v, null, v.item)}${overrideText(v.overrideFinding)}`
     : v.closed.length > 1
-    ? `Cleared your ${v.closed.length} statements on ${itemText(v.item)} — ${closedList(v.closed, v.item)} — which stay in the history.${winnerText(v, null, v.item)}`
+    ? `Cleared your ${v.closed.length} statements on ${itemText(v.item)} — ${closedList(v.closed, v.item)} — which stay in the history.${winnerText(v, null, v.item)}${overrideText(v.overrideFinding)}`
     : `You have no statement open on ${itemText(v.item)}: nothing to clear.${winnerText(v, null, v.item)}`,
   priorityRefusal, AS_JSON);
 
@@ -3538,6 +4316,16 @@ function findingWhat(f: PriorityFinding): string {
       : said || "the operator's level and the source's, two or more levels apart (neither statement read)";
   }
   if (f.kind === "settled") return `${said || "a statement"} left on it, though it has settled`;
+  if (f.kind === "override") {
+    const agents = f.statements.filter((s) => s.role === "agent"), src = f.statements.find((s) => s.role === "source");
+    // An agent entry the evidence holds but this server could not read is counted, not dropped from the words: the
+    // evidence keeps `agents` as written whenever one was not read.
+    const unread = Array.isArray(e.agents) ? Math.max(0, e.agents.length - agents.length) : 0;
+    const more = unread ? `, and ${unread} more agent statement${unread === 1 ? "" : "s"} this server could not read,` : "";
+    return agents.length && src
+      ? `the agent${agents.length === 1 && !unread ? "'s" : "s'"} ${agents.map(findingStatementText).join("; ")}${more} outvoted by the source's ${findingStatementText(src)}, which wins`
+      : said || "an agent's level outvoted by the source's (the statements not read)";
+  }
   return `a ${oneLine(snipText(f.kind, 40))} finding, a kind this server does not know${said ? `, about ${said}` : ""}`;
 }
 /** What a decided finding's writer wrote, as the list says it: a level stated or re-confirmed, a clear, or its answer unread. */
@@ -3726,10 +4514,10 @@ const PRIORITY_UNREAD_TITLE = "[priority not read] ";
 /** How many prioritised items a title names: the rest counted, the field keeping them all. */
 const PRIORITY_IN_TITLE = 2;
 /**
- * A mark in words (SMD-3671 PR 3): the statement under review — its level and maker, when read (review pass 1: it need
- * not be the statement setting the level shown) — how long ago it was made, and that no operator has decided sleep's
- * finding on it. Null for none, and for a mark not read (said once a reply). A finding whose statements' times were not
- * read is said unreviewed alone.
+ * An unreviewed mark in words (SMD-3671 PR 3): the statement under review — its level and maker, when read (review
+ * pass 1: it need not be the statement setting the level shown) — how long ago it was made, and that no operator has
+ * decided sleep's finding on it. Null for none, and for a mark not read (said once a reply). A finding whose
+ * statements' times were not read is said unreviewed alone.
  */
 const markText = (u: UnreviewedMark | undefined): string | null => {
   if (!u) return null;
@@ -3739,35 +4527,65 @@ const markText = (u: UnreviewedMark | undefined): string | null => {
   const age = u.days === null ? null : `stated ${u.days === 0 ? "today" : `${u.days} day${u.days === 1 ? "" : "s"} ago`}`;
   return [who, age, "unreviewed"].filter(Boolean).join(", ");
 };
-/** An item's mark after its priority, `, … unreviewed`; a level source's in brackets after it (review pass 1). */
-const unreviewedWords = (u: UnreviewedMark | undefined): string => { const t = markText(u); return t ? `, ${t}` : ""; };
-const sourceWords = (u: UnreviewedMark | undefined): string => { const t = markText(u); return t ? ` (${t})` : ""; };
+/**
+ * An override mark in words (SMD-5390 PR 2): the newest differing agent's maker (quoted and cut, a key's name, as the
+ * unreviewed mark's is) and level, the rest and any not read counted, against the source's level, which wins until an
+ * operator decides. The newest is the last the value lists, as 172 lists the agents oldest first (review pass 2: the
+ * maintainer's choice, as the unreviewed mark names its newest statement; the session that just stated its level sees
+ * itself named). When the newest was not read (`newestUnread`, review pass 3), the last read is an older agent, so
+ * nobody is named and the agents are counted alone. One clause with no semicolon, so it sits in an agenda line's
+ * bracketed notes. Null for none, and for a mark not read (said once a reply).
+ */
+const overrideMarkText = (o: OverrideMark | undefined): string | null => {
+  if (!o) return null;
+  const newest = o.newestUnread ? undefined : o.agents.at(-1);
+  const all = o.agents.length + o.agentsUnread;
+  const more = all - 1;
+  const agent = newest
+    ? `${newest.maker ? quoted(newest.maker, 80) : "an agent"} says ${newest.level === null ? "another level" : levelText(newest.level)}${more ? ` (and ${more} more agent${more === 1 ? "" : "s"})` : ""}`
+    : all > 1 ? `${all} agents state other levels` : "an agent states another level";
+  return `override pending: ${agent}, the source's ${o.source?.level == null ? "level" : levelText(o.source.level)} wins until an operator decides (review_priority_finding)`;
+};
+/** An item's marks in words, the unreviewed mark's then the override mark's (SMD-5390 PR 2). */
+const marksText = (m: Marks | null | undefined): string[] =>
+  m ? [markText(m.unreviewed), overrideMarkText(m.override)].filter((t): t is string => t !== null) : [];
+/**
+ * An item's marks after its priority, `, … unreviewed, override pending: …`; a level source's in brackets after it
+ * (review pass 1), `, ` between two as after an item (review pass 3: `; ` read as a new term to anything splitting a
+ * line's terms on it).
+ */
+const markWords = (m: Marks): string => marksText(m).map((t) => `, ${t}`).join("");
+const sourceWords = (m: Marks | null | undefined): string => { const t = marksText(m); return t.length ? ` (${t.join(", ")})` : ""; };
 /** What "unreviewed" means, said once a reply that marks an item (SMD-3671 PR 3), as the claimed line's key is. */
 const UNREVIEWED_KEY = "Unreviewed: sleep's priority review found that statement stale (older than its window, with nothing done on the item since) and no operator has decided the finding yet (list_priority_findings, review_priority_finding). A mark, not a weight: it moves no order. It lags the review, which runs at most every 6 hours, and with sleep off nothing is marked.";
+/** What "override pending" means, said once a reply that marks an item (SMD-5390 PR 2), as UNREVIEWED_KEY is. */
+const OVERRIDE_KEY = "Override pending: an agent's stated level differs from the source's (a key declared a priority source, such as board-sync's copy of the board), which wins over an agent's, and no operator has decided the override finding yet (list_priority_findings lists it; review_priority_finding accepts it, stating the level, or rejects it). A mark, not a weight: it moves no order.";
 /** The marks a failed read left, said once a reply (SMD-3671 PR 3), as a failed priorities read is; marks past the read's reach are named on their result instead (`unreviewedUnchecked`). */
-const UNREVIEWED_UNREAD_WHY = "Whether these priorities are unreviewed could not be read (for instance, a brain before migration 142, or a server role without SELECT on priority_findings): one not marked unreviewed may still be.";
+const UNREVIEWED_UNREAD_WHY = "Whether these priorities are unreviewed or overridden could not be read (for instance, a brain before migration 142, or a server role without SELECT on priority_findings): one not marked may still be.";
 const UNREVIEWED_UNREAD = `⚠ ${UNREVIEWED_UNREAD_WHY}`;
 /** A result whose priorities may carry marks: its items', their sources', and the items no read reached. */
 type MarkedResult = { priority?: readonly PriorityOn[] | null; unreviewedUnchecked?: readonly MarkItem[] };
-type MarkFacts = { marked: boolean; failed: boolean };
+type MarkFacts = { marked: boolean; overridden: boolean; failed: boolean };
 /** Marks to weigh together, and the items among them past the read's reach. */
 type MarkGroup = { marks: readonly Markable[]; unchecked?: readonly MarkItem[] };
 /** Search's results as mark groups, one a result; an agenda's or a board's items, one an item. */
 const hitGroups = (hits: readonly MarkedResult[]): MarkGroup[] => hits.map((h) => ({ marks: h.priority ?? [], unchecked: h.unreviewedUnchecked }));
 const itemGroups = (items: readonly AgendaItem[]): MarkGroup[] => items.map((i) => ({ marks: [i], unchecked: i.unreviewedUnchecked }));
 /**
- * Marks' facts (review passes 1 and 3), one rule for every surface: whether any is marked, and whether a read failed —
- * an item whose mark is null and is not among those past the read's reach, which is no failure and no grant's fault.
+ * Marks' facts (review passes 1 and 3), one rule for every surface: whether any is marked unreviewed, or overridden
+ * (SMD-5390 PR 2), and whether a read failed — an item whose mark is null and is not among those past the read's
+ * reach, which is no failure and no grant's fault.
  */
 const markFacts = (groups: readonly MarkGroup[]): MarkFacts => ({
   marked: groups.some((g) => g.marks.flatMap(marksOn).some((m) => !!m.mark)),
+  overridden: groups.some((g) => g.marks.flatMap(marksOn).some((m) => !!m.override)),
   failed: groups.some((g) => showsFailure(g.marks, g.unchecked)),
 });
 /** Items not checked, past the read's reach, in the words search's line and the agenda's use. */
-const uncheckedWords = (n: number) => `unreviewed not checked on ${n} item${n === 1 ? "" : "s"}: past the read's reach`;
-/** The unreviewed lines a reply says once: the key where one is marked, the unread note, in its surface's words, where a read failed. */
+const uncheckedWords = (n: number) => `unreviewed or overridden not checked on ${n} item${n === 1 ? "" : "s"}: past the read's reach`;
+/** The marks' lines a reply says once: each mark's key where one is marked, the unread note, in its surface's words, where a read failed. */
 const unreviewedNotes = (f: MarkFacts, unread = UNREVIEWED_UNREAD): string[] =>
-  [f.marked ? UNREVIEWED_KEY : null, f.failed ? unread : null].filter((x): x is string => x !== null);
+  [f.marked ? UNREVIEWED_KEY : null, f.overridden ? OVERRIDE_KEY : null, f.failed ? unread : null].filter((x): x is string => x !== null);
 /** The compat pair's (search, fetch) unreviewed lines, once a reply, as `priorityNote` is (review pass 1). */
 const unreviewedCompat = (hits: readonly MarkedResult[]) => {
   const said = unreviewedNotes(markFacts(hitGroups(hits)), UNREVIEWED_UNREAD_WHY);
@@ -3775,7 +4593,7 @@ const unreviewedCompat = (hits: readonly MarkedResult[]) => {
 };
 /** A term's words with the mark of the source it names (a level read from an open item, or inherited), as search's and the agenda's lines say it. */
 const sourcedTerm = (s: Pick<Markable, "fromItem" | "inheritedFrom">, t: PriorityTerm, words: string) =>
-  `${words}${t.term === "from_items" ? sourceWords(s.fromItem?.unreviewed) : t.term === "inherited" ? sourceWords(s.inheritedFrom?.unreviewed) : ""}`;
+  `${words}${t.term === "from_items" ? sourceWords(s.fromItem) : t.term === "inherited" ? sourceWords(s.inheritedFrom) : ""}`;
 /** Who an item is to the result it labels: the result itself (a ticket's own row said as its ticket), or a ticket it names. */
 const priorityWho = (p: PriorityOn) => (p.self ? (p.kind === "ticket" ? `this ticket's row (${p.key})` : "this thought") : `ticket ${p.key}`);
 /**
@@ -3791,7 +4609,7 @@ function priorityWords(priority: readonly PriorityOn[] | null | undefined, more 
   const rest = all.length - shown.length + more;
   const unread = notRead > 0 ? `${notRead} more ticket${notRead === 1 ? "" : "s"} it names not read` : "";
   if (!shown.length) return title || !unread ? null : `none known on the items read; ${unread}.`;
-  const state = (p: PriorityOn) => `${p.settled ? ", settled" : ""}${p.waiting && p.notBefore ? `, not before ${p.notBefore}` : ""}${unreviewedWords(p.unreviewed)}`;
+  const state = (p: PriorityOn) => `${p.settled ? ", settled" : ""}${p.waiting && p.notBefore ? `, not before ${p.notBefore}` : ""}${markWords(p)}`;
   // A stated None is a statement, not an unknown (review pass 3: "none (0)" read as "no priority known").
   const stated = (level: number) => `${level === 0 ? "stated " : ""}${levelText(level)}`;
   const term = (t: PriorityTerm) => (t.term === "level" && Number(t.detail.level) === 0 ? `stated ${agendaTerm(t)}` : agendaTerm(t));
@@ -3803,8 +4621,8 @@ function priorityWords(priority: readonly PriorityOn[] | null | undefined, more 
       // The inherited level after its hops, then the level it came from (review pass 1: "high (3) inherited from ticket SMD-1" read as SMD-1 High).
       const from = p.inheritedFrom;
       const level = p.level !== null ? stated(p.level)
-        : p.fromItem ? `${stated(p.fromItem.level)} from open item ${p.fromItem.key}${sourceWords(p.fromItem.unreviewed)}`
-        : `${levelText(Number(inherited?.value))}, inherited from ${from ? `${levelText(from.level)} ${from.kind === "item" ? "open item" : from.kind} ${from.key}${sourceWords(from.unreviewed)}` : "?"}`;
+        : p.fromItem ? `${stated(p.fromItem.level)} from open item ${p.fromItem.key}${sourceWords(p.fromItem)}`
+        : `${levelText(Number(inherited?.value))}, inherited from ${from ? `${levelText(from.level)} ${from.kind === "item" ? "open item" : from.kind} ${from.key}${sourceWords(from)}` : "?"}`;
       // What it unblocks, which orders it too (review pass 3: a High before an Urgent, the reason unshown).
       return `${priorityWho(p)} ${level}${p.overdue ? `, overdue${p.dueAt ? ` (due ${dueText(p.dueAt)})` : ""}` : p.urgency > 0 && p.dueAt ? `, due ${dueText(p.dueAt)}` : ""}${p.unblocks > 0 ? `, unblocks ${p.unblocks}` : ""}${state(p)}`;
     }
@@ -3867,12 +4685,24 @@ const standsWords = (rel: NeighbourRelation, b: string): string => {
   }
 };
 /**
- * A claim on a neighbour in words: live until its lease ends, or lapsed and never released; its piece, and its state
- * when it waits on the maintainer or is parked. Its holder and piece are other keys' words, quoted.
+ * Where a claim's holder last said it works (migration 167, SMD-5193 PR 3), its worktree and branch, quoted as the
+ * other keys' words they are; "" where neither was recorded or the answer carries none (the agenda's notes). Neither
+ * is cut: 167 bounds them at 200 and 255 characters (review pass 1). Quoting escapes a quote mark or a backslash,
+ * folds white space and line breaks and drops invisible marks, so the value, not the line, is the name to copy
+ * (review pass 2).
+ * The session is in the value alone: an id says nothing in a line.
+ */
+const claimPlaceWords = (c: { worktree?: string | null; branch?: string | null }): string =>
+  `${c.worktree ? ` in worktree ${quoted(c.worktree, 200)}` : ""}${c.branch ? ` on branch ${quoted(c.branch, 255)}` : ""}`;
+/**
+ * A claim on a neighbour in words: live until its lease ends, or lapsed and never released; its piece, its place where
+ * the answer carries one, and its state when it waits on the maintainer or is parked. Its holder and piece are other
+ * keys' words, quoted.
  */
 const neighbourClaimWords = (c: NeighbourClaim): string => {
-  // A piece names a PR of a ticket ("PR 2b-1"): 40 characters keep every one seen, and a board line short.
-  const piece = c.piece ? ` (piece ${quoted(c.piece, 40)})` : "";
+  // A piece names a PR of a ticket ("PR 2b-1"): 40 characters keep every one seen, and a board line short. The
+  // claim's place follows it (claimPlaceWords).
+  const piece = `${c.piece ? ` (piece ${quoted(c.piece, 40)})` : ""}${claimPlaceWords(c)}`;
   // Where the state comes from, as the claimed label says it (review pass 1: a week's lease, every open PR's, read as
   // waiting with no stamp behind it).
   const w = c.waiting;
@@ -3907,7 +4737,8 @@ const saidClaims = (ns: readonly AgendaNeighbour[] | null | undefined): Neighbou
   (ns ?? []).slice(0, NEIGHBOURS_SAID).flatMap((n) => n.claims.slice(0, NEIGHBOUR_CLAIMS_SAID));
 /**
  * A row's claimed neighbours as one note (SMD-4517 PR 2): each neighbour, how it stands to this ticket (at two links,
- * through the settled ticket between), and its first NEIGHBOUR_CLAIMS_SAID claims, the rest counted; the first
+ * through the settled ticket between, for a value that holds one: since SMD-5415 the read leaves those out of the note,
+ * core/neighbours.ts neighboursOf), and its first NEIGHBOUR_CLAIMS_SAID claims, the rest counted; the first
  * NEIGHBOURS_SAID neighbours said and the rest counted, with `more` the ones a reply's budget already left out and
  * `moreLapsed` how many of those hold a lapsed claim. Those counted say how many hold a lapsed claim (the maintainer's
  * call, review pass 3), and any lapsed claim, said or counted, brings the paused-work hint. Keys are ticket keys (the
@@ -3981,8 +4812,9 @@ function agendaLine(i: AgendaItem, more: { blockers: number; claimed: number; la
     i.lapsedClaim.length ? `lapsed claim by ${i.lapsedClaim.map((c) => quoted(c.holder, 80)).join(", ")}${and(more.lapsedClaim)}: check before starting` : null,
     // A blocker's identity is free text in another system (053): quoted and cut, as a title is.
     i.blockers.length ? `blocked by ${i.blockers.slice(0, 10).map((b) => quoted(b, 80)).join(", ")}${and(Math.max(0, i.blockers.length - 10) + more.blockers)}` : null,
-    // SMD-3671 PR 3: sleep's pending stale finding on it, a mark: its place above is unchanged.
-    markText(i.unreviewed),
+    // SMD-3671 PR 3: sleep's pending stale finding on it, a mark: its place above is unchanged. SMD-5390 PR 2: its
+    // pending override finding after it, alike.
+    ...marksText(i),
     i.unreviewedUnchecked?.length ? uncheckedWords(i.unreviewedUnchecked.length) : null,
     // SMD-4517 PR 2: the claimed tickets near it, a note: its place above is unchanged.
     neighbourNote(i.claimedNeighbours, more.neighbours ?? 0, more.neighboursLapsed ?? 0),
@@ -4056,11 +4888,14 @@ function reviewNotes(i: ReviewItem, places: ReadonlyMap<string, number>): string
     i.queued > 0 ? `${i.queued} queued behind it` : null,
   ].filter((n): n is string => n !== null);
 }
-/** One ranked row: its place, the work and its holder, the level in the agenda's words, its state and wait, and why it stands there. */
+/**
+ * One ranked row: its place in the order, the work and its holder, where the holder works (claimPlaceWords), the level
+ * in the agenda's words, its state and wait, and why it stands there.
+ */
 function reviewLine(i: ReviewItem, places: ReadonlyMap<string, number>): string {
   const waited = i.waiting.source === "stamp" && i.waitedSeconds !== null ? `; it has waited ${waitedWords(i.waitedSeconds)}` : "; how long it has waited is not known";
   const notes = reviewNotes(i, places);
-  return `${i.rank}. ${reviewWork(i.issue, i.piece)}, held by ${quoted(i.holder, 80)} — ${agendaTerm(i.levelTerm)}: ${waitingText(i.waiting)}${waited}${notes.length ? ` [${notes.join("; ")}]` : ""}`;
+  return `${i.rank}. ${reviewWork(i.issue, i.piece)}, held by ${quoted(i.holder, 80)}${claimPlaceWords(i)} — ${agendaTerm(i.levelTerm)}: ${waitingText(i.waiting)}${waited}${notes.length ? ` [${notes.join("; ")}]` : ""}`;
 }
 /**
  * The review list: a heading with the counts, a line a ranked row, the rows of unknown state under a heading of their
@@ -4076,7 +4911,7 @@ export const renderReviewList = (o: Outcome<ReviewListAnswer, ReviewListCode>): 
        ...ranked.map((i) => reviewLine(i, places))];
   if (v.unknown > 0) {
     lines.push(`Of unknown state: ${v.unknown}${unknown.length < v.unknown ? `, ${unknown.length === 0 ? "none" : `the first ${unknown.length}`} shown` : ""}. Each has no stamp, and no week's lease to read one from; unranked, the oldest claim first${unknown.length ? ":" : "."}`,
-      ...unknown.map((i) => `- ${reviewWork(i.issue, i.piece)}, held by ${quoted(i.holder, 80)}, claimed ${i.claimedAt} — ${agendaTerm(i.levelTerm)}`));
+      ...unknown.map((i) => `- ${reviewWork(i.issue, i.piece)}, held by ${quoted(i.holder, 80)}${claimPlaceWords(i)}, claimed ${i.claimedAt} — ${agendaTerm(i.levelTerm)}`));
   }
   // A call's own weights, as the agenda says them.
   if (v.weights) lines.push(`Under this call's weights, ${weightsText(v.weights)} (the rest the brain's defaults).`);
@@ -4094,6 +4929,15 @@ export const reviewListHint = (msg: string): string =>
 
 /** A similarity to three places, rounded down, so a value under a bar never prints as the bar (0.7399 is 0.739, not 0.740). */
 const simDown = (x: number): string => (Math.floor(x * 1000) / 1000).toFixed(3);
+
+/**
+ * The agenda's first rows in plan_context's compact value (SMD-5392): each row's place, key, score and whether the
+ * board lists it, how many the agenda ranks and whether it read claims; or why they were not read. The text says each
+ * title. Absent from the value of a REST core older than this server, which sends none.
+ */
+const topField = (t: PlanContextResult["board"]["top"] | undefined) => t === undefined ? {} : { top: t.read
+  ? { read: true, total: t.total, claimsRead: t.claimsRead, rows: t.rows.map((r) => ({ rank: r.rank, key: r.key, effective: r.effective, onBoard: r.onBoard })) }
+  : { read: false, reason: t.reason } };
 
 /** A plan_context gap in words (SMD-2684): what the read could not find, a coverage signal, not a verdict. */
 const gapWords = (g: PlanGap): string => {
@@ -4136,7 +4980,7 @@ export const renderPlanContext = (o: Outcome<PlanContextResult>): Reply => rende
   const noteOf = (section: "knowledge" | "board") => (v.notes ?? []).find((n) => n.note === "unreviewed_not_read" && n.section === section);
   const kNote = noteOf("knowledge"), bNote = noteOf("board");
   const knowledgeMarkNotes = [...unreviewedNotes({ ...markFacts(hitGroups(k.hits)), ...(kNote?.reason === "deadline" ? { failed: false } : {}) }),
-    ...(kNote?.reason === "deadline" ? ["Whether the hits' priorities are unreviewed was not all read (out of the knowledge's time), so one not marked unreviewed may still be."] : [])];
+    ...(kNote?.reason === "deadline" ? ["Whether the hits' priorities are unreviewed or overridden was not all read (out of the knowledge's time), so one not marked may still be."] : [])];
   if (k.hits.length) {
     const notes: string[] = [];
     if (k.hits.some((t) => (t.claimed?.length ?? 0) > 0)) notes.push(CLAIMED_KEY);
@@ -4161,6 +5005,19 @@ export const renderPlanContext = (o: Outcome<PlanContextResult>): Reply => rende
     out.push(...notes, "", blocks.join("\n\n"));
   }
   const b = v.board;
+  // The agenda's first rows (SMD-5392), whatever the request, marked as the agenda's and not the hits': each a pointer
+  // to the agenda's own line (its place, key, title and score), one the board lists too saying so.
+  // A REST core older than this server sends none: no section, as it read none.
+  const top = b.top as PlanContextResult["board"]["top"] | undefined;
+  if (top === undefined) { /* an older core's value: nothing to say */ }
+  else if (!top.read) out.push(`\n## Agenda: ranked first now, whatever the request`, top.reason === "deadline" ? "Not read: it ran out of time." : "Not read: the agenda's read failed (the server's log says why).");
+  else {
+    out.push(`\n## Agenda: ranked first now, whatever the request (${top.rows.length ? `${top.rows.length} of ${top.total}; the agenda tool says why` : "nothing startable, unclaimed and unstarted"})`,
+      ...top.rows.map((row) => `${row.rank}. ${row.kind === "ticket" ? "ticket" : "open item"} ${row.key} ${quoted(row.title)} — ${row.effective}${row.onBoard ? " [also on the board]" : ""}`),
+      // Review pass 1: a role that may not read claims leaves nothing out for one, so claimed work may be here; said only
+      // beside rows (review pass 2: with none it spoke of rows that were not there).
+      ...(top.claimsRead === false && top.rows.length ? ["Claims could not be read here: claimed work may be among these rows."] : []));
+  }
   out.push("\n## Board: the tickets the hits name");
   if (!b.available) out.push(b.reason === "deadline" ? "Not read: it ran out of time." : b.reason === "no_keys_scope" ? "Not available here: this brain's agenda predates migration 126." : "Not read: the agenda's read failed (the server's log says why).");
   else if (!b.tickets.length && !b.others.length && !b.waiting.length) out.push(b.claimsRead === null ? "The hits name no ticket." : "The hits name no ticket this brain holds.");
@@ -4186,7 +5043,7 @@ export const renderPlanContext = (o: Outcome<PlanContextResult>): Reply => rende
     const nNote = (v.notes ?? []).find((n): n is Extract<Note, { note: "neighbours_not_read" }> => n.note === "neighbours_not_read");
     const wNote = (v.notes ?? []).find((n): n is Extract<Note, { note: "neighbour_waiting_not_read" }> => n.note === "neighbour_waiting_not_read");
     out.push(...neighbourNotes(nNote?.reason, wNote?.reason, b.tickets));
-    if (bNote) out.push(`Whether the board's priorities are unreviewed was not read (${bNote.reason === "deadline" ? "out of the read's time" : "its read failed; the server's log says why"}), so a ticket not marked unreviewed may still be.`);
+    if (bNote) out.push(`Whether the board's priorities are unreviewed or overridden was not read (${bNote.reason === "deadline" ? "out of the read's time" : "its read failed; the server's log says why"}), so a ticket not marked may still be.`);
   }
   out.push(`\n## Specs and deliverables: not available here (${v.specs.reason}; waits on ${v.specs.waitsOn.join(", ")}).`);
   out.push(`## Procedures: not available here (${v.procedures.reason}; waits on ${v.procedures.waitsOn.join(", ")}).`);
@@ -4215,7 +5072,7 @@ export const renderPlanContext = (o: Outcome<PlanContextResult>): Reply => rende
                  settled: settledCount(h),
                })) },
   board: v.board.available
-    ? { available: true, claimsRead: v.board.claimsRead, claimsLive: v.board.claimsLive, boardSyncAt: v.board.boardSync?.at ?? null,
+    ? { available: true, ...topField(v.board.top), claimsRead: v.board.claimsRead, claimsLive: v.board.claimsLive, boardSyncAt: v.board.boardSync?.at ?? null,
         // Counts as the ticket has them, not as the budget listed them (review pass 3).
         tickets: v.board.tickets.map((i) => ({ rank: i.rank, key: i.key, statusType: i.statusType, effective: i.effective, blockers: i.blockers.length + ((v.board.available && v.board.ticketMore?.[i.key]?.blockers) || 0),
                                               claimed: i.claimed.length > 0, lapsedClaim: i.lapsedClaim.length > 0,
@@ -4223,8 +5080,8 @@ export const renderPlanContext = (o: Outcome<PlanContextResult>): Reply => rende
                                               // has them; null when not read, absent past the first 15.
                                               ...(i.claimedNeighbours === undefined ? {} : { claimedNeighbours: i.claimedNeighbours === null ? null
                                                 : i.claimedNeighbours.length + ((v.board.available && v.board.ticketMore?.[i.key]?.neighbours) || 0) }),
-                                              // SMD-3671 PR 3: only a mark present; marks not read are the board note's.
-                                              ...unreviewedField(i.unreviewed), ...uncheckedField(i.unreviewedUnchecked),
+                                              // SMD-3671 PR 3, SMD-5390 PR 2: only a mark present; marks not read are the board note's.
+                                              ...markFields(i), ...uncheckedField(i.unreviewedUnchecked),
                                               // A level's source's mark, present alone, as the compact value carries the item's (review pass 3).
                                               ...sourceFields(i, false) })),
         moreOpen: v.board.moreOpen ?? [], othersMore: v.board.othersMore ?? 0, waitingMore: v.board.waitingMore ?? 0,
@@ -4233,7 +5090,7 @@ export const renderPlanContext = (o: Outcome<PlanContextResult>): Reply => rende
         settled: v.board.others.filter((x) => x.settled).map((x) => x.key),
         unknownType: v.board.others.filter((x) => !x.settled).map((x) => ({ key: x.key, statusType: x.statusType })),
         waiting: v.board.waiting.map((x) => ({ key: x.key, notBefore: x.notBefore })) }
-    : { available: false, reason: v.board.reason },
+    : { available: false, reason: v.board.reason, ...topField(v.board.top) },
   specs: { available: false, waitsOn: v.specs.waitsOn },
   procedures: { available: false, waitsOn: v.procedures.waitsOn },
   tools: { scope: v.tools.scope, core: v.tools.core, plugins: v.tools.plugins },
@@ -4286,15 +5143,159 @@ const captureNote = (c: CaptureSummary | null) =>
   : c?.noVector === "provider_down" ? " Its thought was saved without a vector: the embedding provider did not answer; it is embedded once it does."
   : "";
 
-export const renderCaptureDeliverable = (o: Outcome<CaptureDeliverableResult, CaptureDeliverableCode>): Reply => render(o, (v) =>
-  v.outcome === "captured"
+/**
+ * capture_deliverable's reply: the deliverable, then its support record's write in capture_thought's words (SMD-3896
+ * PR 3). Its value is the result as REST gives it, `support` included: the record is the server's own (the spec's
+ * id), so no answer to it quotes a caller's text.
+ */
+export const renderCaptureDeliverable = (o: Outcome<CaptureDeliverableResult, CaptureDeliverableCode>): Reply => render(o, (v) => {
+  const said = v.outcome === "captured"
     ? `Recorded ${deliverableLine(v.deliverable)}. Another key verifies it (verify_deliverable).${captureNote(v.capture)}`
-    : `That deliverable is recorded already — ${deliverableLine(v.deliverable)} — so ${v.capture === null ? "nothing was written" : "nothing was recorded; this call's capture landed on its thought"}.`,
-  deliverableRefusal, AS_JSON);
+    : `That deliverable is recorded already — ${deliverableLine(v.deliverable)} — so ${v.capture === null ? "nothing was captured or recorded" : "nothing was recorded; this call's capture landed on its thought"}.`;
+  return `${said}\n\n${supportLine(v.support, "deliverable")}`;
+}, deliverableRefusal, AS_JSON);
 
 export const renderVerifyDeliverable = (o: Outcome<VerifyDeliverableResult, VerifyDeliverableCode>): Reply => render(o, (v) =>
   `Set it ${v.to} (it was ${v.from}): ${deliverableLine(v.deliverable)}${v.deliverable.verification ? `; ${verificationLine(v.deliverable.verification)}` : ""}.`,
   deliverableRefusal, AS_JSON);
+
+// ── Ticket approvals (SMD-5000 PR 1b, migration 174) ───────────────────────────
+// The value is the answer's JSON (AS_JSON): a runner reads the hashes and live flags from it. The text names each
+// approval by its ticket, decider and time, and the Linear time its copy held, quoting the reasons and that time on
+// one line, and says what a refusal asks of the caller.
+const approvalLine = (a: Approval) =>
+  `${a.ticket} approved by ${oneLine(snipText(a.decider.name, 80))}${a.decider.declared ? " (a declared decider)" : a.decider.kind === "operator" ? " (operator)" : ""} at ${a.approvedAt}`
+  + `${a.policy ? ` under ${quoted(a.policy, 80)}` : ""}${a.reasons ? `: ${quoted(a.reasons, 160)}` : ""}`
+  + ` (title ${a.titleSha256.slice(0, 12)}…, description ${a.descriptionSha256.slice(0, 12)}…, as copied ${a.textCopiedAt}`
+  + `${a.linearUpdatedAt ? `, the ticket as Linear held it at ${quoted(a.linearUpdatedAt, 40)}` : ""})`;
+/** The GitHub sources a text rests on, which the runner's dry run checks (SMD-5001 PR 3); nothing gates on them until SMD-5002. */
+const uncheckedSources = (n: number) =>
+  `${n} GitHub source${n === 1 ? "" : "s"} the runner is to check before it takes the ticket (SMD-5001 PR 3; the runner's dry run checks them; nothing gates on them until SMD-5002)`;
+const approvalState = (a: Approval) =>
+  a.closedAt ? `closed ${a.closedAt}, ${a.closeReason}${a.withdrawnBy ? ` by ${oneLine(snipText(a.withdrawnBy.name, 80))}` : ""}`
+  : a.live === undefined ? "open"
+  : a.live ? `live${a.matchesCopy === false ? ", but the brain's copy has changed since: approve the new text again" : ""}`
+    + `${a.textUnchecked?.length ? `, its text resting on ${uncheckedSources(a.textUnchecked.length)}` : ""}`
+  : `not live (${(a.notLive ?? []).join(", ")})${a.textClass && a.textClass !== "trusted" ? `, its text ${a.textClass}` : ""}`;
+const approvalRefusal = (r: Refusal) =>
+  r.code === "WRITE_SCOPE_REQUIRED" ? `Refused: ${oneLine(snipText(r.key, 80))} has no write scope; a ticket is approved, and an approval withdrawn, by a write key alone.`
+  : r.code === "APPROVAL_UNATTRIBUTED"
+    ? r.retryable ? "Refused for now: the agent registry is away, and an approval names an agent, never a name. Try again shortly."
+    : r.cause === "registry_unknown" ? "Refused: the registry gives your key no agent id, and an approval names an agent, never a name. An operator registers the key (set_agent_kind, by psql)."
+    : "Refused: the agent registry cannot answer this server until an operator acts, and an approval names an agent."
+  : r.code === "REFUSED_NOT_A_DECIDER"
+    ? `Refused: ${oneLine(snipText(r.key, 80))} (of kind ${r.kind ?? "none"}) is not a decider. An operator key approves, or a key the operator named a decider (declare_approval_decider, by psql).`
+  : r.code === "REFUSED_NO_ACTIVE_KEY" ? `Refused: ${oneLine(snipText(r.key, 80))}'s agent holds no key that is not revoked, so its approval would not be live.`
+  : r.code === "APPROVAL_NO_BOARD_COPY"
+    ? r.problem === "no_copy" ? `Refused: the brain holds no copy of ${oneLine(snipText(r.ticket, 40))}'s text. Board-sync copies a ticket of the boards it reads within a pass or two, so approve it once it has; a ticket on another board is never copied, and cannot be approved.`
+    : `Refused: the brain's copy of ${oneLine(snipText(r.ticket, 40))} is not one an approval can read (${r.problem}); board-sync's next copy of the ticket replaces it.`
+  : r.code === "APPROVAL_TEXT_DIFFERS"
+    ? `Refused: the ${r.differs.join(" and the ")} you pinned ${r.differs.length > 1 ? "are" : "is"} not ${oneLine(snipText(r.ticket, 40))}'s text as board-sync copied it at ${r.copy.copiedAt}. `
+      + "Read the ticket again, or wait for board-sync to copy the edit you read, then approve."
+  : r.code === "REFUSED_APPROVAL_INPUT" ? `Refused: ${oneLine(snipText(r.message, 300))}`
+  : r.code === "REFUSED_UNTRUSTED_TEXT"
+    ? `Refused: ${oneLine(snipText(r.ticket, 40))}'s text is ${r.textClass}, and only an operator key approves text that is not trusted. `
+      + (r.textClass === "unknown"
+        ? "No record of where its text came from counts: there is none, or each was written by a key now revoked. "
+        : `What is outside: ${r.outside.slice(0, 3).map((e) => quoted(`${e.ref ?? e.writer ?? "a record"}: ${e.why}`, 160)).join("; ")}`
+          + (r.outside.length > 3 ? `; and ${r.outside.length - 3} more, each with its record id in the refusal's value` : "") + ". ")
+      + "Ask the operator to approve the ticket, or to vouch for its text (record_ticket_text citing no source, by an operator key)."
+  : `Refused (${r.code}).`;
+
+export const renderApproveTicket = (o: Outcome<ApproveTicketResult, ApproveTicketCode>): Reply => render(o, (v) =>
+  `${v.outcome === "unchanged" ? "Already approved, unchanged" : v.replaced ? `Approved, replacing your earlier approval ${v.replaced}` : "Approved"}: ${approvalLine(v.approval)}. `
+  + (v.provenance ? `Its text is ${v.provenance.class}${v.provenance.unchecked.length ? `, resting on ${uncheckedSources(v.provenance.unchecked.length)}` : ""}; the approval holds while the text stays trusted. ` : "")
+  + "The runner takes it while the approval is live and the ticket's text in Linear still hashes the same; an edit to the title or description voids it, "
+  + (v.approval.linearUpdatedAt
+    ? "and so does one made before board-sync copied it: if the ticket's updatedAt in Linear is later than the one above, approve again once board-sync has copied it."
+    : "and so does one made before board-sync copied it: the copy holds no Linear time to compare, so check ticket_approvals once board-sync has copied the ticket again."),
+  approvalRefusal, AS_JSON);
+
+export const renderWithdrawTicketApproval = (o: Outcome<WithdrawTicketApprovalResult, WithdrawTicketApprovalCode>): Reply => render(o, (v) =>
+  v.outcome === "nothing_to_withdraw" ? "Nothing to withdraw: no open approval of yours (or, for an operator, of anyone's) on that ticket."
+  : [`Withdrew ${v.withdrawn.length} approval${v.withdrawn.length === 1 ? "" : "s"}; each stays in the ticket's history:`, ...v.withdrawn.map((a) => `- ${approvalLine(a)}`)].join("\n"),
+  approvalRefusal, AS_JSON);
+
+export const renderTicketApprovals = (o: Outcome<TicketApprovalsResult, TicketApprovalsCode>): Reply => render(o, (v) =>
+  v.ticket !== null
+    ? [
+      "problem" in v.copy ? `${v.ticket}: the brain holds no readable copy of its text (${v.copy.problemCode}).` : `${v.ticket}: its text as board-sync copied it at ${v.copy.copiedAt}${v.copy.linearUpdatedAt ? `, the ticket as Linear held it at ${quoted(v.copy.linearUpdatedAt, 40)}` : ""} (title ${v.copy.titleSha256.slice(0, 12)}…, description ${v.copy.descriptionSha256.slice(0, 12)}…).`,
+      v.approvals.length ? `Approvals, oldest first (${v.approvals.length}${v.historyTruncated ? `; ${v.closedMore} older closed ones not shown` : ""}):` : "No approvals.",
+      ...v.approvals.map((a) => `- ${approvalLine(a)}; ${approvalState(a)}`),
+    ].join("\n")
+    : [
+      v.approvals.length ? `Open approvals, newest first (${v.approvals.length}${v.truncated ? `; more follow: pass before_seq ${v.nextBeforeSeq}` : ""}):` : "No open approvals.",
+      ...v.approvals.map((a) => `- ${approvalLine(a)}; ${approvalState(a)}`),
+    ].join("\n"),
+  approvalRefusal, AS_JSON);
+
+// ── Ticket text provenance (SMD-5001 PR 2, migration 176) ──────────────────────
+// The value is the answer's JSON (AS_JSON), as the approvals' is: a runner and a filing session read record ids, hashes
+// and sources from it, and a guard that held each string to a token would null the refs and names they read. The text
+// quotes the words another key gave — the first five sources' refs, a note — on one line, cut, and prints a source's
+// kind and a key's name cleaned to one line and cut, as the approvals print a decider's (review passes 2 and 3).
+const sourceText = (x: TextSource) => `${oneLine(snipText(x.kind, 30))} ${quoted(x.ref, 80)}`;
+const sourcesText = (xs: TextSource[]) =>
+  xs.length ? `citing ${xs.slice(0, 5).map(sourceText).join(", ")}${xs.length > 5 ? ` and ${xs.length - 5} more` : ""}` : "citing no source";
+const writerText = (w: ProvenanceWriter) => `${oneLine(snipText(w.name, 80))}${w.kind ? ` (${oneLine(snipText(w.kind, 20))})` : " (of no kind)"}`;
+const recordLine = (r: ProvenanceRecord) =>
+  `record ${r.id} by ${writerText(r.writer)} at ${r.recordedAt}, ${sourcesText(r.sources)}${r.note ? `: ${quoted(r.note, 160)}` : ""}`
+  + ` (title ${r.titleSha256.slice(0, 12)}…, description ${r.descriptionSha256.slice(0, 12)}…, ${r.textFrom === "copy" ? "from board-sync's copy" : "as the writer named it"})`;
+/**
+ * A record's state in the read: closed and why, or open; "of another text" only when a text was read, named or the
+ * copy's (176 answers thisText false for every record when it read none: review pass 1); and whether its hashes are
+ * the copy's.
+ */
+const recordState = (r: ProvenanceRecord, textRead: boolean) =>
+  (r.closedAt ? `closed ${r.closedAt}, ${r.closeReason}${r.closeReason === "replaced" && r.closedBy ? ` by ${r.closedBy}` : ""}${r.withdrawnBy ? ` by ${oneLine(snipText(r.withdrawnBy.name, 80))}` : ""}`
+    : textRead && r.thisText === false ? "open, of another text" : "open")
+  + (r.matchesCopy === false ? "; its hashes are not the copy's" : "");
+/** A text's class in words: the class, by whom, why (the database's words, quoted), the first three outside, and what is still to check. */
+const classText = (c: TextClass) =>
+  `${c.class}${c.by === "operator" ? " (the operator vouched for it)" : c.by === "sources" ? ` (by the sources of ${c.records ?? 0} record${c.records === 1 ? "" : "s"})` : ""}: ${quoted(c.why, 200)}`
+  + (c.outside.length ? `; outside: ${c.outside.slice(0, 3).map((e) => `${e.record ? `record ${e.record} ` : ""}${quoted(`${e.ref ?? e.writer ?? "a record"}: ${e.why}`, 160)}`).join("; ")}${c.outside.length > 3 ? `; and ${c.outside.length - 3} more in the value` : ""}` : "")
+  + (c.unchecked.length ? `; resting on ${uncheckedSources(c.unchecked.length)}` : "");
+/** What changes a class that is not trusted, said once under the read's class (review passes 1 and 2). */
+const classRemedy = (c: TextClass) =>
+  c.class === "outside" ? "A record is withdrawn (withdraw_ticket_text, by its id, by its own agent or the operator) only when it was made in error: an outside source the text drew on stays, and the operator decides, approving the ticket or vouching for its text (record_ticket_text citing no source, by an operator key)."
+  : c.class === "unknown" ? "The agent that wrote the text records what it drew on (record_ticket_text); or the operator approves the ticket, or vouches for its text (record_ticket_text citing no source, by an operator key)."
+  : null;
+const provenanceRefusal = (r: Refusal) =>
+  r.code === "WRITE_SCOPE_REQUIRED" ? `Refused: ${oneLine(snipText(r.key, 80))} has no write scope; a ticket's text is recorded, and a record withdrawn, by a write key alone.`
+  : r.code === "PROVENANCE_UNATTRIBUTED"
+    ? r.retryable ? "Refused for now: the agent registry is away, and a record names an agent, never a name. Try again shortly."
+    : r.cause === "registry_unknown" ? "Refused: the registry gives your key no agent id, and a record names an agent, never a name. An operator registers the key (set_agent_kind, by psql)."
+    : "Refused: the agent registry cannot answer this server until an operator acts, and a record names an agent."
+  : r.code === "REFUSED_NO_ACTIVE_KEY" ? `Refused: ${oneLine(snipText(r.key, 80))}'s agent holds no key that is not revoked, so its record would not count.`
+  : r.code === "PROVENANCE_NO_BOARD_COPY"
+    ? r.problem === "no_copy" ? `Refused: you named no hashes, and the brain holds no copy of ${oneLine(snipText(r.ticket, 40))}'s text to record. Name the text by title_sha256 and description_sha256, each of the text as Linear holds it, or record once board-sync has copied the ticket.`
+    : `Refused: you named no hashes, and the brain's copy of ${oneLine(snipText(r.ticket, 40))} is not one a record can read (${r.problem}). Name the text by its two hashes, of the text as Linear holds it, or wait for board-sync's next copy.`
+  : r.code === "REFUSED_PROVENANCE_INPUT" ? `Refused: ${oneLine(snipText(r.message, 300))}`
+  : `Refused (${r.code}).`;
+
+export const renderRecordTicketText = (o: Outcome<RecordTicketTextResult, RecordTicketTextCode>): Reply => render(o, (v) =>
+  `${v.outcome === "unchanged" ? "Already recorded, unchanged" : v.replaced ? `Recorded, replacing your earlier record ${v.replaced}` : "Recorded"}: ${v.record.ticket}'s ${recordLine(v.record)}. `
+  + (v.text.from === "copy" ? `The text is board-sync's copy of ${v.text.copiedAt}${v.text.linearUpdatedAt ? `, the ticket as Linear held it at ${quoted(v.text.linearUpdatedAt, 40)}` : ""}: if the ticket was edited since, this records the older text. `
+    : "You named the text by its hashes: once board-sync has copied the ticket, ticket_text_provenance says whether they are the copy's (matchesCopy). A hash of what you sent rather than what Linear holds never is, and a record of it counts for nothing an approval reads. ")
+  + `With it counted, the text is ${classText(v.class)}.`,
+  provenanceRefusal, AS_JSON);
+
+export const renderWithdrawTicketText = (o: Outcome<WithdrawTicketTextResult, WithdrawTicketTextCode>): Reply => render(o, (v) =>
+  v.outcome === "nothing_to_withdraw" || !v.record ? "Nothing to withdraw: no open record by that id that your key may withdraw (its own agent's, or, for an operator, any)."
+  : `Withdrew ${v.record.ticket}'s ${recordLine(v.record)}; it stays in the ticket's history, and its text's class no longer counts it.`,
+  provenanceRefusal, AS_JSON);
+
+export const renderTicketTextProvenance = (o: Outcome<TicketTextProvenanceResult, TicketTextProvenanceCode>): Reply => render(o, (v) =>
+  [
+    "problem" in v.copy ? `${v.ticket}: the brain holds no readable copy of its text (${v.copy.problemCode}).` : `${v.ticket}: its text as board-sync copied it at ${v.copy.copiedAt}${v.copy.linearUpdatedAt ? `, the ticket as Linear held it at ${quoted(v.copy.linearUpdatedAt, 40)}` : ""} (title ${v.copy.titleSha256.slice(0, 12)}…, description ${v.copy.descriptionSha256.slice(0, 12)}…).`,
+    v.text && v.class
+      ? `The ${v.text.from === "copy" ? "copy's text" : `text you named (title ${v.text.titleSha256.slice(0, 12)}…, description ${v.text.descriptionSha256.slice(0, 12)}…)`} is ${classText(v.class)}.`
+        + (classRemedy(v.class) ? ` ${classRemedy(v.class)}` : "")
+      : "No text to class: name one by title_sha256 and description_sha256.",
+    v.records.length ? `Records, oldest first (${v.records.length}${v.historyTruncated ? `; ${v.more} older ones not shown` : ""}):` : "No records.",
+    ...v.records.map((r) => `- ${recordLine(r)}; ${recordState(r, v.text !== null)}`),
+  ].join("\n"),
+  provenanceRefusal, AS_JSON);
 
 // ── The validity read (SMD-3887 PR 2b, migration 149) ─────────────────────────
 // The value is the read's JSON (AS_JSON): each axis's records are data a client reads. The text gives each thought's
@@ -4439,6 +5440,22 @@ const validityPartsMore = (m: MarkReading | undefined, parts: number): string[] 
   const listed = listedParts(m).length, more = parts - Math.min(listed, TEXT_RECORDS);
   return more > 0 ? [`  partly settled: ${more} more settled part(s) (the value lists ${listed < parts ? `the first ${listed} of the ${parts}` : "them"})`] : [];
 };
+/**
+ * The valid window beside the validity state (migration 183, SMD-2011 PR 2a), by the pages' reading (windowRead): when
+ * it began (valid_from, else the capture's time) and, where it closed, when and by which thought. Nothing where the
+ * answer carries none (a brain before 183, a core of another release); not read where the thought went during the call
+ * or the window is of no shape this server reads. It moves no state.
+ */
+const validityWindowLines = (t: ValidityFound): string[] => {
+  const r = windowRead(t.validity);
+  if (r === undefined) return [];
+  if (r === null) return ["  window: not read"];
+  const from = r.from ?? "an unknown time (undated)";
+  // Review pass 1: a superseded thought whose window is still open is the lag, said so (the state and the window read
+  // as contradicting each other).
+  if (r.until === null) return [`  window: valid from ${from}, open${t.validity.state === "superseded" ? " (sleep's window pass has not closed it)" : ""}`];
+  return [`  window: valid from ${from} until ${r.until}, ${r.closedBy ? `closed by ${r.closedBy}` : "no thought names it now (where its pointer was cleared, sleep's next window pass reopens it)"}`];
+};
 const validityFoundLines = (t: ValidityFound, m: MarkReading | undefined): string[] => {
   const parts = markCount(m);
   return [
@@ -4447,6 +5464,7 @@ const validityFoundLines = (t: ValidityFound, m: MarkReading | undefined): strin
       + `; version ${t.version.fingerprint.slice(0, 12)}${t.version.seq === null ? "" : `, seq ${t.version.seq}`}`,
     ...t.validity.records.slice(0, TEXT_RECORDS).map(validityRecordLine),
     ...(t.validity.records.length > TEXT_RECORDS ? [`  validity: ${t.validity.records.length - TEXT_RECORDS} more record(s) (the value lists them)`] : []),
+    ...validityWindowLines(t),
     ...listedParts(m).slice(0, TEXT_RECORDS).map(validityPartLine),
     ...validityPartsMore(m, parts ?? 0),
     ...newestFirst(t.review.records).slice(0, TEXT_RECORDS).map(reviewRecordLine),
@@ -4548,6 +5566,50 @@ export const renderValidity = (o: Outcome<ValidityResult, ValidityCode>): Reply 
   return render(o.ok && mine.notes.length ? ok({ ...o.value, settledNotes: mine.notes }) : o, (v) => validityText(v, mine), unknownRefusal, AS_JSON);
 };
 
+/**
+ * Where a found thought stands against the version held (review passes 2 and 3): each part said as compared or not,
+ * from `textMoved` and `seqMoved` (null: not compared). A seq not compared says why where the audit log is the cause; a
+ * move with no fingerprint held is a later event alone (an edit writes an event too).
+ */
+function againstHeld(t: RevalidatedThought): string {
+  const noSeq = t.auditUnread ? "no seq compared: the audit log could not be read" : "no seq held";
+  if (t.moved === null) return t.auditUnread ? `nothing compared: no fingerprint held, and ${noSeq}` : "nothing compared: no version held";
+  if (!t.moved) {
+    if (t.textMoved === null) return "its seq as held (no fingerprint held)";
+    if (t.seqMoved === null) return `its fingerprint as held (${noSeq}, so an event since is not seen)`;
+    return "at the version held";
+  }
+  if (t.textMoved === true) return "moved since the version held: its fingerprint moved (an edit)";
+  if (t.textMoved === null) return "moved since the version held: a later event (no fingerprint held, so whether its text moved is not said)";
+  return "moved since the version held: a later event, its fingerprint as held";
+}
+
+/**
+ * One revalidated thought's line (SMD-3900 PR 1): fit to act on or why not, then where it stands against the version
+ * held.
+ */
+function revalidatedLine(t: RevalidatedThought): string {
+  const verdict = t.eligible ? "fit to act on" : `NOT fit to act on (${t.reasons.map(reasonWords).join("; ")})`;
+  if (!t.found) return `- ${t.id}: ${verdict}.`;
+  // The maintainer's choice of 2026-12-18: a view stale only through other thoughts' edits is said, and not counted;
+  // where a row on the thought's own text is stale too, the others are said as well, not as the only cause (review
+  // pass 4).
+  const ownStale = t.reasons.some((r) => r.axis === "freshness" && r.state === "stale");
+  const n = t.othersMoved.length;
+  const others = n === 0 ? "" : ownStale ? `; also views stale through ${n} other thought(s) edited or removed`
+    : `; views stale only through ${n} other thought(s) edited or removed, not counted`;
+  return `- ${t.id}: ${verdict}${others}; ${againstHeld(t)} (now seq ${t.auditUnread ? "unread" : t.now?.seq ?? "none"}).`;
+}
+
+/**
+ * The revalidation read (SMD-3900 PR 1): the rule in a line, then a line a thought in the order asked. The value is the
+ * read's JSON (AS_JSON): ids, versions, booleans and the reasons' axis and state, no thought's words.
+ */
+export const renderRevalidate = (o: Outcome<RevalidateResult, RevalidateCode>): Reply => render(o, (v) => [
+  `${v.thoughts.length} thought(s) revalidated against the versions held (up to ${v.cap} a call). Fit to act on: validity unchallenged or supported, freshness current, legacy or none (a view stale only through another thought's edit or removal not counted), and no axis unknown.`,
+  ...v.thoughts.map(revalidatedLine),
+].join("\n"), unknownRefusal, AS_JSON);
+
 export const renderDeliverableHistory = (o: Outcome<DeliverableHistoryResult, DeliverableHistoryCode>): Reply => render(o, (v) =>
   [
     v.deliverable
@@ -4557,3 +5619,86 @@ export const renderDeliverableHistory = (o: Outcome<DeliverableHistoryResult, De
     ...v.events.map(deliverableEventLine),
   ].join("\n"),
   deliverableRefusal, AS_JSON);
+
+// ── The support reads (SMD-3896 PR 2, migration 173) ─────────────────────────
+// Each value is the read's JSON (AS_JSON), as validity's is: the entries and sets are data a client reads. The text
+// says where the support is read from, its state, each set and each entry with its source's state, and the record's
+// writer, a key's name quoted on one line.
+
+/** thought_support's reply. `id` is the one asked for: an id that is no thought answers found false and names none. */
+export const renderThoughtSupport = (o: Outcome<ThoughtSupportResult, ThoughtSupportCode>, id: string): Reply => render(o, (v) => {
+  if (!v.found) return v.forgotten ? `Thought ${id} was forgotten (forget_thought): its support is not read.` : `No thought has the id ${id}.`;
+  const head = v.origin === "support"
+    ? `Support of ${v.thoughtId}: its support record reads ${v.state} (${v.state === "supported" ? "a whole set of its sources stands" : v.state === "unsupported" ? "no set of its sources stands" : "it names no set"}), coverage ${v.coverage}${v.thoughtMoved ? "; the thought's text has moved since the record was written" : ""}.`
+    : v.origin === "derived_from"
+      ? `Support of ${v.thoughtId}: no support record; its derived_from is listed, not judged — state unknown, coverage unknown.`
+      : `Support of ${v.thoughtId}: none recorded — no support record and no derived_from.`;
+  const w = v.writer;
+  const record = v.origin === "support"
+    ? [`Record ${v.facetId}, written ${v.writtenAt ?? "at an unknown time"} by ${w?.name ? quoted(w.name, 80) : "no key it names"}${w?.kind ? ` (${quoted(w.kind, 40)})` : ""}${v.recipe ? `, by model ${quoted(v.recipe.model, 80)} at prompt ${quoted(v.recipe.promptVersion, 80)}` : ""}.`,
+       ...(v.sets.length ? [`Sets: ${v.sets.map((x) => `set ${x.set} ${x.standing ? "stands" : "falls"} (${counted(x.entries, "entry", "entries")})`).join("; ")}.`] : [])]
+    : [];
+  const entries = v.entries.length ? [`Entries (${v.entries.length}):`, ...v.entries.map((e) => `- ${e.sourceId}: ${e.relation}${e.set === null ? ", in no set" : `, set ${e.set}`} — ${e.sourceState}`)] : [];
+  return [head, ...record, ...entries].join("\n");
+}, unknownRefusal, AS_JSON);
+
+/** thought_dependents' reply: each thought resting on the one asked for, by its record's entry or its derived_from. */
+export const renderThoughtDependents = (o: Outcome<ThoughtDependentsResult, ThoughtDependentsCode>, id: string): Reply => render(o, (v) =>
+  v.dependents.length === 0
+    ? `Nothing rests on ${id}: no support record names it, and no thought's derived_from does.`
+    : [`Resting on ${id}, ${counted(v.dependents.length, "row", "rows")}${!v.truncated ? "" : v.dependents.length < DEPENDENTS_MAX ? `; more stand beyond these (raise \`limit\`, up to ${DEPENDENTS_MAX})` : `; more stand beyond these, past the ${DEPENDENTS_MAX} one read gives`}:`,
+       ...v.dependents.map((d) => (d.origin === "support" ? `- ${d.thoughtId}: its support record ${d.facetId}, ${d.relation}${d.set === null ? ", in no set" : `, set ${d.set}`}` : `- ${d.thoughtId}: its derived_from`))].join("\n"),
+  unknownRefusal, AS_JSON);
+
+// ── What correcting a thought touches (SMD-3897 PR 2, migration 177) ─────────
+// The value is the read's JSON (AS_JSON), as the support reads' are: ids, words, counts and the cursor. The text says
+// the walk's reach and cut, what it covers, and each entry on a line: what depends, on what, by which record and edge.
+
+/** An exact entry's version in words: the one asked about, the source's current one, or an earlier one. */
+const impactVersion = (e: ImpactEntry) => (e.version === "replaced" ? "at the version being replaced" : e.version === "current" ? "at the current version" : e.version === "earlier" ? "at an earlier version" : "");
+/** How an entry depends, from its class and edge. A record's id is said where there is one. */
+function impactLine(e: ImpactEntry): string {
+  const rec = e.recordId ? ` ${e.recordId}` : "";
+  const at = impactVersion(e);
+  const tail = `${at ? `, ${at}` : ""} (depth ${e.depth})`;
+  switch (e.class) {
+    case "item": return `- item ${e.id} (${e.relation}), raised from ${e.restsOn}${tail}`;
+    case "thought":
+      return e.via === "support" ? `- thought ${e.id} rests on ${e.restsOn} by its support record${rec}: ${e.relation ?? "no relation"}${e.set === null ? ", in no set" : `, set ${e.set}`}${tail}`
+        : e.via === "citation" ? `- thought ${e.id} cites ${e.restsOn} by citation${rec}${e.relation ? ` (${e.relation})` : ""}${tail}`
+        : e.via === "derived_from" ? `- thought ${e.id} rests on ${e.restsOn} by its derived_from${tail}`
+        : `- thought ${e.id} rests on ${e.restsOn} by lineage row${rec} (${e.via})${tail}`;
+    // Which of the pair is the older is said of the other thought by name, with no verb that runs one way (review pass
+    // 4: "X is judged evolves to Y, the older of the two" read as Y the older).
+    case "relation": return `- relation (context, not followed): ${e.id}, the ${e.relation === "older" ? "older" : e.relation === "newer" ? "newer" : "unplaced"} thought of a pair judged ${e.via} with ${e.restsOn}, by${rec || " no record"}${tail}`;
+    case "artifact": return `- artifact ${e.id}: ${e.via} of ${e.restsOn}, lineage row${rec}${e.producedBy ? ` by ${quoted(e.producedBy, 80)}` : ""}${e.legacy ? ", legacy (backfilled)" : ""}${tail}`;
+  }
+}
+
+/** thought_impact's reply. `id` is the one asked for: an id that is no thought answers found false and names none. */
+export const renderThoughtImpact = (o: Outcome<ThoughtImpactResult, ThoughtImpactCode>, id: string): Reply => render(o, (v) => {
+  if (!v.found) return v.forgotten ? `Thought ${id} was forgotten (forget_thought): what rests on it is not read.` : `No thought has the id ${id}.`;
+  const c = v.counts;
+  // Review pass 4: under a work cut the counts are what the walk found before the bound, not the whole; a version given
+  // that is not the thought's current one is said, with the current one, since every entry at the current version then
+  // does not rest on the one given.
+  const head = `What correcting ${v.thoughtId} touches${v.cut === "work" ? ", as far as the work bound let the walk go" : ""}: ${counted(v.rows, "row", "rows")} — ${counted(c.items, "item", "items")} (${c.liveItems} open or proposed), ${counted(c.thoughts, "thought", "thoughts")}, ${counted(c.relations, "relation", "relations")}, ${counted(c.artifacts, "artifact", "artifacts")}${c.legacy ? ` (${c.legacy} from legacy lineage rows)` : ""}; ${counted(v.visited, "thought", "thoughts")} walked, this one among them, to depth ${v.reachedDepth}${!v.replaced ? "" : v.replaced === v.fingerprint ? `; version being replaced ${v.replaced}, its current one` : `; version being replaced ${v.replaced}, not its current one (now ${v.fingerprint ?? "unread"})`}.`;
+  // Advice a client can take (review pass 1): a bound already at its maximum is not offered to be raised. A depth cut
+  // lists the deepest thoughts' items and artifacts one level past the bound, as 177 does, so that level is named. A
+  // work cut is spent in the walk's order, thoughts before items within a level, so the level it cut loses its open
+  // items before its thoughts, the root's own at the first level: said, with the read that gives a thought's items whole (pass 3).
+  const reach = v.cut === "work"
+    ? `Cut at the work bound (${v.workCap} rows): rows may follow that no page lists, open items among them, since within a level the walk takes thoughts before items. ${v.workCap < IMPACT_WORK_MAX ? `Raise \`work_cap\` (up to ${IMPACT_WORK_MAX}); or` : "To read the rest,"} list_items with \`origin_thought\` gives a thought's own items whole, and a listed thought's own impact (its id as \`id\`) what lies under it.`
+    : v.cut === "depth"
+      ? `Cut at the depth bound (${v.maxDepth}): a thought at depth ${v.maxDepth} has dependents not walked; its items and artifacts are listed, at depth ${v.maxDepth + 1}. ${v.maxDepth < IMPACT_DEPTH_MAX ? `Raise \`max_depth\` (up to ${IMPACT_DEPTH_MAX}).` : "Read a thought at that depth on its own (its id as \`id\`) for what lies under it."}`
+      : v.unread.length ? "Walked to its end." : "Complete: walked to its end, every record kind read.";
+  const unread = v.unread.length ? [`Not read, so left out: ${v.unread.join(", ")} (the server's role cannot read their records).`] : [];
+  const coverage = "Recorded dependencies only: a thought that only mentions this one is not listed (a search for its id finds those), and instruction kinds (SMD-1721) are not built.";
+  const entries = v.entries.length ? [`Entries, open items first (${v.entries.length} on this page):`, ...v.entries.map(impactLine)]
+    : v.rows ? ["No entry stands past the cursor now: a record changed since that page. Read again from the start."] : ["Nothing rests on it."];
+  const more = v.cursor ? [`More follow. Cursor: ${v.cursor} — pass it as \`after\` with the same id, fingerprint and bounds. Each page walks again: an edit between pages may repeat or miss a row.`] : [];
+  return [head, reach, ...unread, coverage, ...entries, ...more].join("\n");
+}, (r) => r.code === "REFUSED_CURSOR" ? r.reason === "filters"
+    ? "Refused: that cursor was made for another walk — pass it with the id, fingerprint, max_depth and work_cap of the page that ended with it, or leave out `after` to start from the first page."
+    : "Refused: `after` is not a thought_impact cursor — pass the `cursor` the previous page ended with, as it was given."
+  : unknownRefusal(r), AS_JSON);

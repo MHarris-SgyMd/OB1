@@ -34,9 +34,8 @@ Copy this block into a text editor and fill it in as you go.
 ENHANCED THOUGHTS -- CREDENTIAL TRACKER
 --------------------------------------
 
-SUPABASE (from your Open Brain setup)
-  Project URL:           ____________
-  Secret key:            ____________
+FROM YOUR DAEMONIC BRAIN SETUP
+  Postgres URL:          ____________  (DATABASE_URL — for psql)
 
 --------------------------------------
 ```

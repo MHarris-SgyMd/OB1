@@ -14,7 +14,9 @@
  */
 
 import { SQL } from "bun";
-import { alignVectorSearchPath, DEFAULT_CHUNK_CONTEXT, DEFAULT_TRGM_INDEX, HNSW_BOUNDS, MATCH_THOUGHTS_SIGNATURE, SEARCH_THOUGHTS_CURRENT_SIGNATURE, SEARCH_THOUGHTS_CURRENT_SIGNATURE_7, SEARCH_THOUGHTS_HYBRID_SIGNATURE, SEARCH_THOUGHTS_HYBRID_SIGNATURE_7, SEARCH_THOUGHTS_KEYWORD_SIGNATURE, SUPERSEDED_SIGNATURES, UPDATE_THOUGHT_SIGNATURE, grantedTables, migrationValues, quoteIdent, substituteMigration } from "./config.mjs";
+import { DEFAULT_CHUNK_CONTEXT, DEFAULT_TRGM_INDEX, migrationValues, substituteMigration } from "./config.mjs";
+import { grantedTables } from "./grants.mjs";
+import { alignVectorSearchPath, HNSW_BOUNDS, MATCH_THOUGHTS_SIGNATURE, SEARCH_THOUGHTS_CURRENT_SIGNATURE, SEARCH_THOUGHTS_CURRENT_SIGNATURE_7, SEARCH_THOUGHTS_HYBRID_SIGNATURE, SEARCH_THOUGHTS_HYBRID_SIGNATURE_7, SEARCH_THOUGHTS_KEYWORD_SIGNATURE, SUPERSEDED_SIGNATURES, UPDATE_THOUGHT_SIGNATURE, quoteIdent } from "./plan-config.mjs";
 import { appendFileSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { connect, createServer, type AddressInfo, type Socket } from "node:net";
 import { basename, join, dirname, relative } from "node:path";
@@ -96,6 +98,22 @@ const TABLES = [
   "priority_assertions",
   "priority_current",
   "priority_sources",
+  // 174's ticket approvals and deciders (SMD-5000): no foreign key either way —
+  // an approval names its ticket by key and its decider by agent id. The
+  // first's CASCADE takes the helpers taking its row type, and its triggers.
+  "ticket_approvals",
+  "approval_deciders",
+  // 176's ticket text provenance (SMD-5001): no foreign key either way — a
+  // record names its ticket by key and its writer by agent id. Its CASCADE
+  // takes the helper taking its row type, and its triggers.
+  "ticket_text_provenance",
+  // 179's window queue (SMD-2011): no foreign key either way — a thought deleted since is counted gone.
+  "ob1_window_queue",
+  // 180's coordinator runs (SMD-5500): the inputs reference the runs, and a run
+  // its parent, so the inputs first. Their CASCADE takes their triggers; the
+  // trigger functions and the retention are in FUNCTIONS.
+  "coordinator_run_inputs",
+  "coordinator_runs",
   // 132's operator's weights (SMD-4193 PR 2): no foreign key either way; its CASCADE takes its triggers.
   "priority_weight_settings",
   // 142's priority findings (SMD-3671): no foreign key either way — a finding names its statements by id.
@@ -116,6 +134,8 @@ const TABLES = [
   // it records thoughts that are gone — so its place is free. Its CASCADE takes
   // its triggers.
   "thought_forgotten",
+  // 181 (SMD-5472): each forget's window in the audit log.
+  "thought_forget_windows",
   // 060's vector snapshot (SMD-2116): keyed by (content_fingerprint,
   // embedding_model), no foreign key either way — a row outlives the
   // thought it came from on purpose — so its place in the order is free.
@@ -353,6 +373,8 @@ const FUNCTIONS = [
   // 067 (SMD-2297): the pass's settle of a stale proposal; rebuild_derived
   // keeps its signature and is named above.
   "settle_supersession_proposal(uuid, text, jsonb, text, text, text, jsonb, uuid)",
+  // 175 (SMD-4446 PR 4): a pending proposal set stale on request, for the next pass to judge its pair again.
+  "rejudge_supersession_proposal(uuid)",
   // 073 (SMD-1724): the stamp with the write's declared trust, and the fold
   // of a payload's metadata.trust into the event; the writers, the stamp
   // trigger, the 1-argument stamp and the backfill it redefines are above.
@@ -455,6 +477,9 @@ const FUNCTIONS = [
   "ob1_work_claim_lease_waits(work_claims, timestamp with time zone, timestamp with time zone)",
   "ob1_work_claim_waiting(work_claims, timestamp with time zone)",
   "set_work_claim_waiting(uuid, text, text, text, text, text, jsonb)",
+  // 167 (SMD-5193): a claim's place — its validator and the holder's fill.
+  "ob1_work_claim_place(jsonb, text)",
+  "fill_work_claim_place(uuid, text, jsonb, jsonb)",
   // 159 (SMD-4596): the review list over the claims that wait on the maintainer.
   "review_list(integer, numeric, jsonb, timestamp with time zone)",
   // 153 (SMD-3887): the subject-key repository — the value's refusal, a bare key scoped, the setting's guard, the
@@ -482,6 +507,40 @@ const FUNCTIONS = [
   "priority_of(jsonb)",
   "priority_history(text, text)",
   "declare_priority_source(text, boolean)",
+  // 174 (SMD-5000): ticket approvals — the four calls, the triggers' function
+  // and the helpers (those taking ticket_approvals' row type go with its
+  // CASCADE, and are named anyway).
+  "approve_ticket(text, text, text, text, text, jsonb)",
+  "withdraw_ticket_approval(text, jsonb)",
+  "ticket_approvals(text, bigint)",
+  "declare_approval_decider(text, boolean)",
+  "ob1_approvals_guard()",
+  "ob1_approval_actor(jsonb, text)",
+  "ob1_approval_not_live(uuid)",
+  "ob1_approval_copy(text)",
+  "ob1_approval_json(ticket_approvals)",
+  "ob1_approval_read(ticket_approvals, text, text)",
+  "ob1_approval_begin(text, text)",
+  // 176 (SMD-5001): ticket text provenance — the three calls, the triggers'
+  // function and the helpers (the one taking ticket_text_provenance's row
+  // type goes with its CASCADE, and is named anyway).
+  "record_ticket_text(text, jsonb, text, text, text, jsonb)",
+  "withdraw_ticket_text(uuid, jsonb)",
+  "ticket_text_provenance(text, text, text)",
+  "ob1_text_provenance_guard()",
+  "ob1_text_sources(jsonb)",
+  "ob1_text_source_class(text, text, integer)",
+  "ob1_text_class(text, text, text, integer)",
+  "ob1_text_record_json(ticket_text_provenance)",
+  "ob1_text_pins(text, text, text)",
+  "ob1_text_writer_named(jsonb, text)",
+  "ob1_text_writer_kind(text, text)",
+  // 179 (SMD-2011): the window's queue trigger, its rule and its pass (the audit trigger and the projector are 060's names).
+  "thoughts_queue_window()",
+  "ob1_window_close_of(uuid)",
+  "ob1_close_windows(integer)",
+  // 183 (SMD-2011 PR 2a): a thought's window and the thought that closed it, as the reads label it.
+  "ob1_windows_of(uuid[])",
   "ob1_priority_projection_drift()",
   "ob1_rebuild_priority_projection()",
   "ob1_priority_assertions_guard()",
@@ -511,6 +570,10 @@ const FUNCTIONS = [
   "ob1_priority_activity(text, text)",
   "ob1_priority_review(integer, timestamp with time zone)",
   "review_priority_finding(uuid, text, integer, timestamp with time zone, boolean, text, jsonb)",
+  // 172 (SMD-5390): the override finding's condition, one finding's write (the scan's and the writers' step's), the step.
+  "ob1_priority_override_found(text, text)",
+  "ob1_priority_finding_put(text, text, text, uuid[], jsonb, integer, timestamp with time zone, boolean)",
+  "ob1_priority_override_step(text, text, timestamp with time zone)",
   "ob1_priority_merge_entity(uuid, uuid)",
   // 117 (SMD-3665): open items — the six calls, the drift check, the rebuild,
   // the triggers' functions and the helpers (those taking or returning a row
@@ -629,6 +692,11 @@ const FUNCTIONS = [
   // the lineage row's drop.
   "record_settled_part(uuid, uuid, text, text, text, text, text, text, text, text, jsonb, uuid)",
   "review_settled_part(uuid, text, text, jsonb, boolean, text)",
+  // 171 (SMD-4446 PR 3b-1): the decision under one more argument, the time of the decision its caller read. The
+  // six-argument form stays listed: a database that stopped before 171 still holds it.
+  "review_settled_part(uuid, text, text, jsonb, boolean, text, timestamptz)",
+  // …and the trigger function that clears an accept's record when a part's status leaves accepted (review pass 1).
+  "ob1_clear_part_accept_record()",
   "ob1_keep_part_judgement()",
   "ob1_drop_part_derivation()",
   // 154 (SMD-4446): the pass's removal of a part that is no longer a judgement of its texts. (154 also carries 149's
@@ -648,12 +716,31 @@ const FUNCTIONS = [
   // 166 (SMD-4742): the migrator's helpers that carry a function's grants across a change of its signature.
   "ob1_capture_function_acl(integer, text, text[])",
   "ob1_replay_function_acl(regprocedure, text)",
+  // 173 (SMD-3896): support records — the writer, the standing read and the reverse lookup. Its view,
+  // thought_support_entries, goes with the CASCADE of the two tables it reads, as the community schemas' view does.
+  "record_support(uuid, jsonb)",
+  "support_of(uuid)",
+  "support_dependents(uuid, integer)",
+  // 177 (SMD-3897): what correcting a thought touches — the walk and its paged report.
+  "thought_impact_walk(uuid, text, integer, integer)",
+  "thought_impact(uuid, text, integer, integer, text, integer)",
+  // 180 (SMD-5500): coordinator runs — the four trigger functions and retention.
+  "ob1_coordinator_runs_guard()",
+  "ob1_coordinator_run_closed()",
+  "ob1_coordinator_run_inputs_guard()",
+  "ob1_coordinator_run_fetched()",
+  "prune_coordinator_runs(integer)",
+  // 181 (SMD-5472): the sources a forget stripped that stand stripped, run as its owner, and one pair's question, run as its caller.
+  "ob1_forget_stripped(uuid, uuid)",
+  "ob1_forget_pair_stands(uuid, uuid, timestamp with time zone, uuid)",
+  // 184 (SMD-1733): the grounding rule validate_write_event asks.
+  "ob1_write_event_grounded(jsonb, boolean)",
 ];
 
 /**
  * The two catalog reads a COMMENT-asserting section makes, as SQL text: both
- * clients take a string with positional parameters (PGlite's `db.query(text,
- * params)`, Bun's `sql.unsafe(text, params)`), so one spelling serves
+ * clients take a string with positional parameters (the schema suite brain's
+ * `db.query(text, params)`, Bun's `sql.unsafe(text, params)`), so one spelling serves
  * test-schema and test-upgrade without a query callback. `$1` is the table
  * (cast to regclass), `$2` the column; the row's one field is `c`. Dropped
  * columns keep a pg_attribute row under a mangled name and are excluded.
@@ -1016,9 +1103,10 @@ export type CountLine = { suite: string; variant: string | null; job: string | n
 /**
  * Append this run's counts to the file TEST_COUNTS_ENV names, one JSON line,
  * when it is set: each Brain Checks job that runs suites sets it and uploads the
- * file (check-consistency.ts 50 holds that a job setting it uploads it and
- * is published), and on a push to main the lines are published to the wiki's
- * Test-counts page (SMD-3614, SMD-3709).
+ * file (check-consistency.ts 50 holds that a job running a suite that imports
+ * createAssert sets it, and that a job setting it uploads it and is
+ * published), and on a push to main the lines are published to the wiki's
+ * Test-counts page (SMD-3614, SMD-3709, SMD-3740).
  * Unset, as a run on a laptop leaves it, nothing is written. One
  * appendFileSync of one short line, so legs that run side by side in one job
  * do not interleave. A failed write is said and leaves the exit code alone:
@@ -2118,6 +2206,18 @@ export function buffersOf(plan: string, node?: RegExp): number {
   const scope = node ? new RegExp(`${node.source}[^\\n]*\\n(?:[^\\n]*\\n)*?\\s*(Buffers: [^\\n]*)`).exec(plan.split(/\nPlanning:/)[0])?.[1] ?? "" : plan;
   const m = /Buffers: shared(?: hit=(\d+))?(?: read=(\d+))?/.exec(scope);
   return m ? Number(m[1] ?? 0) + Number(m[2] ?? 0) : 0;
+}
+
+/**
+ * A vector `dim` wide, 1 at `axis` and 0 elsewhere, in pgvector's text form;
+ * test-schema's and test-live's `unit` and test-upgrade's `vec` build theirs
+ * with it (SMD-4305). An axis that is not a whole number below `dim` throws,
+ * where the two `unit`s' own builders gave text pgvector refused, or the zero
+ * vector.
+ */
+export function oneHot(dim: number, axis: number): string {
+  if (!Number.isInteger(axis) || axis < 0 || axis >= dim) throw new RangeError(`oneHot: axis ${axis} is outside a vector ${dim} wide`);
+  return `[${Array.from({ length: dim }, (_, i) => (i === axis ? 1 : 0)).join(",")}]`;
 }
 
 /**

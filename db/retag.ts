@@ -112,7 +112,7 @@
  * held to the background slots' share (installBackgroundSlots).
  *
  * The pool's key is `retag:<metadata model>@p<METADATA_PROMPT_VERSION>`
- * (db/config.mjs's retagKey). The first run that writes records it in
+ * (db/pass-keys.mjs's retagKey). The first run that writes records it in
  * `ob1_config.retag_key`; a run under another key — OB1_METADATA_MODEL set
  * differently in this shell, or a new prompt version — is refused without
  * --switch-key, since the tags would then be a mixture of two models'
@@ -129,7 +129,7 @@
  * `succeeded` when it is locked: review pass 1); a failed one waits for
  * --retry-failed, and a claimed one is its holder's. Preflight's
  * `retag pass` row counts the pool and the backlog by the same predicate,
- * db/config.mjs's RETAG_DUE_SQL (PR 3a). The engine takes what a caller like
+ * db/pass-keys.mjs's RETAG_DUE_SQL (PR 3a). The engine takes what a caller like
  * the sleep scheduler passes (PR 4a-1, RetagOptions): the abort of a call in
  * hand, the admit gate, session settings, the banner and summary left out, the
  * start told. --follow (PR 4a-2) runs it on the shared follower helpers
@@ -161,13 +161,14 @@ import { metadataRecipe } from "../server-portable/lineage.ts";
 import { actorPayload } from "../server-portable/store.ts";
 import { asPass, withCallWaits } from "../server-portable/model-call.ts";
 import { heartbeatKeyCarried } from "../server-portable/brain-info.ts";
-import { blanketGate, classifyError, databaseUnavailable, egressDescription, egressRefusal, fault, followedPass, lookupOutage, MAX_CALL_TIMEOUT_S, probeAtStart, probeChat, probeRefusal, ProviderOutage, regateMessage, Unreturned, waitAtStart, waitOutProvider, workerIdentity, type FollowerRefusal, type Probe, type StartRefusal, type StartResult } from "./worker-bootstrap.ts";
-import { AbortedInHand, admitted, callWaitsFor, DEFAULT_HEARTBEAT_S, DEFAULT_TTL_S, describeHolder, heartbeatFor, inHandCalls, leaseHolders, leaseRefusal, MAX_BATCH, MAX_WORKERS, sleepUnless, stopOnSignals, STOPPED_EARLY, type Admit, type InHandAbort, type PassStop } from "./lease.ts";
-import { passStamper, stampKey, type PassStamper } from "./pass-stamp.ts";
+import { blanketGate, classifyError, databaseUnavailable, egressDescription, egressRefusal, fault, probeChat, probeRefusal, ProviderOutage, Unreturned, waitOutProvider, type FollowerRefusal, type Probe, type StartResult } from "./worker-bootstrap.ts";
+import { passDoor, AbortedInHand, callWaitsFor, describeHolder, inHandCalls, leaseHolders, STOPPED_EARLY, type Admit, type InHandAbort, type PassStop } from "./lease.ts";
+import { chatStartRefusal, claimNumbers, cliNumbers, failedRows, FollowedPasses, followerStamper, leftInPool, passStart, PassStops, passWorkers, startIdentity, startProbe, startWait, stoppedForDatabase, workersBanner, type ClaimEnds, type ClaimSizes } from "./claim-run.ts";
+import { stampKey, type PassStamper } from "./pass-stamp.ts";
 import { commandLine, consoleWriter, flagList, optionReader, type Writer } from "./cli.ts";
-import { claimWorker, passRun, printFailures, recordFailedAndStop, releaseFinished, setBackAborted, thoughtFault, type FaultHost, type ReleaseHost } from "./claim-loop.ts";
-import { closeThenExit, databaseUrl, openSql, type SessionSettings } from "./connect.ts";
-import { parseRetagKey, RETAG_BACKLOG_AS_KEY_SQL, RETAG_BACKLOG_SQL, RETAG_DUE_SQL, RETAG_TAGS_ROW_SQL, retagKey } from "./config.mjs";
+import { callFault, claimWorker, passRun, printFailures, recordFailedAndStop, releaseFinished, type FaultHost, type ReleaseHost } from "./claim-loop.ts";
+import { databaseUrl, type SessionSettings } from "./connect.ts";
+import { parseRetagKey, RETAG_BACKLOG_AS_KEY_SQL, RETAG_BACKLOG_SQL, RETAG_DUE_SQL, RETAG_TAGS_ROW_SQL, retagKey } from "./pass-keys.mjs";
 
 /** Every argument accounted for (db/cli.ts): an unknown flag, or one given twice, is refused before anything is read (SMD-2015). */
 const FLAGS = {
@@ -270,28 +271,14 @@ export interface RetagOptions {
   pausesMs?: readonly number[];
 }
 
-type Numbers = { workers: number; batch: number; ttl: number; heartbeat: number; timeout: number | null; limit: number; follow: number };
+type Numbers = ClaimSizes<null> & ClaimEnds;
+
+/** The workers a run starts when --workers is not given: run()'s and the CLI's (db/claim-run.ts). Without --timeout, from run() or the CLI, there is none: the calls keep the configured timeout. */
+const ABSENT_WORKERS = 1;
 
 /** The run's numbers from its options, or the refusal of the first that breaks its flag's rule, in the CLI's order. */
 function numbers(opts: RetagOptions): Numbers | string {
-  const read = optionReader(FLAGS, HINTS);
-  const workers = read("--workers", opts.workers, 1, { min: 1, max: MAX_WORKERS });
-  if (typeof workers === "string") return workers;
-  const batch = read("--batch", opts.batch, 1, { min: 1, max: MAX_BATCH });
-  if (typeof batch === "string") return batch;
-  const ttl = read("--ttl", opts.ttl, DEFAULT_TTL_S);
-  if (typeof ttl === "string") return ttl;
-  const heartbeat = read("--heartbeat", opts.heartbeat, heartbeatFor(ttl));
-  if (typeof heartbeat === "string") return heartbeat;
-  const timeout = opts.timeout == null ? null : read("--timeout", opts.timeout, 0, { min: 1, max: MAX_CALL_TIMEOUT_S });
-  if (typeof timeout === "string") return timeout;
-  const lease = leaseRefusal(ttl, heartbeat, opts.heartbeat == null);
-  if (lease) return lease;
-  const limit = read("--limit", opts.limit, 0);
-  if (typeof limit === "string") return limit;
-  const follow = read("--follow", opts.follow, 0);
-  if (typeof follow === "string") return follow;
-  return { workers, batch, ttl, heartbeat, timeout, limit, follow };
+  return claimNumbers(optionReader(FLAGS, HINTS), opts, { workers: ABSENT_WORKERS, timeout: null });
 }
 
 /** The re-tag pass, callable: the CLI's run, returning the code the CLI exits with. Nothing happens at import. */
@@ -355,28 +342,15 @@ type Backlog = { missing: number; marked: number; stale: number; recipe: number;
 async function retagWith(sql: SQL, opts: RetagOptions, settled: Numbers, detach: AbortSignal): Promise<number> {
   const { out, err } = opts.writer ?? consoleWriter;
   const { workers: WORKERS, batch: BATCH, ttl: TTL, heartbeat: HEARTBEAT, limit: LIMIT, follow: FOLLOW } = settled;
-  const CHECK = opts.check === true;
   const env = opts.env ?? process.env;
   const STATUS_ONLY = opts.status === true;
   const DRY_RUN = opts.dryRun === true;
   const READ_ONLY = STATUS_ONLY || DRY_RUN;
-  const stoppedEarly = (): boolean => {
-    if (opts.signal?.aborted !== true) return false;
-    err(STOPPED_EARLY);
-    return true;
-  };
-
-  /** The start's banner, which a pass a scheduler drives leaves to its own start (SMD-2752). */
-  const say: Writer["out"] = opts.banner === false ? () => {} : out;
-  /** The end-of-run summary, which a pass a scheduler drives leaves out (SMD-2752). */
-  const SUMMARY = opts.summary !== false;
-  const ADMIT = opts.admit;
-  /** A start refusal: said, reported to `onStart` as which it is (SMD-2752), 2. */
-  const refuse = (kind: StartRefusal, line: string): number => {
-    err(line);
-    opts.onStart?.({ ok: false, refused: kind });
-    return 2;
-  };
+  // The start's helpers (db/claim-run.ts's passStart). Re-tag's start has never waited out a database outage, and
+  // does not: each lookup runs once, and a follower's key lookup rejects on an outage where a one-shot run's warns and
+  // goes on.
+  const start = passStart(opts, { out, err }, { stopped: STOPPED_EARLY, waits: false });
+  const { stoppedEarly, check: CHECK, say, summary: SUMMARY, admit: ADMIT, refused: refuse } = start;
   const resolved = resolveEmbedConfig(env as EmbedEnv);
   // --timeout bounds each call as OB1_LLM_TIMEOUT does the capture's (embed.ts's providerCall reads timeoutMs).
   const cfg = settled.timeout === null ? resolved : { ...resolved, timeoutMs: settled.timeout * 1000 };
@@ -424,15 +398,7 @@ async function retagWith(sql: SQL, opts: RetagOptions, settled: Numbers, detach:
   const probe = (wake?: AbortSignal): Promise<Probe> => probeChat(cfg.chat, cfg.metadataModel, Math.min(cfg.timeoutMs, 60_000), wake);
   /** The start's refusal of what a probe found — the model unserved, or the endpoint refusing — or null (the other followers' words, SMD-2599). */
   function startRefusal(p: Probe): string | null {
-    if (p.state === "missing") {
-      return `\n  ${cfg.chat.base} does not serve ${cfg.metadataModel} at start (${p.why.slice(0, 300)}).\n` +
-        "  A --follow worker refuses this before it claims anything (SMD-2599): pull the model, or set OB1_METADATA_MODEL to one the provider serves. Once running, a model that goes missing is waited for.";
-    }
-    if (p.state === "refused") {
-      return `\n  ${cfg.chat.base} refuses a one-token call at start (${p.why.slice(0, 300)}).\n` +
-        "  A --follow worker refuses this before it claims anything (SMD-2599): check the chat endpoint's key (OB1_CHAT_API_KEY, else OB1_LLM_API_KEY) and its base URL (OB1_CHAT_BASE_URL, else OB1_LLM_BASE_URL — an OpenAI-compatible one ends in /v1).";
-    }
-    return null;
+    return chatStartRefusal(p, cfg.chat.base, { model: cfg.metadataModel, knob: "OB1_METADATA_MODEL" });
   }
   const refusalAtStart = async (p: Probe): Promise<FollowerRefusal | null> => {
     const line = startRefusal(p);
@@ -441,9 +407,8 @@ async function retagWith(sql: SQL, opts: RetagOptions, settled: Numbers, detach:
   /** Why the provider did not answer at start, when it did not: waited for as the run's first step, before the pool. */
   let startOut: string | null = null;
   if (FOLLOW && !READ_ONLY) {
-    if (stoppedEarly()) return 130;
-    const first = await probeAtStart({ probe, refusal: refusalAtStart, wake: opts.signal });
-    if ("refused" in first) return refuse(first.refused.kind, first.refused.line);
+    const first = await startProbe(start, { probe, refusal: refusalAtStart });
+    if ("code" in first) return first.code;
     startOut = first.out;
   }
 
@@ -452,24 +417,14 @@ async function retagWith(sql: SQL, opts: RetagOptions, settled: Numbers, detach:
   let agentId: string | null = null;
   let actorName: string | undefined;
   if (!READ_ONLY) {
-    if (stoppedEarly()) return 130;
-    // The agent line and the no-key warning are the banner's; a lookup that could not resolve is warned of whatever
-    // the banner (SMD-2752, as consolidate's; PR 4a-1 review pass 1).
-    const id = await workerIdentity(opts.url ?? "", env, {
-      noKeyWarning: opts.banner === false ? "" : "  ⚠  OB1_WORKER_KEY is not set: the re-tags carry the actor `retag` and no agent id. Mint one with server-portable/keygen.ts and add its hash to MCP_ACCESS_KEYS.",
-      write: say,
-      warn: (l) => { if (l) err(l); },
-      // A follower's lookup outlasts the database going away, as the other followers' does (SMD-2752).
-      outage: FOLLOW ? lookupOutage : undefined,
+    const id = await startIdentity(start, {
+      env, follow: !!FOLLOW,
+      noKey: "  ⚠  OB1_WORKER_KEY is not set: the re-tags carry the actor `retag` and no agent id. Mint one with server-portable/keygen.ts and add its hash to MCP_ACCESS_KEYS.",
+      regate: { verb: "re-tagged", refusal: () => egressRefusal(cfg.chat, cfg.egress, ROW_UNITS) },
     });
-    if (!id.ok) return refuse("identity", id.message);
-    agentId = id.identity.agentId;
-    actorName = id.identity.keyName;
-    // A key that was set but did not resolve is no actor: the gate credited one, so it is asked again without.
-    if (env.OB1_WORKER_KEY && actorName === undefined) {
-      const again = egressRefusal(cfg.chat, cfg.egress, ROW_UNITS);
-      if (again) return refuse("lookup", `\n  ${regateMessage("re-tagged", again)}`);
-    }
+    if ("code" in id) return id.code;
+    agentId = id.agentId;
+    actorName = id.keyName;
   }
   // A follower's writes are background work, as re-embed's are (SMD-2298 PR 4b-3): a re-tag that moves a thought's tags
   // is audited, and the sleep scheduler, which runs it, reads past a background write — counted live, each re-tag would
@@ -480,7 +435,7 @@ async function retagWith(sql: SQL, opts: RetagOptions, settled: Numbers, detach:
 
   /**
    * Whether thought `t`, beside its tags row `d`, is in the backlog: the
-   * header's five kinds, db/config.mjs's RETAG_DUE_SQL over its
+   * header's five kinds, db/pass-keys.mjs's RETAG_DUE_SQL over its
    * RETAG_TAGS_ROW_SQL — the definition preflight's `retag pass` row counts by
    * (SMD-2298 PR 3a).
    */
@@ -571,25 +526,10 @@ async function retagWith(sql: SQL, opts: RetagOptions, settled: Numbers, detach:
   // ── The run ─────────────────────────────────────────────────────────────────
 
   if (stoppedEarly()) return 130;
-  if (startOut !== null) {
-    // A follower whose first probe got no answer waits for the provider here, before it writes the key, the failed rows'
-    // return or the pool; said through a caller's stamper while it lasts (the sleep scheduler's, SMD-2752).
-    const waited = await waitAtStart({
-      who: "the provider",
-      why: startOut,
-      meanwhile: `claims nothing until it does; it calls ${cfg.metadataModel} at ${cfg.chat.base} for one token`,
-      probe,
-      refusal: refusalAtStart,
-      wake: opts.signal ?? new AbortController().signal,
-      writer: { out, err },
-      stamper: opts.stamper ?? null,
-    });
-    if (waited === null) {
-      err(STOPPED_EARLY);
-      return 130;
-    }
-    if (waited !== "up") return refuse(waited.refused.kind, waited.refused.line);
-  }
+  // A follower whose first probe got no answer waits for the provider here, before it writes the key, the failed rows'
+  // return or the pool (db/claim-run.ts's startWait).
+  const waited = await startWait(start, { why: startOut, model: cfg.metadataModel, base: cfg.chat.base, probe, refusal: refusalAtStart });
+  if (waited !== null) return waited;
   if (recordedKey !== JOB) {
     await sql`INSERT INTO ob1_config (key, value) VALUES (${RETAG_CONFIG_KEY}, ${JOB})
               ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`;
@@ -606,28 +546,14 @@ async function retagWith(sql: SQL, opts: RetagOptions, settled: Numbers, detach:
   }
   if (stoppedEarly()) return 130;
 
-  let stopping = false;
-  let hardStopped = false;
-  let hardRelease: Promise<unknown> | null = null;
-  const onStop = new AbortController();
-  /**
-   * Wakes a worker pausing on the provider, or waiting at the admit gate: the run stopping (the first stop, the
-   * provider's refusal, the shape streak, a throw), or under --follow a worker's outage ending the pass. Made again at
-   * each pass, as consolidate's is (PR 4a-1 review pass 2): an outage's abort would otherwise end every later pass's gate.
-   */
-  let halt = new AbortController();
-  /** A pass's end of its own — a worker's fatal refusal or its throw — beside the run's stop and halt, for the gate. */
-  let passEnds = new AbortController();
-  /** The admit gate's signal for the pass (made with halt). */
-  let gate: AbortSignal = AbortSignal.any([onStop.signal, halt.signal, passEnds.signal]);
+  /** The run's stop and the state it sets, read here as the run goes (db/claim-run.ts's PassStops). */
+  const stops = new PassStops({ detach, ttl: TTL, err, errAside: (l) => errAside(l), release: () => releaseAll(), once: true, hardFirst: true });
   /** Thoughts pooled across the passes, for the progress line. */
   let total = 0;
   /** Workers that stopped on the provider still failing after its pauses: a pass with one is "failed" on the heartbeat. */
   let providerStops = 0;
   /** The last outage's suspects are retried one at a time, one worker (SMD-2641), as the other followers'. */
   let isolated = false;
-  /** The provider answered after a wait: the next pass runs at once, not after an interval (re-embed's rule, SMD-2636 PR 2). */
-  let pollNow = false;
   /** The first pass's counts, which the closing remedy reads. */
   let before0: Counts = { pending: 0, claimed: 0, succeeded: 0, failed: 0 };
   let retagged = 0, changedTags = 0, current = 0, failed = 0, refused = 0, changedMeanwhile = 0, vanished = 0, lost = 0, beats = 0, calls = 0;
@@ -649,12 +575,10 @@ async function retagWith(sql: SQL, opts: RetagOptions, settled: Numbers, detach:
    * Each worker's tags call for the thought it holds, and a follower's shape note (PR 4b-1), behind abortInHand
    * (db/lease.ts's inHandCalls, SMD-3379 PR 1b-2; SMD-2298 PR 4a-1).
    */
-  const inCall = inHandCalls(() => detach.aborted || stopping);
+  const inCall = inHandCalls(() => detach.aborted || stops.stopping);
   // At the first stop a call waiting for a slot goes back to the pool rather than the stop waiting out others' calls
   // (SMD-3379 PR 2b-1).
-  onStop.signal.addEventListener("abort", () => inCall.abortWaiting(), { once: true });
-  /** The hard stop's abort for the calls in hand: nothing written, the thought abandoned. */
-  const onHardStop = new AbortController();
+  stops.onStop.signal.addEventListener("abort", () => inCall.abortWaiting(), { once: true });
   const errAside = (line: string): void => {
     try {
       err(line);
@@ -694,7 +618,7 @@ async function retagWith(sql: SQL, opts: RetagOptions, settled: Numbers, detach:
     const subject: EgressSubject = { kind: "retag", ...(actorName ? { actor: actorName } : {}), metadata: row.metadata as Record<string, unknown>, content: row.content };
     const unknown = (why: string): ShapeVerdict => {
       // A stop that aborted the note is the stop's: nothing to say, no pass to mark (review pass 4).
-      if (!stopping) {
+      if (!stops.stopping) {
         providerStops++;
         err(`  the shape check's note was not answered (${why}): nothing known, so nothing stops — the next refusal asks again`);
       }
@@ -710,7 +634,7 @@ async function retagWith(sql: SQL, opts: RetagOptions, settled: Numbers, detach:
     const call = inCall.begin(workerId);
     let answer: Record<string, unknown> | Error;
     try {
-      answer = await extractMetadata(SHAPE_NOTE, subject, cfg, AbortSignal.any([halt.signal, onHardStop.signal, call.abort.signal]))
+      answer = await extractMetadata(SHAPE_NOTE, subject, cfg, AbortSignal.any([stops.halt.signal, stops.onHardStop.signal, call.abort.signal]))
         .catch((e: unknown) => (e instanceof Error ? e : new Error(String(e))));
     } finally {
       inCall.end(workerId);
@@ -742,11 +666,11 @@ async function retagWith(sql: SQL, opts: RetagOptions, settled: Numbers, detach:
     const call = inCall.begin(workerId);
     let answer: Record<string, unknown>;
     try {
-      answer = await extractMetadata(row.content, subject, cfg, AbortSignal.any([onHardStop.signal, call.abort.signal]));
+      answer = await extractMetadata(row.content, subject, cfg, AbortSignal.any([stops.onHardStop.signal, call.abort.signal]));
     } catch (e) {
       // The hard stop aborted it: abandoned, not failed. The pass's caller did (abortInHand), or the first stop as it
       // waited for a slot (abortWaiting): the worker sets it back.
-      if (hardStopped) return { outcome: "abandoned" };
+      if (stops.hardStopped) return { outcome: "abandoned" };
       if (call.aborted) throw new AbortedInHand();
       throw e;
     } finally {
@@ -771,16 +695,16 @@ async function retagWith(sql: SQL, opts: RetagOptions, settled: Numbers, detach:
           if (verdict === "taken") shapeStreak = 0;
           // Stopped only where the note was refused as the thoughts were and the streak still stands when it comes back:
           // a thought answered meanwhile reset it (review pass 2), and a stop or another worker's stop reads first.
-          if (verdict !== "refused" || shapeStreak < SHAPE_STREAK || stopping || configError) return noTags;
+          if (verdict !== "refused" || shapeStreak < SHAPE_STREAK || stops.stopping || configError) return noTags;
         }
         configError = `the provider answered ${status[1]} to ${SHAPE_STREAK} thoughts in a row, none answered between — the request's shape, not the thoughts' (often a field the server refuses: reasoning_effort, which OB1_METADATA_REASONING sets, or response_format)`;
         shapeStopped = true;
-        stopping = true;
-        halt.abort();
+        stops.stopping = true;
+        stops.halt.abort();
       }
       return noTags;
     }
-    if (hardStopped) return { outcome: "abandoned" };
+    if (stops.hardStopped) return { outcome: "abandoned" };
     const recipe = metadataRecipe(cfg, answer);
     if (!recipe) return { outcome: "failed", error: "the answer carried none of the extractor's keys; nothing was written" };
     shapeStreak = 0;
@@ -810,7 +734,7 @@ async function retagWith(sql: SQL, opts: RetagOptions, settled: Numbers, detach:
     if (r.r.error === "NOT_FOUND") return { outcome: "vanished" };
     if (r.r.error === "STALE_READ") {
       // Past the hard stop the row may be another worker's: a requeue would take it from its holder.
-      if (hardStopped) return { outcome: "abandoned" };
+      if (stops.hardStopped) return { outcome: "abandoned" };
       // requeue_thought_work's reset, on this worker's own claim alone: a lease that lapsed and was taken since is the
       // new holder's (review pass 2, as the pool's requeue).
       const requeued = (await sql`
@@ -831,8 +755,8 @@ async function retagWith(sql: SQL, opts: RetagOptions, settled: Numbers, detach:
 
   async function worker(n: number): Promise<void> {
     const faults: FaultHost & ReleaseHost = {
-      sql, job: JOB, follow: !!FOLLOW, err, outage, inCall, halt: () => halt, limit: LIMIT, taken, progress,
-      stopping: () => stopping, hardStopped: () => hardStopped,
+      sql, job: JOB, follow: !!FOLLOW, err, outage, inCall, halt: () => stops.halt, limit: LIMIT, taken, progress,
+      stopping: () => stops.stopping, hardStopped: () => stops.hardStopped,
       // Under --follow, worker-bootstrap.ts's `fault`, as the other followers read it (SMD-2636 PR 3a): paused for, then an
       // outage; an outage at once (the model missing); the probe's to decide; the thought's; or the request's. A
       // one-shot run keeps classifyError's rules: paused for, the thought's, or the request's.
@@ -849,23 +773,23 @@ async function retagWith(sql: SQL, opts: RetagOptions, settled: Numbers, detach:
         return { act: kind === "transient" ? "pause" : kind, suspect: true };
       },
       ...(opts.pausesMs ? { pausesMs: opts.pausesMs } : {}),
-      probe: () => probe(halt.signal),
+      probe: () => probe(stops.halt.signal),
       fatal: (_e, why) => {
         // The first refusal names the cause; a later one, after the run began to stop, does not overwrite it (review pass 3).
         if (!configError) configError = why;
-        stopping = true;
-        halt.abort();
-        passEnds.abort();
+        stops.stopping = true;
+        stops.halt.abort();
+        passes.ends.abort();
       },
       count: { providerStop: () => { providerStops++; }, failed: () => { failed++; }, lost: () => { lost++; }, vanished: () => { vanished++; } },
     };
     await claimWorker<Row>({
       sql, job: JOB, prefix: "retag", n, ttlS: TTL, heartbeatS: HEARTBEAT, batch: BATCH, limit: LIMIT, follow: !!FOLLOW, admit: ADMIT,
-      // The pass's gate (onStop, halt, passEnds): a worker waiting at the admit gate is woken by the run stopping for a
-      // reason of its own — another worker's fatal refusal, the shape streak, a throw — not only a stop from outside
-      // (PR 4a-1 review pass 1: it waited for the gate to open, and the run with it).
-      gate: () => gate, err, errAside, outage, taken, claiming, limitReached, activeWorkers, unreturned, inCall,
-      stopping: () => stopping, hardStopped: () => hardStopped, isolated: () => isolated, pollNow: () => { pollNow = true; },
+      // The pass's gate (onStop, halt, passes.ends): a worker waiting at the admit gate is woken by the run stopping
+      // for a reason of its own — another worker's fatal refusal, the shape streak, a throw — not only a stop from
+      // outside (PR 4a-1 review pass 1: it waited for the gate to open, and the run with it).
+      gate: () => passes.gate, err, errAside, outage, taken, claiming, limitReached, activeWorkers, unreturned, inCall,
+      stopping: () => stops.stopping, hardStopped: () => stops.hardStopped, isolated: () => isolated, pollNow: () => { passes.pollNow = true; },
       count: { lost: () => { lost++; }, vanished: () => { vanished++; }, beats: (k) => { beats += k; } },
       readRows: async (ids) => (await sql`
         SELECT t.id, t.content, t.metadata, COALESCE(t.updated_at, t.created_at) AS stamp, ${due()} AS due
@@ -883,25 +807,17 @@ async function retagWith(sql: SQL, opts: RetagOptions, settled: Numbers, detach:
               // A wait for a slot on the model-call seam is no call to abort (SMD-3379 PR 2a, review pass 3).
               outcome = await withCallWaits(callWaitsFor(() => inCall.get(workerId)), () => retagRow(row, workerId));
             } catch (e) {
-              if (hardStopped) return "stop";
+              if (stops.hardStopped) return "stop";
               // The pass's caller aborted the call in hand (or the first stop its wait for a slot): the thought to the
               // back of the queue, nothing written, and the worker goes on with its next claim; a set-back the database
-              // refuses leaves the claim for the finally's release (SMD-3379 PR 1b-2's rule; SMD-2298 PR 4a-1).
-              if (e instanceof AbortedInHand) {
-                const back = await setBackAborted(faults, { id: b.thought_id, workerId, hb }, "tags call");
-                if (back === "stop") return "stop";
-                outcome = { outcome: "setBack", ...back };
-                continue;
-              }
-              const turn = await thoughtFault(faults, { id: b.thought_id, workerId, attempt, streak, backFirst }, e);
-              if (turn.then === "stop") return "stop";
-              if (turn.then === "failed") {
-                outcome = { outcome: "failed", error: turn.error };
-                stopAfter = turn.stopAfter;
-              }
+              // refuses leaves the claim for the finally's release (SMD-3379 PR 1b-2's rule; SMD-2298 PR 4a-1). Any
+              // other error is thoughtFault's. claim-loop.ts's callFault takes both cases.
+              const turn = await callFault(faults, { id: b.thought_id, workerId, hb, attempt, streak, backFirst }, e, "tags call");
+              if (turn === "stop") return "stop";
+              if (turn !== null) ({ outcome, stopAfter } = turn);
             }
           }
-          if (hardStopped) return "stop";
+          if (stops.hardStopped) return "stop";
           if (stopAfter && outcome.outcome === "failed") {
             await recordFailedAndStop(faults, { id: b.thought_id, workerId, hb, error: outcome.error });
             return "stop";
@@ -960,46 +876,21 @@ async function retagWith(sql: SQL, opts: RetagOptions, settled: Numbers, detach:
     });
   }
 
-  // The pass's stop: a first lets each worker finish the thought in hand; a second returns every lease at once.
-  const stop: PassStop = () => {
-    if (detach.aborted) return null;
-    if (stopping) {
-      if (hardRelease) return hardRelease;
-      hardStopped = true;
-      onHardStop.abort();
-      onStop.abort();
-      halt.abort();
-      hardRelease = Promise.all([...activeWorkers].map((w) => sql`SELECT release_claims_for_worker(${JOB}, ${w})`.catch(() => null)));
-      err(`\n  second signal — exiting now; leases not returned in time expire within ${TTL} s`);
-      return hardRelease;
-    }
-    stopping = true;
-    onStop.abort();
-    halt.abort();
-    err("\n  stopping after the current thought; unfinished claims go back to the pool (again to exit now)");
-    return null;
-  };
-  const abort = () => {
-    if (stopping) return;
-    stopping = true;
-    onStop.abort();
-    halt.abort();
-    errAside("\n  stopping after the current thought; unfinished claims go back to the pool");
-  };
+  /** The hard stop's release of every worker's leases (stops.stop's). */
+  function releaseAll(): Promise<unknown> {
+    return Promise.all([...activeWorkers].map((w) => sql`SELECT release_claims_for_worker(${JOB}, ${w})`.catch(() => null)));
+  }
   if (stoppedEarly()) return 130;
-  opts.signal?.addEventListener("abort", abort, { once: true, signal: detach });
-  opts.onPass?.(stop, inCall.abortInHand);
+  stops.hearCaller(opts.signal);
+  opts.onPass?.(stops.stop, inCall.abortInHand);
   opts.onStart?.({ ok: true, provider: "up" });
 
-  // A follower's heartbeat (db/pass-stamp.ts, SMD-2261): stamped after every pass and re-stamped while one runs. A
-  // one-shot run stamps nothing. A caller's stamper stands in for the row (the sleep scheduler's).
-  const stamper = opts.stamper !== undefined ? (FOLLOW ? opts.stamper : null) : FOLLOW
-    ? passStamper({
-        sql, worker: "retag", job: JOB, intervalS: FOLLOW,
-        // The database gone is said as such, as reembed.ts says it (review pass 2, walkthrough: a grant was blamed).
-        onError: (e) => err(`  heartbeat ${stampKey("retag", JOB)} not written: ${e.message.split("\n")[0]} — ${databaseUnavailable(e) ? "the database is not answering" : "a role needs the worker grant group (INSERT, UPDATE on ob1_config)"}${stopping || limitReached() ? "" : "; the follower goes on"}`),
-      })
-    : null;
+  // A follower's heartbeat (db/claim-run.ts's followerStamper).
+  const stamper = followerStamper({
+    sql, worker: "retag", job: JOB, follow: FOLLOW, stamper: opts.stamper, err,
+    // The database gone is said as such, as reembed.ts says it (review pass 2, walkthrough: a grant was blamed).
+    onError: (e) => err(`  heartbeat ${stampKey("retag", JOB)} not written: ${e.message.split("\n")[0]} — ${databaseUnavailable(e) ? "the database is not answering" : "a role needs the worker grant group (INSERT, UPDATE on ob1_config)"}${stops.stopping || limitReached() ? "" : "; the follower goes on"}`),
+  });
   /**
    * Probe until the provider answers (waitOutProvider, SMD-2636 PR 2), said on the row it stamps. The schedule carries
    * on waitOutProvider's rules, counting thoughts settled — re-tagged, already current (no call), failed; an answer
@@ -1018,37 +909,22 @@ async function retagWith(sql: SQL, opts: RetagOptions, settled: Numbers, detach:
       writer: { out, err },
       stamper,
     });
-    if (back === "answered") pollNow = true;
+    if (back === "answered") passes.pollNow = true;
     else if (back !== null) {
       if (!configError) configError = back.refused;
-      stopping = true;
+      stops.stopping = true;
     }
   }
 
   let firstPass = true;
   /** A poll that found nothing to do keeps the last pass's word on the heartbeat. */
   let lastPassIdle = false;
-  const workersLine = `\n  ${WORKERS} worker(s), ${BATCH} per claim, ${TTL} s leases renewed every ${HEARTBEAT} s${LIMIT ? `, stopping after ${LIMIT}` : ""}${FOLLOW ? `, then polling every ${FOLLOW} s` : ""}\n`;
+  const workersLine = workersBanner({ workers: WORKERS, batch: BATCH, ttl: TTL, heartbeat: HEARTBEAT, limit: LIMIT, follow: FOLLOW });
   /**
-   * One pass: the leases a worker could not return, the admit gate, the pool — every pass, the backlog having no
-   * capture trigger (the header) — and the workers until the pool is empty, a stop or --limit.
+   * One pass, after its own halt, the leases' return and the admit gate (FollowedPasses): the pool — every pass, the
+   * backlog having no capture trigger (the header) — and the workers until the pool is empty, a stop or --limit.
    */
   async function pass(): Promise<Counts> {
-    halt = new AbortController();
-    passEnds = new AbortController();
-    gate = AbortSignal.any([onStop.signal, halt.signal, passEnds.signal]);
-    await unreturned.returnAll();
-    // The admit gate before the pool's writes, as the other claim workers' passes take it (SMD-3379 PR 1b).
-    if (ADMIT && !(await admitted(ADMIT, gate))) {
-      // A stop while it waits (SMD-2298 PR 4a-1): a one-shot run's ends it with nothing pooled, as before the gate
-      // joined the pass — the stop's line, 130, no summary (review pass 1); a follower's ends its loop, and its summary
-      // is read as at any stop.
-      if (!FOLLOW) {
-        gateStopped = true;
-        return before0;
-      }
-      return SUMMARY ? counts() : before0;
-    }
     // The pool, every pass, beside rebuild_derived's requeue (150): the backlog not pooled, and a re-tagged one due again.
     const [{ added }] = (await sql`SELECT enqueue_thoughts(${JOB}, ARRAY(${backlogIds()})) AS added`) as { added: number }[];
     // requeue_thought_work's reset, guarded: the UPDATE checks `succeeded` again on the row it locks (READ COMMITTED's
@@ -1074,72 +950,45 @@ async function retagWith(sql: SQL, opts: RetagOptions, settled: Numbers, detach:
     }
     if (firstPass && !FOLLOW) say(workersLine);
     firstPass = false;
-    if (isolated) err(`  retrying the last outage's ${outage.suspected} suspect thought(s) one at a time${WORKERS > 1 ? `, one worker, before the pass goes back to ${WORKERS}` : ""}; one that errs again alone is blamed only on a one-token call made at once`);
-    // A worker that throws stops the rest after the thought in hand, and the pass rejects with its error once they have
-    // stopped, not while they still hold rows and the client.
-    const ends = await Promise.allSettled(Array.from({ length: isolated ? 1 : WORKERS }, (_, i) => worker(i).catch((e: unknown) => {
-      stopping = true;
-      halt.abort();
-      passEnds.abort();
-      throw e;
-    })));
-    const thrown = ends.find((r): r is PromiseRejectedResult => r.status === "rejected");
-    if (thrown) throw thrown.reason;
+    // The workers (db/claim-run.ts's passWorkers): one that throws stops the rest after the thought in hand.
+    await passWorkers({ workers: WORKERS, isolated, suspected: outage.suspected, err }, worker, () => {
+      stops.stopping = true;
+      stops.halt.abort();
+      passes.ends.abort();
+    });
     progress(true);
-    return stopping && !SUMMARY ? before : counts();
+    return stops.stopping && !SUMMARY ? before : counts();
   }
-  // A pass that throws ends the run; its heartbeat says so first, as the worker's end. A pass is "failed" when a worker
-  // stopped on the provider still failing after its pauses; one with work "ok" otherwise; an idle poll keeps the word.
-  let passOutcome: "ok" | "failed" = "ok";
-  const stampedPass = async (): Promise<Counts> => {
-    const at = providerStops;
-    try {
-      const counted = await (stamper ? stamper.during(pass()) : pass());
-      if (providerStops > at) passOutcome = "failed";
-      else if (!lastPassIdle) passOutcome = "ok";
-      return counted;
-    } catch (e) {
-      // A database outage is no end under --follow: followedPass waits it out (SMD-2599).
-      if (!(FOLLOW && databaseUnavailable(e))) await stamper?.end("failed");
-      throw e;
-    }
-  };
-  /** A pass a database outage does not end (followedPass, SMD-2599): the counts, or null when a stop ended its wait. */
-  const followed = () => followedPass({
-    pass: stampedPass,
-    // A worker found the provider not answering and ended the pass: the heartbeat says so, and stays a running
-    // follower's while it probes (SMD-2261).
-    afterPass: async () => {
-      if (outage.reason === null || stopping) return;
-      await stamper?.stamp("failed");
-      await (stamper ? stamper.during(waitForProvider(onStop.signal)) : waitForProvider(onStop.signal));
+  // The passes, stamped and polled (db/claim-run.ts's FollowedPasses).
+  const passes = new FollowedPasses<Counts>({
+    stamper, own: opts.stamper === undefined, follow: FOLLOW, stops, sql, writer: { out, err }, pass, unreturned, outage, waitForProvider,
+    providerStops: () => providerStops, idle: () => lastPassIdle,
+    // Each pass makes its own `ends` and `gate`, with the admit gate or without (PR 4a-1 review pass 2: an outage's
+    // abort would otherwise end every later pass's gate), and takes the admit gate before the pool's writes (SMD-3379
+    // PR 1b). A stop while it waits (SMD-2298 PR 4a-1): a one-shot run's ends it with nothing pooled, as before the
+    // gate joined the pass — the stop's line, 130, no summary (review pass 1); a follower's ends its loop, and its
+    // summary is read as at any stop.
+    admit: ADMIT, gateEachPass: true,
+    atGate: async () => {
+      if (!FOLLOW) {
+        gateStopped = true;
+        return before0;
+      }
+      return SUMMARY ? counts() : before0;
     },
-    follow: !!FOLLOW,
-    check: () => sql`SELECT 1`,
-    wake: onStop.signal,
-    writer: { out, err },
   });
 
   // A follower says its workers and its polling once, before a first pass that may find nothing (review pass 2,
   // walkthrough: on a brain caught up it never said it was polling); a one-shot run, before the workers start.
   if (FOLLOW) say(workersLine);
-  let passed = await followed();
+  let passed = await passes.followed();
   if (gateStopped) {
     err(STOPPED_EARLY);
     return 130;
   }
   if (FOLLOW) {
-    await stamper?.stamp(passOutcome);
-    while (!stopping && !limitReached()) {
-      if (!pollNow) await sleepUnless(FOLLOW * 1000, onStop.signal);
-      pollNow = false;
-      if (stopping) break;
-      passed = await followed();
-      await stamper?.stamp(passOutcome);
-    }
-    // The follower ends — a signal, its --limit, or the provider refusing the request itself — and the row says so.
-    if (configError && opts.stamper === undefined) stamper?.refused?.("provider");
-    await stamper?.end(configError ? "failed" : "stopped");
+    passed = await passes.poll(passed, { limitReached });
+    await passes.end(configError);
   }
   // Leases a worker could not return as it ended, returned before the run ends where the database answers.
   if (passed !== null) await unreturned.returnAtEnd(TTL, { err });
@@ -1158,22 +1007,10 @@ async function retagWith(sql: SQL, opts: RetagOptions, settled: Numbers, detach:
     if (FOLLOW && databaseUnavailable(e)) return null;
     throw e;
   });
-  if (after === null) {
-    if (SUMMARY) err(`\n  stopped while the database was not answering: the pool's counts are not read — --status reads them once it answers`);
-    if (configError) err(`\n  The provider refused the request itself: ${configError.slice(0, 300)}`);
-    return configError ? 2 : hardStopped ? 130 : 0;
-  }
+  if (after === null) return stoppedForDatabase({ err, summary: SUMMARY, configError, hardStopped: stops.hardStopped });
   if (SUMMARY) printCounts(after, "after");
-  if (after.failed > 0 && SUMMARY) {
-    err(`\n  failed rows (${Math.min(after.failed, 10)} of ${after.failed}) — fix the cause and re-run with --retry-failed:`);
-    await printFailures(sql, JOB, err);
-  }
-  if (after.claimed > 0 && !stopping) {
-    tellErr(`\n  ${after.claimed} row(s) are still leased — by another process running this job, or left by a worker that failed. They return to the pool within ${TTL} s of the holder's last heartbeat.`);
-  }
-  if (after.pending > 0 && !stopping && !limitReached()) {
-    tellErr(`\n  ${after.pending} row(s) are still pending: every worker stopped before the pool was empty. Re-run.`);
-  }
+  if (after.failed > 0 && SUMMARY) await failedRows({ sql, job: JOB, err }, after.failed);
+  leftInPool(after, { err: tellErr, ttl: TTL, stopping: stops.stopping, limitReached, holders: false });
   if (configError) {
     if (!SUMMARY && after.failed > before0.failed) {
       err(`\n  failed rows (${Math.min(after.failed, 10)} of ${after.failed}):`);
@@ -1185,7 +1022,7 @@ async function retagWith(sql: SQL, opts: RetagOptions, settled: Numbers, detach:
         : after.failed > before0.failed ? "The rows failed before it are listed above." : "Nothing was marked failed."));
     return 2;
   }
-  if (stopping) return FOLLOW && !hardStopped ? 0 : 130;
+  if (stops.stopping) return FOLLOW && !stops.hardStopped ? 0 : 130;
   const incomplete = after.failed > 0 || after.claimed > 0 || (after.pending > 0 && !limitReached());
   return incomplete ? 1 : 0;
 }
@@ -1195,29 +1032,21 @@ if (import.meta.main) {
   const url = databaseUrl(cli.value("url"));
   // Background calls held to their share, once for the process (SMD-3379 PR 2b-1).
   installBackgroundSlots({ url, raw: process.env.OB1_BACKGROUND_SLOTS, modelSlots: process.env.OB1_MODEL_SLOTS });
-  const workers = cli.int("workers", { absent: 1, min: 1, max: MAX_WORKERS });
-  const batch = cli.int("batch", { absent: 1, min: 1, max: MAX_BATCH });
-  const ttl = cli.int("ttl", { absent: DEFAULT_TTL_S, min: 1 });
-  const heartbeat = cli.has("heartbeat") ? cli.int("heartbeat", { absent: DEFAULT_HEARTBEAT_S, min: 1 }) : undefined;
-  const timeout = cli.has("timeout") ? cli.int("timeout", { absent: 0, min: 1, max: MAX_CALL_TIMEOUT_S }) : undefined;
-  const lease = leaseRefusal(ttl, heartbeat ?? heartbeatFor(ttl), heartbeat === undefined);
-  if (lease) {
-    console.error(lease);
+  const given = cliNumbers(cli, { workers: ABSENT_WORKERS, timeout: undefined });
+  if (typeof given === "string") {
+    console.error(given);
     process.exit(2);
   }
-  const limit = cli.has("limit") ? cli.int("limit", { absent: 0, min: 1 }) : undefined;
-  const follow = cli.has("follow") ? cli.int("follow", { absent: 0, bare: 15, min: 1 }) : undefined;
-  const sql = openSql(url, { max: workers + 1 });
-  let uninstall = () => {};
-  await closeThenExit(sql, async () => {
-    return run({
-      sql, url, workers, batch, ttl, heartbeat, timeout, limit, follow,
+  // The door (db/lease.ts's passDoor): a connection per worker and a spare,
+  // and the signal handlers from the pass's start until run() settles.
+  await passDoor(url, given.workers, (sql, onPass) =>
+    run({
+      sql, url, ...given,
       job: cli.value("job"),
       status: cli.has("status"),
       dryRun: cli.has("dry-run"),
       retryFailed: cli.has("retry-failed"),
       switchKey: cli.has("switch-key"),
-      onPass: (stop) => { uninstall = stopOnSignals(stop); },
-    }).finally(() => uninstall());
-  });
+      onPass,
+    }));
 }

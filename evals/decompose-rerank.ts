@@ -111,7 +111,9 @@
 import { SQL } from "bun";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { loadEnv } from "./env.ts";
-import { EVAL_BASE, EVAL_HEADERS, applyPrompt, parseSpec } from "./lib.ts";
+import { embedMany, parseSpec, toVector } from "./lib.ts";
+import type { LmeQuestion } from "./lib.ts";
+type Question = Pick<LmeQuestion, "question_id" | "question_type" | "question" | "answer_session_ids" | "haystack_session_ids">;
 
 loadEnv();
 const SCORE = process.argv.includes("--score");
@@ -122,9 +124,6 @@ const FUSE = (process.env.OB1_DR_FUSE ?? "roundrobin") as "roundrobin" | "rrf";
 const SLICES = ["multi-session", "temporal-reasoning"];
 const MAX_SUBQ = 6;
 
-type Turn = { role: string; content: string };
-type Question = { question_id: string; question_type: string; question: string; question_date: string;
-  haystack_dates: string[]; haystack_session_ids: string[]; haystack_sessions: Turn[][]; answer_session_ids: string[] };
 // Per-question meta the score phase needs, with no DB: enough to reassemble the
 // interleave and to score it against baseline / decomp-only / oracle.
 type Meta = {
@@ -341,21 +340,8 @@ const map = JSON.parse(readFileSync(MAP_PATH, "utf8")) as Record<string, string>
 const idToSids = new Map<string, string[]>();
 for (const [sid, id] of Object.entries(map)) idToSids.set(id, [...(idToSids.get(id) ?? []), sid]);
 
-const toVector = (v: number[]) => `[${v.join(",")}]`;
 const sql = new SQL({ url: URL_, max: 4 });
 
-async function embedMany(texts: string[], isQuery: boolean): Promise<number[][]> {
-  const out: number[][] = [];
-  for (let i = 0; i < texts.length; i += 32) {
-    const slice = texts.slice(i, i + 32).map((t) => applyPrompt(spec, t, isQuery));
-    const r = await fetch(`${EVAL_BASE}/embeddings`, { method: "POST", headers: EVAL_HEADERS,
-      body: JSON.stringify({ model: spec.name, input: slice, ...(spec.dims ? { dimensions: spec.dims } : {}) }) });
-    if (!r.ok) throw new Error(`${r.status} ${(await r.text()).slice(0, 200)}`);
-    const data = (await r.json()) as { data: { index: number; embedding: number[] }[] };
-    out.push(...[...data.data].sort((a, b) => a.index - b.index).map((d) => d.embedding));
-  }
-  return out;
-}
 type Ranked = { id: string; sim: number; content: string }[];
 async function poolFor(vec: number[], qid: string, k: number): Promise<Ranked> {
   const rows = await sql`SELECT id, content, similarity FROM match_thoughts(${toVector(vec)}::vector, -1.0, ${k}, ${{ lme_q: [qid] }}::jsonb)` as any[];
@@ -366,7 +352,7 @@ console.log(`▸ dump: ${questions.length} questions (${SLICES.join(" + ")}); su
 
 // One blended vector per question -> the baseline/oracle anchor + the unfired
 // fall-through.
-const qvs = await embedMany(questions.map((q) => q.question), true);
+const qvs = await embedMany(spec, questions.map((q) => q.question), { isQuery: true });
 const basePools: Ranked[] = [];
 for (let i = 0; i < questions.length; i++) basePools.push(await poolFor(qvs[i], questions[i].question_id, POOL));
 
@@ -374,7 +360,7 @@ for (let i = 0; i < questions.length; i++) basePools.push(await poolFor(qvs[i], 
 const distinctSubs = [...new Set(
   questions.flatMap((q) => { const s = subsByQid.get(q.question_id) ?? []; return s.length > 1 ? s : []; }))];
 const subEmb = new Map<string, number[]>();
-const subVecs = await embedMany(distinctSubs, true);
+const subVecs = await embedMany(spec, distinctSubs, { isQuery: true });
 distinctSubs.forEach((s, j) => subEmb.set(s, subVecs[j]));
 const embedCount = distinctSubs.length; // sub-questions are embedded deduped, so this is < the sub-pool count
 

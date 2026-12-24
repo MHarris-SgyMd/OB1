@@ -154,7 +154,7 @@ import { admitted, AbortedInHand, inHandCalls, callWaitsFor, setBack, sleepUnles
 import type { PassStamper } from "./pass-stamp.ts";
 import { andList, consoleWriter, numberProblem, type Writer } from "./cli.ts";
 import { databaseUrlProblem, NO_DATABASE_URL, openSql, type SessionSettings } from "./connect.ts";
-import { HUNG_MARK } from "./config.mjs";
+import { HUNG_MARK } from "./pass-keys.mjs";
 
 /** 130's door for a set, by its signature: the sweep's one write (SMD-3306 PR 7a-3b-1). */
 const DOOR = "record_thought_subjects(uuid, text[], text, text, uuid, text, jsonb)";
@@ -194,9 +194,9 @@ export const NAMING_WAIT = { sayMs: 30_000, quietMs: 1_000, pollMs: 250 };
  * found right, which thoughts that truly have no subject, asked together, tripped, runs with --judge-checked, which the
  * trip line offers with --limit, the count it handed back (review pass 3, run-it: answers on handed-back thoughts taken
  * as given let a judge left broken finish all 30, exit 0; cold read: a pooling again brings up together what the model
- * named nothing for, which that rule did not cover). The pass's fifth of 48 (db/config.mjs's malformedAlarm): the 27B
- * named nothing for 1 of the 63 it was asked in the canary's first naming run. It reads an answer's shape, not its
- * truth: qwen2.5:7b, the metadata model's default, which judges when OB1_JUDGE_MODEL is unset, answered 100 canary
+ * named nothing for, which that rule did not cover). The pass's fifth of 48 (db/extract-config.mjs's malformedAlarm):
+ * the 27B named nothing for 1 of the 63 it was asked in the canary's first naming run. It reads an answer's shape, not
+ * its truth: qwen2.5:7b, the metadata model's default, which judges when OB1_JUDGE_MODEL is unset, answered 100 canary
  * thoughts in shape, naming nothing for one, and gave the 27B's key for 60 of the other 99 (db/README.md). Read as the
  * run goes, so a test shortens `window`, as NAMING_WAIT is.
  */
@@ -363,7 +363,7 @@ export const PROBE_CAP = { ms: 60_000 };
 export const SET_BACK_AHEAD_MS = 30 * 86_400_000;
 
 /**
- * What a following run writes in a hung thought's claim (last_error; db/config.mjs's HUNG_MARK, where the store's retry
+ * What a following run writes in a hung thought's claim (last_error; db/pass-keys.mjs's HUNG_MARK, where the store's retry
  * reads it too) as it sets it back (backTo), and the probe after a call aborted in hand going unanswered
  * (hangAborted), the words after it the hang's: the claim, the set-back, a put-back and a run's hand-back keep it, so
  * the thought's next hang in any following run, any period, is its own, whatever outages came between, which

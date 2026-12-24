@@ -10,7 +10,7 @@
 
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
-import type { Scope } from "./auth.ts";
+import type { ClientScope } from "./auth.ts";
 import type { ToolName } from "./tools.ts";
 import type { CoreAnswer } from "./core/calls.ts";
 import type { ModelAnswer, ModelRefusal, ModelRequest } from "./core/model.ts";
@@ -24,8 +24,8 @@ import { sensitivityOf } from "../db/sensitivity.ts";
 export { z };
 export type { PluginSql, PriorityScale, ModelAnswer, ModelRefusal, ModelRequest };
 
-/** The scope an operation needs, as a core tool's group: read, capture, or write (a forwarder's key is no caller). */
-export type PluginScope = Exclude<Scope, "forward">;
+/** The scope an operation needs, as a core tool's group: read, capture, or write (a service's key is no caller's). */
+export type PluginScope = ClientScope;
 
 /** An input or an output: a zod object's shape, each field its own schema — the form core/schemas.ts gives a tool's input. */
 export type Shape = Record<string, z.ZodType>;
@@ -55,30 +55,63 @@ export type Trust = "ingested" | "agent" | "operator";
  * captures, declaring `declared`, is stamped with (SMD-2690 PR 4) — the
  * database's own rule, the declaration capped at the key's kind, the kind
  * when none is declared, null for an unclassified key that declares none.
- * What to weigh before writing over another's thought.
+ * What to weigh before writing over another's thought. And `kind()`, the
+ * kind the registry gives the caller by its agent id alone, as the core's
+ * operator-only writes read it: null with no agent id (a name lends no kind,
+ * SMD-2608) or none classified. What to ask before an act only an operator
+ * may take (SMD-3982: agent-memory's confirm). `unattributed` says why a key
+ * has no agent id when the registry failed to give one (unreachable,
+ * misconfigured, refused: auth.ts's agentUnresolved): its kind is then
+ * unknown, not none, and an operator-only act answers as the core's
+ * unattributedAs does rather than "not an operator". Absent for a caller
+ * with an id, and for one that has none by design (a hook's).
  */
-export type Caller = { readonly name: string; readonly scope: PluginScope; readonly agentId?: string; trust(declared?: Trust | null): Promise<Trust | null> };
+export type Caller = {
+  readonly name: string; readonly scope: PluginScope; readonly agentId?: string; readonly unattributed?: "unreachable" | "misconfigured" | "refused";
+  trust(declared?: Trust | null): Promise<Trust | null>; kind(): Promise<Trust | null>;
+};
 
 /** A core call's refusal from the gate, before the core: the caller's key may not call that operation. */
 export type CallForbidden = { ok: false; refusal: { code: "FORBIDDEN"; retryable: false; needs: string } };
+
+/** A core call's refusal from the declaration, before the core: the calling operation or hook lists no such call in its `calls` (SMD-5498). */
+export type CallUndeclared = { ok: false; refusal: { code: "CALL_NOT_DECLARED"; retryable: false; call: string } };
+
+/** A core call's refusal from the context, before the core: the operation's request had ended (a context kept in module state or a timer), so the call has no caller to act for (SMD-5498). */
+export type CallClosed = { ok: false; refusal: { code: "CONTEXT_CLOSED"; retryable: false; call: string } };
 
 /** A core call's refusal from the input, before the core: the plugin gave the operation input its schema refuses. */
 export type CallRefusedInput = { ok: false; refusal: { code: "REFUSED_INPUT"; retryable: false; issues: { path: string; message: string }[] } };
 
 /** What a handler runs against. */
 export interface PluginContext {
-  /** The caller. */
+  /** The caller: its key's name, and its key's own scope, which can be wider than the bound's. */
   readonly caller: Caller;
   /**
-   * A core operation, as the caller: the same scope gate a REST route or an
-   * MCP tool asks (a read operation's caller with a read key cannot capture
-   * through it), the operation's own schema, and the caller's principal on
-   * the audit row. The only way a plugin reaches the brain's thoughts. Its
-   * answer is the operation's whole value — capture_thought's carries more
-   * than the REST core tells a key that cannot read — so an operation's
-   * output schema should declare no more than its caller may see.
+   * The bound ctx.call works within (SMD-5498): the scope its calls run with, the caller's intersected with the
+   * operation's, and the calls its declaration lists. Null for a caller whose key does not cover the operation, which
+   * the REST core refuses before any handler runs. Its scope is the operation's own, whatever key called it, so a
+   * capture operation's call never sends what only a reader may (a `client_key`, `support`): an operation that needs
+   * one is a write operation.
    */
-  call<K extends ToolName>(name: K, input: CoreInput<K>): Promise<CoreAnswer<K> | CallForbidden | CallRefusedInput>;
+  readonly bound: { readonly scope: PluginScope; readonly calls: readonly ToolName[] } | null;
+  /**
+   * A core operation, as the caller within the operation's bound (SMD-5498):
+   * the caller's scope intersected with the operation's, and the calls its
+   * declaration lists (`calls`). A call it does not list is refused
+   * (CALL_NOT_DECLARED), and so is every write a read operation tries, since
+   * the load refuses a read operation listing one. One past the bound's scope
+   * is refused (FORBIDDEN), as a REST route or an MCP tool refuses it. A call
+   * through a context kept past its request is refused (CONTEXT_CLOSED). Each
+   * of the three is logged. A call let through runs with the bound's scope:
+   * the core answers as it answers a key of that scope (a capture operation's
+   * capture_thought tells what a capture key is told, whatever key called it),
+   * and the audit row names the caller. Its input is held to the core
+   * operation's own schema (REFUSED_INPUT). The only way a plugin reaches the
+   * brain's thoughts. Its answer is the operation's whole value, so an
+   * operation's output schema should declare no more than its caller may see.
+   */
+  call<K extends ToolName>(name: K, input: CoreInput<K>): Promise<CoreAnswer<K> | CallForbidden | CallUndeclared | CallClosed | CallRefusedInput>;
   /**
    * The plugin's own tables: `db.tx(async (sql) => …)` runs in one
    * transaction as the plugin's Postgres role (`ob1_plugin_<name>`), its
@@ -122,6 +155,13 @@ export interface PluginOperation<I extends Shape = Shape, O extends Shape = Shap
   output: O;
   /** MCP hints; a read operation is read-only unless it says otherwise. */
   annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean; idempotentHint?: boolean; openWorldHint?: boolean };
+  /**
+   * The core operations its handler calls through ctx.call (SMD-5498). Left
+   * out, it calls none. Each must be one its own scope reaches (the load
+   * refuses a read operation listing capture_thought), and ctx.call refuses a
+   * call not listed here.
+   */
+  calls?: readonly ToolName[];
   handler(ctx: PluginContext, input: z.output<z.ZodObject<I>>): Promise<PluginOutcome<z.input<z.ZodObject<O>>>>;
 }
 
@@ -165,7 +205,9 @@ export interface HookContext {
   /**
    * A core operation as `hook:<plugin>`, a caller of capture scope alone: a
    * webhook may add a thought, and nothing it is sent can read, change or
-   * delete one. The audit row names it.
+   * delete one. Only the calls the hook's `calls` lists (SMD-5498): another
+   * is refused CALL_NOT_DECLARED. The audit row names it. A hook's context is
+   * never closed, since its deferred work may run after its answer.
    */
   call: PluginContext["call"];
   readonly db: PluginContext["db"];
@@ -203,6 +245,8 @@ export interface HookContext {
 
 export interface PluginHook {
   description: string;
+  /** The core operations its handler calls through ctx.call (SMD-5498), each within a hook's capture scope. Left out, it calls none. */
+  calls?: readonly ToolName[];
   handler(ctx: HookContext, request: HookRequest): Promise<HookAnswer>;
 }
 
@@ -530,14 +574,18 @@ const asItemText = (s: string) => s.replace(/\s+/gu, " ").trim();
  *
  * Called after the plugin's own transaction commits, so it never fails the plugin's write: a refusal or a fault is
  * answered `failed`, and the row's next keep (the plugin's sync operation) repairs it.
+ *
+ * The operation that calls it lists open_item, and update_item and set_item_status where it moves an existing item
+ * or settles or reopens one (SMD-5498): ctx.call refuses a call its operation does not list.
  */
 export async function keepRowItem(ctx: Pick<PluginContext, "call">, want: RowItem): Promise<RowItemKept> {
+  const failed = (refusal: { code: string }): RowItemKept => ({ did: "failed", code: refusal.code, item: null });
   try {
     const opened = await ctx.call("open_item", {
       text: want.text, plugin_row: want.row, proposed: true,
       ...(want.due === null ? {} : { due_at: want.due }), ...(want.owner ? { owner: want.owner } : {}),
     });
-    if (!opened.ok) return { did: "failed", code: opened.refusal.code, item: null };
+    if (!opened.ok) return failed(opened.refusal);
     // An unchanged item is shown to a capture-only key only if it is its own; a row's writer is a write key.
     if (!opened.value.item) return { did: "failed", code: "ITEM_NOT_SHOWN", item: null };
     let item = opened.value.item;
@@ -547,7 +595,7 @@ export async function keepRowItem(ctx: Pick<PluginContext, "call">, want: RowIte
     let did: "opened" | "updated" | "settled" | "reopened" | "unchanged" = opened.value.outcome === "opened" ? "opened" : "unchanged";
     if (item.status === "done" && want.reopenDone) {
       const reopened = await ctx.call("set_item_status", { id: item.id, status: "open", reason: want.reopenDone.reason });
-      if (!reopened.ok) return { did: "failed", code: reopened.refusal.code, item: null };
+      if (!reopened.ok) return failed(reopened.refusal);
       item = reopened.value.item;
       did = "reopened";
     }
@@ -562,14 +610,14 @@ export async function keepRowItem(ctx: Pick<PluginContext, "call">, want: RowIte
       };
       if (Object.keys(changes).length > 0) {
         const updated = await ctx.call("update_item", { id: item.id, ...changes });
-        if (!updated.ok) return { did: "failed", code: updated.refusal.code, item: null };
+        if (!updated.ok) return failed(updated.refusal);
         item = updated.value.item;
         if (updated.value.outcome === "updated" && did === "unchanged") did = "updated";
       }
     }
     if (want.done && (item.status === "proposed" || item.status === "open")) {
       const settled = await ctx.call("set_item_status", { id: item.id, status: "done", reason: want.done.reason });
-      if (!settled.ok) return { did: "failed", code: settled.refusal.code, item: null };
+      if (!settled.ok) return failed(settled.refusal);
       item = settled.value.item;
       did = "settled";
     }
@@ -594,6 +642,8 @@ export type ItemPriorityKept = { did: "asserted" | "unchanged" | "cleared" | "no
  * (docs/priority.md, "A plugin"); the same again is `unchanged`, nothing written. The due time is the item's own
  * (recurrence belongs to the item, not the statement), so none is stated. Called after the row's item is kept, and,
  * as keepRowItem does, it never fails the plugin's write: a refusal or a fault is answered `failed`.
+ *
+ * The operation that calls it lists set_priority and clear_priority (SMD-5498).
  */
 export async function keepItemPriority(ctx: Pick<PluginContext, "call">, itemId: string, said: RowPriority): Promise<ItemPriorityKept> {
   try {

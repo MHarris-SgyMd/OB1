@@ -47,7 +47,9 @@
 import { SQL } from "bun";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { loadEnv } from "./env.ts";
-import { EVAL_BASE, EVAL_HEADERS, applyPrompt, parseSpec } from "./lib.ts";
+import { EVAL_BASE, EVAL_HEADERS, embedMany, parseSpec, toVector } from "./lib.ts";
+import type { LmeQuestion, Spec } from "./lib.ts";
+type Question = Pick<LmeQuestion, "question_id" | "question_type" | "question" | "answer_session_ids" | "haystack_session_ids" | "question_date">;
 
 loadEnv();
 const URL_ = process.env.DATABASE_URL;
@@ -56,20 +58,18 @@ const DATA = process.env.OB1_EVAL_LME;
 if (!DATA || !existsSync(DATA)) { console.error("OB1_EVAL_LME must name longmemeval_s.json."); process.exit(2); }
 const EMBED_MODEL = process.env.OB1_EVAL_EMBED ?? "qwen3-embedding:0.6b@1024";
 const spec = parseSpec(EMBED_MODEL);
-const DIM = spec.dims ?? 1024;
 const MAP_PATH = process.env.OB1_EVAL_LME_MAP ?? `/tmp/lme-map-${EMBED_MODEL.replace(/[^A-Za-z0-9.-]+/g, "_")}.json`;
 if (!existsSync(MAP_PATH)) { console.error(`no map at ${MAP_PATH}; run eval-longmemeval.ts load first.`); process.exit(2); }
 const POOL = Number(process.env.OB1_RERANK_POOL ?? 30);
 const BGE = process.env.OB1_RERANK_BGE ?? "bge-m3:latest";
+/** The bi-encoder as the `bge` arm asks it: the text bare (no prompt the server sends), cut to 6000 characters, no width asked for. */
+const BGE_SPEC: Spec = { name: BGE, mode: "bare" };
 const LLM = process.env.OB1_RERANK_LLM ?? "qwen2.5:7b";
 const ARMS = (process.env.OB1_RERANK_ARMS ?? "baseline,fanin,dateblend,bge,llm,oracle").split(",").map((s) => s.trim());
 // The two slices that carry the post-floor misses; the short single-session
 // slices are already saturated, so reranking cannot move them.
 const SLICES = ["multi-session", "temporal-reasoning"];
 
-type Turn = { role: string; content: string };
-type Question = { question_id: string; question_type: string; question: string; question_date: string;
-  haystack_dates: string[]; haystack_session_ids: string[]; haystack_sessions: Turn[][]; answer_session_ids: string[] };
 const MAXQ = Number(process.env.OB1_RERANK_MAXQ ?? 0); // cap questions per slice for a smoke run
 const questions = (() => {
   const all = (JSON.parse(readFileSync(DATA, "utf8")) as Question[])
@@ -82,26 +82,12 @@ const map = JSON.parse(readFileSync(MAP_PATH, "utf8")) as Record<string, string>
 const idToSids = new Map<string, string[]>();
 for (const [sid, id] of Object.entries(map)) idToSids.set(id, [...(idToSids.get(id) ?? []), sid]);
 
-const toVector = (v: number[]) => `[${v.join(",")}]`;
 const DAY = 86400000;
 function toMs(d: string): number | null {
   const m = /^(\d{4})\/(\d{2})\/(\d{2}) \(\w{3}\) (\d{2}):(\d{2})$/.exec(d);
   return m ? Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]) : null;
 }
 
-async function embedMany(texts: string[], model: string, isQuery: boolean, dims?: number): Promise<number[][]> {
-  const out: number[][] = [];
-  for (let i = 0; i < texts.length; i += 32) {
-    const raw = texts.slice(i, i + 32);
-    const slice = model === spec.name ? raw.map((t) => applyPrompt(spec, t, isQuery)) : raw.map((t) => t.slice(0, 6000));
-    const r = await fetch(`${EVAL_BASE}/embeddings`, { method: "POST", headers: EVAL_HEADERS,
-      body: JSON.stringify({ model, input: slice, ...(dims ? { dimensions: dims } : {}) }) });
-    if (!r.ok) throw new Error(`${r.status} ${(await r.text()).slice(0, 200)}`);
-    const data = (await r.json()) as { data: { index: number; embedding: number[] }[] };
-    out.push(...[...data.data].sort((a, b) => a.index - b.index).map((d) => d.embedding));
-  }
-  return out;
-}
 const dot = (a: number[], b: number[]) => { let s = 0; for (let i = 0; i < a.length; i++) s += a[i] * b[i]; return s; };
 const cos = (a: number[], b: number[]) => dot(a, b) / (Math.sqrt(dot(a, a) * dot(b, b)) || 1);
 
@@ -130,7 +116,7 @@ function report(label: string, a: Agg) {
 // Candidate pool: top-POOL by vector similarity, with content + event date.
 type Cand = { id: string; sim: number; ms: number | null; content: string };
 console.log(`▸ ${questions.length} questions (${SLICES.join(" + ")}); pool=${POOL}; embed=${EMBED_MODEL}`);
-const qvs = await embedMany(questions.map((q) => q.question), spec.name, true, spec.dims);
+const qvs = await embedMany(spec, questions.map((q) => q.question), { isQuery: true });
 const pools: Cand[][] = [];
 for (let i = 0; i < questions.length; i++) {
   const rows = await sql`SELECT id, content, similarity, created_at FROM match_thoughts(${toVector(qvs[i])}::vector, -1.0, ${POOL}, ${{ lme_q: [questions[i].question_id] }}::jsonb)` as any[];
@@ -216,9 +202,9 @@ if (ARMS.includes("bge")) {
   const contentById = new Map<string, string>();
   for (const p of pools) for (const c of p) contentById.set(c.id, c.content);
   const ids = [...contentById.keys()];
-  const embs = await embedMany(ids.map((id) => contentById.get(id)!), BGE, false);
+  const embs = await embedMany(BGE_SPEC, ids.map((id) => contentById.get(id)!), { isQuery: false, maxChars: 6000 });
   const cand = new Map<string, number[]>(); ids.forEach((id, j) => cand.set(id, embs[j]));
-  const qe = await embedMany(questions.map((q) => q.question), BGE, true);
+  const qe = await embedMany(BGE_SPEC, questions.map((q) => q.question), { isQuery: true, maxChars: 6000 });
   report(`${BGE} rerank`, tally((q, i) => {
     const scored = pools[i].map((c) => ({ id: c.id, s: cos(qe[i], cand.get(c.id)!) })).sort((x, y) => y.s - x.s);
     return strictAt(scored.map((c) => c.id), q, 5);

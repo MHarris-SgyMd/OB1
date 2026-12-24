@@ -156,6 +156,8 @@ jobs:
           persist-credentials: false
           # The landing check below diffs a PR's base and head, so it needs the
           # history, not one tree.
+          # So does the migration-edits step, which reads origin/main and its
+          # merge base with HEAD (SMD-5347).
           fetch-depth: 0
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
@@ -176,6 +178,18 @@ jobs:
           PR_TO: ${{ github.event.pull_request.head.sha }}
         run: bun scripts/check-landing.ts --from "$PR_FROM" --to "$PR_TO"
 
+      # A migration main has, the core's or a plugin's, is never edited
+      # (SMD-5347): a brain that runs main has applied it, both migrators refuse
+      # an applied file whose text changed, a deleted one stays applied there
+      # while a new brain never applies it, and a renamed one is applied a
+      # second time. Check 17c holds the frozen core ones; this holds the rest.
+      # It compares HEAD (and locally the index and the working tree) with
+      # HEAD's merge base with origin/main, not the event's base, so it runs on
+      # every event (on main the change is empty) and db/ci-parity.sh runs the
+      # same line.
+      - name: No migration main has is modified, deleted or renamed
+        run: bun scripts/check-migration-edits.ts
+
       # Applies the upstream gate's rules to the WHOLE repo, not just the
       # directories a PR happens to touch. The upstream gate only validates
       # changed dirs, so pre-existing violations never surface there. A Bun
@@ -187,10 +201,17 @@ jobs:
 
       # The scripts are type-checked where they run (SMD-1870): scripts/tsconfig.json
       # mirrors server-portable's and scripts/package.json pins the types at the
-      # server's versions (check 18 holds the type-checked directories in step).
-      # They import ../db/config.mjs and ../db/version.mjs through their .d.mts
-      # files and ../server-portable/tools.ts; none of that needs a package
-      # installed, so this job installs only the types.
+      # server's versions (check 18 holds the type-checked directories in step). They
+      # import ../db/config.mjs, ../db/grants.mjs, ../db/plan-config.mjs,
+      # ../db/sql-rules.mjs and ../db/version.mjs through their .d.mts files, and
+      # ../db/linear-api.ts, ../db/sensitivity.ts, ../deploy/edge/edge.ts (with the
+      # ../deploy/instance.ts it imports), ../deploy/operator-key.ts (with the
+      # ../server-portable/auth.ts it imports), ../server-portable/tools.ts and the
+      # session-capture hook's module (recipes/session-capture-hook);
+      # none of that needs a package installed, so this job installs only the types,
+      # oxlint and jscpd for the steps after the typecheck, and the agent runner's one
+      # run-time package, which scripts/package.json pins (SMD-5376) and the run's
+      # machine imports (SMD-5374).
       - name: Install the scripts' pinned packages
         working-directory: scripts
         run: bun install --frozen-lockfile
@@ -198,6 +219,22 @@ jobs:
       - name: Typecheck the scripts
         working-directory: scripts
         run: bunx tsc --noEmit
+
+      # Unused code (SMD-5379): oxlint's no-unused-vars, pinned in
+      # scripts/package.json, over every TS and JS file git tracks, after a probe
+      # that proves the rule and its options still read as the script's config says.
+      - name: Unused code — oxlint's no-unused-vars over every tracked TS and JS file
+        run: bun scripts/check-unused.ts
+
+      # Copied code (SMD-5386): jscpd, pinned in scripts/package.json, finds the
+      # copies of 70 tokens and 5 lines or more in our own code without tests.
+      # Each file's code lines inside them must match the prints
+      # scripts/copied-code.json records. A probe runs first: it proves that the
+      # copies, the size limit, the ignore markers, lone CRs, comment lines and
+      # the read of every file as code (oxlint's parse, pinned too) hold as the
+      # script says.
+      - name: Copied code — jscpd's copies in our own code match scripts/copied-code.json
+        run: bun scripts/check-copies.ts
 
       # The session capture hook (SMD-1298, SMD-2012, SMD-2035, SMD-2013, SMD-2014, SMD-1978): both transcript parsers, the segmenter, the
       # summary's shape, every secret pattern's probe, the refusal, the opt-in
@@ -209,8 +246,8 @@ jobs:
 
       # The recipes' shared atomizer (SMD-4723, SMD-1317): gmail-smart-pull's
       # call and the shared defaults against a stubbed fetch — the email fenced
-      # in <INPUT>, errors with no email text — and the Claude CLI spawn against
-      # a fake CLI. Bun only, no network, no database.
+      # in <INPUT>, errors with no email text — and the removed providers
+      # (codex, claude-cli) refused. Bun only, no network, no database.
       - name: The recipes' shared atomizer
         run: bun recipes/_shared/test-atomize-text.mjs
 
@@ -263,6 +300,11 @@ jobs:
         run: bun scripts/ci-step-times.ts --self-check
       - name: The suite-sections script's reading of a suite's output
         run: bun scripts/suite-sections.ts --self-check
+      # SMD-5296: the release cut's pure parts on fixtures — the version, the numbering, the changelog's rendering
+      # with SMD-5294's `$` patterns, and its reading of what a cut would write against the fragments. Nothing in CI
+      # runs the cut itself (--write), which the maintainer runs on a branch.
+      - name: The release cut's rendering and its check of what it writes
+        run: bun scripts/assemble-release.ts --self-check
       # SMD-2929: a podman machine's leaked no-forwarding files (netavark#1497) — the read that names an outward
       # network whose bridge forwards nothing, and the cleanup, against a stub podman whose machine is a directory.
       - name: The podman-forwarding script's check and cleanup
@@ -272,6 +314,66 @@ jobs:
       # and a whole dry run on stubs that sends nothing but reads.
       - name: The agent runner's selection and dry run
         run: bun scripts/agent-runner/dry-run.ts --self-check
+      # SMD-5376 PR 1: what the runner's third start flag is for, measured — a
+      # child Bun on a module with no node_modules above it imports a package
+      # nothing holds, pointed at a registry of the check's own on 127.0.0.1
+      # that records what it is asked. The control, with the two older flags,
+      # must ask it for the package, or the check could not see a fetch; with
+      # the runner's three flags the import fails naming the package and the
+      # registry is asked nothing, which the child's exit and words, the same
+      # both times, don't show. Needs a loopback socket, so it is a check of
+      # its own. No key, and nothing reaches the real registry. It measures an
+      # import Bun can't resolve, not what the runner fetches by asking (the
+      # gate's commitlint through bunx, the clone's packages before the worker,
+      # the suites' install). The same file holds the one check every command
+      # that refuses makes (guard.ts startFlagsProblem) and how the flags are
+      # written down: no file of the runner's, nor its design page, writes the
+      # two older flags without the third, and (PR 2b) each start of a refusing
+      # command they write carries the three or is one the command takes bare.
+      # Its first rows are of the start a self-check makes of itself with the
+      # flags (SMD-5374 PR 2): held here, in a check that never makes it.
+      - name: The agent runner's start flags keep Bun from fetching a package it can't find
+        run: bun scripts/agent-runner/start-flags-check.ts --self-check
+      # SMD-5376 PR 2a: the runner's install holds run-time packages, pinned in
+      # scripts/package.json's dependencies, which `setup.ts checkout` installs
+      # from the commit's frozen lockfile. setup.ts's own self-check holds the
+      # staging, the put and a run's check on a stand-in for `bun install`.
+      # This first copies the runner's files, with what they reach, to a
+      # directory with no node_modules and requires each that can be started
+      # to load under the runner's flags, so the tick and setup.ts load when a
+      # package is gone. Then it runs the real install, against a registry
+      # of the check's own on 127.0.0.1 that serves a made-up package and
+      # writes down what it is asked: the package staged is the tarball's
+      # files, a tarball with one bit changed is refused by Bun's check of the
+      # lockfile's integrity (on a state directory that fetched the true one a
+      # moment before too: each install's cache is its own, since Bun copies a
+      # cached package with no such check), no development tool is fetched and
+      # no preinstall or postinstall of the package.json runs (each with its
+      # control: the same install without the flag does it), a caller's
+      # environment and home reach no install, one that outlasts its limit is
+      # killed, and the package then loads in a child started with the runner's
+      # flags, the registry asked nothing. Needs a loopback socket and tar, so
+      # it is a check of its own. No key, and nothing reaches the real
+      # registry.
+      - name: The agent runner's packages install from the frozen lockfile alone
+        run: bun scripts/agent-runner/install-packages-check.ts --self-check
+      # SMD-5374 PR 1 (stage 2 of SMD-5373): a run's states and events, as a
+      # machine in XState and a list, held to the runner as it is. Every
+      # combination of the fields step 0's classify reads gives the same kind by
+      # the machine, from the events the record implies, or is one of the
+      # combinations named as ones no run can reach; a run's courses, written
+      # by hand from the code that makes each write, rest in the state named
+      # after every event; records made at random hold their own fields in the
+      # state the machine gives; walked as a graph, every state is reached and
+      # each has a way on to a finished one; and the design page's four tables
+      # are the ones the check makes. Nothing acts on the machine's state yet.
+      # The machine imports the runner's one package, so the check loads it as
+      # the runner does (install.ts loadPackaged), which needs the runner's
+      # three start flags: started without them, as here, it starts itself
+      # again with them. Needs "Install the scripts' pinned packages" above.
+      # Bun only: no key, no network.
+      - name: The agent runner's run machine agrees with step 0's reading of a record
+        run: bun scripts/agent-runner/run-machine-check.ts --self-check
       # SMD-4088 (SMD-4087 cut 2a): the runner sessions' profile on fixtures —
       # the guard's decisions, the settings, environment and command line, the
       # launcher's checks on a stand-in for Claude Code, and the probes' mock.
@@ -313,6 +415,12 @@ jobs:
       # link. No network and no key; the live run that calls it is cut 2c-3.
       - name: The agent runner's claim client
         run: bun scripts/agent-runner/claims-check.ts --self-check
+      # SMD-5001 PR 3: whose words a ticket holds — the runner's read of a ticket's
+      # text class from the brain, and its check of each GitHub source the class
+      # rests on unchecked (a pull request merged and the maintainer's, a commit
+      # on main), on a stubbed fetch. No network and no key.
+      - name: The agent runner's text provenance check
+        run: bun scripts/agent-runner/text-provenance-check.ts --self-check
       # SMD-4087 cut 2c-2: the runner's Linear moves on a stubbed GraphQL client —
       # the move to In Progress at the claim, and the hand-back to Backlog
       # (relabelled for a person on a work failure, the label kept on an
@@ -337,6 +445,10 @@ jobs:
       # named-id parsers, the brief-ticket builder on a stub Linear client, the
       # bare-repo provisioning, the commitlint parser, and the session-path layout
       # (record and config in subdirs so pathsProblem passes). No session, no model, no spend.
+      # Step 0 folds each record with the run's machine (SMD-5374 PR 2), which
+      # loads only with the runner's three start flags: started without them,
+      # as here, this check starts itself again with them. Needs "Install the
+      # scripts' pinned packages" above.
       - name: The agent runner's executor
         run: bun scripts/agent-runner/live-run.ts --self-check
       # SMD-4087 cut 3a: the publish step's offline logic — buildPrBody (the dynamic
@@ -368,6 +480,10 @@ jobs:
       # relabels and comments retried, each Linear write guarded by the ticket as
       # it is now — over real records and token files in a temp state directory,
       # with a stubbed fetch, Linear client and process table. No key, no network.
+      # Step 0 folds each record with the run's machine (SMD-5374 PR 2), which
+      # loads only with the runner's three start flags: started without them,
+      # as here, this check starts itself again with them. Needs "Install the
+      # scripts' pinned packages" above.
       - name: The agent runner's reconcile
         run: bun scripts/agent-runner/reconcile-check.ts --self-check
       # SMD-4087 cut 3c-1: the schedule's gates and its tick lock (gates.ts) —
@@ -385,6 +501,10 @@ jobs:
       # a row turning the kill switch on), and one run a tick, another key's
       # claim sending it to the next candidate. runTaken is stood in for: no
       # session, no claim, no key, no network, no signal.
+      # Step 0 folds each record with the run's machine (SMD-5374 PR 2), which
+      # loads only with the runner's three start flags: started without them,
+      # as here, this check starts itself again with them. Needs "Install the
+      # scripts' pinned packages" above.
       - name: The agent runner's tick
         run: bun scripts/agent-runner/tick-check.ts --self-check
       # SMD-4087 cut 3c-3: the schedule's launchd job (schedule.ts) — the
@@ -395,6 +515,68 @@ jobs:
       # no network, no signal, and no job loaded.
       - name: The agent runner's launchd job
         run: bun scripts/agent-runner/schedule-check.ts --self-check
+      # SMD-4091 PR 1: the report of the runner's runs (report.ts) — each
+      # run's report from its record, what is left beside it and what GitHub
+      # said of its PR (merged unchanged or after changes, CI on the runner's
+      # own commit), the summary over them, and the command end to end —
+      # over a temp state directory and a stand-in GitHub. No key, no network.
+      - name: The agent runner's report of its runs
+        run: bun scripts/agent-runner/report-check.ts --self-check
+      # SMD-4091 PR 2: a run's report kept beside its record (reading.ts, and
+      # report.ts keepReading) — the usage read from the sessions' kept
+      # output, the file as written and read back, when it is rewritten, and
+      # what the record keeps of a read of GitHub once a PR has merged or
+      # closed — over a temp state directory and a stand-in GitHub. No key,
+      # no network.
+      - name: The agent runner's kept report of a run
+        run: bun scripts/agent-runner/reading-check.ts --self-check
+      # SMD-5325 PR 1: the rework rule (rework.ts) on fixtures — which
+      # published ticket labelled agent-rework a round would take, why each
+      # other is skipped (the label's proof, the board, the published run and
+      # its claim's token, the round cap, the App's PR, nobody's work and
+      # the neighbours counting none of the run's own, the maintainer's
+      # feedback in its window), and the order. No key, no network, no disk.
+      - name: The agent runner's rework rule
+        run: bun scripts/agent-runner/rework-check.ts --self-check
+      # SMD-5327 PR 1: a rework round's base (round.ts) on temporary bare
+      # repositories, commits made by plumbing — main merged into the PR's
+      # head by merge-tree and commit-tree (head then main, the bot whatever
+      # the repository's author or committer config, a fixed message), no
+      # merge when main is in the head, a conflict's paths with nothing
+      # committed, every git call with live-run.ts LOCAL_GIT's flags (hooks
+      # off) and the runner's environment; the check that a merge is the
+      # runner's, refusing swapped or extra parents, another tree, author or
+      # committer, a signature or other extra header, and another message;
+      # and the rounds a published run's record keeps, as the rework rule
+      # reads them. No key, no network.
+      - name: The agent runner's rework round base
+        run: bun scripts/agent-runner/round-check.ts --self-check
+      # SMD-5327 PR 2b-2: the model's text of review feedback, built from
+      # GitHub's bodyHTML by a whitelist walk (feedback-html.ts) — every
+      # element it reads, every refusal (math, a drawn block, a closed
+      # details, a hiding attribute or class, HTML not read whole, an
+      # unknown reference, a run of 40 columns of white space before more
+      # text or an indentation of 80 in code, a suggestion or a table laid
+      # out as a grid, a line break in inline code, a table's row wider
+      # than its head), whether the page shows any text (images alone are
+      # refused in brief.ts), the selector's strip in prose and refusal in
+      # code, prose's escapes; and the round trip, the model's text read
+      # back as Markdown and compared with what the page shows, which the
+      # walk runs as its own guard since review pass 10
+      # (feedback-roundtrip.ts): its refusal and failing closed, a corpus of
+      # every form the walk writes, a stress corpus of lines a reader could
+      # read as a block or emphasis in each place a line starts, and every
+      # input the rows pass. No key, no network.
+      - name: The agent runner's feedback walk
+        run: bun scripts/agent-runner/feedback-html-check.ts --self-check
+      # SMD-5658 PR 1: the operator's approvals from a terminal (approve.ts) on a
+      # stubbed Linear and brain, a temp runner directory and key files — the
+      # refusals before any request (start flags, environment, key file, config),
+      # the pins of Linear's text, a copy behind Linear sending nothing, the
+      # question asked, the brain's refusals said with their codes, withdraw and
+      # list, and no key printed. No key, no network.
+      - name: The agent runner's approvals from a terminal
+        run: bun scripts/agent-runner/approve.ts --self-check
       # SMD-3614: the wiki's Test-counts page from the jobs' count lines, on
       # fixtures — the rows, their order, the jobs that did not succeed or
       # reported nothing. publish-test-counts writes it on a push to main.
@@ -418,6 +600,14 @@ jobs:
       # tree's, so a flag canary.sh drops fails here.
       - name: canary-upgrade.sh against a stub runtime, a stub git and git
         run: bun deploy/test-canary-upgrade.ts
+      # SMD-5658 PR 1: deploy/operator-key.ts, which makes a stack's operator
+      # key, on a stub compose command and a stub whoami: the guards refusing
+      # with nothing changed, the env file's one entry and its backup, the
+      # order of its steps, each failure and an interrupt undoing the edit and
+      # the key file, a classification that doesn't read back, and the real
+      # process with a stub compose on PATH. No stack, no key kept.
+      - name: operator-key.ts against a stub compose and whoami
+        run: bun deploy/operator-key.ts --self-check
       # SMD-2929: deploy/forwarding.sh, which a launcher sources to run
       # scripts/podman-forwarding.ts around its `up`, against a stub docker,
       # a stub podman and a stub script: the script is run where the engine
@@ -668,6 +858,14 @@ jobs:
           python3 jev/h2o/test_serve.py
           python3 jev/test_contract.py
 
+      # lib.ts's batched embedding call (SMD-4311), which the harnesses share:
+      # fetch stubbed, each harness's call shape asked, and what reaches the
+      # provider (the batches, the cut before the prompt, `dimensions`) and
+      # what comes back (in the order given) held. No database, no model.
+      - name: Eval embedding call
+        working-directory: evals
+        run: bun eval-lib.ts --self-check
+
       # The thought-kind labels (SMD-1951): the fixture's shape rules, probed
       # with mutants, and the committed fixture held to them. Ids and closed
       # vocabulary only; no database, no model.
@@ -890,6 +1088,22 @@ jobs:
         working-directory: evals
         run: bun eval-orchestration.ts --self-check
 
+      # SMD-5545: the kit that .github/workflows/n8n-round-trip.yml, started
+      # by hand, times n8n's round trip with. With no stack: its percentiles and
+      # their interval, the two workflows and their credentials (the brain's
+      # held to provisioning's own pin and scope rules), what the hop and each
+      # shape dial against a stand-in, how a batch and the rounds count their
+      # calls and failures, the report's lines beside the 100 ms bar, and the
+      # flags it refuses. Its rows on timing compare a batch with itself and
+      # hold on a stalled machine. Since SMD-5639 also: a batch's clock and a
+      # turn's early end, how n8n's event log is read and a batch's workflow
+      # runs are found or refused, that the reader's two functions alone are
+      # exported, what --workflow-runs and --report give the command line to
+      # print, say and exit with, and several runs laid side by side.
+      - name: The n8n round trip's timing kit
+        working-directory: evals
+        run: bun n8n-round-trip.ts --self-check
+
       # The authorization server's fetch guard, the POC's proxy route table and
       # resource policy, and the deploy's two layout settings (SMD-2285), with
       # no stack; the auth-poc job runs the stack. The guard's reading of an
@@ -1017,6 +1231,21 @@ jobs:
     env:
       OB1_TEST_COUNTS: /tmp/ob1-test-counts/counts.jsonl
     steps:
+      # The stack's PostgreSQL 16, which the schema suite runs on (SMD-5549; it
+      # ran on PGlite until then): two servers, one a width, since a role is a
+      # server's and each run creates and drops its own. Started in the
+      # background first, as db-live's is (SMD-3474), so the pull overlaps the
+      # checkout and the install; "Wait for PostgreSQL 16" waits for both.
+      - name: Start PostgreSQL 16 in the background
+        run: |
+          pull() { local try; for try in 1 2 3; do docker pull -q "$IMAGE" && return 0; echo "pull try $try failed"; [ "$try" = 3 ] || sleep $((try * 3)); done; return 1; }
+          (set +e
+           pull && docker run -d --name postgres -p 5432:5432 -e POSTGRES_PASSWORD=ob1test -e POSTGRES_DB=ob1test "$IMAGE" \
+             && docker run -d --name postgres-768 -p 5433:5432 -e POSTGRES_PASSWORD=ob1test -e POSTGRES_DB=ob1test "$IMAGE"
+           rc=$?; echo "$rc" > "$RUNNER_TEMP/postgres-start.rc.part"; mv "$RUNNER_TEMP/postgres-start.rc.part" "$RUNNER_TEMP/postgres-start.rc") > "$RUNNER_TEMP/postgres-start.log" 2>&1 < /dev/null &
+        env:
+          IMAGE: pgvector/pgvector:0.8.6-pg16
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -1035,30 +1264,52 @@ jobs:
         working-directory: db
         run: bun install --frozen-lockfile
 
-      # PGlite is real PostgreSQL 17 + pgvector in WASM, so this needs no service
-      # container: the migrations are applied and asserted against a real planner.
+      - name: Wait for PostgreSQL 16
+        run: |
+          started() {
+            local deadline=$((SECONDS + 180))
+            until [ -s "$RUNNER_TEMP/postgres-start.rc" ]; do
+              [ "$SECONDS" -lt "$deadline" ] || { echo "PostgreSQL 16's pull and start did not end within 180 s:" >&2; cat "$RUNNER_TEMP/postgres-start.log" >&2; exit 1; }
+              sleep 0.2
+            done
+            [ "$(cat "$RUNNER_TEMP/postgres-start.rc")" = 0 ] || { echo "PostgreSQL 16's pull or start failed (exit $(cat "$RUNNER_TEMP/postgres-start.rc")):" >&2; cat "$RUNNER_TEMP/postgres-start.log" >&2; exit 1; }
+            failed=$(grep -c '^pull try [0-9] failed' "$RUNNER_TEMP/postgres-start.log" || true)
+            if [ "$failed" -gt 0 ]; then echo "::warning::pgvector's pull took $((failed + 1)) tries"; cat "$RUNNER_TEMP/postgres-start.log"; fi
+          }
+          ready() {
+            local deadline=$((SECONDS + 60)) why
+            until docker exec "$1" pg_isready -h 127.0.0.1 -U postgres -q 2>/dev/null; do
+              if [ "$(docker container inspect -f '{{.State.Running}}' "$1" 2>/dev/null)" = false ]; then why="exited"
+              elif [ "$SECONDS" -ge "$deadline" ]; then why="did not accept a TCP connection within 60 s"
+              else sleep 0.2; continue; fi
+              echo "PostgreSQL in container $1 $why" >&2; docker logs "$1" 2>&1 | tail -20 >&2; exit 1
+            done
+          }
+          started
+          ready postgres
+          ready postgres-768
+
       # The embedding width is configurable and must hold at more than one value,
-      # so the suite runs twice — the default width and 768 — side by side
-      # (SMD-2092): each run is one single-threaded process whose PGlite databases
-      # live in memory, and neither writes a file, opens a port or spawns
-      # anything; a public repository's runner has four cores. Run in series they
-      # were the critical path of most runs. Each run is a leg of
-      # .github/ci/legs.sh (SMD-4722), started and collected in this one step:
-      # its log is stdout and stderr together (a failed assertion goes to
-      # stderr), both logs are printed — a passing one folded, a failing one
-      # open — with the two summary lines last, and the step fails when either
-      # run does. Nothing prints until both have ended, so each run has its own
-      # time limit: a hung run ends as a failure (exit 124, or 137 when it
+      # so the suite runs twice — the default width and 768 — side by side, each
+      # on a server of its own (db/suite-database.ts: a database a part, created
+      # and dropped by the run, and the roles it made dropped at its end). Each
+      # run is a leg of .github/ci/legs.sh (SMD-4722), started and collected in
+      # this one step: its log is stdout and stderr together (a failed assertion
+      # goes to stderr), both logs are printed — a passing one folded, a failing
+      # one open — with the two summary lines last, and the step fails when
+      # either run does. Nothing prints until both have ended, so each run has
+      # its own time limit: a hung run ends as a failure (exit 124, or 137 when it
       # ignores TERM and is killed 10 s later) with its log printed, whereas
       # without it a hang would run to the job's limit and print nothing (a
-      # cancel still prints nothing). The limit, 480 s, leaves room in the
-      # job's 10 minutes for the install before it and the steps after. Before
-      # SMD-4722 it was 15 minutes, so the job's own limit always came first.
+      # cancel still prints nothing). The limit, 480 s, leaves room in the job's
+      # 10 minutes for the install before it and the steps after; on GitHub's
+      # runners the two take 150 to 230 s together on PostgreSQL 16 (SMD-5549),
+      # where PGlite's took 250 to 400.
       - name: Apply migrations and assert the schema, at the default width and at 768
         working-directory: db
         run: |
-          bash ../.github/ci/legs.sh start db-schema 480 test-schema-default -- bun test-schema.ts
-          OB1_EMBEDDING_DIM=768 OB1_EMBEDDING_MODEL=nomic-embed-text bash ../.github/ci/legs.sh start db-schema 480 test-schema-768 -- bun test-schema.ts
+          DATABASE_URL=postgres://postgres:ob1test@127.0.0.1:5432/ob1test bash ../.github/ci/legs.sh start db-schema 480 test-schema-default -- bun test-schema.ts
+          DATABASE_URL=postgres://postgres:ob1test@127.0.0.1:5433/ob1test OB1_EMBEDDING_DIM=768 OB1_EMBEDDING_MODEL=nomic-embed-text bash ../.github/ci/legs.sh start db-schema 480 test-schema-768 -- bun test-schema.ts
           bash ../.github/ci/legs.sh collect db-schema "Schema migrations"
 
       # The board sync's pure rules and write decisions — the rendering the
@@ -1122,6 +1373,16 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
+      # As db-live's: the servers' logs in the job's log, and the containers gone.
+      - name: PostgreSQL 16's logs, and their removal
+        if: always()
+        run: |
+          for _ in $(seq 50); do [ -s "$RUNNER_TEMP/postgres-start.rc" ] && break; sleep 0.2; done
+          for c in postgres postgres-768; do
+            echo "::group::$c's log"; docker logs "$c" 2>&1 || true; echo "::endgroup::"
+            docker rm -f "$c" > /dev/null 2>&1 || true
+          done
+
       # portable-server's "The job's reads" has why (SMD-2435).
       - name: The job's reads
         if: ${{ !cancelled() && steps.reads-mark.outcome == 'success' }}
@@ -1150,6 +1411,18 @@ jobs:
     env:
       OB1_TEST_COUNTS: /tmp/ob1-test-counts/counts.jsonl
     steps:
+      # The stack's PostgreSQL 16, which the replay gate runs on (SMD-5549; it
+      # ran on PGlite until then), started in the background first, as
+      # db-live's is (SMD-3474).
+      - name: Start PostgreSQL 16 in the background
+        run: |
+          pull() { local try; for try in 1 2 3; do docker pull -q "$IMAGE" && return 0; echo "pull try $try failed"; [ "$try" = 3 ] || sleep $((try * 3)); done; return 1; }
+          (set +e
+           pull && docker run -d --name postgres -p 5432:5432 -e POSTGRES_PASSWORD=ob1test -e POSTGRES_DB=ob1test "$IMAGE"
+           rc=$?; echo "$rc" > "$RUNNER_TEMP/postgres-start.rc.part"; mv "$RUNNER_TEMP/postgres-start.rc.part" "$RUNNER_TEMP/postgres-start.rc") > "$RUNNER_TEMP/postgres-start.log" 2>&1 < /dev/null &
+        env:
+          IMAGE: pgvector/pgvector:0.8.6-pg16
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -1164,16 +1437,9 @@ jobs:
           bun-version: "1.4.3"
 
       - name: Install
+        id: install
         working-directory: db
         run: bun install --frozen-lockfile
-
-      # SMD-1295. Replays the committed, content-free fixture through the shipped
-      # retrieval on PGlite — no service container, no model, no key — and fails
-      # when recall@5 drops past the fixture's floor. The live corpus stays out
-      # of CI; the fixture is ids and vectors only (evals/build-replay-fixture.ts).
-      - name: Replay the query fixture and hold the recall floor
-        working-directory: db
-        run: bun test-replay.ts
 
       # SMD-2109. The cross-brain compare (db/brain-compare.ts) is a read client:
       # two fake brains (Bun.serve) answer a keyed /health and tools/call, so the
@@ -1202,7 +1468,14 @@ jobs:
       # SMD-2304. The db/ scripts that are engines — migrate.ts first — import
       # with no side effect (no connection, no output, no process listener),
       # keep their engine code free of exits, handlers, argv and console calls,
-      # and refuse through run() in the CLI's words before connecting.
+      # and refuse through run() in the CLI's words before connecting. The
+      # libraries they call are held to the same census over their whole files:
+      # subject-sweep.ts, claim-loop.ts, migrate.ts's plugin phase and
+      # --grant's helpers (migrate-plugins.ts, migrate-grant.ts, SMD-4747), and
+      # the status halves of extract-entities.ts and reembed.ts, with
+      # consolidate.ts's review and status half (extract-status.ts,
+      # reembed-status.ts, consolidate-review.ts, SMD-4313), and the claim
+      # engines' run scaffolding (claim-run.ts, SMD-5387).
       - name: Engines (importable db/ scripts, no database)
         working-directory: db
         run: bun test-engines.ts
@@ -1262,6 +1535,49 @@ jobs:
         working-directory: db
         run: bun test-parity-lanes.ts
 
+      # The replay's server, and the replay: last of the job's checks, so a
+      # server that never came up fails these alone, and run whether or not a
+      # no-database step above failed, so neither hides the other (review
+      # passes 1 and 2).
+      - name: Wait for PostgreSQL 16
+        id: servers
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: |
+          started() {
+            local deadline=$((SECONDS + 180))
+            until [ -s "$RUNNER_TEMP/postgres-start.rc" ]; do
+              [ "$SECONDS" -lt "$deadline" ] || { echo "PostgreSQL 16's pull and start did not end within 180 s:" >&2; cat "$RUNNER_TEMP/postgres-start.log" >&2; exit 1; }
+              sleep 0.2
+            done
+            [ "$(cat "$RUNNER_TEMP/postgres-start.rc")" = 0 ] || { echo "PostgreSQL 16's pull or start failed (exit $(cat "$RUNNER_TEMP/postgres-start.rc")):" >&2; cat "$RUNNER_TEMP/postgres-start.log" >&2; exit 1; }
+            failed=$(grep -c '^pull try [0-9] failed' "$RUNNER_TEMP/postgres-start.log" || true)
+            if [ "$failed" -gt 0 ]; then echo "::warning::pgvector's pull took $((failed + 1)) tries"; cat "$RUNNER_TEMP/postgres-start.log"; fi
+          }
+          ready() {
+            local deadline=$((SECONDS + 60)) why
+            until docker exec "$1" pg_isready -h 127.0.0.1 -U postgres -q 2>/dev/null; do
+              if [ "$(docker container inspect -f '{{.State.Running}}' "$1" 2>/dev/null)" = false ]; then why="exited"
+              elif [ "$SECONDS" -ge "$deadline" ]; then why="did not accept a TCP connection within 60 s"
+              else sleep 0.2; continue; fi
+              echo "PostgreSQL in container $1 $why" >&2; docker logs "$1" 2>&1 | tail -20 >&2; exit 1
+            done
+          }
+          started
+          ready postgres
+
+      # SMD-1295. Replays the committed, content-free fixture through the shipped
+      # retrieval on the server above (a database of its own, created and
+      # dropped: db/suite-database.ts) — no model, no key — and fails when
+      # recall@5 drops past the fixture's floor. The live corpus stays out of CI;
+      # the fixture is ids and vectors only (evals/build-replay-fixture.ts).
+      - name: Replay the query fixture and hold the recall floor
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.servers.outcome == 'success' }}
+        timeout-minutes: 3
+        working-directory: db
+        run: bun test-replay.ts
+        env:
+          DATABASE_URL: postgres://postgres:ob1test@127.0.0.1:5432/ob1test
+
       # This job's suite counts, for publish-test-counts (SMD-3614): on a push
       # to main alone, the one run that publishes them, and after a failed
       # step too, so the page shows what ran.
@@ -1273,6 +1589,16 @@ jobs:
           path: /tmp/ob1-test-counts/
           if-no-files-found: warn
           retention-days: 7
+
+      # As db-live's: the server's log in the job's log, and the container gone.
+      - name: PostgreSQL 16's log, and its removal
+        if: always()
+        run: |
+          for _ in $(seq 50); do [ -s "$RUNNER_TEMP/postgres-start.rc" ] && break; sleep 0.2; done
+          for c in postgres; do
+            echo "::group::$c's log"; docker logs "$c" 2>&1 || true; echo "::endgroup::"
+            docker rm -f "$c" > /dev/null 2>&1 || true
+          done
 
       # portable-server's "The job's reads" has why (SMD-2435).
       - name: The job's reads
@@ -1402,9 +1728,10 @@ jobs:
           started
           ready postgres
 
-      # Covers what PGlite structurally cannot: the migration runner over TCP,
-      # driver-level jsonb binding (where the double-encoding bug lived), and
-      # whether the planner actually reaches for the HNSW index.
+      # Covers what test-schema does not reach (PGlite structurally could not,
+      # until SMD-5549): the migration runner over TCP, Bun's driver-level jsonb
+      # binding (where the double-encoding bug lived), and whether the planner
+      # actually reaches for the HNSW index at a size worth its while.
       - name: Run the live suite's shard
         working-directory: db
         run: bun test-live.ts
@@ -2215,7 +2542,8 @@ jobs:
           # with the slot broker its relay row starts (SMD-3379 PR 3b-1), a file
           # of the federated project's, self-contained, and with db/test-support.ts,
           # whose createAssert it counts by (SMD-4719); the files that one
-          # imports, config.mjs, version.mjs and connect.ts, the image has.
+          # imports, config.mjs (with pass-keys.mjs, which it imports), grants.mjs,
+          # plan-config.mjs, version.mjs and connect.ts, the image has.
           docker compose -f compose.yaml run --rm --no-deps -T -v "$PWD/../db/test-coordinator.ts:/app/db/test-coordinator.ts:ro" -v "$PWD/../db/test-support.ts:/app/db/test-support.ts:ro" -v "$PWD/federated/broker.ts:/app/deploy/federated/broker.ts:ro" coordinator db/test-coordinator.ts --require-root
 
       # SMD-2678, SMD-3214, SMD-3476: the coordinator with OB1_PASSES=sleep,
@@ -2305,14 +2633,15 @@ jobs:
           # The REST core's public overlay (SMD-2284) publishes nothing either, and
           # its route file is its label, as the base one is; it dials the REST
           # core by its rooted mesh name (SMD-2294; the table is check 28's
-          # API_ROUTE_TABLE).
+          # API_ROUTE_TABLE). It deletes a run's id with the forwarder slot, and
+          # leaves out the fetch of a run's input (SMD-5497).
           docker compose -f compose.yaml -f compose.api-public.yaml --profile local-models config --format json \
-            | jq -e '([.services[].ports[]?] | length == 1) and (.services.proxy.labels["ob1.proxy-api-route"] == .configs["proxy-api-route"].content) and (.configs["proxy-api-route"].content | test("middlewares: \\[api-no-forwarder, api-strip\\]") and test("X-Brain-Forwarder: \"\"")) and ([.configs["proxy-api-route"].content | scan("url: \"([^\"]*)\"")[]] == ["http://api.ob1.internal.:8000"])'
+            | jq -e '([.services[].ports[]?] | length == 1) and (.services.proxy.labels["ob1.proxy-api-route"] == .configs["proxy-api-route"].content) and (.configs["proxy-api-route"].content | test("middlewares: \\[api-no-forwarder, api-strip\\]") and test("X-Brain-Forwarder: \"\"") and test("X-Brain-Run: \"\"") and contains("&& !(Path(`/api/v1/run-input`) || PathPrefix(`/api/v1/run-input/`))")) and ([.configs["proxy-api-route"].content | scan("url: \"([^\"]*)\"")[]] == ["http://api.ob1.internal.:8000"])'
           # The webhooks' overlay (SMD-2310), the same way: no port, its route
-          # file its label, the forwarder slot deleted, the REST core by its
-          # rooted mesh name — and beside /api's, both routes on the proxy.
+          # file its label, the forwarder slot and a run's id deleted, the REST
+          # core by its rooted mesh name — and beside /api's, both routes on the proxy.
           docker compose -f compose.yaml -f compose.api-public.yaml -f compose.hooks-public.yaml --profile local-models config --format json \
-            | jq -e '([.services[].ports[]?] | length == 1) and (.services.proxy.labels["ob1.proxy-hooks-route"] == .configs["proxy-hooks-route"].content) and (.services.proxy.labels | has("ob1.proxy-api-route")) and (.configs["proxy-hooks-route"].content | test("X-Brain-Forwarder: \"\"")) and ([.configs["proxy-hooks-route"].content | scan("url: \"([^\"]*)\"")[]] == ["http://api.ob1.internal.:8000"])'
+            | jq -e '([.services[].ports[]?] | length == 1) and (.services.proxy.labels["ob1.proxy-hooks-route"] == .configs["proxy-hooks-route"].content) and (.services.proxy.labels | has("ob1.proxy-api-route")) and (.configs["proxy-hooks-route"].content | test("X-Brain-Forwarder: \"\"") and test("X-Brain-Run: \"\"")) and ([.configs["proxy-hooks-route"].content | scan("url: \"([^\"]*)\"")[]] == ["http://api.ob1.internal.:8000"])'
           # /grafana's overlay (SMD-1849 PR 3a), the same way: no port, its route
           # file its label, Grafana by its rooted mesh name, no wait on it.
           docker compose -f compose.yaml -f compose.grafana-public.yaml --profile observability config --format json \
@@ -2780,7 +3109,7 @@ jobs:
       # the sequences' USAGE, CREATE on public and on the database, a
       # procedure's EXECUTE) and a CONNECT it should; the one-shot runs again, as a rotated password
       # would. Then, as the superuser, the role's privileges must be exactly
-      # the four groups' as config.mjs lists them, with CONNECT kept and
+      # the four groups' as grants.mjs lists them, with CONNECT kept and
       # nothing else. Then it is asked over the compose network, as the runner
       # connects (localhost inside the postgres container is trusted): itself,
       # not a superuser, a member of no role, cannot create a table; a wrong
@@ -2804,7 +3133,7 @@ jobs:
           oneshot orchestration-runner-role | tee /tmp/role-again.log
           grep -q "ob1_orchestration_runner updated" /tmp/role-again.log
           # shellcheck disable=SC2016 # JavaScript, whose template literals stay unexpanded
-          exactly='import { grantedObjects, grantPresenceSql, mergedGrants } from "./config.mjs"; const s = new Bun.SQL(process.env.DATABASE_URL, { max: 1 }); const role = "ob1_orchestration_runner"; const groups = ["capture", "worker", "structure", "extraction"]; const present = new Set((await s.unsafe(grantPresenceSql(grantedObjects(groups)))).filter((r) => r.present).map((r) => r.name)); const want = mergedGrants(groups, present).flatMap((g) => g.privileges.map((p) => `${g.name} ${p}`)).sort(); const rel = (await s`SELECT c.relname AS n, a.privilege_type AS p FROM pg_class c, aclexplode(c.relacl) a WHERE a.grantee = ${role}::regrole`).map((r) => `${r.n} ${r.p}`).sort(); const other = (await s`SELECT format(${"routine %s %s"}, p.oid::regprocedure, a.privilege_type) AS x FROM pg_proc p, aclexplode(p.proacl) a WHERE a.grantee = ${role}::regrole UNION ALL SELECT format(${"column %s.%s %s"}, t.attrelid::regclass, t.attname, a.privilege_type) FROM pg_attribute t, aclexplode(t.attacl) a WHERE a.grantee = ${role}::regrole UNION ALL SELECT format(${"schema %s %s"}, n.nspname, a.privilege_type) FROM pg_namespace n, aclexplode(n.nspacl) a WHERE a.grantee = ${role}::regrole UNION ALL SELECT format(${"database %s"}, a.privilege_type) FROM pg_database d, aclexplode(d.datacl) a WHERE d.datname = current_database() AND a.grantee = ${role}::regrole`).map((r) => r.x).sort(); await s.close(); const ok = JSON.stringify(rel) === JSON.stringify(want) && JSON.stringify(other) === JSON.stringify(["database CONNECT", "schema public USAGE"]); console.log(ok ? `exactly the ${want.length} privileges of the four groups, CONNECT kept` : JSON.stringify({ missing: want.filter((x) => !rel.includes(x)), extra: rel.filter((x) => !want.includes(x)), other })); process.exit(ok ? 0 : 1);'
+          exactly='import { grantedObjects, grantPresenceSql, mergedGrants } from "./grants.mjs"; const s = new Bun.SQL(process.env.DATABASE_URL, { max: 1 }); const role = "ob1_orchestration_runner"; const groups = ["capture", "worker", "structure", "extraction"]; const present = new Set((await s.unsafe(grantPresenceSql(grantedObjects(groups)))).filter((r) => r.present).map((r) => r.name)); const want = mergedGrants(groups, present).flatMap((g) => g.privileges.map((p) => `${g.name} ${p}`)).sort(); const rel = (await s`SELECT c.relname AS n, a.privilege_type AS p FROM pg_class c, aclexplode(c.relacl) a WHERE a.grantee = ${role}::regrole`).map((r) => `${r.n} ${r.p}`).sort(); const other = (await s`SELECT format(${"routine %s %s"}, p.oid::regprocedure, a.privilege_type) AS x FROM pg_proc p, aclexplode(p.proacl) a WHERE a.grantee = ${role}::regrole UNION ALL SELECT format(${"column %s.%s %s"}, t.attrelid::regclass, t.attname, a.privilege_type) FROM pg_attribute t, aclexplode(t.attacl) a WHERE a.grantee = ${role}::regrole UNION ALL SELECT format(${"schema %s %s"}, n.nspname, a.privilege_type) FROM pg_namespace n, aclexplode(n.nspacl) a WHERE a.grantee = ${role}::regrole UNION ALL SELECT format(${"database %s"}, a.privilege_type) FROM pg_database d, aclexplode(d.datacl) a WHERE d.datname = current_database() AND a.grantee = ${role}::regrole`).map((r) => r.x).sort(); await s.close(); const ok = JSON.stringify(rel) === JSON.stringify(want) && JSON.stringify(other) === JSON.stringify(["database CONNECT", "schema public USAGE"]); console.log(ok ? `exactly the ${want.length} privileges of the four groups, CONNECT kept` : JSON.stringify({ missing: want.filter((x) => !rel.includes(x)), extra: rel.filter((x) => !want.includes(x)), other })); process.exit(ok ? 0 : 1);'
           oneshot orchestration-runner-role bun -e "$exactly"
           good="postgres://ob1_orchestration_runner:${OB1_RUNNER_DB_PASSWORD}@postgres:5432/openbrain"
           # shellcheck disable=SC2016 # JavaScript, as above
@@ -2890,16 +3219,22 @@ jobs:
       # smoke key's name, as Verify asks. The planted proposal it rejects,
       # accepts and rejects again on the proposals page (PR 4) is read here
       # too: rejected, recording the smoke key as who decided, its pointer
-      # written and cleared under that key. The smoke reads its
+      # written and cleared under that key. The two planted parts it decides on
+      # the settled parts page (SMD-4446 PR 3d-2: the pending one rejected, the
+      # stale one accepted through "Accept anyway" after the arm edits its
+      # older thought on that thought's edit page, then rejected) are read
+      # here before they are removed: each rejected, recording the smoke key
+      # as who decided, and that one edit of their older thought made directly
+      # to the REST core under that key. The smoke reads its
       # keys from this job's environment, off its command line. Here, not after the
       # next step: that one configures the authorization server, and the GUI
       # then offers no key sign-in (review pass 1). Nothing is installed for
-      # it: the smoke imports three modules of the GUI's library (browse.ts,
-      # format.ts, parts.ts) and through them reaches one more of the
-      # library's and three of the server's, and none of the seven names a
-      # package or an alias. test-server [36h] walks from the smoke and
-      # holds that (SMD-4446 PR 3d-1, review pass 5: this said two modules,
-      # and nothing held it).
+      # it: the smoke imports four modules of the GUI's library (browse.ts,
+      # format.ts, parts.ts and, since SMD-4446 PR 3d-2, part-decision.ts) and
+      # through them reaches one more of the library's and four of the
+      # server's, and none of the nine names a package or an alias.
+      # test-server [36h] walks from the smoke and holds that (SMD-4446
+      # PR 3d-1, review pass 5: this said two modules, and nothing held it).
       - name: The operator GUI, driven through the proxy
         working-directory: dashboard
         run: |
@@ -2949,13 +3284,22 @@ jobs:
             "WITH stale AS (UPDATE settled_parts SET status = 'stale' WHERE judge_key = 'consolidate:ci-gui-smoke@p4d6' AND holder = 'newer' RETURNING older_id, newer_id) SELECT (SELECT count(*) FROM stale) || ' ' || (record_supersession_proposal((SELECT older_id FROM stale), (SELECT newer_id FROM stale), 'newer_supersedes_older', 0.5, 'The operator GUI smoke''s whole-thought proposal on its parts'' pair (SMD-4446).', 0.5, 'ci-gui-smoke-parts', p_recipe => '{\"deterministic\": false, \"key\": \"ci-gui-smoke-parts\"}'::jsonb) IS NOT NULL)::text")
           [ "$varied" = "1 true" ] || { echo "the GUI smoke's stale part and its pair's whole-thought proposal were not made: \"$varied\""; exit 1; }
           bun smoke.ts --url http://127.0.0.1:8010/dashboard --require-thought --require-ingested --require-pages --require-rows --notes off --writes | tee /tmp/gui-smoke.out
+          written=$(sed -n 's/^  ·  the write arm.s thought: \([0-9a-f-]*\)$/\1/p' /tmp/gui-smoke.out)
+          [ -n "$written" ] || { echo "the smoke named no thought its write arm wrote"; exit 1; }
+          # The parts' decisions (SMD-4446 PR 3d-2), read before the parts are removed: the write arm rejected the
+          # pending one (the part its older thought holds), and accepted the stale one through "Accept anyway" and then
+          # rejected it, so each row is left rejected, recording the smoke key as who decided (151's trigger stamps
+          # it from the key's envelope). A part's decision writes no thought. The one write to a thought is the arm's
+          # edit of the pair's older thought, which makes the stale part's text moved: one update, made directly to
+          # the REST core under that key.
+          parted=$(cd ../deploy && docker compose -f compose.yaml exec -T postgres psql -U postgres -d openbrain -qAtc \
+            "SELECT string_agg(sp.holder || ' ' || sp.status || ' ' || (sp.reviewed_by = (SELECT actor_name FROM thought_audit WHERE thought_id = '$written'::uuid AND action = 'capture'))::text || ' ' || (SELECT count(*) FROM thought_audit a WHERE a.thought_id = sp.older_id AND a.action = 'update' AND a.origin = 'open-brain-api' AND a.actor_name = sp.reviewed_by AND a.actor_context->'act' IS NULL), ', ' ORDER BY sp.holder) FROM settled_parts sp WHERE sp.judge_key = 'consolidate:ci-gui-smoke@p4d6'")
+          [ "$parted" = "newer rejected true 1, older rejected true 1" ] || { echo "the planted parts read \"$parted\", not each rejected, decided by the smoke key, their older thought edited once under that key directly to the REST core"; exit 1; }
           # The parts and their pair's proposal are the smoke's alone: removed, each by its own key, so the steps after
           # this one read the brain as they did before the page had rows to show (SMD-4446 PR 3d-1, review pass 1).
           gone=$(cd ../deploy && docker compose -f compose.yaml exec -T postgres psql -U postgres -d openbrain -v ON_ERROR_STOP=1 -qAtc \
             "WITH p AS (DELETE FROM settled_parts WHERE judge_key = 'consolidate:ci-gui-smoke@p4d6' RETURNING 1), w AS (DELETE FROM supersession_proposals WHERE judge_key = 'ci-gui-smoke-parts' RETURNING 1) SELECT (SELECT count(*) FROM p) || ' ' || (SELECT count(*) FROM w)")
           [ "$gone" = "2 1" ] || { echo "the GUI smoke's planted parts and proposal were not removed: \"$gone\""; exit 1; }
-          written=$(sed -n 's/^  ·  the write arm.s thought: \([0-9a-f-]*\)$/\1/p' /tmp/gui-smoke.out)
-          [ -n "$written" ] || { echo "the smoke named no thought its write arm wrote"; exit 1; }
           rows=$(cd ../deploy && docker compose -f compose.yaml exec -T postgres psql -U postgres -d openbrain -qAtc \
             "SELECT string_agg(action || ' ' || origin || ' ' || coalesce(source, '-') || ' ' || (actor_name = (SELECT actor_name FROM thought_audit WHERE thought_id = '$written'::uuid AND action = 'capture'))::text || ' ' || (actor_context->'act' IS NULL)::text, ', ' ORDER BY seq) FROM thought_audit WHERE thought_id = '$written'::uuid")
           [ "$rows" = "capture open-brain-api dashboard true true, update open-brain-api dashboard true true, delete open-brain-api dashboard true true" ] || { echo "the write arm's thought's audit rows read \"$rows\", not its capture, one edit and one delete the GUI made directly, labelled dashboard, under the smoke key"; exit 1; }
@@ -3065,6 +3409,14 @@ jobs:
           if ! { [ "$c" = 200 ] && jq -e 'has("act") | not' /tmp/api-body >/dev/null; }; then echo "a forwarder through /api reached the REST core ($c): $(head -c 160 /tmp/api-body)" >&2; exit 1; fi
           c=$(code "$B/api/v1/whoami?key=$OB1_SMOKE_KEY")
           [ "$c" = 401 ] || { echo "a key in /api's query string was taken ($c): the REST core reads header keys only" >&2; exit 1; }
+          # The fetch of a run's input is served inside the stack only (SMD-5497): /api leaves it out, so it is
+          # api-off's bodiless 404, never the REST core's. A path beside it is the REST core's own 404, NO_ROUTE.
+          for p in /api/v1/run-input /api/v1/run-input/x /api//v1/run-input /api/v1/run%2Dinput; do
+            c=$(code -X POST -H "x-brain-key: $OB1_SMOKE_KEY" -H 'content-type: application/json' -d '{}' "$B$p")
+            { [ "$c" = 404 ] && [ ! -s /tmp/api-body ]; } || { echo "$p through /api answered $c '$(head -c 120 /tmp/api-body)', not the proxy's bodiless 404" >&2; exit 1; }
+          done
+          c=$(code -X POST -H "x-brain-key: $OB1_SMOKE_KEY" -H 'content-type: application/json' -d '{}' "$B/api/v1/run-inputs")
+          { [ "$c" = 404 ] && [ "$(jq -r '.code // empty' /tmp/api-body 2>/dev/null)" = NO_ROUTE ]; } || { echo "/api/v1/run-inputs answered $c '$(head -c 120 /tmp/api-body)', not the REST core's NO_ROUTE: the rows above prove nothing" >&2; exit 1; }
           c=$(code -X POST -H "x-brain-key: $OB1_SMOKE_KEY" -H 'content-type: application/json' -d '{"limit":5}' "$B/api/v1/scans")
           if ! { [ "$c" = 202 ] && jq -e '.poll | startswith("/api/v1/jobs/")' /tmp/api-body >/dev/null; }; then echo "a scan through /api answered $c or a link without the prefix: $(head -c 200 /tmp/api-body)" >&2; exit 1; fi
           [ "$(code "$B/api/openapi.json")" = 200 ] || { echo "/api/openapi.json is not served through the overlay" >&2; exit 1; }
@@ -3127,6 +3479,11 @@ jobs:
           grep -qF 'a capture through the example webhook' <<<"$fetched" || { echo "the hook's thought is not on the brain: ${fetched:0:200}" >&2; exit 1; }
           c=$(post -d '{}' "$B/hooks/nothing/here")
           [ "$c" = 404 ] || { echo "a plugin the REST core does not serve answered $c through /hooks" >&2; exit 1; }
+          # The path is kept, so /hooks/v1/run-input reaches the REST core as itself: its NO_ROUTE, never the fetch of a
+          # run's input (SMD-5497). Until the fetch is served (SMD-5501) a /hooks that stripped its prefix would answer the
+          # same; check 28c holds that, and this row bites once the route is there.
+          c=$(post -d '{}' "$B/hooks/v1/run-input")
+          { [ "$c" = 404 ] && [ "$(jq -r '.code // empty' /tmp/hook-body 2>/dev/null)" = NO_ROUTE ]; } || { echo "/hooks/v1/run-input answered $c '$(head -c 120 /tmp/hook-body)' through /hooks, not the REST core's NO_ROUTE" >&2; exit 1; }
           c=$(code "$B/hooks/example/capture")
           [ "$c" = 405 ] || { echo "a GET of the webhook answered $c, not 405" >&2; exit 1; }
           unset OB1_PLUGINS OB1_PLUGIN_DB_PASSWORD OB1_HOOKS OB1_HOOK_SECRETS
@@ -4019,9 +4376,9 @@ jobs:
           # SMD-3032: a plugin's login role made under stable's secret, as a
           # canary that ran plugins before its file had a secret of its own
           # holds it: migrate.ts never changes it, so the up must (code review).
-          # Its password is derived from the secret (SMD-2756), by config.mjs's
-          # own pluginLoginPassword.
-          derived() { OB1_SECRET="$1" OB1_CONFIG="$GITHUB_WORKSPACE/db/config.mjs" bun --no-env-file -e 'const { pluginLoginPassword } = await import(process.env.OB1_CONFIG); console.log(pluginLoginPassword(process.env.OB1_SECRET, "example"))'; }
+          # Its password is derived from the secret (SMD-2756), by
+          # plugin-logins.mjs's own pluginLoginPassword.
+          derived() { OB1_SECRET="$1" OB1_PLUGIN_LOGINS="$GITHUB_WORKSPACE/db/plugin-logins.mjs" bun --no-env-file -e 'const { pluginLoginPassword } = await import(process.env.OB1_PLUGIN_LOGINS); console.log(pluginLoginPassword(process.env.OB1_SECRET, "example"))'; }
           cq "CREATE ROLE ob1_plugins_example LOGIN PASSWORD '$(derived ci-dummy-plugin-password-0123456789)'" > /dev/null
           touch /tmp/provider-stub-wrong
           # SMD-4738: a `compose run` of the coordinator writes as the
@@ -4489,6 +4846,12 @@ jobs:
           c="$(curl -s --max-time 10 -o /tmp/edge-nokey.body -w '%{http_code}' -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -d "$list" http://stable.localhost:8090/mcp || true)"
           if ! { [ "$c" = 200 ] && grep -qF -- '-32001' /tmp/edge-nokey.body && ! grep -qF '"search_thoughts"' /tmp/edge-nokey.body; }; then echo "a call with no key through the edge answered $c, not the server's refusal" >&2; exit 1; fi
           [ "$(curl -s --max-time 10 -o /dev/null -w '%{http_code}' http://other.localhost:8090/health || true)" = 404 ] || { echo "an unknown host was not the edge's 404" >&2; exit 1; }
+          # The fetch of a run's input is left out at the edge (SMD-5497): its own 404, whose body is Traefik's, where
+          # a brain's proxy would answer its bodiless api-off.
+          for p in /api/v1/run-input /api/v1/run-input/x /api//v1/run-input /api/v1/run%2Dinput; do
+            c="$(curl -s --max-time 10 -o /tmp/edge-run-input.body -w '%{http_code}' -X POST -d '{}' "http://stable.localhost:8090$p" || true)"
+            { [ "$c" = 404 ] && grep -qx '404 page not found' /tmp/edge-run-input.body; } || { echo "$p through the edge answered $c '$(head -c 120 /tmp/edge-run-input.body)', not the edge's own 404" >&2; exit 1; }
+          done
           edge="$(docker ps -q --filter label=com.docker.compose.project=ob1-edge)"
           [ -n "$edge" ] || { echo "no edge container is running" >&2; exit 1; }
           [ "$(docker inspect -f '{{.HostConfig.NetworkMode}}' "$edge")" = host ] || { echo "the edge is not on the host's network" >&2; exit 1; }
@@ -5040,8 +5403,14 @@ jobs:
       # it, it is refused; a second sign-in in that browser without
       # prompt=login is asked the password all the same, on a grant of its
       # own that the first one's revocation leaves, and prompt=none is
-      # login_required. Then the GUI itself, recreated on the configured
-      # .env (its OB1_AUTH_SECRET_GUI, the origin) beside a REST core that
+      # login_required; just before each of those two, the AS's session is
+      # shown live in that browser: a client the mode registers, which holds
+      # no grant, is answered consent_required at prompt=none (SMD-5511).
+      # That client, --hold-grant's and --end-grants', with the six
+      # the steps above registered, make nine of the cap's 10: one more
+      # registration in this step fills it, and a second needs the cap
+      # raised. Then the GUI itself, recreated on the configured .env
+      # (its OB1_AUTH_SECRET_GUI, the origin) beside a REST core that
       # takes the AS's tokens, driven through the proxy as a browser would
       # (dashboard/smoke-oauth.ts): the start, the password and consent at
       # the AS, the callback opening a session, the views under the token, no
@@ -5065,9 +5434,10 @@ jobs:
       # limit: 20 refused credentials from the container's own address (one
       # no other call uses), each 401, then the address turned away, the GUI's
       # own credentials from it too (--admin-lockout, which leaves that
-      # address locked out for the window; nothing else dials it). Every sign-in the step makes ends revoked, so the AS's store
-      # holds no refresh token of the `gui` client after it: sign-out revoked
-      # the GUI's. The password goes by name, never on a command line, and the
+      # address locked out for the window; nothing else dials it). Every
+      # sign-in the step makes ends revoked, so the AS's store holds no
+      # refresh token of the `gui` client after it: sign-out revoked the
+      # GUI's. The password goes by name, never on a command line, and the
       # held refresh token sits in a file of the runner's own, removed after.
       # Before the lockout, the list of ended grants (SMD-4493 PR 4b-2;
       # deploy/auth/store.ts): four more sign-ins, each on a grant of its own,
@@ -5403,14 +5773,20 @@ jobs:
       # find a trace (the stub's 404 ends a provider span in error). So this
       # holds every name, and every label a matcher requires, on the pinned
       # images; check 37 holds the names and labels without a running profile.
-      # Of the listen streams' count (SMD-4458) this step holds less: no server
-      # here sends its series until one holds streams (SMD-4347), so its query
-      # answers the 0 of its own `or vector(0)`. The step holds that the query
-      # answers and that its witness as written, the servers'
-      # process_uptime_seconds, reads a series, and nothing of the count's own
-      # name, matchers or sum. The panel beside it, of how long the MCP
-      # server's pass has had no answer (SMD-4493), is held the same way and
-      # no more. Loki refuses every record with its
+      # The listen streams' count (SMD-4458) is held as every query with no 0
+      # of its own is, since the MCP server holds streams (SMD-4347): the step
+      # opens a listen under the smoke key before its traffic and keeps it
+      # open through the polls, so the count's panel must read a number above
+      # 0, by its own name, matchers and sum. The panel beside it, of how long
+      # the MCP server's pass has had no answer (SMD-4493), has no 0 of its
+      # own either, and reads 0 while the pass is answered: it must return a
+      # series, of any value (AT_REST). The two under them, of the pass's
+      # second question (SMD-5037), keep their `or vector(0)`, since an MCP
+      # server that trades no OAuth token sends neither series. This job's
+      # server is set to trade them, and sends both; the step still holds of
+      # those two only that the query answers and that its witness as written,
+      # the servers' process_uptime_seconds, reads a series, and nothing of
+      # their own names, matchers or sums. Loki refuses every record with its
       # disk past 90% (PR 3c, measured), so the runner's is read once lgtm's
       # image is pulled (in the background since the job's start, SMD-3199),
       # before Loki starts, and room made where it is tight. The step is the
@@ -5428,7 +5804,7 @@ jobs:
       # SMD-3050: compose's render of the alert rules is
       # deploy/observability/alert-rules.yaml, Grafana holds exactly its
       # rules, provisioned from it, and after the traffic the provider rule is
-      # pending (the stub's 404s) and the other five normal and healthy; then
+      # pending (the stub's 404s) and the other six normal and healthy; then
       # pg-exporter stops and the Postgres rule must go pending (check 38
       # holds the rules' names and labels without a running profile).
       # SMD-3023: before that stop, pg-exporter's front answers its one path
@@ -5503,6 +5879,23 @@ jobs:
           # A capture citing a thought that is not there: the store refuses it with
           # P0001 (measured), so the store's refusals line has a point to read.
           refusal() { call capture_thought '{"content":"The observability step cites a thought that is not there.","derived_from":["00000000-0000-0000-0000-000000000000"]}'; }
+          # A listen stream, held open through the polls below (SMD-4347): the
+          # count's panel has no 0 of its own, so it reads above 0 only while a
+          # stream is held. The MCP server acknowledges it and sends nothing more
+          # but a comment every 15 s.
+          curl -sN --max-time 900 -o /tmp/listen-stream -X POST -H 'content-type: application/json' -H 'accept: application/json, text/event-stream' -H "x-brain-key: $OB1_SMOKE_KEY" \
+            -H 'mcp-protocol-version: 2026-07-28' -H 'mcp-method: subscriptions/listen' \
+            -d '{"jsonrpc":"2.0","id":7,"method":"subscriptions/listen","params":{"notifications":{"toolsListChanged":true},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"ci-dashboard","version":"0"},"io.modelcontextprotocol/clientCapabilities":{}}}}' \
+            http://127.0.0.1:8010/mcp &
+          listen_pid=$!
+          # Whatever ends the step ends the stream's client with it.
+          trap 'kill "$listen_pid" 2> /dev/null || true' EXIT
+          for _ in $(seq 20); do grep -q 'notifications/subscriptions/acknowledged' /tmp/listen-stream 2> /dev/null && break; sleep 0.5; done
+          if ! grep -q 'notifications/subscriptions/acknowledged' /tmp/listen-stream 2> /dev/null || ! kill -0 "$listen_pid" 2> /dev/null; then
+            echo "the MCP server did not acknowledge a listen and hold its stream open: $(head -c 300 /tmp/listen-stream 2> /dev/null)" >&2
+            docker compose -f compose.yaml logs --tail 20 mcp >&2 || true
+            exit 1
+          fi
           first=$(traffic)
           echo "$first"
           refusal > /dev/null || true
@@ -5550,11 +5943,15 @@ jobs:
           zero_ok() { grep -qE ' or 0 \* | or vector\(0\)' <<<"$1"; }
           # But the store's refusals, which refusal() makes.
           REQUIRED="Store errors: refusals, faults and stops [A]"
+          # And a gauge with no 0 of its own that reads 0 while all is well: any
+          # number, from a series of its own name.
+          AT_REST="Listen pass unanswered [A]"
           empty() {
             local line t r u q n z missing=""
             while IFS= read -r line; do
               t=$(jq -r .t <<<"$line"); r=$(jq -r .r <<<"$line"); u=$(jq -r .u <<<"$line"); q=$(jq -r .q <<<"$line")
               z=positive; if zero_ok "$q" && [ "$t [$r]" != "$REQUIRED" ]; then z=any; fi
+              if [ "$t [$r]" = "$AT_REST" ]; then z=any; fi
               q=${q//\$__rate_interval/5m}; q=${q//\$__range/15m}; q=${q//\$service/.+}; q=${q//\$tier/.*}; q=${q//\$database/.+}
               case "$u" in
                 prometheus) n=$(in_lgtm curl -s -G http://127.0.0.1:9090/api/v1/query --data-urlencode "query=$q" | jq -r --arg z "$z" 'if .status == "success" then [.data.result[] | select(.value[1] | test("^[-+]?[0-9]")) | select($z == "any" or (.value[1] | tonumber) > 0)] | length else "error: \(.error)" end') ;;
@@ -5571,12 +5968,17 @@ jobs:
           while :; do
             missing=$(empty)
             [ -z "$missing" ] && break
-            [ $(($(date +%s) - t0)) -lt 180 ] || said "these dashboard queries returned no number (above 0 where they have no 0 of their own) within 3 minutes of traffic, or failed:$missing"
+            [ $(($(date +%s) - t0)) -lt 180 ] || said "these dashboard queries returned no number (above 0 where they have no 0 of their own, $AT_REST aside, which may read 0) within 3 minutes of traffic, or failed:$missing"
             traffic > /dev/null || true
             refusal > /dev/null || true
             sleep 10
           done
           echo "every query of the dashboard's $want returned a series, $NO_TRAFFIC aside, in $(($(date +%s) - t0)) s"
+          # The stream was held through every poll. It stays open while the
+          # rules are judged below, so the two listen rules are read normal
+          # with a stream held. Whether a pass was made and answered in that
+          # time is not read.
+          kill -0 "$listen_pid" 2> /dev/null || said "the listen stream opened before the traffic ended before the dashboard's queries were answered: $(tail -c 300 /tmp/listen-stream 2> /dev/null)"
           for _ in $(seq 12); do
             born=$(in_lgtm curl -s -G http://127.0.0.1:9090/api/v1/query --data-urlencode 'query=sum(increase(http_server_request_duration_seconds_count{ob1_tool="worker_status"}[10m]))' | jq -r '.data.result[0].value[1] // "none"')
             [[ "$born" =~ ^[0-9.]+$ ]] && awk -v b="$born" 'BEGIN { exit !(b > 0.5) }' && break
@@ -5603,7 +6005,7 @@ jobs:
           # Every rule judged on one read: the provider rule pending or firing
           # — the stub's 404 for each capture's metadata call is a provider
           # failure, and about three in 10 m make it pending (firing 5 m on) —
-          # and the other five normal and healthy, nothing here making their
+          # and the other six normal and healthy, nothing here making their
           # conditions. Rules are evaluated every 10 s here (30 s as shipped);
           # a read from before the exporter's first scrape may still hold the
           # Postgres rule's NoData, so the wait is for all of it, 18 rounds
@@ -5622,7 +6024,22 @@ jobs:
             sleep 5
           done
           echo "$st"
-          judged || said "the alert rules are not the provider rule pending (the stub's 404s) and the other five normal and healthy after 18 rounds: $(tr '\n' ';' <<<"$st"); Prometheus's failed provider calls over 10 m: $(prom 'sum by (gen_ai_operation_name, error_type) (increase(gen_ai_client_operation_duration_seconds_count{error_type!="", ob1_probe=""}[10m]))')"
+          judged || said "the alert rules are not the provider rule pending (the stub's 404s) and the other six normal and healthy after 18 rounds: $(tr '\n' ';' <<<"$st"); Prometheus's failed provider calls over 10 m: $(prom 'sum by (gen_ai_operation_name, error_type) (increase(gen_ai_client_operation_duration_seconds_count{error_type!="", ob1_probe=""}[10m]))')"
+          # The listen stream, held until here, is closed by its client: the
+          # MCP server's own line for a stream's end says `client`, and its log
+          # holds one more such line than it held before the client left.
+          ends() { docker compose -f compose.yaml logs --no-log-prefix mcp 2>&1 | grep -c '"event":"listen_end".*"end":"client"' || true; }
+          ends_before=$(ends)
+          kill -0 "$listen_pid" 2> /dev/null || said "the listen stream ended before the alert rules were judged: $(tail -c 300 /tmp/listen-stream 2> /dev/null)"
+          kill "$listen_pid" 2> /dev/null || true
+          wait "$listen_pid" 2> /dev/null || true
+          trap - EXIT
+          for _ in $(seq 10); do
+            ended=$(ends)
+            [ "$ended" -eq $((ends_before + 1)) ] && break
+            sleep 1
+          done
+          [ "$ended" -eq $((ends_before + 1)) ] || said "the MCP server's log has not one more listen_end line with end client within 10 s of the listen's client leaving ($ends_before before, $ended after; 0 and 0 may be a log that could not be read)"
           # SMD-3023: pg-exporter's front. From telemetry (lgtm), the one path
           # answers pg_up 1; /probe (a wrong password for ob1_monitor, its
           # target without TLS, since a TLS attempt is refused before the

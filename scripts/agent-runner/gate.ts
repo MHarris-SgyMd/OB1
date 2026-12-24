@@ -19,16 +19,22 @@
  *     textconv driver), the size cap; no secret in any commit's added lines or names, its whole object, or any
  *     model text bound for the PR; and none of this host's own paths in any commit's added lines, names or object
  *     (SMD-5199: the PR body's are replaced instead, publish.ts);
+ *   - the change record: on the net diff, the branch adds or edits its ticket's fragment, `changes/smd-<n>.md` or a
+ *     piece's `changes/smd-<n>-<piece>.md` (SMD-5295; checkFragment);
  *   - the work: the worker's report carries each Verify item's status, and every review finding is fixed or listed.
  *
  * It also names, for the top of the PR body, any changed file CI runs as a check or one of the base's checks loads
- * (ciCheckSet), since CI runs the branch's copy.
+ * (ciCheckSet), since CI runs the branch's copy. A rework round's gate (SMD-5327 PR 2b, `GateInput.ciBase`) reads that
+ * set from `main`'s tree, and that line and the change record on the branch's net change against `main`.
  */
 
+import { FRAGMENT } from "../changes-index.ts";
 import { HIDDEN_TEXT, mentionsTicket } from "./select.ts";
+import { GITHUB_MAIN_REF } from "./github.ts";
 import { refusedPart, shownText } from "./guard.ts";
-import { fileCapProblem, parseTree, type Tree } from "./size.ts";
-import { hostPathsIn, scrubHost, type HostPath } from "./text.ts";
+import { OBJECT_ID } from "./rebase.ts";
+import { COMMITS_CAP, LISTING_CAP, fileCapProblem, parseTree, type Tree } from "./size.ts";
+import { hostNameIn, hostPathsIn, scrubHost, scrubHostName, type HostPath } from "./text.ts";
 
 /**
  * How the gate runs git: the args, returning the exit code and output. The runner wires it to git with its own config
@@ -69,6 +75,30 @@ export type GateInput = {
   sizeCapBytes: number;
   /** This host's own paths (SMD-5199): a commit whose message or added lines hold one fails the gate, as a secret does. */
   hostPaths: HostPath[];
+  /** This host's names (SMD-5270; text.ts hostNameSpellings): a commit whose message or added lines hold one the base doesn't fails the gate too. */
+  hostNames: string[];
+  /**
+   * A rework round's `main`, the commit it merged (SMD-5327 PR 2b; docs/agent-runner.md, "Responding to review", "The
+   * bounds and the gate"). When set, three reads are made against it rather than the round's base: the CI-check set is
+   * read from `main`'s tree (`ciCheckSet`), the PR body's line names what the branch changes against `main`, and the
+   * change record is looked for in the branch's net change against `main` (`checkFragment`), where the first run's
+   * record passes and a deleted one fails. Absent, the gate is the first run's, byte for byte.
+   *
+   * The gate checks for itself that it is the newest `main` the branch brought in (review pass 4, replacing pass 3's
+   * merge taken from the caller): a full commit id, in the branch's history, in `main` as the bare repository holds it
+   * (review pass 5: the round's own merge, or any commit of the branch, is not), every merge in `ciBase..branch` of two
+   * parents, its second in `ciBase`'s history, and those merges listed within size.ts's bounds. The bare repository
+   * holds `main` twice (review pass 6): `refs/heads/main`, the main checkout's `origin/main` copied with no network
+   * (live-run.ts ensureBareRepo), which lags GitHub until that checkout fetches; and GITHUB_MAIN_REF, GitHub's `main`
+   * as the runner last fetched it (github.ts `appClient` `fetchMain`), which is the `main` a round merges. Either
+   * holding `ciBase` will do. Anything else fails every read against it, with nothing diffed. An older `main` with
+   * only direct commits (no merge) between it and the branch's still passes.
+   *
+   * Open for PR 2c: step 7's own merge of a newer `main` (above the round's base) is not yet accepted by the gate, whose
+   * commits over the base must hold no merge. PR 2c decides how the gate treats it, for instance by exempting a merge
+   * that passes round.ts `checkRunnerMerge`, and then passes that merge's `main` here.
+   */
+  ciBase?: string;
   deps: GateDeps;
 };
 
@@ -284,10 +314,32 @@ export const MESSAGE_CHECK = "each message is plain text, as its object holds it
 export const PATH_CHECK = "no path a checkout would read as another, or the gate can't read as git holds it";
 /** The per-file cap's check name (size.ts fileCapProblem, SMD-4967). */
 export const FILE_CHECK = "no file over 1 MB but the base's own, grown within its bound";
-/** The host-path check's name (SMD-5199): run.ts records its detail, where each path was, for the person the run goes to. */
-export const HOST_PATH_CHECK = "no path of this host's in the commits or messages";
+/** The host-path check's name (SMD-5199, its names since SMD-5270): run.ts records its detail, where each path or name was, for the person the run goes to. */
+export const HOST_PATH_CHECK = "no path or name of this host's in the commits or messages";
 /** The most places the host-path check's detail names; the rest are counted. */
 export const HOST_PATH_PLACES = 10;
+
+/**
+ * A ticket's change record, as changes/README.md names one (SMD-5295): `changes/smd-<n>.md`, or one pull request's of
+ * several, `changes/smd-<n>-<piece>.md`. The number is the ticket's, read as record.ts `branchFor` reads it for the
+ * branch's name, and without a leading zero, as a fragment's name writes it. `check` is the gate's check's name, which
+ * holds the record's path: the run's record keeps a failed check by its name alone, so the name says what was looked
+ * for. It holds no `<`, since the ticket's comment shows the names as Markdown, which can drop `<piece>` as a tag, and
+ * fits in 80 characters, where the comment's line for the gate on `main` cuts each name (live.ts; review pass 1).
+ */
+export function fragmentFor(identifier: string): { number: number; path: string; piecePath: string; check: string } {
+  const number = Number(/(\d+)\s*$/.exec(identifier)?.[1] ?? "0");
+  const path = `changes/smd-${number}.md`;
+  const piecePath = `changes/smd-${number}-<piece>.md`;
+  return { number, path, piecePath, check: `the branch adds or edits ${path} or a piece's record` };
+}
+
+/** Whether a path is a change record of the ticket numbered `number`: a name changes-index.ts `FRAGMENT` takes, directly in `changes/`, for that number. */
+export function isFragmentOf(path: string, number: number): boolean {
+  const m = /^changes\/([^/]+)$/.exec(path);
+  const named = m ? FRAGMENT.exec(m[1]) : null;
+  return named !== null && Number(named[1]) === number;
+}
 
 const ok = (name: string, detail = ""): Check => ({ name, pass: true, detail });
 const bad = (name: string, detail: string): Check => ({ name, pass: false, detail });
@@ -439,7 +491,10 @@ export function checkDiff(input: GateInput, commits: CommitInfo[]): { checks: Ch
   else for (const n of baseTree.keys()) note(n);
   // The files the base's checks load, for the PR body's line: a base check that can't be read is a failed read, since
   // the gate names no set it could not read whole.
-  const ciSet = baseTree === null ? { files: new Set<string>(), unread: [] } : ciCheckSet(deps.git, input.bareRepo, baseTree);
+  const main = input.ciBase === undefined ? null : againstMain(input, input.ciBase);
+  if (main !== null) unread.push(...main.unread);
+  const setTree = main === null ? baseTree : main.tree;
+  const ciSet = setTree === null ? { files: new Set<string>(), unread: [] } : ciCheckSet(deps.git, input.bareRepo, setTree);
   unread.push(...ciSet.unread);
   const names = deps.git(["-C", input.bareRepo, "ls-tree", "-r", "-z", "--name-only", "--full-tree", branch]);
   if (names.code !== 0) unread.push(`the names in ${shown(branch, 12)}: ${shown(names.stderr)}`);
@@ -524,14 +579,122 @@ export function checkDiff(input: GateInput, commits: CommitInfo[]): { checks: Ch
   const bytes = Buffer.byteLength(diff.stdout);
   checks.push(bytes <= input.sizeCapBytes ? ok("diff under the size cap", `${bytes} ≤ ${input.sizeCapBytes} bytes`) : bad("diff under the size cap", `${bytes} > ${input.sizeCapBytes} bytes`));
   checks.push(verdict("no binary file in the diff"));
+  // A round's record is on the branch's net change against main (the maintainer's call, 2026-12-17).
+  const netNamed = main === null ? net : main.net;
+  checks.push(checkFragment(input.ticket.identifier, netNamed));
   // The files CI runs as a check or within one, for the PR body's line: a check by its name, or a file of the base's
   // set, its extra entries among them. Those the base holds come first (changed or deleted), then those the branch
   // adds, each in name order: the body shows the first 50 (publish.ts), and a branch can add any number of
   // `scripts/check-*.ts`, which would otherwise sort above `scripts/fragments.ts` and push it under "and N more".
   const inCi = (path: string): boolean => CI_CHECK_FILE.test(path) || ciSet.files.has(path);
-  const namedOf = (added: boolean): string[] => [...new Set(net.filter((e) => (e.status === "A") === added).flatMap((e) => (e.path2 ? [e.path, e.path2] : [e.path])).filter(inCi))].sort();
+  const namedOf = (added: boolean): string[] => [...new Set(netNamed.filter((e) => (e.status === "A") === added).flatMap((e) => (e.path2 ? [e.path, e.path2] : [e.path])).filter(inCi))].sort();
   const ciCheckFiles = [...namedOf(false), ...namedOf(true)];
   return { checks, ciCheckFiles };
+}
+
+/**
+ * A rework round's reads against `main` (`GateInput.ciBase`, SMD-5327 PR 2b): `main`'s tree, for the CI-check set, and
+ * the branch's net change against it, for the change record and the PR body's line; and what couldn't be read, which
+ * fails the gate's reads as any other read does. `ciBase` must be a full commit id and in the branch's history (the
+ * round merged it): one that isn't is a read that failed, never a diff against whatever it names, since a change
+ * against a commit off the branch's history would name files the branch never touched and could hold a record the
+ * branch doesn't (review pass 1). It must be in `main` too, as the bare repository holds it: a commit of the branch's
+ * own would pass every other check and drop from the line a check the first run added (review pass 5). That is
+ * GITHUB_MAIN_REF, GitHub's `main` as the runner last fetched it, or else `refs/heads/main`, the main checkout's
+ * `origin/main`, which can lag GitHub's (review pass 6); a ref missing (read by its exact name, review pass 8) or a
+ * symbolic ref at its name (review pass 7) fails its alternative, and both failing is a read that failed. Nothing the
+ * branch holds above it may bring in a newer one (`newerMainIn`, review pass 4).
+ */
+function againstMain(input: GateInput, ciBase: string): { tree: Tree | null; net: DiffEntry[]; unread: string[] } {
+  if (!OBJECT_ID.test(ciBase)) return { tree: null, net: [], unread: [`main's commit ${JSON.stringify(shown(ciBase, 80))}: not a full commit id`] };
+  const unread: string[] = [];
+  const list = input.deps.git(["-C", input.bareRepo, "ls-tree", "-r", "-l", "-z", "--full-tree", ciBase]);
+  const parsed = list.code === 0 ? parseTree(list.stdout) : null;
+  const tree = parsed instanceof Map ? parsed : null;
+  if (tree === null) unread.push(`main's names in ${shown(ciBase, 12)}: ${parsed === "unparsed" ? "an entry the gate couldn't parse" : parsed === "twins" ? "two paths that read as one name" : shown(list.stderr)}`);
+  // exit 0: main is in the branch's history; 1: it isn't; anything else: git failing. Only 0 reads the change.
+  const anc = input.deps.git(["-C", input.bareRepo, "merge-base", "--is-ancestor", ciBase, input.branch]);
+  if (anc.code !== 0) {
+    unread.push(anc.code === 1 ? `the branch's change against main ${shown(ciBase, 12)}: main is not in the branch's history, so the round didn't merge it` : `whether main ${shown(ciBase, 12)} is in the branch's history: ${shown(anc.stderr) || `exit ${anc.code}`}`);
+    return { tree, net: [], unread };
+  }
+  // It must be main's (review pass 5): the round's own merge, or any commit of the branch, is in the branch's history
+  // with no merge above it, and would read the first run's changes as main's. Main is GitHub's as the runner last
+  // fetched it (GITHUB_MAIN_REF), or the bare repository's `refs/heads/main`, which ensureBareRepo copies every run from
+  // the main checkout's origin/main and which can lag GitHub's (review pass 6). The sweep keeps both (live-run.ts
+  // BARE_REFS_KEPT). Exit 0: in it; 1: not; anything else: that alternative fails too. The
+  // runner writes neither as a symbolic ref, and one planted there would steer the read to any ref it names, the
+  // round's own branch among them (review pass 7): `symbolic-ref -q` must exit 1, and the ancestry is read against the
+  // commit id the ref resolves to, never the name. That id is read by the ref's exact name (`show-ref --verify`), never
+  // `rev-parse`'s, which would take `refs/heads/<ref>` for a missing ref (review pass 8), then peeled to a commit.
+  const inRef = (ref: string): { ok: boolean; said: string } => {
+    const sym = input.deps.git(["-C", input.bareRepo, "symbolic-ref", "-q", ref]);
+    if (sym.code === 0) return { ok: false, said: `${ref} is a symbolic ref (to ${shown(sym.stdout.trim(), 80)}), which the runner never writes` };
+    if (sym.code !== 1) return { ok: false, said: `${ref} unread: ${shown(sym.stderr) || `exit ${sym.code}`}` };
+    const exact = input.deps.git(["-C", input.bareRepo, "show-ref", "--verify", "--hash", ref]);
+    const held = exact.stdout.trim();
+    if (exact.code !== 0 || !OBJECT_ID.test(held)) return { ok: false, said: `${ref} unread: ${shown(exact.stderr) || `exit ${exact.code}`}` };
+    const at = input.deps.git(["-C", input.bareRepo, "rev-parse", "--verify", "--end-of-options", `${held}^{commit}`]);
+    const id = at.stdout.trim();
+    if (at.code !== 0 || !OBJECT_ID.test(id)) return { ok: false, said: `${ref} unread: ${shown(at.stderr) || `exit ${at.code}`}` };
+    const r = input.deps.git(["-C", input.bareRepo, "merge-base", "--is-ancestor", ciBase, id]);
+    return { ok: r.code === 0, said: r.code === 1 ? `not in ${ref}` : `${ref} unread: ${shown(r.stderr) || `exit ${r.code}`}` };
+  };
+  const onGitHub = inRef(GITHUB_MAIN_REF);
+  const onMain = onGitHub.ok ? onGitHub : inRef("refs/heads/main");
+  if (!onMain.ok) {
+    unread.push(`main ${shown(ciBase, 12)} is in neither main the bare repository holds (${onGitHub.said}; ${onMain.said}), so it is no main the round merged: the round's own merge or a commit of the branch would read the branch's changes as main's`);
+    return { tree, net: [], unread };
+  }
+  // A main older than one the branch brought in reads nothing against it (review pass 4).
+  const newer = newerMainIn(input, ciBase);
+  if (newer !== null) return { tree, net: [], unread: [...unread, newer] };
+  const diff = input.deps.git(["-C", input.bareRepo, "diff", "-z", "--no-ext-diff", "--no-textconv", "--name-status", "--no-renames", ciBase, input.branch]);
+  if (diff.code !== 0) unread.push(`the branch's change against main ${shown(ciBase, 12)}: ${shown(diff.stderr)}`);
+  return { tree, net: diff.code === 0 ? parseNameStatus(diff.stdout) : [], unread };
+}
+
+/**
+ * Why the branch's history above `ciBase` brings in more than `ciBase` holds, or null when it doesn't (SMD-5327 PR 2b
+ * review pass 4, the gate checking itself where pass 3 took a merge from its caller): every merge in
+ * `ciBase..branch` has two parents, the second an ancestor of `ciBase`. The runner's merges take the head first and
+ * `main` second (round.ts `mergeMain`), so an older `main` beneath a merge that brought in a newer one is refused, where
+ * it would read that newer `main`'s own changes as the branch's; so is a merge with `main` as its first parent, or of
+ * three parents or more, which the runner never makes. `main`'s own merges (its pull requests) above an older `main`
+ * are refused alike, their second parents not in it. What this can't see is an older `main` whose commits up to the
+ * branch's are no merge at all (commits made on `main` directly): it would pass. Any read that fails is a reason too,
+ * and so is a listing past size.ts's bounds (more than COMMITS_CAP merges, or LISTING_CAP bytes; review pass 5).
+ */
+function newerMainIn(input: GateInput, ciBase: string): string | null {
+  const git = input.deps.git;
+  // Bounded as size.ts bounds the branch's own commit listing (review pass 5): a cut listing is a read that failed.
+  const listed = git(["-C", input.bareRepo, "rev-list", "--merges", "--parents", `--max-count=${COMMITS_CAP + 1}`, "--end-of-options", `${ciBase}..${input.branch}`], { maxBytes: LISTING_CAP });
+  if (listed.overflow) return `the merges in the branch's history above main ${shown(ciBase, 12)}: the listing ran past ${LISTING_CAP} bytes, so it was cut`;
+  if (listed.code !== 0) return `the merges in the branch's history above main ${shown(ciBase, 12)}: ${shown(listed.stderr) || `exit ${listed.code}`}`;
+  const lines = listed.stdout.split("\n").filter((l) => l !== "");
+  if (lines.length > COMMITS_CAP) return `the merges in the branch's history above main ${shown(ciBase, 12)}: more than ${COMMITS_CAP}, past what the gate reads`;
+  for (const line of lines) {
+    // `rev-list --parents` names each commit, then its parents.
+    const [id, ...parents] = line.split(" ");
+    if (![id, ...parents].every((x) => OBJECT_ID.test(x)) || parents.length < 2) return `the merges in the branch's history above main ${shown(ciBase, 12)}: a line the gate couldn't read (${shown(line, 80)})`;
+    if (parents.length > 2) return `the merge ${shown(id, 12)} above main ${shown(ciBase, 12)} has ${parents.length} parents, where the runner's merges have two`;
+    const inMain = git(["-C", input.bareRepo, "merge-base", "--is-ancestor", parents[1], ciBase]);
+    if (inMain.code === 1) return `the merge ${shown(id, 12)} above main ${shown(ciBase, 12)} brings in ${shown(parents[1], 12)}, which that main doesn't hold: it is not the newest main the branch brought in, and an older main would read main's own changes as the branch's`;
+    if (inMain.code !== 0) return `whether main ${shown(ciBase, 12)} holds what the merge ${shown(id, 12)} brings in: ${shown(inMain.stderr) || `exit ${inMain.code}`}`;
+  }
+  return null;
+}
+
+/**
+ * The change-record check (SMD-5295): the branch's net change over the base adds or edits its ticket's fragment
+ * (fragmentFor, isFragmentOf), as MAINTAINING.md asks of every pull request. A deleted one, or one the branch adds and
+ * later removes, is not there to publish. Only the name is read: whether the fragment is well formed is CI's (the
+ * consistency checker's checks 15 and 16, on the PR), and whether it says what the diff does is the review's.
+ */
+export function checkFragment(identifier: string, net: DiffEntry[]): Check {
+  const want = fragmentFor(identifier);
+  const found = net.filter((e) => (e.status === "A" || e.status === "M") && isFragmentOf(e.path, want.number)).map((e) => e.path);
+  return found.length > 0 ? ok(want.check, found.join(", ")) : bad(want.check, `the branch adds or edits neither ${want.path} nor a piece's ${want.piecePath}`);
 }
 
 /** One commit as a push publishes it: its hash, its added lines and the lines naming its files, and its whole object. */
@@ -574,34 +737,54 @@ export function checkSecrets(input: GateInput, commits: CommitInfo[], read = rea
 }
 
 /**
+ * This host's names a commit could add (SMD-5270): those the base doesn't already hold as a word of its own, in any
+ * case, in its files' text. One the base holds is public already, and refusing it would refuse an edit near it, as the
+ * user name would be (run.ts `RunDeps.hostUser`); a name of an ordinary word, which ordinary text holds, is left to
+ * the PR body's scrub. Held only inside longer words (`ian` in `median`) is not held: the commit check finds the name
+ * where no letter or digit adjoins it (text.ts hostNameIn), so the base is searched for whole words too (`-w`; review
+ * pass 1). A name the base's search couldn't answer for is looked for.
+ */
+export function hostNamesToFind(input: GateInput): string[] {
+  return input.hostNames.filter((n) => input.deps.git(["-C", input.bareRepo, "grep", "-q", "-I", "-i", "-w", "-F", "-e", n, input.base, "--"]).code !== 0);
+}
+
+/**
  * The host-path check (SMD-5199): no commit's object (its message and header) or added lines, its files' names among
- * them, holds one of this host's own paths. The runner can't rewrite a commit without changing what the gate passed,
- * so a path there fails the gate, as a secret does, where the PR body's are replaced (publish.ts). The detail says
- * where each was, the commit and its message or the file of the line, with the path's placeholder and never the path:
- * a file's name is shown with the host's paths in it replaced. A commit the gate couldn't read fails the secret check,
- * not this one, so this one's detail names only paths found.
+ * them, holds one of this host's own paths, or one of its names the base doesn't (hostNamesToFind, SMD-5270). The
+ * runner can't rewrite a commit without changing what the gate passed, so a path or name there fails the gate, as a
+ * secret does, where the PR body's are replaced (publish.ts). The detail says where each was, the commit and its
+ * message or the file of the line, with the path's placeholder or `<host>` and never the path or the name: a file's
+ * name is shown with the host's paths and names in it replaced. A commit the gate couldn't read fails the secret
+ * check, not this one, so this one's detail names only paths and names found.
  */
 export function checkHostPaths(input: GateInput, commits: CommitInfo[], read = readCommitTexts(input, commits)): Check {
+  const names = hostNamesToFind(input);
+  const found = (text: string): string[] => [...hostPathsIn(text, input.hostPaths), ...(hostNameIn(text, names) ? ["<host>"] : [])];
   const places: string[] = [];
   for (const t of read.texts) {
     const at = t.hash.slice(0, 8);
-    const inObject = hostPathsIn(t.object, input.hostPaths);
+    const inObject = found(t.object);
     if (inObject.length > 0) places.push(`${at}'s message (${inObject.join(", ")})`);
-    // The commit's lines read whole first: only a commit holding a path is read line by line for where.
-    if (hostPathsIn(t.added.join("\n"), input.hostPaths).length === 0) continue;
+    // The lines as the file holds them, git's `+` taken off, so a name a file wraps across two lines (the computer name's
+    // words) is found in its lines joined (review pass 2). The commit's lines read whole first: only a commit holding a
+    // path or name is read by file for where.
+    const plain = (line: string): string => (line.startsWith("+") ? line.slice(1) : line);
+    if (found(t.added.map(plain).join("\n")).length === 0) continue;
     // The added lines by file: a `diff --git` line starts each file's, and is itself the file's name, as is its `+++`.
     let file = "";
-    const byFile = new Map<string, Set<string>>();
+    const byFile = new Map<string, string[]>();
     for (const line of t.added) {
       // `a/<name> b/<name>` is the one name, shown once; a name git quoted, or two that differ, are shown as git gave them.
       if (line.startsWith("diff --git ")) file = line.slice("diff --git ".length).replace(/^a\/(.*) b\/\1$/, "$1");
-      for (const w of hostPathsIn(line, input.hostPaths)) {
-        const s = byFile.get(file) ?? new Set<string>();
-        s.add(w);
-        byFile.set(file, s);
-      }
+      const lines = byFile.get(file) ?? [];
+      lines.push(plain(line));
+      byFile.set(file, lines);
     }
-    for (const [f, ws] of byFile) places.push(`${at}, ${shown(scrubHost(f, input.hostPaths), 120)} (${[...ws].join(", ")})`);
+    for (const [f, lines] of byFile) {
+      // A path is looked for line by line, as it can't span one; a name in the file's lines joined.
+      const ws = new Set([...lines.flatMap((l) => hostPathsIn(l, input.hostPaths)), ...(hostNameIn(lines.join("\n"), names) ? ["<host>"] : [])]);
+      if (ws.size > 0) places.push(`${at}, ${shown(scrubHostName(scrubHost(f, input.hostPaths), names), 120)} (${[...ws].join(", ")})`);
+    }
   }
   if (places.length === 0) return ok(HOST_PATH_CHECK);
   const more = places.length - HOST_PATH_PLACES;

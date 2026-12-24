@@ -46,7 +46,7 @@ import { resolveEmbedConfig, type EmbedEnv } from "../server-portable/embed.ts";
 import { callsMadeBy, callsOf, extractEntities, extractionKey, type Coverage, type Extraction, type ExtractWindowing } from "../server-portable/entities.ts";
 import { estimateTokens, EXTRACT_OVERLAP_RATIO } from "../server-portable/chunk.ts";
 import { requireDatabaseUrl, resetSchema } from "../db/test-support.ts";
-import { EXTRACT_MAX_WINDOWS } from "../db/config.mjs";
+import { EXTRACT_MAX_WINDOWS } from "../db/extract-config.mjs";
 
 loadEnv();
 const URL_ = requireDatabaseUrl("eval-extract-windows.ts");

@@ -7,15 +7,15 @@
 // says nothing: a role without the priority grant group fails the first write
 // (42501), which would end the record's transaction and the run with it
 // (review pass 2). So the tables the group grants are asked, read from
-// config.mjs's own definition of the group, so the two cannot drift.
+// grants.mjs's own definition of the group, so the two cannot drift.
 
 import type { SQL } from "bun";
-import { ROLE_GRANTS } from "./config.mjs";
+import { ROLE_GRANTS } from "./grants.mjs";
 
 /** 116's two writers, by signature. */
 const PRIORITY_WRITERS = ["assert_priority(text, text, integer, timestamptz, timestamptz, text, text, text, boolean, jsonb)", "clear_priority(text, text, jsonb)"] as const;
 
-/** The priority grant group's privileges, table by table, as config.mjs grants them. */
+/** The priority grant group's privileges, table by table, as grants.mjs grants them. */
 const GROUP = ROLE_GRANTS.priority as readonly { table: string; privileges: readonly string[] }[];
 
 /**

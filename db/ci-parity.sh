@@ -4,8 +4,9 @@
 # Postgres; beside them, all from the start, test-live.ts's six shards, each on
 # a Postgres of its own as CI's db-live cells are (SMD-3688), test-upgrade
 # beside test-preflight's first shard on a Postgres of their own and its rest
-# shard on one of its own as CI's are (SMD-4717), test-schema's two widths in a
-# lane of their own (SMD-3715), and in two more by default
+# shard on one of its own as CI's are (SMD-4717), test-replay and test-schema's
+# two widths in a lane of their own, on a Postgres of its own (SMD-3715,
+# SMD-5549), and in two more by default
 # (OB1_PARITY_FREE_WORKERS sets 1 to 9) the suites and self-checks that need no
 # database and every directory's typecheck, each row taken by whichever reaches
 # it first (SMD-1932, SMD-1870, SMD-2903, SMD-3638, SMD-4440).
@@ -22,10 +23,10 @@
 # rest as its child: a signal sent to it reaches the run's main as a TERM, and
 # one killed with kill -9 leaves its run going, which the next run waits for
 # (parity-lock.sh's header). A lane run by hand (--live, --pair,
-# --preflight-rest) takes no lock. OB1_PARITY_LOCK=off runs at once, as
-# before, and its summary says it ran unlocked. The summary prints the load
-# average at the start and the end, so a flake report carries the load it ran
-# under.
+# --preflight-rest, --schema) takes no lock. OB1_PARITY_LOCK=off runs at
+# once, as before, and its summary says it ran unlocked. The summary prints the
+# load average at the start and the end, so a flake report carries the load it
+# ran under.
 #
 # This exists because running the suites individually cannot catch a whole class
 # of bug. `with-postgres.sh` starts a fresh container per invocation, so state one
@@ -387,17 +388,27 @@ typecheck() {
   fi
 }
 
-# The schema lane (SMD-3715): the schema on PGlite, at the default width and
-# at 768, each as CI's db-schema job runs it. They were the database-free
-# lane's longest rows, and that lane set a run's length; apart, this lane
-# ends inside the longest test-live shard. The widths stay one after the other:
-# a lane more is more load on every lane's timing rows, and the run would end
-# no sooner. Like each database-free worker's below, its FAILED is its own.
-# schema_rows NOWFILE: at_row's file.
+# The schema lane (SMD-3715): the replay gate, then the schema suite at the
+# default width and at 768, as CI's replay-gate and db-schema jobs run them, on
+# a Postgres of its own (SMD-5549; on PGlite, in this lane with no database,
+# until then). A role is a server's, and each run creates and drops its own,
+# so the three run one after another where CI gives each width a server. The
+# widths had been the database-free lane's longest rows, and that lane set a
+# run's length; apart, this lane ends inside the longest test-live shard. Not
+# CI's: a row that dies before its end (an uncaught throw, its time limit)
+# leaves the roles its sections made, and the rows after it on this server are
+# refused at suite-database.ts's guard, saying so, before they run. The script
+# runs itself again under with-postgres.sh with --schema, as the pair lane
+# does. schema_rows NOWFILE: at_row's file.
 schema_rows() {
   FAILED=0 NOW_FILE="$1" LAST_ROW=''
-  nodb db                 test-schema.ts
-  OB1_EMBEDDING_DIM=768 OB1_EMBEDDING_MODEL=nomic-embed-text nodb db test-schema.ts
+  BASE_ENV=$(env | LC_ALL=C sort)
+  run db                 test-replay.ts
+  ran_row "db/test-replay.ts"
+  run db                 test-schema.ts
+  ran_row "db/test-schema.ts"
+  OB1_EMBEDDING_DIM=768 OB1_EMBEDDING_MODEL=nomic-embed-text run db test-schema.ts
+  ran_row "OB1_EMBEDDING_DIM=768 OB1_EMBEDDING_MODEL=nomic-embed-text db/test-schema.ts"
   at_row ''
   return "$FAILED"
 }
@@ -432,6 +443,7 @@ free_rows() {
   nodb .                 recipes/session-capture-hook/test-session-capture.mjs
   nodb server-portable    test-server.ts
   nodb .                 deploy/test-canary-upgrade.ts
+  nodb .                 deploy/operator-key.ts --self-check
   nodb mcp-server         test-mcp.ts
   nodb server-portable    test-thoughts.ts
   nodb db                 test-connect.ts
@@ -443,6 +455,7 @@ free_rows() {
   nodb deploy/orchestration   runner.ts --self-check
   nodb .                 scripts/agent-runner/gate-check.ts --self-check
   nodb .                 scripts/check-consistency.ts
+  nodb .                 scripts/check-migration-edits.ts
   nodb db                 test-coordinator.ts
   typecheck server-portable
   nodb .                 scripts/agent-runner/probes.ts --self-check
@@ -460,13 +473,14 @@ free_rows() {
   nodb jev                test-jev.ts
   nodb db                 test-cli.ts
   typecheck scripts
+  nodb .                 scripts/check-unused.ts
+  nodb .                 scripts/check-copies.ts
   nodb .                 deploy/forwarder.ts --self-check
   nodb .                 scripts/agent-runner/bundle-check.ts --self-check
   nodb rest-client        test-client.ts
   nodb deploy/auth        target.ts --self-check
   nodb integrations       test-auth.ts
   nodb db                 bench-brains.ts --self-check
-  nodb db                 test-replay.ts
   nodb db                 test-brain-compare.ts
   nodb db                 test-worker-bootstrap.ts
   typecheck jev
@@ -478,9 +492,14 @@ free_rows() {
   nodb .                 deploy/federated/federated.ts --self-check
   nodb .                 scripts/ci-step-times.ts --self-check
   nodb .                 scripts/suite-sections.ts --self-check
+  nodb .                 scripts/assemble-release.ts --self-check
   nodb .                 scripts/agent-runner/dry-run.ts --self-check
+  nodb .                 scripts/agent-runner/start-flags-check.ts --self-check
+  nodb .                 scripts/agent-runner/install-packages-check.ts --self-check
+  nodb .                 scripts/agent-runner/run-machine-check.ts --self-check
   nodb .                 scripts/agent-runner/brief-check.ts --self-check
   nodb .                 scripts/agent-runner/claims-check.ts --self-check
+  nodb .                 scripts/agent-runner/text-provenance-check.ts --self-check
   nodb .                 scripts/agent-runner/board-check.ts --self-check
   nodb .                 scripts/agent-runner/live-check.ts --self-check
   nodb .                 scripts/agent-runner/publish-check.ts --self-check
@@ -489,10 +508,17 @@ free_rows() {
   nodb .                 scripts/agent-runner/gates-check.ts --self-check
   nodb .                 scripts/agent-runner/tick-check.ts --self-check
   nodb .                 scripts/agent-runner/schedule-check.ts --self-check
+  nodb .                 scripts/agent-runner/report-check.ts --self-check
+  nodb .                 scripts/agent-runner/reading-check.ts --self-check
+  nodb .                 scripts/agent-runner/rework-check.ts --self-check
+  nodb .                 scripts/agent-runner/round-check.ts --self-check
+  nodb .                 scripts/agent-runner/feedback-html-check.ts --self-check
+  nodb .                 scripts/agent-runner/approve.ts --self-check
   nodb .                 .github/ci/test-counts-page.ts --self-check
   nodb .                 deploy/test-forwarding-sh.ts
   nodb server-portable    test-auth.ts
   nodb server-portable    test-jobs.ts
+  nodb evals              eval-lib.ts --self-check
   nodb evals              eval-thought-kinds.ts --self-check
   nodb evals              eval-calibration.ts --self-check
   nodb evals              eval-write-path.ts --self-check
@@ -514,6 +540,7 @@ free_rows() {
   nodb evals              compaction-census.ts --self-check
   nodb deploy/orchestration   provision.ts --self-check
   nodb evals              eval-orchestration.ts --self-check
+  nodb evals              n8n-round-trip.ts --self-check
   nodb evals              eval-auth.ts --self-check
   nodb deploy/auth        store.ts --self-check
   nodb deploy/auth        limits.ts --self-check
@@ -768,7 +795,7 @@ start_lanes() {
   local shard w
   LANES=$(mktemp -d "$PARITY_TMP/ci-parity-lanes.XXXXXX")
   LANES_AT=$SECONDS
-  echo "  … the other lanes write to $LANES: live-<shard>.out each test-live shard's row, pair.out test-upgrade's and test-preflight's first shard's (pair-first.out that shard's as it runs), preflight-rest.out test-preflight's rest shard's, schema.out test-schema's, free-<n>.out the rows each database-free worker took; each lane's .status its exit status once it ends"
+  echo "  … the other lanes write to $LANES: live-<shard>.out each test-live shard's row, pair.out test-upgrade's and test-preflight's first shard's (pair-first.out that shard's as it runs), preflight-rest.out test-preflight's rest shard's, schema.out test-replay's and test-schema's, free-<n>.out the rows each database-free worker took; each lane's .status its exit status once it ends"
   for shard in $LIVE_SHARDS; do
     lane "$LANES" "live-$shard" "$ROOT/db/with-postgres.sh" "$ROOT/db/${0##*/}" --live "$shard" "$LANES/live-$shard.now"
     LIVE_PIDS="$LIVE_PIDS $!" LANE_NAMES="$LANE_NAMES $!:live-$shard"
@@ -777,7 +804,7 @@ start_lanes() {
   PAIR_PID=$! LANE_NAMES="$LANE_NAMES $!:pair"
   lane "$LANES" preflight-rest "$ROOT/db/with-postgres.sh" "$ROOT/db/${0##*/}" --preflight-rest "$LANES/preflight-rest.now"
   REST_PID=$! LANE_NAMES="$LANE_NAMES $!:preflight-rest"
-  lane "$LANES" schema schema_rows "$LANES/schema.now"
+  lane "$LANES" schema "$ROOT/db/with-postgres.sh" "$ROOT/db/${0##*/}" --schema "$LANES/schema.now"
   SCHEMA_PID=$! LANE_NAMES="$LANE_NAMES $!:schema"
   mkdir "$LANES/free-claims"
   for w in $FREE_IDS; do
@@ -939,8 +966,8 @@ main() {
 
   # Every other lane starts now, beside this one (SMD-3688): the six test-live
   # shards (live_rows), test-upgrade beside test-preflight's first shard
-  # (pair_rows), its rest shard (rest_rows), test-schema (schema_rows) and the
-  # database-free rows (free_rows). Until SMD-3639 test-live's rest shard's [2]
+  # (pair_rows), its rest shard (rest_rows), test-replay and test-schema
+  # (schema_rows), and the database-free rows (free_rows). Until SMD-3639 test-live's rest shard's [2]
   # appended a line to the tracked db/migrations/002 for a moment, which the
   # checker (17c hashes the frozen migrations), test-engines, test-schema,
   # test-upgrade and test-preflight read, so they waited for it; it edits a copy
@@ -989,7 +1016,7 @@ main() {
   PAIR_PID=''
   wait_lane "$REST_PID" preflight-rest "test-preflight's rest shard, on a Postgres of its own"
   REST_PID=''
-  wait_lane "$SCHEMA_PID" schema "test-schema at its two widths, on PGlite"
+  wait_lane "$SCHEMA_PID" schema "test-replay and test-schema at its two widths, on a Postgres of its own"
   SCHEMA_PID=''
   local w
   set -- $FREE_PIDS
@@ -1025,6 +1052,9 @@ if [ "${1:-}" = --pair ]; then
 elif [ "${1:-}" = --preflight-rest ]; then
   [ -n "${DATABASE_URL:-}" ] || { echo "ci-parity.sh --preflight-rest runs under with-postgres.sh, as main() starts it" >&2; exit 2; }
   rest_rows "${2:-}"
+elif [ "${1:-}" = --schema ]; then
+  [ -n "${DATABASE_URL:-}" ] || { echo "ci-parity.sh --schema runs under with-postgres.sh, as main() starts it" >&2; exit 2; }
+  schema_rows "${2:-}"
 elif [ "${1:-}" = --live ]; then
   [ -n "${DATABASE_URL:-}" ] || { echo "ci-parity.sh --live runs under with-postgres.sh, as main() starts it" >&2; exit 2; }
   live_rows "${2:-}" "${3:-}"

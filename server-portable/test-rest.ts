@@ -165,7 +165,7 @@ let revokedThrows = false;
 const app = createRestApp({
   core,
   init: () => {},
-  keys: () => ({ MCP_ACCESS_KEYS: `r:read:${hashKey("read-raw")},w:write:${hashKey("write-raw")},c:capture:${hashKey("cap-raw")},f:forward:${hashKey("fwd-raw")}` }),
+  keys: () => ({ MCP_ACCESS_KEYS: `r:read:${hashKey("read-raw")},w:write:${hashKey("write-raw")},c:capture:${hashKey("cap-raw")},f:forward:${hashKey("fwd-raw")},u:run:${hashKey("run-raw")},o:coordinate:${hashKey("coord-raw")}` }),
   resolve: async (p) => { resolvedNames.push(p.name); if (resolveGate) await resolveGate; if (resolveThrows) throw new Error("the registry threw"); return p.scope === "forward" ? carrierIdentity : identity; },
   revoked: async (hashes) => { revokedAsked.push([...hashes]); if (revokedThrows) throw new Error("the registry could not be read"); return hashes.filter((h) => revokedNow.has(h)); },
   track: (run) => run(),
@@ -185,14 +185,17 @@ console.log("\n[5] The authorization ladder: a wrong key 401, a revoked one 401,
   r = await json(await hit("/v1/stats?key=read-raw"));
   assert(r.status === 401, `a key in the query string is no key (${r.status})`);
   // A forwarder key (SMD-2284) is no caller's: alone in a caller's slot it is
-  // refused, whatever it asks for, and the operation never runs.
+  // refused, whatever it asks for, and the operation never runs. So are the run
+  // path's two keys, which nothing reads yet (SMD-5499).
   calls.length = 0;
-  for (const [path, init] of [["/v1/stats", {}], ["/v1/whoami", {}], ["/v1/thoughts", { method: "POST", body: JSON.stringify({ content: "x" }) }]] as const) {
-    r = await json(await hit(path, { key: "fwd-raw", ...init }));
-    assert(r.status === 401 && r.body.code === "UNAUTHORIZED", `a forwarder key alone → 401 UNAUTHORIZED at ${"method" in init ? "POST " : "GET "}${path} (${r.status} ${r.body.code})`);
+  for (const [what, key] of [["a forwarder key", "fwd-raw"], ["a run key", "run-raw"], ["a coordinate key", "coord-raw"]] as const) {
+    for (const [path, init] of [["/v1/stats", {}], ["/v1/whoami", {}], ["/v1/thoughts", { method: "POST", body: JSON.stringify({ content: "x" }) }]] as const) {
+      r = await json(await hit(path, { key, ...init }));
+      assert(r.status === 401 && r.body.code === "UNAUTHORIZED", `${what} alone → 401 UNAUTHORIZED at ${"method" in init ? "POST " : "GET "}${path} (${r.status} ${r.body.code})`);
+    }
   }
   assert(calls.length === 0, `…and no operation ran (${calls.length})`);
-  // In a caller's slot beside a caller's key, it is passed over, not taken for the caller.
+  // In a caller's slot beside a caller's key, a forwarder key is passed over, not taken for the caller.
   const beside = await json(await app.fetch(new Request("http://api/v1/whoami", { headers: { "x-brain-key": "fwd-raw", authorization: "Bearer read-raw" } })));
   assert(beside.status === 200 && beside.body.name === "r" && beside.body.scope === "read", `a forwarder key beside a read key: the read key is the caller (${beside.status} ${JSON.stringify(beside.body).slice(0, 60)})`);
   r = await json(await hit("/v1/stats", { key: "read-raw" }));
@@ -284,7 +287,7 @@ console.log("\n[5b] Forwarded: a caller's key beside the forwarder slot — the 
   calls.length = 0;
   resolvedNames.length = 0;
   for (const [caller, path, init] of [["read-raw", "/v1/stats", {}], ["write-raw", "/v1/thoughts", { method: "POST", body: JSON.stringify({ content: "x" }) }], ["cap-raw", "/v1/thoughts", { method: "POST", body: JSON.stringify({ content: "x" }) }]] as const) {
-    for (const [label, carrier] of [["a read key", "read-raw"], ["a write key", "write-raw"], ["an unknown key", "nope"], ["an empty value", ""], ["the caller's own key", caller]] as const) {
+    for (const [label, carrier] of [["a read key", "read-raw"], ["a write key", "write-raw"], ["a run key", "run-raw"], ["a coordinate key", "coord-raw"], ["an unknown key", "nope"], ["an empty value", ""], ["the caller's own key", caller]] as const) {
       const x = await fwd(path, caller, carrier, init);
       const b = await json(x);
       assert(b.status === 401 && b.body.code === "UNAUTHORIZED" && b.body.credential === "forwarder" && x.headers.get("www-authenticate") === "Bearer",
@@ -358,10 +361,12 @@ console.log("\n[5b2] Whether callers still stand (SMD-4493): the forwarder's own
     { name: "gone-and-revoked", digest: GONE2 },
     { name: "oauth-like", digest: GONE },
     { name: " r ", digest: R },
+    { name: "u", digest: hashKey("run-raw") },
+    { name: "o", digest: hashKey("coord-raw") },
   ];
   let r = await json(await ask({ callers: asked }));
-  assert(r.status === 200 && same(standings(r.body).map((c) => c.standing), ["stands", "stands", "revoked", "unknown", "stands", "revoked", "unknown", "stands", "revoked", "unknown", "stands"]),
-    `a listed key stands, under the name it had too (a rename keeps the digest); a digest the registry revoked is revoked; a key's digest in no line is unknown; a token caller is in no key list and stands, or is revoked; a forwarder's digest is no caller's; a capture key stands as a read or a write key does; a revoked key whose line has gone too is revoked, the registry's word first; and a key whose name only begins like a token caller's, with no colon, is a key (${r.status} ${JSON.stringify(standings(r.body).map((c) => c.standing))})`);
+  assert(r.status === 200 && same(standings(r.body).map((c) => c.standing), ["stands", "stands", "revoked", "unknown", "stands", "revoked", "unknown", "stands", "revoked", "unknown", "stands", "unknown", "unknown"]),
+    `a listed key stands, under the name it had too (a rename keeps the digest); a digest the registry revoked is revoked; a key's digest in no line is unknown; a token caller is in no key list and stands, or is revoked; a forwarder's digest, a run key's and a coordinate key's are no caller's (SMD-5499); a capture key stands as a read or a write key does; a revoked key whose line has gone too is revoked, the registry's word first; and a key whose name only begins like a token caller's, with no colon, is a key (${r.status} ${JSON.stringify(standings(r.body).map((c) => c.standing))})`);
   assert(same(standings(r.body).map(({ name, digest }) => ({ name, digest })), asked), "…each pair answered as it was asked, in the order asked");
   assert(revokedAsked.length === 1 && same([...revokedAsked[0]].sort(), [...new Set(asked.map((a) => a.digest))].sort()), `…the registry read once, each digest once (${revokedAsked.length} read(s), ${revokedAsked[0]?.length} digests)`);
   assert(same(resolvedNames, ["f"]) && calls.length === 0, `…the forwarder alone looked up, so no caller asked of is registered or stamped, and no operation run (${JSON.stringify(resolvedNames)}, ${calls.length})`);
@@ -549,6 +554,10 @@ console.log("\n[5b2] Whether callers still stand (SMD-4493): the forwarder's own
   assert(r.status === 401 && r.body.code === "UNAUTHORIZED" && r.body.credential === "forwarder" && !("callers" in r.body) && res.headers.get("www-authenticate") === "Bearer", `no forwarder slot → 401 UNAUTHORIZED, credential forwarder, WWW-Authenticate (${JSON.stringify(r.body)})`);
   r = await json(await ask({ callers: asked }, { "x-brain-forwarder": "write-raw" }));
   assert(r.status === 401 && r.body.credential === "forwarder", `a caller's key in the forwarder slot → 401, credential forwarder (${JSON.stringify(r.body)})`);
+  for (const key of ["run-raw", "coord-raw"]) {
+    r = await json(await ask({ callers: asked }, { "x-brain-forwarder": key }));
+    assert(r.status === 401 && r.body.credential === "forwarder" && !("callers" in r.body), `${key === "run-raw" ? "a run" : "a coordinate"} key in the forwarder slot → 401, credential forwarder: no forwarder (SMD-5499) (${JSON.stringify(r.body)})`);
+  }
   for (const [what, headers] of [["a caller's key alone", { "x-brain-key": "write-raw" }], ["a caller's key beside a sound forwarder", { "x-brain-key": "write-raw", "x-brain-forwarder": "fwd-raw" }], ["a caller's key in x-access-key beside one", { "x-access-key": "write-raw", "x-brain-forwarder": "fwd-raw" }], ["a forwarder's key as a caller's", { authorization: "Bearer fwd-raw" }], ["a bearer that is no key of the list", { authorization: "Bearer not-a-key", "x-brain-forwarder": "fwd-raw" }]] as const) {
     r = await json(await ask({ callers: asked }, headers));
     assert(r.status === 403 && r.body.code === "FORBIDDEN" && r.body.needs === "forward" && !("callers" in r.body), `${what} → 403 FORBIDDEN, needs forward: no caller's scope reaches it (${r.status} ${JSON.stringify(r.body)})`);
@@ -622,8 +631,16 @@ console.log("\n[5b2] Whether callers still stand (SMD-4493): the forwarder's own
   const answered = (doc.paths["/v1/callers/standing"]?.post as unknown as { responses?: Record<string, { content?: Record<string, { schema?: { properties?: Record<string, { type?: string; description?: string; items?: { properties?: Record<string, { required?: string[] }> } }> } }> }> })?.responses?.["200"]?.content?.["application/json"]?.schema?.properties;
   assert(answered?.ordersRead?.type === "boolean" && /every order on a name asked of is in this answer/.test(answered.ordersRead.description ?? "") && /says nothing of whether they can be/.test(answered.ordersRead.description ?? "")
       && same(answered?.callers?.items?.properties?.order?.required, ["id", "at", "ageSeconds"])
-      && ((doc.paths["/v1/callers/standing"]?.post as { description?: string } | undefined)?.description ?? "").includes("which the MCP server applies once by its `id`, to the streams that name opened before it (no server holds a stream yet: SMD-4347 turns them on)"),
-    `the document's answer has ordersRead, said as every order on a name asked of being in the answer and no more, and each pair's order by its id, its time and its age; and the route's own words say what the MCP server does with an order, and that no server holds a stream yet (${String(answered?.ordersRead?.type)})`);
+      && ((doc.paths["/v1/callers/standing"]?.post as { description?: string } | undefined)?.description ?? "").includes("which the MCP server applies once by its `id`, to the streams that name opened before it; `ordersRead`")
+      // …nor anywhere else in the document, in the old sentences' own words (review pass 1: the old sentence in
+      // another description passed). Which words has gone back and forth (review passes 2 to 4): wider ones refused
+      // true sentences, "where the operator turns them on" among them; these refuse a true sentence that happens to
+      // hold them (both "holds a stream yet to be acknowledged" and "SMD-4347 turns them on by one constant" are
+      // refused, by name); narrower ones let the old sentence by with one word changed; and no list finds a new
+      // sentence of the same sense. These are the old sentences' own, the ticket's phrase among them; a sentence they
+      // refuse is named in the row, and they are to be changed then.
+      && /[Nn]o (MCP )?servers? holds? [a-z ]{0,20}yet|holds a (listen )?stream yet|SMD-4347 turns them on|until one does, an order is recorded and has nothing to end/.exec(JSON.stringify(doc)) === null,
+    `the document's answer has ordersRead, said as every order on a name asked of being in the answer and no more, and each pair's order by its id, its time and its age; and the route's own words say what the MCP server does with an order, and nowhere in the document are the words of the old sentences that said no server holds a stream, which one does since SMD-4347's last pull request (${JSON.stringify(/[Nn]o (MCP )?servers? holds? [a-z ]{0,20}yet|holds a (listen )?stream yet|SMD-4347 turns them on|until one does, an order is recorded and has nothing to end/.exec(JSON.stringify(doc))?.[0] ?? "none found")}; ${String(answered?.ordersRead?.type)})`);
   revokedNow.clear();
 }
 
@@ -646,7 +663,7 @@ console.log("\n[5c] A keyed /health answers the brain's record on the health sur
     r = await health(key);
     assert(r.status === 200 && same(r.body, record) && calls[0]?.name === "brainInfo" && calls[0]?.principal === ("health" as never), `${key}: the brain's record, read on the health surface (${JSON.stringify(r.body)} via ${calls[0]?.name}(${String(calls[0]?.principal)}))`);
   }
-  for (const [label, key] of [["a capture key", "cap-raw"], ["a wrong key", "nope"], ["a forwarder key alone", "fwd-raw"]] as const) {
+  for (const [label, key] of [["a capture key", "cap-raw"], ["a wrong key", "nope"], ["a forwarder key alone", "fwd-raw"], ["a run key alone", "run-raw"], ["a coordinate key alone", "coord-raw"]] as const) {
     r = await health(key);
     assert(r.status === 200 && same(r.body, live), `${label}: liveness, never a refusal (${JSON.stringify(r.body)})`);
   }

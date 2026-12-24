@@ -80,7 +80,7 @@ $$;
 -- wrote it through Supabase's default privileges).
 -- Grant the role your server connects as instead — from db/:
 --   bun migrate.ts --url postgres://… --grant <role>
--- issues db/config.mjs ROLE_GRANTS' `community` group, which covers this file's
+-- issues db/grants.mjs ROLE_GRANTS' `community` group, which covers this file's
 -- table (SELECT, INSERT, UPDATE, DELETE).
 
 -- ============================================================

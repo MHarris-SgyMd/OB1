@@ -17,8 +17,18 @@
 
 import type { SQL } from "bun";
 import { createHash } from "node:crypto";
-import type { Identity, Ingested } from "./ingest-contract.ts";
+import type { Identity, Ingested, Link } from "./ingest-contract.ts";
 import { structuredRecipe } from "../server-portable/lineage.ts";
+import type { SupportRecordInput } from "../server-portable/support.ts";
+
+/**
+ * A part's support record (SMD-3896 PR 3, docs/support-records.md): a ticket's dated section rests on the ticket's
+ * row alone — derived_from it, in set 1, coverage complete, no recipe (no model wrote the section). Both of a part's
+ * writers send it, the board sync and the importer, after the part's own write and never inside it: record_support
+ * takes the supersession advisory lock before the rows, the reverse of a thought write's order. The same record again
+ * writes nothing.
+ */
+export const partSupport = (parentId: string): SupportRecordInput => ({ entries: [{ source_id: parentId, relation: "derived_from", set: 1 }], coverage: "complete" });
 
 /**
  * A record's identity as migration 139's ledger keeps it (SMD-1723): the
@@ -43,8 +53,8 @@ export async function readForgottenIdentities(sql: SQL, system: string): Promise
   return new Set(rows.map((x) => x.h));
 }
 
-/** What a record that came through an adapter carries beside its row: the canonical, the links and the structured mentions. */
-export type Structure = Pick<Ingested, "identity" | "canonical" | "links" | "mentions">;
+/** What a record that came through an adapter carries beside its row: the canonical, the links, the relations it does not speak for (`keepLinks`) and the structured mentions. */
+export type Structure = Pick<Ingested, "identity" | "canonical" | "links" | "mentions" | "keepLinks">;
 
 /** A run's name for thought_sources.ingest_run — the tool and the moment it started. */
 export function runName(tool: string, at: Date = new Date()): string {
@@ -66,7 +76,9 @@ export class IdentityHeld extends Error {
  * The structure beside a row, as 053 records it: the canonical
  * (record_thought_source — unchanged when it stands), the links as a set
  * (record_source_links — the same set twice writes nothing, a link the source
- * no longer states is closed) and the structured mentions
+ * no longer states is closed, but for a relation the record names in
+ * `keepLinks`: the row's active links of it join the set, counted `kept` with
+ * the links the record states) and the structured mentions
  * (record_thought_entities under `source:<system>`, confidence 1, replacing
  * only that key's rows — the resolution rule). Runs on the caller's
  * connection or transaction. db/sync-linear.ts calls it on the head row it
@@ -75,20 +87,47 @@ export class IdentityHeld extends Error {
  * holder's links closed, its structured mentions removed). Without `take`, an
  * identity another thought holds is thrown as IdentityHeld: two thoughts
  * claiming one source item is the caller's to resolve.
+ *
+ * A record with `keepLinks` is a partial view of its item (SMD-5218: a Linear
+ * dump built before the issue's children were fetched): the links of those
+ * relations are read from the identity's holder before anything moves, so a
+ * `take` keeps them on the new head. `keepCanonical`, the caller's word that
+ * the record is no newer than the row (upsertRecord's `unchanged` for such a
+ * view), leaves a canonical this thought already holds as it stands: an older
+ * view is not written over the one that read the whole item (review pass 3:
+ * such a dump replaced the canonical with one that had no children, and the
+ * census never re-read it). Whether a view is older is the caller's to say:
+ * a partial view can be the newer one.
  */
-export async function recordStructure(sql: SQL, thoughtId: string, s: Structure, run: string, opts: { take?: boolean } = {}): Promise<StructureResult> {
-  const [src] = (await sql`SELECT record_thought_source(${thoughtId}::uuid, ${s.identity.system}, ${s.identity.key}, ${s.canonical.form}, ${s.canonical.mediaType}, ${run}, ${opts.take === true}) AS r`) as { r: { ok: boolean; outcome?: string; error?: string; held_by?: string } }[];
+export async function recordStructure(sql: SQL, thoughtId: string, s: Structure, run: string, opts: { take?: boolean; keepCanonical?: boolean } = {}): Promise<StructureResult> {
+  const partial = (s.keepLinks?.length ?? 0) > 0;
+  const holder = partial ? ((await sql`SELECT source_thought(${s.identity.system}, ${s.identity.key})::text AS h`) as { h: string | null }[])[0]?.h ?? null : null;
+  // A relation the record does not speak for: the holder's active links of it join the set, so the set-write keeps
+  // them rather than close them.
+  const kept = partial
+    ? ((await sql`SELECT f.payload->>'relation' AS relation, f.payload->>'target' AS target FROM thought_facets f
+         WHERE f.thought_id = ${holder ?? thoughtId}::uuid AND f.kind = 'link' AND f.valid_until IS NULL
+           AND f.payload->>'system' = ${s.identity.system} AND f.payload->>'relation' = ANY (${sql.array(s.keepLinks!, "TEXT")}::text[])`) as Link[])
+    : [];
+  // The canonical left where the caller says the record is no newer and this thought already holds one: 053's own row,
+  // not source_thought, which resolves a Linear key through the row's metadata.issue claim before any canonical exists.
+  const hasCanonical = opts.keepCanonical === true
+    && ((await sql`SELECT 1 FROM thought_sources WHERE thought_id = ${thoughtId}::uuid AND system = ${s.identity.system} AND identity = ${s.identity.key}`) as unknown[]).length > 0;
+  const [src] = hasCanonical
+    ? [{ r: { ok: true, outcome: "unchanged" } as { ok: boolean; outcome?: string; error?: string; held_by?: string } }]
+    : (await sql`SELECT record_thought_source(${thoughtId}::uuid, ${s.identity.system}, ${s.identity.key}, ${s.canonical.form}, ${s.canonical.mediaType}, ${run}, ${opts.take === true}) AS r`) as { r: { ok: boolean; outcome?: string; error?: string; held_by?: string } }[];
   // IDENTITY_HELD is IdentityHeld whether or not the holder could be named —
   // a race's winner can be gone by the re-read; the refusal is the fact, the
   // name is detail (fourth review pass).
   if (!src.r.ok && src.r.error === "IDENTITY_HELD") throw new IdentityHeld(s.identity, thoughtId, src.r.held_by ?? "unknown");
   if (!src.r.ok) throw new Error(`record_thought_source(${s.identity.system} ${s.identity.key}) on ${thoughtId}: ${src.r.error}`);
+  const links = kept.length ? [...s.links, ...kept.filter((k) => !s.links.some((l) => l.relation === k.relation && l.target === k.target))] : s.links;
   // The JSON goes over as TEXT and is cast in SQL: a JS string bound straight
   // to a `::jsonb` parameter is serialised as a JSON string — the function saw
   // `"[…]"`, a string, not an array (test-live, first review pass; db/README.md
   // "The double-encoding trap"). A JS array bound directly would be a Postgres
   // array literal, not JSON.
-  const [lnk] = (await sql`SELECT record_source_links(${thoughtId}::uuid, ${s.identity.system}, ${JSON.stringify(s.links)}::text::jsonb) AS r`) as { r: { ok: boolean; added: number; closed: number; kept: number; dropped: number; error?: string } }[];
+  const [lnk] = (await sql`SELECT record_source_links(${thoughtId}::uuid, ${s.identity.system}, ${JSON.stringify(links)}::text::jsonb) AS r`) as { r: { ok: boolean; added: number; closed: number; kept: number; dropped: number; error?: string } }[];
   if (!lnk.r.ok) throw new Error(`record_source_links on ${thoughtId}: ${lnk.r.error}`);
   const entities = s.mentions.map((m) => ({ name: m.name, type: m.type, confidence: 1 }));
   // 061: a structured pass's recipe — the source's own structure, no model,

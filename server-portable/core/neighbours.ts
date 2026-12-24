@@ -1,9 +1,10 @@
-// A claimed neighbour (SMD-4517 PR 2): the agenda's rows and plan_context's board say when a ticket near one is under
-// an unreleased claim, so a session does not start in code another session is changing. A note, not a term: read
-// after the agenda decided its list, it never moves a place, and a ticket with a claimed neighbour is listed as it
-// was. Best-effort, as the unreviewed mark: a read that does not answer leaves every row's note null, never a failure.
-// The claimed_neighbours tool at the end (SMD-5137) reads the same for one ticket and is not best-effort: it fails or
-// refuses where the note would be null.
+// A claimed neighbour (SMD-4517 PR 2): the agenda's rows and plan_context's board say when a ticket one link from one
+// is under an unreleased claim (SMD-5415: not one two links away through a settled ticket), so a session does not
+// start in code another session is changing. A note, not a term: read after the agenda decided its list, it never
+// moves a place, and a ticket with a claimed neighbour is listed as it was. Best-effort, as the unreviewed mark: a
+// read that does not answer leaves every row's note null, never a failure. The claimed_neighbours tool at the end
+// (SMD-5137) reads the same for one ticket, two links away too, and is not best-effort: it fails or refuses where the
+// note would be null.
 
 import type { AgendaNeighbour, ClaimedNeighbours, NeighbourClaim, ThoughtStore, WaitingUnread } from "../store.ts";
 import { faultCode, faultMessage, readFailedLine } from "../sqlstate.ts";
@@ -38,6 +39,11 @@ export const claimsUnread = (): NeighboursRead => ({ by: new Map(), failed: "cla
  * The claimed tickets near these tickets, read once (store.claimedNeighbours) under `timeoutMs` when given: nothing is
  * asked for no tickets, nor with no time left (`deadline`). A statement past the deadline reads as `deadline`, any
  * other failure as `failed` and its line in the server's log. It never throws.
+ *
+ * The note keeps the neighbours one link away alone (SMD-5415, the maintainer's call of 2026-12-18): one two links
+ * away, through a settled ticket, is left out. A settled ticket many tickets relate to made each a neighbour of all the
+ * others, so one claim near it could put a note on every ticket around it. claimed_neighbours keeps both, for the agent
+ * runner, whose brief names the far ones.
  */
 export async function neighboursOf(store: Pick<ThoughtStore, "claimedNeighbours">, keys: readonly string[], opts: { timeoutMs?: number } = {}): Promise<NeighboursRead> {
   const by = new Map<string, AgendaNeighbour[]>();
@@ -46,7 +52,7 @@ export async function neighboursOf(store: Pick<ThoughtStore, "claimedNeighbours"
   if (opts.timeoutMs !== undefined && opts.timeoutMs <= 0) return { by, failed: "deadline", waitingUnread: null };
   try {
     const r = await store.claimedNeighbours(page, opts.timeoutMs === undefined ? {} : { timeoutMs: opts.timeoutMs });
-    return { by: groupNeighbours(r), failed: null, waitingUnread: r.waitingUnread };
+    return { by: groupNeighbours({ neighbours: r.neighbours.filter((n) => n.via === null), claims: r.claims }), failed: null, waitingUnread: r.waitingUnread };
   } catch (e) {
     if (opts.timeoutMs !== undefined && faultCode(e) === "57014") return { by: new Map(), failed: "deadline", waitingUnread: null };
     console.error(`${readFailedLine("neighbours: the claimed neighbours read failed", e)}; rows carry claimedNeighbours: null`);
@@ -62,15 +68,17 @@ export async function neighboursOf(store: Pick<ThoughtStore, "claimedNeighbours"
  * them; among the equally near, a neighbour holding a lapsed claim ahead of one with live claims alone, each kind in
  * the read's order (the maintainer's call, 2026-12-11, SMD-4517's review pass 3: its pass 2's lapsed-first-however-far
  * put a paused claim two links away ahead of a live one on the ticket's parent); and a lapsed claim first among a
- * neighbour's claims.
+ * neighbour's claims. With `place` (claimed_neighbours alone, SMD-5193 PR 3), each claim keeps where its holder last
+ * said it works (`worktree`, `branch`, `session`, migration 167); the agenda's and plan_context's notes leave it out.
  */
-export function groupNeighbours(r: Pick<ClaimedNeighbours, "neighbours" | "claims">): Map<string, AgendaNeighbour[]> {
+export function groupNeighbours(r: Pick<ClaimedNeighbours, "neighbours" | "claims">, opts: { place?: boolean } = {}): Map<string, AgendaNeighbour[]> {
   const by = new Map<string, AgendaNeighbour[]>();
   const claimsOf = new Map<string, NeighbourClaim[]>();
   for (const c of r.claims) {
     if (c.state === "released") continue;
     const list = claimsOf.get(c.issue) ?? [];
-    list.push({ holder: c.holder, piece: c.piece, label: c.label, state: c.state, expiresAt: c.expiresAt, waiting: c.waiting ?? null });
+    list.push({ holder: c.holder, piece: c.piece, label: c.label, state: c.state, expiresAt: c.expiresAt, waiting: c.waiting ?? null,
+                ...(opts.place ? { worktree: c.worktree, branch: c.branch, session: c.session } : {}) });
     claimsOf.set(c.issue, list);
   }
   for (const n of r.neighbours) {
@@ -146,9 +154,11 @@ export function claimTicketKey(p: string): string | null {
 /**
  * One ticket's claimed neighbours as an operation (SMD-5137, the maintainer's calls of 2026-12-12: a REST route and
  * a tool of the manifest), for the agent runner, which reads the board from Linear and asks the brain by ticket, and
- * for a session about to claim. The agenda's note for one ticket: the same read (store.claimedNeighbours) and the
- * same grouping and order (groupNeighbours). `waitingRead` and `waitingUnread` as list_claims says them; `known`, asked
- * of the store (SMD-5137 PR 2), whether the brain holds the ticket's own row.
+ * for a session about to claim. The agenda's note for one ticket, and wider: the same read (store.claimedNeighbours)
+ * and the same grouping and order (groupNeighbours), with the neighbours two links away, through a settled ticket, that
+ * the note leaves out (SMD-5415). `waitingRead` and `waitingUnread` as list_claims says them; `known`, asked
+ * of the store (SMD-5137 PR 2), whether the brain holds the ticket's own row. Each claim carries its place
+ * (`worktree`, `branch`, `session`, SMD-5193 PR 3), null where none was recorded or on a brain before 167.
  *
  * Unlike the note it is not best-effort, so "none" is never an answer it could not stand behind (review pass 1):
  * a ticket that is no key is refused REFUSED_CLAIM_INPUT, as claim_work refuses one; the read runs under the
@@ -173,6 +183,6 @@ export async function claimedNeighbours(ctx: Ctx, _principal: Principal, input: 
     }
     throw e;
   }
-  return ok({ ticket, known: r.known.includes(ticket), neighbours: groupNeighbours(r).get(ticket) ?? [], waitingRead: r.waitingUnread === null,
+  return ok({ ticket, known: r.known.includes(ticket), neighbours: groupNeighbours(r, { place: true }).get(ticket) ?? [], waitingRead: r.waitingUnread === null,
               ...(r.waitingUnread ? { waitingUnread: r.waitingUnread } : {}) });
 }

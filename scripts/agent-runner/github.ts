@@ -23,7 +23,9 @@
  * What this code adds:
  *   - only a branch under the runner's prefix (`agent/smd-<n>-<slug>`) is pushed, by an explicit refspec, with no tags,
  *     no hooks and no force, so a branch already on GitHub at a commit this one doesn't descend from is a refusal,
- *     never an overwrite (one at an ancestor is fast-forwarded);
+ *     never an overwrite (one at an ancestor is fast-forwarded); a rework round's push (SMD-5327 PR 2b) is leased on
+ *     the head the round read instead (pushRoundCommand), and pushed only once its head is checked to descend from it
+ *     (`appClient` `pushRound`);
  *   - the token never sits in a URL or an argument: git reads it from its environment as an `http.extraheader`, scoped
  *     to `https://github.com/`, and every word that comes back is scrubbed of it before it is returned;
  *   - opening the PR is idempotent: an open PR from this branch, opened by the App, is answered as the PR.
@@ -37,6 +39,7 @@ import { GIT_SAFE, NOT_JSON, SAFE_REQUEST, TIME_LIMITS, gitEnv, jsonOf, type Fet
 import type { GitHubClient } from "./publish.ts";
 import type { PublishedGitHub } from "./reconcile.ts";
 import { shownText } from "./guard.ts";
+import { ROUND_GIT } from "./round.ts";
 
 /** The App's private key, beside the runner's other secrets. Not in dry-run.ts's KEY_FILES: it is several lines, and only the publish and `setup.ts check-github-app` read it. */
 export const APP_KEY_FILE = "github-app.pem";
@@ -375,6 +378,64 @@ export function deleteCommand(opts: { bareRepo: string; remote: string; branch: 
   return { argv: [...PUSH_ARGS(opts.bareRepo), `--force-with-lease=${ref}:${opts.expect}`, opts.remote, `:${ref}`], env: tokenEnv(opts.home, opts.token) };
 }
 
+/** The branch the runner's PRs go into, whose workflows a run's push is read against (SMD-5306). */
+const MAIN_BRANCH = "main";
+
+/**
+ * Where the bare repository keeps `main` as GitHub had it when the runner last fetched it (SMD-5327 PR 2b review pass
+ * 6; the maintainer's call, 2026-12-18): `appClient` `fetchMain` writes it once FETCH_HEAD is read, and the sweep keeps
+ * it (live-run.ts BARE_REFS_KEPT). The bare repository's `refs/heads/main` is the main checkout's `origin/main`,
+ * copied with no network (live-run.ts ensureBareRepo), which lags GitHub until that checkout fetches; a round merges
+ * GitHub's `main`, so the gate (gate.ts `againstMain`) proves a round's `main` by this ref or by that one. Outside
+ * `refs/heads/`, so no clone of `main` (clone.ts CLONE_MAIN) and no branch listing takes it.
+ */
+export const GITHUB_MAIN_REF = "refs/runner/github-main";
+
+/**
+ * The fetch of `main` as GitHub has it now (SMD-5306), into the bare repository's FETCH_HEAD: the fetch writes no ref,
+ * and only objects are added. `appClient` `fetchMain` then writes the commit under GITHUB_MAIN_REF, one ref the sweep
+ * keeps beside `main` and the runner's `agent/` branches (live-run.ts sweepBareRepo; review pass 6). As pushCommand's
+ * push: the token in the environment, GIT_SAFE, hooks off, no tags, no submodules, and no maintenance or commit-graph
+ * write started by it.
+ */
+export function fetchMainCommand(opts: { bareRepo: string; remote: string; token: string; home: string }): { argv: string[]; env: Record<string, string> } {
+  return {
+    argv: [...GIT_SAFE, "-c", "core.hooksPath=/dev/null", "-c", "fetch.writeCommitGraph=false", "-c", "gc.auto=0", "-C", opts.bareRepo, "fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-auto-maintenance", "--no-write-commit-graph", opts.remote, `refs/heads/${MAIN_BRANCH}`],
+    env: tokenEnv(opts.home, opts.token),
+  };
+}
+
+/**
+ * The fetch of one commit, by its full id, as GitHub has it (SMD-5327 PR 2b; docs/agent-runner.md, "Responding to
+ * review", "The base"): a rework round fetches the PR's head into the bare repository's FETCH_HEAD alone, as
+ * fetchMainCommand fetches `main`: the token in the environment, GIT_SAFE, hooks off, no tags, no submodules, no
+ * maintenance or commit-graph write, and no ref written (the id is the one refspec, with no destination). An id that
+ * isn't a full commit id is refused here, before any argv is made: a name would fetch whatever the remote calls so.
+ *
+ * It guarantees only that the object is in the bare repository with FETCH_HEAD at it, NOT that GitHub holds it: where
+ * the bare repository already holds the commit, git exits 0 without asking GitHub for it. The caller (PR 2c) takes the
+ * PR's head from GitHub (`branchHead`, or the PR's read) and compares it with the head the runner last pushed.
+ */
+export function fetchCommitCommand(opts: { bareRepo: string; remote: string; commit: string; token: string; home: string }): { argv: string[]; env: Record<string, string> } {
+  if (!COMMIT_ID.test(opts.commit)) throw new Error("refusing to fetch: the commit to fetch isn't a full commit id");
+  const main = fetchMainCommand(opts);
+  // fetchMainCommand's argv ends in `main`'s refspec: the id takes its place, the one refspec.
+  return { argv: [...main.argv.slice(0, -1), opts.commit], env: main.env };
+}
+
+/**
+ * A rework round's push (SMD-5327 PR 2b; docs, "The push"): the round's head to the PR's branch by an explicit refspec
+ * (`<commit>:refs/heads/<branch>`, never `+`), with `--force-with-lease=refs/heads/<branch>:<expect>`, the head the
+ * round started from, and never `--force`. The lease makes GitHub compare and swap as one: the push lands only over the
+ * very head the round read, never over a branch someone moved, reset backwards or deleted since, where a plain push
+ * would land on any ancestor. A lease that holds would also let a commit that doesn't descend from it through, so
+ * `appClient`'s `pushRound` checks the descent before it runs this. Otherwise as pushCommand.
+ */
+export function pushRoundCommand(opts: { bareRepo: string; remote: string; branch: string; commit: string; expect: string; token: string; home: string }): { argv: string[]; env: Record<string, string> } {
+  const ref = `refs/heads/${opts.branch}`;
+  return { argv: [...PUSH_ARGS(opts.bareRepo), `--force-with-lease=${ref}:${opts.expect}`, opts.remote, `${opts.commit}:${ref}`], env: tokenEnv(opts.home, opts.token) };
+}
+
 /**
  * Read `git push --porcelain`'s line for a deletion: deleted (`-`), or refused (`!`: the lease found the branch elsewhere
  * or gone, or GitHub refused it), which the caller tells apart by reading where the branch is now. Anything else (git
@@ -395,21 +456,35 @@ export function deleteOutcome(out: GitOut, branch: string): { deleted: true } | 
   return { deleted: false, refused: false, passing: true, detail: `git push deleting ${branch} exited ${out.code}: ${said(out.stderr || out.stdout, 200)}` };
 }
 
+/** GitHub's words refusing a push that would create or update a workflow file without the `workflows` permission, as git's porcelain line gives them (seen 2026-12-14, SMD-5306). */
+export const WORKFLOW_REFUSAL = /^\[remote rejected\] \(refusing to allow a GitHub App to create or update workflow\b/;
+
 /**
  * Read `git push --porcelain`'s line for the ref: pushed (`*` a new branch, ` ` a fast-forward) or already there (`=`).
+ * A forced update (`+`) is final and marked `overwritten`, whatever git's exit: the branch on GitHub was overwritten
+ * with a commit that doesn't descend from where it was. The runner never asks for one (no `--force`, no `+` refspec,
+ * and a round's head checked to descend from its lease first), so only a person can sort out what was overwritten
+ * (SMD-5327 PR 2b review pass 1; before it, a `+` fell through to a failure to retry).
  * A refusal (`!`) is final when git says `rejected` (the branch is on GitHub at a commit this push doesn't descend
  * from) or `remote rejected` (GitHub refused it: a ruleset, a workflow file the App may not write, a hook), which only a
  * person can sort out, unless GitHub's words say it was passing (an internal error, a timeout, "try again"). A `remote
- * failure` is retried, as is git failing before any ref.
+ * failure` is retried, as is git failing before any ref. A `remote rejected` in GitHub's words for a workflow file the
+ * App may not write is final and marked `workflow`, whatever file it names (SMD-5306): the branch touches no `.github/`
+ * path (the gate refuses one), so `main` changed a workflow since the run's base, and GitHub reads a new branch against
+ * `main` as it is now.
  */
-export function pushOutcome(out: GitOut, branch: string): { ok: true } | { ok: false; final: boolean; detail: string } {
+export function pushOutcome(out: GitOut, branch: string): { ok: true } | { ok: false; final: boolean; detail: string; workflow?: true; overwritten?: true } {
   const ref = `refs/heads/${branch}`;
   // The line's middle field is `<source>:<destination>`; the source is the commit pushed, so match on the destination.
   const line = out.stdout.split("\n").find((l) => (l.split("\t")[1] ?? "").endsWith(`:${ref}`));
   const flag = line?.[0];
   if (out.code === 0 && (flag === "*" || flag === " " || flag === "=")) return { ok: true };
+  if (flag === "+") return { ok: false, final: true, overwritten: true, detail: `the push of ${branch} was a forced update: the branch on GitHub was overwritten with a commit that doesn't descend from where it was (${said(line?.split("\t")[2] ?? "forced update", 160)})` };
   if (flag === "!") {
     const why = said(line?.split("\t")[2] ?? "rejected", 160);
+    // Read first: GitHub's refusal of a workflow file is never a passing error, and the file it names is free text that
+    // the passing words below could match (`pr-timeout.yml`).
+    if (WORKFLOW_REFUSAL.test(why)) return { ok: false, final: true, detail: `GitHub refused the push of ${branch}: ${why}`, workflow: true };
     const passing = /^\[remote failure\]/.test(why) || /internal server error|timed? ?out|try again|temporarily|unavailable/i.test(why);
     const local = /^\[rejected\]/.test(why);
     return { ok: false, final: !passing, detail: `${local ? "the push was rejected" : passing ? "the push failed" : "GitHub refused the push"} of ${branch}: ${why}` };
@@ -476,11 +551,40 @@ async function branchAt(fetchImpl: Fetch, repo: string, token: string, branch: s
 }
 
 /**
- * publish.ts's GitHubClient over the App, and the branch's deletion step 0's reconcile makes once a published run's PR
- * has closed (cut 3b-3b). Each call mints its own token and revokes it when the step is done, so no token outlives its
- * step. No call throws, and nothing any returns carries the token.
+ * What a rework round asks of the App (SMD-5327 PR 2b; docs/agent-runner.md, "Responding to review"), offline until
+ * PR 2c calls them:
+ *   - `fetchCommit`: the PR's head, by its id, fetched into the bare repository (fetchCommitCommand), and FETCH_HEAD
+ *     checked to be that very commit. That guarantees only the object in the bare repository with FETCH_HEAD at it,
+ *     NOT that GitHub holds it: a commit the bare repository already holds is "fetched" with GitHub never asked. The
+ *     caller (PR 2c) takes the PR's head from GitHub (`branchHead`, or the PR's read) and compares it with the head
+ *     the runner last pushed. No ref is written: until the caller holds the commit under a ref the sweep keeps
+ *     (live-run.ts BARE_REFS_KEPT), the next sweep may remove it. Never run at once with `fetchMain` on one bare
+ *     repository: both fetch into its one FETCH_HEAD (`appClient`);
+ *   - `pushRound`: the round's head pushed under a lease on the head the round started from (pushRoundCommand), after
+ *     a check in the bare repository that it descends from that head, made before any token is minted;
+ *   - `branchHead`: where the branch is on GitHub now, or null when it isn't there.
+ * A failure says `final` when no retry mends it; the push's says `unsent` when it stopped before git ran.
  */
-export function appClient(d: AppClientDeps): GitHubClient & Pick<PublishedGitHub, "deleteBranch"> {
+export type RoundGitHub = {
+  fetchCommit: (sha: string) => Promise<{ ok: true } | { ok: false; detail: string; final?: true }>;
+  pushRound: (opts: { branch: string; commit: string; expect: string }) => Promise<{ ok: true } | { ok: false; detail: string; final?: boolean; unsent?: true; workflow?: true; overwritten?: true }>;
+  branchHead: (branch: string) => Promise<{ ok: true; sha: string | null } | { ok: false; detail: string }>;
+};
+
+/**
+ * publish.ts's GitHubClient over the App, the branch's deletion step 0's reconcile makes once a published run's PR has
+ * closed (cut 3b-3b), and a rework round's fetch, push and read of the branch (`RoundGitHub`, SMD-5327 PR 2b). Each call
+ * mints its own token and revokes it when the step is done, so no token outlives its step. No call throws, and nothing
+ * any returns carries the token.
+ *
+ * No other fetch into the bare repository may run while `fetchMain` does (SMD-5327 PR 2b review pass 12; widened by its
+ * second tidy): every fetch there writes its one FETCH_HEAD, `fetchCommit`'s, a session's bundle imported (bundle.ts),
+ * `ensureBareRepo`'s (live-run.ts) and the resume's (run.ts) alike, and while `fetchCommit` checks FETCH_HEAD is the
+ * commit it asked for, `fetchMain` can't check which fetch wrote it, and keeps whatever it names as GITHUB_MAIN_REF,
+ * the ref the gate proves `main` by. The bare repository's lock (live-run.ts lockBareRepo), held by a run, and a run's
+ * calls one after another keep them apart today.
+ */
+export function appClient(d: AppClientDeps): GitHubClient & Pick<PublishedGitHub, "deleteBranch"> & RoundGitHub {
   const now = d.now ?? Date.now;
   const remote = d.remote ?? `https://github.com/${d.app.repo}.git`;
   const mintToken = () => installationToken(d.fetch, d.app, d.pem, now());
@@ -517,24 +621,103 @@ export function appClient(d: AppClientDeps): GitHubClient & Pick<PublishedGitHub
     const risky = repoConfigProblems(keys.stdout);
     return risky.length ? { final: true, detail: `refusing to ${verb} from a bare repository whose config sets ${risky.slice(0, 5).join(", ")}: the runner writes no such key, so it was tampered with` } : null;
   };
+  /** A push with a token of its own (pushCommand, pushRoundCommand), read by pushOutcome. No token, no push: nothing can have reached GitHub (`unsent`; live.ts says the branch wasn't pushed). */
+  const pushWith = async (branch: string, command: (token: string) => { argv: string[]; env: Record<string, string> }): Promise<{ ok: true } | { ok: false; detail: string; final?: boolean; unsent?: true; workflow?: true; overwritten?: true }> => {
+    const t = await mintToken();
+    if (!t.ok) return { ok: false, unsent: true, detail: t.detail };
+    try {
+      const cmd = command(t.token);
+      const raw = await d.git(cmd.argv, cmd.env);
+      // Scrubbed before pushOutcome cuts anything short: a stateless token runs to about 520 characters, and a cut
+      // one no longer matches itself.
+      const out = { code: raw.code, stdout: scrubToken(raw.stdout, t.token), stderr: scrubToken(raw.stderr, t.token) };
+      return pushOutcome(out, branch);
+    } catch (e) {
+      return { ok: false, detail: `git push threw: ${errSaid(e, t.token)}` };
+    } finally {
+      await revokeToken(d.fetch, t.token);
+    }
+  };
+  /** A fetch into the bare repository's FETCH_HEAD alone (fetchMainCommand, fetchCommitCommand), with a token of its own, and the one commit FETCH_HEAD names after it. */
+  const fetchHead = async (what: string, command: (token: string) => { argv: string[]; env: Record<string, string> }): Promise<{ ok: true; sha: string } | { ok: false; detail: string; final?: true }> => {
+    const problem = await configProblem("fetch");
+    if (problem) return { ok: false, detail: problem.detail, ...(problem.final ? { final: true as const } : {}) };
+    const t = await mintToken();
+    if (!t.ok) return { ok: false, detail: t.detail };
+    try {
+      const cmd = command(t.token);
+      const raw = await d.git(cmd.argv, cmd.env);
+      if (raw.code !== 0) return { ok: false, detail: `git fetch of ${what} exited ${raw.code}: ${said(scrubToken(raw.stderr || raw.stdout, t.token), 200)}` };
+      // FETCH_HEAD names what this fetch brought: the one ref or commit asked for, so its one commit.
+      const at = await d.git(["-C", d.bareRepo, "rev-parse", "--verify", "--end-of-options", "FETCH_HEAD^{commit}"], gitEnv(d.home));
+      const sha = at.stdout.trim();
+      return at.code === 0 && COMMIT_ID.test(sha) ? { ok: true, sha } : { ok: false, detail: `reading the fetched ${what} failed: ${said(at.stderr, 160) || `exit ${at.code}`}` };
+    } catch (e) {
+      return { ok: false, detail: `git fetch of ${what} threw: ${errSaid(e, t.token)}` };
+    } finally {
+      await revokeToken(d.fetch, t.token);
+    }
+  };
   return {
     async pushBranch({ branch, commit }) {
       if (!COMMIT_ID.test(commit)) return { ok: false, final: true, detail: "refusing to push: the commit to push isn't a full commit id" };
       if (!PUSH_BRANCH.test(branch)) return { ok: false, final: true, detail: `refusing to push ${JSON.stringify(said(branch, 80))}: the runner pushes only agent/smd-<n>-<slug>` };
       const problem = await configProblem("push");
       if (problem) return problem.final ? { ok: false, final: true, detail: problem.detail } : { ok: false, unsent: true, detail: problem.detail };
-      const t = await mintToken();
-      // No token, no push: the push never ran, so nothing can have reached GitHub (live.ts says the branch wasn't pushed).
-      if (!t.ok) return { ok: false, unsent: true, detail: t.detail };
+      return pushWith(branch, (token) => pushCommand({ bareRepo: d.bareRepo, remote, branch, commit, token, home: d.home }));
+    },
+    async fetchMain() {
+      const r = await fetchHead(MAIN_BRANCH, (token) => fetchMainCommand({ bareRepo: d.bareRepo, remote, token, home: d.home }));
+      if (!r.ok) return { ok: false, detail: r.detail };
+      // Kept under a ref the sweep keeps, so the gate can prove a round's main by it (review pass 6). The runner's git
+      // flags (round.ts ROUND_GIT: no hook, no auto gc or maintenance), and --no-deref, so a symbolic ref planted under
+      // that name is replaced, never written through to the ref it names. A write that fails (a stale `.lock`, say) still
+      // gives the commit FETCH_HEAD named, marked `kept: false` with why (review pass 7): a first run's step 7 reads it as
+      // it did before the ref (run.ts ontoMain), so a workflow main changed still moves the commit onto main; a round
+      // (PR 2c) takes `kept: false` as a stop, since its gate can't prove that main by the ref.
+      let kept: GitOut;
       try {
-        const cmd = pushCommand({ bareRepo: d.bareRepo, remote, branch, commit, token: t.token, home: d.home });
-        const raw = await d.git(cmd.argv, cmd.env);
-        // Scrubbed before pushOutcome cuts anything short: a stateless token runs to about 520 characters, and a cut
-        // one no longer matches itself.
-        const out = { code: raw.code, stdout: scrubToken(raw.stdout, t.token), stderr: scrubToken(raw.stderr, t.token) };
-        return pushOutcome(out, branch);
+        kept = await d.git([...ROUND_GIT, "-C", d.bareRepo, "update-ref", "--no-deref", GITHUB_MAIN_REF, r.sha], gitEnv(d.home));
       } catch (e) {
-        return { ok: false, detail: `git push threw: ${errSaid(e, t.token)}` };
+        return { ok: true, sha: r.sha, kept: false, detail: `keeping the fetched main as ${GITHUB_MAIN_REF} threw: ${errSaid(e)}` };
+      }
+      return kept.code === 0 ? { ok: true, sha: r.sha, kept: true } : { ok: true, sha: r.sha, kept: false, detail: `keeping the fetched main ${r.sha.slice(0, 12)} as ${GITHUB_MAIN_REF} failed: ${said(kept.stderr, 160) || `exit ${kept.code}`}` };
+    },
+    async fetchCommit(sha) {
+      if (!COMMIT_ID.test(sha)) return { ok: false, final: true, detail: "refusing to fetch: the commit to fetch isn't a full commit id" };
+      const r = await fetchHead(sha.slice(0, 12), (token) => fetchCommitCommand({ bareRepo: d.bareRepo, remote, commit: sha, token, home: d.home }));
+      if (!r.ok) return r;
+      // FETCH_HEAD must name the very commit asked for: anything else is not the head the round would build on.
+      return r.sha === sha ? { ok: true } : { ok: false, final: true, detail: `the fetch of ${sha.slice(0, 12)} left FETCH_HEAD at ${r.sha.slice(0, 12)}, another commit` };
+    },
+    async pushRound({ branch, commit, expect }) {
+      if (!COMMIT_ID.test(commit) || !COMMIT_ID.test(expect)) return { ok: false, final: true, detail: "refusing to push: the commit to push, or the head it must descend from, isn't a full commit id" };
+      if (!PUSH_BRANCH.test(branch)) return { ok: false, final: true, detail: `refusing to push ${JSON.stringify(said(branch, 80))}: the runner pushes only agent/smd-<n>-<slug>` };
+      const problem = await configProblem("push");
+      if (problem) return problem.final ? { ok: false, final: true, detail: problem.detail } : { ok: false, unsent: true, detail: problem.detail };
+      // The descent first, in the bare repository and before any token: the lease alone would let a commit that doesn't
+      // descend from the head the round read replace it (exit 0: an ancestor, 1: not one, anything else: git failing).
+      let anc: GitOut;
+      try {
+        anc = await d.git(["-C", d.bareRepo, "merge-base", "--is-ancestor", expect, commit], gitEnv(d.home));
+      } catch (e) {
+        return { ok: false, unsent: true, detail: `reading whether ${commit.slice(0, 12)} descends from ${expect.slice(0, 12)} threw: ${errSaid(e)}` };
+      }
+      if (anc.code === 1) return { ok: false, final: true, unsent: true, detail: `refusing to push ${commit.slice(0, 12)} to ${branch}: it doesn't descend from ${expect.slice(0, 12)}, the head the round started from` };
+      if (anc.code !== 0) return { ok: false, unsent: true, detail: `reading whether ${commit.slice(0, 12)} descends from ${expect.slice(0, 12)} failed: ${said(anc.stderr, 160) || `exit ${anc.code}`}` };
+      // A lease GitHub finds stale (the branch moved, was reset or deleted since) is git's `[rejected] (stale info)`,
+      // which pushOutcome reads as final, as it does a push that isn't a fast-forward.
+      return pushWith(branch, (token) => pushRoundCommand({ bareRepo: d.bareRepo, remote, branch, commit, expect, token, home: d.home }));
+    },
+    async branchHead(branch) {
+      if (!PUSH_BRANCH.test(branch)) return { ok: false, detail: `refusing to read where ${JSON.stringify(said(branch, 80))} is: the runner reads only its own agent/smd-<n>-<slug> branches` };
+      const t = await mintToken();
+      if (!t.ok) return { ok: false, detail: t.detail };
+      try {
+        const at = await branchAt(d.fetch, d.app.repo, t.token, branch);
+        return "error" in at ? { ok: false, detail: scrubToken(at.error, t.token) } : { ok: true, sha: at.sha };
+      } catch (e) {
+        return { ok: false, detail: `reading where ${branch} is failed: ${errSaid(e, t.token)}` };
       } finally {
         await revokeToken(d.fetch, t.token);
       }
@@ -611,15 +794,40 @@ const LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?:\[bot\])?$/;
 const PASSED = new Set(["success", "skipped", "neutral"]);
 /** How many pages of reviews or workflow runs a read takes before it says there are more than it reads. */
 const READ_PAGES = 5;
+/** The most commits GitHub lists for a PR (its REST API's own limit); a PR with as many is said to have more than were read. */
+export const PR_COMMITS_LISTED = 250;
+
+/**
+ * What a workflow's first go at a commit came to (SMD-4091): `cancelled` apart from `failed`, since a later push to a
+ * PR cancels the runs on the commit before it, and a job at its time limit or a person cancels a run too. `rerun`: the
+ * run has been re-run since (GitHub lists it at a later attempt).
+ */
+export type FirstGo = { name: string; result: "passed" | "failed" | "cancelled" | "unfinished"; rerun: boolean };
+
+/**
+ * `prReads`' reads: step 0's (reconcile.ts `PublishedGitHub`, its branch deletion aside), and two for a report of a
+ * run (SMD-4091, report.ts), the second of which step 0 also makes, to settle a rework round's push (SMD-5327 PR 2a):
+ *   - `ciFirst`: what each workflow's first go at a commit came to (its oldest run there that wasn't superseded and
+ *     that no person dispatched, at its first attempt, asked for by itself when the run has been re-run), and whether
+ *     CI passes on the commit now, by each workflow's newest run;
+ *   - `commits`: a PR's commits, oldest first, each by its id and how many parents it has (two or more: a merge);
+ *     `more` when the PR has as many as GitHub lists, so some may be missing.
+ */
+export type PrReads = Omit<PublishedGitHub, "deleteBranch"> & {
+  ciFirst: (sha: string) => Promise<{ ok: true; runs: number; first: FirstGo[]; passingNow: boolean } | { ok: false; detail: string }>;
+  commits: (n: number) => Promise<{ ok: true; commits: { sha: string; parents: number }[]; more: boolean } | { ok: false; detail: string }>;
+};
 
 /**
  * The reads step 0's reconcile makes of a published run (cut 3b-3b, reconcile.ts `PublishedGitHub`): the run's PR, who
- * asked for changes on it, the App's PRs from its branch, the open PRs based on its branch, and CI's runs on a commit. They read a public repository as the
- * dry run does (facts.ts): with the runner's read token when it has one, which raises GitHub's rate limit, else
- * unauthenticated; never with the App's token, which holds no read of CI (decision 13). Nothing they return is the
- * agent's text: GitHub's words go through `said`, and a login only when it is shaped like one. None throws.
+ * asked for changes on it, the App's PRs from its branch, the open PRs based on its branch, CI's runs on a commit, and
+ * the PR's commits (to settle a rework round's push, SMD-5327 PR 2a); and the two a report of the run makes, the
+ * commits again and CI's first go at a commit (`PrReads`). They read a public repository as the dry run does
+ * (facts.ts): with the runner's read token when it has one, which raises GitHub's rate limit, else unauthenticated;
+ * never with the App's token, which holds no read of CI (decision 13). Nothing they return is the agent's text:
+ * GitHub's words go through `said`, and a login only when it is shaped like one. None throws.
  */
-export function prReads(d: ReadDeps): Omit<PublishedGitHub, "deleteBranch"> {
+export function prReads(d: ReadDeps): PrReads {
   const repo = d.app.repo;
   const get = async (path: string, what: string): Promise<{ ok: true; body: unknown } | { ok: false; detail: string }> => {
     try {
@@ -629,12 +837,53 @@ export function prReads(d: ReadDeps): Omit<PublishedGitHub, "deleteBranch"> {
         headers: { Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "agent-runner", ...(d.token ? { Authorization: `Bearer ${d.token}` } : {}) },
         signal: AbortSignal.timeout(TIME_LIMITS.request),
       });
+      // A spent rate limit in the runner's own words (as facts.ts `githubError`): GitHub's name the address asked from.
+      if ((res.status === 403 || res.status === 429) && res.headers.get("x-ratelimit-remaining") === "0") return { ok: false, detail: `GitHub's rate limit is spent (${what})${d.token ? "" : ": a read token in the runner's github.token raises it from 60 requests an hour"}` };
       if (!res.ok) return { ok: false, detail: scrubToken(await refusal(res, what, d.token), d.token) };
       const body = await jsonOf(res);
       return body === NOT_JSON ? { ok: false, detail: `GitHub answered ${what} with a body that isn't JSON` } : { ok: true, body };
     } catch (e) {
       return { ok: false, detail: `reading ${what} failed: ${errSaid(e, d.token)}` };
     }
+  };
+  type CiRun = { id: number | null; name: string; status: string; conclusion: string | null; workflow: string; order: number; attempt: number; event: string };
+  /** Every workflow run GitHub lists on a commit, each by its latest attempt. */
+  const ciRuns = async (sha: string): Promise<{ ok: true; runs: CiRun[] } | { ok: false; detail: string }> => {
+    if (!COMMIT_ID.test(sha)) return { ok: false, detail: "the commit to read CI on isn't a full commit id" };
+    const runs: CiRun[] = [];
+    for (let page = 1; ; page++) {
+      const r = await get(`actions/runs?head_sha=${sha}&per_page=100&page=${page}`, `CI's runs on ${sha.slice(0, 12)}`);
+      if (!r.ok) return r;
+      const body = (r.body && typeof r.body === "object" ? r.body : {}) as { total_count?: unknown; workflow_runs?: unknown };
+      if (!Array.isArray(body.workflow_runs) || typeof body.total_count !== "number") return { ok: false, detail: `GitHub answered CI's runs on ${sha.slice(0, 12)} with something that isn't a list of runs` };
+      for (const w of body.workflow_runs as { name?: unknown; status?: unknown; conclusion?: unknown; head_sha?: unknown; workflow_id?: unknown; run_number?: unknown; id?: unknown; run_attempt?: unknown; event?: unknown }[]) {
+        if (w?.head_sha !== sha) continue;
+        // Scrubbed before the cut: a cut token no longer matches itself.
+        const name = typeof w.name === "string" && w.name ? said(scrubToken(w.name, d.token), 80) : "a workflow";
+        const order = typeof w.run_number === "number" ? w.run_number : typeof w.id === "number" ? w.id : 0;
+        runs.push({ id: typeof w.id === "number" && Number.isSafeInteger(w.id) && w.id > 0 ? w.id : null, name, status: typeof w.status === "string" ? w.status : "", conclusion: typeof w.conclusion === "string" ? w.conclusion : null, workflow: typeof w.workflow_id === "number" || typeof w.workflow_id === "string" ? String(w.workflow_id) : `name:${name}`, order, attempt: typeof w.run_attempt === "number" ? w.run_attempt : 1, event: typeof w.event === "string" ? w.event : "" });
+      }
+      if (body.workflow_runs.length < 100 || page * 100 >= body.total_count) break;
+      if (page === READ_PAGES) return { ok: false, detail: `${sha.slice(0, 12)} has more CI runs than the runner reads (${READ_PAGES * 100})` };
+    }
+    return { ok: true, runs };
+  };
+  // A run awaiting approval (`action_required`), one GitHub marked `stale`, or one with no conclusion hasn't finished.
+  const done = (w: { status: string; conclusion: string | null }): boolean => w.status === "completed" && w.conclusion !== null && w.conclusion !== "action_required" && w.conclusion !== "stale";
+  /** A run left waiting, queued or pending on its first attempt: it never started. */
+  const parked = (w: CiRun): boolean => w.attempt <= 1 && ["queued", "waiting", "pending", "requested"].includes(w.status);
+  /** How CI stands on a commit now, as step 0 reads it: each workflow's newest run, whether all have finished, and those that didn't pass. */
+  const standing = (runs: CiRun[]): { judged: CiRun[]; finished: boolean; failed: string[] } => {
+    // Each workflow's newest run alone: an older one cancelled when a newer started on the same commit (the workflows'
+    // concurrency) was superseded, not failed.
+    const latest = new Map<string, CiRun>();
+    for (const w of runs) if ((latest.get(w.workflow)?.order ?? -1) < w.order) latest.set(w.workflow, w);
+    const judged = [...latest.values()];
+    // A re-run of an older run (a later attempt), or an older run still in progress, is still CI running on the
+    // commit; an older run left waiting, queued or pending on its first attempt (superseded, an approval never given)
+    // is not (SMD-4087 cut 3b-3b, review passes 3, 4).
+    const finished = judged.length > 0 && judged.every(done) && runs.every((w) => w.status === "completed" || parked(w));
+    return { judged, finished, failed: finished ? judged.filter((w) => !PASSED.has(w.conclusion as string)).map((w) => w.name) : [] };
   };
   return {
     async pr(n, branch) {
@@ -646,7 +895,7 @@ export function prReads(d: ReadDeps): Omit<PublishedGitHub, "deleteBranch"> {
       if (typeof sha !== "string" || !COMMIT_ID.test(sha)) return { ok: false, detail: `GitHub answered PR #${n} without its head commit` };
       if (row.state === "open") return { ok: true, state: "open", head: sha };
       if (row.state === "closed" && typeof row.merged === "boolean") return { ok: true, state: row.merged ? "merged" : "closed", head: sha };
-      return { ok: false, detail: `GitHub answered PR #${n} in a state the runner doesn't read (${said(row.state, 40)}, merged ${said(row.merged, 20)})` };
+      return { ok: false, detail: `GitHub answered PR #${n} in a state the runner doesn't read (${said(scrubToken(rawText(row.state), d.token), 40)}, merged ${said(scrubToken(rawText(row.merged), d.token), 20)})` };
     },
     async prsFrom(branch) {
       const owner = repo.split("/")[0];
@@ -688,35 +937,56 @@ export function prReads(d: ReadDeps): Omit<PublishedGitHub, "deleteBranch"> {
       return { ok: true, by };
     },
     async ci(sha) {
-      if (!COMMIT_ID.test(sha)) return { ok: false, detail: "the commit to read CI on isn't a full commit id" };
-      const runs: { name: string; status: string; conclusion: string | null; workflow: string; order: number; attempt: number }[] = [];
-      for (let page = 1; ; page++) {
-        const r = await get(`actions/runs?head_sha=${sha}&per_page=100&page=${page}`, `CI's runs on ${sha.slice(0, 12)}`);
-        if (!r.ok) return r;
-        const body = (r.body && typeof r.body === "object" ? r.body : {}) as { total_count?: unknown; workflow_runs?: unknown };
-        if (!Array.isArray(body.workflow_runs) || typeof body.total_count !== "number") return { ok: false, detail: `GitHub answered CI's runs on ${sha.slice(0, 12)} with something that isn't a list of runs` };
-        for (const w of body.workflow_runs as { name?: unknown; status?: unknown; conclusion?: unknown; head_sha?: unknown; workflow_id?: unknown; run_number?: unknown; id?: unknown; run_attempt?: unknown }[]) {
-          if (w?.head_sha !== sha) continue;
-          const name = typeof w.name === "string" && w.name ? said(w.name, 80) : "a workflow";
-          const order = typeof w.run_number === "number" ? w.run_number : typeof w.id === "number" ? w.id : 0;
-          runs.push({ name, status: typeof w.status === "string" ? w.status : "", conclusion: typeof w.conclusion === "string" ? w.conclusion : null, workflow: typeof w.workflow_id === "number" || typeof w.workflow_id === "string" ? String(w.workflow_id) : `name:${name}`, order, attempt: typeof w.run_attempt === "number" ? w.run_attempt : 1 });
+      const listed = await ciRuns(sha);
+      if (!listed.ok) return listed;
+      const now = standing(listed.runs);
+      return { ok: true, finished: now.finished, runs: now.judged.length, failed: now.failed };
+    },
+    async ciFirst(sha) {
+      const listed = await ciRuns(sha);
+      if (!listed.ok) return listed;
+      const now = standing(listed.runs);
+      const byWorkflow = new Map<string, CiRun[]>();
+      for (const w of listed.runs) byWorkflow.set(w.workflow, [...(byWorkflow.get(w.workflow) ?? []), w]);
+      const first: FirstGo[] = [];
+      for (const list of byWorkflow.values()) {
+        // A run a person dispatched is no first go of a workflow that ran on the commit by itself: a dispatch before
+        // the PR's own run would stand in for it (real: PR #61's commit 80b7985256fe, SMD-4091 review pass 4).
+        const own = list.filter((x) => x.event !== "workflow_dispatch");
+        const inOrder = [...(own.length > 0 ? own : list)].sort((x, y) => x.order - y.order);
+        // An older first-attempt run that never ran or was cut off, with a newer run of its workflow after it on the
+        // commit, was superseded (cancelled by the workflows' concurrency, left queued, awaiting an approval never
+        // given, marked stale): the first go is the run after it. One still going is the first go, and hasn't
+        // finished. A run that was re-run is read by its first attempt, whatever it is listed as now.
+        const never = (x: CiRun): boolean => parked(x) || (x.attempt <= 1 && x.status === "completed" && ["cancelled", "action_required", "stale"].includes(x.conclusion as string));
+        const w = inOrder.find((x, i) => i === inOrder.length - 1 || !never(x)) as CiRun;
+        let at: { status: string; conclusion: string | null } = w;
+        if (w.attempt > 1) {
+          // GitHub lists a run by its latest attempt alone: its first is asked for by itself.
+          if (w.id === null) return { ok: false, detail: `GitHub listed a re-run on ${sha.slice(0, 12)} with no id, so its first attempt can't be asked for` };
+          const r = await get(`actions/runs/${w.id}/attempts/1`, `the first attempt of CI run ${w.id}`);
+          if (!r.ok) return r;
+          const body = (r.body && typeof r.body === "object" ? r.body : {}) as { id?: unknown; status?: unknown; conclusion?: unknown; run_attempt?: unknown };
+          if (typeof body.status !== "string" || body.run_attempt !== 1 || body.id !== w.id) return { ok: false, detail: `GitHub answered the first attempt of CI run ${w.id} with something that isn't it` };
+          at = { status: body.status, conclusion: typeof body.conclusion === "string" ? body.conclusion : null };
         }
-        if (body.workflow_runs.length < 100 || page * 100 >= body.total_count) break;
-        if (page === READ_PAGES) return { ok: false, detail: `${sha.slice(0, 12)} has more CI runs than the runner reads (${READ_PAGES * 100})` };
+        first.push({ name: w.name, result: !done(at) ? "unfinished" : PASSED.has(at.conclusion as string) ? "passed" : at.conclusion === "cancelled" ? "cancelled" : "failed", rerun: w.attempt > 1 });
       }
-      // Each workflow's newest run alone: an older one cancelled when a newer started on the same commit (the workflows'
-      // concurrency) was superseded, not failed.
-      const latest = new Map<string, (typeof runs)[number]>();
-      for (const w of runs) if ((latest.get(w.workflow)?.order ?? -1) < w.order) latest.set(w.workflow, w);
-      const judged = [...latest.values()];
-      // A run awaiting approval (`action_required`), one GitHub marked `stale`, or one with no conclusion hasn't finished.
-      const done = (w: (typeof runs)[number]): boolean => w.status === "completed" && w.conclusion !== null && w.conclusion !== "action_required" && w.conclusion !== "stale";
-      // A re-run of an older run (a later attempt), or an older run still in progress, is still CI running on the
-      // commit; an older run left waiting, queued or pending on its first attempt (superseded, an approval never given)
-      // is not (review passes 3, 4).
-      const parked = (w: (typeof runs)[number]): boolean => w.attempt <= 1 && ["queued", "waiting", "pending", "requested"].includes(w.status);
-      const finished = judged.length > 0 && judged.every(done) && runs.every((w) => w.status === "completed" || parked(w));
-      return { ok: true, finished, runs: judged.length, failed: finished ? judged.filter((w) => !PASSED.has(w.conclusion as string)).map((w) => w.name) : [] };
+      return { ok: true, runs: first.length, first, passingNow: now.finished && now.failed.length === 0 };
+    },
+    async commits(n) {
+      const commits: { sha: string; parents: number }[] = [];
+      for (let page = 1; page <= Math.ceil(PR_COMMITS_LISTED / 100); page++) {
+        const r = await get(`pulls/${n}/commits?per_page=100&page=${page}`, `PR #${n}'s commits`);
+        if (!r.ok) return r;
+        if (!Array.isArray(r.body)) return { ok: false, detail: `GitHub answered PR #${n}'s commits with something that isn't a list` };
+        for (const c of r.body as { sha?: unknown; parents?: unknown }[]) {
+          if (typeof c?.sha !== "string" || !COMMIT_ID.test(c.sha) || !Array.isArray(c.parents)) return { ok: false, detail: `GitHub answered PR #${n}'s commits with one that has no id or no parents` };
+          commits.push({ sha: c.sha, parents: c.parents.length });
+        }
+        if (r.body.length < 100) break;
+      }
+      return { ok: true, commits, more: commits.length >= PR_COMMITS_LISTED };
     },
   };
 }

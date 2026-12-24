@@ -443,7 +443,7 @@ To try it by hand instead:
 - **An outage mid-pass** is handled like the judge's: a follower checks the
   writer's chat endpoint and then the tier's `/info` before it claims anything,
   and waits out an outage of either.
-- **The pass key** is `consolidate:h2o-lightning-4b+<writer>@p4d6`, so turning
+- **The pass key** is `consolidate:h2o-lightning-4b+<writer>@p4d7`, so turning
   decide mode on, or moving to a new decide version, starts a fresh pass over
   the pool. Since version 6 (SMD-4446) the writer names the settled parts of
   a pair the tier calls outdates, each recorded as a proposal for review
@@ -452,8 +452,9 @@ To try it by hand instead:
   the judge's are (`bun db/consolidate.ts --list`, then `--accept` or
   `--reject`); the parts are listed (`bun db/consolidate.ts --parts`, the
   `list_settled_parts` tool, `GET /v1/settled-parts` and the GUI's Settled
-  parts page), and the surface
-  that decides one is a later cut of that ticket (its PR 3b). Each row's lineage records the decider, the
+  parts page), and each of those surfaces decides one too
+  (`--accept-part` and `--reject-part`, the `review_settled_part` tool,
+  `POST /v1/settled-parts/{id}/review`, and the page's own forms). Each row's lineage records the decider, the
   writer, decide mode's prompt hash, and what each model said.
 - **Memory and co-load** (measured 2026-11-09 on the dogfood Mac, 64 GB:
   `evals/eval-jev-coload.ts --n 30` against the deployed :8022, beside

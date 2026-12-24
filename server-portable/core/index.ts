@@ -18,9 +18,15 @@ import * as weights from "./weights.ts";
 import * as findings from "./findings.ts";
 import * as threads from "./threads.ts";
 import * as relations from "./relations.ts";
+import * as graph from "./graph.ts";
 import * as items from "./items.ts";
 import * as deliverables from "./deliverables.ts";
+import * as approvals from "./approvals.ts";
+import * as textProvenance from "./text-provenance.ts";
 import * as validityRead from "./validity.ts";
+import * as revalidateRead from "./revalidate.ts";
+import * as supportRead from "./support.ts";
+import * as impactRead from "./impact.ts";
 import * as agendaRead from "./agenda.ts";
 import * as reviewRead from "./review.ts";
 import * as planRead from "./plan.ts";
@@ -29,6 +35,7 @@ import { PROBE_WORD, startProviderReprobe } from "../provider-health.ts";
 import { mayLeaveBox } from "../egress.ts";
 import { resolveJevConfig } from "../jev.ts";
 import type { LatestListenOrder, PluginSql } from "../store.ts";
+import { PLUGINS } from "../../plugins/registry.ts";
 
 export type { CoreDeps, CoreEnv, Ctx } from "./context.ts";
 export type { Outcome, Refusal, RefusalCode, Failure } from "./refusal.ts";
@@ -45,9 +52,18 @@ export { installBackgroundSlots } from "../slots.ts";
 export { mendIntervalFrom, newMendState, type MendState } from "./mend.ts";
 export { reprobeIntervalFrom } from "../provider-health.ts";
 
+/**
+ * Plugins whose name reserves no label (SMD-5384, the maintainer's call, 2026-12-16): the example plugin is a template,
+ * writes no label of its own (its hook captures under `example-hook`), and its name is a word any client may use as a
+ * source or a key.
+ */
+const LABEL_FREE_PLUGINS: ReadonlySet<string> = new Set<string>(["example"]);
+
 /** The operations, each taking the caller's principal and the tool's typed input. */
 export function createCore(deps: CoreDeps) {
-  const ctx: Ctx = createContext(deps);
+  // The tree's plugins own their labels (SMD-5384), whether or not this brain runs them, but for LABEL_FREE_PLUGINS.
+  const pluginNames = deps.pluginNames ?? PLUGINS.map((p) => p.name).filter((name) => !LABEL_FREE_PLUGINS.has(name));
+  const ctx: Ctx = createContext({ ...deps, pluginNames });
   return {
     search: bind(ctx, reads.search),
     fetch: bind(ctx, reads.fetchThought),
@@ -73,6 +89,7 @@ export function createCore(deps: CoreDeps) {
     appendThoughtEvidence: bind(ctx, writes.appendThoughtEvidence),
     recordThoughtMentions: bind(ctx, mentions.recordThoughtMentions),
     reviewSupersessionProposal: bind(ctx, writes.reviewSupersessionProposal),
+    reviewSettledPart: bind(ctx, writes.reviewSettledPart),
     retryFailed: bind(ctx, workers.retryFailed),
     releaseStaleLeases: bind(ctx, workers.releaseStaleLeases),
     runWorker: bind(ctx, workers.runWorker),
@@ -89,6 +106,11 @@ export function createCore(deps: CoreDeps) {
     thread: bind(ctx, threads.thread),
     setSubjectRepo: bind(ctx, threads.setSubjectRepo),
     relations: bind(ctx, relations.relations),
+    thoughtEntities: bind(ctx, graph.thoughtEntities),
+    entity: bind(ctx, graph.entity),
+    listEntities: bind(ctx, graph.listEntities),
+    entityCounts: bind(ctx, graph.entityCounts),
+    entityPath: bind(ctx, graph.entityPath),
     setPriority: bind(ctx, priority.setPriority),
     clearPriority: bind(ctx, priority.clearPriority),
     priorityHistory: bind(ctx, priority.priorityHistory),
@@ -105,7 +127,17 @@ export function createCore(deps: CoreDeps) {
     captureDeliverable: bind(ctx, deliverables.captureDeliverable),
     verifyDeliverable: bind(ctx, deliverables.verifyDeliverable),
     deliverableHistory: bind(ctx, deliverables.deliverableHistory),
+    approveTicket: bind(ctx, approvals.approveTicket),
+    withdrawTicketApproval: bind(ctx, approvals.withdrawTicketApproval),
+    ticketApprovals: bind(ctx, approvals.ticketApprovals),
+    recordTicketText: bind(ctx, textProvenance.recordTicketText),
+    withdrawTicketText: bind(ctx, textProvenance.withdrawTicketText),
+    ticketTextProvenance: bind(ctx, textProvenance.ticketTextProvenance),
     validity: bind(ctx, validityRead.validity),
+    revalidate: bind(ctx, revalidateRead.revalidate),
+    thoughtSupport: bind(ctx, supportRead.thoughtSupport),
+    thoughtDependents: bind(ctx, supportRead.thoughtDependents),
+    thoughtImpact: bind(ctx, impactRead.thoughtImpact),
     agenda: bind(ctx, agendaRead.agenda),
     planContext: bind(ctx, planRead.planContext),
     /**
@@ -134,6 +166,17 @@ export function createCore(deps: CoreDeps) {
       const store = await ctx.store();
       if (!store.trustCeiling) throw new Error(`a key's trust needs the SQL store; this brain runs the ${store.kind} store`);
       return store.trustCeiling(who.agentId ?? null, who.name, declared);
+    },
+    /**
+     * The kind the registry gives this caller by its agent id alone, as the
+     * operator-only writes read it (SMD-3982): null with no agent id (a name
+     * lends no kind, SMD-2608), or none classified. ctx.caller.kind is this.
+     */
+    kindOf: async (who: { agentId?: string }): Promise<string | null> => {
+      if (!who.agentId) return null;
+      const store = await ctx.store();
+      if (!store.registryKind) throw new Error(`a key's kind needs the SQL store; this brain runs the ${store.kind} store`);
+      return store.registryKind(who.agentId);
     },
     /**
      * The latest order an operator made to end each of these names' listen streams, for the names that have one

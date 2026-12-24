@@ -1214,13 +1214,13 @@ export interface StandingRelations {
 // filed under two different tickets — coalesce(metadata->>'ticket',
 // metadata->>'issue'), the identity node_state and 079 read, so a Linear
 // section row (`ticket`) counts as its ticket's — and the board relates them
-// in no way, now: 079's consolidation_tickets_linked (child_of, blocks,
-// blocked_by, relates_to) says no, and no active Linear duplicate_of joins
-// them either way. 079 leaves
+// in no way, now: 079's consolidation_tickets_linked (child_of, parent_of
+// since 169, blocks, blocked_by, relates_to) says no, and no active Linear
+// duplicate_of joins them either way. 079 leaves
 // duplicate_of out on purpose, for the judge — a duplicate pair stays a
 // candidate — but a pair Linear marks duplicate is linked as far as a reader
 // of this count is concerned (review pass 2). A link made after a verdict does
-// not move its row (only a text move makes one stale, 063), so the link is
+// not move its row (a text move makes one stale, 063, or a request, 175), so the link is
 // read here, not assumed. Before 079 the count is not taken (null): the rule
 // it applies is not there.
 //
@@ -1521,6 +1521,13 @@ export function priorityFindingsValue(row: { pending?: unknown; oldest_s?: unkno
 }
 
 /**
+ * A preflight row that advises and never fails: ok, a warning with its remedy,
+ * or a skip. The rows read off one of brain_info's facts (threadsRow,
+ * priorityFindingsRow, settledPartsRow) and telemetry's are this shape (SMD-5391).
+ */
+export type AdvisoryRow = { status: "ok" | "warn" | "skip"; detail: string; fix?: string };
+
+/**
  * A preflight row for a fact its read did not get (`unread`): a warning with the remedy for its reason — the grant the
  * read needs when refused, the search path when its table is out of the role's sight, a wait when a lock or the cap
  * stopped it or the whole read's deadline came first, else the tables it reads. One shape for the rows read off these facts (threadsRow, priorityFindingsRow, settledPartsRow).
@@ -1544,7 +1551,7 @@ export const PRIORITY_GRANT_FIX = "Grant the priority group (SMD-3663): cd db &&
  * kind and the oldest's age, and the decided in 30 days; a skip before 142; a warning when the read was refused or did
  * not answer — a queue, not a fault, so pending findings never warn. A function of the fact alone, as threadsRow is.
  */
-export function priorityFindingsRow(f: PriorityFindingsFact | null, u: Unread | undefined): { status: "ok" | "warn" | "skip"; detail: string; fix?: string } {
+export function priorityFindingsRow(f: PriorityFindingsFact | null, u: Unread | undefined): AdvisoryRow {
   if (f === null) {
     if (!u) return { status: "skip", detail: "not checked — priority_findings does not exist (migration 142 not applied)" };
     return unreadRow(u, { refused: PRIORITY_GRANT_FIX, timeout: "A migration or a long transaction may hold priority_findings; run preflight again once it has finished.", reads: "priority_findings" });
@@ -1587,7 +1594,7 @@ const PARTS_OR_LOCKED = "Or the read waited on a lock for as long: a migration o
  * message's English words, and a server whose lc_messages is another language says a lock's timeout in other words:
  * the row then led with the cap. An entry with no SQLSTATE gets both answers.
  */
-export function settledPartsRow(f: SettledPartsQueue | null, u: Unread | undefined): { status: "ok" | "warn" | "skip"; detail: string; fix?: string } {
+export function settledPartsRow(f: SettledPartsQueue | null, u: Unread | undefined): AdvisoryRow {
   if (f === null) {
     if (!u) return { status: "skip", detail: "not checked — settled_parts does not exist (migration 151 not applied)" };
     const timeout = u.sqlstate === "55P03" ? PARTS_LOCKED : `${PARTS_CAPPED} ${PARTS_OR_LOCKED}`;
@@ -1657,6 +1664,13 @@ export function settledPartsCheck(c: {
   unread: Unread | undefined;
   /** Preflight's by-the-ledger remedy for 151 (its ledgerRemedy): the re-run, the apply, or both where the ledger was not read. */
   remedy: string;
+  /**
+   * The decision's forms (SMD-4446 PR 3b-2), where this run could ask the catalog: whether the part decisions' file's
+   * seven-argument review_settled_part stands in public, which is the form this server calls; how many functions of
+   * that name stand there; whether the ledger records that file; and the remedy, which names it. Absent where the
+   * question was not asked or failed: the row is then the queue's alone, as it was.
+   */
+  decision?: { current: boolean; forms: number; recorded: boolean | { unread: string }; remedy: string };
 }): { status: "ok" | "warn" | "skip" | "fail"; detail: string; fix?: string } {
   if (typeof c.stands !== "boolean") return { status: "warn", detail: `could not verify: ${c.stands.error}`, fix: "The check asks the catalog whether settled_parts stands in public; the message says why it failed." };
   if (!c.stands) {
@@ -1670,8 +1684,27 @@ export function settledPartsCheck(c: {
     return { status: "warn", detail: "could not verify: settled_parts was made between this run's two reads (the brain's facts found no table, the catalog then one), as a migration committing makes it",
       fix: "Run preflight again once the migrator has finished." };
   }
-  return settledPartsRow(c.queue, c.unread);
+  const row = settledPartsRow(c.queue, c.unread);
+  // The decision, said on a row that is otherwise the queue's: a row that already warns keeps its own cause.
+  const d = c.decision;
+  if (!d || row.status !== "ok") return row;
+  // The form this server calls is away. On a brain from before its file nothing is wrong that this row can say:
+  // the migrator applies it, and until then review_settled_part's own fault names the file.
+  if (!d.current) {
+    if (d.recorded === true) return { status: "fail", detail: `${row.detail}; ${PART_DECISION_MISSING}`, fix: d.remedy };
+    // The ledger stands and could not be read: whether it records the file is unknown, as for 151's table above
+    // (review pass 1: this read as "not recorded", and the row said ok).
+    return d.recorded === false ? row : { status: "warn", detail: `${row.detail}; the seven-argument review_settled_part is missing, and ${d.recorded.unread}, so whether its migration is recorded is unknown; if it is, every review_settled_part faults`, fix: d.remedy };
+  }
+  // 151 applied again by hand over the part decisions' file (preflight's own remedy for 067 asks for it, and names
+  // the file to apply after): its six-argument form stands beside the seven-argument one. Measured for that file: a
+  // call of six arguments or fewer is refused as not unique, and one of seven is made.
+  return d.forms > 1 ? { status: "warn", detail: `${row.detail}; ${PART_DECISION_BESIDE}`, fix: d.remedy } : row;
 }
+/** The settled parts row's words where the form of the decision this server calls is missing though the ledger records its file. */
+export const PART_DECISION_MISSING = "the seven-argument review_settled_part is missing though the ledger records its migration: every review_settled_part faults";
+/** …and where an older form stands beside it. */
+export const PART_DECISION_BESIDE = "an older review_settled_part stands beside the seven-argument one (151 re-applied by hand over the file that changed its arguments): a decision called with six arguments or fewer, as SQL by hand calls it, is refused as not unique, while this server's, which passes seven, is made";
 
 /** The standing relations as the record carries them. */
 export function relationsValue(row: { related?: unknown; evolves?: unknown; duplicate?: unknown; distinct?: unknown } | undefined): StandingRelations {
@@ -1693,12 +1726,12 @@ export function boardPairsValue(field: string, row: { n?: unknown } | undefined)
 // never asked of Linear:
 //
 //   * the board linked the pair since — an active Linear link either way,
-//     079's set (child_of, blocks, blocked_by, relates_to) or duplicate_of,
-//     the rule the finding was posted under, read now. A pair is posted only
-//     unlinked as the brain knows it; a link Linear made without moving either
-//     ticket's updatedAt reaches the brain at board-sync's next --full pass,
-//     after the post, and counts as an answer then — the brain cannot tell it
-//     from one made after the comment;
+//     079's set (child_of, parent_of since 169, blocks, blocked_by,
+//     relates_to) or duplicate_of, the rule the finding was posted under,
+//     read now. A pair is posted only unlinked as the brain knows it; a link
+//     Linear made without moving either ticket's updatedAt reaches the brain
+//     at board-sync's next --full pass, after the post, and counts as an
+//     answer then — the brain cannot tell it from one made after the comment;
 //   * an outdates finding's proposals (029) were accepted or rejected, or
 //     when the pass first settled them since the judge last asserted them
 //     (091's record, kept across 067's reopen);
@@ -1803,7 +1836,7 @@ export const FINDING_OUTCOMES_SQL = (sql: SqlTag) => sql`
         FROM thought_facets f
         JOIN thoughts h ON h.id = f.thought_id
        WHERE f.kind = 'link' AND f.payload->>'system' = 'linear'
-         AND f.payload->>'relation' IN ('child_of', 'blocks', 'blocked_by', 'relates_to', 'duplicate_of')
+         AND f.payload->>'relation' IN ('child_of', 'parent_of', 'blocks', 'blocked_by', 'relates_to', 'duplicate_of')
          AND f.payload->>'target' IN (b.ticket_a, b.ticket_b)
          AND coalesce(h.metadata->>'ticket', h.metadata->>'issue') = CASE WHEN f.payload->>'target' = b.ticket_a THEN b.ticket_b ELSE b.ticket_a END) l ON true
     -- A rejection whose note carries 067's marker is the pass's own settle (a
@@ -3021,7 +3054,7 @@ export function threadsLine(db: Pick<DatabaseSummary, "threads" | "unread">): st
  * says so. It names no key: db/threads.ts --status does. A function of the fact alone, so each branch is held without
  * a brain to stage it (review pass 1).
  */
-export function threadsRow(t: ThreadsFact | null, u: Unread | undefined): { status: "ok" | "warn" | "skip"; detail: string; fix?: string } {
+export function threadsRow(t: ThreadsFact | null, u: Unread | undefined): AdvisoryRow {
   if (t === null) {
     if (!u) return { status: "skip", detail: "no thread_relink — migration 120 (SMD-3306) is not applied, so no thread's edges stand yet." };
     // The census reads thought_facets and thoughts.

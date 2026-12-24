@@ -103,6 +103,53 @@ export async function embed(model: string, input: string, isQuery = false): Prom
   return ((await r.json()) as { data: [{ embedding: number[] }] }).data[0].embedding;
 }
 
+/** How `embedMany` sends its texts. */
+export type EmbedManyOptions = {
+  /** The query template over the document one (`applyPrompt`). */
+  isQuery: boolean;
+  /** Texts per request; 32 unless the harness sets its own. */
+  batch?: number;
+  /** Refuse a vector of any other width: the harness's column, or the width it compares at. */
+  expectDim?: number;
+  /** Cut each text to this many characters (UTF-16 units, as `slice` counts) before its prompt. */
+  maxChars?: number;
+};
+
+/**
+ * Many embeddings, `batch` texts to a request, in the order given. The provider
+ * may answer a batch in any order, so each answer is put back by its `index`.
+ * A bare spec (`{ name, mode: "bare" }`) sends the text as it is, which is how
+ * a model the server does not prompt is asked (rerank-spike.ts's bi-encoder).
+ * The harnesses each carried this loop and had drifted in its batch, its width
+ * check and its cut (SMD-4311); each now passes its own.
+ */
+export async function embedMany(spec: Spec, texts: readonly string[], opts: EmbedManyOptions): Promise<number[][]> {
+  const { isQuery, batch = 32, expectDim, maxChars } = opts;
+  const out: number[][] = [];
+  for (let i = 0; i < texts.length; i += batch) {
+    const slice = texts
+      .slice(i, i + batch)
+      .map((t) => applyPrompt(spec, maxChars === undefined ? t : t.slice(0, maxChars), isQuery));
+    const r = await fetch(`${EVAL_BASE}/embeddings`, {
+      method: "POST",
+      headers: EVAL_HEADERS,
+      body: JSON.stringify({ model: spec.name, input: slice, ...(spec.dims ? { dimensions: spec.dims } : {}) }),
+    });
+    if (!r.ok) throw new Error(`${r.status} ${(await r.text()).slice(0, 200)}`);
+    const data = (await r.json()) as { data: { index: number; embedding: number[] }[] };
+    const sorted = [...data.data].sort((a, b) => a.index - b.index).map((d) => d.embedding);
+    if (expectDim !== undefined) {
+      const wrong = sorted.find((v) => v.length !== expectDim);
+      if (wrong) throw new Error(`provider returned ${wrong.length}-wide vectors, ${expectDim} expected`);
+    }
+    out.push(...sorted);
+  }
+  return out;
+}
+
+/** A vector as pgvector's text literal, `[0.1,0.2,…]`, for a `::vector` cast. */
+export const toVector = (v: readonly number[]): string => `[${v.join(",")}]`;
+
 /**
  * Cosine similarity. Written out rather than normalised-then-dotted because the
  * harnesses compare raw provider output, and not every provider returns unit
@@ -131,3 +178,27 @@ export function median(xs: readonly number[]): number {
   const mid = Math.floor(s.length / 2);
   return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
 }
+
+/** A LongMemEval turn, as longmemeval_s.json holds it (SMD-5391). */
+export type LmeTurn = { role: string; content: string };
+/**
+ * A LongMemEval question, by the fields the harnesses read from longmemeval_s.json (SMD-5391). Each harness takes a
+ * Pick of the fields it reads, so one that reads no sessions also takes a slim file (haystack_sessions dropped).
+ * `answer` is left out: no harness reads it.
+ */
+export type LmeQuestion = {
+  question_id: string;
+  question_type: string;
+  question: string;
+  question_date: string;
+  haystack_dates: string[];
+  haystack_session_ids: string[];
+  haystack_sessions: LmeTurn[][];
+  answer_session_ids: string[];
+};
+
+/**
+ * fixtures/longdoc-grades.json, as the harnesses that score against it read it: each graded mention's thought and
+ * entity, its adjudicated validity, and its type's index. finalize-grades.ts writes it, each grader's call beside (SMD-5391).
+ */
+export type LongdocGrades = { mentions: { thought: string; entity: string; valid: 0 | 1; type: number }[] };

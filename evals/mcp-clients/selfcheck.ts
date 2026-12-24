@@ -52,7 +52,7 @@ process.on("unhandledRejection", giveUp);
 setTimeout(() => giveUp(new Error("no end after 180 s")), 180_000).unref();
 const requests = async (): Promise<number> => ((await (await fetch(`${base}/control/state`)).json()) as { requests: number }).requests;
 const requestsAtStart = await requests();
-/** Whether the probe offers a listen stream: false when it was started LISTEN=off, as the brain's server answers today. */
+/** Whether the probe offers a listen stream: false when it was started LISTEN=off, as the brain's server answered until SMD-4347. */
 const listening = ((await (await fetch(`${base}/control/state`)).json()) as { listen?: boolean }).listen !== false;
 
 const A = "probe_time";

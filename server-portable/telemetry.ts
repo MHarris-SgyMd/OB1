@@ -28,6 +28,7 @@
 
 import * as otel from "@opentelemetry/api";
 import type { FlushResult } from "./shutdown.ts";
+import type { AdvisoryRow } from "./brain-info.ts";
 import { TOOLS } from "./tools.ts";
 import { labelPart } from "./sse.ts";
 import { useTracing, type HistogramSpec } from "./spans.ts";
@@ -59,7 +60,9 @@ export type Door = "mcp" | "api";
  *   job stream) or before any other answer was handed over — the call
  *   itself runs on to its end, which this line does not say;
  * - `cut`: the server's stop closed it while its client was still there, on
- *   either server (one already gone is `abandoned`);
+ *   either server (one already gone is `abandoned`); on the MCP server, which
+ *   holds listen streams (SMD-4347), also a request that arrived after the
+ *   stop's drain had ended and was never served;
  * - `stalled`: a stream still running at the keepalive's ceiling (sse.ts);
  *   the line is written then, and its own end writes none.
  * A batch's line says its worst call's: error, then refused, unrun, ok. Any
@@ -117,7 +120,7 @@ export interface RequestRecord {
   outcome?: RequestOutcome;
   /** A refusal's or a fault's code (`NOT_FOUND`, `FAILED`), the MCP server's from the tool's reply or the key, the REST core's from its error answer. */
   code?: string;
-  /** Milliseconds from the request's arrival to its end: a stream's end (an MCP answer, a job stream); any other answer's handing over. */
+  /** Milliseconds from the request's arrival to its end: a stream's end (an MCP answer, a job stream); any other answer's handing over; a listen stream held open, its opening, where its record ends (SMD-4347). */
   ms: number;
   /** The bytes of the answer's body, where the server counted them: a stream's (an MCP answer, either job stream). */
   bytes?: number;
@@ -392,7 +395,7 @@ function labelsOf(attributes: otel.Attributes, fields: CheckedRecord, refusedAtK
  */
 const REQUEST_DURATION: HistogramSpec = {
   unit: "s",
-  description: "How long each request took, to its answer or its stream's end (SMD-1849)",
+  description: "How long each request took, to its answer or its stream's end; a listen stream held open, to its opening (SMD-1849, SMD-4347)",
   bounds: [0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1, 2.5, 5, 7.5, 10, 30, 60, 300, 600],
 };
 
@@ -773,7 +776,7 @@ export function startTelemetry(
  * among them), or no probe ran. A line that says where a signal goes, what is
  * not read, or what is off is no problem. Each line once, in a row's words.
  */
-export function telemetryRow(state: { started: boolean; said: readonly Said[]; urls: TelemetryPlan["urls"]; probes: number; sent?: FlushResult; boundMs: number }): { status: "ok" | "warn" | "skip"; detail: string; fix?: string } {
+export function telemetryRow(state: { started: boolean; said: readonly Said[]; urls: TelemetryPlan["urls"]; probes: number; sent?: FlushResult; boundMs: number }): AdvisoryRow {
   // Judged by each line's kind, never its words (SMD-2909); the skips below come from what goes, not from a kind.
   const wrong = state.said.some(({ kind }) => kind !== "goes" && kind !== "unread" && kind !== "off");
   // The detail: no `telemetry:` before, no ticket after; one of each: the flush and the shutdown each send the metrics' reading, so a refused one is said twice.

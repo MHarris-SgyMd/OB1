@@ -2,7 +2,7 @@
 
 The template a plugin starts from (SMD-2310). It shows both halves of a plugin:
 
-- **The core, as the caller.** `recent` lists the newest thoughts through the core's `list_thoughts`. `ctx.call` is the only way a plugin reaches the brain's thoughts.
+- **The core, as the caller.** `recent` lists the newest thoughts through the core's `list_thoughts`, which it declares in its `calls`. `ctx.call` is the only way a plugin reaches the brain's thoughts, and only for the calls an operation or a hook declares.
 - **A table of its own.** `add_note` and `list_notes` keep notes pinned to thoughts in `plugin_example.notes`, made by `migrations/001_notes.sql`.
 - **A webhook.** `capture` takes a signed POST and captures its text as a thought, as a Slack or Telegram plugin's would. It refuses a delivery signed more than five minutes from the server's clock, either way, and runs a delivery it has seen once (`plugin_example.deliveries`, made by `migrations/002_deliveries.sql`).
 
@@ -51,7 +51,7 @@ It declares one GUI page, **Notes** at `/notes`, which `GET /v1/plugins` lists f
    OB1_PLUGIN_DB_PASSWORD=<the generated secret>
    ```
 
-2. Recreate the migrator and the servers so they read it: `docker compose up -d migrate api mcp` from `deploy/`, then `docker compose up -d --force-recreate --no-deps app`, so the operator GUI reaches the recreated REST core at once, not its old address. Name the stack's other `-f` files in both (`-f compose.yaml -f compose.release.yaml …`), so an overlay's settings on these services (a release's image, Grafana's link) stay. Recreating `app` signs everyone out of the GUI: its sessions live in its memory. The migrator makes the plugin's role and schema and its login role `ob1_plugins_example` (the first time), and applies `001_notes.sql` and `002_deliveries.sql`. The servers wait for it.
+2. Recreate the migrator and the servers so they read it: `docker compose up -d migrate api mcp` from `deploy/`, then `docker compose up -d --force-recreate --no-deps app`, so the operator GUI reaches the recreated REST core at once, not its old address. Name the stack's other `-f` files in both (`-f compose.yaml -f compose.release.yaml …`), so an overlay's settings on these services (a release's image, Grafana's link) stay. Recreating `app` signs everyone out of the GUI: its sessions live in its memory. Recreating `mcp` ends every listen stream it holds, and that is what shows the plugin's tools to a connected client that holds one, where the servers are back within 12 seconds of the stream's end, the migrator's run among what must fit: a Claude Code session opened its stream again 6 seconds on, listed, and called the plugin's tool with no reconnect (measured, SMD-4347). It is one of a session's reopens in the hour; `deploy/README.md`, "What the servers log", has what five of them cost. The migrator makes the plugin's role and schema and its login role `ob1_plugins_example` (the first time), and applies `001_notes.sql` and `002_deliveries.sql`. The servers wait for it.
 3. Check it:
    - preflight's `plugins` row says `example — enabled`, and its `plugin tables` row says the role, schema and migrations are in place;
    - `GET /v1/whoami` lists `example_recent` and `example_list_notes` for a read key, and `example_add_note` too for a write key;
@@ -68,7 +68,7 @@ Copy this directory to `plugins/<name>/` when the plugin calls the core, has a G
 ## Troubleshooting
 
 - **The server refuses to start: "OB1_PLUGINS names … which is no plugin in this build".** The name is not in `plugins/registry.ts` in the image that is running. Check the spelling, or rebuild the image after adding a plugin.
-- **Preflight's `plugin tables` row says the server "cannot log in as ob1_plugins_example".** `OB1_PLUGIN_DB_PASSWORD` is not the secret the role's password was derived from when it was made: the migrator never changes an existing role's password. Set the variable back, or change both together: in `psql` as the database owner, run `\password ob1_plugins_example` and give it `db/config.mjs`'s `pluginLoginPassword(<the new secret>, "example")` when it asks. `\password` sends it hashed, so it lands in no statement or log.
+- **Preflight's `plugin tables` row says the server "cannot log in as ob1_plugins_example".** `OB1_PLUGIN_DB_PASSWORD` is not the secret the role's password was derived from when it was made: the migrator never changes an existing role's password. Set the variable back, or change both together: in `psql` as the database owner, run `\password ob1_plugins_example` and give it `db/plugin-logins.mjs`'s `pluginLoginPassword(<the new secret>, "example")` when it asks. `\password` sends it hashed, so it lands in no statement or log.
 - **Preflight's `plugin tables` row fails with "migration(s) not applied".** The migrator has not run with `OB1_PLUGINS` set. Recreate it as in step 2, or run `OB1_PLUGINS=example OB1_PLUGIN_DB_PASSWORD=… bun migrate.ts --url "$DATABASE_URL"` in `db/`.
 - **`403 FORBIDDEN` with `needs: "write"` or `"read"`.** The key's scope does not reach the operation: a read key cannot pin a note, and a capture-only key cannot read.
 - **`404 NO_SUCH_THOUGHT`.** The thought is not there, or the key cannot read it.
