@@ -2599,12 +2599,16 @@ const DENO_EXCEPTIONS = new Map<string, CountedException>([]);
  * no regex). A `/` opens a regex literal where a value cannot end — after `(`,
  * `,`, `=`, `:`, `[`, `!`, `&`, `|`, `?`, `{`, `;`, `<`, `>`, an arithmetic
  * operator, the start of the text, a keyword such as `return` (not a member
- * named like one, `a.return / b`, nor `await` or `yield` once a `const`,
- * `let` or `var` declares it, `var await = 4; await / 2`, nor `of` outside a
- * `for` head, the one place it is a keyword: `const of = 4; of / 2`), the `)`
- * of an `if`, `while`, `for` or `with` head (`if (ok) /'/.test(v)`), or a
- * block's `}` — and is blanked to its closing `/` on the same line (a
- * `]`-closed class may hold one); a `/` with no close on its line is a
+ * named like one, `a.return / b` or the private `this.#if(a) / 2`, nor
+ * `await` or `yield` once a `const`, `let` or `var` declares it,
+ * `var await = 4; await / 2`, where the `const` of `x as const` declares
+ * nothing, nor `of` outside a `for` head, the one place it is a keyword:
+ * `const of = 4; of / 2`), the `)` of an `if`, `while`, `for` or `with` head
+ * (`if (ok) /'/.test(v)`; not in a file read as markup, `blanked`'s `markup`,
+ * a .svelte or .html file read whole, whose prose has `for (now) / see`: there
+ * every `)` ends a value), or a block's `}` — and is blanked to its closing
+ * `/` on the same line (a `]`-closed class may hold one); a `/` with no close
+ * on its line is a
  * division, and so is one after any other `)`, after an object literal's `}`
  * on the `/`'s line (`{} / 2`: a `{` opens one after an operator, `(`, `,`,
  * `[`, a key's `:` or a keyword that takes a value; with a line between, the
@@ -2629,7 +2633,9 @@ const DENO_EXCEPTIONS = new Map<string, CountedException>([]);
  * `!` reads as a regex to the next `/` on its line; an apostrophe in JSX text
  * (`<td>it's</td><td>{Deno.pid}</td>`) does the same — the .tsx analogue of
  * the prose hazard check 22 met — and matters only when `Deno` shares the
- * line, as does a keyword before a `/` in JSX text (`<p>default / custom</p>`).
+ * line, as does a keyword before a `/` in JSX text (`<p>default / custom</p>`),
+ * or `if`, `while`, `for` or `with` before a parenthesis and a `/` there
+ * (`<p>for (now) / see</p>` in a .tsx file, which is read as code).
  * `blankedWithOpen` also says where a template or `${` the text ends inside
  * began, which check 42 reports rather than trusts.
  */
@@ -2643,8 +2649,8 @@ const BLOCK_AFTER_WORD = new Set(["do", "else", "void"]);
 const DECLARATORS = new Set(["const", "let", "var"]);
 /** The REGEX_AFTER_WORD words a script can declare (`var await = 4`); the rest are reserved, and `of` reads by its `for` head. */
 const DECLARABLE = new Set(["await", "yield"]);
-function blanked(text: string, stringsToo: boolean): string {
-  return scan(text, 0, stringsToo, false).out;
+function blanked(text: string, stringsToo: boolean, markup = false): string {
+  return scan(text, 0, stringsToo, false, false, markup).out;
 }
 /**
  * `blanked`, and where the text ends inside a template literal or `${` (-1 for none): the innermost `${` left open,
@@ -2660,9 +2666,9 @@ function blankedWithOpen(text: string, stringsToo: boolean): { out: string; open
  * The scanner behind `blanked`: from `from`; when `inExpression`, stops at the first `}` at depth 0 and says where;
  * `openAt` is where the text ends inside a template or `${`: the innermost `${` left open, else the template; -1 for
  * none. `regexesKept` keeps a regex literal's body, which check 49 reads for the checks it names
- * (SMD-3658).
+ * (SMD-3658). `markup` reads no `)` as a control head's (SMD-3716).
  */
-function scan(text: string, from: number, stringsToo: boolean, inExpression: boolean, regexesKept = false): { out: string; end: number; openAt: number } {
+function scan(text: string, from: number, stringsToo: boolean, inExpression: boolean, regexesKept = false, markup = false): { out: string; end: number; openAt: number } {
   let out = "";
   let openAt = -1;
   // The last code character that is not a space, the last identifier (kept across the spaces after it) and whether it
@@ -2695,7 +2701,9 @@ function scan(text: string, from: number, stringsToo: boolean, inExpression: boo
     // The declared name ended at a `=`, `:`, `,` or `;` (`x as const` and a `return` on the next line declare nothing).
     if (declaring && !inWord && "=:,;".includes(ch) && DECLARABLE.has(word)) declared.add(word);
     if (inWord) {
-      if (!wordOpen) { declaring = !afterDot && DECLARATORS.has(word); prevWord = word; afterDot = last === "."; }
+      // `prevWord` is still the word before `word` here: `as` before a `const` makes it an assertion, which declares
+      // nothing, so a `yield;` on the next line stays a keyword. A `#` leads a private member as a `.` leads any other.
+      if (!wordOpen) { declaring = !afterDot && DECLARATORS.has(word) && prevWord !== "as"; prevWord = word; afterDot = last === "." || last === "#"; }
       word = wordOpen ? word + ch : ch; wordOpen = true;
     } else { declaring = false; word = ""; wordOpen = false; }
     last = ch;
@@ -2728,7 +2736,7 @@ function scan(text: string, from: number, stringsToo: boolean, inExpression: boo
       while (i < text.length && text[i] !== "`") {
         if (text[i] === "\\") { const esc = text.slice(i, i + 2); out += stringsToo ? blank(esc) : esc; i += esc.length; continue; }
         if (text[i] === "$" && text[i + 1] === "{") {
-          const inner = scan(text, i + 2, stringsToo, true, regexesKept);
+          const inner = scan(text, i + 2, stringsToo, true, regexesKept, markup);
           if (openAt < 0) openAt = inner.openAt >= 0 ? inner.openAt : inner.end >= text.length ? i : -1;
           out += "${" + inner.out + (inner.end < text.length ? "}" : "");
           i = inner.end + 1;
@@ -2771,7 +2779,8 @@ function scan(text: string, from: number, stringsToo: boolean, inExpression: boo
       else if (c === "}") { if (depth === 0) return { out, end: i, openAt }; depth--; }
     }
     if (c === "(") parens.push(word === "" || afterDot ? 0 : word === "for" || (word === "await" && prevWord === "for") ? FOR_HEAD : CONTROL_HEAD.has(word) ? 1 : 0);
-    else if (c === ")") closedHead = (parens.pop() ?? 0) !== 0;
+    // In markup no `)` closes a head: prose reads "for (now) / see", and a `/` there divides, as every `)`'s did before.
+    else if (c === ")") closedHead = (parens.pop() ?? 0) !== 0 && !markup;
     // An object literal opens where a value is wanted: after an operator, `(`, `,`, `[`, a key's `:` (one inside an
     // object literal: a label's or a `case`'s opens a block), a keyword that takes a value (`return {`; not `else`, `do`,
     // or `void`, a return type before a body), or at a `${`'s start; else a block.
@@ -9013,6 +9022,10 @@ function checkLoopbackListeners() {
     ['const of = a; const n = of! / 2 + "/"; const s = Bun.serve({ port: 0 });', ["site@1"]],
     ['var await = 4; const n = await / 2 + "/"; const s = Bun.serve({ port: 0 });', ["site@1"]],
     ["const t = x as const\nreturn t; const ok = () => { return /'/.test(s); }; const s = Bun.serve({ port: 0 });", ["site@2"]],
+    // The review's: `as const` before a `yield;` declares no `yield` (this row fails without that), and a private member
+    // named like a control keyword, `this.#if(a)`, is a call, so a `/` after its `)` divides.
+    ["function* g() { const t = [1] as const\nyield;\nyield /'/.test(s) && f(); const s = Bun.serve({ port: 0 }); }", ["site@3"]],
+    ['class C { #if(a: number) { return a; } m() { return this.#if(1) / 2 + "/"; } } const s = Bun.serve({ port: 0 });', ["site@1"]],
     ["for (const x of /'/.exec(s) ?? []) f(); const s = Bun.serve({ port: 0 });", ["site@1"]],
     ["for await (const x of /'/.exec(s) ?? []) f(); const s = Bun.serve({ port: 0 });", ["site@1"]],
     ['const v = a++ / 2; const s = Bun.serve({ port: 0 }); const w = b / 3;', 1],
@@ -13000,7 +13013,8 @@ function chargesToken(pattern: string): RegExp {
 /** A file's code with its comments blanked, by its kind; null for a file this check does not read. */
 function codeForCharges(rel: string, text: string): string | null {
   if (text.includes("\0")) return null;
-  if (/\.(?:[cm]?[jt]sx?|svelte|html)$/.test(rel)) return blanked(text, false);
+  // A .svelte or .html file is read whole, its prose with its scripts, so as markup (SMD-3716).
+  if (/\.(?:[cm]?[jt]sx?|svelte|html)$/.test(rel)) return blanked(text, false, MARKUP_FILE.test(rel));
   if (text.startsWith("#!")) return hashCommentsBlanked(text, true);
   if (/\.(?:sh|ya?ml|toml|py)$|(?:^|\/)(?:Dockerfile|[\w.-]+\.Dockerfile|\.dockerignore|\.gitignore)$/.test(rel)) return hashCommentsBlanked(text, SHELL_FILE.test(rel));
   if (/\.sql$/.test(rel)) return text.replace(/--.*$/gm, "");
@@ -13098,6 +13112,8 @@ function checkJobMap() {
     ["a new reader by cd", T, R, F({ "b.sh": "cd changes && ls" }), B, ["b.sh names changes/*"]],
     ["a Svelte file importing a record", T, R, F({ "r/+page.svelte": `<script>import s from "../changes/smd-1.md?raw";</script>` }), B, ["r/+page.svelte names changes/*"]],
     ["a shebang script with no extension", T, R, F({ "hooks/pre": "#!/bin/sh\nls changes/" }), B, ["hooks/pre names changes/*"]],
+    // SMD-3716's review: prose's "for (now) / see" opens no regex in markup, which would hide the link after it.
+    ["markup prose with a parenthesis after a control word, then a link", T, R, F({ "docs/p.html": `<p>Use it for (now) / see <a href="changes/smd-1.md">x</a></p>`, "r/+page.svelte": `<p>Wait while (busy) / see <a href="changes/smd-1.md">x</a></p>` }), B, ["docs/p.html names changes/*", "r/+page.svelte names changes/*"]],
     ["a word ending in the name, quoted", T, R, F({ "a.ts": `say("the row changes"); const v = "x changes";` }), B, []],
     // review pass 7: each form and kind the token claims, held (a whole-diff mutation pass found them unpinned)
     ["a new reader by a ./ path", T, R, F({ "b.ts": `readdirSync("./changes")` }), B, ["b.ts names changes/*"]],
