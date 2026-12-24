@@ -30,7 +30,8 @@
  *  11. the trigger's header auth set, and its answer the last node's.
  * A problem numbered 0 is the file's shape, which stands for what belongs to
  * no one rule: a file the rules cannot be read from, a key they do not read,
- * a disabled node, two files that collide.
+ * a workflow's name that is not under its plugin's, two nodes of one name,
+ * connections that cannot be read, a disabled node, two files that collide.
  *
  * A key the rules do not read is refused, not passed over, at the places
  * they read: the file, a workflow's settings, a node, the trigger's
@@ -261,7 +262,7 @@ type Token = { kind: "name" | "string" | "number" | "mark"; text: string };
  * backslash or with a letter that is not ASCII.
  */
 function tokensOf(code: string): Token[] | string {
-  for (let i = 0; i < code.length; i++) if (code.charCodeAt(i) === 0x2028 || code.charCodeAt(i) === 0x2029) return "holds a line separator (U+2028 or U+2029), which ends a line of code inside what this read takes for one string";
+  for (let i = 0; i < code.length; i++) if (code.charCodeAt(i) === 0x2028 || code.charCodeAt(i) === 0x2029) return "holds a line separator (U+2028 or U+2029), which ends a line of code wherever it stands, inside what this read takes for one string too";
   const out: Token[] = [];
   for (let i = 0; i < code.length;) {
     const c = code[i];
@@ -290,7 +291,7 @@ function tokensOf(code: string): Token[] | string {
     else if (c === "\\") return "holds a backslash outside a string, by which a name can be spelled";
     else if (c < " " || c > "~") return `holds ${show(c)} outside a string, a character these rules do not read there`;
     else if (c === "#") return "holds # outside a string, which begins a comment line to some parsers where a text begins #!: an expression has no use for it";
-    else if (code.startsWith("<!--", i) || code.startsWith("-->", i)) return "holds <!-- or -->, which n8n reads as the start of a comment: put a space inside it";
+    else if (code.startsWith("<!--", i) || code.startsWith("-->", i)) return "holds <!-- or -->: n8n reads <!--, and --> at a line's start, as the start of a comment, and both are refused wherever they stand outside a string: put a space inside it";
     else if (c === "/") {
       if (code[i + 1] === "/" || code[i + 1] === "*") return "holds a comment";
       const before = out.at(-1);
@@ -913,7 +914,7 @@ export const PLANTED: Planted[] = [
   { name: "--> at a line's start, a comment to n8n (run on 2.40.6)", rules: [4], plant: (w) => { answer(w).value = "={{ [1,\n--> .\n valueOf()][1] }}"; }, says: "holds <!-- or -->" },
   { name: "a line separator inside a string", rules: [4], plant: (w) => { answer(w).value = "={{ 'a" + LINE_SEPARATOR + "b'.length }}"; }, says: "holds a line separator" },
   { name: "a paragraph separator inside a string", rules: [4], plant: (w) => { answer(w).value = "={{ 'a" + PARAGRAPH_SEPARATOR + "b'.length }}"; }, says: "holds a line separator" },
-  { name: "a paragraph separator between two names", rules: [4], plant: (w) => { answer(w).value = "={{ $json.a +" + PARAGRAPH_SEPARATOR + "$json.b }}"; }, says: "holds a line separator" },
+  { name: "a paragraph separator outside a string", rules: [4], plant: (w) => { answer(w).value = "={{ $json.a +" + PARAGRAPH_SEPARATOR + "$json.b }}"; }, says: "holds a line separator" },
   { name: "less than a negation, and a minus before a negative number, each with a space", rules: [], plant: (w) => { answer(w).value = "={{ 1 < !$json.a || 3 - -2 > $json.b }}"; } },
   // The fourth review pass's: a # outside a string, which some parsers read as a comment's start where a text begins #! (n8n 2.40.6's own parser refuses that text).
   { name: "a part that begins #!, a comment line to some parsers, whose dot would make the next line's name a member's", rules: [4], plant: (w) => { answer(w).value = "={{#!.\nvalueOf()}}"; }, says: "holds # outside a string" },
@@ -932,6 +933,15 @@ export const PLANTED: Planted[] = [
   { name: "a refused name after a comma, with no colon after it", rules: [4], plant: (w) => { answer(w).value = "={{ Math.max(1, valueOf) }}"; }, says: "uses the name valueOf," },
   { name: "closing braces left over between two parts", rules: [4], plant: (w) => { answer(w).value = "={{ $json.a }} }} {{ $json.b }}"; }, says: "outside a {{ … }} part" },
   { name: "a refused name in a part that is not the first", rules: [4], plant: (w) => { answer(w).value = "=id {{ $json.id }} of {{ valueOf() }}"; }, says: "uses the name valueOf," },
+  // Clauses the second tidy's reader showed no case held, by a mutant each.
+  { name: "a line separator that begins a part", rules: [4], plant: (w) => { answer(w).value = "={{" + LINE_SEPARATOR + "$json.a }}"; }, says: "holds a line separator" },
+  { name: "a line separator that ends a part", rules: [4], plant: (w) => { answer(w).value = "={{ $json.a" + LINE_SEPARATOR + "}}"; }, says: "holds a line separator" },
+  { name: "a # outside a string that no ! follows", rules: [4], plant: (w) => { answer(w).value = "={{ $json.a # 1 }}"; }, says: "holds # outside a string" },
+  { name: "<!-- with the dot straight after it", rules: [4], plant: (w) => { answer(w).value = "={{ [1, <!--.\n valueOf()][1] }}"; }, says: "holds <!-- or -->" },
+  { name: "--> after a line's start and a space", rules: [4], plant: (w) => { answer(w).value = "={{ [1,\n --> .\n valueOf()][1] }}"; }, says: "holds <!-- or -->" },
+  { name: "two backslashes before a part's {{", rules: [4], plant: (w) => { answer(w).value = "=" + BACKSLASH + BACKSLASH + "{{ '{{ $(\"Run\").item.json.body //' }}"; }, says: "holds a backslash before {{" },
+  { name: "a closing }} inside a string, told how to write it", rules: [4], plant: (w) => { answer(w).value = "={{ 'a}}' + $json.a }}"; }, says: "write '}' + '}'" },
+  { name: "authentication that is neither kind, told as that", rules: [10], plant: (w) => { node(w, VENDOR).parameters.authentication = "none"; }, says: "not genericCredentialType or predefinedCredentialType" },
   { name: "the fetch reading more of the request than the handle", rules: [4], plant: (w) => { const p = node(w, FETCH).parameters; p.sendHeaders = true; p.headerParameters = { parameters: [{ name: "x-seen", value: "={{ $json.headers['user-agent'] }}" }] }; }, says: "the fetch's one expression" },
   { name: "the handle sent in a header as well as the body", rules: [4], plant: (w) => { const p = node(w, FETCH).parameters; p.sendHeaders = true; p.headerParameters = { parameters: [{ name: "x-handle", value: handle }] }; }, says: "the fetch's one expression" },
   { name: "the fetch reaching for the request through $node", rules: [4], plant: (w) => { const p = node(w, FETCH).parameters; p.sendHeaders = true; p.headerParameters = { parameters: [{ name: "x-seen", value: "={{ $node.Run.json.headers.host }}" }] }; }, says: "the fetch's one expression" },
