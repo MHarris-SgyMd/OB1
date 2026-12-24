@@ -171,6 +171,14 @@ const ALLOW_UNGROUNDED_TEXT =
   "For an `inferred` write whose evidence is outside the brain (a page, a log, a conversation not captured): true lets it land with nothing it rests on in the brain. Loud on purpose — the reply says the write was let through, and its audit event reads inferred with no cites, which nothing else writes. " +
   "Cite a thought instead where one holds the evidence. A key that can read only (REFUSED_GROUNDING_SCOPE).";
 const STANCE = ["stated", "retrieved", "inferred"] as const;
+/**
+ * How the content was obtained (SMD-3895, migration 185), said once for capture_thought and update_thought: beside the
+ * stance, not in place of it (the maintainer, 2026-12-23), and recorded on the write's audit event.
+ */
+const ACQUISITION_TEXT =
+  "How the content was obtained: `observed` (seen first-hand: a test run, a file read, a command's output), `reported` (told by someone or something else: a user, a message, a page), `copied` (taken verbatim from a source), `inferred` (your own conclusion, drawn from other things) or `unknown`. " +
+  "Recorded on the write's audit event beside `stance`. `inferred` is held to the grounding rule as `stance: inferred` is: name what it was inferred from (`cites`, `derived_from` or a support record), or it is refused UNGROUNDED unless `allow_ungrounded` is true; and it needs a key that can read (REFUSED_GROUNDING_SCOPE). The other four are open to any key. Omitted: nothing recorded.";
+const ACQUISITION = ["observed", "reported", "copied", "inferred", "unknown"] as const;
 
 /** What the `support` argument does, said once for capture_thought and update_thought. */
 const SUPPORT_TEXT_WHAT =
@@ -744,8 +752,9 @@ export const SPECS = {
       // SMD-3896 PR 2 (migration 173): the support record, written after the thought (the maintainer, 2026-12-18).
       support: SUPPORT_INPUT.optional()
         .describe(`${SUPPORT_TEXT_WHAT} Written on the thought this capture lands on, a new one or one holding this text already; not when a client_key matches a thought holding other text, which writes nothing.`),
-      // SMD-1733 (migration 184): the grounding rule's three arguments.
+      // SMD-1733 (migration 184): the grounding rule's three arguments; SMD-3895 (migration 185): how it was obtained.
       stance: z.enum(STANCE).optional().describe(STANCE_TEXT),
+      acquisition: z.enum(ACQUISITION).optional().describe(`${ACQUISITION_TEXT} A re-capture of a text already held records it only beside a \`stance\` or \`cites\`, as those are recorded: alone, it is not.`),
       cites: z.array(z.string()).max(200).optional().describe(CITES_TEXT),
       allow_ungrounded: z.boolean().optional().describe(ALLOW_UNGROUNDED_TEXT),
       // SMD-5645 PR 1: the version of each derived_from source the caller read, so the server records them. Open to a
@@ -788,6 +797,7 @@ export const SPECS = {
       // SMD-1733 (migration 184): the grounding rule's three arguments. A stance or cites with nothing else to change
       // is an edit all the same: the restatement is recorded, an audit event with an empty diff (046).
       stance: z.enum(STANCE).optional().describe(`${STANCE_TEXT} With nothing else to change, the edit records the restatement: an audit event with its stance and cites, the text left as it is.`),
+      acquisition: z.enum(ACQUISITION).optional().describe(`${ACQUISITION_TEXT} Recorded with an edit that writes an event: a change, or a restatement declaring \`stance\`, \`cites\` or a \`support\` record (its sources, but a contradicting one's, ride the event as cites); alone, or beside a record whose sources all contradict, with nothing else to change, it is refused REFUSED_NOTHING_TO_UPDATE, the record unwritten.`),
       cites: z.array(z.string()).max(200).optional().describe(CITES_TEXT),
       allow_ungrounded: z.boolean().optional().describe(ALLOW_UNGROUNDED_TEXT),
       // SMD-3896 PR 2 (migration 173): the support record, after the edit, or alone. No withdrawal: null is refused by

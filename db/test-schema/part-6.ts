@@ -7535,13 +7535,18 @@ console.log("\n[167] Migration 184: the grounding rule (SMD-1733) — validate_w
     assert(/^OB007 /.test(refusedEdit) && unchanged === "[167] a thought an edit restates" && restated.n === editAudits + 1 && restated.stance === "inferred" && J_(restated.cites) === J_([a1]),
       `update_thought refuses an ungrounded inference, the text left as it was; an edit that changes nothing and declares inferred with cites is recorded, an audit event with its stance and cites (${refusedEdit.slice(0, 60)}; ${restated.n - editAudits} event)`);
 
-    // A re-apply is a no-op: both bodies, their comments and settings.
+    // A re-apply is a no-op: both bodies, their comments and settings. A later file carries both (185, SMD-3895), so
+    // this file is applied once first and the shipped bodies put back after: a no-op is this file applied twice.
     const bodies = async () => J_(await q(`SELECT p.oid::regprocedure::text AS f, p.prosrc, p.provolatile, p.proconfig, p.proacl::text AS acl, obj_description(p.oid, 'pg_proc') AS c FROM pg_proc p
                                              WHERE p.oid IN ('validate_write_event(jsonb)'::regprocedure, 'ob1_write_event_grounded(jsonb, boolean)'::regprocedure) ORDER BY 1`));
-    const b0 = await bodies();
     let reapplied: string;
-    try { reapplied = await reapply(file); } catch (e) { reapplied = `threw: ${(e as Error).message}`; }
-    assert(reapplied === file && (await bodies()) === b0 && (await functionsNamed("validate_write_event")) === 1,
+    try {
+      await reapply(file);
+      const b0 = await bodies();
+      reapplied = await reapply(file);
+      if ((await bodies()) !== b0) reapplied = `changed: ${reapplied}`;
+    } catch (e) { reapplied = `threw: ${(e as Error).message}`; } finally { await restoreShipped("validate_write_event", "ob1_write_event_grounded"); }
+    assert(reapplied === file && (await functionsNamed("validate_write_event")) === 1,
       `a re-apply is a no-op: both bodies, their volatility, settings, grants and comments (${reapplied.slice(0, 80)})`);
   } catch (e) {
     assert(false, `the section ran to its end (it threw: ${(e as Error).message.slice(0, 300)})`);
@@ -7550,6 +7555,79 @@ console.log("\n[167] Migration 184: the grounding rule (SMD-1733) — validate_w
   }
   async function ownThought(content: string): Promise<string> {
     return (await one<{ id: string }>(`SELECT (upsert_thought($1::text, $2::jsonb, NULL::vector))->>'id' AS id`, [`[167] ${content}`, J_({ metadata: { source: "test" } })])).id;
+  }
+}
+
+console.log("\n[168] Migration 185: how a thought's content was obtained (SMD-3895 PR 1) — thought_audit.acquisition, its five words held by a CHECK; validate_write_event takes acquisition and returns it, a bad word refused by name; acquisition inferred held to the grounding rule as stance inferred is (OB007 without cites, the override lets it through); ob1_append_thought_event writes it, NULL where none was declared; through upsert_thought and update_thought alike; an unchanged edit declaring acquisition alone records no event (NOT HERE); each comment names 185; a re-apply a no-op");
+{
+  // By name, not number: main may take the number.
+  const file = files.find((f) => f.endsWith("_acquisition.sql")) ?? "no NNN_acquisition.sql";
+  const J_ = (x: unknown) => JSON.stringify(x);
+  const raised = async (sql: string, params: unknown[] = []) => {
+    try { await db.query(sql, params); return ""; } catch (e) { const x = e as { code?: string; message: string }; return `${x.code ?? "?"} ${x.message}`; }
+  };
+  const event = async (e: unknown) => (await one<{ r: Record<string, unknown> | null }>(`SELECT validate_write_event($1::jsonb) AS r`, [J_(e)])).r;
+  const captureSql = `SELECT (upsert_thought($1::text, $2::jsonb, NULL::vector))->>'id' AS id`;
+  const editSql = `SELECT update_thought($1::uuid, $2::text, NULL::jsonb, NULL::vector, NULL::jsonb, NULL::timestamptz, '{"name": "[168] op"}'::jsonb, NULL::text, NULL::jsonb, $3::jsonb, NULL::jsonb) AS r`;
+  const lastAudit = async (id: string) => one<{ stance: string | null; acquisition: string | null; n: number }>(
+    `SELECT stance, acquisition, (SELECT count(*)::int FROM thought_audit WHERE thought_id = $1::uuid) AS n FROM thought_audit WHERE thought_id = $1::uuid ORDER BY seq DESC LIMIT 1`, [id]);
+  const made = async (content: string, ev?: unknown) => (await one<{ id: string }>(captureSql, [`[168] ${content}`, J_({ metadata: { source: "test" }, ...(ev === undefined ? {} : { event: ev }) })])).id;
+  try {
+    await restoreShipped("validate_write_event", "ob1_write_event_grounded", "ob1_append_thought_event");
+
+    // The shape: the column, its CHECK, its comment; the three functions name 185.
+    const col = await one<{ t: string; c: string | null }>(`SELECT format_type(a.atttypid, a.atttypmod) AS t, col_description(a.attrelid, a.attnum) AS c FROM pg_attribute a WHERE a.attrelid = 'thought_audit'::regclass AND a.attname = 'acquisition' AND NOT a.attisdropped`);
+    const chk = (await one<{ d: string | null }>(`SELECT pg_get_constraintdef(oid) AS d FROM pg_constraint WHERE conname = 'thought_audit_acquisition_check'`))?.d ?? "";
+    const comments = await q<{ c: string | null }>(`SELECT obj_description(p.oid, 'pg_proc') AS c FROM pg_proc p WHERE p.oid IN ('validate_write_event(jsonb)'::regprocedure, 'ob1_write_event_grounded(jsonb, boolean)'::regprocedure, 'ob1_append_thought_event(uuid, text, text, jsonb, jsonb)'::regprocedure)`);
+    assert(col?.t === "text" && /185 \/ SMD-3895/.test(col.c ?? "") && /'observed'.*'reported'.*'copied'.*'inferred'.*'unknown'/.test(chk)
+        && comments.length === 3 && comments.every((r) => /185/.test(r.c ?? "") && /SMD-3895/.test(r.c ?? "")),
+      `thought_audit.acquisition is text, its CHECK holds the five words, its comment and the three functions' name 185 (${chk.slice(0, 120)})`);
+
+    // The validator: each word returned; a bad one refused by name; inferred under the rule.
+    const src1 = await made("an acquisition's source");
+    const words = await Promise.all(["observed", "reported", "copied", "unknown"].map((w) => event({ acquisition: w })));
+    const bad = await raised(`SELECT validate_write_event($1::jsonb)`, [J_({ acquisition: "heard" })]);
+    const inferredBare = await raised(`SELECT validate_write_event($1::jsonb)`, [J_({ acquisition: "inferred" })]);
+    const inferredCited = await event({ acquisition: "inferred", cites: [src1] });
+    const inferredAllowed = await event({ acquisition: "inferred", allow_ungrounded: true });
+    assert(J_(words) === J_(["observed", "reported", "copied", "unknown"].map((w) => ({ acquisition: w })))
+        && /event\.acquisition must be observed, reported, copied, inferred or unknown/.test(bad)
+        && /^OB007 UNGROUNDED: /.test(inferredBare) && J_(inferredCited) === J_({ cites: [src1], acquisition: "inferred" }) && J_(inferredAllowed) === J_({ acquisition: "inferred" }),
+      `each of the four words is returned; a fifth is refused by name; acquisition inferred is refused OB007 with no cites and lands with them or the override (${inferredBare.slice(0, 60)})`);
+
+    // Through the writers: a capture records it, a declaring nothing records NULL, an edit that changes the text records
+    // it, an unchanged edit declaring acquisition alone records no event, and the rule refuses a capture whole.
+    const copied = await made("a note copied from a report", { acquisition: "copied" });
+    const plain = await made("a note declaring nothing");
+    const [ac, ap] = [await lastAudit(copied), await lastAudit(plain)];
+    const edited = await made("a note an edit observes");
+    await db.query(editSql, [edited, "[168] a note an edit observes, seen first-hand", J_({ acquisition: "observed" })]);
+    const ae = await lastAudit(edited);
+    await db.query(editSql, [edited, null, J_({ acquisition: "reported" })]);
+    const ae2 = await lastAudit(edited);
+    const before = (await one<{ n: number }>(`SELECT count(*)::int AS n FROM thoughts WHERE content LIKE '[168]%'`)).n;
+    const refusedCap = await raised(captureSql, [`[168] an inference by acquisition alone`, J_({ metadata: { source: "test" }, event: { acquisition: "inferred" } })]);
+    const after = (await one<{ n: number }>(`SELECT count(*)::int AS n FROM thoughts WHERE content LIKE '[168]%'`)).n;
+    assert(ac.acquisition === "copied" && ac.stance === null && ap.acquisition === null
+        && ae.acquisition === "observed" && ae2.n === ae.n && ae2.acquisition === "observed"
+        && /^OB007 /.test(refusedCap) && after === before,
+      `a capture records its acquisition and one declaring nothing records NULL; an edit that changes the text records it; an unchanged edit declaring acquisition alone records no event (NOT HERE); acquisition inferred with nothing cited is refused whole (${J_({ ac, ap, ae, n2: ae2.n })} ${refusedCap.slice(0, 40)})`);
+
+    // A re-apply is a no-op: the three bodies, the column, its CHECK and comment.
+    const shape = async () => J_([
+      await q(`SELECT p.oid::regprocedure::text AS f, p.prosrc, p.provolatile, p.proconfig, p.proacl::text AS acl, obj_description(p.oid, 'pg_proc') AS c FROM pg_proc p
+                WHERE p.oid IN ('validate_write_event(jsonb)'::regprocedure, 'ob1_write_event_grounded(jsonb, boolean)'::regprocedure, 'ob1_append_thought_event(uuid, text, text, jsonb, jsonb)'::regprocedure) ORDER BY 1`),
+      chk, col?.c]);
+    const s0 = await shape();
+    let reapplied: string;
+    try { reapplied = await reapply(file); } catch (e) { reapplied = `threw: ${(e as Error).message}`; }
+    const chk2 = (await one<{ d: string | null }>(`SELECT pg_get_constraintdef(oid) AS d FROM pg_constraint WHERE conname = 'thought_audit_acquisition_check'`))?.d ?? "";
+    assert(reapplied === file && (await shape()) === s0 && chk2 === chk && (await functionsNamed("ob1_append_thought_event")) === 1,
+      `a re-apply is a no-op: the three bodies, their settings, grants and comments, the column's CHECK and comment (${reapplied.slice(0, 80)})`);
+  } catch (e) {
+    assert(false, `the section ran to its end (it threw: ${(e as Error).message.slice(0, 300)})`);
+  } finally {
+    await db.exec(`DELETE FROM thoughts WHERE content LIKE '[168]%'`).catch(() => undefined);
   }
 }
 

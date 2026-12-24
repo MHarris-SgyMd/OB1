@@ -71,10 +71,10 @@ export type Refusal =
   // The grounding rule (SMD-1733, migration 184): capture_thought's and update_thought's stance, cites and
   // allow_ungrounded. `inferred`, cites and the override are a reader's alone: a refusal of a capture-only key's
   // grounding would say whether a thought it named exists.
-  | { code: "UNGROUNDED"; retryable: false; sourcesMissing?: string[] } // stance inferred, and nothing it rests on: no cites, derived_from or support source (but contradicts) besides the write's own thought, and no allow_ungrounded; the support sources named that are no thought, to a reader
+  | { code: "UNGROUNDED"; retryable: false; sourcesMissing?: string[] } // stance or acquisition (SMD-3895) inferred, and nothing it rests on: no cites, derived_from or support source (but contradicts) besides the write's own thought, and no allow_ungrounded; the support sources named that are no thought, to a reader
   | { code: "REFUSED_CITES_SHAPE"; retryable: false; value: string }  // a `cites` entry is not a thought id
   | { code: "CITES_MISSING"; retryable: false; named: { position: number; id: string }[] } // cites entries that name no thought (a reader's alone, so each named)
-  | { code: "REFUSED_GROUNDING_SCOPE"; retryable: false; argument: "stance" | "cites" | "allow_ungrounded" } // a capture-only key sent `inferred`, cites or the override
+  | { code: "REFUSED_GROUNDING_SCOPE"; retryable: false; argument: "stance" | "acquisition" | "cites" | "allow_ungrounded" } // a capture-only key sent `inferred` (as its stance or its acquisition, SMD-3895), cites or the override
   | { code: "DERIVED_FROM_MISSING"; retryable: false; named: { position: number; id: string }[] } // derived_from entries that name no thought — empty for a key that cannot read (the existence-oracle rule)
   // update_thought and delete_thought: the store's refusals (018, 032, 042).
   | { code: "REFUSED_NOTHING_TO_UPDATE"; retryable: false }           // none of content, metadata_patch, supersedes, support, stance or cites (SMD-1733)

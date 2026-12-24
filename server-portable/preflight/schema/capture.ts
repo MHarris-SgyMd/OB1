@@ -160,6 +160,15 @@ const THEN_173 = " Then apply db/migrations/173_support_records.sql — it last 
 export const THEN_184 = " Then apply db/migrations/184_grounding_rule.sql — it last defines validate_write_event, which 046 also holds, so 046 applied alone puts back a validator without the grounding rule, under which a write the override lets through fails on a key the shape does not have and a raw SQL writer's inferred write lands with nothing it rests on";
 
 /**
+ * 185 (SMD-3895) last defines validate_write_event and ob1_write_event_grounded, on 184's bodies with the acquisition
+ * key, and ob1_append_thought_event, on 055's with the acquisition column. 046 and 184 applied by hand alone put back a
+ * validator that refuses the key, so every write declaring an acquisition fails; 055 an append that drops it, so none
+ * is recorded. So where 185 stands (thought_audit.acquisition) and the ledger, if read, records it, 046's, 055's and
+ * 184's remedies name 185 last, and 046's names it in 184's place: 185 holds both of 184's bodies.
+ */
+export const THEN_185 = " Then apply db/migrations/185_acquisition.sql — it last defines validate_write_event and ob1_write_event_grounded (on 184's bodies, with the acquisition key), which 046 and 184 also hold, and ob1_append_thought_event (on 055's, with the acquisition column), which 055 holds, so any of them applied alone refuses every write that declares an acquisition, or records none";
+
+/**
  * 179 (SMD-2011) last defines the audit trigger and the projector, on 060's bodies with the valid window in the diff
  * and on the row. 060 applied by hand alone puts back a trigger that records no raw write of the window and checks no
  * projection against it, and a projector that writes no window — a fold loses every close. So a remedy that names 060
@@ -345,7 +354,9 @@ export async function check(ctx: Context, s: Base) {
                           WHERE n.nspname = 'public' AND p.proname IN ('thought_facets_validate', 'record_support')
                             AND p.prosrc LIKE '%ob1:derived-from-in-no-set%') AS has182,
                  EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
-                          WHERE n.nspname = 'public' AND p.proname = 'ob1_write_event_grounded') AS has184`) as { has073: boolean; has139: boolean; has144: boolean; gate139: boolean; has162: boolean; has169: boolean; has173: boolean; has179: boolean; has181: boolean; has182: boolean; has184: boolean }[];
+                          WHERE n.nspname = 'public' AND p.proname = 'ob1_write_event_grounded') AS has184,
+                 EXISTS (SELECT 1 FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+                          WHERE n.nspname = 'public' AND c.relname = 'thought_audit' AND a.attname = 'acquisition' AND NOT a.attisdropped) AS has185`) as { has073: boolean; has139: boolean; has144: boolean; gate139: boolean; has162: boolean; has169: boolean; has173: boolean; has179: boolean; has181: boolean; has182: boolean; has184: boolean; has185: boolean }[];
   /** The refusal trigger is from before 139 where 139's table stands: every forget fails. */
   const gateBehind = laterFiles.has139 && !laterFiles.gate139;
   /**
@@ -406,10 +417,13 @@ export async function check(ctx: Context, s: Base) {
     // delete remedy (THEN_060_DELETE).
     const last179 = laterFiles.has179 && byHand("179") ? [THEN_179] : [];
     // 184 last after 046 alone (SMD-1733): it last defines validate_write_event, which no other file a remedy names
-    // holds.
-    const last184 = laterFiles.has184 && byHand("184") ? [THEN_184] : [];
+    // holds. 185 (SMD-3895) in its place where 185 stands, which holds both of 184's bodies; and 185 last after 055,
+    // whose ob1_append_thought_event it last defines, and after 184 itself (the grounding rule row's remedy).
+    const last185 = laterFiles.has185 && byHand("185") ? [THEN_185] : [];
+    const last184 = last185.length > 0 ? last185 : laterFiles.has184 && byHand("184") ? [THEN_184] : [];
     const applied = migration === "046" ? chain(THEN_055, ...(writers ? [THEN_073] : []), ...forget, ...last162, ...last179, ...last184)
-      : migration === "055" ? chain(THEN_060, ...(writers ? [THEN_073_AFTER_055] : []), ...forget, ...last162, ...last179)
+      : migration === "055" ? chain(THEN_060, ...(writers ? [THEN_073_AFTER_055] : []), ...forget, ...last162, ...last179, ...last185)
+      : migration === "184" && last185.length > 0 ? chain(...last185)
       // 055 re-applied by hand over 060 reads as a brain before 060, and
       // 060 holds no refusal trigger: where the gate is from before 139,
       // 060's remedy names 139 and 144 too, or, followed by hand, it
