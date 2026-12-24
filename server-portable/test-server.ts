@@ -3568,6 +3568,57 @@ console.log("\n[16h] A thought's text is fenced in every prose read tool, so no 
   }
 }
 
+console.log("\n[16h2] A search's and a list's hit is printed up to its bound — its head, or a window around its first exact match — the cut said, the page's other hits whole (SMD-3251)");
+{
+  const { cutHitText, cutWords, HIT_TEXT_MAX: MAX } = await import("./core/hit-text.ts");
+  const { renderSearchThoughts, renderSearchThoughtsKeyword, renderListThoughts } = await import("./render.ts");
+  const lone = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
+  // The bound itself: a text exactly at it is whole; one unit past it is cut at its head, `more` the whole less what is shown.
+  const at = cutHitText("x".repeat(MAX)), past = cutHitText("x".repeat(MAX + 1));
+  assert(at.cut === null && at.text.length === MAX && past.cut?.at === "head" && past.cut.start === 0 && past.cut.end === MAX && past.cut.more === 1 && past.text.length === MAX,
+    `a text exactly at the bound is whole; one unit past it shows its first ${MAX}, one more (${JSON.stringify(past.cut)})`);
+  // A match that straddles the head's end: part of it before the bound and part after. It ends past the head, so the window holds it whole.
+  const straddle = "a".repeat(MAX - 5) + "NEEDLE-3251" + "b".repeat(MAX * 3);
+  const s = cutHitText(straddle, ["needle-3251"]);
+  assert(s.cut?.at === "match" && s.text.includes("NEEDLE-3251") && s.cut.start > 0 && s.cut.start < MAX - 5 && s.cut.end > MAX + 6 && s.text.length === MAX && s.cut.more === straddle.length - MAX,
+    `a match straddling the head's end (units ${MAX - 5}–${MAX + 6}) is shown whole in a window around it, case folded (${JSON.stringify(s.cut)})`);
+  // A match that ends within the head shows the head; one at the text's very end is clamped to the end.
+  const inHead = cutHitText("NEEDLE" + "c".repeat(MAX * 2), ["needle"]);
+  const atEnd = cutHitText("d".repeat(MAX * 3) + "NEEDLE", ["NEEDLE"]);
+  assert(inHead.cut?.at === "head" && inHead.cut.start === 0 && atEnd.cut?.at === "match" && atEnd.cut.end === MAX * 3 + 6 && atEnd.cut.start === MAX * 3 + 6 - MAX && atEnd.text.endsWith("NEEDLE"),
+    `a match ending within the head shows the head; one at the text's end is a window clamped to it (${JSON.stringify(atEnd.cut)})`);
+  // No surrogate pair split at either end of a cut: an emoji across the end is left out, as is one across the start.
+  const emoji = String.fromCodePoint(0x1f600);
+  const tail = cutHitText("e".repeat(MAX - 1) + emoji + "f".repeat(10));
+  const head = cutHitText(emoji.repeat(MAX) + "NEEDLE" + "g".repeat(MAX), ["NEEDLE"]);
+  assert(tail.cut?.end === MAX - 1 && !lone.test(tail.text) && tail.cut.more === MAX + 11 - (MAX - 1) && head.cut?.at === "match" && !lone.test(head.text) && head.text.includes("NEEDLE") && head.cut.more === head.cut.length - head.text.length,
+    `no surrogate pair is split at either end, and more is the whole less what is shown (${JSON.stringify(tail.cut)} ${JSON.stringify(head.cut)})`);
+  assert(cutWords(s.cut!).includes(`UTF-16 code units ${s.cut!.start}–${s.cut!.end} of ${s.cut!.length} shown, a window around its first exact match, which ends past the first ${MAX}`)
+      && cutWords(past.cut!) === `✂ Text cut: its first ${MAX} of ${MAX + 1} UTF-16 code units shown; 1 more not shown. fetch with its ID returns the whole text.`,
+    `the cut is said as the code makes it: in UTF-16 code units, a window where the match ends past the head (${cutWords(s.cut!)})`);
+
+  // A 600 KB thought in each of the three renderers, beside two small ones: each reply under the bound per hit, the remainder named, every hit listed.
+  const BIG = 600_000, NEEDLE = "NEEDLE-3251";
+  const big = "h".repeat(BIG / 2) + NEEDLE + "i".repeat(BIG / 2 - NEEDLE.length);
+  const ids = [1, 2, 3].map((n) => `00000000-0000-4000-8000-00000000325${n}`);
+  const rows = [big, "small one", "small two"].map((content, i) => ({ id: ids[i], content, metadata: { type: "note" }, created_at: "2026-12-01T00:00:00.000Z", supersededBy: null }));
+  const st = renderSearchThoughts({ ok: true, value: { query: NEEDLE, preferCurrent: false, hits: rows.map((r, i) => ({ ...r, similarity: 0.9, matchedNeedles: i === 0 ? [NEEDLE] : [], score: 0.01, fused: 0.01, demoted: [] })), facts: { needles: [NEEDLE], needleCounts: [1], commonNeedles: [], literalOnly: false }, window: null } } as never, false);
+  const kw = renderSearchThoughtsKeyword({ ok: true, value: { query: NEEDLE, offset: 0, total: 3, hits: rows.map((r) => ({ ...r, occurrences: 1 })) } } as never);
+  const ls = renderListThoughts({ ok: true, value: { thoughts: rows, sort: "newest", cursor: null } } as never);
+  for (const [tool, reply, field, window] of [["search_thoughts", st, "hits", true], ["search_thoughts_keyword", kw, "hits", true], ["list_thoughts", ls, "thoughts", false]] as const) {
+    const text = reply.content[0].text;
+    const cut = ((reply.structuredContent[field] as { cut?: { more: number; start: number; end: number; at: string } }[])[0] ?? {}).cut;
+    const size = text.length + JSON.stringify(reply.structuredContent).length;
+    assert(size < 2 * rows.length * (MAX + 2048), `${tool}: the reply, its text and its value, is under the bound per hit (${size} for ${rows.length} hits)`);
+    assert(cut !== undefined && cut.more === BIG - (cut.end - cut.start) && text.includes(`; ${cut.more} more not shown. fetch with its ID returns the whole text.`) && cut.at === (window ? "match" : "head")
+        && (!window || text.includes(`│ ${big.slice(cut.start, cut.end)}`)),
+      `${tool}: the long hit's cut is said before its text and in the value, its remainder named (${JSON.stringify(cut)})`);
+    assert(ids.every((id) => text.includes(`ID: ${id}`)) && text.includes("│ small one") && text.includes("│ small two")
+        && ((reply.structuredContent[field] as object[]).slice(1).every((h) => !("cut" in h))),
+      `${tool}: every other hit on the page is listed whole, with no cut`);
+  }
+}
+
 console.log("\n[16i] A thought's metadata is on one line in every reply that prints it, so a type, topic, person or action item holding a line break stands as no header, ID: or By: line, list item, capture line or stats row (SMD-2510)");
 {
   const { metaText, metaList, snipText, renderSearchThoughts, renderSearchThoughtsKeyword, renderListThoughts, renderCapture, renderThoughtStats } = await import("./render.ts");

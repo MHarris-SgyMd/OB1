@@ -7779,6 +7779,8 @@ const REST_IMPORTS = new Map<string, "*" | ReadonlySet<string>>([
   ["../agents.ts", new Set(["AgentOutcome"])],
   ["../core/index.ts", "*"],
   ["../core/refusal.ts", new Set(["failure", "ok", "refusalValue", "Refusal", "RefusalCode", "RETRY_AFTER_SECONDS"])],
+  // A search's and a list's hits cut to their bound, and the words for it (SMD-3251): a pure cut of a value's text, no store.
+  ["../core/hit-text.ts", new Set(["boundKeyword", "boundList", "boundSearch", "REST_CUT_TEXT"])],
   // A bearer token's shape and the 503's wait (SMD-2382), and the token check's type (SMD-2286): authorization, as auth.ts is.
   ["../oauth-edge.ts", new Set(["JWT_SHAPE", "UNREACHABLE_RETRY_AFTER_SECONDS"])],
   ["../oauth-token.ts", new Set(["TokenCheck"])],

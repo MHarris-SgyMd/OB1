@@ -32,6 +32,7 @@ import type { ClaimedNeighboursCode, ClaimedNeighboursResult, NeighboursUnread }
 import type { JobHandle, PublicJob } from "./jobs.ts";
 import { deniedObject, renderBrainInfo, type BrainInfo, type TaskStatusResult } from "./brain-info.ts";
 import { INGESTED_NOTICE, ingestedNotice, SAID_BY, TRUST } from "./core/filter.ts";
+import { cutWords, shownText, type HitCut } from "./core/hit-text.ts";
 import { parseEntitiesCursor, parseEntityCursor, parseListCursor, parsePartsCursor, parseProposalCursor, parseRelationsCursor, parseThoughtEntitiesCursor, parseThreadCursor } from "./core/list-cursor.ts";
 import type { EntityCountsResult, EntityListResult, EntityPathResult, EntityResult, ThoughtEntitiesResult } from "./core/graph.ts";
 import type { EntityNeighbour, EntityPathLink } from "./store.ts";
@@ -620,11 +621,19 @@ const safeSearch = (f: MarkFacts): Safe<SearchThoughtsResult> => (v) => ({
   priority: v.priority ?? null,
   // SMD-3900 PR 2: each hit's version, which plan_context's hits (safeHit's other reader) do not carry.
   // SMD-2011 PR 2a: and its valid window, which plan_context's hits do not carry either.
-  hits: v.hits.map((h) => ({ ...safeHit(h), ...versionField(h), ...windowField(h) })),
+  hits: v.hits.map((h) => ({ ...safeHit(h), ...versionField(h), ...windowField(h), ...cutField(h, h.matchedNeedles) })),
   ...unreviewedReadField(f),
   // SMD-3900 PR 3: what the eligible mode left out, only under the mode.
   ...leftOutField(v),
 });
+/**
+ * A hit's cut (SMD-3251), where its text is shown cut: numbers and the word head or match, as the text says it; none
+ * where it is shown whole. The text it was cut from is the text's, so the value carries no words of it.
+ */
+const cutField = (h: { content: string; cut?: unknown }, needles: readonly string[]): { cut?: HitCut } => {
+  const { cut } = shownText(h, needles);
+  return cut ? { cut } : {};
+};
 /** A search_thoughts hit's safe fields (and a plan_context knowledge hit's, SMD-2684): ids, times, scores, trust and its labels. */
 function safeHit(h: SearchHit) {
   return {
@@ -639,12 +648,12 @@ function safeHit(h: SearchHit) {
 /** search_thoughts_keyword: the page's place in the whole match set, and per hit its id, date, occurrence count, trust and claims. */
 const safeKeyword = (f: MarkFacts): Safe<KeywordResult> => (v) => ({
   offset: v.offset, total: v.total,
-  hits: v.hits.map((h) => ({ id: h.id, created_at: h.created_at, occurrences: h.occurrences, trust: trustOf(h.metadata), ...windowField(h), ...claimedFields(h), ...relationsFields(h), ...priorityFields(h), ...settledFields(h) })),
+  hits: v.hits.map((h) => ({ id: h.id, created_at: h.created_at, occurrences: h.occurrences, trust: trustOf(h.metadata), ...windowField(h), ...claimedFields(h), ...relationsFields(h), ...priorityFields(h), ...settledFields(h), ...cutField(h, [v.query]) })),
   ...unreviewedReadField(f),
 });
 /** list_thoughts: per thought its id, date, the newer thought that supersedes it, its trust, its claims and its version; the page's sort and the next page's cursor (SMD-2995). */
 const safeList = (f: MarkFacts): Safe<ListThoughtsResult> => (v) => ({
-  thoughts: v.thoughts.map((t) => ({ id: t.id, created_at: t.created_at, supersededBy: t.supersededBy, trust: trustOf(t.metadata), ...versionField(t), ...windowField(t), ...claimedFields(t), ...relationsFields(t), ...priorityFields(t), ...settledFields(t) })),
+  thoughts: v.thoughts.map((t) => ({ id: t.id, created_at: t.created_at, supersededBy: t.supersededBy, trust: trustOf(t.metadata), ...versionField(t), ...windowField(t), ...claimedFields(t), ...relationsFields(t), ...priorityFields(t), ...settledFields(t), ...cutField(t, []) })),
   sort: v.sort,
   cursor: v.cursor,
   ...unreviewedReadField(f),
@@ -733,7 +742,9 @@ export function metaList(v: unknown, max: number): string[] {
  * whatever its trust. Every row, not only an ingested one (the maintainer's
  * call): an agent's summary quoting a page, or a row with no trust recorded,
  * could forge `trust operator` too. Unlike snipText the text keeps its lines
- * and is not cut; each break is said as LF, and the controls and marks that
+ * and is not cut here — a search or a list hands it the part of a hit's text
+ * it shows, cut to core/hit-text.ts's bound (SMD-3251), and fetch gives the
+ * whole text; each break is said as LF, and the controls and marks that
  * would hide the fence are dropped (cleanForDisplay's rule, wider, applied
  * after the split so a VT or FF still breaks). `indent` is what each line
  * takes before the fence (list_thoughts' three spaces). Exported for the
@@ -1384,8 +1395,11 @@ function hitBlocks(data: readonly (SearchHit & { version?: unknown; window?: unk
       if (topics.length) parts.push(`Topics: ${topics.join(", ")}`);
       if (people.length) parts.push(`People: ${people.join(", ")}`);
       if (actions.length) parts.push(`Actions: ${actions.join("; ")}`);
-      // SMD-2483: the text fenced, so no line of it reads as this reply's own.
-      parts.push(`\n${fenceText(t.content)}`);
+      // SMD-2483: the text fenced, so no line of it reads as this reply's own; SMD-3251: up to its bound, the cut said
+      // before it, so one long thought does not crowd the page's other hits out of a client's cap.
+      const shown = shownText(t, t.matchedNeedles);
+      if (shown.cut) parts.push(cutWords(shown.cut));
+      parts.push(`\n${fenceText(shown.text)}`);
       return parts.join("\n");
     }
   );
@@ -1541,7 +1555,10 @@ export function renderSearchThoughtsKeyword(o: Outcome<KeywordResult>): Reply {
       if (related) parts.push(`↔ Relations: ${related}`);
       const topics = metaList(m.topics, TAG_MAX);
       if (topics.length) parts.push(`Topics: ${topics.join(", ")}`);
-      parts.push(`\n${fenceText(t.content)}`);
+      // SMD-3251: up to its bound, a window around the query's first occurrence where that ends past the head.
+      const shown = shownText(t, [query]);
+      if (shown.cut) parts.push(cutWords(shown.cut));
+      parts.push(`\n${fenceText(shown.text)}`);
       return parts.join("\n");
     });
 
@@ -1599,13 +1616,15 @@ export function renderListThoughts(o: Outcome<ListThoughtsResult>): Reply {
         // place in this format a reader meets it first; the content-then-ID
         // adjacency stays.
         const notice = ingestedNotice(m);
-        const warn = notice ? `\n   ${notice}` : "";
+        // SMD-3251: its head up to the bound, the cut said before the text, after the notice; the content-then-ID adjacency kept.
+        const shown = shownText(t, []);
+        const warn = `${notice ? `\n   ${notice}` : ""}${shown.cut ? `\n   ${cutWords(shown.cut)}` : ""}`;
         // SMD-1328: the date bracket is structural here, so an undated row
         // reads `[undated]` (never `[1/1/1970]`); a sentinel shows its text.
         // SMD-2483: the text fenced and indented as the block is, every line
         // of it — no blank line inside an item, and no line of the text a
         // next item or an `ID:` line.
-        return `${i + 1}. [${displayDate(t.created_at) ?? "undated"}] (${metaText(m.type, TYPE_MAX) || "??"}${tags ? " - " + tags : ""})${warn}\n${fenceText(t.content, "   ")}\n   ID: ${t.id}${who}${versioned}${mark}`;
+        return `${i + 1}. [${displayDate(t.created_at) ?? "undated"}] (${metaText(m.type, TYPE_MAX) || "??"}${tags ? " - " + tags : ""})${warn}\n${fenceText(shown.text, "   ")}\n   ID: ${t.id}${who}${versioned}${mark}`;
       }
     );
     // SMD-2995: the next page's cursor, last, when more follow — what a caller passes as `after`.

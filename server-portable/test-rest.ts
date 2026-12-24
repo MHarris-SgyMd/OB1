@@ -1252,6 +1252,47 @@ console.log("\n[7e] The door hands the core why a key has no agent id, which a c
   identity = { status: "ok", agentId: "agent-1" };
 }
 
+console.log("\n[7f] A search's and a list's hits are cut to their bound, the cut and fetch's path named, the page's other hits whole; fetch returns the whole text (SMD-3251)");
+{
+  const { HIT_TEXT_MAX } = await import("./core/hit-text.ts");
+  // A 600 KB thought with the needle at its middle, beside two small ones, as the stub core answers each operation.
+  const BIG = 600_000, NEEDLE = "NEEDLE-3251";
+  const big = "a".repeat(BIG / 2) + NEEDLE + "b".repeat(BIG / 2 - NEEDLE.length);
+  const ids = [1, 2, 3].map((n) => `00000000-0000-4000-8000-00000000325${n}`);
+  const row = (id: string, content: string) => ({ id, content, metadata: { type: "note" }, created_at: "2026-12-01T00:00:00.000Z" });
+  const rows = [row(ids[0], big), row(ids[1], "small one"), row(ids[2], "small two")];
+  const searchHit = (r: ReturnType<typeof row>, needles: string[]) => ({ ...r, similarity: 0.9, matchedNeedles: needles, score: 0.01, fused: 0.01, demoted: [], supersededBy: null });
+  const cases: [string, string, RequestInit, unknown, "hits" | "thoughts", "head" | "match"][] = [
+    ["search_thoughts", "/v1/search", { method: "POST", body: JSON.stringify({ query: NEEDLE }) },
+      { query: NEEDLE, preferCurrent: false, hits: rows.map((r, i) => searchHit(r, i === 0 ? [NEEDLE] : [])), facts: { needles: [NEEDLE], needleCounts: [1], commonNeedles: [], literalOnly: false }, window: null }, "hits", "match"],
+    ["search_thoughts_keyword", "/v1/search/keyword", { method: "POST", body: JSON.stringify({ query: NEEDLE.toLowerCase() }) },
+      { query: NEEDLE.toLowerCase(), offset: 0, total: 3, hits: rows.map((r) => ({ ...r, occurrences: 1 })) }, "hits", "match"],
+    ["list_thoughts", "/v1/thoughts?limit=3", {}, { thoughts: rows.map((r) => ({ ...r, supersededBy: null })), sort: "newest", cursor: null }, "thoughts", "head"],
+  ];
+  for (const [name, path, init, value, field, at] of cases) {
+    answer = async () => ok(value);
+    const r = await hit(path, { key: "read-raw", ...init });
+    const raw = await r.text();
+    const body = JSON.parse(raw) as Record<string, { id: string; content: string; cut?: { length: number; start: number; end: number; more: number; at: string }; whole?: string }[]>;
+    const [first, ...rest] = body[field] ?? [];
+    const c = first?.cut;
+    // The bound per hit: each hit's text at most HIT_TEXT_MAX, with room for its other fields; the 600 KB whole would be far past it.
+    const bytes = new TextEncoder().encode(raw).length;
+    assert(r.status === 200 && bytes < rows.length * (HIT_TEXT_MAX + 2048), `${name}: the answer is under the bound per hit (${bytes} bytes for ${rows.length} hits)`);
+    assert(first?.content.length <= HIT_TEXT_MAX && c?.length === BIG && c.more === BIG - first.content.length && c.end - c.start === first.content.length && c.at === at
+        && first.content === big.slice(c.start, c.end) && first.whole === `/v1/thoughts/${ids[0]}`,
+      `${name}: the long hit is cut at its ${at}, its cut names the ${c?.more} units more and its whole text's path (${JSON.stringify(c)} ${first?.whole})`);
+    assert(at === "head" ? c?.start === 0 : first?.content.includes(NEEDLE) === true, `${name}: ${at === "head" ? "the head is shown" : "the window holds the match, case folded"}`);
+    assert(rest.length === 2 && rest.every((h, i) => h.id === ids[i + 1] && h.content === rows[i + 1].content && !("cut" in h) && !("whole" in h)),
+      `${name}: every other hit on the page is listed, whole, with no cut (${rest.map((h) => h.id).join(", ")})`);
+  }
+  // fetch, the served route over the core's answer: the whole 600 KB.
+  answer = async () => ok({ id: ids[0], title: "a note", text: big, url: "u", metadata: {} });
+  const fetched = await json(await hit(`/v1/thoughts/${ids[0]}`, { key: "read-raw" }));
+  assert(fetched.status === 200 && fetched.body.text === big, `fetch returns the whole text (${String(fetched.body.text ?? "").length} of ${BIG})`);
+  answer = async () => ok({});
+}
+
 console.log("\n[8] One JSON line per request (telemetry.ts, SMD-1849): method, route, operation, key name, status, time — no query, key, id or content");
 {
   lines.length = 0;

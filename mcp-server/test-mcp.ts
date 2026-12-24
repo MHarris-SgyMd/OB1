@@ -231,6 +231,40 @@ console.log("\n[2] Each reply is what render.ts makes of the core's outcome, car
   // brain_info's table needs a whole record, which the suites over a real database render (test-auth, test-e2e-sql).
 }
 
+console.log("\n[2b] A 600 KB thought in a search or a list: each reply under the bound per hit, the remainder named, every other hit listed; fetch returns it whole (SMD-3251)");
+{
+  const { HIT_TEXT_MAX } = await import("../server-portable/core/hit-text.ts");
+  const BIG = 600_000, NEEDLE = "NEEDLE-3251";
+  const big = "a".repeat(BIG / 2) + NEEDLE + "b".repeat(BIG / 2 - NEEDLE.length);
+  const ids = [1, 2, 3].map((n) => `00000000-0000-4000-8000-00000000325${n}`);
+  const row = (id: string, content: string) => ({ id, content, metadata: { type: "note" }, created_at: "2026-12-01T00:00:00.000Z" });
+  const rows = [row(ids[0], big), row(ids[1], "small one"), row(ids[2], "small two")];
+  const searchHit = (r: ReturnType<typeof row>, needles: string[]) => ({ ...r, similarity: 0.9, matchedNeedles: needles, score: 0.01, fused: 0.01, demoted: [], supersededBy: null });
+  const cases: [string, Record<string, unknown>, string, unknown, "hits" | "thoughts"][] = [
+    ["search_thoughts", { query: NEEDLE }, "searchThoughts", { query: NEEDLE, preferCurrent: false, hits: rows.map((r, i) => searchHit(r, i === 0 ? [NEEDLE] : [])), facts: { needles: [NEEDLE], needleCounts: [1], commonNeedles: [], literalOnly: false }, window: null }, "hits"],
+    ["search_thoughts_keyword", { query: NEEDLE }, "searchThoughtsKeyword", { query: NEEDLE, offset: 0, total: 3, hits: rows.map((r) => ({ ...r, occurrences: 1 })) }, "hits"],
+    ["list_thoughts", { limit: 3 }, "listThoughts", { thoughts: rows.map((r) => ({ ...r, supersededBy: null })), sort: "newest", cursor: null }, "thoughts"],
+  ];
+  for (const [name, args, op, value, field] of cases) {
+    answer = (n) => (n === op ? ok(value) : ok({}));
+    const got = await tool(name, args, "read-raw");
+    const cut = ((got.sc[field] as { cut?: { more: number; end: number; start: number } }[] | undefined) ?? [])[0]?.cut;
+    // The bound per hit: the 600 KB whole would be far past it, twice over with the value's text beside it.
+    const size = got.text.length + JSON.stringify(got.sc).length;
+    assert(!got.isError && size < 2 * rows.length * (HIT_TEXT_MAX + 2048), `${name}: the reply, its text and its value, is under the bound per hit (${size} for ${rows.length} hits)`);
+    assert(cut !== undefined && cut.more === BIG - (cut.end - cut.start) && got.text.includes(`; ${cut.more} more not shown. fetch with its ID returns the whole text.`),
+      `${name}: the reply names the remainder and how to read it whole (${JSON.stringify(cut)})`);
+    assert(ids.every((id) => got.text.includes(`ID: ${id}`)) && got.text.includes("small one") && got.text.includes("small two") && (name === "list_thoughts" || got.text.includes(NEEDLE)),
+      `${name}: every other hit on the page is listed${name === "list_thoughts" ? "" : ", and the long one's window holds its match"}`);
+  }
+  // fetch, the served tool over REST: the whole 600 KB, not a cut.
+  answer = (n) => (n === "fetch" ? ok({ id: ids[0], title: "a note", text: big, url: "u", metadata: {} }) : ok({}));
+  const fetched = await tool("fetch", { id: ids[0] }, "read-raw");
+  const text = (JSON.parse(fetched.text) as { text?: string }).text ?? "";
+  assert(!fetched.isError && text === big, `fetch returns the whole text over MCP (${text.length} of ${BIG})`);
+  answer = () => ok({});
+}
+
 console.log("\n[3] A refusal is said as server-portable says it: the refusal whole, carried by the forwarder slot");
 {
   const refusals: [string, Record<string, unknown>, string, Refusal, (o: never) => say.Reply][] = [

@@ -13,6 +13,7 @@ import { authenticate, bearerOf, canRead, CLIENT_SCOPES, hashKey, headerKeys, is
 import type { AgentOutcome } from "../agents.ts";
 import { HEALTH_DEADLINE_MS, SPECS, type Core } from "../core/index.ts";
 import { failure, refusalValue, RETRY_AFTER_SECONDS, type Refusal } from "../core/refusal.ts";
+import { boundKeyword, boundList, boundSearch } from "../core/hit-text.ts";
 import { mayCall, scopeOf, unlocks, visibleToolNames, type ToolName } from "../tools.ts";
 import { JWT_SHAPE, UNREACHABLE_RETRY_AFTER_SECONDS } from "../oauth-edge.ts";
 import type { TokenCheck } from "../oauth-token.ts";
@@ -1034,5 +1035,12 @@ function answered(c: Context, name: ToolName, status: 200 | 201 | 202, value: ob
   }
   // claim_work's answer can carry its token, a secret: no cache keeps it (RFC 6749's rule for a token's answer, SMD-3598).
   if (name === "claim_work") return c.json(value, status, { "Cache-Control": "no-store" });
+  // SMD-3251: a search's or a list's hits each at most HIT_TEXT_MAX of their text, a cut one with `cut` and `whole`,
+  // the path of fetch, which returns the whole text — so one long thought cannot make the page too large for a client.
+  // Forwarded too: the MCP server prints the hit as it came (render.ts reads its `cut`).
+  const whole = (id: string) => `${linkBase(c)}/v1/thoughts/${encodeURIComponent(id)}`;
+  if (name === "search_thoughts") return c.json(boundSearch(value as Parameters<typeof boundSearch>[0], whole), status);
+  if (name === "search_thoughts_keyword") return c.json(boundKeyword(value as Parameters<typeof boundKeyword>[0], whole), status);
+  if (name === "list_thoughts") return c.json(boundList(value as Parameters<typeof boundList>[0], whole), status);
   return c.json(value, status);
 }
