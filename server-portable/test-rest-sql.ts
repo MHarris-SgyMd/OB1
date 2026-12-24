@@ -9131,6 +9131,309 @@ console.log("\n[48] The grounding rule through both doors (SMD-1733, migration 1
   }
 }
 
+console.log("\n[49] The support records' backfill (SMD-5645 PR 3, db/backfill-support.ts): each derived thought with no record gets one at the versions its sources had when it named them, read from thought_audit (a source edited since at the version before the edit, by the fingerprint the edit recorded or, where it recorded none, by the text it held; one never edited at its version now; one deleted since at the text it held), every source in no set, coverage unknown, its writer backfill-support and its recipe the backfill's, the thought's own version at its capture; thought_impact reads each exact, earlier or current; a thought whose source a forget redacted stays loose and is counted; a thought with a record is left as it is; the dry run writes nothing; a second run finds nothing more");
+{
+  type Rec = { coverage: string; fingerprint: string; recipe?: { model: string; prompt_version: string }; writer: { name?: string };
+    entries: { source_id: string; source_fingerprint: string; relation: string; set: number | null }[] };
+  const ins = async (content: string, derived: string[] | null = null) =>
+    String((await sql`INSERT INTO thoughts (content, metadata, derived_from) VALUES (${content}, '{}'::jsonb, ${derived}::jsonb) RETURNING id`)[0].id);
+  const fpOf = async (id: string) => String((await sql`SELECT COALESCE(content_fingerprint, content_fingerprint_of(content)) AS f FROM thoughts WHERE id = ${id}::uuid`)[0].f);
+  const recordOf = async (id: string) => (await sql`SELECT id, payload FROM thought_facets WHERE thought_id = ${id}::uuid AND kind = 'support' AND valid_until IS NULL AND superseded_by IS NULL`)[0] as { id: string; payload: Rec } | undefined;
+  const records = async () => Number((await sql`SELECT count(*)::int AS n FROM thought_facets WHERE kind = 'support'`)[0].n);
+  const run = async (...args: string[]) => {
+    const p = Bun.spawn(["bun", "--no-env-file", new URL("../db/backfill-support.ts", import.meta.url).pathname, "--url", URL_!, ...args], { stdout: "pipe", stderr: "pipe" });
+    const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
+    return { out, err, code };
+  };
+  const made: string[] = [];
+  let standingBefore: string[] = [];
+  try {
+    // The sources: a note edited through the key (its edit records the fingerprint before), a log edited by its text
+    // alone (a raw insert's key is null, and its edit records no fingerprint: decision D's fall-back to the text), a
+    // design never edited, a draft deleted since, and a note a forget redacts below.
+    const note = await ins("[49] backfill: the release note"), log = await ins("[49] backfill: the build log"), design = await ins("[49] backfill: the design"),
+      draft = await ins("[49] backfill: the draft"), secret = await ins("[49] backfill: a note to forget");
+    made.push(note, log, design, draft, secret);
+    // The note gets its key, so its edit below records the fingerprint before.
+    await sql`UPDATE thoughts SET content_fingerprint = content_fingerprint_of(content) WHERE id = ${note}::uuid`;
+    const fpNote0 = await fpOf(note), fpLog0 = await fpOf(log), fpDraft = await fpOf(draft);
+    // The dependents, captured as the session hook's were before 1.16.0: derived_from alone.
+    const summary = await ins("[49] backfill: the summary of the note and the log", [note, log]);
+    const review = await ins("[49] backfill: the review of the design and the draft", [design, draft]);
+    const leaning = await ins("[49] backfill: a summary resting on the note to forget", [secret, design]);
+    made.push(summary, review, leaning);
+    const fpSummary0 = await fpOf(summary);
+    // A spec whose key went stale before the summary of it was captured (a raw edit of its text alone): the brain read
+    // it at the stale key, which its later edit records as the fingerprint before, where its text would say otherwise.
+    // And a sketch with no key, given one after the summary (a key's move alone, as 023's fill or a re-embed writes).
+    const spec = await ins("[49] backfill: the spec"), sketch = await ins("[49] backfill: the sketch");
+    made.push(spec, sketch);
+    await sql`UPDATE thoughts SET content_fingerprint = content_fingerprint_of(content) WHERE id = ${spec}::uuid`;
+    const fpSpecKey = await fpOf(spec);
+    await sql`UPDATE thoughts SET content = '[49] backfill: the spec, retyped' WHERE id = ${spec}::uuid`;
+    const keyed = await ins("[49] backfill: the summary of the spec and the sketch", [spec, sketch]);
+    made.push(keyed);
+    await sql`UPDATE thoughts SET content = '[49] backfill: the spec, rewritten', content_fingerprint = content_fingerprint_of('[49] backfill: the spec, rewritten') WHERE id = ${spec}::uuid`;
+    await sql`UPDATE thoughts SET content_fingerprint = content_fingerprint_of(content) WHERE id = ${sketch}::uuid`;
+    const fpSketch = await fpOf(sketch);
+    // Review pass 1: a source added by an edit is dated at that edit, the last add where it was removed and added
+    // again, and an edit that sends it again (in its derived_from before and after) adds nothing.
+    const memo = await ins("[49] backfill: the memo"), grown = await ins("[49] backfill: a summary that grew", [design, memo]);
+    made.push(memo, grown);
+    await sql`UPDATE thoughts SET content = '[49] backfill: the memo, second draft' WHERE id = ${memo}::uuid`;
+    const fpMemo1 = await fpOf(memo);
+    await sql`UPDATE thoughts SET derived_from = ${[design]}::jsonb WHERE id = ${grown}::uuid`;
+    await sql`UPDATE thoughts SET derived_from = ${[design, memo].sort()}::jsonb WHERE id = ${grown}::uuid`;
+    await sql`UPDATE thoughts SET content = '[49] backfill: the memo, third draft' WHERE id = ${memo}::uuid`;
+    await sql`UPDATE thoughts SET derived_from = ${[design, memo, sketch].sort()}::jsonb WHERE id = ${grown}::uuid`;
+    await sql`UPDATE thoughts SET content = '[49] backfill: the release note, revised', content_fingerprint = content_fingerprint_of('[49] backfill: the release note, revised') WHERE id = ${note}::uuid`;
+    await sql`UPDATE thoughts SET content = '[49] backfill: the build log, rerun' WHERE id = ${log}::uuid`;
+    await sql`UPDATE thoughts SET content = '[49] backfill: the summary of the note and the log, amended' WHERE id = ${summary}::uuid`;
+    await sql`DELETE FROM thoughts WHERE id = ${draft}::uuid`;
+    // A summary written after the note's edit rests on the note as it is now; one with a record already is left alone.
+    const later = await ins("[49] backfill: a later summary of the note", [note]);
+    made.push(later);
+    const recorded = await rest("POST", "/v1/thoughts", { content: "[49] backfill: a summary the server recorded", derived_from: [design], derived_from_versions: {} });
+    const rid = String(recorded.body.id); made.push(rid);
+    const ridRecord = await recordOf(rid);
+    // A forget strips the note to forget from the summary resting on it, and redacts its text: the forget ledger still
+    // lists it (181 reads it back), and nothing dates the version the summary read, so that summary stays loose.
+    const forgot = await rest("POST", `/v1/thoughts/${secret}/forget`, { confirm: secret });
+    const fpDesign = await fpOf(design), fpNoteNow = await fpOf(note);
+
+    const recordsBefore = await records();
+    // Review pass 2: the full runs record every derived thought the database holds, other sections' too; those are
+    // put back as they were, below.
+    standingBefore = (await sql`SELECT id::text AS id FROM thought_facets WHERE kind = 'support'`).map((r: { id: string }) => r.id);
+    const dry = await run("--dry-run", "--list");
+    const recordsAfterDry = await records();
+    const one = await run("--thought", later, "--dry-run");
+    const real = await run();
+    const second = await run("--dry-run", "--list");
+    const kRec = (await recordOf(keyed))?.payload, gRec = (await recordOf(grown))?.payload;
+    const sRec = (await recordOf(summary))?.payload, rRec = (await recordOf(review))?.payload, lRec = (await recordOf(later))?.payload;
+    const entry = (r: Rec | undefined, id: string) => r?.entries.find((e) => e.source_id === id);
+    const ridAfter = await recordOf(rid);
+    const leaningSupport = (await rest("GET", `/v1/thoughts/${leaning}/support`, undefined, KEYS.reader)).body as Record<string, unknown>;
+    const summarySupport = (await rest("GET", `/v1/thoughts/${summary}/support`, undefined, KEYS.reader)).body as Record<string, unknown>;
+    const impact = (await rest("GET", `/v1/thoughts/${note}/impact`, undefined, KEYS.reader)).body as { entries: { id: string; via: string; version: string | null }[] };
+    const viaNote = (id: string) => impact.entries.find((e) => e.id === id);
+    const mine = (out: string) => out.split("\n").filter((l) => [summary, review, leaning, later, rid, keyed, grown].some((id) => l.startsWith(id)));
+
+    assert(forgot.status === 200 && ridRecord !== undefined && dry.code === 0 && /dry run: nothing written/.test(dry.out) && recordsAfterDry === recordsBefore
+        && mine(dry.out).length === 6 && mine(dry.out).some((l) => l === `${leaning}: left loose, a version nothing dates`)
+        && mine(dry.out).some((l) => l.startsWith(`${summary}: 2 sources, at ${fpSummary0.slice(0, 12)}`) && l.includes(`${note} at ${fpNote0.slice(0, 12)} (earlier)`))
+        && one.code === 0 && /^1 derived thought with no support record: 1 to record \(1 source: 0 at a version before the one they hold now, 0 no longer standing\), 0 left loose$/m.test(one.out),
+      `the dry run lists what it would write and writes nothing: the summary at its capture's version, the note in it earlier, the summary resting on a forgotten note left loose, the thought with a record not listed; --thought takes one (${dry.code} ${mine(dry.out).join(" | ")} ${dry.err.trim()} | ${one.out.trim()})`);
+    assert(real.code === 0 && /^recorded \d+; by then 0 had a record, 0 had another derived_from/m.test(real.out) && /left loose \((?:.*, )?[1-9]\d* a version nothing dates/.test(real.out)
+        && mine(dry.out).some((l) => l.startsWith(`${review}:`) && l.includes(`${draft} at ${fpDraft.slice(0, 12)} (gone)`))
+        && entry(gRec, memo)?.source_fingerprint === fpMemo1 && gRec?.entries.length === 3
+        && sRec?.coverage === "unknown" && sRec.fingerprint === fpSummary0 && sRec.writer.name === "backfill-support"
+        && sRec.recipe?.model === "backfill" && sRec.recipe.prompt_version === "backfill-support/1"
+        && sRec.entries.length === 2 && sRec.entries.every((e) => e.relation === "derived_from" && e.set === null)
+        && entry(sRec, note)?.source_fingerprint === fpNote0 && entry(sRec, log)?.source_fingerprint === fpLog0
+        && entry(rRec, design)?.source_fingerprint === fpDesign && entry(rRec, draft)?.source_fingerprint === fpDraft
+        && entry(lRec, note)?.source_fingerprint === fpNoteNow && (await recordOf(leaning)) === undefined
+        && entry(kRec, spec)?.source_fingerprint === fpSpecKey && entry(kRec, sketch)?.source_fingerprint === fpSketch
+        && ridAfter?.id === ridRecord?.id,
+      `the backfill records each at the version its sources had when it named them — the note before its edit (the fingerprint the edit recorded), the log before its (by the text it held), the design as it stands, the deleted draft by the text it held, the later summary's note as it is now, a spec read at its stale key (the fingerprint its later edit recorded, not its text's), a sketch keyed since at the key it was given, a memo removed and added again by an edit at its version then (not at the summary's capture, nor at a later edit sending it again) — every source in no set, coverage unknown, written by backfill-support with the backfill's recipe, at the summary's version at capture; the forgotten note's summary left loose; the server's record left as it is (${real.out.trim()} ${real.err.trim()} | ${JSON.stringify([sRec?.entries, sRec?.fingerprint === fpSummary0, rRec?.entries.length, lRec?.entries.length, kRec?.entries, gRec?.entries])})`);
+    assert(viaNote(summary)?.via === "support" && viaNote(summary)?.version === "earlier" && viaNote(later)?.version === "current"
+        && summarySupport.origin === "support" && summarySupport.thoughtMoved === true && leaningSupport.origin === "derived_from"
+        && second.code === 0 && mine(second.out).length === 1 && mine(second.out)[0] === `${leaning}: left loose, a version nothing dates`,
+      `thought_impact reads the summary exact on the note it read before the edit (earlier), the later one current; the summary reads moved, as it was edited since its capture; the loose one still reads through derived_from; a second run finds only it (${JSON.stringify([viaNote(summary), viaNote(later), summarySupport.origin, summarySupport.thoughtMoved, leaningSupport.origin])} | ${mine(second.out).join(" | ")})`);
+
+    // Review pass 1: a thought naming more sources than a record holds (200) is left loose, listed so.
+    const many = (await sql`INSERT INTO thoughts (content, metadata) SELECT '[49] backfill: source ' || g, '{}'::jsonb FROM generate_series(1, 201) g RETURNING id::text AS id`).map((r: { id: string }) => r.id);
+    made.push(...many);
+    const crowded = await ins("[49] backfill: a summary of 201 sources", many);
+    made.push(crowded);
+    const crowdedRun = await run("--thought", crowded, "--list");
+    assert(crowdedRun.code === 0 && crowdedRun.out.includes(`${crowded}: left loose, past 200 sources`) && /^recorded 0;/m.test(crowdedRun.out) && (await recordOf(crowded)) === undefined,
+      `a thought naming 201 sources is left loose, past what a record holds, and nothing is written (${crowdedRun.code} ${crowdedRun.out.trim().replace(/\n/g, " | ")} ${crowdedRun.err.trim()})`);
+
+    // Review pass 1: the log's order. An edit whose transaction started before a summary's capture and wrote after
+    // it: after 050 seq orders them, so the summary read the text before the edit; a row from before 050 is read by
+    // its time, which puts that edit first. Beside it, a plain edit after a capture, after it either way.
+    const plan = await ins("[49] backfill: the plan"), budget = await ins("[49] backfill: the budget");
+    made.push(plan, budget);
+    const fpPlan0 = await fpOf(plan), fpBudget0 = await fpOf(budget);
+    const steady = await ins("[49] backfill: a summary of the budget", [budget]);
+    made.push(steady);
+    await Bun.sleep(20);
+    await sql`UPDATE thoughts SET content = '[49] backfill: the budget, cut' WHERE id = ${budget}::uuid`;
+    const slow = new SQL({ url: URL_, max: 1 });
+    const held = await slow.reserve();
+    let racing = "";
+    try {
+      await held`BEGIN`;
+      await held`SELECT now()`;
+      await Bun.sleep(20);
+      racing = await ins("[49] backfill: a summary of the plan, captured mid-edit", [plan]);
+      made.push(racing);
+      await held`UPDATE thoughts SET content = '[49] backfill: the plan, revised' WHERE id = ${plan}::uuid`;
+      await held`COMMIT`;
+    } finally {
+      held.release();
+      await slow.close();
+    }
+    const fpPlan1 = await fpOf(plan);
+    const lineOf = (out: string, id: string) => out.split("\n").find((l) => l.startsWith(`${id}:`)) ?? "";
+    // The boundary the brain records (055's ob1_config.audit_seq_exact_since, read by ob1_thought_events_in_order):
+    // long ago, every row is read by seq; a day from now, every row by time. Put back as it was (review pass 2: pass 1
+    // staged a ledger, which the script no longer reads).
+    const wasSince = String((await sql`SELECT value FROM ob1_config WHERE key = 'audit_seq_exact_since'`)[0]?.value ?? "");
+    const sinceAt = async (at: string) => { await sql`UPDATE ob1_config SET value = ${at} WHERE key = 'audit_seq_exact_since'`; };
+    let bySeq = { out: "", err: "", code: -1 }, byTime = { out: "", err: "", code: -1 };
+    try {
+      await sinceAt("2000-01-01 00:00:00.000000+00");
+      bySeq = await run("--dry-run", "--list");
+      await sinceAt(new Date(Date.now() + 86_400_000).toISOString());
+      byTime = await run("--dry-run", "--list");
+    } finally {
+      if (wasSince) await sinceAt(wasSince);
+    }
+    assert(wasSince !== "" && fpPlan1 !== fpPlan0 && lineOf(bySeq.out, racing).includes(`${plan} at ${fpPlan0.slice(0, 12)} (earlier)`)
+        && lineOf(byTime.out, racing).includes(`${plan} at ${fpPlan1.slice(0, 12)}`) && !lineOf(byTime.out, racing).includes("(earlier)")
+        && lineOf(bySeq.out, steady).includes(`${budget} at ${fpBudget0.slice(0, 12)} (earlier)`) && lineOf(byTime.out, steady).includes(`${budget} at ${fpBudget0.slice(0, 12)} (earlier)`),
+      `the log's order: an edit begun before a summary's capture and written after it is after the capture by seq, so the summary read the plan as it was; read as a row from before 050, by its time, the edit comes first; a plain edit after a capture is after it either way (${lineOf(bySeq.out, racing)} | ${lineOf(byTime.out, racing)} | ${lineOf(bySeq.out, steady)} | ${lineOf(byTime.out, steady)} ${byTime.err.trim()})`);
+
+    // Review pass 2: --limit bounds the records a run writes, not the thoughts it plans: with the plan and the budget's
+    // summaries to record and two thoughts left loose, two runs of one each record both, whichever ids come first.
+    const firstBatch = await run("--limit", "1");
+    const secondBatch = await run("--limit", "1");
+    assert(firstBatch.code === 0 && /^--limit 1: writing the first 1 of the 2, in id order$/m.test(firstBatch.out) && /^recorded 1;/m.test(firstBatch.out)
+        && secondBatch.code === 0 && /^recorded 1;/m.test(secondBatch.out) && (await recordOf(racing)) !== undefined && (await recordOf(steady)) !== undefined,
+      `--limit 1 writes one record a run, every thought still planned, so two runs record both and pass the loose ones by (${firstBatch.out.trim().replace(/\n/g, " | ")} || ${secondBatch.out.trim().replace(/\n/g, " | ")})`);
+  } finally {
+    for (const id of made) await sql`DELETE FROM thoughts WHERE id = ${id}::uuid`;
+    await sql`DELETE FROM thought_facets WHERE kind = 'support' AND payload->'writer'->>'name' = 'backfill-support' AND NOT (id::text = ANY(${sql.array(standingBefore, "TEXT")}::text[]))`;
+  }
+}
+
+console.log("\n[50] valid_now and valid_at through both doors (SMD-2011 PR 2b): a thought superseded a month later, its successor, and one captured later still; the default read labels and hides nothing; valid_now hides what had ended by now and counts it, the result the same as leaving out what a newer thought supersedes once the pass has run (the ticket's drop-the-flag control); valid_at at a past time marks what had not begun or had ended then and keeps it, the counts in validAt; the two together hide at that time; a time with no zone, or a zone's abbreviation, refused; search_thoughts the same, beside eligible; MCP says the marks and the counts");
+{
+  type Win = { from: string | null; until: string | null; closedBy: string | null };
+  type Item = { id: string; supersededBy?: string | null; window?: Win | null; notValidAt?: boolean };
+  type ValidAt = { at: string; read: number; hidden?: number; notValidAt?: number; window?: number };
+  const ins = async (content: string, created: string, supersedes: string | null = null) =>
+    String((await sql`INSERT INTO thoughts (content, metadata, created_at, supersedes) VALUES (${content}, '{"c50": true}'::jsonb, ${created}::timestamptz, ${supersedes}::uuid) RETURNING id`)[0].id);
+  const drain = async () => { for (let i = 0; i < 20 && Number((await sql`SELECT (ob1_close_windows(10000)->>'queued')::int AS q`)[0].q) > 0; i++); };
+  let a = "", b = "", d = "", e = "", f = "";
+  try {
+    a = await ins("[50] valid window: the exporter ships on Friday", "2026-01-01T00:00:00Z");
+    b = await ins("[50] valid window: the exporter ships on Monday", "2026-02-01T00:00:00Z", a);
+    d = await ins("[50] valid window: the count stands at forty", "2026-03-01T00:00:00Z");
+    await drain();
+    const list = async (q: string) => {
+      const r = await rest("GET", `/v1/thoughts?has_metadata=c50&limit=10${q}`, undefined, KEYS.reader);
+      return { status: r.status, items: (r.body.thoughts ?? []) as Item[], validAt: r.body.validAt as ValidAt | undefined, body: r.body };
+    };
+    const ids = (xs: Item[]) => xs.map((t) => t.id).sort().join();
+
+    // The default read labels and hides nothing; no validAt, no mark.
+    const plain = await list("");
+    assert(plain.status === 200 && ids(plain.items) === [a, b, d].sort().join() && plain.validAt === undefined && plain.items.every((t) => !("notValidAt" in t)),
+      `the default read returns all three, a closed window labelled and hidden by nothing, with no validAt and no mark (${plain.status} ${plain.items.length})`);
+
+    // valid_now: what had ended by now is left out and counted; the drop-the-flag control: the same set as leaving out
+    // what a newer thought supersedes, the pass having run.
+    const now = await list("&valid_now=true");
+    const current = plain.items.filter((t) => t.supersededBy === null).map((t) => t.id).sort().join();
+    assert(now.status === 200 && ids(now.items) === [b, d].sort().join() && ids(now.items) === current
+        && now.validAt?.read === 3 && now.validAt.hidden === 1 && now.validAt.notValidAt === undefined && typeof now.validAt.at === "string" && now.items.every((t) => !("notValidAt" in t)),
+      `valid_now leaves out what had ended by now, counted (hidden 1 of 3), and keeps what leaving out the superseded keeps once the pass has run (${JSON.stringify(now.validAt)} ${now.items.length})`);
+
+    // valid_at at a past time: A held (January), B and D had not begun; every result kept, each marked.
+    const past = await list(`&valid_at=${encodeURIComponent("2026-01-15T00:00:00Z")}`);
+    const mark = (xs: Item[], id: string) => xs.find((t) => t.id === id)?.notValidAt;
+    assert(past.status === 200 && ids(past.items) === [a, b, d].sort().join() && mark(past.items, a) === false && mark(past.items, b) === true && mark(past.items, d) === true
+        && past.validAt?.at === "2026-01-15T00:00:00.000Z" && past.validAt.read === 3 && past.validAt.notValidAt === 2 && past.validAt.hidden === undefined,
+      `valid_at at a past time keeps every result and marks what had not begun then, the earlier fact unmarked (${JSON.stringify(past.validAt)} ${past.items.map((t) => t.notValidAt).join()})`);
+    // …at a time after B began: A had ended, B held, and D had not begun (it begins in March).
+    const feb = await list("&valid_at=2026-02-15");
+    assert(feb.status === 200 && mark(feb.items, a) === true && mark(feb.items, b) === false && mark(feb.items, d) === true && feb.validAt?.at === "2026-02-15T00:00:00.000Z" && feb.validAt.notValidAt === 2,
+      `valid_at as a date reads UTC midnight: in February the superseded fact had ended, its successor held (${JSON.stringify(feb.validAt)})`);
+    // The window's edges: held from its start (inclusive), ended at its end (exclusive).
+    const atStart = await list(`&valid_at=${encodeURIComponent("2026-02-01T00:00:00Z")}`);
+    assert(mark(atStart.items, a) === true && mark(atStart.items, b) === false,
+      "at the instant the successor began, the older fact has ended and the successor holds: a window holds from its start and ends at its end");
+
+    // Together: hidden at that time.
+    const both = await list(`&valid_now=true&valid_at=${encodeURIComponent("2026-01-15T00:00:00Z")}`);
+    assert(both.status === 200 && ids(both.items) === a && both.validAt?.hidden === 2 && both.validAt.read === 3 && both.validAt.at === "2026-01-15T00:00:00.000Z",
+      `valid_now with valid_at hides at that time: only the January fact (${JSON.stringify(both.validAt)})`);
+
+    // Refused: a clock with no zone, a zone's abbreviation, not a time.
+    const refusedAt = await Promise.all(["2026-01-15T10:00", "2026-01-15 10:00 EST", "last week"].map((v) => list(`&valid_at=${encodeURIComponent(v)}`)));
+    assert(refusedAt.every((r) => r.status === 400 && /REFUSED_INPUT/.test(JSON.stringify(r.body))),
+      `a valid_at with no zone, a zone's abbreviation, or no time is refused 400 (${refusedAt.map((r) => r.status).join(",")})`);
+
+    // A bound with microseconds (found by review pass 3's property test): a capture's now() carries them, and the
+    // window is judged as the stored row is, not at the bound cut down to its millisecond. E began at 00.000391, F
+    // (superseding it) at 01.236061, so E's window ends there: at 00.000 E had not begun, at 00.001 it held; at
+    // 01.236 E still held and F had not begun, at 01.237 the reverse. Each label shows the bound rounded up, the
+    // first millisecond it holds or no longer holds.
+    {
+      const insUs = async (content: string, created: string, supersedes: string | null = null) =>
+        String((await sql`INSERT INTO thoughts (content, metadata, created_at, supersedes) VALUES (${content}, '{"c50us": true}'::jsonb, ${created}::timestamptz, ${supersedes}::uuid) RETURNING id`)[0].id);
+      e = await insUs("[50 us] the build runs nightly", "2026-05-01T00:00:00.000391Z");
+      f = await insUs("[50 us] the build runs hourly", "2026-05-01T00:00:01.236061Z", e);
+      await drain();
+      const at = async (t: string) => {
+        const r = await rest("GET", `/v1/thoughts?has_metadata=c50us&limit=10&valid_at=${encodeURIComponent(t)}`, undefined, KEYS.reader);
+        return (r.body.thoughts ?? []) as Item[];
+      };
+      const oracle = async (id: string, t: string) => Boolean((await sql`SELECT NOT ((w.valid_from IS NULL OR w.valid_from <= ${t}::timestamptz) AND (w.valid_until IS NULL OR w.valid_until > ${t}::timestamptz)) AS not_valid FROM ob1_windows_of(ARRAY[${id}]::uuid[]) w`)[0].not_valid);
+      const times = ["2026-05-01T00:00:00.000Z", "2026-05-01T00:00:00.001Z", "2026-05-01T00:00:01.236Z", "2026-05-01T00:00:01.237Z"];
+      const got = await Promise.all(times.map(at));
+      const want = [[true, true], [false, true], [false, true], [true, false]];
+      const oracles = await Promise.all(times.flatMap((t) => [oracle(e, t), oracle(f, t)]));
+      const marks = got.map((xs) => [mark(xs, e), mark(xs, f)]);
+      const eLabel = got[0].find((t) => t.id === e)?.window;
+      assert(JSON.stringify(marks) === JSON.stringify(want) && JSON.stringify(marks.flat()) === JSON.stringify(oracles)
+          && eLabel?.from === "2026-05-01T00:00:00.001Z" && eLabel.until === "2026-05-01T00:00:01.237Z" && eLabel.closedBy === f,
+        `a bound with microseconds is judged as the stored row is, at each millisecond either side, and labelled rounded up (${JSON.stringify(marks)} ${JSON.stringify(eLabel)})`);
+    }
+
+    // search_thoughts the same: valid_now over its window, valid_at marking its page; beside eligible.
+    const q = { query: "\"[50] valid window\"", limit: 10 };
+    // valid_now at limit 100, the window's own size: the cut to the limit drops nothing, so the page is exactly what
+    // held (with limit 10 the cut alone dropped the ended fact, so a filter that hid nothing still passed).
+    const s1 = await rest("POST", "/v1/search", { ...q, limit: 100, valid_now: true }, KEYS.reader);
+    const s2 = await rest("POST", "/v1/search", { ...q, valid_at: "2026-01-15T00:00:00Z" }, KEYS.reader);
+    const s3 = await rest("POST", "/v1/search", { ...q, valid_now: true, eligible: true }, KEYS.reader);
+    const sh = (r: { body: Record<string, unknown> }) => (r.body.hits ?? []) as Item[];
+    const sv = (r: { body: Record<string, unknown> }) => r.body.validAt as ValidAt | undefined;
+    const holdsAt = (h: Item, at: string | undefined) => !!h.window && !!at && (h.window.until === null || Date.parse(h.window.until) > Date.parse(at));
+    assert(s1.status === 200 && !sh(s1).some((h) => h.id === a) && sh(s1).some((h) => h.id === b) && (sv(s1)?.hidden ?? 0) >= 1
+        && sh(s1).every((h) => holdsAt(h, sv(s1)?.at)) && sh(s1).length + (sv(s1)?.hidden ?? 0) === sv(s1)?.read
+        && s2.status === 200 && sh(s2).find((h) => h.id === a)?.notValidAt === false && sh(s2).find((h) => h.id === b)?.notValidAt === true && sv(s2)?.notValidAt !== undefined
+        && s3.status === 200 && s3.body.leftOut !== undefined && sv(s3)?.hidden !== undefined && !sh(s3).some((h) => h.id === a),
+      `search_thoughts: valid_now leaves the ended fact out of its window and counts it; valid_at marks; beside eligible both are said (${JSON.stringify([sv(s1), sv(s2), sv(s3)])})`);
+
+    // Review pass 1: at limit 2, below the matches, valid_now reads the eligible mode's window, min(100, 4 × 2) = 8,
+    // and cuts what held to the limit (at limit 100 the window is the limit, and neither was checked). That it is not
+    // logged is test-e2e-sql's [29]: this suite runs with the query log off.
+    // Review pass 2: the window read is 8 where at least 8 match, else every match, counted unfiltered first, so the
+    // row holds run alone too; validAt carries the window's size.
+    const matches = sh(await rest("POST", "/v1/search", { ...q, limit: 100 }, KEYS.reader)).length;
+    const small = await rest("POST", "/v1/search", { ...q, limit: 2, valid_now: true }, KEYS.reader);
+    assert(small.status === 200 && sv(small)?.read === Math.min(8, matches) && sv(small)?.window === 8 && sh(small).length === Math.min(2, (sv(small)?.read ?? 0) - (sv(small)?.hidden ?? 0)) && sh(small).every((h) => holdsAt(h, sv(small)?.at)),
+      `valid_now at a limit below the matches reads a window of 4 × limit and cuts what held to the limit (${JSON.stringify(sv(small))} ${sh(small).length} hits)`);
+
+    // Over MCP: the marks and the counts in words; the values as REST's.
+    const mcpPast = await mcp("list_thoughts", { has_metadata: "c50", limit: 10, valid_at: "2026-01-15T00:00:00Z" }, KEYS.reader);
+    const mcpNow = await mcp("list_thoughts", { has_metadata: "c50", limit: 10, valid_now: true }, KEYS.reader);
+    assert(!mcpPast.isError && mcpPast.text.includes("Valid at 2026-01-15T00:00:00.000Z: by their valid windows, 2 of the 3 shown did not hold then") && (mcpPast.text.match(/⚠ Not valid at 2026-01-15T00:00:00.000Z/g) ?? []).length === 2
+        && (mcpPast.sc.validAt as ValidAt | undefined)?.notValidAt === 2
+        && !mcpNow.isError && /Valid at \S+: by their valid windows, 1 of the 3 read did not hold then/.test(mcpNow.text) && !mcpNow.text.includes(a),
+      `MCP: valid_at's marks on their results and its count in a line; valid_now's count, the ended fact absent (${mcpPast.text.split("\n").filter((l) => l.includes("Valid at") || l.includes("Not valid")).slice(0, 3).join(" | ")})`);
+  } finally {
+    for (const id of [b, a, d, f, e]) if (id) await sql`DELETE FROM thoughts WHERE id = ${id}::uuid`;
+    await drain();
+  }
+}
+
 apiServer.stop();
 mcpServer.stop();
 await sql.close();

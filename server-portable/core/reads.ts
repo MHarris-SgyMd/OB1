@@ -8,7 +8,7 @@ import { thoughtTitle, thoughtUrl } from "../thoughts.ts";
 import { mayLeaveBox, type EgressSubject } from "../egress.ts";
 import { providerDown, shownBase } from "../embed.ts";
 import { heardFrom } from "../provider-health.ts";
-import { fromItemTerm, type FromItem, ListCursorRefused, RELATIONS_FETCHED, storeKind, UUID_RE, type AuditChange, type EffectivePriority, type PriorityTerm, type PriorityWeights, type ListPosition, type ListSort, type LoggedSearchPage, type SupersessionProposal, type ThoughtHybridMatch, type ThoughtIdPage, type ThoughtKeywordMatch, type ThoughtListItem, type ThoughtStats, type ThoughtStore, type ItemMarks, type OverrideMark, type UnreviewedMark, type WorkerStatusRow } from "../store.ts";
+import { fromItemTerm, type FromItem, ListCursorRefused, RELATIONS_FETCHED, storeKind, UUID_RE, type AuditChange, type EffectivePriority, type PriorityTerm, type PriorityWeights, type ListPosition, type ListSort, type LoggedSearchPage, type SupersessionProposal, type ThoughtHybridMatch, type ThoughtIdPage, type ThoughtKeywordMatch, type ThoughtListItem, type ThoughtStats, type ThoughtStore, type ThoughtWindow, type ItemMarks, type OverrideMark, type UnreviewedMark, type WorkerStatusRow } from "../store.ts";
 import { keysInOrder, MOVED_READ, movedAmong, typesOf, type Moved, type MovedHit, type MovedType } from "../stated-status.ts";
 import { readJob, startJob, type JobHandle, type PublicJob, type StartJobOptions } from "../jobs.ts";
 import { brainInfo as readBrain, taskStates, type BrainInfo, type ReadOptions, type ServerFacts, type TaskStatusResult } from "../brain-info.ts";
@@ -27,7 +27,7 @@ import { fetchedThreads, type FetchedThread } from "./threads.ts";
 import { relationsLabel, relationsOf, relationsResult } from "./relations.ts";
 import { settledLabel, settledOnFetch, settledOnPage, settledResult } from "./settled.ts";
 import { versionLabel, versionsOf } from "./versions.ts";
-import { windowLabel, windowsOf } from "./windows.ts";
+import { splitByWindow, validInstant, windowLabel, windowsFor, windowsOf, type ValidAtRead } from "./windows.ts";
 import { eligibilityAmong, keepEligible, type LeftOut } from "./eligible-read.ts";
 import { SCAN_DEFAULT, SCAN_MAX, type Input } from "./schemas.ts";
 import { weightsRefused } from "./weights.ts";
@@ -362,7 +362,7 @@ export type QueryFacts = Pick<ThoughtHybridMatch, "needles" | "needleCounts" | "
  */
 export type SearchHit = Pick<ThoughtHybridMatch, "id" | "content" | "metadata" | "created_at" | "similarity" | "matchedNeedles" | "score" | "fused" | "demoted"> & { supersededBy: string | null; moved: Moved[] | null; movedNotRead: number } & ReturnType<typeof claimedLabel> & ReturnType<typeof relationsLabel> & ReturnType<typeof priorityLabel> & ReturnType<typeof settledLabel>;
 /** A search_thoughts hit: a labelled hit with the version it was read at (SMD-3900 PR 2), which plan_context's hits do not carry. */
-export type SearchThoughtsHit = SearchHit & ReturnType<typeof versionLabel> & ReturnType<typeof windowLabel>;
+export type SearchThoughtsHit = SearchHit & ReturnType<typeof versionLabel> & ReturnType<typeof windowLabel> & { notValidAt?: boolean };
 export type SearchThoughtsResult = {
   query: string;
   preferCurrent: boolean;
@@ -382,6 +382,8 @@ export type SearchThoughtsResult = {
   vectorFailed?: QueryVectorFailed;
   /** Present only under the eligible mode (SMD-3900 PR 3): what it left out of the window it read, by reason. */
   leftOut?: LeftOut;
+  /** Present only under valid_now or valid_at (SMD-2011 PR 2b): the instant, what it judged, and what it left out or marked. */
+  validAt?: ValidAtRead;
 };
 
 const factsOf = (r: ThoughtHybridMatch | undefined): QueryFacts | null =>
@@ -963,7 +965,9 @@ export async function labelHitsRead(ctx: Ctx, principal: Principal, data: readon
 }
 
 export async function searchThoughts(ctx: Ctx, principal: Principal, input: Input<"search_thoughts">): Promise<Outcome<SearchThoughtsResult>> {
-  const { query, limit, threshold, recency_weight, prefer_current, min_trust, priority_weight, min_priority, eligible } = input;
+  const { query, limit, threshold, recency_weight, prefer_current, min_trust, priority_weight, min_priority, eligible, valid_now, valid_at } = input;
+  // SMD-2011 PR 2b: the valid instant; null with neither flag, the window a label only.
+  const at = validInstant(valid_at, valid_now);
   // The call's own weights (SMD-4193): none given, or an empty set, is the defaults.
   const weights = input.weights && Object.keys(input.weights).length ? input.weights : undefined;
   // SMD-3668: a weight above 0 or a floor reads a window and its priorities; neither is today's search, untouched.
@@ -973,28 +977,42 @@ export async function searchThoughts(ctx: Ctx, principal: Principal, input: Inpu
   if (weights !== undefined && !ranked) return refuse({ code: "REFUSED_WEIGHTS", retryable: false, problem: "unranked", message: "weights given without priority_weight above 0 or min_priority", named: [] });
   // SMD-3900 PR 3: the eligible mode reads the ranking's window too, so the page it keeps is full where the window
   // holds enough thoughts fit to act on; like a ranked search it is not logged, a replay running it without the rule.
-  const window = ranked || eligible ? priorityWindow(limit) : limit;
+  // SMD-2011 PR 2b: valid_now leaves results out as eligible does, so it reads the same window.
+  const window = ranked || eligible || valid_now ? priorityWindow(limit) : limit;
   // parseFilter refuses a shape jsonb should not run.
   const f = searchFilter(input);
   if ("refusal" in f) return refuse(f.refusal);
   // The one search op, hybrid arm (SMD-1490): it gates the query
   // (SMD-1903), embeds it, runs the filter and logs.
-  const r = await runSearch(ctx, principal, { tool: "search_thoughts", arm: "hybrid", query, limit: window, threshold, recencyWeight: recency_weight, filter: f.filter, preferCurrent: prefer_current, minTrust: min_trust, unlogged: ranked || eligible });
+  const r = await runSearch(ctx, principal, { tool: "search_thoughts", arm: "hybrid", query, limit: window, threshold, recencyWeight: recency_weight, filter: f.filter, preferCurrent: prefer_current, minTrust: min_trust, unlogged: ranked || eligible || valid_now });
   if (r.refusal) return refuse(r.refusal);
   let data = r.rows;
   let leftOut: LeftOut | undefined;
-  // What the window read, before the mode's filter. The priority ranking reads the priorities of all of it and orders
-  // the fit, so its `read` and `known` are of one set, the window, whatever the mode left out (review pass 3: passes 1
-  // and 2 gave `read` the window's and `known` the fit's, and an emptied window no read at all).
+  // What the window read, before valid_now's and the eligible mode's filters. The priority ranking reads the priorities
+  // of all of it and orders what they kept, so its `read` and `known` are of one set, the window, whatever they left out
+  // (review pass 3: passes 1 and 2 gave `read` the window's and `known` the fit's, and an emptied window no read at all).
   const windowRows = data;
+  // SMD-2011 PR 2b: valid_now over the window first, before the eligible rule, the ranking and the cut to `limit`:
+  // what did not hold at the instant is no candidate for any of them. The windows read here label the page too.
+  let windows: Record<string, ThoughtWindow> | null = null;
+  let validAt: ValidAtRead | undefined;
+  if (valid_now && at !== null) {
+    if (data.length) {
+      windows = await windowsFor(await ctx.store(), data);
+      const split = splitByWindow(data, windows, at);
+      validAt = { at, read: data.length, hidden: split.outside.length, window };
+      data = split.holding;
+    } else validAt = { at, read: 0, hidden: 0, window };
+  }
   // The rule over the window, before the ranking and the cut to `limit`: what it leaves out is no candidate for either.
-  // A literal-only answer (the provider away) is judged alike: the verdict reads no vector.
+  // A literal-only answer (the provider away) is judged alike: the verdict reads no vector. Under valid_now it judges
+  // what held at the instant.
   if (eligible && data.length) {
     const judged = keepEligible(data, await eligibilityAmong(await ctx.store(), data.map((t) => t.id)));
     data = judged.kept;
     leftOut = judged.leftOut;
-    if (!ranked) data = data.slice(0, limit);
   } else if (eligible) leftOut = { read: 0, kept: 0, total: 0, reasons: [] };
+  if ((eligible || valid_now) && !ranked) data = data.slice(0, limit);
   let priority: PriorityRanking | null = null;
   // A ranked search reads its window's own thoughts, which rank it, and refuses on a failed read, as PR 1's did. Its
   // label then reads the tickets of the page it keeps, best-effort, reusing the window's answers (SMD-3668 PR 2, review
@@ -1039,8 +1057,10 @@ export async function searchThoughts(ctx: Ctx, principal: Principal, input: Inpu
     // the facts are the query's, not the filtered scope's.
     // Without a vector the facts are answerWithoutVector's (SMD-2891).
     const facts = r.vectorFailed ? (r.facts ?? null) : factsOf((await (await ctx.store()).hybridThoughts({ query, embedding: r.embedding, threshold: -1, limit: 1, filter: {} }))[0]);
+    // valid_at alone marks the page it returns, and there is none.
+    if (at !== null && !valid_now) validAt = { at, read: 0, notValidAt: 0 };
     // A floor that kept none of the window's matches says so (SMD-3668): the facts are still the query's.
-    return ok({ query, preferCurrent: prefer_current, hits: [], facts, window: null, priority, ...failed, ...(leftOut ? { leftOut } : {}) });
+    return ok({ query, preferCurrent: prefer_current, hits: [], facts, window: null, priority, ...failed, ...(leftOut ? { leftOut } : {}), ...(validAt ? { validAt } : {}) });
   }
 
   // 025 (SMD-1253): which of these hits a newer thought has superseded,
@@ -1053,17 +1073,27 @@ export async function searchThoughts(ctx: Ctx, principal: Principal, input: Inpu
   // hits carry none).
   // SMD-2011 PR 2a: and each hit's valid window, which plan_context's hits do not carry either.
   const store = await ctx.store();
-  const [hits, versions, windows] = await Promise.all([labelHits(ctx, principal, data, labels), versionsOf(store, data), windowsOf(store, data)]);
+  // SMD-2011 PR 2b: valid_now's windows label the page (no second read); valid_at alone reads the page's, a fault on
+  // failure as the filter's, and marks each hit that did not hold then.
+  const [hits, versions, pageWindows] = await Promise.all([labelHits(ctx, principal, data, labels), versionsOf(store, data),
+    windows ?? (at !== null ? windowsFor(store, data) : windowsOf(store, data))]);
+  let outside: Set<string> | null = null;
+  if (at !== null && !valid_now) {
+    const split = splitByWindow(data, pageWindows!, at);
+    outside = new Set(split.outside.map((t) => t.id));
+    validAt = { at, read: data.length, notValidAt: outside.size };
+  }
   return ok({
     query,
     preferCurrent: prefer_current,
-    hits: hits.map((h) => ({ ...h, ...versionLabel(versions, h.id), ...windowLabel(windows, h.id) })),
+    hits: hits.map((h) => ({ ...h, ...versionLabel(versions, h.id), ...windowLabel(pageWindows, h.id), ...(outside ? { notValidAt: outside.has(h.id) } : {}) })),
     // A text match has no literal-only reading: unknown, not false (review pass 6).
     facts: r.vectorFailed?.matched === "text" ? { ...factsOf(data[0])!, literalOnly: null } : factsOf(data[0]),
     window: data[0].window ?? null,
     priority,
     ...failed,
     ...(leftOut ? { leftOut } : {}),
+    ...(validAt ? { validAt } : {}),
   });
 }
 
@@ -1093,11 +1123,13 @@ export async function searchThoughtsKeyword(ctx: Ctx, principal: Principal, inpu
 
 // ── list_thoughts and list_supersession_proposals ────────────────────────────
 
-export type ListedThought = ThoughtListItem & { supersededBy: string | null } & ReturnType<typeof versionLabel> & ReturnType<typeof windowLabel> & ReturnType<typeof claimedLabel> & ReturnType<typeof relationsLabel> & ReturnType<typeof priorityLabel> & ReturnType<typeof settledLabel>;
+export type ListedThought = ThoughtListItem & { supersededBy: string | null; notValidAt?: boolean } & ReturnType<typeof versionLabel> & ReturnType<typeof windowLabel> & ReturnType<typeof claimedLabel> & ReturnType<typeof relationsLabel> & ReturnType<typeof priorityLabel> & ReturnType<typeof settledLabel>;
 /** A page (SMD-2995): the thoughts, the sort they are in, and the cursor for the next page — null when no more follow. */
-export type ListThoughtsResult = { thoughts: ListedThought[]; sort: ListSort; cursor: string | null; leftOut?: LeftOut };
+export type ListThoughtsResult = { thoughts: ListedThought[]; sort: ListSort; cursor: string | null; leftOut?: LeftOut; validAt?: ValidAtRead };
 
-export async function listThoughts(ctx: Ctx, principal: Principal, { limit, type, topic, person, days, said_by, actor, min_trust, has_metadata, sort, after, eligible }: Input<"list_thoughts">): Promise<Outcome<ListThoughtsResult>> {
+export async function listThoughts(ctx: Ctx, principal: Principal, { limit, type, topic, person, days, said_by, actor, min_trust, has_metadata, sort, after, eligible, valid_now, valid_at }: Input<"list_thoughts">): Promise<Outcome<ListThoughtsResult>> {
+  // SMD-2011 PR 2b: the valid instant, as search_thoughts takes it.
+  const at = validInstant(valid_at, valid_now);
   // SMD-2995: the cursor is decided here, before any call: a string that is no
   // cursor of this tool's, or one made under the other sort, is refused, the
   // sort it was made under named so the caller can pass it.
@@ -1125,19 +1157,40 @@ export async function listThoughts(ctx: Ctx, principal: Principal, { limit, type
   // read, so the walk goes on past the thoughts it left out, and a page may be short, or empty with a cursor.
   let rows = page.thoughts;
   let leftOut: LeftOut | undefined;
+  // SMD-2011 PR 2b: valid_now leaves out of the page what did not hold at the instant, before the eligible rule, the
+  // cursor the page's as read; valid_at alone marks the page below. The windows read here label it.
+  let windows: Record<string, ThoughtWindow> | null = null;
+  let validAt: ValidAtRead | undefined;
+  if (valid_now && at !== null) {
+    if (rows.length) {
+      windows = await windowsFor(await ctx.store(), rows);
+      const split = splitByWindow(rows, windows, at);
+      validAt = { at, read: rows.length, hidden: split.outside.length };
+      rows = split.holding;
+    } else validAt = { at, read: 0, hidden: 0 };
+  }
   if (eligible) {
     const judged = rows.length ? keepEligible(rows, await eligibilityAmong(await ctx.store(), rows.map((t) => t.id))) : { kept: rows, leftOut: { read: 0, kept: 0, total: 0, reasons: [] } };
     rows = judged.kept;
     leftOut = judged.leftOut;
   }
-  const mode = leftOut ? { leftOut } : {};
+  if (at !== null && !valid_now && !rows.length) validAt = { at, read: 0, notValidAt: 0 };
+  const mode = { ...(leftOut ? { leftOut } : {}), ...(validAt ? { validAt } : {}) };
   if (!rows.length) return ok({ thoughts: [], sort, cursor, ...mode });
   // 025 (SMD-1253): mark the listed thoughts a newer thought supersedes,
   // and name the replacement — the same label search_thoughts prints.
   const store = await ctx.store();
   // SMD-3900 PR 2: and the version each was read at. SMD-2011 PR 2a: and its valid window.
-  const [superseded, claimed, related, prioritised, settled, versions, windows] = await Promise.all([store.supersededAmong(rows.map((t) => t.id)), claimedOf(store, principal, rows), relationsOf(store, rows), priorityOf(store, rows), settledOnPage(store, rows), versionsOf(store, rows), windowsOf(store, rows)]);
-  return ok({ thoughts: rows.map((t) => ({ ...t, supersededBy: superseded[t.id] ?? null, ...versionLabel(versions, t.id), ...windowLabel(windows, t.id), ...claimedLabel(claimed, t.id), ...relationsLabel(related, t.id), ...priorityLabel(prioritised, t.id), ...settledLabel(settled, t.id) })), sort, cursor, ...mode });
+  const [superseded, claimed, related, prioritised, settled, versions, pageWindows] = await Promise.all([store.supersededAmong(rows.map((t) => t.id)), claimedOf(store, principal, rows), relationsOf(store, rows), priorityOf(store, rows), settledOnPage(store, rows), versionsOf(store, rows),
+    windows ?? (at !== null ? windowsFor(store, rows) : windowsOf(store, rows))]);
+  // SMD-2011 PR 2b: valid_at alone marks each thought that did not hold then.
+  let outside: Set<string> | null = null;
+  if (at !== null && !valid_now) {
+    const split = splitByWindow(rows, pageWindows!, at);
+    outside = new Set(split.outside.map((t) => t.id));
+    mode.validAt = { at, read: rows.length, notValidAt: outside.size };
+  }
+  return ok({ thoughts: rows.map((t) => ({ ...t, supersededBy: superseded[t.id] ?? null, ...(outside ? { notValidAt: outside.has(t.id) } : {}), ...versionLabel(versions, t.id), ...windowLabel(pageWindows, t.id), ...claimedLabel(claimed, t.id), ...relationsLabel(related, t.id), ...priorityLabel(prioritised, t.id), ...settledLabel(settled, t.id) })), sort, cursor, ...mode });
 }
 
 /**

@@ -5019,6 +5019,26 @@ console.log("\n[28] thought_impact over MCP, backed by SQL (SMD-3897 PR 2, migra
   }
 }
 
+console.log("\n[29] valid_now's search is not logged, valid_at's alone is (SMD-2011 PR 2b): valid_now leaves results out, as the eligible mode does, so a replay of the log, which runs no filter, would read another page; valid_at alone only marks, so its search is logged as a plain one is");
+{
+  const sql = new SQL({ url: URL_, max: 1 });
+  try {
+    const q = "\"e2e-valid-now-probe\"";
+    const count = async () => Number((await sql`SELECT count(*)::int AS n FROM query_log WHERE query = ${q}`)[0].n);
+    const c0 = await count();
+    await call("search_thoughts", { query: q, valid_now: true });
+    const c1 = await count();
+    await call("search_thoughts", { query: q, valid_at: "2026-01-01T00:00:00Z" });
+    const c2 = await count();
+    await call("search_thoughts", { query: q });
+    const c3 = await count();
+    assert(c1 === c0 && c2 === c0 + 1 && c3 === c0 + 2,
+      `valid_now's search writes no query_log row; valid_at's alone and a plain one each write one (${c0} → ${c1} → ${c2} → ${c3})`);
+  } finally {
+    await sql.close();
+  }
+}
+
 server.stop();
 globalThis.fetch = realFetch;
 
