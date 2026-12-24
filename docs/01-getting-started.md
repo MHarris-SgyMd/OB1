@@ -154,7 +154,7 @@ It prints two things once:
 > [!IMPORTANT]
 > The key cannot be recovered from the hash. If you lose it, mint another one and replace the line. Several keys are separated by commas — mint a `read` one later for anything that only searches, or a client whose URL might end up in a log.
 
-Then mint one more, the MCP server's own **forward key**. The server at `/mcp` hands every tool call to the brain's core with your key beside this one; it can do nothing on its own, and the stack refuses to start without it:
+Then mint one more, the MCP server's own **forward key**. The server at `/mcp` hands every tool call to the brain's core with your key beside this one; the forward key calls no tool on its own, and the stack refuses to start without it:
 
 ```bash
 bun server-portable/keygen.ts --name mcp-forwarder --scope forward
@@ -279,8 +279,10 @@ It prints a `https://….trycloudflare.com` URL. That plus `/mcp?key=your-access
 
 Each of these tunnels works with a key in the URL, the quick one included. OAuth sign-in is different. The optional `auth` profile ([`deploy/README.md`](../deploy/README.md), "Authorization server") binds everything it issues to one origin, set as `OB1_PUBLIC_ORIGIN`. So it needs a name that stays put: a named Cloudflare tunnel, Tailscale Funnel, or your own domain. The quick tunnel, whose name changes on each start, stays key-only. The tunnel must also pass on the `Host` a client sends, because the server advertises OAuth only at its origin's name. Funnel and a named Cloudflare tunnel do so by default, so don't override it (cloudflared's `httpHostHeader`, say). Once the profile is on, `./deploy/smoke.sh https://<your-origin>/mcp your-access-key` checks it (its check 2).
 
+A tunnel must also carry a long-lived event stream. The brain keeps one open for each connected client that asks for one, as Claude Code does, so that a client lists its tools again when the brain's MCP server restarts (after an upgrade, or when you enable a plugin). Cloudflare's documentation says its quick tunnel does not carry event streams. Measured here with a test client, a quick tunnel carried four for under a minute each, and held one for 50 minutes before it ended for a cause not shown; a real client was not run through one, and the other tunnels were not measured. If a tunnel cuts the stream, the client opens it again: your tool calls are separate requests, and only a changed tool list may arrive late. [`SETUP.md`](../SETUP.md), "Connect a client", has the figures.
+
 > [!WARNING]
-> Anyone with that URL and your key can read and write your brain. Give the URL a `read`-scoped key where you can (Step 3.3), keep the tunnel running only while you use it, and rotate the key by replacing its line in `deploy/.env` and running Step 4's command again with `-d`: that recreates the server and the REST core, which both read the keys (a `restart` keeps the old ones).
+> Anyone with that URL and your key can read and write your brain. Give the URL a `read`-scoped key where you can (Step 3.3), keep the tunnel running only while you use it, and rotate the key by replacing its line in `deploy/.env` and running Step 4's command again with `-d`: that recreates the REST core, which reads the keys (a `restart` keeps the old ones). The MCP server asks the REST core about each key, so it needs no restart for a key that is new, removed or rotated. A key whose scope you change is the one case: a client already connected keeps the tool list it had until the MCP server is recreated (`deploy/README.md`, "A caller renamed, or one whose scope changed").
 
 </details>
 
@@ -424,7 +426,7 @@ Every MCP client handles remote servers slightly differently. The server accepts
 
 </details>
 
-✅ **Done when:** You can start a conversation in your AI client and it has access to Daemonic Brain tools — twenty-one for a write key (`search_thoughts`, `list_thoughts`, `thought_stats`, `capture_thought`, `update_thought`, `delete_thought` and more), fourteen for a read key (`server-portable/tools.ts` lists them). Two of them, `search` and `fetch`, are ChatGPT-shaped compatibility tools every client sees.
+✅ **Done when:** You can start a conversation in your AI client and it has access to Daemonic Brain tools: every tool for a write key (`search_thoughts`, `list_thoughts`, `thought_stats`, `capture_thought`, `update_thought`, `delete_thought` and more), the tools that read for a read key. `server-portable/tools.ts` lists each tool with the scope that unlocks it, and a plugin's tools follow the same rule. Two of the core tools, `search` and `fetch`, are ChatGPT-shaped compatibility tools that a read key and a write key both see.
 
 ---
 
@@ -500,6 +502,10 @@ Check the MCP server's log (`podman compose -f deploy/compose.yaml logs mcp api`
 
 The key in your URL or header is not one whose hash is in `MCP_ACCESS_KEYS`. The URL carries the **key**; `deploy/.env` holds the **line** with its hash — check you didn't paste the line into the URL. If you're using the header approach (Claude Code), the header is `x-brain-key` (lowercase, with the dash). A changed `deploy/.env` takes effect when Step 4's command runs again (with `-d`), which recreates the containers that read it; a `restart` keeps the old values.
 
+**❌ A capture, search or edit says "Refused: … the embedding provider … answered 401" (`EMBEDDING_PROVIDER_ERROR`)**
+
+That 401 is not your brain key: the brain's own **model provider** refused the brain's call. The refusal names what to check (its `check` field lists the settings): for a 401 or 403 the provider key (`OB1_LLM_API_KEY`, or `OPENROUTER_API_KEY`); for a 402 that key's account credit; for a 404 the embedding model (`OB1_EMBEDDING_MODEL`, and for Ollama whether it is pulled); for a 400, 413 or 422 the model or its width (`OB1_EMBEDDING_MODEL`, `OB1_EMBEDDING_DIM`), or the text itself; for a redirect, `OB1_LLM_BASE_URL`, set where it points. The REST core's log has the provider's own words (`podman compose -f deploy/compose.yaml logs api`). Nothing was saved; mend `deploy/.env`, run Step 4's command again (with `-d`), and send it again. The session hook keeps a summary refused this way and sends it once the provider takes it (SMD-2892).
+
 **❌ The capture landed but says it has no vector**
 
 `OB1_LLM_LOCAL=1` is missing from `deploy/.env` (Step 3.4) — or, with the OpenRouter lines, `OB1_EGRESS_POLICY=allow` is: the server refused to send the text to a model endpoint it wasn't told is local or allowed. Add the line and run Step 4's command again (with `-d`; a `restart` keeps the old values): the server then gives such thoughts their vector by itself, up to 8 a minute per server (`brain_info`'s `Vectors` row counts down the ones that wait) — or capture the thought again, which gives it one at once. (Thousands of rows at once of such rows is `db/reembed.ts`'s job, which needs the database published to the host: `db/README.md`, "Re-embedding", and `deploy/README.md`, "What is reachable from where".)
@@ -555,7 +561,7 @@ Each one is a small server of its own that runs beside the stack — [Run a Vend
 
 You just used three free tools, one command and one settings file to build a personal knowledge system with semantic search, an open write protocol, and an open read protocol — on your own machine, with the models on your own machine. No CS degree. No account with anyone. No monthly SaaS fee.
 
-Here's the thing worth noticing: every piece of it is ordinary infrastructure you can read. The schema is `db/migrations/`. The MCP server is `mcp-server/`, and the REST core it calls is `server-portable/`. The models are two names in a settings file. Want to add a new capture source? [`primitives/deploy-remote-mcp/`](../primitives/deploy-remote-mcp/) is the shape, and the [integrations](../integrations/) are worked examples. Want to add a field to your thoughts? [`db/README.md`](../db/README.md) explains the migrations. Want to share part of your brain with a teammate? [`primitives/shared-mcp/`](../primitives/shared-mcp/) is a second server with its own keys.
+Here's the thing worth noticing: every piece of it is ordinary infrastructure you can read. The schema is `db/migrations/`. The MCP server is `mcp-server/`, and the REST core it calls is `server-portable/`. The models are two names in a settings file. Want to add a new capture source? [`primitives/deploy-remote-mcp/`](../primitives/deploy-remote-mcp/) is the shape, and the [integrations](../integrations/) are worked examples. Want to add a field to your thoughts? [`db/README.md`](../db/README.md) explains the migrations. Want to share your brain with someone? Give them a key of their own: [SETUP.md](../SETUP.md#giving-someone-else-access) says what each scope lets them see and do.
 
 You just built AI infrastructure using AI. That pattern doesn't stop here.
 

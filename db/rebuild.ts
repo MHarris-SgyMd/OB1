@@ -19,8 +19,9 @@
  * the one re-derivation the database owns), enqueued (handed to the workers'
  * pools under their CURRENT keys, the reason marked on each lineage row),
  * deleted (a row whose artifact is gone; under --gone the windows, the graph
- * and the snapshot rows too), marked with no pool (the tags), kept (a
- * structured pass, a decided proposal), current (nothing moved), and the
+ * and the snapshot rows too), marked with no pool (the tags before
+ * db/retag.ts has recorded its key, migration 150), kept (a
+ * structured pass, a decided proposal or settled part), current (nothing moved), and the
  * derived_from children it cannot reproduce. The reason defaults to the flag
  * that asked ('operator: edit', 'operator: force', 'operator: forget'); say
  * a better one. The sweep marks no row, so it takes no --reason (its call
@@ -46,10 +47,11 @@
  *
  * ── What it does not do ─────────────────────────────────────────────────────
  * It calls no model. The pools it fills are drained by the workers that own
- * the recipes — db/reembed.ts, db/extract-entities.ts, db/consolidate.ts —
- * and the end of a run names each pool that gained rows with the command that
- * drains it. The tags have no pool: a stale tags row is marked and reported,
- * and waits for a re-capture or an edit with the extractor's recipe.
+ * the recipes — db/reembed.ts, db/extract-entities.ts, db/consolidate.ts,
+ * db/retag.ts — and the end of a run names each pool that gained rows with
+ * the command that drains it. A stale tags row is requeued under the re-tag
+ * key db/retag.ts recorded (migration 150, SMD-2298); before its first run
+ * there is none, and the row is marked and reported alone.
  *
  * ── Exit codes ──────────────────────────────────────────────────────────────
  * 0 the call ran (or --status printed); 1 the function answered a refusal as a
@@ -60,7 +62,9 @@
 import type { SQL } from "bun";
 import { blankProblem, commandLine, consoleWriter, flagList, numberProblem, type Writer } from "./cli.ts";
 import { closeThenExit, databaseUrl, databaseUrlProblem, NO_DATABASE_URL, openSql } from "./connect.ts";
-import { staleStandings, staleStandingsText, STALE_STANDING_ROWS_SQL, type StaleStandingRow } from "../server-portable/consolidate.ts";
+import { shellWord } from "../server-portable/brain-info.ts";
+import { staleStandings, staleStandingsText, STALE_STANDING_ROWS_SQL, STALE_WHY, type StaleStandingRow } from "../server-portable/consolidate.ts";
+import { decideKeyModels, PARTS_LISTING_HINT, PARTS_STORE_SQL, type PartsStoreRow, PARTS_UNREAD, partsStanding, type PartsStanding } from "../server-portable/consolidate-decide.ts";
 
 // Every argument accounted for (db/cli.ts, SMD-2134): a flag this door does not
 // have is refused rather than ignored, and a blank --reason is refused as every
@@ -103,15 +107,18 @@ type Report = {
   input: string; reason: string; input_gone: boolean; force: boolean;
   walked: number; depth: number; at_cap: boolean;
   rebuilt: number; enqueued: number; deleted: number; marked: number; unqueued: number; stale_proposals: number; kept: number; current: number; legacy: number;
-  irreproducible: string[]; cascading: { proposals: number; lineage_rows: number }; pools: string[];
+  // 151 (SMD-4446): the settled parts set stale, and those the row delete takes. Absent from a brain before it.
+  stale_parts?: number;
+  irreproducible: string[]; cascading: { proposals: number; parts?: number; lineage_rows: number }; pools: string[];
 };
 
 /**
- * The worker that drains a pool, by the key's prefix (db/config.mjs's three key shapes, and subject.ts's
- * subjectPoolKey). A subject pool (113, SMD-3306) is drained only while ob1_config.subject_pool_key names it, by the
- * run its key's question names: none for the rules', reasoning off for one without its `r`. Any other subject pool
- * is one no run takes (review pass 5: a pool left by a switch read as the rules' run, which --switch-key would name
- * again, sending the model's next run back to pool and ask again what it had named nothing for).
+ * The worker that drains a pool, by the key's prefix: db/pass-keys.mjs's four (the `subjects:` one built by
+ * subject.ts's subjectPoolKey), and entities.ts's extractionKey's `extract:`. A subject pool (113, SMD-3306) is
+ * drained only while ob1_config.subject_pool_key names it, by the run its key's question names: none for the rules',
+ * reasoning off for one without its `r`. Any other subject pool is one no run takes (review pass 5: a pool left by a
+ * switch read as the rules' run, which --switch-key would name again, sending the model's next run back to pool and
+ * ask again what it had named nothing for).
  */
 export function drainer(pool: string, subjectPool: string | null = null): string {
   if (pool.startsWith("reembed:")) return "bun db/reembed.ts --url <url>";
@@ -122,7 +129,20 @@ export function drainer(pool: string, subjectPool: string | null = null): string
     return `${question[1] ? "" : "OB1_SUBJECT_REASONING=off "}bun db/extract-entities.ts --url <url> --subjects`;
   }
   if (pool.startsWith("extract:")) return "bun db/extract-entities.ts --url <url>";
-  if (pool.startsWith("consolidate:")) return "bun db/consolidate.ts --url <url>";
+  if (pool.startsWith("consolidate:")) {
+    // A decide-mode key's pool is drained by a decide-mode run alone. The bare command is judge mode: it pools
+    // under another key and leaves this one (SMD-4446 PR 2b-2, review pass 4). So the key's decider and writer are
+    // given, as preflight gives them for a key that is not its server's own. Each as one shell word, the names
+    // being text read from the store (review pass 5: unquoted, a name with a space or a semicolon in it printed a
+    // command that ran something else). And what the key's own text leaves open is said: a key of another prompt
+    // or decide version, under which no run of this release judges, so the knobs would start a pass under another
+    // key; and names that hold a second plus sign, which could be parted another way.
+    const decide = decideKeyModels(pool);
+    if (decide === null) return "bun db/consolidate.ts --url <url>";
+    if (!decide.current) return "(a decide-mode pool of another prompt or decide version: no run of this release takes it)";
+    return `OB1_CONSOLIDATE_DECIDER=${shellWord(decide.decider)} OB1_JUDGE_MODEL=${shellWord(decide.writer)} bun db/consolidate.ts --url <url>${decide.sure ? "" : " (the key's names hold more than one plus sign: check which part is the decider's)"}`;
+  }
+  if (pool.startsWith("retag:")) return "bun db/retag.ts --url <url>";
   return "(no worker in this tree drains this key)";
 }
 
@@ -133,10 +153,10 @@ function printReport(r: Report, out: Writer["out"]): void {
   out(`  rebuilt:     ${r.rebuilt} (a vector restored from the snapshot at the model — the one re-derivation the database owns${r.force ? "; or, under --force, a vector at the configured model whose text did not move, its record renewed" : ""})`);
   out(`  enqueued:    ${r.enqueued} (thought, pool) claim(s) for the workers`);
   out(`  deleted:     ${r.deleted} (lineage rows whose artifact is gone${r.input_gone ? "; the windows, the graph and the snapshot rows the input keyed" : ""})`);
-  out(`  marked:      ${r.marked} lineage row(s) carry the reason until their producer writes again${r.unqueued ? `; ${r.unqueued} of them wait for no pool (the tags, a generated page section, or no configured model)` : ""}${r.stale_proposals ? `; ${r.stale_proposals} proposal(s) set stale — pending ones, and ones the consolidate pass itself had settled (067) — their status the mark; the next pass replaces one it finds in conflict again and settles one it does not` : ""}`);
-  out(`  kept:        ${r.kept} (a structured pass reads its source, not the text; a person's decision on a proposal stands)`);
+  out(`  marked:      ${r.marked} lineage row(s) carry the reason until their producer writes again${r.unqueued ? `; ${r.unqueued} of them wait for no pool (the tags before db/retag.ts has recorded its key, a generated page section, or no configured model)` : ""}${r.stale_proposals ? `; ${r.stale_proposals} proposal(s) set stale — pending ones, and ones the consolidate pass itself had settled (067) — their status the mark; the next pass replaces one it finds in conflict again and settles one it does not, a judge-mode pass leaving one on a pair that holds an undecided settled part to a decide-mode pass` : ""}${r.stale_parts ? `; ${r.stale_parts} settled part(s) set stale, as a proposal is (151)` : ""}`);
+  out(`  kept:        ${r.kept} (a structured pass reads its source, not the text; a person's decision on a proposal or a settled part stands)`);
   out(`  current:     ${r.current} (nothing moved)${r.legacy ? `; ${r.legacy} legacy row(s) read current by construction — --force re-runs them` : ""}`);
-  if (r.input_gone) out(`  cascade:     ${r.cascading.proposals} proposal(s) and ${r.cascading.lineage_rows} lineage row(s) go with the row delete (029's and 061's triggers)`);
+  if (r.input_gone) out(`  cascade:     ${r.cascading.proposals} proposal(s)${r.cascading.parts ? `, ${r.cascading.parts} settled part(s)` : ""} and ${r.cascading.lineage_rows} lineage row(s) go with the row delete (029's${r.cascading.parts ? ", 151's" : ""} and 061's triggers)`);
   if (r.irreproducible.length) {
     out(`  irreproducible: ${r.irreproducible.length} derived_from child(ren) — prose no recipe re-runs; a human reviews them:`);
     for (const id of r.irreproducible) out(`    ${id}`);
@@ -424,7 +444,7 @@ async function rebuildWith(sql: SQL, o: { INPUT: string | undefined; STATUS: boo
       const [c] = (await sql`
         WITH al AS (SELECT id, artifact_kind, artifact_id, produced_by, input_ids, input_fingerprints, recipe, stale_since FROM derivations ORDER BY id LIMIT ${LINEAGE_WINDOW}),
              st AS (SELECT d.id FROM al d JOIN thoughts t ON t.id = d.input_ids[1]
-                     WHERE d.artifact_kind <> 'proposal' AND d.input_fingerprints[1] IS DISTINCT FROM COALESCE(t.content_fingerprint, content_fingerprint_of(t.content))),
+                     WHERE d.artifact_kind NOT IN ('proposal', 'part') AND d.input_fingerprints[1] IS DISTINCT FROM COALESCE(t.content_fingerprint, content_fingerprint_of(t.content))),
              orph AS (SELECT d.id FROM al d WHERE ${orphaned(sql)})
         SELECT (SELECT count(*)::int FROM al) AS rows,
                (SELECT jsonb_object_agg(k, n) FROM (SELECT artifact_kind AS k, count(*)::int AS n FROM al GROUP BY 1) s) AS by_kind,
@@ -435,9 +455,12 @@ async function rebuildWith(sql: SQL, o: { INPUT: string | undefined; STATUS: boo
                (SELECT count(*)::int FROM supersession_proposals WHERE status = 'stale') AS stale_proposals`) as { rows: number; by_kind: Record<string, number> | null; marked: number; stale: number; orphans: number; legacy: number; stale_proposals: number }[];
       // 067: where each stale row stands against the judge pools — the one read
       // and rank db/consolidate.ts's --status uses (server-portable/consolidate.ts),
-      // so the two doors never disagree (first review pass, mutant: a copy here
-      // read one way while the worker's read another); keyless here, so a
-      // failed or live claim is named with its judge key.
+      // so the two doors never disagree on a row both place (first review pass,
+      // mutant: a copy here read one way while the worker's read another);
+      // keyless here, so a failed or live claim is named with its judge key. A
+      // judge-mode pass's own --status places one row apart, a stale proposal on
+      // a pair it leaves to decide mode (SMD-4446 PR 2b-2): this read knows no
+      // mode, and places that row as any other.
       const standings = staleStandings((await sql.unsafe(STALE_STANDING_ROWS_SQL)) as StaleStandingRow[], null);
       const bound = Number(c.rows) >= LINEAGE_WINDOW ? " (the first 10,001 lineage rows by id read; the rest not)" : "";
       out(`  lineage:     ${c.rows} row(s)${bound}: ${Object.entries(c.by_kind ?? {}).map(([k, n]) => `${n} ${k}`).join(", ") || "none"}`);
@@ -445,7 +468,25 @@ async function rebuildWith(sql: SQL, o: { INPUT: string | undefined; STATUS: boo
       out(`  marked:      ${c.marked} row(s) await a re-run rebuild_derived asked for`);
       out(`  orphans:     ${c.orphans} row(s) whose artifact is gone${Number(c.orphans) ? " — bun db/rebuild.ts --orphans deletes them" : ""}`);
       out(`  legacy:      ${c.legacy} row(s) backfilled by 061 at the thought's current text (read as current; --force re-records a vector and re-runs the rest)`);
-      out(`  proposals:   ${c.stale_proposals} stale (a text moved under the verdict${standings.total ? `: ${staleStandingsText(standings, null, "bun db/consolidate.ts --retry-failed")}` : ""}; the pass replaces one it finds in conflict again and settles one it does not — a reviewer may decide one sooner: bun db/consolidate.ts --list stale)`);
+      out(`  proposals:   ${c.stale_proposals} stale (${STALE_WHY}${standings.total ? `: ${staleStandingsText(standings, null, "bun db/consolidate.ts --retry-failed")}` : ""}; the pass replaces one it finds in conflict again and settles one it does not — a reviewer may decide one sooner: bun db/consolidate.ts --list stale)`);
+      // 151 (SMD-4446): the settled parts that wait, where the store stands, and where each stands. The lineage
+      // rows above do not count them: a part's row is left out of `stale`, as a proposal's is, and a pending part
+      // at a text that has moved with no rebuild since has no mark at all. The pass's own read (partsStanding),
+      // keyless here as the stale proposals' above: a failed claim under any decide-mode key of the pass places a
+      // part, and its key is named, where a decide-mode pass's --status and preflight read the pass's key alone
+      // (review pass 2; a judge-mode key's failed claim places none, since no decide run skips a thought for it:
+      // review pass 3). A role that reads the proposals may not read the parts: it is told so, and the rest stands.
+      const [partsStore] = (await sql.unsafe(PARTS_STORE_SQL)) as PartsStoreRow[];
+      if (partsStore.has && !partsStore.reads) out(`  parts:       ${PARTS_UNREAD}`);
+      else if (partsStore.has) {
+        const standing = partsStanding("any");
+        const [w] = (await sql.unsafe(standing.sql)) as PartsStanding[];
+        const waits = standing.words(w);
+        // Where any waits, the listing that shows them is named, as the proposals' line names --list stale (SMD-4446
+        // PR 3a-1, review pass 4), where the brain holds the listing; short of it, the file to apply (review pass 5;
+        // read with the store's own question since review pass 6).
+        out(`  parts:       ${w.stale} stale (a text moved under the settled part), ${w.moved} pending at a text that has moved since, which no rebuild has seen${waits ? ` — ${waits} (${partsStore.lists ? "bun db/consolidate.ts --parts stale shows the stale ones, --parts the pending" : PARTS_LISTING_HINT})` : ""}`);
+      }
       const pools = (await sql`SELECT work_type AS w, count(*)::int AS n FROM thought_work_claims WHERE status = 'pending' GROUP BY 1 ORDER BY 1`) as { w: string; n: number }[];
       // The named subject pool, read for the drainer: a role that cannot read ob1_config is told so on a subject
       // pool's line, and the rest stand (review pass 6: its status failed on the read).

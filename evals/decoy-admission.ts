@@ -22,7 +22,7 @@
  */
 import { SQL } from "bun";
 import { loadEnv } from "./env.ts";
-import { embed, parseSpec } from "./lib.ts";
+import { embed, parseSpec, toVector } from "./lib.ts";
 import { loadLinearCorpus, insertLinearThought, linearThoughtId, linearVectorCachePath, cachedDocumentVectors, type LinearDoc } from "./linear-corpus.ts";
 import { requireDatabaseUrl, resetSchema } from "../db/test-support.ts";
 
@@ -31,7 +31,6 @@ const URL_ = requireDatabaseUrl("decoy-admission.ts");
 const EMBED_MODEL = process.env.OB1_EVAL_EMBED ?? "qwen3-embedding:4b@1024";
 const spec = parseSpec(EMBED_MODEL);
 const DIM = spec.dims ?? 1024;
-const lit = (v: number[]) => `[${v.join(",")}]`;
 
 const { path: corpusPath, docs } = loadLinearCorpus();
 const body = (d: LinearDoc) => d.text;
@@ -42,7 +41,7 @@ const { vectors, embedded } = await cachedDocumentVectors(docs, {
 });
 await resetSchema(URL_, { dim: DIM, model: spec.name });
 const sql = new SQL({ url: URL_, max: 4 });
-for (const d of docs) await insertLinearThought(sql, d, lit(vectors[d.id]), body(d));
+for (const d of docs) await insertLinearThought(sql, d, toVector(vectors[d.id]), body(d));
 await sql.unsafe("VACUUM ANALYZE thoughts");
 const loaded = new Set<string>((await sql`SELECT metadata->>'issue' AS issue FROM thoughts`).map((r: { issue: string }) => r.issue));
 const idOf = new Map<string, string>(); // thought uuid → issue id
@@ -73,7 +72,7 @@ let rank1Changed = 0;
 const t0 = Date.now();
 for (let i = 0; i < queries.length; i++) {
   const { q, want } = queries[i];
-  const qv = lit(await embed(EMBED_MODEL, q, true));
+  const qv = toVector(await embed(EMBED_MODEL, q, true));
   const perThreshold: Record<number, { id: string; sim: number | null }[]> = {};
   for (const t of THRESHOLDS) perThreshold[t] = await run(qv, q, t);
   // The dominant/weak split uses the top raw cosine, read from the -1 (no-floor)

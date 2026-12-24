@@ -22,16 +22,36 @@ import { SQL } from "bun";
 import type { JobSink, JobRow, PublicJob, JobStatus, JobProgress } from "./jobs.ts";
 import { readDatabaseFacts, readHeartbeats, type DatabaseFacts, type ReadOptions, type ReadProgress } from "./brain-info.ts";
 import { RESOLVE_LOCK_TIMEOUT_MS } from "./agents.ts";
-import { HUNG_MARK, PLUGIN_NAME_RE, pluginIdents, pluginLoginUrl, quoteIdent, SUBJECT_POOL_PREFIX } from "../db/config.mjs";
+import { PLUGIN_NAME_RE, pluginIdents, pluginLoginUrl } from "../db/plugin-logins.mjs";
+import { quoteIdent } from "../db/plan-config.mjs";
+import { HUNG_MARK, SUBJECT_POOL_PREFIX } from "../db/pass-keys.mjs";
 import type { Lineage } from "./lineage.ts";
+import type { EmbeddedChunk } from "./embed.ts";
+import type { FindingKind, FindingStatus } from "./priority-kinds.ts";
 import { reviewersOf, reviewProposal, type ReviewResult } from "./proposal-review.ts";
+import { listParts, type PartPage, type PartsQuery, type PartStatus } from "./part-listing.ts";
+import { reviewPart, type PartReviewResult } from "./part-review.ts";
+import { partsAnswerChanged, partsFailure, partsOn, partsUnreadNow, type PartsRead, type PartsUnread } from "./parts-on.ts";
 import { ItemRefused, itemProblemOf, normaliseItemAnswer, normaliseItemRecord, normaliseOpenItem, type ItemAnswer, type ItemListRow, type ItemRecord, type ItemStatus } from "./open-items.ts";
 import { normaliseDeliverableAnswer, normaliseDeliverableRecord, type DeliverableAnswer, type DeliverableRecord, type VerifyStatus } from "./deliverables.ts";
-import { ClaimRefused, claimProblemOf, normaliseAgenda, normaliseEffectivePriority, normalisePriorityAnswer, normalisePriorityAssertion, PRIORITY_KINDS, type AgendaOrder, type AgendaResult, type EffectivePriority, type PriorityWeights, PriorityRefused, priorityProblemOf, type PriorityAnswer, type PriorityItem, type PriorityRecord, ListCursorRefused, normaliseClaimAnswer, normaliseWorkClaim, timeCastFailed, type ProposalPage, type ProposalPosition, actorPayload, captureEnvelope, isoTimestampOrNull, normaliseActionRows, normaliseAgentResolution, normaliseChange, normaliseDerivative, normaliseHybridRow, normaliseKeywordRow, normaliseListItem, normaliseMatchRow, normaliseMutation, normaliseProposal, normaliseProvenanceNode, withWriters, WRITERS_MISSING, normaliseRecaptureLabel, normaliseResetStamp, normaliseSetWeights, normaliseThoughtMeta, normaliseThoughtRecord, normaliseVectorlessRow, provenanceEnvelope, RECENCY_DEFAULTS, UUID_RE, idList, labelReadFailed, labelReadOk, normaliseTicketStatusInputs, ticketList, TEXT_PAGE, normaliseThreadLink, normaliseThreadMember, normaliseThreadPlace, THREAD_HEAD_CHARS, THREAD_LINKS_SHOWN, type ThreadLink, type ThreadPage, type ThreadPlace, type ThreadWindow, normaliseRelationEdge, type RelationEdge, type RelationsOf, type RelationsWindow, type ClaimLease, type ClaimLeaseWork, type ClosedTicket } from "./store.ts";
+import { normaliseProvenanceRead, normaliseRecordTextAnswer, normaliseWithdrawTextAnswer, ProvenanceInputRefused, provenanceProblemOf, type ProvenanceRead, type RecordTextAnswer, type WithdrawTextAnswer } from "./text-provenance.ts";
+import { APPROVAL_SERVER_RAISE, ApprovalInputRefused, approvalProblemOf, normaliseApprovalsRead, normaliseApproveAnswer, normaliseWithdrawAnswer, type ApprovalsRead, type ApproveAnswer, type TextSource, type WithdrawAnswer } from "./approvals.ts";
+import { normaliseValidity, type ValidityAnswer } from "./validity.ts";
+import { normaliseImpact, type ImpactRead } from "./impact.ts";
+import { normaliseSupportDependent, normaliseSupportOf, normaliseSupportWrite, type SupportDependent, type SupportRead, type SupportRecordInput, type SupportWrite } from "./support.ts";
+import { visibleIn } from "./one-line.ts";
+import { MENTION_ROLES, MENTION_TYPES } from "./mentions.ts";
+import { faultCode, missingFunction, readFailedLine, sqlState } from "./sqlstate.ts";
+import { ClaimRefused, claimProblemOf, normaliseWaitingAnswer, normaliseAgenda, normaliseReviewList, type ReviewListResult, normaliseEffectivePriority, normalisePriorityAnswer, normalisePriorityAssertion, PRIORITY_KINDS, type AgendaOrder, type AgendaResult, type EffectivePriority, type PriorityWeights, PriorityRefused, priorityProblemOf, type PriorityAnswer, type PriorityItem, type PriorityRecord, ListCursorRefused, normaliseClaimAnswer, normaliseWorkClaim, timeCastFailed, type ProposalPage, type SupersessionProposal, type ProposalPosition, actorPayload, captureEnvelope, isoTimestamp, isoTimestampOrNull, normaliseActionRows, normaliseAgentResolution, normaliseChange, normaliseDerivative, normaliseHybridRow, normaliseKeywordRow, normaliseListItem, normaliseMatchRow, normaliseMutation, normaliseForget, normaliseProposal, normaliseProvenanceNode, withWriters, WRITERS_MISSING, normaliseRecaptureLabel, normaliseResetStamp, normaliseSetWeights, normaliseSetCap, normaliseSetSubjectRepo, normaliseRecordMentions, type RecordMentionsResult, type StatedMention, normaliseReleaseHolder, normaliseOrderListenEnd, normaliseThoughtMeta, normaliseThoughtRecord, normaliseVectorlessRow, provenanceEnvelope, writeEventOf, RECENCY_DEFAULTS, UUID_RE, idList, labelReadFailed, labelReadOk, normaliseTicketStatusInputs, ticketList, TEXT_PAGE, normaliseThreadLink, normaliseThreadMember, normaliseThreadPlace, normaliseClaimedNeighbour, pickClaimedNeighbours, NEIGHBOUR_HUB_LINKS, NEIGHBOUR_TWO_HOP, TICKET_KEY_RE, type ClaimedNeighbour, type ClaimedNeighbours, THREAD_HEAD_CHARS, THREAD_LINKS_SHOWN, type ThreadLink, type ThreadPage, type ThreadPlace, type ThreadWindow, normaliseRelationEdge, type RelationEdge, type RelationsOf, type RelationsWindow, normaliseThoughtEntity, normaliseEntityRecord, normaliseEntityThought, normaliseEntityNeighbour, normaliseEntityListRow, SYMMETRIC_ENTITY_RELATIONS, type EntityListWindow, type EntityListPage, type EntityListPosition, type EntityCounts, type EntityPath, type EntityPathLink, type ThoughtEntityPosition, type ThoughtEntitiesPage, type EntityRecord, type EntityWindow, type EntityPage, type EntityNeighbour, type ClaimLease, type ClaimLeaseWork, type ClaimPage, type ClaimPlace, type PlaceFields, type ClaimPosition, type ClosedTicket, normalisePriorityFinding, normaliseReviewFinding, normalisePendingMarks, type PendingMarks, type FindingPosition, type PriorityFinding, type ReviewFindingResult } from "./store.ts";
 import type {
   Actor,
   AgentResolution,
+  VersionAsk,
+  VersionsRead,
+  ThoughtWindow,
   ClaimAnswer,
+  WaitingAnswer,
+  WaitingUnread,
   WorkClaim,
   AuditChange,
   CaptureResult,
@@ -41,14 +61,20 @@ import type {
   ListPosition,
   ThoughtListPage,
   DeleteResult,
+  ForgetResult,
+  RemoveThoughtOptions,
   ResetStampResult,
   SetWeightsResult,
+  SetCapResult,
+  SetSubjectRepoResult,
+  ReleaseHolderResult,
+  OrderListenEndResult,
+  LatestListenOrder,
   ProvenanceNode,
   QueryActionLog,
   QueryAgendaLog,
   QueryPlanContextLog,
   QuerySearchLog,
-  SupersessionProposal,
   ThoughtHybridMatch,
   ThoughtKeywordMatch,
   LoggedSearchPage,
@@ -60,7 +86,6 @@ import type {
   DryRunClaimResult,
   ThoughtIdPage,
   VectorlessRow,
-  ThoughtListItem,
   ThoughtMatch,
   RecencyOpts,
   ThoughtMeta,
@@ -79,18 +104,100 @@ import type {
  * an ingested key (42501, by its words) as ClaimRefused, any other raise rethrown as the store's fault. The SQLSTATE
  * is Bun's PostgresError's errno.
  */
-async function claimCall(what: string, run: () => Promise<Record<string, unknown>[]>): Promise<ClaimAnswer> {
+async function claimCall(what: string, run: () => Promise<Record<string, unknown>[]>): Promise<ClaimAnswer>;
+async function claimCall<T>(what: string, run: () => Promise<Record<string, unknown>[]>, read: (r: unknown, what: string) => T): Promise<T>;
+async function claimCall<T>(what: string, run: () => Promise<Record<string, unknown>[]>, read?: (r: unknown, what: string) => T): Promise<T | ClaimAnswer> {
   let rows: Record<string, unknown>[];
   try {
     rows = await run();
   } catch (e) {
-    const state = String((e as { errno?: unknown }).errno ?? "");
+    const state = sqlState(e);
     const message = String((e as Error)?.message ?? "");
     if (state === "22023") throw new ClaimRefused("argument", claimProblemOf(message), message);
     if (state === "42501" && /is an ingested key/.test(message)) throw new ClaimRefused("ingested", "ingested", message);
     throw e;
   }
-  return normaliseClaimAnswer(rows[0]?.r, what);
+  return (read ?? normaliseClaimAnswer)(rows[0]?.r, what);
+}
+
+const approvalRefused = (message: string) => new ApprovalInputRefused(approvalProblemOf(message), message);
+/** 176's malformed argument (SMD-5001 PR 2), as approvalRefused is 174's. */
+const provenanceRefused = (message: string) => new ProvenanceInputRefused(provenanceProblemOf(message), message);
+/**
+ * One of 174's calls (SMD-5000 PR 1b), or 176's (SMD-5001 PR 2), run and read: its jsonb answer by `read`, a malformed
+ * argument (22023) as `refused` makes it, ApprovalInputRefused or ProvenanceInputRefused naming it — required, so a
+ * call names the refusal its core catches (review pass 5: a default of 174's would turn a 176 call's bad argument into
+ * a fault). The raises about the server's own envelope (174's ob1_approval_actor's words, which 176 reads the key
+ * through) stay the store's fault, as any other.
+ */
+async function ticketCall<T>(what: string, run: () => Promise<Record<string, unknown>[]>, read: (r: unknown, what: string) => T, refused: (message: string) => Error): Promise<T> {
+  let rows: Record<string, unknown>[];
+  try {
+    rows = await run();
+  } catch (e) {
+    const message = String((e as Error)?.message ?? "");
+    if (sqlState(e) === "22023" && !APPROVAL_SERVER_RAISE.test(message)) throw refused(message);
+    throw e;
+  }
+  return read(rows[0]?.r, what);
+}
+
+/** How long a store remembers that 158's state of a claim was readable, and that 164's read of a thought's parts was, before it asks the catalog again. */
+const WAITING_READABLE_MS = 60_000;
+
+const textOrNull = (v: unknown): string | null => (typeof v === "string" ? v : null);
+
+/**
+ * The fields 167's fill names as not recorded, and why (SMD-5193 review pass 3), or null where it names none. Only
+ * the three fields and the two reasons are read: anything else in the answer is dropped, never shown.
+ */
+function placeFieldsOf(u: unknown): PlaceFields | null {
+  if (u === null || typeof u !== "object") return null;
+  const o: PlaceFields = {};
+  for (const k of ["worktree", "branch", "session"] as const) {
+    const v = (u as Record<string, unknown>)[k];
+    if (v === "past_bound" || v === "empty") o[k] = v;
+  }
+  return Object.keys(o).length ? o : null;
+}
+
+/**
+ * A claim's place as 167's fill takes it (SMD-5193): the fields given, or null where none is. A blank field is no field
+ * given (review pass 1: `git branch --show-current` prints "" on a detached HEAD, and the fill cleaned it to NULL while
+ * the answer said nothing went unrecorded).
+ */
+function placePayload(place: ClaimPlace | undefined): Record<string, string> | null {
+  if (!place) return null;
+  const o: Record<string, string> = {};
+  for (const k of ["worktree", "branch", "session"] as const) {
+    const v = place[k];
+    if (typeof v === "string" && v.trim() !== "") o[k] = jsonbSafe(v);
+  }
+  return Object.keys(o).length ? o : null;
+}
+
+/**
+ * A value jsonb takes (review pass 4): Postgres refuses a NUL and a lone surrogate in jsonb (22P05), which failed the
+ * whole place, all three fields, the same way at every retry. A NUL becomes a space, as 115's cleaning makes every
+ * control character, and a lone surrogate U+FFFD.
+ */
+function jsonbSafe(v: string): string {
+  return v.replace(/\u0000/g, " ").replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, "\uFFFD");
+}
+
+/**
+ * Why a statement that reads 158's ob1_work_claim_waiting failed, when the reason is one the read gives way to
+ * (SMD-4596): the function is not there (42883, a brain before 158), or the server's role lacks SELECT on
+ * work_claim_waits (42501, a role holding the claims group's older grants alone: 158's header, WHO READS). Null for
+ * any other failure, which stays the store's fault. The claims are then read without their state, never refused.
+ * The net beneath the catalog's answer (SqlStore.waitingUnreadNow), for a state that changed since it was asked.
+ */
+export function waitingUnreadWhy(e: unknown): WaitingUnread | null {
+  const state = sqlState(e);
+  const message = String((e as Error)?.message ?? "");
+  if (missingFunction(e, "ob1_work_claim_waiting")) return "before_158";
+  if (state === "42501" && /\bwork_claim_waits\b/.test(message)) return "ungranted";
+  return null;
 }
 
 /**
@@ -106,12 +213,13 @@ const SERVER_RAISE = /^[a-z_]+(?:\(\))?(?: needs a maker:|: p_actor must be a JS
  * 22009: a year 0000, an offset out of range) as one too, problem `time` (review pass 2: a 500); any other raise as it
  * was, the store's fault.
  */
-function priorityRefusedOr(e: unknown): unknown {
+function priorityRefusedOr(e: unknown, times = "due_at or not_before"): unknown {
   const message = String((e as Error)?.message ?? "");
   // The server's own envelope refused is its fault, as for the item calls (review pass 3).
   if (SERVER_RAISE.test(message)) return e;
-  if (timeCastFailed(e)) return new PriorityRefused("time", `due_at or not_before is no time Postgres can read: ${message}`);
-  return String((e as { errno?: unknown }).errno ?? "") === "22023" ? new PriorityRefused(priorityProblemOf(message), message) : e;
+  // `times`: the time arguments the call takes, so the words name no argument it has not (review_priority_finding: due_at).
+  if (timeCastFailed(e)) return new PriorityRefused("time", `${times} is no time Postgres can read: ${message}`);
+  return sqlState(e) === "22023" ? new PriorityRefused(priorityProblemOf(message), message) : e;
 }
 
 /** One of 116's writers, run and read (SMD-3664): its jsonb answer as a PriorityAnswer, a malformed argument as PriorityRefused. */
@@ -129,14 +237,41 @@ async function priorityCall(what: string, run: () => Promise<Record<string, unkn
  * The maker's envelope for 116's and 117's calls: the actor's own, its scope stated, and the plugin a call came
  * through (SMD-3665 PR 2: a plugin's ctx.call names it, and 117 reads it there alone — a plugin row's item is the
  * plugin's — never from an argument). Only here: the actor's `scope` is otherwise a capture key's alone, which 082
- * reads off an audit row, and a write key's envelope on a thought write states none.
+ * reads off an audit row, and a write key's envelope on a thought write states none. A read key's states none either
+ * (review_priority_finding's caller of the core's own, SMD-3671 PR 2), which the writers refuse.
  */
-const itemEnvelope = (actor: Actor | undefined, scope: "write" | "capture", plugin: string | undefined) =>
-  (actor ? { ...actorPayload(actor), scope, ...(plugin !== undefined ? { plugin } : {}) } : null);
+const itemEnvelope = (actor: Actor | undefined, scope: "write" | "capture" | undefined, plugin: string | undefined) =>
+  (actor ? { ...actorPayload(actor), ...(scope !== undefined ? { scope } : {}), ...(plugin !== undefined ? { plugin } : {}) } : null);
+
+/** What a support write takes: the thought, the record, the key's actor and its scope, and the text the call's own write wrote. */
+export type SupportWriteOpts = { thought: string; record: SupportRecordInput; actor?: Actor; scope: "write" | "capture" | undefined; textWritten?: string };
+
+/**
+ * 173's writer after the thought's write, in a short transaction of its own (SMD-3896 PR 2; the maintainer,
+ * 2026-12-18): a capture stays one statement, and the record's locks (the supersession advisory lock, then the rows)
+ * are never taken inside a thought's write, whose order is the other way. record_support stamps the writer from
+ * ob1.actor alone, so the key's envelope, its scope stated, is set for the transaction first; without it the record's
+ * writer would be {}. A record that names no fingerprint, where the call's own write gave a text (`textWritten`), names
+ * that text's (content_fingerprint_of, the hash record_support compares), so an edit between the two writes is refused
+ * THOUGHT_MOVED rather than stamped (review pass 1). Hashed here, beside the call: the text is the write's, not read.
+ * The store's recordSupport, and the importer's after its record's own transaction has committed (SMD-3896 PR 3,
+ * db/ingest-records.ts): never called on a transaction that holds a thought's row.
+ */
+export async function recordSupportOn(sql: SQL, opts: SupportWriteOpts): Promise<SupportWrite> {
+  const envelope = itemEnvelope(opts.actor, opts.scope, undefined);
+  const text = opts.record.fingerprint === undefined && opts.textWritten !== undefined ? opts.textWritten : null;
+  const rows = await sql.begin(async (tx) => {
+    if (envelope) await tx`SELECT set_config('ob1.actor', ${JSON.stringify(envelope)}::text, true)`;
+    return await tx`
+      SELECT record_support(${opts.thought}::uuid, CASE WHEN ${text}::text IS NULL THEN ${opts.record}::jsonb
+                                                        ELSE ${opts.record}::jsonb || jsonb_build_object('fingerprint', content_fingerprint_of(${text}::text)) END) AS r`;
+  });
+  return normaliseSupportWrite(rows[0]?.r, "record_support");
+}
 
 /** A raise 117 means as a refused argument: its 22023, or a uuid Postgres could not cast (22P02); any other, the store's fault. */
 function itemRefusedOr(e: unknown): unknown {
-  const errno = String((e as { errno?: unknown }).errno ?? "");
+  const errno = sqlState(e);
   const message = String((e as Error)?.message ?? "");
   // 117's raises about the server's own envelope or a raw write's state are the store's faults, not the caller's
   // argument (review pass 2: a malformed envelope or a pending proposal on a settled item answered 400).
@@ -202,9 +337,99 @@ export function poolSizeFrom(raw: string | undefined, fallback = DEFAULT_PG_POOL
 /** Connections in each plugin's own pool (SMD-2310): its handlers' transactions queue past two. */
 const PLUGIN_POOL_SIZE = 2;
 
+/** The longest the read of an operator's orders may run (SMD-4493 PR 3a): a second, in an answer the MCP server's pass waits ten for. */
+export const LISTEN_ORDERS_READ_TIMEOUT_MS = 1_000;
+
+/**
+ * Caps the transaction that reads an operator's orders (latestListenOrders): its lock wait at RESOLVE_LOCK_TIMEOUT_MS,
+ * as the registry's reads are, and each statement at LISTEN_ORDERS_READ_TIMEOUT_MS. A stricter setting of either is
+ * kept, and 0, which is no limit, is capped. Local to the transaction, so the connection goes back as it came. Apart
+ * and exported so that a suite reads the two settings it leaves, each by itself: a held table ends the read at the
+ * first, whatever the second is (review pass 2).
+ */
+export async function capListenOrdersRead(tx: (strings: TemplateStringsArray, ...values: never[]) => PromiseLike<unknown>): Promise<void> {
+  const run = tx as unknown as (strings: TemplateStringsArray, ...values: unknown[]) => PromiseLike<unknown>;
+  await run`SELECT set_config('lock_timeout', (CASE WHEN s.lt = 0 OR s.lt > ${RESOLVE_LOCK_TIMEOUT_MS}::int THEN ${RESOLVE_LOCK_TIMEOUT_MS}::int ELSE s.lt END)::text, true),
+                   set_config('statement_timeout', (CASE WHEN s.st = 0 OR s.st > ${LISTEN_ORDERS_READ_TIMEOUT_MS}::int THEN ${LISTEN_ORDERS_READ_TIMEOUT_MS}::int ELSE s.st END)::text, true)
+              FROM (SELECT (SELECT setting::int FROM pg_settings WHERE name = 'lock_timeout') AS lt, (SELECT setting::int FROM pg_settings WHERE name = 'statement_timeout') AS st) s`;
+}
+
+/**
+ * record_thought_mentions' statements run one at a time per server (SMD-3339 PR 2, review pass 7). 162 takes the
+ * brain-wide supersession lock for the whole statement, so statements serialise on it anyway; but each one waiting
+ * there held a pool connection, and ten callers at once slowed every other key's reads to a second or two (the
+ * default pool is ten, OB1_PG_POOL). Here a statement waits for the one before it in the process, holding no
+ * connection, a second at most; past that it answers BUSY, as 162 does past its own wait. One gate per store, so per
+ * server process.
+ */
+export const MENTIONS_GATE_WAIT_MS = 1_000;
+
+/**
+ * How the entity read pages a heavily mentioned entity's thoughts (SMD-2993 PR 1): by walking the brain's thoughts
+ * newest first and probing each for a mention, once the entity is on `minMentions` thoughts or more under the read's
+ * filters and on `minShare` of the brain; otherwise, by sorting its mentions. A walk reads windows of `minWindow` to `maxWindow` thoughts (about
+ * eight times the page over the entity's share of the brain, and no more than the budget) and hands the page to the
+ * sort once the page's probes pass a budget of `probesPerMention` a mention under the filters (a probe costs about a
+ * sorted mention, so a fifth of the sort's cost), or after `windows` windows
+ * that left it short. `force` and `lastPlan` are the suites': one forces a plan, the other says which ran.
+ */
+export const ENTITY_WALK: { minMentions: number; minShare: number; minWindow: number; maxWindow: number; windows: number; probesPerMention: number; force: "walk" | "sort" | null; lastPlan: string | null } = {
+  minMentions: 5_000, minShare: 0.01, probesPerMention: 0.2, minWindow: 1_000, maxWindow: 50_000, windows: 4, force: null, lastPlan: null,
+};
+/**
+ * SMD-2993 PR 2's listing walk (store.listEntities, the most recently seen first): a call reads windows of entities,
+ * the first of `firstWindow` or four pages, whichever is more, each next four times the last up to `maxWindow`, and
+ * `windows` of them at most; a page still short after them comes back with where the walk stopped. `lastPlan` is the
+ * suites': which read answered.
+ */
+export const ENTITY_LIST: { firstWindow: number; maxWindow: number; windows: number; lastPlan: string | null } = {
+  firstWindow: 100, maxWindow: 20_000, windows: 5, lastPlan: null,
+};
+/**
+ * SMD-2993 PR 3's bounded path (store.entityPath): the search reads at most `budget` edge rows, and answers `bound`
+ * when its next step would read past them. Measured on PR 1's bench graph at a million thoughts (14.3 million edge
+ * rows, a hub on 36% of thoughts), warm: 20,000 rows answered random pairs at a p95 of 23 to 331 ms a run, one pair
+ * in thirty `bound` at three hops and one in seven at four (1,260 and 1,560 pairs pooled over every run); a run on a
+ * cold cache took seconds. One snapshot (review pass 5) against the search before it, pair by pair in one session: the
+ * same answers for 580 pairs, the median 1 to 13 ms higher, the p95 the same within noise. The first measurement, the
+ * side chosen by edge rows: 50,000 rows cost up to 1.9 s; chosen by entity count, 200,000 up to 97 s.
+ * Each step counts the rows of the side that last expanded (both sides at the first), from the from- and to-indexes,
+ * reading each no further than one row past the rows left.
+ * `beforeExpand` is the suites': run before each frontier's neighbours are read, given the frontier.
+ */
+export const ENTITY_PATH: { budget: number; beforeExpand: ((front: string[]) => Promise<void>) | null } = { budget: 20_000, beforeExpand: null };
+export class MentionsGate {
+  private held = false;
+  private readonly waiters: (() => void)[] = [];
+  /** True once the caller holds the gate; false when it waited `waitMs` and the gate stayed held. */
+  acquire(waitMs: number): Promise<boolean> {
+    if (!this.held) {
+      this.held = true;
+      return Promise.resolve(true);
+    }
+    return new Promise((resolve) => {
+      const take = () => { clearTimeout(timer); resolve(true); };
+      const timer = setTimeout(() => {
+        const at = this.waiters.indexOf(take);
+        if (at >= 0) this.waiters.splice(at, 1);
+        resolve(false);
+      }, waitMs);
+      this.waiters.push(take);
+    });
+  }
+  /** Hands the gate to the next waiter, or frees it. */
+  release(): void {
+    const next = this.waiters.shift();
+    if (next) next();
+    else this.held = false;
+  }
+}
+
 export class SqlStore implements ThoughtStore {
   readonly kind = "sql" as const;
   private sql: SQL;
+  /** record_thought_mentions' one-at-a-time gate (review pass 7). */
+  private readonly mentionsGate = new MentionsGate();
 
   /**
    * Each plugin's own pool (SMD-2310), made at its first transaction and
@@ -225,6 +450,16 @@ export class SqlStore implements ThoughtStore {
   private lockSql: SQL | null = null;
   /** How often that connection has closed: an unlock on a new session after one is no pooler's doing. */
   private lockCloses = 0;
+
+  /**
+   * When 158's state of a claim was last found readable here (SMD-4596): remembered a minute, so a brain that can
+   * answer pays nothing more. "Unreadable" is never remembered: there the catalog is asked at each read (review pass 1).
+   */
+  private waitingReadableAt = 0;
+  /** The same for migration 164's read of a thought's settled parts (SMD-4446 PR 3c-1's review pass 4): when it was last found readable. */
+  private settledReadableAt = 0;
+  /** The failure after which the catalog was last asked again about the parts' read, by its code and words (parts-on.ts's partsFailure): null once a read has answered or the catalog has ruled the read out. */
+  private settledFailedAs: string | null = null;
 
   /** `pluginPassword`: OB1_PLUGIN_DB_PASSWORD, the secret each plugin's login password is derived from (SMD-2310, SMD-2756). */
   constructor(url: string, opts: { max?: number; pluginPassword?: string } = {}) {
@@ -435,8 +670,8 @@ export class SqlStore implements ThoughtStore {
   }
 
   async listThoughts(f: ListFilters): Promise<ThoughtListPage> {
-    // Each filter is jsonb containment, `@>`. Undefined filters are passed as NULL and short-circuited in SQL, which keeps
-    // this a single prepared statement instead of a concatenated query.
+    // Most filters are jsonb containment, `@>`; one left undefined is passed as NULL and short-circuited in SQL, which
+    // keeps this one statement text instead of a concatenated query: Bun prepares it once a pattern of filters set.
     const since = f.days ? new Date(Date.now() - f.days * 86_400_000).toISOString() : null;
     // The ladder's words (SMD-1724) as an array literal, toUuidArray's way: Bun
     // binds a JS array comma-joined, without braces. Enum words, no quoting.
@@ -448,6 +683,7 @@ export class SqlStore implements ThoughtStore {
       AND (${f.saidBy ?? null}::text IS NULL OR metadata @> jsonb_build_object('actor_kind', ${f.saidBy ?? null}::text))
       AND (${f.actor?.trim() || null}::text IS NULL OR metadata @> jsonb_build_object('actor_name', ${f.actor?.trim() || null}::text))
       AND (${trustIn}::text[] IS NULL OR metadata->>'trust' = ANY(${trustIn}::text[]))
+      AND (${f.hasMetadata ?? null}::text IS NULL OR (metadata ? ${f.hasMetadata ?? null}::text AND (metadata -> ${f.hasMetadata ?? null}::text) IS NOT NULL))
       AND (${since}::timestamptz IS NULL OR created_at >= ${since}::timestamptz)`;
     // SMD-2995: a keyset on (created_at, id). Newest first is 001's index's
     // own order, `created_at DESC` with the undated first, ties by id; oldest
@@ -580,7 +816,7 @@ export class SqlStore implements ThoughtStore {
     };
   }
 
-  async listLoggedSearches(opts: { since: string | null; limit: number }): Promise<LoggedSearchPage> {
+  async listLoggedSearches(opts: { since: string | null; limit: number; caller: string | null }): Promise<LoggedSearchPage> {
     // The search rows of query_log (migration 034), most recent first, windowed by
     // `since`. One extra row over the limit tells the caller more matched without a
     // count query. query_log is opt-in (OB1_QUERY_LOG); when it was never on this
@@ -588,12 +824,19 @@ export class SqlStore implements ThoughtStore {
     // "" is not a time: normalise it to null (no window) rather than cast it and
     // fail.
     const since = opts.since || null;
+    // Whose searches (SMD-5056): every key's for a key the registry classifies
+    // operator, by its agent id alone as the operator-only writes ask (a name lends
+    // no kind); only the rows logged under the caller's agent id for any other. A
+    // null caller is no operator and owns no row, so it reads none.
+    const [k] = await this.sql`SELECT COALESCE(ob1_registry_kind(${opts.caller}::uuid, NULL) = 'operator', false) AS every` as { every: boolean }[];
+    const every = k?.every === true;
     const rows = await this.sql`
       SELECT query, arm, tier, logged_at, match_count, threshold, recency_weight, filter
       FROM query_log
       WHERE kind = 'search'
         AND query IS NOT NULL
         AND (${since}::timestamptz IS NULL OR logged_at > ${since}::timestamptz)
+        AND (${every}::boolean OR agent_id = ${opts.caller}::uuid)
       ORDER BY logged_at DESC, id DESC
       LIMIT ${opts.limit + 1}::int`;
     const truncated = rows.length > opts.limit;
@@ -607,7 +850,7 @@ export class SqlStore implements ThoughtStore {
       recencyWeight: (r.recency_weight as number | null) ?? null,
       filter: (r.filter as Record<string, unknown> | null) ?? {},
     }));
-    return { searches, truncated };
+    return { searches, truncated, keys: every ? "every" : "own" };
   }
 
   async heartbeats(): Promise<HeartbeatRead> {
@@ -624,7 +867,7 @@ export class SqlStore implements ThoughtStore {
     // can never read negative under a concurrent delete of a pooled thought (a
     // separate count query is a torn read that could — review pass 2). `unpooled` =
     // corpus − pooled; the PK (thought_id, work_type) makes a work_type's claim rows
-    // exactly its pooled thoughts, so this equals db/extract-entities.ts counts()'s
+    // exactly its pooled thoughts, so this equals db/extract-status.ts counts()'s
     // `NOT EXISTS` without the correlated scan. (reembed/consolidate keys pool by
     // model-aware rules; this generic definition matches extraction — fragment.)
     const rows = await this.sql`
@@ -843,7 +1086,7 @@ export class SqlStore implements ThoughtStore {
     content: string;
     payload: { metadata: Record<string, unknown> };
     embedding: number[] | null;
-    chunks?: { content: string; embedding: number[]; context?: string }[];
+    chunks?: EmbeddedChunk[];
     actor?: Actor;
     embeddingModel?: string;
     derivedFrom?: string[];
@@ -914,7 +1157,7 @@ export class SqlStore implements ThoughtStore {
       try {
         await this.sql`SELECT ob1_note_recapture(${id}::uuid, ${actorPayload(opts.actor)}::jsonb)`;
       } catch (e) {
-        if (String((e as { errno?: unknown }).errno ?? "") !== "42883") throw e;
+        if (sqlState(e) !== "42883") throw e;
       }
     }
     // 085: and when the row's stamp is still a capture-only key's, at a trust
@@ -933,11 +1176,11 @@ export class SqlStore implements ThoughtStore {
         // Only the function's own absence falls back: a 42883 from inside it
         // (a helper it calls gone) is a broken schema, said rather than
         // swallowed (review pass 1).
-        if (String((e as { errno?: unknown }).errno ?? "") !== "42883" || !/ob1_weigh_recapture\(/.test(String((e as Error).message))) throw e;
+        if (!missingFunction(e, "ob1_weigh_recapture")) throw e;
         try {
           await this.sql`SELECT ob1_restamp_recapture(${args[0]}::uuid, ${args[1]}::text, ${args[2]}::jsonb, ${args[3]}::text)`;
         } catch (e2) {
-          if (String((e2 as { errno?: unknown }).errno ?? "") !== "42883") throw e2;
+          if (sqlState(e2) !== "42883") throw e2;
         }
       }
     }
@@ -952,12 +1195,13 @@ export class SqlStore implements ThoughtStore {
     content?: string;
     metadataPatch?: Record<string, unknown>;
     embedding?: number[];
-    chunks?: { content: string; embedding: number[]; context?: string }[];
+    chunks?: EmbeddedChunk[];
     ifUnchangedSince?: string;
     actor?: Actor;
     embeddingModel?: string;
     provenance?: UpdateProvenance;
     lineage?: Lineage;
+    event?: WriteEvent;
   }): Promise<UpdateResult> {
     const chunks = (opts.chunks ?? []).map((c) => ({
       content: c.content,
@@ -966,7 +1210,7 @@ export class SqlStore implements ThoughtStore {
     }));
     // Eleven arguments since migration 061: the model beside the vector (021),
     // the provenance envelope — NULL when the edit named none (032) — the
-    // write event, which this server does not send on an edit (046: NULL),
+    // write event, NULL unless the edit declares a stance or cites (046; SMD-1733),
     // and the lineage envelope, the windows' and the tags' recipes (061) —
     // NULL when the edit carries neither.
     const rows = await this.sql`
@@ -980,22 +1224,70 @@ export class SqlStore implements ThoughtStore {
         ${actorPayload(opts.actor)}::jsonb,
         ${opts.embeddingModel ?? null}::text,
         ${provenanceEnvelope(opts.provenance)}::jsonb,
-        NULL::jsonb,
+        ${writeEventOf(opts.event) ?? null}::jsonb,
         ${opts.lineage ?? null}::jsonb
       ) AS r`;
     return normaliseMutation(rows[0]?.r as Record<string, unknown>);
   }
 
-  async deleteThought(opts: {
-    id: string;
-    actor?: Actor;
-    detach?: boolean;
-  }): Promise<DeleteResult> {
+  async deleteThought(opts: RemoveThoughtOptions): Promise<DeleteResult> {
     // 042's third argument, always sent: the function's default is false, and
     // spelling it keeps the call to one signature.
     const rows = await this.sql`
       SELECT delete_thought(${opts.id}::uuid, ${actorPayload(opts.actor)}::jsonb, ${opts.detach === true}::boolean) AS r`;
     return normaliseMutation(rows[0]?.r as Record<string, unknown>);
+  }
+
+  async forgetThought(opts: RemoveThoughtOptions): Promise<ForgetResult> {
+    // 139's three arguments, always sent, as delete_thought's are. One
+    // statement: the function is one transaction, and READ COMMITTED alone
+    // (ob1_priority_isolation refuses any other).
+    const rows = await this.sql`
+      SELECT forget_thought(${opts.id}::uuid, ${actorPayload(opts.actor)}::jsonb, ${opts.detach === true}::boolean) AS r`;
+    return normaliseForget(rows[0]?.r);
+  }
+
+  async textForgottenAt(content: string): Promise<string | null> {
+    try {
+      const rows = await this.sql`SELECT ob1_text_forgotten_at(${content}::text) AS at`;
+      return isoTimestampOrNull(rows[0]?.at ?? null);
+    } catch (e) {
+      // A brain before 144 has no such function: the refusal trigger (139)
+      // still answers at the write, after the embedding.
+      if (sqlState(e) === "42883") return null;
+      throw e;
+    }
+  }
+
+  async thoughtsKeyed(key: string): Promise<string[]> {
+    if (!UUID_RE.test(key)) return [];
+    const k = key.toLowerCase();
+    // The standing thought keeping the key (112's unique index), then every thought a delete event's previous metadata
+    // kept it for, not standing again, newest first — never the thought whose id it is. The deleted arm scans the
+    // delete events (no index on the path): only a forget asks, and only by a name (review pass 1 measured 0.5 s at a
+    // million deletes).
+    const rows = await this.sql`
+      SELECT id FROM (
+        SELECT t.id::text AS id, 0 AS arm, now() AS at FROM thoughts t
+         WHERE t.metadata->>'client_key' = ${k}::text AND t.id::text <> ${k}::text
+        UNION ALL
+        SELECT a.thought_id::text, 1, max(a.created_at) FROM thought_audit a
+         WHERE a.action = 'delete' AND a.diff->'previous_metadata'->>'client_key' = ${k}::text AND a.thought_id::text <> ${k}::text
+           AND NOT EXISTS (SELECT 1 FROM thoughts t WHERE t.id = a.thought_id)
+         GROUP BY a.thought_id) x
+      ORDER BY arm, at DESC`;
+    return (rows as { id: string }[]).map((r) => String(r.id).toLowerCase());
+  }
+
+  async clientKeyOf(id: string): Promise<string | null> {
+    if (!UUID_RE.test(id)) return null;
+    const rows = await this.sql`
+      SELECT COALESCE(
+        (SELECT t.metadata->>'client_key' FROM thoughts t WHERE t.id = ${id}::uuid),
+        (SELECT a.diff->'previous_metadata'->>'client_key' FROM thought_audit a
+          WHERE a.thought_id = ${id}::uuid AND a.action = 'delete' ORDER BY a.created_at DESC LIMIT 1)) AS k`;
+    const k = (rows[0] as { k: string | null } | undefined)?.k;
+    return typeof k === "string" && UUID_RE.test(k) ? k.toLowerCase() : null;
   }
 
   async resetCaptureStamp(opts: { id: string; actor?: Actor }): Promise<ResetStampResult> {
@@ -1005,18 +1297,97 @@ export class SqlStore implements ThoughtStore {
     return normaliseResetStamp(rows[0]?.r);
   }
 
+  // SMD-3339 PR 2: 162's statement of a thought's mentions, one statement. The set rides as JSON text cast to jsonb (a
+  // bound array would arrive as a Postgres array); the function checks it, locks and writes, and appends the event.
+  // A deadlock (40P01) is BUSY too (review pass 2): 162's block catches lock_not_available alone, and where Postgres
+  // picks this statement as a deadlock's victim — its deadlock_timeout below the function's one-second lock_timeout, or
+  // the two firing at once — the error ends the statement, which is its own transaction, so nothing was written and the
+  // same call can land a moment later. A merge or an extraction writing the same entities is the other side (SMD-5148).
+  async recordThoughtMentions(opts: { id: string; source: string; mentions: StatedMention[]; actor?: Actor }): Promise<RecordMentionsResult> {
+    // One statement at a time per server, the rest waiting here with no connection (MentionsGate, review pass 7).
+    if (!(await this.mentionsGate.acquire(MENTIONS_GATE_WAIT_MS))) {
+      return { ok: false, error: "BUSY", id: opts.id, message: "another statement of mentions on this server held the gate past the wait; nothing was written, try again" };
+    }
+    try {
+      let rows: { r?: unknown }[];
+      try {
+        rows = await this.sql`
+          SELECT record_thought_mentions(${opts.id}::uuid, ${opts.source}::text, (${JSON.stringify(opts.mentions)}::text)::jsonb, ${actorPayload(opts.actor)}::jsonb) AS r`;
+      } catch (e) {
+        if (sqlState(e) === "40P01") {
+          return { ok: false, error: "BUSY", id: opts.id, message: "deadlock detected: another write held an entity this statement names; nothing was written, try again" };
+        }
+        throw e;
+      }
+      return normaliseRecordMentions(rows[0]?.r);
+    } finally {
+      this.mentionsGate.release();
+    }
+  }
+
   // Work claims (migration 115, SMD-3598): one statement each, so each call is its own READ COMMITTED transaction
   // and takes one ticket's lock (115's rule: one writer call per transaction). Every value is a bind parameter: the
   // token above all, which a statement's text would show in pg_stat_activity and error lines.
-  async claimWork(opts: { issue: string; piece?: string; label?: string; leaseSeconds?: number; token?: string; actor?: Actor }): Promise<ClaimAnswer> {
-    return claimCall("claim_work", () => this.sql`
+  // The place (migration 167, SMD-5193): claim_work and renew_work_claim are 152's, untouched; where a place is given
+  // and the call claimed or renewed, 167's fill_work_claim_place records it next, a call of its own (115's rule: one
+  // writer call per transaction). The latest wins: each field the place records replaces the claim's own, by either
+  // call (review pass 3: a fill of NULL fields alone kept a claim's first place for good); of two calls at once with
+  // different places, the last fill to land. A brain before 167, asked
+  // of the catalog at each such call (a claim is rare, and a brain migrated under a running server is read at once),
+  // has no fill: the answer says the place was not recorded.
+  async claimWork(opts: { issue: string; piece?: string; label?: string; leaseSeconds?: number; token?: string; actor?: Actor; place?: ClaimPlace }): Promise<ClaimAnswer> {
+    const a = await claimCall("claim_work", () => this.sql`
       SELECT claim_work(${opts.issue}::text, ${opts.piece ?? null}::text, ${opts.label ?? null}::text, ${opts.leaseSeconds ?? 14400}::int,
                         ${opts.token ?? null}::text, ${actorPayload(opts.actor)}::jsonb) AS r`);
+    // A new claim's token is its answer's; a renewal through claim_work was made with the caller's own.
+    return this.fillPlace(a, a.token ?? opts.token, opts.place, opts.actor);
   }
 
-  async renewClaim(opts: { id: string; token: string; leaseSeconds?: number; actor?: Actor }): Promise<ClaimAnswer> {
-    return claimCall("renew_work_claim", () => this.sql`
+  async renewClaim(opts: { id: string; token: string; leaseSeconds?: number; actor?: Actor; place?: ClaimPlace }): Promise<ClaimAnswer> {
+    const a = await claimCall("renew_work_claim", () => this.sql`
       SELECT renew_work_claim(${opts.id}::uuid, ${opts.token}::text, ${opts.leaseSeconds ?? 14400}::int, ${actorPayload(opts.actor)}::jsonb) AS r`);
+    return this.fillPlace(a, opts.token, opts.place, opts.actor);
+  }
+
+  /**
+   * 167's fill after a claim or renewal that landed (SMD-5193): the answer's claim as the fill left it. The claim stands
+   * whatever the fill does, and a new claim's token is in this answer alone, so the fill never throws out of here.
+   * What the answer says of a place not all recorded (`placeUnrecorded`), each with a remedy that can work:
+   *   - `before_167`: a brain without 167's columns;
+   *   - `fill_missing`: 167's columns and no fill (an operator applies 167 again; preflight's claim place row names it);
+   *   - `claim_changed`: the fill refused, the claim ended or changed hands between the two calls;
+   *   - `not_filled` with `placeFields`: the fields the fill named (past its bound, nothing left once cleaned), the
+   *     others recorded; `not_filled` alone: the fill failed, and a later renewal tries again.
+   * Always called where a place is given (review pass 4: a skip where the answer's claim held the place given compared
+   * raw values with cleaned ones, and decided on a read another call could overtake); the fill writes nothing when
+   * nothing would change. The fill names what it did not record and the place as the row holds it (review pass 3/4:
+   * the store had inferred both from the claim's jsonb).
+   */
+  private async fillPlace(a: ClaimAnswer, token: string | null | undefined, given: ClaimPlace | undefined, actor: Actor | undefined): Promise<ClaimAnswer> {
+    const place = placePayload(given);
+    if (!place || !token || !a.claim || (a.outcome !== "claimed" && a.outcome !== "renewed")) return a;
+    const held = a.claim;
+    try {
+      const [h] = (await this.sql`
+        SELECT to_regprocedure('fill_work_claim_place(uuid, text, jsonb, jsonb)') IS NOT NULL AS has,
+               EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('work_claims') AND attname = 'worktree' AND NOT attisdropped) AS cols`) as { has: boolean; cols: boolean }[];
+      if (h?.has !== true) return { ...a, placeUnrecorded: h?.cols === true ? "fill_missing" : "before_167" };
+      const [row] = (await this.sql`
+        SELECT fill_work_claim_place(${held.id}::uuid, ${token}::text, ${place}::jsonb, ${actorPayload(actor)}::jsonb) AS r`) as { r: unknown }[];
+      const r = row?.r as Record<string, unknown> | undefined;
+      // The fill's claim where it answers one (CLAIM_RELEASED does): the claim as it stands now, released, rather than
+      // the claim call's live one (review pass 5: a hook learnt of a release one renewal late).
+      if (r?.outcome === "refused") return { ...a, ...(r.claim ? { claim: normaliseWorkClaim(r.claim, "fill_work_claim_place") } : {}), placeUnrecorded: "claim_changed" };
+      if (r?.outcome !== "filled" || !r.claim) return { ...a, placeUnrecorded: "not_filled" };
+      const read = normaliseWorkClaim(r.claim, "fill_work_claim_place");
+      const at = r.place !== null && typeof r.place === "object" ? (r.place as Record<string, unknown>) : null;
+      const claim = at ? { ...read, worktree: textOrNull(at.worktree), branch: textOrNull(at.branch), session: textOrNull(at.session) } : read;
+      const fields = placeFieldsOf(r.unrecorded);
+      return fields ? { ...a, claim, placeUnrecorded: "not_filled", placeFields: fields } : { ...a, claim };
+    } catch {
+      // The fill's own fault, not the claim's: never its message, which may carry the caller's text.
+      return { ...a, placeUnrecorded: "not_filled" };
+    }
   }
 
   async releaseClaim(opts: { id: string; token?: string; reason?: string; force?: boolean; actor?: Actor }): Promise<ClaimAnswer> {
@@ -1025,32 +1396,230 @@ export class SqlStore implements ThoughtStore {
                                 ${actorPayload(opts.actor)}::jsonb) AS r`);
   }
 
+  /**
+   * Null when 158's state can be read, else why not: the reader is not there (a brain before 158), or this role holds
+   * no SELECT on work_claim_waits (158's header, WHO READS).
+   *
+   * Asked of the catalog through to_regproc and to_regclass. Neither raises for a function or a table that is not
+   * there, and each finds its object along the search path, as the statement itself does. (Asked of current_schema()
+   * alone, a schema named for the login role, first on the default path, hid a reader that stands in public: review
+   * pass 2.)
+   *
+   * What it costs: nothing while "readable" is remembered; where the state cannot be read, one small catalog read at
+   * each listing and each labelled page, never a failed statement and its ERROR line in the Postgres log. Once the
+   * brain is fixed (the migration, `migrate.ts --grant`) the next read carries the state.
+   *
+   * `timeoutMs`, a caller's deadline (claimedNeighbours, SMD-4517 PR 2): the question runs under it, and under 1 ms
+   * left it is not asked and the call rejects as a cancelled statement (57014).
+   */
+  private async waitingUnreadNow(timeoutMs?: number): Promise<WaitingUnread | null> {
+    if (Date.now() - this.waitingReadableAt < WAITING_READABLE_MS) return null;
+    // Under the caller's deadline when it has one (SMD-4517 PR 2 review pass 2: claimedNeighbours' question ran
+    // unbounded), and not asked once it is spent (review pass 3: underCeiling raises any timeout to 1 ms, so it would
+    // still go out).
+    if (timeoutMs !== undefined && timeoutMs < 1) throw Object.assign(new Error("canceling statement due to statement timeout (the caller's deadline spent before the catalog was asked)"), { errno: "57014" });
+    const ask = (q: typeof this.sql) => q`
+      SELECT to_regproc('ob1_work_claim_waiting') IS NOT NULL AS reader,
+             CASE WHEN to_regclass('work_claim_waits') IS NULL THEN NULL ELSE has_table_privilege('work_claim_waits', 'SELECT') END AS granted` as Promise<{ reader: boolean; granted: boolean | null }[]>;
+    const [r] = await (timeoutMs === undefined ? ask(this.sql) : this.underCeiling(timeoutMs, ask));
+    const unread: WaitingUnread | null = !r?.reader ? "before_158" : r.granted === false ? "ungranted" : null;
+    if (unread === null) this.waitingReadableAt = Date.now();
+    return unread;
+  }
+
+  /**
+   * Runs a read of claims with 158's state beside them, or without it where the state cannot be read, and says which.
+   * The catalog is asked first (waitingUnreadNow). A statement that fails for one of the two reasons all the same —
+   * "readable" was remembered from before a migration was undone or a grant revoked — is run again without the
+   * state, and the memory dropped. Any other failure is the caller's to judge. `leftMs`, where the caller has a
+   * deadline: what is left of it when the catalog is asked, its statement timeout.
+   */
+  private async withWaiting<T>(read: (waiting: boolean) => Promise<T>, opts: { leftMs?: () => number | undefined } = {}): Promise<{ value: T; unread: WaitingUnread | null }> {
+    const known = await this.waitingUnreadNow(opts.leftMs?.());
+    if (known !== null) return { value: await read(false), unread: known };
+    try {
+      return { value: await read(true), unread: null };
+    } catch (e) {
+      const why = waitingUnreadWhy(e);
+      if (why === null) throw e;
+      this.waitingReadableAt = 0;
+      return { value: await read(false), unread: why };
+    }
+  }
+
+  async setClaimWaiting(opts: { id: string; state: "work" | "maintainer" | "parked" | "lifted"; token?: string; behindIssue?: string; behindPiece?: string; note?: string; actor?: Actor }): Promise<WaitingAnswer> {
+    // Migration 158 (SMD-4596): one statement, as 115's writers; the token a bind parameter. Its answer carries no token.
+    return claimCall("set_work_claim_waiting", () => this.sql`
+      SELECT set_work_claim_waiting(${opts.id}::uuid, ${opts.state}::text, ${opts.token ?? null}::text, ${opts.behindIssue ?? null}::text,
+                                    ${opts.behindPiece ?? null}::text, ${opts.note ?? null}::text, ${actorPayload(opts.actor)}::jsonb) AS r`, normaliseWaitingAnswer);
+  }
+
   async claimTokenIs(id: string, token: string): Promise<boolean> {
     const rows = await this.sql`
       SELECT EXISTS (SELECT 1 FROM work_claims WHERE id = ${id}::uuid AND token_hash = ob1_work_claim_token_hash(${token}::text)) AS mine` as { mine: boolean }[];
     return rows[0]?.mine === true;
   }
 
-  async listClaims(opts: { issue?: string; holder?: string; includeEnded?: boolean; limit?: number }): Promise<WorkClaim[]> {
-    const rows = await this.sql`
-      SELECT id, issue, piece, holder, holder_agent_id, holder_kind, label, claimed_at, renewed_at, expires_at,
-             released_at, released_by, released_by_kind, release_reason, state
-        FROM list_work_claims(${opts.issue === undefined ? null : this.sql.array([opts.issue], "TEXT")}::text[], ${opts.holder ?? null}::text,
-                              ${opts.includeEnded === true}::boolean, ${opts.limit ?? 100}::int)` as Record<string, unknown>[];
-    return rows.map((r) => normaliseWorkClaim(r, "list_work_claims"));
+  async listClaims(opts: { issue?: string; holder?: string; includeEnded?: boolean; limit?: number; after?: ClaimPosition }): Promise<ClaimPage> {
+    // Migration 115, under 143's eight-argument form. Eight arguments, always: 115 re-applied by hand lands its
+    // four-argument form beside 143's, and a call both forms take is then ambiguous (42725, not unique) and fails;
+    // eight resolve (preflight's ticket-claims check names the leftover by its signature). Its columns by name, never
+    // `*`: a migration that adds one to the function leaves this statement's result type as it was, so the connection's
+    // prepared plan is re-planned rather than failing 0A000 (SMD-3302).
+    const a = opts.after;
+    // 158's state (SMD-4596) beside the listing, as 152's count is: by the claim's id, in the one statement. The
+    // function is not there on a brain before 158, and a role holding the claims group's older grants alone is refused
+    // work_claim_waits; there the listing is read without the state, and the page says which (waitingUnread, from
+    // withWaiting). A listing is never refused for it: who holds what is the read an agent starts from.
+    const listed = (waiting: boolean) => this.sql`
+        SELECT l.id, l.issue, l.piece, l.holder, l.holder_agent_id, l.holder_kind, l.label, l.claimed_at, l.renewed_at, l.expires_at,
+               l.released_at, l.released_by, l.released_by_kind, l.release_reason, l.state, l.page_key, l.remaining,
+               -- 152's count (SMD-4540) beside the listing: list_work_claims keeps 143's columns, as 143's CREATE OR REPLACE,
+               -- re-applied, would refuse a new one. Through the row's jsonb, so a brain before 152 lists with null, not a missing
+               -- column (review pass 1); by the claim's id, the primary key, not a hash of every claim's row (pass 2).
+               -- 167's place (SMD-5193) is read the same way and for the same reason: null on a brain before 167. The row's
+               -- jsonb is built once a claim, in the join below, for all four (SMD-5193 review pass 1).
+               (wj.j ->> 'renewals')::int AS renewals,
+               wj.j ->> 'worktree' AS worktree, wj.j ->> 'branch' AS branch, wj.j ->> 'session' AS session,
+               ${waiting ? this.sql`(SELECT ob1_work_claim_waiting(w, now()) FROM work_claims w WHERE w.id = l.id)` : this.sql`NULL::jsonb`} AS waiting
+          FROM list_work_claims(${opts.issue === undefined ? null : this.sql.array([opts.issue], "TEXT")}::text[], ${opts.holder ?? null}::text,
+                                ${opts.includeEnded === true}::boolean, ${opts.limit ?? 100}::int,
+                                ${a?.issue ?? null}::text, ${a?.pieceKey ?? null}::text, ${a?.claimedAt ?? null}::timestamptz, ${a?.id ?? null}::uuid)
+               WITH ORDINALITY AS l
+          LEFT JOIN LATERAL (SELECT to_jsonb(w) AS j FROM work_claims w WHERE w.id = l.id) wj ON true
+         ORDER BY l.ordinality` as Promise<Record<string, unknown>[]>;
+    let rows: Record<string, unknown>[];
+    let waitingUnread: WaitingUnread | null = null;
+    try {
+      ({ value: rows, unread: waitingUnread } = await this.withWaiting(listed));
+    } catch (e) {
+      // list_thoughts' rule (SMD-2995): a time cast that failed is read alone, and only a cursor time Postgres cannot
+      // read is the caller's, refused; anything else is the store's fault.
+      if (!a || !timeCastFailed(e)) throw e;
+      const unread = await this.sql`SELECT ${a.claimedAt}::timestamptz`.then(() => false, (p: unknown) => (timeCastFailed(p) ? true : Promise.reject(p)));
+      if (unread) throw new ListCursorRefused();
+      throw e;
+    }
+    // 143: each row's page_key is its place for the next call; remaining counts the selection from this page's first on,
+    // so what follows the page is that less the rows listed, read off the listing as it came back.
+    const remaining = rows.length ? Math.max(0, Number(rows[0].remaining) - rows.length) : 0;
+    const lastKey = remaining > 0 ? JSON.parse(String(rows[rows.length - 1].page_key)) as string[] : null;
+    const next: ClaimPosition | null = lastKey ? { issue: lastKey[0], pieceKey: lastKey[1], claimedAt: lastKey[2], id: lastKey[3] } : null;
+    return { claims: rows.map((r) => normaliseWorkClaim(r, "list_work_claims")), next, remaining, waitingUnread };
   }
 
   async unreleasedClaimsOn(issues: string[], limit: number): Promise<WorkClaim[]> {
     // SMD-3599: 115's partial index on the unreleased claims (work_claims_one_unreleased, issue and piece key) finds
     // them; list_work_claims gives live ones, or every one, released included, which would spend the limit on history.
     // The keys are the ones a hit is filed under and names, upper-case as 115 stores them; the server role's existing SELECT reads the table.
-    const rows = await this.sql`
-      SELECT ob1_work_claim_json(c, now()) AS j
+    // 158's state (SMD-4596) in the same statement, so the label costs no read more; where it cannot be read (a brain
+    // before 158, a role without the grant) the claims are read without it, as listClaims does, and say no state.
+    const read = (waiting: boolean) => this.sql`
+      SELECT ob1_work_claim_json(c, now()) AS j, ${waiting ? this.sql`ob1_work_claim_waiting(c, now())` : this.sql`NULL::jsonb`} AS w
         FROM work_claims c
        WHERE c.issue = ANY (${this.sql.array(issues, "TEXT")}::text[]) AND c.released_at IS NULL
        ORDER BY c.issue, c.piece_key, c.claimed_at, c.id
-       LIMIT ${limit}::int` as { j: unknown }[];
-    return rows.map((r) => normaliseWorkClaim(r.j, "ob1_work_claim_json"));
+       LIMIT ${limit}::int` as Promise<{ j: unknown; w: unknown }[]>;
+    const { value: rows } = await this.withWaiting(read);
+    return rows.map((r) => normaliseWorkClaim(r.j !== null && typeof r.j === "object" ? { ...r.j, waiting: r.w } : r.j, "ob1_work_claim_json"));
+  }
+
+  async claimedNeighbours(keys: string[], opts: { timeoutMs?: number; known?: boolean } = {}): Promise<ClaimedNeighbours> {
+    // SMD-4517: read from the claimed tickets inward. The board's links are many and the claims few: on the canary a
+    // page's forward read found 14,652 neighbours in 0.5 s, this one the same notes in 90-130 ms (2026-12-11).
+    const page = [...new Set(keys)].filter((k) => TICKET_KEY_RE.test(k));
+    if (!page.length) return { neighbours: [], claims: [], waitingUnread: null, known: [] };
+    const two = this.sql.array([...NEIGHBOUR_TWO_HOP], "TEXT");
+    // A raw 053 link `a r b` read both ways, as fragments of the read's own query: how `b` stands to `a` (a row's own
+    // child_of makes its target the parent, parent_of a child, duplicate_of the original), and how `a` stands to `b`.
+    // A parent and child both synced hold the pair twice, child_of on one row and parent_of (169, SMD-5218) on the
+    // other: both read to the same two edges, which the UNION keeps once each, and pickClaimedNeighbours keeps one
+    // path per ticket pair besides (review pass 1: a UNION ALL mutant still listed such a child once).
+    const read = (q: typeof this.sql, waiting: boolean) => {
+      const fromRow = q`CASE r WHEN 'child_of' THEN 'parent' WHEN 'parent_of' THEN 'child' WHEN 'blocks' THEN 'blocked_by' WHEN 'blocked_by' THEN 'blocks' WHEN 'duplicate_of' THEN 'original' ELSE 'relates_to' END`;
+      const toRow = q`CASE r WHEN 'child_of' THEN 'child' WHEN 'parent_of' THEN 'parent' WHEN 'duplicate_of' THEN 'duplicate' ELSE r END`;
+      return q`
+      WITH claimed AS MATERIALIZED (
+        SELECT DISTINCT issue AS key FROM work_claims WHERE released_at IS NULL AND issue ~ '^[A-Z][A-Z0-9]*-[0-9]+$'),
+      -- The page's keys as rows, so a generic plan joins them rather than testing an array per row (review pass 2: at
+      -- 500 keys \`= ANY ($1)\` took 430-450 ms once Postgres switched to the generic plan, a join 108-117 ms).
+      page AS MATERIALIZED (SELECT DISTINCT k FROM unnest(${this.sql.array(page, "TEXT")}::text[]) k),
+      -- 053's live linear links touching a claimed ticket, at either end: a row's ticket \`a\`, its target \`b\`, the relation \`r\`.
+      raw1 AS MATERIALIZED (
+        SELECT t.metadata->>'issue' AS a, f.payload->>'target' AS b, f.payload->>'relation' AS r
+          FROM thought_facets f JOIN thoughts t ON t.id = f.thought_id
+         WHERE f.kind = 'link' AND f.valid_until IS NULL AND f.payload->>'system' = 'linear' AND t.metadata ? 'issue'
+           AND f.payload->>'relation' IN ('child_of', 'parent_of', 'blocks', 'blocked_by', 'relates_to', 'duplicate_of')
+           AND (t.metadata->>'issue' = ANY (ARRAY(SELECT key FROM claimed)) OR f.payload->>'target' = ANY (ARRAY(SELECT key FROM claimed)))),
+      -- Each link both ways: \`y\` stands to \`x\` as \`rel\` says.
+      e1 AS (
+        SELECT a AS x, b AS y, ${fromRow} AS rel FROM raw1
+        UNION SELECT b, a, ${toRow} FROM raw1),
+      -- One hop: a claimed ticket \`c\` and how it stands to \`x\`.
+      h1 AS (SELECT e1.x, e1.y AS c, e1.rel FROM e1 JOIN claimed ON claimed.key = e1.y
+              WHERE e1.x <> e1.y AND e1.x ~ '^[A-Z][A-Z0-9]*-[0-9]+$'),
+      -- A ticket between: settled, reached over relates_to or blocks, linked to at most NEIGHBOUR_HUB_LINKS Linear keys.
+      cand AS (SELECT DISTINCT x AS m FROM h1 WHERE rel = ANY (${two}::text[]) AND ob1_node_settled('linear', x)),
+      raw2 AS MATERIALIZED (
+        SELECT t.metadata->>'issue' AS a, f.payload->>'target' AS b, f.payload->>'relation' AS r
+          FROM thought_facets f JOIN thoughts t ON t.id = f.thought_id
+         WHERE f.kind = 'link' AND f.valid_until IS NULL AND f.payload->>'system' = 'linear' AND t.metadata ? 'issue'
+           AND f.payload->>'relation' IN ('child_of', 'parent_of', 'blocks', 'blocked_by', 'relates_to', 'duplicate_of')
+           AND (t.metadata->>'issue' = ANY (ARRAY(SELECT m FROM cand)) OR f.payload->>'target' = ANY (ARRAY(SELECT m FROM cand)))),
+      e2 AS MATERIALIZED (
+        SELECT a AS x, b AS y, ${fromRow} AS rel FROM raw2
+        UNION SELECT b, a, ${toRow} FROM raw2),
+      mid AS (
+        SELECT cand.m FROM cand
+         WHERE (SELECT count(DISTINCT e2.y) FROM e2 WHERE e2.x = cand.m AND e2.y <> cand.m) <= ${NEIGHBOUR_HUB_LINKS}::int),
+      paths AS (
+        SELECT h1.x AS of, h1.c AS key, h1.rel AS relation, NULL::text AS via, NULL::text AS via_relation
+          FROM h1 JOIN page ON page.k = h1.x
+        UNION ALL
+        -- Two hops: \`k\` on the page stands to the ticket between over relates_to or blocks, and the claimed one too. How
+        -- the ticket between stands to \`k\` is that same link turned round, never another link between the two (review
+        -- pass 2: a second, parent link labelled a path the relates_to one admitted).
+        SELECT mk.y, h1.c, h1.rel, mid.m, CASE mk.rel WHEN 'blocks' THEN 'blocked_by' WHEN 'blocked_by' THEN 'blocks' ELSE mk.rel END
+          FROM mid JOIN h1 ON h1.x = mid.m AND h1.rel = ANY (${two}::text[])
+          JOIN e2 mk ON mk.x = mid.m AND mk.rel = ANY (${two}::text[])
+          JOIN page ON page.k = mk.y
+         WHERE mk.y <> h1.c)
+      SELECT COALESCE((SELECT jsonb_agg(to_jsonb(p) ORDER BY p.of, p.key, p.via NULLS FIRST, p.relation, p.via_relation) FROM paths p WHERE p.of <> p.key), '[]'::jsonb) AS paths,
+             COALESCE((SELECT jsonb_agg(jsonb_build_object('j', ob1_work_claim_json(w, now()), 'w', ${waiting ? q`ob1_work_claim_waiting(w, now())` : q`NULL::jsonb`})
+                                        ORDER BY w.issue, w.piece_key, w.claimed_at, w.id)
+                         FROM work_claims w WHERE w.released_at IS NULL AND w.issue IN (SELECT key FROM paths)), '[]'::jsonb) AS claims,
+             -- SMD-5137 PR 2: the page's tickets the brain holds its own Linear row for, so an empty answer can be told
+             -- from one about a ticket it never took in: 053's source identity, which board-sync writes, AND that row's
+             -- thought still carrying the key as metadata.issue, under which the links above are read (review pass 1: a
+             -- row whose metadata.issue a write key had patched read as known, its links read under another key, and its
+             -- empty answer as none; SMD-5123). One probe of the (system, identity) key, and of thoughts by its id. Read
+             -- only where asked (review pass 2: the agenda and plan_context paid for it and threw it away).
+             ${opts.known ? q`COALESCE((SELECT jsonb_agg(s.identity ORDER BY s.identity) FROM thought_sources s JOIN thoughts t ON t.id = s.thought_id
+                        WHERE s.system = 'linear' AND s.identity IN (SELECT k FROM page) AND t.metadata->>'issue' = s.identity), '[]'::jsonb)` : q`'[]'::jsonb`} AS known` as Promise<{ paths: unknown; claims: unknown; known: unknown }[]>;
+    };
+    // 158's state beside each claim where it can be read, as unreleasedClaimsOn reads it (review pass 2). One deadline
+    // for the whole read (PR 2 review passes 1 and 2): the catalog's question and each of withWaiting's runs take what
+    // is left of it, so a second run gets only what the first left; none left is a cancelled statement, as Postgres
+    // says one, and the catalog is then not asked (review pass 3).
+    const started = performance.now();
+    const left = () => (opts.timeoutMs === undefined ? undefined : opts.timeoutMs - (performance.now() - started));
+    const within = (waiting: boolean) => {
+      const ms = left();
+      if (ms === undefined) return read(this.sql, waiting);
+      if (ms < 1) return Promise.reject(Object.assign(new Error("canceling statement due to statement timeout (claimedNeighbours' deadline spent)"), { errno: "57014" }));
+      return this.underCeiling(ms, (q) => read(q, waiting));
+    };
+    const { value: [row], unread: waitingUnread } = await this.withWaiting(within, { leftMs: left });
+    const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : typeof v === "string" ? JSON.parse(v) : []);
+    const paths = list(row?.paths).map((p) => normaliseClaimedNeighbour(p as Record<string, unknown>)).filter((p): p is ClaimedNeighbour => p !== null);
+    const neighbours = pickClaimedNeighbours(paths);
+    const named = new Set(neighbours.map((n) => n.key));
+    const claims = list(row?.claims).map((c) => {
+      const { j, w } = (c ?? {}) as { j?: unknown; w?: unknown };
+      return normaliseWorkClaim(j !== null && typeof j === "object" ? { ...j, waiting: w } : j, "ob1_work_claim_json");
+    }).filter((c) => named.has(c.issue));
+    const known = list(row?.known).filter((k): k is string => typeof k === "string" && TICKET_KEY_RE.test(k));
+    return { neighbours, claims, waitingUnread, known };
   }
 
   async closedTicket(issue: string): Promise<ClosedTicket | null> {
@@ -1060,7 +1629,7 @@ export class SqlStore implements ThoughtStore {
       const [r] = await this.sql`SELECT status, status_type FROM ob1_work_claim_closed_head(${issue}::text)` as { status: unknown; status_type: unknown }[];
       return r && typeof r.status_type === "string" ? { status: typeof r.status === "string" ? r.status : null, statusType: r.status_type } : null;
     } catch (e) {
-      if (String((e as { errno?: unknown }).errno ?? "") === "42883" && /ob1_work_claim_closed_head\(/.test(String((e as Error).message))) return null;
+      if (missingFunction(e, "ob1_work_claim_closed_head")) return null;
       throw e;
     }
   }
@@ -1207,6 +1776,139 @@ export class SqlStore implements ThoughtStore {
     return normaliseSetWeights(rows[0]?.r);
   }
 
+  // SMD-3606 PR 1b: 140's operator write, one statement. The cap rides as an integer (null clears); the function decides who may.
+  async setWorkClaimCap(opts: { cap: number | null; actor?: Actor }): Promise<SetCapResult> {
+    const rows = await this.sql`
+      SELECT set_work_claim_cap(${opts.cap}, ${actorPayload(opts.actor)}::jsonb) AS r`;
+    return normaliseSetCap(rows[0]?.r);
+  }
+
+  // SMD-3887 PR 3b-2: 155's operator write, one statement (its mapping inside it). The repository rides as text (null
+  // clears), the remap as a boolean; the function decides who may.
+  // On a brain with 153 and not 155 the setter is 153's, which scopes every key to the setting's repository where its
+  // GitHub link names another: it is not called there, in the same statement, and the fault names 155.
+  async setSubjectRepo(opts: { repo: string | null; remapPrevious: boolean; actor?: Actor }): Promise<SetSubjectRepoResult> {
+    const rows = await this.sql`
+      SELECT CASE WHEN to_regprocedure('ob1_subject_linked_key(text, text)') IS NOT NULL
+                  THEN set_subject_repo(${opts.repo}::text, ${actorPayload(opts.actor)}::jsonb, ${opts.remapPrevious}::boolean) END AS r`;
+    if (rows[0]?.r === null || rows[0]?.r === undefined) {
+      throw new Error("migration 155's ob1_subject_linked_key is not applied, so 153's setter would scope a key to the setting's repository where its GitHub link names another; nothing is set");
+    }
+    return normaliseSetSubjectRepo(rows[0].r);
+  }
+
+  // SMD-3606 PR 3: 145's operator write, one statement. The holder and reason ride as text; the function decides who may and ends every live claim of the holder.
+  async releaseHolderClaims(opts: { holder: string; reason: string; actor?: Actor }): Promise<ReleaseHolderResult> {
+    const rows = await this.sql`
+      SELECT release_holder_claims(${opts.holder}, ${opts.reason}, ${actorPayload(opts.actor)}::jsonb) AS r`;
+    return normaliseReleaseHolder(rows[0]?.r);
+  }
+
+  // SMD-4493 PR 3a: 160's operator write, one statement. The name rides as given, whole; the function decides who may,
+  // holds the least time between two orders on a name, and writes the order's row.
+  async orderListenEnd(opts: { name: string; reason: string; actor?: Actor }): Promise<OrderListenEndResult> {
+    const rows = await this.sql`
+      SELECT order_listen_streams_end(${opts.name}::text, ${opts.reason}::text, ${actorPayload(opts.actor)}::jsonb) AS r`;
+    return normaliseOrderListenEnd(rows[0]?.r);
+  }
+
+  // SMD-3671 PR 2: 142's findings, one statement. The matching rows are read narrow — the id and the order's keys
+  // (FindingPosition) — for `total`, `before` (those at or ahead of the cursor) and the page, one more than `limit` so
+  // `next` is read rather than guessed; the wide columns (evidence and outcome jsonb) are read for the page's rows alone.
+  // The order is a strict total order: a group, a numeric key, the id. The selection is a fragment, not `($1 IS NULL OR
+  // …)`: the pending listing says `status = 'pending'` in its text, so a cached generic plan can still use 142's partial
+  // index on the pending (a parameter proves no partial index's predicate); each selection is a statement of its own.
+  // The cursor is bound once, a one-row CTE.
+  async listPriorityFindings(opts: { status: FindingStatus | null; kind: FindingKind | null; limit: number; after?: FindingPosition }): Promise<{ total: number; before: number; findings: PriorityFinding[]; next: FindingPosition | null }> {
+    const a = opts.after;
+    const status = opts.status === null ? this.sql`true` : opts.status === "pending" ? this.sql`f.status = 'pending'` : this.sql`f.status = ${opts.status}::text`;
+    const kind = opts.kind === null ? this.sql`true` : this.sql`f.kind = ${opts.kind}::text`;
+    const rows = await this.sql`
+      WITH cur AS (SELECT ${a?.grp ?? null}::int AS grp, ${a?.sk ?? null}::numeric AS sk, ${a?.id ?? null}::uuid AS id),
+      m AS (
+        SELECT f.id, CASE WHEN f.status = 'pending' THEN 0 ELSE 1 END AS grp,
+               CASE WHEN f.status = 'pending' THEN extract(epoch FROM f.found_at) ELSE -extract(epoch FROM COALESCE(f.decided_at, f.moot_at)) END AS sk
+          FROM priority_findings f
+         WHERE ${status} AND ${kind}),
+      c AS (
+        SELECT count(*)::int AS total, count(*) FILTER (WHERE cur.grp IS NOT NULL AND (m.grp, m.sk, m.id) <= (cur.grp, cur.sk, cur.id))::int AS before
+          FROM m CROSS JOIN cur),
+      p AS (
+        SELECT m.id, m.grp, m.sk FROM m CROSS JOIN cur
+         WHERE cur.grp IS NULL OR (m.grp, m.sk, m.id) > (cur.grp, cur.sk, cur.id)
+         ORDER BY m.grp, m.sk, m.id
+         LIMIT ${opts.limit + 1}::int)
+      SELECT c.total, c.before, p.grp, p.sk::text AS sk, f.id::text AS id, f.kind, f.item_kind, f.item_key, f.status, f.evidence, f.window_days,
+             f.found_at, f.refreshed_at, f.moot_at, f.decided_at, f.decided_by, f.decision_note, f.outcome, f.suppressed_until
+        FROM c
+        LEFT JOIN p ON true
+        LEFT JOIN priority_findings f ON f.id = p.id
+       ORDER BY p.grp, p.sk, p.id` as Record<string, unknown>[];
+    const listed = rows.filter((r) => r.id != null);
+    const page = listed.slice(0, opts.limit);
+    const last = listed.length > opts.limit ? page[page.length - 1] : undefined;
+    return {
+      total: Number(rows[0]?.total ?? 0), before: Number(rows[0]?.before ?? 0), findings: page.map(normalisePriorityFinding),
+      next: last ? { grp: Number(last.grp) === 0 ? 0 : 1, sk: String(last.sk), id: String(last.id) } : null,
+    };
+  }
+
+  // SMD-3671 PR 3: the unreviewed mark's read, one statement for a page; SMD-5390 PR 2: the override mark's in the same
+  // statement, its kind beside stale. Every literal is in its text, so a cached generic plan can still use 142's partial
+  // index of the pending (kind, item_kind, item_key), as the pending listing's does; the items are two parallel arrays,
+  // unnested in step. The database's now rides each row, so the days count on the clock that stamped the statements.
+  // Under plan_context's deadline, the agenda's ceiling (review pass 1).
+  async pendingMarksOn(items: readonly { kind: string; key: string }[], opts: { timeoutMs?: number } = {}): Promise<PendingMarks[]> {
+    if (items.length === 0) return [];
+    const read = (q: typeof this.sql) => q`
+      SELECT f.id::text AS id, f.kind, f.item_kind, f.item_key, f.evidence, f.window_days, f.found_at, now() AS now
+        FROM unnest(${q.array(items.map((i) => i.kind), "TEXT")}::text[], ${q.array(items.map((i) => i.key), "TEXT")}::text[]) AS i(kind, key)
+        JOIN priority_findings f ON f.kind IN ('stale', 'override') AND f.status = 'pending' AND f.item_kind = i.kind AND f.item_key = i.key` as Promise<Record<string, unknown>[]>;
+    const rows = opts.timeoutMs === undefined ? await read(this.sql) : await this.underCeiling(opts.timeoutMs, read);
+    return normalisePendingMarks(rows);
+  }
+
+  /**
+   * A read under a deadline (plan_context, SMD-2684): a statement-timeout ceiling, as readDatabaseFacts sets one — 0
+   * (none) or a looser setting is lowered to it, a stricter one kept — local to the read's own transaction. The agenda's,
+   * the unreviewed and override marks' (SMD-3671 PR 3 review pass 1, SMD-5390 PR 2), and the claimed neighbours' and
+   * their catalog question's (SMD-4517 PR 2). It bounds the
+   * statement, not a wait for a free pool connection, as the neighbours' ceiling says (NEIGHBOURS_CEILING_MS), unless
+   * `fromCall` (SMD-5392 review passes 2 and 3): then it counts from the call, the time spent waiting for a connection
+   * taken off it, so plan_context's two agenda calls, given one deadline and started together, run under it together on
+   * a busy pool, or a pool of one, and not one deadline each, end to end. The agenda's deadline alone asks for that.
+   * A deadline the wait spent sends no statement (review pass 3: raised to 1 ms, a quick one still answered past it):
+   * the call rejects as a cancelled statement does, 57014, as claimedNeighbours' does for its own spent deadline.
+   */
+  private async underCeiling<T>(timeoutMs: number, run: (q: typeof this.sql) => Promise<T>, fromCall = false): Promise<T> {
+    const asked = performance.now();
+    return await this.sql.begin(async (tx) => {
+      const left = timeoutMs - (fromCall ? performance.now() - asked : 0);
+      if (fromCall && left < 1) throw Object.assign(new Error("canceling statement due to statement timeout (the deadline was spent waiting for a pool connection)"), { errno: "57014" });
+      const ms = Math.max(1, Math.floor(left));
+      await tx`SELECT set_config('statement_timeout', (CASE WHEN s.st = 0 OR s.st > ${ms}::int THEN ${ms}::int ELSE s.st END)::text, true)
+                 FROM (SELECT setting::int AS st FROM pg_settings WHERE name = 'statement_timeout') s`;
+      return run(tx as unknown as typeof this.sql);
+    }) as T;
+  }
+
+  // SMD-3671 PR 2: 142's operator decision, one statement. The envelope states the key's scope (116's rule, which 142
+  // reads: write scope alone decides), every value a bind parameter.
+  async reviewPriorityFinding(opts: { id: string; decision: "accept" | "reject"; level?: number; dueAt?: string; clear?: boolean; note?: string; actor?: Actor; scope: "write" | "capture" | undefined }): Promise<ReviewFindingResult> {
+    const envelope = itemEnvelope(opts.actor, opts.scope, undefined);
+    // A due time Postgres cannot read, or a 22023 the writer inside raises, is set_priority's refusal (PriorityRefused),
+    // not the store's fault: the same input answers the same through both.
+    let rows: Record<string, unknown>[];
+    try {
+      rows = await this.sql`
+        SELECT review_priority_finding(${opts.id}::uuid, ${opts.decision}::text, ${opts.level ?? null}::int, ${opts.dueAt ?? null}::timestamptz,
+                                       ${opts.clear === true}::boolean, ${opts.note ?? null}::text, ${envelope}::jsonb) AS r` as Record<string, unknown>[];
+    } catch (e) {
+      throw priorityRefusedOr(e, "due_at");
+    }
+    return normaliseReviewFinding(rows[0]?.r);
+  }
+
   // SMD-3669, SMD-4162, SMD-4192: the agenda (nine arguments, or 129's ten for due), one statement. The scope, the
   // holder and the weights (SMD-4193) ride as JSON text, cast in SQL.
   async agenda(opts: {
@@ -1229,15 +1931,39 @@ export class SqlStore implements ThoughtStore {
       return r;
     };
     if (opts.timeoutMs === undefined) return checked(normaliseAgenda((await call(this.sql))[0]?.a, "agenda"));
-    // A deadline (plan_context, SMD-2684): a ceiling, as readDatabaseFacts sets one — 0 (none) or a looser setting is
-    // lowered to it, a stricter one kept — local to the call's own transaction.
-    const ms = Math.max(1, Math.floor(opts.timeoutMs));
-    const rows = await this.sql.begin(async (tx) => {
-      await tx`SELECT set_config('statement_timeout', (CASE WHEN s.st = 0 OR s.st > ${ms}::int THEN ${ms}::int ELSE s.st END)::text, true)
-                 FROM (SELECT setting::int AS st FROM pg_settings WHERE name = 'statement_timeout') s`;
-      return call(tx as unknown as typeof this.sql);
-    });
+    // A deadline (plan_context, SMD-2684): underCeiling's statement timeout, local to the call's own transaction, counted
+    // from the call (SMD-5392 review pass 3: plan_context's two agenda calls share one deadline, started together).
+    const rows = await this.underCeiling(opts.timeoutMs, call, true);
     return checked(normaliseAgenda(rows[0]?.a, "agenda"));
+  }
+
+  // SMD-4596 PR 3, migration 159: the review list, one statement, then its rows' place (below). Each argument is
+  // given by name, so the rise age the call leaves out is the function's own default and not a second copy of it here.
+  // The weights ride as JSON text.
+  async reviewList(opts: { limit: number; riseHours?: number; weights?: Partial<PriorityWeights>; now?: string }): Promise<ReviewListResult> {
+    const rows = await this.sql`
+      SELECT review_list(p_limit => ${opts.limit}::int,
+                         p_weights => (${opts.weights === undefined ? null : JSON.stringify(opts.weights)}::text)::jsonb,
+                         p_now => COALESCE(${opts.now ?? null}::timestamptz, now())${opts.riseHours === undefined ? this.sql`` : this.sql`, p_rise_hours => ${opts.riseHours}::numeric`}) AS r` as { r: unknown }[];
+    const list = normaliseReviewList(rows[0]?.r, "review_list");
+    if (!list.items.length) return list;
+    // Each row's place (migration 167, SMD-5193 PR 3): 159 builds its rows by name and carries none, so it is read here,
+    // by the rows' claim ids, as list_claims reads it: through the claim's row as jsonb, built once a claim (review
+    // pass 2), so a brain before 167 reads null, not a missing column. It runs after review_list, whose own check says
+    // which claims table a role may not read. The place is detail beside the list: a read of it that fails leaves each
+    // place null and the list stands, as on a brain before 167 (review pass 1: a failure failed the whole list).
+    let places: { id: string; worktree: string | null; branch: string | null; session: string | null }[];
+    try {
+      places = await this.sql`
+      SELECT w.id::text AS id, x.j ->> 'worktree' AS worktree, x.j ->> 'branch' AS branch, x.j ->> 'session' AS session
+        FROM work_claims w CROSS JOIN LATERAL (SELECT to_jsonb(w) AS j) x
+       WHERE w.id = ANY (${this.sql.array(list.items.map((i) => i.id), "TEXT")}::uuid[])` as typeof places;
+    } catch (e) {
+      console.error(`${readFailedLine("review_list: the claims' place could not be read", e)}; each row's place is null`);
+      return list;
+    }
+    const at = new Map(places.map((p) => [p.id, p]));
+    return { ...list, items: list.items.map((i) => ({ ...i, worktree: at.get(i.id)?.worktree ?? null, branch: at.get(i.id)?.branch ?? null, session: at.get(i.id)?.session ?? null })) };
   }
 
   async logPlanContext(row: QueryPlanContextLog): Promise<void> {
@@ -1341,6 +2067,129 @@ export class SqlStore implements ThoughtStore {
     return normaliseDeliverableRecord(rows[0]?.r, "deliverable_history");
   }
 
+  // SMD-5000 PR 1b: 174's writers, the envelope stating the write scope (the server's own envelope states a scope for a
+  // capture key alone, and 174 refuses any but write, READ_ONLY_KEY: review pass 5 of PR 1a), every value a bind
+  // parameter. The read takes no actor.
+  async approveTicket(opts: { ticket: string; policy?: string; reasons?: string; titleSha256?: string; descriptionSha256?: string; actor?: Actor }): Promise<ApproveAnswer> {
+    return ticketCall("approve_ticket", () => this.sql`
+      SELECT approve_ticket(${opts.ticket}::text, ${opts.policy ?? null}::text, ${opts.reasons ?? null}::text, ${opts.titleSha256 ?? null}::text,
+                            ${opts.descriptionSha256 ?? null}::text, ${itemEnvelope(opts.actor, "write", undefined)}::jsonb) AS r`, normaliseApproveAnswer, approvalRefused);
+  }
+
+  async withdrawTicketApproval(opts: { ticket: string; actor?: Actor }): Promise<WithdrawAnswer> {
+    return ticketCall("withdraw_ticket_approval", () => this.sql`
+      SELECT withdraw_ticket_approval(${opts.ticket}::text, ${itemEnvelope(opts.actor, "write", undefined)}::jsonb) AS r`, normaliseWithdrawAnswer, approvalRefused);
+  }
+
+  async ticketApprovals(opts: { ticket?: string; beforeSeq?: number }): Promise<ApprovalsRead> {
+    return ticketCall("ticket_approvals", () => this.sql`
+      SELECT ticket_approvals(${opts.ticket ?? null}::text, ${opts.beforeSeq ?? null}::bigint) AS r`, normaliseApprovalsRead, approvalRefused);
+  }
+
+  // SMD-5001 PR 2: 176's writers, the envelope stating the write scope as 174's do, every value a bind parameter (the
+  // sources as JSON text, cast). The read takes no actor.
+  async recordTicketText(opts: { ticket: string; sources?: TextSource[]; note?: string; titleSha256?: string; descriptionSha256?: string; actor?: Actor }): Promise<RecordTextAnswer> {
+    return ticketCall("record_ticket_text", () => this.sql`
+      SELECT record_ticket_text(${opts.ticket}::text, (${opts.sources === undefined ? null : JSON.stringify(opts.sources)}::text)::jsonb, ${opts.note ?? null}::text,
+                                ${opts.titleSha256 ?? null}::text, ${opts.descriptionSha256 ?? null}::text, ${itemEnvelope(opts.actor, "write", undefined)}::jsonb) AS r`, normaliseRecordTextAnswer, provenanceRefused);
+  }
+
+  async withdrawTicketText(opts: { id: string; actor?: Actor }): Promise<WithdrawTextAnswer> {
+    return ticketCall("withdraw_ticket_text", () => this.sql`
+      SELECT withdraw_ticket_text(${opts.id}::uuid, ${itemEnvelope(opts.actor, "write", undefined)}::jsonb) AS r`, normaliseWithdrawTextAnswer, provenanceRefused);
+  }
+
+  async ticketTextProvenance(opts: { ticket: string; titleSha256?: string; descriptionSha256?: string }): Promise<ProvenanceRead> {
+    return ticketCall("ticket_text_provenance", () => this.sql`
+      SELECT ticket_text_provenance(${opts.ticket}::text, ${opts.titleSha256 ?? null}::text, ${opts.descriptionSha256 ?? null}::text) AS r`, normaliseProvenanceRead, provenanceRefused);
+  }
+
+  async thoughtValidity(ids: string[]): Promise<ValidityAnswer> {
+    // The ids as given: thought_validity de-duplicates, caps and keeps their order (149). Each is a UUID already (the
+    // operation's schema), so the cast refuses nothing a caller could send.
+    const rows = await this.sql`SELECT thought_validity(${this.sql.array(ids, "TEXT")}::uuid[]) AS r`;
+    return normaliseValidity(rows[0]?.r, "thought_validity");
+  }
+
+  async thoughtVersions(rows: readonly VersionAsk[]): Promise<VersionsRead> {
+    // SMD-3900 PR 2: the version as 165's thought_validity reads it, the stored key else the text's and the log's
+    // highest seq, so what a hit carries is what revalidate compares. Only for a row whose text (by its SHA-256, as
+    // UTF-8) and metadata (as jsonb, a SQL NULL or a JSON null read as {}, as the store's rows read both) are still the
+    // read's: the read that returned it and this one are two statements, and a version taken after an edit or a stamp
+    // between them would let a client hold, as read, what it never saw.
+    const asked = rows.filter((r) => UUID_RE.test(r.id));
+    if (asked.length === 0) return { versions: {}, auditUnread: false };
+    const ids = this.sql.array(asked.map((r) => r.id.toLowerCase()), "TEXT");
+    const texts = this.sql.array(asked.map((r) => new Bun.CryptoHasher("sha256").update(r.content).digest("hex")), "TEXT");
+    const metas = this.sql.array(asked.map((r) => JSON.stringify(r.metadata ?? {})), "TEXT");
+    const read = (audit: boolean) => audit
+      ? this.sql`
+        SELECT t.id::text AS id, COALESCE(t.content_fingerprint, content_fingerprint_of(t.content)) AS fingerprint,
+               (SELECT max(a.seq) FROM thought_audit a WHERE a.thought_id = t.id) AS seq
+          FROM unnest(${ids}::uuid[], ${texts}::text[], ${metas}::text[]) AS u(id, text_key, meta)
+          JOIN thoughts t ON t.id = u.id
+         WHERE encode(sha256(convert_to(t.content, 'UTF8')), 'hex') = u.text_key AND COALESCE(NULLIF(t.metadata, 'null'::jsonb), '{}'::jsonb) = u.meta::jsonb`
+      : this.sql`
+        SELECT t.id::text AS id, COALESCE(t.content_fingerprint, content_fingerprint_of(t.content)) AS fingerprint, NULL::bigint AS seq
+          FROM unnest(${ids}::uuid[], ${texts}::text[], ${metas}::text[]) AS u(id, text_key, meta)
+          JOIN thoughts t ON t.id = u.id
+         WHERE encode(sha256(convert_to(t.content, 'UTF8')), 'hex') = u.text_key AND COALESCE(NULLIF(t.metadata, 'null'::jsonb), '{}'::jsonb) = u.meta::jsonb`;
+    let got: Record<string, unknown>[];
+    let auditUnread = false;
+    try {
+      got = await read(true);
+    } catch (e) {
+      // A role that may not read the audit log reads the fingerprints alone, as 165 does (its r_audit, by the same
+      // privilege). Any other refusal, of thoughts or of content_fingerprint_of, is the caller's to say.
+      if (sqlState(e) !== "42501") throw e;
+      const [p] = await this.sql`SELECT has_table_privilege('thought_audit', 'SELECT') AS audit`;
+      if ((p as { audit?: unknown } | undefined)?.audit !== false) throw e;
+      auditUnread = true;
+      got = await read(false);
+    }
+    const versions: VersionsRead["versions"] = {};
+    for (const r of got) {
+      const seq = r.seq === null || r.seq === undefined ? null : Number(r.seq);
+      if (typeof r.fingerprint !== "string" || (seq !== null && !Number.isSafeInteger(seq))) throw new Error(`thoughtVersions: a row of no version's shape for ${String(r.id)}`);
+      versions[String(r.id)] = { fingerprint: r.fingerprint, seq };
+    }
+    return { versions, auditUnread };
+  }
+
+  // SMD-3896 PR 2: 173's writer after the thought's write, in a short transaction of its own (recordSupportOn).
+  async recordSupport(opts: SupportWriteOpts): Promise<SupportWrite> {
+    return recordSupportOn(this.sql, opts);
+  }
+
+  async thoughtVersion(id: string): Promise<{ at: string | null; fingerprint: string } | null> {
+    if (!UUID_RE.test(id)) return null;
+    const rows = await this.sql`
+      SELECT COALESCE(updated_at, created_at) AS at, COALESCE(content_fingerprint, content_fingerprint_of(content)) AS fingerprint
+        FROM thoughts WHERE id = ${id}::uuid` as { at: unknown; fingerprint: unknown }[];
+    const r = rows[0];
+    if (!r) return null;
+    return { at: r.at == null ? null : isoTimestamp(r.at), fingerprint: String(r.fingerprint) };
+  }
+
+  async supportOf(thought: string): Promise<SupportRead> {
+    const rows = await this.sql`SELECT support_of(${thought}::uuid) AS r`;
+    return normaliseSupportOf(rows[0]?.r, "support_of");
+  }
+
+  async supportDependents(source: string, limit: number): Promise<SupportDependent[]> {
+    const rows = await this.sql`
+      SELECT thought_id::text AS thought_id, origin, relation, set_no, facet_id::text AS facet_id
+        FROM support_dependents(${source}::uuid, ${limit}::int)` as Record<string, unknown>[];
+    return rows.map((r) => normaliseSupportDependent(r, "support_dependents"));
+  }
+
+  // SMD-3897 PR 2: 177's report, one statement; the walk runs again for every page (177's COST).
+  async thoughtImpact(thought: string, opts: { fingerprint: string | null; maxDepth: number; workCap: number; after: string | null; limit: number }): Promise<ImpactRead> {
+    const rows = await this.sql`
+      SELECT thought_impact(${thought}::uuid, ${opts.fingerprint}::text, ${opts.maxDepth}::int, ${opts.workCap}::int, ${opts.after}::text, ${opts.limit}::int) AS r`;
+    return normaliseImpact(rows[0]?.r);
+  }
+
   async derivedFromOf(id: string): Promise<string[] | null> {
     if (!UUID_RE.test(id)) return null;
     const rows = await this.sql`SELECT derived_from FROM thoughts WHERE id = ${id}::uuid` as { derived_from: unknown }[];
@@ -1352,6 +2201,12 @@ export class SqlStore implements ThoughtStore {
     // SMD-3338: one transaction, under 029's lock — the CLI's own decision
     // (proposal-review.ts). The audit rows name the actor as its envelope does.
     return reviewProposal(this.sql, { id: opts.id, decision: opts.decision, note: opts.note ?? null, direction: opts.direction ?? null, force: opts.force === true, actor: actorPayload(opts.actor), actorName: opts.actor?.name ?? "" });
+  }
+
+  async reviewSettledPart(opts: { id: string; decision: "accept" | "reject"; note?: string; force?: boolean; was: PartStatus; wasAt?: string; actor?: Actor }): Promise<PartReviewResult> {
+    // SMD-4446 PR 3b-2: 171's decision and the reviewer it stamps, in one transaction (part-review.ts). The row names
+    // the actor as its envelope does, and 171 refuses a decision whose envelope names nobody.
+    return reviewPart(this.sql, { id: opts.id, decision: opts.decision, note: opts.note ?? null, force: opts.force === true, was: opts.was, wasAt: opts.wasAt ?? null, actor: actorPayload(opts.actor) });
   }
 
   async resolveAgent(opts: { keyHash: string; label: string; scope?: string }): Promise<AgentResolution> {
@@ -1374,6 +2229,40 @@ export class SqlStore implements ThoughtStore {
     return normaliseAgentResolution(rows[0]?.r);
   }
 
+  async revokedKeys(keyHashes: readonly string[]): Promise<string[]> {
+    if (keyHashes.length === 0) return [];
+    // A plain read of the table, which writes nothing (SMD-4493). Its one lock wait is the table's own, taken as the
+    // statement is planned, before any of it runs: so the cap (RESOLVE_LOCK_TIMEOUT_MS, a stricter setting kept) is
+    // set by a statement of its own, and the two share a transaction. A migration holding the table ends the read at
+    // the cap with 55P03, and the read is no answer. A transaction, so not for a pooler in statement mode, which
+    // resolveAgent's one statement passes: behind one this read never answers, and nothing is ended on its word.
+    return await this.sql.begin(async (tx) => {
+      await tx`SELECT set_config('lock_timeout', (CASE WHEN s.lt = 0 OR s.lt > ${RESOLVE_LOCK_TIMEOUT_MS}::int THEN ${RESOLVE_LOCK_TIMEOUT_MS}::int ELSE s.lt END)::text, true)
+                 FROM (SELECT setting::int AS lt FROM pg_settings WHERE name = 'lock_timeout') s`;
+      const rows = await tx`SELECT key_hash FROM ob1_agent_keys WHERE key_hash = ANY(${this.sql.array([...keyHashes], "TEXT")}::text[]) AND revoked_at IS NOT NULL`;
+      return rows.map((r: Record<string, unknown>) => String(r.key_hash));
+    }) as string[];
+  }
+
+  async latestListenOrders(names: readonly string[]): Promise<LatestListenOrder[]> {
+    const distinct = [...new Set(names)];
+    if (distinct.length === 0) return [];
+    // A plain read of 160's table, by name exactly. It runs at every pass of every MCP server, in the answer that
+    // carries the revocations, so it must not hold that answer: capListenOrdersRead caps its lock wait and its
+    // statements, each ending the read with an error, which is no order. One probe of the index a name, for the
+    // name's newest order by the database's clock, ties by id: every order is kept, and a read that visited all of a
+    // name's would grow with its history (review pass 2: for 256 names of 100 orders it read 25,600 index entries on
+    // PGlite; the suite's Postgres scans the table for it). Its age is by that clock too, as its row is read, and
+    // never below nought.
+    return await this.sql.begin(async (tx) => {
+      await capListenOrdersRead(tx);
+      const rows = await tx`SELECT n.name, o.id, o.ordered_at, GREATEST(0, extract(epoch FROM clock_timestamp() - o.ordered_at))::float8 AS age_seconds
+                              FROM unnest(${this.sql.array(distinct, "TEXT")}::text[]) AS n(name)
+                             CROSS JOIN LATERAL (SELECT l.id, l.ordered_at FROM listen_stream_orders l WHERE l.name = n.name ORDER BY l.ordered_at DESC, l.id LIMIT 1) o`;
+      return rows.map((r: Record<string, unknown>) => ({ name: String(r.name), id: String(r.id), orderedAt: isoTimestamp(r.ordered_at), ageSeconds: Number(r.age_seconds) }));
+    }) as LatestListenOrder[];
+  }
+
   async captureActorOf(id: string): Promise<{ actorName: string | null; agentId: string | null } | null> {
     if (!UUID_RE.test(id)) return null;
     // The FIRST capture row: a re-capture of the same text by another key
@@ -1394,6 +2283,12 @@ export class SqlStore implements ThoughtStore {
   async trustCeiling(agentId: string | null, name: string, declared: string | null): Promise<string | null> {
     const [r] = await this.sql`SELECT ob1_trust_ceiling(ob1_registry_kind(${agentId}::uuid, ${name}::text), ${declared}::text) AS t` as { t: unknown }[];
     return typeof r?.t === "string" ? r.t : null;
+  }
+
+  async registryKind(agentId: string): Promise<string | null> {
+    if (!UUID_RE.test(agentId)) return null;
+    const [r] = await this.sql`SELECT ob1_registry_kind(${agentId}::uuid, NULL) AS k` as { k: unknown }[];
+    return typeof r?.k === "string" ? r.k : null;
   }
 
   async existingIds(ids: string[]): Promise<Set<string>> {
@@ -1444,7 +2339,7 @@ export class SqlStore implements ThoughtStore {
     return rows.map(normaliseDerivative);
   }
 
-  async listSupersessionProposals(opts: { status?: "pending" | "accepted" | "rejected" | "stale" | null; limit?: number; lineage?: boolean; judgeKey?: string; after?: ProposalPosition }): Promise<ProposalPage> {
+  async listSupersessionProposals(opts: { status?: SupersessionProposal["status"] | null; limit?: number; lineage?: boolean; judgeKey?: string; after?: ProposalPosition }): Promise<ProposalPage> {
     // Migration 029, under 110's seven-argument form. NULL status lists every
     // state, NULL lineage every pair, NULL judge key every pass, a NULL cursor
     // from the top; the function caps the limit after the selection. Seven
@@ -1508,11 +2403,75 @@ export class SqlStore implements ThoughtStore {
     if (reviewers !== "no-114") {
       for (const p of proposals) {
         const r = reviewers.get(p.id);
-        // An empty name is none, as the reply reads it (pass 2); the agent's id stays out (pass 3, ListedReviewer).
-        p.reviewer = r && (r.name || r.agentId) ? { name: r.name, agentRecorded: r.agentId !== null, kind: r.kind, kindNow: r.kindNow } : null;
+        // A name that shows nothing is none, as the reply reads it (pass 2: an empty one; SMD-4446 PR 3a-1's review
+        // pass 6: any that shows nothing, by the question the reply's nameShown asks, one-line.ts's, so the value
+        // names nobody exactly where the text does, and gives no name where the text prints none, as the settled
+        // parts' row does). The agent's id stays out (pass 3, ListedReviewer).
+        const name = r && r.name !== null && visibleIn(r.name) ? r.name : null;
+        p.reviewer = r && (name !== null || r.agentId) ? { name, agentRecorded: r.agentId !== null, kind: r.kind, kindNow: r.kindNow } : null;
       }
     }
     return { proposals, next, remaining, reviewersRead: reviewers !== "no-114" };
+  }
+
+  async listSettledParts(opts: PartsQuery): Promise<PartPage> {
+    // Migration 163, through the one read the CLI's --parts makes (part-listing.ts): its six arguments and its
+    // columns by name, and a cursor whose time Postgres cannot read refused as the caller's.
+    return listParts(this.sql, opts);
+  }
+
+  /**
+   * Null when migration 164's read of a thought's parts can be made, else why not (parts-on.ts's partsUnreadNow).
+   * Remembered as waitingUnreadNow remembers: nothing more while "readable" is remembered; where the catalog rules
+   * the read out, one small catalog read at each label and no statement sent to fail, with its ERROR line in the
+   * Postgres log (PR 3c-1's review pass 4: fetch sent one at every call, on a brain before 164 and for a role
+   * without the table; with this cut every page read would have).
+   *
+   * PR 3c-1's review pass 7: this read "where the read cannot be made … never a statement sent to fail", which is
+   * wider than the memory. While "readable" is remembered the catalog is not asked and the statement goes out, and
+   * it can fail as a function not there or a privilege refused: once for a failure new to the store, which then
+   * asks again, and at each read until the remembered minute ends for the failure it last asked about
+   * (settledPartsAmong; PR 3c-1's review pass 6). Where the catalog cannot name the cause, that is every read while
+   * the state lasts, with one question a minute. Where it could name the cause by now, it is the rest of that
+   * minute: the cause changed under the same failure (a namesake of other arguments dropped after the function, the
+   * table's grant taken after EXECUTE), or an answer of "readable" reached the store after another read's refusal.
+   * The reader gets `settled: null` either way. test-store-sql [10c] holds the minute.
+   */
+  private async settledUnreadNow(): Promise<PartsUnread | null> {
+    if (Date.now() - this.settledReadableAt < WAITING_READABLE_MS) return null;
+    const unread = await partsUnreadNow(this.sql);
+    if (unread === null) this.settledReadableAt = Date.now();
+    // The catalog names the cause now: a failure after this is another one, and asks again.
+    else this.settledFailedAs = null;
+    return unread;
+  }
+
+  async settledPartsAmong(ids: string[], per: number, words: boolean): Promise<PartsRead> {
+    // Migration 164, through the one read of a thought's standing parts (parts-on.ts). Not best-effort here, as
+    // supersededAmong is: the label's reader (core/settled.ts) says a failed read as not read, and logs why.
+    // The catalog is asked first (settledUnreadNow), and a read it rules out is answered `unread`, with no statement
+    // sent (PR 3c-1's review pass 5: a value; it was an error thrown through the traced store). A statement that fails all the
+    // same is thrown. Where its failure may say the catalog's answer has changed, "readable" remembered from before a
+    // migration was undone or a grant revoked, the memory is dropped and the next read asks again; any other fault,
+    // a lock's 55P03 among them, leaves it (PR 3c-1's review pass 5: every failure dropped it). And the same failure drops it
+    // once: where the catalog, asked again, still answers "readable", it does not name that failure, and asking at
+    // every read bought the question and the failing statement each time (PR 3c-1's review pass 6: EXECUTE revoked on the
+    // function or a helper, a helper gone, a namesake of other arguments).
+    const asked = idList(ids);
+    if (asked.length === 0) return { unread: null, parts: {} };
+    const unread = await this.settledUnreadNow();
+    if (unread !== null) return { unread, parts: null };
+    try {
+      const parts = await partsOn(this.sql, asked, per, words);
+      this.settledFailedAs = null;
+      return { unread: null, parts };
+    } catch (e) {
+      if (partsAnswerChanged(e)) {
+        const failed = partsFailure(e);
+        if (failed !== this.settledFailedAs) { this.settledFailedAs = failed; this.settledReadableAt = 0; }
+      }
+      throw e;
+    }
   }
 
   async listChanges(f: ChangeFilters): Promise<AuditChange[]> {
@@ -1551,6 +2510,22 @@ export class SqlStore implements ThoughtStore {
     }
   }
 
+  async windowsAmong(ids: string[]): Promise<Record<string, ThoughtWindow>> {
+    const valid = idList(ids);
+    if (valid.length === 0) return {};
+    // SMD-2011 PR 2a: 183's rule, which thought_validity writes out too (test-schema [166] holds the two to one
+    // answer), so a label and the validity read agree. It throws on a brain before 183: core/windows.ts says so once
+    // and labels every row not read.
+    const rows = await this.sql`
+      SELECT w.thought_id::text AS id, w.valid_from, w.valid_until, w.closed_by::text AS closed_by
+        FROM ob1_windows_of(${this.sql.array(valid, "TEXT")}::uuid[]) w`;
+    const out: Record<string, ThoughtWindow> = {};
+    for (const r of rows as Record<string, unknown>[]) {
+      out[String(r.id).toLowerCase()] = { from: isoTimestampOrNull(r.valid_from), until: isoTimestampOrNull(r.valid_until), closedBy: r.closed_by === null ? null : String(r.closed_by) };
+    }
+    return out;
+  }
+
   async ticketStatusInputs(ids: string[], tickets: string[]): Promise<TicketStatusInputs | null> {
     const valid = idList(ids), keys = ticketList(tickets);
     if (keys.length === 0) return normaliseTicketStatusInputs([]);
@@ -1565,7 +2540,7 @@ export class SqlStore implements ThoughtStore {
     } catch (e) {
       // Said once (labelReadFailed): a lock 098 gave up on, a grant, a timeout — not a brain before 095.
       // errno is the SQLSTATE; a client-side failure (refused, closed) carries Bun's code instead, as db/ reads it.
-      labelReadFailed(String((e as { errno?: unknown; code?: unknown })?.errno ?? (e as { code?: unknown })?.code ?? ""), (e as Error)?.message ?? String(e));
+      labelReadFailed(faultCode(e), (e as Error)?.message ?? String(e));
       return null;
     }
     labelReadOk();
@@ -1613,24 +2588,25 @@ export class SqlStore implements ThoughtStore {
     // A ticket's linked threads (the maintainer's linked threads, 11-05): the linear links 053 keeps on the ticket's
     // own rows (thoughts_issue_key_idx), and those other tickets' rows hold naming it (thought_facets_link_target_idx),
     // each turned to how the other ticket stands to this one. This ticket's row saying `X child_of Y` makes Y its
-    // parent, `X blocks Y` makes Y blocked by it, `X blocked_by Y` makes Y block it; another's row saying
-    // `Y <relation> X` is Y's relation as it stands, child_of a child. A text reference and duplicate_of join no
+    // parent, `X parent_of Y` its child (169, SMD-5218), `X blocks Y` makes Y blocked by it, `X blocked_by Y` makes Y
+    // block it; another's row saying `Y <relation> X` is Y's relation as it stands, child_of a child, parent_of a
+    // parent. A pair both rows hold reads as one link (the UNION). A text reference and duplicate_of join no
     // thread. One row past the shown says more follow.
     const links = await this.sql`
       WITH own AS (
         SELECT id FROM thoughts WHERE metadata ? 'issue' AND md5(metadata->>'issue')::uuid = md5(${ticket}::text)::uuid AND metadata->>'issue' = ${ticket}::text),
       l AS (
-        SELECT CASE f.payload->>'relation' WHEN 'child_of' THEN 'parent' WHEN 'blocks' THEN 'blocked_by' WHEN 'blocked_by' THEN 'blocks' ELSE 'relates_to' END AS relation,
+        SELECT CASE f.payload->>'relation' WHEN 'child_of' THEN 'parent' WHEN 'parent_of' THEN 'child' WHEN 'blocks' THEN 'blocked_by' WHEN 'blocked_by' THEN 'blocks' ELSE 'relates_to' END AS relation,
                f.payload->>'target' AS other
           FROM thought_facets f JOIN own ON own.id = f.thought_id
          WHERE f.kind = 'link' AND f.valid_until IS NULL AND f.payload->>'system' = 'linear'
-           AND f.payload->>'relation' IN ('child_of', 'blocks', 'blocked_by', 'relates_to')
+           AND f.payload->>'relation' IN ('child_of', 'parent_of', 'blocks', 'blocked_by', 'relates_to')
         UNION
-        SELECT CASE f.payload->>'relation' WHEN 'child_of' THEN 'child' ELSE f.payload->>'relation' END,
+        SELECT CASE f.payload->>'relation' WHEN 'child_of' THEN 'child' WHEN 'parent_of' THEN 'parent' ELSE f.payload->>'relation' END,
                t.metadata->>'issue'
           FROM thought_facets f JOIN thoughts t ON t.id = f.thought_id
          WHERE f.kind = 'link' AND f.valid_until IS NULL AND f.payload->>'system' = 'linear' AND f.payload->>'target' = ${ticket}::text
-           AND f.payload->>'relation' IN ('child_of', 'blocks', 'blocked_by', 'relates_to') AND t.metadata ? 'issue')
+           AND f.payload->>'relation' IN ('child_of', 'parent_of', 'blocks', 'blocked_by', 'relates_to') AND t.metadata ? 'issue')
       SELECT relation, other,
              (SELECT count(*) FROM thought_facets s WHERE s.kind = 'subject' AND s.valid_until IS NULL AND s.payload->>'key' = 'ticket:' || l.other)::int AS total
         FROM l
@@ -1639,6 +2615,26 @@ export class SqlStore implements ThoughtStore {
        LIMIT ${THREAD_LINKS_SHOWN + 1}::int`;
     const read = links.map((r: Record<string, unknown>) => normaliseThreadLink(r)).filter((l: ThreadLink | null): l is ThreadLink => l !== null);
     return { key, total, members, links: read.slice(0, THREAD_LINKS_SHOWN), linksMore: read.length > THREAD_LINKS_SHOWN };
+  }
+
+  async subjectRepo(): Promise<string | null> {
+    let r: Record<string, unknown> | undefined;
+    try {
+      [r] = await this.sql`SELECT subject_repo_setting() AS s`;
+    } catch (e) {
+      // A brain before 153 has no setting; any other failure, the role's grant included, is a fault. The function gone
+      // beside its table (a partial re-apply) is one too, not a brain before 153 (review pass 5).
+      if (missingFunction(e, "subject_repo_setting")) {
+        const [t] = await this.sql`SELECT to_regclass('subject_repo_settings') IS NULL AS absent`;
+        if (t?.absent === true) return null;
+      }
+      throw e;
+    }
+    const s = r?.s as { repo?: unknown; refused?: unknown } | null | undefined;
+    // A stored value the refusal names is no repository, but its keys may stand mapped: a fault the thread read says,
+    // not "none set" (review pass 6).
+    if (typeof s?.refused === "string") throw new Error(`the stored subject repository is refused: ${s.refused.slice(0, 200)}`);
+    return typeof s?.repo === "string" && s.repo !== "" ? s.repo : null;
   }
 
   async threadPlaces(id: string): Promise<ThreadPlace[]> {
@@ -1670,6 +2666,525 @@ export class SqlStore implements ThoughtStore {
   async relationsPage(id: string, w: RelationsWindow): Promise<RelationsOf> {
     const valid = idList([id]);
     return (await this.relationRows(valid, w))[valid[0] ?? ""] ?? { total: 0, edges: [] };
+  }
+
+  async thoughtEntities(id: string, w: { limit: number; after?: ThoughtEntityPosition }): Promise<ThoughtEntitiesPage> {
+    const [thought] = idList([id]);
+    if (thought === undefined) return { exists: false, trust: null, total: 0, rows: [] };
+    const after = w.after ?? null;
+    // The thought's mentions by 016's primary key (thought_id, entity_id): a thought of 700 (stable's largest, 12-13)
+    // is read whole and sorted, and the count is the same rows'.
+    const cut = after === null ? this.sql`TRUE`
+      : this.sql`(m.confidence < ${after.confidence}::numeric OR (m.confidence = ${after.confidence}::numeric AND m.entity_id > ${after.id}::uuid))`;
+    const [head] = await this.sql`
+      SELECT EXISTS (SELECT 1 FROM thoughts WHERE id = ${thought}::uuid) AS exists,
+             (SELECT metadata->>'trust' FROM thoughts WHERE id = ${thought}::uuid) AS trust,
+             (SELECT count(*)::int FROM thought_entities WHERE thought_id = ${thought}::uuid) AS total`;
+    if (head?.exists !== true) return { exists: false, trust: null, total: 0, rows: [] };
+    const rows = await this.sql`
+      SELECT e.id, e.entity_type, e.name, m.mention_role, m.confidence, m.confidence::text AS rank, m.extraction_key, m.extracted_at
+        FROM thought_entities m JOIN ob1_entities e ON e.id = m.entity_id
+       WHERE m.thought_id = ${thought}::uuid AND ${cut}
+       ORDER BY m.confidence DESC, m.entity_id ASC
+       LIMIT ${w.limit}::int`;
+    return { exists: true, trust: typeof head.trust === "string" ? head.trust : null, total: Number(head.total ?? 0), rows: rows.map(normaliseThoughtEntity) };
+  }
+
+  async findEntities(by: { id: string } | { name: string; type?: string }): Promise<EntityRecord[]> {
+    const pick = this.sql`SELECT id, entity_type, name, first_seen_at, last_seen_at FROM ob1_entities`;
+    if ("id" in by) {
+      const [id] = idList([by.id]);
+      if (id === undefined) return [];
+      return (await this.sql`${pick} WHERE id = ${id}::uuid`).map(normaliseEntityRecord);
+    }
+    // By name: 016's (entity_type, normalized_name) key read once per type, so its unique index answers each probe
+    // (no type leads the index otherwise), and merged_from by its GIN index (@>, which a GIN answers and `= ANY` is
+    // not). Per type, as the writer resolves a name (record_thought_entities, 053 to 162): the entity a human merged
+    // the name into before one whose own name it is, so a lookup finds the entity a mention of the name is written to.
+    // The listing looks a name up (PR 2, list_entities' `name`); the entity read asks by id alone since PR 1b.
+    const types = by.type === undefined ? [...MENTION_TYPES] : [by.type];
+    const rows = await this.sql`
+      WITH n AS (SELECT normalize_entity_name(${by.name}::text) AS n),
+      hit AS (
+        SELECT e.id, 1 AS rank FROM ob1_entities e, n
+         WHERE n.n IS NOT NULL AND e.entity_type = ANY(${this.sql.array(types, "TEXT")}::text[]) AND e.normalized_name = n.n
+        UNION ALL
+        SELECT e.id, 0 FROM ob1_entities e, n
+         WHERE n.n IS NOT NULL AND e.merged_from @> ARRAY[n.n] AND e.entity_type = ANY(${this.sql.array(types, "TEXT")}::text[]))
+      SELECT DISTINCT ON (e.entity_type) e.id, e.entity_type, e.name, e.first_seen_at, e.last_seen_at
+        FROM hit JOIN ob1_entities e ON e.id = hit.id
+       ORDER BY e.entity_type, hit.rank, e.id`;
+    if (rows.length === 0) return [];
+    // By name, a bare entity is none the name stands for (review pass 3), checked over the few found in a statement of
+    // their own: joined into the lookup, its estimate passed JIT's thresholds, 107 ms a lookup at a million thoughts
+    // for the first five runs of a connection, 8 without (review pass 4, run).
+    const found = rows.map((r: Record<string, unknown>) => String(r.id));
+    const keep = new Set((await this.sql`SELECT e.id::text AS id FROM ob1_entities e WHERE e.id = ANY(${this.sql.array(found, "TEXT")}::uuid[]) AND ${this.held("e.id", await this.canReadPriorities())}`)
+      .map((r: Record<string, unknown>) => String(r.id)));
+    return rows.filter((r: Record<string, unknown>) => keep.has(String(r.id))).map(normaliseEntityRecord);
+  }
+
+  async entityPage(id: string, w: EntityWindow): Promise<EntityPage> {
+    const [entity] = idList([id]);
+    if (entity === undefined) return { total: 0, thoughts: [], neighboursTotal: w.neighbours > 0 ? 0 : null, neighbours: [] };
+    const role = w.role ?? null, key = w.extractionKey ?? null, after = w.after ?? null;
+    // Each filter only where it is given: a clause naming a column the entity index lacks, even one a null parameter
+    // makes true, kept the count off an index-only scan, reading every mention's row (280 ms where the index answers
+    // in 15, for an entity on 414,390 of a million thoughts, 12-13).
+    const filters = this.sql`m.entity_id = ${entity}::uuid${role === null ? this.sql`` : this.sql` AND m.mention_role = ${role}::text`}${key === null ? this.sql`` : this.sql` AND m.extraction_key = ${key}::text`}`;
+    // Newest first, the undated first: 001's thoughts index order, `created_at DESC` (nulls first), ties by id, as
+    // list_thoughts' newest. A cursor's `at` is created_at's text, null for an undated thought.
+    const [counted] = await this.sql`SELECT count(*)::int AS total FROM thought_entities m WHERE ${filters}`;
+    const total = Number(counted?.total ?? 0);
+    const pick = this.sql`t.id, t.created_at, t.created_at::text AS at, left(t.content, ${THREAD_HEAD_CHARS}::int) AS content,
+               t.metadata->>'trust' AS trust, m.mention_role, m.confidence, m.extraction_key`;
+    // The sort: the entity's mentions by 016's thought_entities_entity_idx, joined to their thoughts and sorted. Every
+    // mention past the cursor is read, since thought_entities holds no time: an entity on 415,046 of a million
+    // thoughts took 2.2 s a page (12-13).
+    const sorted = async (): Promise<Record<string, unknown>[]> => {
+      const cut = after === null ? this.sql`TRUE`
+        : after.at === null ? this.sql`((t.created_at IS NULL AND t.id < ${after.id}::uuid) OR t.created_at IS NOT NULL)`
+          : this.sql`(t.created_at IS NOT NULL AND (t.created_at, t.id) < (${after.at}::timestamptz, ${after.id}::uuid))`;
+      // The entity's mentions read first, by its index, then their thoughts: as one join, the custom plan a prepared
+      // statement takes for its first five runs walked 001's created_at index over every thought and probed each, 0.5
+      // s for an entity on 4,000 old thoughts of a million where the sort is milliseconds (review pass 2, run).
+      return await this.sql`
+        WITH m AS MATERIALIZED (SELECT m.thought_id, m.mention_role, m.confidence, m.extraction_key FROM thought_entities m WHERE ${filters})
+        SELECT ${pick}
+          FROM m JOIN thoughts t ON t.id = m.thought_id
+         WHERE ${cut}
+         ORDER BY t.created_at DESC NULLS FIRST, t.id DESC
+         LIMIT ${w.limit}::int`;
+    };
+    // The walk, for an entity on many thoughts: the thoughts themselves newest first by 001's created_at index, a
+    // window of them at a time, each probed on 016's primary key (thought_id, entity_id) for a mention under the
+    // filters. Its cost is the thoughts walked past, about the page over the entity's share of the brain, where the
+    // sort's is every mention. Two runs, the undated and then the dated, each read by a plain index condition, as
+    // list_thoughts reads them. A window that reads fewer thoughts than it holds has reached the run's end. A page
+    // still short after ENTITY_WALK.windows full windows of a run — the entity's mentions sparse there, an older run
+    // of them — goes to the sort, so the answer is the sort's either way.
+    const walked = async (brain: number): Promise<Record<string, unknown>[] | null> => {
+      // A page's walk spends at most a budget of probes, a fifth of a probe a mention, and then hands the page to the
+      // sort: an entity whose mentions sit among old thoughts walked four empty windows before sorting anyway, 1.8 s a
+      // page at a million thoughts against the sort's 0.4 (review pass 2, run). A probe costs about what a sorted
+      // mention does — 1 to 4 µs against 2 to 6 at a million (review pass 3's logs) — so a walk past its budget costs
+      // the sort and about a fifth more. A window is sized to fill the page at the entity's share of the brain, and
+      // never past the budget.
+      const budget = budgetOf;
+      const cap = Math.min(ENTITY_WALK.maxWindow, budget, Math.max(ENTITY_WALK.minWindow, Math.ceil(8 * w.limit * Math.max(brain, 1) / Math.max(total, 1))));
+      const allowed = Math.min(ENTITY_WALK.windows, Math.max(1, Math.floor(budget / cap)));
+      let shortWindows = 0;
+      const window = async (undated: boolean, from: { at: string | null; id: string } | null, limit: number) => {
+        const bound = undated
+          ? this.sql`t0.created_at IS NULL AND (${from?.id ?? null}::uuid IS NULL OR t0.id < ${from?.id ?? null}::uuid)`
+          : from === null || from.at === null ? this.sql`t0.created_at IS NOT NULL`
+            : this.sql`t0.created_at <= ${from.at}::timestamptz AND (t0.created_at < ${from.at}::timestamptz OR t0.id < ${from.id}::uuid)`;
+        const order = undated ? this.sql`t0.id DESC` : this.sql`t0.created_at DESC, t0.id DESC`;
+        // The window's last thought, where the next starts, is read in the window's own statement: read by a second
+        // one, a thought written or deleted in the window between the two moved it by one, and a page read a thought
+        // twice or skipped one (review pass 1, run).
+        const got = await this.sql`
+          WITH win AS MATERIALIZED (SELECT t0.id, t0.created_at FROM thoughts t0 WHERE ${bound} ORDER BY ${order} LIMIT ${cap}::int)
+          SELECT s.scanned, s.last_id, s.last_at, h.* FROM (
+            SELECT (SELECT count(*)::int FROM win) AS scanned,
+                   (SELECT w.id::text FROM win w ORDER BY w.created_at ASC NULLS LAST, w.id ASC LIMIT 1) AS last_id,
+                   (SELECT w.created_at::text FROM win w ORDER BY w.created_at ASC NULLS LAST, w.id ASC LIMIT 1) AS last_at) s
+          LEFT JOIN LATERAL (
+            SELECT ${pick}
+              FROM (
+                -- Probed per thought, a correlated subquery Postgres cannot hash: as a join, the generic plan a prepared
+                -- statement takes after five runs hashed every mention of the entity (362 ms where the probe is 10,
+                -- 12-13). Ordered and cut on the window's own columns, so only the page's thoughts are read: joined
+                -- before the cut, every match's text was read, and a large window's custom plan hashed every thought
+                -- (958 ms for a window of 50,000 at a million, review pass 3).
+                SELECT win.id AS wid, p.mention_role, p.confidence, p.extraction_key
+                  FROM win CROSS JOIN LATERAL (SELECT m.mention_role, m.confidence, m.extraction_key FROM thought_entities m WHERE m.thought_id = win.id AND ${filters} LIMIT 1) p
+                 ORDER BY win.created_at DESC NULLS FIRST, win.id DESC
+                 LIMIT ${limit}::int) m
+              JOIN thoughts t ON t.id = m.wid
+             ORDER BY t.created_at DESC NULLS FIRST, t.id DESC) h ON true`;
+        const scanned = Number(got[0]?.scanned ?? 0);
+        const last = got[0]?.last_id == null ? null : { at: got[0].last_at == null ? null : String(got[0].last_at), id: String(got[0].last_id) };
+        return { rows: got.filter((r: Record<string, unknown>) => r.id != null), whole: scanned < cap, last };
+      };
+      const out: Record<string, unknown>[] = [];
+      // The runs left from the cursor: the undated first (from its id), then the dated (from its time).
+      const runs: { undated: boolean; from: { at: string | null; id: string } | null }[] =
+        after === null ? [{ undated: true, from: null }, { undated: false, from: null }]
+          : after.at === null ? [{ undated: true, from: after }, { undated: false, from: null }] : [{ undated: false, from: after }];
+      for (const run of runs) {
+        // A run walked by windows, each from the last thought the one before read, until the page is full or the run ends.
+        let from = run.from;
+        while (out.length < w.limit) {
+          const got = await window(run.undated, from, w.limit - out.length);
+          out.push(...got.rows);
+          if (got.whole) break;
+          if (out.length >= w.limit) break;
+          // Full windows that left the page short, across both runs: past the budget's the mentions are sparse here,
+          // and the sort answers.
+          if (++shortWindows >= allowed) return null;
+          // A full window always has a last thought; none would be a window read empty, the run's end.
+          if (got.last === null) break;
+          from = got.last;
+        }
+        if (out.length >= w.limit) break;
+      }
+      return out.slice(0, w.limit);
+    };
+    // The walk where it reads far fewer rows than the sort would: an entity on ENTITY_WALK.minMentions thoughts or
+    // more (under the filters) and on ENTITY_WALK.minShare of the brain (the planner's estimate of its thoughts), so a
+    // page's walk is short beside its mentions.
+    // The brain's size as the planner estimates it — reltuples scaled to the table's pages now — and, where the table
+    // holds no estimate (a freshly migrated brain, reltuples and relpages 0, or a bulk load into one, until autovacuum's
+    // first ANALYZE, about a minute; a restore's index builds set them), counted: read as none, it sent every entity,
+    // the busiest too, to the sort (review passes 3 and 4).
+    let brain = 0;
+    if (ENTITY_WALK.force === null && total >= ENTITY_WALK.minMentions) {
+      const [est] = await this.sql`
+        SELECT CASE WHEN c.reltuples > 0 AND c.relpages > 0
+                    THEN c.reltuples / c.relpages * (pg_relation_size(c.oid) / current_setting('block_size')::float8)
+                    ELSE (SELECT count(*) FROM thoughts)::float8 END AS n
+          FROM pg_class c WHERE c.oid = 'thoughts'::regclass`;
+      brain = Number(est?.n ?? 0);
+    }
+    // The walk where its budget is expected to fill the page — at the entity's share of the brain, a budget's probes
+    // meet budget × share mentions — and the sort elsewhere: chosen without the page's size, an entity on 10,000 to
+    // 22,500 of a million thoughts took the walk for a page of 100 and always handed it to the sort (review pass 3).
+    const budgetOf = Math.max(ENTITY_WALK.minWindow, Math.ceil(total * ENTITY_WALK.probesPerMention));
+    const plan = ENTITY_WALK.force ?? (total >= ENTITY_WALK.minMentions && brain > 0 && total >= ENTITY_WALK.minShare * brain
+      && budgetOf * total / brain >= w.limit ? "walk" : "sort");
+    let rows: Record<string, unknown>[];
+    try {
+      const viaWalk = plan === "walk" ? await walked(Math.max(brain, total)) : null;
+      ENTITY_WALK.lastPlan = viaWalk === null ? (plan === "walk" ? "walk then sort" : "sort") : "walk";
+      rows = viaWalk ?? await sorted();
+    } catch (e) {
+      // A cursor's time Postgres cannot read is the caller's, as the relations read's is.
+      if (!after?.at || !timeCastFailed(e)) throw e;
+      const unread = await this.sql`SELECT ${after.at}::timestamptz`.then(() => false, (p: unknown) => (timeCastFailed(p) ? true : Promise.reject(p)));
+      if (unread) throw new ListCursorRefused();
+      throw e;
+    }
+    let neighbours: EntityNeighbour[] = [], neighboursTotal: number | null = null;
+    if (w.neighbours > 0) {
+      // Both sides of 016's edges, by its from and to indexes; a symmetric relation is stored once, the lower id
+      // first, so it runs both ways from either. Support is the count of evidencing rows, one per thought (the
+      // primary key holds the thought): every thought's, a superseded one's too — a read labels, never excludes.
+      const sym = this.sql.array([...SYMMETRIC_ENTITY_RELATIONS], "TEXT");
+      const near = await this.sql`
+        WITH s AS (
+          SELECT g.to_entity_id AS other, g.relation, CASE WHEN g.relation = ANY(${sym}::text[]) THEN 'both' ELSE 'out' END AS direction, g.confidence
+            FROM ob1_entity_edges g WHERE g.from_entity_id = ${entity}::uuid
+          UNION ALL
+          SELECT g.from_entity_id, g.relation, CASE WHEN g.relation = ANY(${sym}::text[]) THEN 'both' ELSE 'in' END, g.confidence
+            FROM ob1_entity_edges g WHERE g.to_entity_id = ${entity}::uuid),
+        grouped AS (
+          SELECT other, relation, direction, count(*)::int AS support, max(confidence) AS confidence FROM s GROUP BY other, relation, direction),
+        -- The page first, then its names: joined before the limit, every group read its entity (465,000 for an entity
+        -- on 829,000 edge rows of a million thoughts, 12-13).
+        top AS (
+          SELECT grouped.*, count(*) OVER ()::int AS total FROM grouped
+           ORDER BY grouped.support DESC, grouped.other ASC, grouped.relation ASC, grouped.direction ASC
+           LIMIT ${w.neighbours}::int)
+        SELECT top.*, e.entity_type, e.name
+          FROM top JOIN ob1_entities e ON e.id = top.other
+         ORDER BY top.support DESC, top.other ASC, top.relation ASC, top.direction ASC`;
+      neighbours = near.map(normaliseEntityNeighbour).filter((n: EntityNeighbour | null): n is EntityNeighbour => n !== null);
+      neighboursTotal = near.length ? Number(near[0].total ?? 0) : 0;
+    }
+    return { total, thoughts: rows.map(normaliseEntityThought), neighboursTotal, neighbours };
+  }
+
+  /**
+   * The mentions a listing or a count reads, as a fragment that follows a condition: each filter only where it is given
+   * (an index-only count otherwise, PR 1's rule), and a source's key with migration 170's partial predicate stated
+   * beside it — the plan a prepared statement keeps for any key proves the partial index from the text, never from the
+   * parameter's value.
+   */
+  private mentionFilters(role: string | null, key: string | null) {
+    const source = key !== null && key.startsWith("source:");
+    return this.sql`${role === null ? this.sql`` : this.sql` AND m.mention_role = ${role}::text`}${key === null ? this.sql`` : this.sql` AND m.extraction_key = ${key}::text`}${source ? this.sql` AND m.extraction_key LIKE 'source:%'` : this.sql``}`;
+  }
+
+  /**
+   * Whether something holds an entity (SMD-2993 PR 2 review pass 3): a mention, an edge from or to it, a merge record,
+   * or a priority statement on it or taking its due time from it, open or closed — forget_thought's rule for a bare
+   * entity (139), which keeps every other. A bare one is a deleted thought's residue (016: a delete prunes nothing),
+   * its name no thought's any longer: the listing leaves it out, where before it no read reached it. The statements
+   * are read only where the role may (`priority`, one check a call: canReadPriorities), inline and not through 141's
+   * plpgsql test, which a walk called once an entity, 0.4 to 1.4 s a window of bare entities (review pass 4, run); the
+   * due references as one hashed set, which no index of any status answers.
+   */
+  private held(id: "win.id" | "e.id", priority: boolean) {
+    // Written out per column: the column is SQL text, never a parameter.
+    return id === "win.id"
+      ? this.sql`(EXISTS (SELECT 1 FROM thought_entities h WHERE h.entity_id = win.id)
+      OR EXISTS (SELECT 1 FROM ob1_entity_edges h WHERE h.from_entity_id = win.id)
+      OR EXISTS (SELECT 1 FROM ob1_entity_edges h WHERE h.to_entity_id = win.id)
+      OR EXISTS (SELECT 1 FROM ob1_entities h WHERE h.id = win.id AND cardinality(h.merged_from) > 0)${priority ? this.sql`
+      OR EXISTS (SELECT 1 FROM priority_assertions pa WHERE pa.item_kind = 'entity' AND pa.item_key = win.id::text)
+      OR win.id::text IN (SELECT pa.due_ref_key FROM priority_assertions pa WHERE pa.due_ref_kind = 'entity')` : this.sql``})`
+      : this.sql`(EXISTS (SELECT 1 FROM thought_entities h WHERE h.entity_id = e.id)
+      OR EXISTS (SELECT 1 FROM ob1_entity_edges h WHERE h.from_entity_id = e.id)
+      OR EXISTS (SELECT 1 FROM ob1_entity_edges h WHERE h.to_entity_id = e.id)
+      OR cardinality(e.merged_from) > 0${priority ? this.sql`
+      OR EXISTS (SELECT 1 FROM priority_assertions pa WHERE pa.item_kind = 'entity' AND pa.item_key = e.id::text)
+      OR e.id::text IN (SELECT pa.due_ref_key FROM priority_assertions pa WHERE pa.due_ref_kind = 'entity')` : this.sql``})`;
+  }
+
+  /** Whether this role may read priority_assertions (116), which held() reads where it may: false on a brain without the table. */
+  private async canReadPriorities(): Promise<boolean> {
+    const [r] = await this.sql`SELECT COALESCE(has_table_privilege(to_regclass('priority_assertions'), 'SELECT'), false) AS ok`;
+    return r?.ok === true;
+  }
+
+  async listEntities(w: EntityListWindow): Promise<EntityListPage> {
+    const role = w.role ?? null, key = w.extractionKey ?? null, after = w.after ?? null;
+    const f = this.mentionFilters(role, key);
+    const types = this.sql.array([...(w.types ?? MENTION_TYPES)], "TEXT");
+    const pick = this.sql`e.id, e.entity_type, e.name, e.first_seen_at, e.last_seen_at, e.last_seen_at::text AS at`;
+    const page = (rows: Record<string, unknown>[], next: EntityListPosition | null = null): EntityListPage => ({ rows: rows.map((r) => normaliseEntityListRow(r, w.order)), next });
+    try {
+      // The entities a name stands for (at most one a type, resolved under the type asked): each counted, kept at the
+      // minimum, in type order.
+      if (w.ids !== undefined) {
+        const ids = idList([...w.ids]);
+        if (ids.length === 0) return page([]);
+        ENTITY_LIST.lastPlan = "ids";
+        return page(await this.sql`
+          SELECT ${pick}, c.n
+            FROM ob1_entities e CROSS JOIN LATERAL (SELECT count(*)::int AS n FROM thought_entities m WHERE m.entity_id = e.id${f}) c
+           WHERE e.id = ANY(${this.sql.array(ids, "TEXT")}::uuid[]) AND c.n >= ${w.minMentions}::int
+           ORDER BY array_position(${types}::text[], e.entity_type)
+           LIMIT ${w.limit}::int`);
+      }
+      // Counted first, then the page: the most mentioned (the brain's mentions under the filters, or a source key's by
+      // migration 170's partial index), or the most recently seen of those a source's key names at least once. A count
+      // reads every mention under its filters, so these hold only the entities with one: the most mentioned order
+      // takes a minimum of 0 as 1.
+      const min = Math.max(1, w.minMentions);
+      if (w.order === "mentions") {
+        // The page of counts first, then its entities: joined before the page, every entity counted read its row (6.3 s
+        // at a million thoughts, 1.1 to 1.4 s counted first). A type is joined while counting, so only its mentions are
+        // grouped; without one, no entity is read but the page's.
+        ENTITY_LIST.lastPlan = "counted, most mentioned";
+        const typed = w.types === null ? this.sql`` : this.sql` JOIN ob1_entities x ON x.id = m.entity_id AND x.entity_type = ANY(${types}::text[])`;
+        const cut = after === null ? this.sql`TRUE` : this.sql`(c.n < ${after.n ?? 0}::int OR (c.n = ${after.n ?? 0}::int AND c.entity_id > ${after.id}::uuid))`;
+        return page(await this.sql`
+          WITH c AS (SELECT m.entity_id, count(*)::int AS n FROM thought_entities m${typed} WHERE TRUE${f} GROUP BY m.entity_id HAVING count(*) >= ${min}::int),
+          p AS (SELECT c.entity_id, c.n FROM c WHERE ${cut} ORDER BY c.n DESC, c.entity_id ASC LIMIT ${w.limit}::int)
+          SELECT ${pick}, p.n FROM p JOIN ob1_entities e ON e.id = p.entity_id ORDER BY p.n DESC, e.id ASC`);
+      }
+      if (key !== null && key.startsWith("source:") && w.minMentions >= 1) {
+        ENTITY_LIST.lastPlan = "counted, a source's key";
+        const cut = after === null ? this.sql`TRUE`
+          : this.sql`(e.last_seen_at < ${after.at}::timestamptz OR (e.last_seen_at = ${after.at}::timestamptz AND e.id < ${after.id}::uuid))`;
+        return page(await this.sql`
+          WITH c AS (SELECT m.entity_id, count(*)::int AS n FROM thought_entities m WHERE TRUE${f} GROUP BY m.entity_id HAVING count(*) >= ${min}::int)
+          SELECT ${pick}, c.n
+            FROM c JOIN ob1_entities e ON e.id = c.entity_id
+           WHERE e.entity_type = ANY(${types}::text[]) AND ${cut}
+           ORDER BY e.last_seen_at DESC, e.id DESC
+           LIMIT ${w.limit}::int`);
+      }
+      // The walk: the entities newest last_seen_at first by migration 170's (entity_type, last_seen_at DESC, id DESC)
+      // index, each type's read from its place and the types merged, a window at a time, sized and bounded a call by
+      // ENTITY_LIST, so no call reads every entity. An entity is kept when its mentions under the filters reach the
+      // minimum, counted no further than the minimum; the page's own are then counted whole.
+      ENTITY_LIST.lastPlan = "walk";
+      // A minimum of 0 asks held(), whose statements are read only where the role may: one check for the call.
+      const priority = w.minMentions === 0 ? await this.canReadPriorities() : false;
+      const window = async (from: EntityListPosition | null, size: number, need: number) => {
+        // The place as one row comparison, which the index (both its columns descending) reads as its condition: an OR
+        // on the id was filtered row by row, so a cursor deep in a group of entities sharing one sighting (a writer
+        // stamps all its entities with one time) read the group up to it (review pass 1, run: 22 ms a page 240,000
+        // deep, 0.1 ms).
+        const cut = from === null ? this.sql`TRUE` : this.sql`(x.last_seen_at, x.id) < (${from.at}::timestamptz, ${from.id}::uuid)`;
+        // Each type read from its own run of the index, then merged: the index leads with the type, so a read of
+        // several types by `= ANY` would sort every entity of them.
+        const branches = [...(w.types ?? MENTION_TYPES)].map((t) => this.sql`(SELECT x.id, x.last_seen_at FROM ob1_entities x WHERE x.entity_type = ${t}::text AND ${cut} ORDER BY x.last_seen_at DESC, x.id DESC LIMIT ${size}::int)`)
+          .reduce((a, b) => this.sql`${a} UNION ALL ${b}`);
+        // The window's last entity, where the next starts, read in the window's own statement (PR 1's rule: read by a
+        // second one, an entity seen again between the two moved it, and a page skipped one).
+        const got = await this.sql`
+          WITH win AS MATERIALIZED (SELECT u.id, u.last_seen_at FROM (${branches}) u ORDER BY u.last_seen_at DESC, u.id DESC LIMIT ${size}::int),
+          hit AS (
+            SELECT win.id, win.last_seen_at FROM win
+             WHERE (SELECT count(*) FROM (SELECT 1 FROM thought_entities m WHERE m.entity_id = win.id${f} LIMIT ${w.minMentions}::int) k) >= ${w.minMentions}::int${w.minMentions === 0 ? this.sql` AND ${this.held("win.id", priority)}` : this.sql``}
+             ORDER BY win.last_seen_at DESC, win.id DESC LIMIT ${need}::int)
+          SELECT s.scanned, s.last_id, s.last_at, h.* FROM (
+            SELECT (SELECT count(*)::int FROM win) AS scanned,
+                   (SELECT v.id::text FROM win v ORDER BY v.last_seen_at ASC, v.id ASC LIMIT 1) AS last_id,
+                   (SELECT v.last_seen_at::text FROM win v ORDER BY v.last_seen_at ASC, v.id ASC LIMIT 1) AS last_at) s
+          LEFT JOIN LATERAL (
+            SELECT ${pick}, (SELECT count(*)::int FROM thought_entities m WHERE m.entity_id = hit.id${f}) AS n
+              FROM hit JOIN ob1_entities e ON e.id = hit.id
+             ORDER BY hit.last_seen_at DESC, hit.id DESC) h ON true`;
+        const scanned = Number(got[0]?.scanned ?? 0);
+        const last: EntityListPosition | null = got[0]?.last_id == null ? null : { at: String(got[0].last_at), n: null, id: String(got[0].last_id) };
+        return { rows: got.filter((r: Record<string, unknown>) => r.id != null), whole: scanned < size, last };
+      };
+      const out: Record<string, unknown>[] = [];
+      let from = after, size = Math.min(ENTITY_LIST.maxWindow, Math.max(ENTITY_LIST.firstWindow, 4 * w.limit));
+      for (let i = 0; i < ENTITY_LIST.windows; i++) {
+        const got = await window(from, size, w.limit - out.length);
+        out.push(...got.rows);
+        // A full page, or the last entity read: nothing to say about where the walk stopped.
+        if (out.length >= w.limit || got.whole || got.last === null) return page(out);
+        from = got.last;
+        size = Math.min(ENTITY_LIST.maxWindow, size * 4);
+      }
+      return page(out, from);
+    } catch (e) {
+      // A cursor's time Postgres cannot read is the caller's, as the entity read's is.
+      if (!after?.at || !timeCastFailed(e)) throw e;
+      const unread = await this.sql`SELECT ${after.at}::timestamptz`.then(() => false, (p: unknown) => (timeCastFailed(p) ? true : Promise.reject(p)));
+      if (unread) throw new ListCursorRefused();
+      throw e;
+    }
+  }
+
+  async entityCounts(c: { types: readonly string[] | null; role?: string; extractionKey?: string }): Promise<EntityCounts> {
+    const asked = [...(c.types ?? MENTION_TYPES)];
+    const types = this.sql.array(asked, "TEXT");
+    const f = this.mentionFilters(c.role ?? null, c.extractionKey ?? null);
+    const typed = c.types === null ? this.sql`` : this.sql` JOIN ob1_entities e ON e.id = m.entity_id AND e.entity_type = ANY(${types}::text[])`;
+    // The three counts as one statement, so one snapshot: read as three, an entity and its mention landing between them
+    // counted it mentioned and not among the entities (review pass 1); read in a REPEATABLE READ transaction, a
+    // connection lost mid-count left the transaction's promises rejected with no one to catch them (review pass 2, run).
+    // - `e`: every entity of each type, mentioned or not (migration 170's index leads with the type).
+    // - `t`: by type, each entity's mentions under the filters counted first (a source's key by migration 170's partial
+    //   index, any other by 016's entity index), then joined to its type; an entity has one type, so the lines add up
+    //   to the whole, the types asked read from them. One pass grouping by entity, role and type with distinct counts
+    //   took 15 s at a million thoughts.
+    // - `r`: by role, the mentions alone where every type is asked (no entity read), joined to the type where one is;
+    //   no count of the entities in each role, which sorted every mention (8.5 s of 13.8 at a million thoughts).
+    const rows = await this.sql`
+      SELECT 'e' AS k, entity_type AS type, NULL::text AS role, count(*)::bigint AS n, NULL::bigint AS mentions
+        FROM ob1_entities WHERE entity_type = ANY(${types}::text[]) GROUP BY entity_type
+      UNION ALL
+      SELECT 't', e.entity_type, NULL, count(*)::bigint, sum(c.n)::bigint
+        FROM (SELECT m.entity_id, count(*)::bigint AS n FROM thought_entities m WHERE TRUE${f} GROUP BY m.entity_id) c
+        JOIN ob1_entities e ON e.id = c.entity_id
+       GROUP BY e.entity_type
+      UNION ALL
+      SELECT 'r', NULL, m.mention_role, count(*)::bigint, NULL
+        FROM thought_entities m${typed} WHERE TRUE${f} GROUP BY m.mention_role`;
+    const num = (v: unknown) => Number(v ?? 0);
+    const of = (k: string) => rows.filter((r: Record<string, unknown>) => r.k === k);
+    const entities = new Map<string, number>(of("e").map((r: Record<string, unknown>) => [String(r.type), num(r.n)] as const));
+    const byType = new Map<string, Record<string, unknown>>(of("t").map((r: Record<string, unknown>) => [String(r.type), r] as const));
+    const lines = asked.map((type) => ({ type, entities: entities.get(type) ?? 0, mentioned: num(byType.get(type)?.n), mentions: num(byType.get(type)?.mentions) }));
+    const roleOrder = (r: string | null) => (r === null ? MENTION_ROLES.length : MENTION_ROLES.indexOf(r as (typeof MENTION_ROLES)[number]));
+    return {
+      types: lines,
+      roles: of("r").map((r: Record<string, unknown>) => ({ role: textOrNull(r.role), mentions: num(r.n) }))
+        .sort((a: { role: string | null }, b: { role: string | null }) => roleOrder(a.role) - roleOrder(b.role)),
+      total: lines.reduce((t, l) => ({ entities: t.entities + l.entities, mentioned: t.mentioned + l.mentioned, mentions: t.mentions + l.mentions }), { entities: 0, mentioned: 0, mentions: 0 }),
+    };
+  }
+
+  async entityPath(from: string, to: string, maxHops: number): Promise<EntityPath> {
+    const [a] = idList([from]), [b] = idList([to]);
+    const ends = idList([a ?? "", b ?? ""]);
+    // One snapshot for the whole read, the ends, each step's count and neighbours and the path's names (review pass 5,
+    // the maintainer's choice from a reader's prototype): a write while it runs is not seen, so each count is the rows its
+    // side's read returns, the budget holds without a limit on the read, and the entities of a path found are there when
+    // their names are read — no retry, no outcome for a graph that moved. A lost connection rejects the call alone.
+    return await this.sql.begin("isolation level repeatable read read only", async (tx) => {
+      const q = tx as unknown as typeof this.sql;
+      const records = async (ids: string[]) => new Map<string, EntityRecord>((await q`SELECT id, entity_type, name, first_seen_at, last_seen_at FROM ob1_entities WHERE id = ANY(${this.sql.array(ids, "TEXT")}::uuid[])`)
+        .map((r: Record<string, unknown>) => [String(r.id), normaliseEntityRecord(r)] as const));
+      const known = await records(ends);
+      const missing = [from, to].filter((x, i) => { const id = [a, b][i]; return id === undefined || !known.has(id); });
+      if (missing.length || a === undefined || b === undefined) return { outcome: "none", entities: [], links: [], read: 0, missing, capReached: null };
+      if (a === b) return { outcome: "found", entities: [known.get(a)!], links: [], read: 0, missing: [], capReached: null };
+      const found = await this.pathSearch(q, a, b, maxHops);
+      if (found.nodes === null) return { outcome: found.outcome, entities: [], links: [], read: found.read, missing: [], capReached: found.capReached };
+      const names = await records(found.nodes);
+      return { outcome: "found", entities: found.nodes.map((n) => names.get(n)!), links: found.links, read: found.read, missing: [], capReached: null };
+    }) as EntityPath;
+  }
+
+  /**
+   * The bounded path's search: breadth-first from both ends over 016's edges, either way round. Each step expands the
+   * side whose frontier has fewer edge rows, each side counted from the from- and to-indexes no further than the rows
+   * left — a hub is one entity and hundreds of thousands of rows, so the frontier's size alone expanded the hub first and
+   * spent the budget there (measured) — and stops as the two meet, at `maxHops` (`capReached`), as a side has no entity
+   * left to expand (no path at any length), or as its next step would read past the budget. `read` counts the rows of
+   * the frontiers it expanded. Each hop's link is made from the rows its expanded end's step read (review pass 5: a
+   * statement after the search read them again).
+   */
+  private async pathSearch(q: typeof this.sql, a: string, b: string, maxHops: number): Promise<{ nodes: string[] | null; links: EntityPathLink[]; outcome: "none" | "bound"; read: number; capReached: boolean | null }> {
+    type Row = { via: string; other: string; relation: string; dir: "out" | "in"; confidence: string };
+    const parents = [new Map<string, string | null>([[a, null]]), new Map<string, string | null>([[b, null]])];
+    // Each entity a side reached, the rows between it and its parent, either way round: read when its parent expanded,
+    // whose every row the search read, so a hop's link is read from them.
+    const hopRows = [new Map<string, Row[]>(), new Map<string, Row[]>()];
+    const sym = new Set<string>(SYMMETRIC_ENTITY_RELATIONS);
+    // A hop's link, from its first entity's side: `turned` when that entity is the rows' `other` end (a hop on the `to`
+    // side).
+    const linkOf = (rows: Row[], turned: boolean): EntityPathLink => {
+      const by = new Map<string, EntityPathLink>();
+      for (const r of rows) {
+        const direction = sym.has(r.relation) ? "both" : (r.dir === "out") !== turned ? "out" : "in";
+        const k = `${r.relation} ${direction}`, l = by.get(k), c = Number(r.confidence);
+        by.set(k, l ? { ...l, support: l.support + 1, confidence: Math.max(l.confidence, c) } : { relation: r.relation, direction, support: 1, confidence: c });
+      }
+      return [...by.values()].sort((x, y) => y.support - x.support || (x.relation < y.relation ? -1 : x.relation > y.relation ? 1 : 0) || (x.direction < y.direction ? -1 : x.direction > y.direction ? 1 : 0))[0];
+    };
+    const fronts = [[a], [b]], depth = [0, 0];
+    let read = 0;
+    const rows = async (front: string[], limit: number) => Number((await q`
+      SELECT (SELECT count(*) FROM (SELECT 1 FROM ob1_entity_edges g WHERE g.from_entity_id = ANY(${this.sql.array(front, "TEXT")}::uuid[]) LIMIT ${limit + 1}::int) x)
+           + (SELECT count(*) FROM (SELECT 1 FROM ob1_entity_edges g WHERE g.to_entity_id = ANY(${this.sql.array(front, "TEXT")}::uuid[]) LIMIT ${limit + 1}::int) y) AS n`)[0]?.n ?? 0);
+    const walk = (side: number, from: string) => {
+      const out: string[] = [];
+      for (let at: string | null = from; at !== null; at = parents[side].get(at) ?? null) out.push(at);
+      return out;
+    };
+    // Each side's count is kept until that side expands: the other's frontier is the same, and a count already past
+    // the rows left is past them still (review pass 1: both were counted every step).
+    const costs: (number | null)[] = [null, null];
+    while (depth[0] + depth[1] < maxHops && fronts[0].length && fronts[1].length) {
+      const left = ENTITY_PATH.budget - read;
+      for (const k of [0, 1]) if (costs[k] === null) costs[k] = await rows(fronts[k], left);
+      if (Math.min(costs[0]!, costs[1]!) > left) return { nodes: null, links: [], outcome: "bound", read, capReached: null };
+      const side = costs[0]! <= costs[1]! ? 0 : 1;
+      if (ENTITY_PATH.beforeExpand) await ENTITY_PATH.beforeExpand(fronts[side]);
+      // Its neighbours either way round, a row an edge: in the snapshot, the rows its count saw, within the rows left. The
+      // order sets each neighbour's parent, the first entity by id that reaches it; a repeat is passed over below.
+      const next = await q`
+        SELECT x.via, x.other, x.relation, x.dir, x.confidence::text AS confidence FROM (
+          SELECT g.from_entity_id::text AS via, g.to_entity_id::text AS other, g.relation, 'out' AS dir, g.confidence FROM ob1_entity_edges g WHERE g.from_entity_id = ANY(${this.sql.array(fronts[side], "TEXT")}::uuid[])
+          UNION ALL
+          SELECT g.to_entity_id::text, g.from_entity_id::text, g.relation, 'in', g.confidence FROM ob1_entity_edges g WHERE g.to_entity_id = ANY(${this.sql.array(fronts[side], "TEXT")}::uuid[])) x
+         ORDER BY x.other, x.via`;
+      read += next.length;
+      costs[side] = null;
+      depth[side]++;
+      const frontier: string[] = [];
+      for (const r of next as Row[]) {
+        if (!parents[side].has(r.other)) {
+          parents[side].set(r.other, r.via);
+          frontier.push(r.other);
+        }
+        if (parents[side].get(r.other) === r.via) hopRows[side].set(r.other, [...(hopRows[side].get(r.other) ?? []), r]);
+      }
+      // Met: the first entity reached, in the read's order, that the other side holds. The path runs from a through it
+      // to b; each hop's rows were read when the end nearer its own side's root expanded.
+      const met = frontier.find((n) => parents[1 - side].has(n));
+      if (met !== undefined) {
+        const towardA = walk(0, met).reverse(), towardB = walk(1, met);
+        const nodes = [...towardA, ...towardB.slice(1)], meet = towardA.length - 1;
+        const links = nodes.slice(0, -1).map((n, i) => (i < meet ? linkOf(hopRows[0].get(nodes[i + 1])!, false) : linkOf(hopRows[1].get(n)!, true)));
+        return { nodes, links, outcome: "none", read, capReached: null };
+      }
+      fronts[side] = frontier;
+    }
+    // Both sides with entities still to expand: the hop cap ended it. A side with none: every entity its end reaches
+    // was searched, so no path stands at any length (review pass 2: a nudge to a larger cap followed either).
+    return { nodes: null, links: [], outcome: "none", read, capReached: fronts[0].length > 0 && fronts[1].length > 0 };
   }
 
   /**
@@ -1892,9 +3407,9 @@ export class SqlStore implements ThoughtStore {
 
   /**
    * A plugin's transaction (SMD-2310), on a connection logged in as the
-   * plugin's own login role (db/config.mjs's pluginIdents, SMD-2756), then
-   * SET LOCAL ROLE to the plugin's role with its schema first on the path, as
-   * the migrator made them: its tables are named bare, and the core's are
+   * plugin's own login role (db/plugin-logins.mjs's pluginIdents, SMD-2756),
+   * then SET LOCAL ROLE to the plugin's role with its schema first on the path,
+   * as the migrator made them: its tables are named bare, and the core's are
    * Postgres's to refuse. SQL that undoes the role lands on the login role,
    * which holds nothing on the core either, and may SET ROLE to its own
    * plugin's role alone, so no other plugin's tables — the boundary is

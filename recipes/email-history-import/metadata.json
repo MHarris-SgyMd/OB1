@@ -6,16 +6,16 @@
     "name": "Matt Hallett",
     "github": "matthallett"
   },
-  "version": "1.0.0",
+  "version": "1.1.0",
   "requires": {
     "open_brain": true,
     "services": ["Gmail API"],
-    "tools": ["Bun 1.4+"]
+    "tools": ["Bun 1.4+, run from a checkout of the repository"]
   },
   "tags": ["email", "gmail", "import", "history"],
   "connectors": ["gmail"],
   "difficulty": "intermediate",
   "estimated_time": "30 minutes",
   "created": "2026-03-10",
-  "updated": "2026-03-10"
+  "updated": "2026-12-03"
 }

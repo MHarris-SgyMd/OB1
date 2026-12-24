@@ -8,6 +8,7 @@
 
 import { ProviderError, providerCall, providerDown, type EmbedConfig } from "../embed.ts";
 import { hostOf, termMatches, type EgressSubject } from "../egress.ts";
+import { isRecord } from "../is-record.ts";
 
 /** The bounds on one call's input: each text, and the answer's tokens. */
 export const MODEL_LIMITS = { text: 100_000, maxTokens: 8_192 } as const;
@@ -77,7 +78,7 @@ function jsonObjectOf(text: string): Record<string, unknown> | null {
   const bare = text.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "").trim();
   try {
     const v: unknown = JSON.parse(bare);
-    return v !== null && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+    return isRecord(v) ? v : null;
   } catch {
     return null;
   }

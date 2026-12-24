@@ -18,11 +18,11 @@
  * `x;drop …;--` into the remedy an operator runs.
  *
  * The parse is Postgres's SplitIdentifierString, `searchPathSchemas`, which
- * lives in db/config.mjs so the migrator's image — db/ files alone — reads a
- * path the same way (SMD-2247); it is re-exported here for preflight.
+ * lives in db/plan-config.mjs so the migrator's image — db/ files alone —
+ * reads a path the same way (SMD-2247); it is re-exported here for preflight.
  */
 
-export { searchPathSchemas } from "../db/config.mjs";
+export { searchPathSchemas } from "../db/plan-config.mjs";
 
 /** An identifier, always double-quoted: valid for any name, `$user` among them, which a search_path needs quoted. */
 export const quoteIdent = (name: string) => `"${name.replaceAll('"', '""')}"`;

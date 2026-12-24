@@ -33,10 +33,12 @@
  *      Work item 2/3).
  *
  * Run (read-only) from a one-off container on the brain's networks (Postgres on
- * `data`, the model on `egress`):
- *   podman run --rm --network open-brain_data --network open-brain_egress --env-file deploy/.env \
+ * `data`, the model on `egress`), <project>_data and <project>_egress
+ * (open-brain_data and open-brain_egress for the default project):
+ *   podman run --rm --network <project>_data --network <project>_egress --env-file deploy/.env \
  *     -e OB1_LLM_LOCAL=1 -e OB1_LLM_BASE_URL=http://host.containers.internal:11434/v1 \
  *     -e OB1_METADATA_MODEL=qwen2.5:7b -e OB1_EMBEDDING_MODEL=qwen3-embedding:4b \
+ *     -e BUN_OPTIONS=--no-install \
  *     -v <worktree>:/repo -w /repo oven/bun:1.4.3-alpine \
  *     sh -c 'export DATABASE_URL="postgres://postgres:${POSTGRES_PASSWORD}@postgres:5432/openbrain"; bun evals/eval-reference-windows.ts'
  */
@@ -46,6 +48,7 @@ import { extractEntities, windowingFor, boundedWindows, type ExtractWindowObserv
 import { chunkContent, type Chunk } from "../server-portable/chunk.ts";
 import { normalizeEntityName } from "../server-portable/entity-gate.ts";
 import { readFileSync } from "node:fs";
+import type { LongdocGrades } from "./lib.ts";
 
 const URL_ = process.env.DATABASE_URL;
 if (!URL_) { console.error("DATABASE_URL required (built inside the container from $POSTGRES_PASSWORD)."); process.exit(2); }
@@ -205,8 +208,7 @@ async function budgetArms(diag: Paper[]) {
 
 async function bibliographyOnCorpus() {
   console.log(`\n══ C. Bibliography skip over the SMD-1961 long-doc corpus (candidate 2, no model) ══\n`);
-  const gold = JSON.parse(readFileSync(new URL("./fixtures/longdoc-grades.json", import.meta.url), "utf8")) as
-    { mentions: { thought: string; entity: string; valid: 0 | 1; type: number }[] };
+  const gold = JSON.parse(readFileSync(new URL("./fixtures/longdoc-grades.json", import.meta.url), "utf8")) as LongdocGrades;
   const thoughtIds = [...new Set(gold.mentions.map((m) => m.thought))];
   const entityIds = [...new Set(gold.mentions.map((m) => m.entity))];
   const contents = await contentOf(thoughtIds);

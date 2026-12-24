@@ -9,10 +9,10 @@
 
 import { Hono, type Context } from "hono";
 import { z } from "zod";
-import { authenticate, canRead, CLIENT_SCOPES, queryOf, type AuthConfig, type Principal } from "../auth.ts";
+import { authenticate, bearerOf, canRead, CLIENT_SCOPES, hashKey, headerKeys, isClientScope, parseKeyRecords, queryOf, type AuthConfig, type Principal } from "../auth.ts";
 import type { AgentOutcome } from "../agents.ts";
 import { HEALTH_DEADLINE_MS, SPECS, type Core } from "../core/index.ts";
-import { failure, refusalValue, type Refusal } from "../core/refusal.ts";
+import { failure, refusalValue, RETRY_AFTER_SECONDS, type Refusal } from "../core/refusal.ts";
 import { mayCall, scopeOf, unlocks, visibleToolNames, type ToolName } from "../tools.ts";
 import { JWT_SHAPE, UNREACHABLE_RETRY_AFTER_SECONDS } from "../oauth-edge.ts";
 import type { TokenCheck } from "../oauth-token.ts";
@@ -23,7 +23,8 @@ import { honoPath, pathFields, readsQuery, REFUSAL_STATUS, ROUTES, type CallOpti
 
 export { REFUSAL_STATUS } from "./routes.ts";
 import { openApiDocument } from "./openapi.ts";
-import { beginRequest, endsWithStream, knowTools, logRequest, outcomeOf, requestLine, traceOf, withToolSpan, type RequestRecord } from "../telemetry.ts";
+import { beginRequest, endsWithStream, knowTools, logRequest, outcomeOf, requestLine, toolOutcome, traceOf, withToolSpan, type RequestRecord } from "../telemetry.ts";
+import { isRecord } from "../is-record.ts";
 
 /** The codes the REST core answers on its own, before or around an operation. */
 export type TransportCode = "UNAUTHORIZED" | "REVOKED" | "BUSY" | "FORBIDDEN" | "REFUSED_INPUT" | "NO_ROUTE" | "METHOD_NOT_ALLOWED" | "FAILED" | "STORE_UNAVAILABLE";
@@ -42,6 +43,17 @@ export interface RestDeps {
   tokens?(): TokenCheck | null;
   /** The agent registry's answer for a key: its stable id, a revocation, or busy (agents.ts). */
   resolve(principal: Principal): Promise<AgentOutcome>;
+  /**
+   * Which of these key digests the agent registry has revoked, read fresh and nothing written (agents.ts's `revoked`,
+   * SMD-4493); a throw is a registry that could not be read. Absent, the route that asks it answers that it cannot.
+   */
+  revoked?(keyHashes: readonly string[]): Promise<string[]>;
+  /**
+   * The latest order an operator made to end each of these names' listen streams, for the names that have one (the
+   * store's `latestListenOrders`, migration 160; SMD-4493 PR 3a); a throw is orders that could not be read. Absent,
+   * the route that asks it answers with no order.
+   */
+  orders?(names: readonly string[]): Promise<{ name: string; id: string; orderedAt: string; ageSeconds: number }[]>;
   /** Wraps a detached run (a job), so the stop waits for it. */
   track: CallOptions["track"];
   /** Where the one line per request goes (telemetry.ts's requestLine); telemetry.ts's request log unless a suite listens. */
@@ -56,6 +68,38 @@ export interface RestDeps {
    * holds no free text (telemetry.ts); that line still says the 500 and FAILED.
    */
   faultLog?: (line: string) => void;
+}
+
+/** The most callers one question of their standing may name (SMD-4493): the MCP server's own bound on the streams it holds. */
+export const STANDING_CALLERS_MAX = 256;
+/**
+ * The most that question's body may be, past which it is refused (413) unread: 1 MiB, some four thousand bytes a pair.
+ * A name has no bound of its own here, since a key's has none in the key list: one caller with a long name must not
+ * turn every question that names it into a refusal, which answers for no caller.
+ */
+const STANDING_BODY_LIMIT = 1024 * 1024;
+/** A fault's first line for a log line, 200 characters at the most: of anything thrown, one whose words cannot be read among them. */
+function faultWords(err: unknown): string {
+  try {
+    return String((err as Error)?.message ?? err).split("\n")[0].slice(0, 200);
+  } catch {
+    return "a fault whose words could not be read";
+  }
+}
+
+/** The question: each caller by its name and the digest `whoami` gave for it. */
+const STANDING_INPUT = z.object({
+  callers: z.array(z.object({ name: z.string().min(1), digest: z.string().regex(/^[0-9a-f]{64}$/, "not 64 lower-case hex digits") }).strict()).max(STANDING_CALLERS_MAX),
+}).strict();
+
+/**
+ * The digests of the keys a caller may present, as the key list holds them now: each listed key of a caller's scope,
+ * and the old single key's. A service's key (a forwarder's, a run key, the coordinator's) is no caller's.
+ */
+function callerDigests(cfg: AuthConfig): Set<string> {
+  const digests = new Set(cfg.MCP_ACCESS_KEYS ? parseKeyRecords(cfg.MCP_ACCESS_KEYS).keys.filter((k) => isClientScope(k.scope)).map((k) => k.sha256) : []);
+  if (cfg.MCP_ACCESS_KEY) digests.add(hashKey(cfg.MCP_ACCESS_KEY));
+  return digests;
 }
 
 /** The most a webhook delivery's body may be: 1 MiB, past which it is refused (413) before a handler reads it. */
@@ -93,7 +137,10 @@ function traced<O extends { ok: boolean }>(tool: string, faultCode: string, call
   return withToolSpan(tool, async (span) => {
     try {
       const outcome = await call();
-      span.end(outcome.ok ? "ok" : "refused", (outcome as { refusal?: { code?: string } }).refusal?.code);
+      // A refusal whose code is a fault's (the brain's own embedding provider failing, SMD-2892) ends as an error, as
+      // the request line and the MCP server's tool span count it (review pass 2).
+      const code = (outcome as { refusal?: { code?: string } }).refusal?.code;
+      span.end(toolOutcome(outcome.ok, code), code);
       return outcome;
     } catch (err) {
       span.fault(err);
@@ -106,33 +153,32 @@ function traced<O extends { ok: boolean }>(tool: string, faultCode: string, call
 /** The transport's refusals of a caller's key: none or a wrong one, a revoked one, the registry busy, a scope that lacks the route. */
 const KEY_REFUSALS: ReadonlySet<string> = new Set(["UNAUTHORIZED", "REVOKED", "BUSY", "FORBIDDEN"]);
 
-/** How long a caller told to retry is told to wait: the busy registry (agents.ts), and every refusal or fault answered 503. */
-const RETRY_AFTER_SECONDS = 2;
+/** The `Retry-After` header for each 503 marked retryable, set to core/refusal.ts's RETRY_AFTER_SECONDS, whose docblock lists those 503s. */
 const RETRY_AFTER = { "Retry-After": String(RETRY_AFTER_SECONDS) };
 
-/** The value of an `Authorization: Bearer` header, or undefined. */
-const bearerOf = (req: Request): string | undefined => req.headers.get("authorization")?.match(/^Bearer\s+(\S+)\s*$/i)?.[1];
-
-/**
- * The keys a request presents, from its headers alone: `x-brain-key`,
- * `x-access-key` or `Authorization: Bearer`. Never `?key=` — the MCP server
- * keeps that form for URL-only connectors; here nothing needs it, and a key in
- * a URL reaches access logs and history.
- */
-export function headerKeys(req: Request): string[] {
-  const forms = [req.headers.get("x-brain-key"), req.headers.get("x-access-key"), bearerOf(req)];
-  return [...new Set(forms.filter((k): k is string => Boolean(k)))];
-}
+/** The REST core reads keys from headers alone (auth.ts headerKeys). Re-exported for test-rest. */
+export { headerKeys };
 
 /**
  * The forwarder slot (SMD-2284, the ADR's decision 7): when the MCP server
  * forwards a client's key, it sends its own key here, and the REST core records
  * it as who carried the request (`act`). Only a forward-scope key is taken — a
- * key that grants nothing (auth.ts) — so a client holding two keys cannot stamp
+ * key that is no caller's (auth.ts) — so a client holding two keys cannot stamp
  * one as the other's carrier. Its own header, apart from the caller's three, so
  * a forwarder is never read as a caller and a caller's key never as a forwarder.
  */
 export const FORWARDER_HEADER = "x-brain-forwarder";
+
+/**
+ * A run's id, as n8n presents it beside its plugin's `run` key (docs/brain-coordinator.md, "Identity"), and the
+ * route of the fetch of a run's input (its decisions' row 15). Neither is read or served yet: SMD-5501 builds both,
+ * here, through these two names. Both are inside the stack only (row 16), so every public route to the REST core
+ * deletes the header, and none reaches the path: the /api overlay and the edge leave it out, and the /hooks overlay
+ * keeps its own prefix (SMD-5497). Checks 28, 28c and 36 read both names from this file and hold the tables to them,
+ * so renaming the header or moving the route moves the tables too.
+ */
+export const RUN_HEADER = "x-brain-run";
+export const RUN_INPUT_PATH = "/v1/run-input";
 
 /**
  * Each field's JSON-schema type, for reading it from a query string: "number", "integer", "boolean", "array", "object",
@@ -205,7 +251,7 @@ const issuesOf = (error: z.ZodError) => error.issues.map((i) => ({ path: i.path.
  */
 const ROUTE_METHODS: [RegExp, Method | "GET"][] = [
   ...Object.values(ROUTES).map((r) => [new RegExp(`^${r.path.replace(/\{[a-z_]+\}/g, "[^/]+")}$`), r.method] as [RegExp, Method]),
-  [/^\/v1\/whoami$/, "GET"], [/^\/v1\/plugins$/, "GET"], [/^\/v1\/jobs\/[^/]+\/stream$/, "GET"], [/^\/health$/, "GET"], [/^\/openapi\.json$/, "GET"],
+  [/^\/v1\/whoami$/, "GET"], [/^\/v1\/callers\/standing$/, "POST"], [/^\/v1\/plugins$/, "GET"], [/^\/v1\/jobs\/[^/]+\/stream$/, "GET"], [/^\/health$/, "GET"], [/^\/openapi\.json$/, "GET"],
 ];
 const allowedOn = (path: string, plugins: readonly [RegExp, Method][]): string[] => {
   const methods = new Set<string>([...ROUTE_METHODS, ...plugins].filter(([re]) => re.test(path)).map(([, m]) => m));
@@ -223,6 +269,15 @@ export function createRestApp(deps: RestDeps): Hono<RestEnv> {
   const app = new Hono<RestEnv>();
   const write = (r: RequestRecord) => (deps.log ? deps.log(requestLine(r)) : logRequest(r));
   const faultLog = deps.faultLog ?? ((line: string) => console.error(line));
+  /** Whether the standing route's read of the orders last failed: its line is written as that begins and as it ends, not at every pass of every MCP server. */
+  let ordersUnread = false;
+  /**
+   * `ordersBegun` counts the reads of the orders begun; `ordersHeard` is the latest begun of those whose end set
+   * `ordersUnread`. Several MCP servers ask at once, and a read begun before another may end after it: such a straggler
+   * says nothing of now, and neither ends an outage that lasts nor begins one that is over (review pass 4).
+   */
+  let ordersBegun = 0;
+  let ordersHeard = 0;
 
   // The enabled plugins' operations (SMD-2310), read at the first request that
   // needs them — the environment is seeded by then — and the document with
@@ -504,7 +559,11 @@ export function createRestApp(deps: RestDeps): Hono<RestEnv> {
     });
   });
 
-  // Who is calling: the key's name, its scope, its stable agent id, the
+  // Who is calling: the key's name, its scope, its digest (what the agent
+  // registry knows the caller by: the key's SHA-256, or of a token caller a
+  // digest of its issuer, subject and client, which a new token keeps; no
+  // credential, and what the MCP server keeps with a listen stream to ask
+  // of its caller's standing, SMD-4493), its stable agent id, the
   // operations it may call, and — forwarded — who carried it (`act`): what the
   // MCP server's tools/list and the GUI's sign-in read once SMD-2287 and
   // SMD-2280 are clients.
@@ -513,7 +572,136 @@ export function createRestApp(deps: RestDeps): Hono<RestEnv> {
     if (named) named.route = c.req.routePath;
     const p = await caller(c);
     if (p instanceof Response) return p;
-    return c.json({ name: p.name, scope: p.scope, ...(p.agentId ? { agentId: p.agentId } : {}), operations: [...visibleToolNames(p), ...pluginRoutes().filter((r) => unlocks(p, r.op.scope)).map((r) => r.op.tool)].sort(), ...(p.act ? { act: p.act } : {}) });
+    return c.json({ name: p.name, scope: p.scope, digest: p.keyHash, ...(p.agentId ? { agentId: p.agentId } : {}), operations: [...visibleToolNames(p), ...pluginRoutes().filter((r) => unlocks(p, r.op.scope)).map((r) => r.op.tool)].sort(), ...(p.act ? { act: p.act } : {}) });
+  });
+
+  // Whether callers still stand (SMD-4493, docs/mcp-listen-streams.md): the
+  // MCP server's question of the callers whose listen streams it holds, each
+  // by its name and the digest whoami gave. Made by hand, as whoami is, and no
+  // operation of the manifest. It is asked under the forwarder's own key, in
+  // the forwarder's slot, with no caller's credential beside it: so no
+  // caller's scope reaches it, and where the REST core is published the proxy,
+  // which deletes that header, leaves it unreachable. No caller asked of is
+  // registered, renamed or stamped: of them it reads, and writes nothing. The
+  // forwarder itself is looked up as on any request it carries, which registers
+  // it at first sight and stamps it when its last use is five minutes old.
+  //   revoked  the registry has revoked the digest
+  //   unknown  a key caller's digest that the key list no longer holds: its
+  //            line gone, or the key rotated. Never said of a token caller
+  //            (`oauth:…`), which is in no key list
+  //   stands   every other: a renamed caller, one whose scope changed, and one
+  //            the registry has no row for among them
+  // Every pair is answered, or none: any answer but the 200 answers for no
+  // caller, and the asker ends nothing on it. A registry that cannot be read
+  // is a 503: the read's (STORE_UNAVAILABLE; a held table ends it at its cap),
+  // or the forwarder's own lookup's where that met the fault first, as it does
+  // when the forwarder's answer is not cached (BUSY, `credential: "forwarder"`,
+  // after its retries, some two seconds). A name is taken on the asker's word:
+  // one that begins `oauth:` is answered as a token caller's.
+  //   Each pair also carries `order` where an operator has ordered that name's
+  // listen streams ended (decision 4, migration 160): the name's latest order,
+  // its `id`, when it was made (`at`) and how long ago that was as its row was
+  // read (`ageSeconds`), both by the database's clock, so the asker need
+  // compare no clock of its own with it. The MCP server ends that name's
+  // streams once for each id, those opened before it. The orders are read
+  // after the revocations and are never this answer's failure: where they
+  // cannot be read (a database before 160, a role without the grant, a held
+  // table, a read past its second) every pair is answered with its standing
+  // and no order, the answer says so (`ordersRead: false`; true says every
+  // order on a name asked of is in the answer), and one line here says so as
+  // that begins and one as it ends, by the read begun last where several
+  // overlap. So an order made meanwhile waits for a pass that can read it,
+  // and a revocation is never failed by an order. It can wait on one: the
+  // read's statement is cut at a second and its lock wait sooner, and what is
+  // outside those (a connection from the pool, the transaction's own round
+  // trips) has no bound here but the asker's.
+  app.post("/v1/callers/standing", async (c) => {
+    const named = traceOf(c.req.raw);
+    if (named) named.route = c.req.routePath;
+    // A key or a bearer token in a caller's header, forwarded or not, is refused before it is checked: what the
+    // header held is not asked of the key list, the registry or the token check. (A header that carries neither,
+    // an Authorization of another scheme among them, is not a caller's.)
+    if (headerKeys(c.req.raw).length > 0) return refuse(c, 403, { code: "FORBIDDEN", needs: "forward" });
+    const keys = deps.keys();
+    const forwarded = c.req.raw.headers.get(FORWARDER_HEADER);
+    const checked = c.get("carrier");
+    const carrier = forwarded === null ? null : checked !== undefined ? checked : authenticate(forwarded, keys, { admit: ["forward"] });
+    if (!carrier) return refuse(c, 401, { code: "UNAUTHORIZED", credential: "forwarder" }, { "WWW-Authenticate": "Bearer" });
+    // The line names the forwarder, whose request this is.
+    if (named) named.agent = carrier.name;
+    const carried = await deps.resolve(carrier);
+    if (carried.status === "revoked") return refuse(c, 401, { code: "REVOKED", credential: "forwarder" }, { "WWW-Authenticate": "Bearer" });
+    if (carried.status === "busy") return refuse(c, 503, { code: "BUSY", retryable: true, credential: "forwarder" }, RETRY_AFTER);
+    const raw = await boundedBody(c.req.raw, STANDING_BODY_LIMIT);
+    if (raw === null) return answerError(c, { code: "REFUSED_INPUT", retryable: false }, 413);
+    let body: unknown;
+    try {
+      body = JSON.parse(new TextDecoder().decode(raw));
+    } catch {
+      return refuse(c, 400, { code: "REFUSED_INPUT", issues: [{ path: "", message: "the body is not JSON" }] });
+    }
+    const parsed = STANDING_INPUT.safeParse(body);
+    if (!parsed.success) return refuse(c, 400, { code: "REFUSED_INPUT", issues: issuesOf(parsed.error) });
+    const { callers } = parsed.data;
+    let revoked: Set<string>;
+    try {
+      if (!deps.revoked) throw new Error("this REST core was given no read of the agent registry");
+      const asked = new Set(callers.map((p) => p.digest));
+      const read = callers.length > 0 ? await deps.revoked([...asked]) : [];
+      // Anything but a list of digests that were asked of is a read that did not answer: never "none revoked".
+      if (!Array.isArray(read) || read.some((digest) => typeof digest !== "string" || !asked.has(digest))) throw new Error("the agent registry's read answered something other than digests it was asked of");
+      revoked = new Set(read);
+    } catch (err) {
+      // No answer: the registry could not be read, whatever the cause, and the asker keeps what it holds.
+      named?.fault(err);
+      return refuse(c, 503, { code: "STORE_UNAVAILABLE", retryable: true }, RETRY_AFTER);
+    }
+    const listed = callerDigests(keys);
+    const orders = new Map<string, { id: string; at: string; ageSeconds: number }>();
+    // Whether every order on a name asked of is in this answer: true where the orders were read, and where no name
+    // asked of can have one, with nothing read (so true says nothing of whether the orders can be read); false where
+    // they could not be; absent where the REST core was given no read of them, or no caller was asked of.
+    let ordersRead: boolean | undefined;
+    if (deps.orders && callers.length > 0) {
+      // Each name once; and none that holds a NUL. Postgres's text cannot hold one, so no order is on such a name,
+      // whoever wrote it, and one sent to the read would fail it for every name beside it.
+      const names = [...new Set(callers.map((p) => p.name))].filter((name) => !name.includes(String.fromCharCode(0)));
+      // No name left to ask of: nothing is read and there is no order to give, which is an answer and not an outage.
+      // The line that says the orders are unread is neither begun nor ended by it (review pass 3).
+      if (names.length === 0) {
+        ordersRead = true;
+      } else {
+        const begun = ++ordersBegun;
+        try {
+          for (const o of await deps.orders(names)) {
+            // A row that is no order, from a store that is not the SQL store's, is a read that failed.
+            if (typeof o?.name !== "string" || typeof o.id !== "string" || typeof o.orderedAt !== "string" || !Number.isFinite(o.ageSeconds) || o.ageSeconds < 0) throw new Error("the orders' read answered a row that is no order");
+            orders.set(o.name, { id: o.id, at: o.orderedAt, ageSeconds: o.ageSeconds });
+          }
+          ordersRead = true;
+          if (begun > ordersHeard) {
+            ordersHeard = begun;
+            if (ordersUnread) faultLog("callers/standing: an operator's orders to end listen streams are read again");
+            ordersUnread = false;
+          }
+        } catch (err) {
+          orders.clear();
+          ordersRead = false;
+          if (begun > ordersHeard) {
+            ordersHeard = begun;
+            if (!ordersUnread) faultLog(`callers/standing: an operator's orders to end listen streams could not be read (${faultWords(err)}); each caller is answered with its standing and no order, so an order made meanwhile waits (migration 160 applied? the server group's grant on listen_stream_orders held?)`);
+            ordersUnread = true;
+          }
+        }
+      }
+    }
+    return c.json({
+      ...(ordersRead === undefined ? {} : { ordersRead }),
+      callers: callers.map(({ name, digest }) => {
+        const order = orders.get(name);
+        return { name, digest, standing: revoked.has(digest) ? "revoked" : name.startsWith("oauth:") || listed.has(digest) ? "stands" : "unknown", ...(order ? { order } : {}) };
+      }),
+    });
   });
 
   // A job's event stream (SMD-2273): its progress and its end as SSE, kept
@@ -574,8 +762,8 @@ export function createRestApp(deps: RestDeps): Hono<RestEnv> {
       } catch {
         return refuse(c, 400, { code: "REFUSED_INPUT", issues: [{ path: "", message: "the body is not JSON" }] });
       }
-      if (body === null || typeof body !== "object" || Array.isArray(body)) return refuse(c, 400, { code: "REFUSED_INPUT", issues: [{ path: "", message: "the body is not a JSON object" }] });
-      rest = body as Record<string, unknown>;
+      if (!isRecord(body)) return refuse(c, 400, { code: "REFUSED_INPUT", issues: [{ path: "", message: "the body is not a JSON object" }] });
+      rest = body;
     }
     for (const f of Object.keys(path)) {
       if (f in rest) return refuse(c, 400, { code: "REFUSED_INPUT", issues: [{ path: f, message: `${f} comes from the path` }] });
@@ -798,13 +986,15 @@ const wholeFor = <R = Refusal>(p: Principal, r: R): { refusal?: R } => (p.act ? 
  * What a key that cannot read is told of its capture: the fields the MCP tool
  * gives it (render.ts's capture value) — the id, whether its embedding was
  * made, its chunks and context failures, and the word for a provider that did
- * not answer it (SMD-2888) — and not the provider's address, the egress
+ * not answer it (SMD-2888), and `support` (null: SMD-3896's record is refused
+ * such a key), and `grounding` (SMD-1733: the stance it declared, the same
+ * whatever the brain holds) — and not the provider's address, the egress
  * gate's reasons or the extractor's tags (the maintainer's call, SMD-2284
  * review pass 1). A reader is told the whole value.
  */
 type Captured = Extract<Awaited<ReturnType<Core["capture"]>>, { ok: true }>["value"];
 const capturedFor = (p: Principal, v: Captured): object =>
-  canRead(p) ? v : { id: v.id, ...(v.existed === undefined ? {} : { existed: v.existed }), embeddingCall: v.embeddings.allowed, chunks: v.chunks, contextFailures: v.contextFailures, ...(v.vectorFailed ? { vectorFailed: v.vectorFailed.reason } : {}) };
+  canRead(p) ? v : { id: v.id, ...(v.existed === undefined ? {} : { existed: v.existed }), embeddingCall: v.embeddings.allowed, chunks: v.chunks, contextFailures: v.contextFailures, ...(v.vectorFailed ? { vectorFailed: v.vectorFailed.reason } : {}), support: v.support, ...(v.grounding ? { grounding: v.grounding } : {}) };
 
 /**
  * Where this server's routes sit in the URL its caller used: "" on the mesh,

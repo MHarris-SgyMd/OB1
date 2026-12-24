@@ -18,7 +18,7 @@ import type { FetchedThought } from '$lib/types';
 export const csr = false;
 
 /** The time the core writes as updated_at, ISO 8601 or Postgres's text form: what an unaltered form posts back. */
-const TIME = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}/;
+const TIME = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}(?::?\d{2})?)$/i;
 
 export const load: PageServerLoad = async (event) => {
 	const session = event.locals.session!;
@@ -47,11 +47,13 @@ export const actions: Actions = {
 		// newer time in the field would let a second Save overwrite the change a stale refusal just reported.
 		const kept = { content, since };
 		if (!content.trim()) return fail(400, { ...kept, error: 'A thought cannot be left empty. To remove it, delete it.' });
-		// No Postgres text holds a NUL: the core's 500 (SMD-2534). Refused here, not stripped, since the text is the visitor's words.
+		// No Postgres text holds a NUL, and the core refuses one (SMD-2534). Refused here first, in the page's words, and not
+		// stripped, since the text is the visitor's.
 		if (content.includes('\0')) return fail(400, { ...kept, error: 'A thought cannot hold a NUL character.' });
 		if (postedBytes(content) > TEXT_MAX_BYTES) return fail(413, { ...kept, error: tooLarge(postedBytes(content), 'update_thought', 'Edit') });
 		// The time the page read: without it the edit would overwrite whatever changed since, which this page exists not
-		// to do. One that is no time at all is a form altered by hand, which the core would answer with a fault (review pass 1).
+		// to do. One that is no time with its zone is a form altered by hand, which the core refuses as REFUSED_INPUT
+		// (SMD-2534); refused here first, in the page's words (review pass 1).
 		if (!TIME.test(since) || !Number.isFinite(Date.parse(since))) return fail(400, { ...kept, error: 'This form has lost the time its thought was read. Open the thought again and edit from there.' });
 		const id = event.params.id;
 		const answer = await write(event, session, 'update_thought', { id, content, if_unchanged_since: since });

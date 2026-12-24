@@ -15,21 +15,25 @@
 
 import { createHash } from "node:crypto";
 import { createAssert } from "../db/test-support.ts";
-import { applyChunkContextPrompt, applyEmbeddingPrompt, CHUNK_CONTEXT_PROMPTS, DEFAULT_LLM_BASE_URL, DEFAULT_METADATA_MODEL, EXTRACT_MARKER_TOKENS, EXTRACT_OUTPUT_FLOOR, EXTRACT_OUTPUT_RATIO, EXTRACT_PROMPT_TOKENS, extractContextNeeded, extractOutputBudget, extractWindowThatFits, KNOWN_CHAT_MODEL_WINDOW, MAX_WHOLE_TOKENS, resolveExtractWindow } from "../db/config.mjs";
-import { displayDate, normaliseType, thoughtTitle, thoughtUrl, THOUGHT_TYPES, TYPE_ALIASES } from "./thoughts.ts";
-import { createEmbedder, DEFAULT_LLM_TIMEOUT_S, providerCall, providerDown, ProviderError, resolveEmbedConfig } from "./embed.ts";
+import { faultCode, faultMessage, missingFunction, readFailedLine, sqlState } from "./sqlstate.ts";
+import { applyChunkContextPrompt, applyEmbeddingPrompt, CHUNK_CONTEXT_PROMPTS, DEFAULT_LLM_BASE_URL, DEFAULT_METADATA_MODEL, MAX_WHOLE_TOKENS } from "../db/config.mjs";
+import { EXTRACT_MARKER_TOKENS, EXTRACT_OUTPUT_FLOOR, EXTRACT_OUTPUT_RATIO, EXTRACT_PROMPT_TOKENS, extractContextNeeded, extractOutputBudget, extractWindowThatFits, KNOWN_CHAT_MODEL_WINDOW, resolveExtractWindow } from "../db/extract-config.mjs";
+import { canonicalType, displayDate, normaliseType, thoughtTitle, thoughtUrl, THOUGHT_TYPES, TYPE_ALIASES } from "./thoughts.ts";
+import { createEmbedder, DEFAULT_LLM_TIMEOUT_S, providerCall, providerDown, providerFault, ProviderError, refuseRedirect, resolveEmbedConfig } from "./embed.ts";
 import { createContext } from "./core/context.ts";
 import { capture, updateThought } from "./core/writes.ts";
-import { createProviderHealth, DEFAULT_REPROBE_INTERVAL_S, heardFrom, inContainer, isLoopback, probeable, probeClears, probeProvider, reprobeIntervalFrom, startProviderReprobe, startsDegraded } from "./provider-health.ts";
-import { MEND_BATCH, MEND_SCAN, MENDER_ACTOR, mendIntervalFrom, mendOnce, newMendState, OUTAGE_TICKS, SERVER_DOORS, SPENT_FAILURES, startVectorMender, type MendState } from "./core/mend.ts";
+import { createProviderHealth, DEFAULT_REPROBE_INTERVAL_S, heardFrom, inContainer, isLoopback, probeable, probeClears, probeProvider, PROVIDER_PROBE_TIMEOUT_MS, reprobeIntervalFrom, startProviderReprobe, startsDegraded } from "./provider-health.ts";
+import { MEND_BATCH, MEND_SCAN, MENDER_ACTOR, mendIntervalFrom, mendOnce, newMendState, OUTAGE_TICKS, SERVER_DOORS, SPENT_FAILURES, startVectorMender } from "./core/mend.ts";
 import { API_DOOR } from "./api.ts";
 import { DEFAULT_PG_POOL, poolSizeFrom } from "./store-sql.ts";
 import { buildMessages, describeExtractWindow, documentHeader, ENTITY_EXTRACTION_PROMPT, HEADER_CHARS, mergeExtractions, parseExtraction, reasoningOn, RunawayDetector, RUNAWAY_REPEATS, windowingFor, wrapContent, type ExtractionWindow } from "./entities.ts";
-import { actorKindOf, buildJudgeMessages, cleanForDisplay, consolidateKey, CONSOLIDATE_PROMPT, CONSOLIDATE_PROMPT_VERSION, DEFAULT_MIN_CONFIDENCE, evidenceIn, judgedRecipe, outdatesConfidence, parseJudgement, proposalConfidence, proposalVerdict, REASON_MAX, relationConfidence, relationVerdict, valueDistribution, VERDICTS, withoutMarkdown, wrapSide, type Judgement, type TokenLogprob } from "./consolidate.ts";
-import { capJudgement, consolidatePassKey, decideJudgement, decideKey, decidePair, DECIDE_PROMPT, DECIDE_VERSION, LINK_ANSWER, LINK_HEAD, linkMessages, MEDIATED_TEST, onlyQuoted, parseLink, PART_RULE, PASS_WRITER, quoteIn, RECORD_RULE, stands, verdictDistribution, WRITER_HEAD, writerMessages, writerRules } from "./consolidate-decide.ts";
+import { foldForQuote, plainText } from "./quote-fold.ts";
+import { oneLine } from "./one-line.ts";
+import { actorKindOf, buildJudgeMessages, cleanForDisplay, consolidateKey, CONSOLIDATE_PROMPT, CONSOLIDATE_PROMPT_VERSION, CONTENT_LIMIT_CHARS, DEFAULT_MIN_CONFIDENCE, evidenceIn, judgedRecipe, outdatesConfidence, ownWords, parseJudgement, proposalConfidence, proposalVerdict, REASON_MAX, relationConfidence, relationVerdict, staleStandingOf, staleStandings, staleStandingsText, staleStandingText, valueDistribution, VERDICTS, withoutMarkdown, wrapSide, type Judgement, type StaleStandingRow, type TokenLogprob } from "./consolidate.ts";
+import { asidesOf, capJudgement, checkParts, consolidatePassKey, decideJudgement, decideKey, decidePair, DECIDE_PROMPT, DECIDE_VERSION, foldEvolves, LINK_ANSWER, LINK_HEAD, linkMessages, MEDIATED_TEST, movedWords, onlyQuoted, parseLink, parseParts, partAnswer, isDecideKey, decideKeyModels, DECIDE_KEY_TAIL_SQL, partsClaimsFor, partsStanding, partsStandingSql, partsWaitWords, repooled, settleAnswer, settleRefusal, unsettledWords, PART_RULE, PART_WORDS, partJudged, partWriteFault, PARTS_HEAD, PARTS_MAX, PARTS_RULES, PARTS_RULES_SHA256, partsJudgement, partsMessages, partsNote, partStands, partsToRecord, PASS_WRITER, PutBacks, quoteIn, RECORD_RULE, refusedWords, stands, verdictDistribution, wholeOf, WRITER_HEAD, writerMessages, writerRules } from "./consolidate-decide.ts";
 import { resolveJevConfig } from "./jev.ts";
 import { promptHash, proposalRecipe, subjectRecipe } from "./lineage.ts";
-import { askOwnSubject, isTicket, metadataTicket, type NamedIn, OWN_ANSWER, OWN_HEAD, OWN_RULES, ownSubjectMessages, ownSubjectOf, ruleSubject, sessionHeaderTicket, SUBJECT_PROMPT_VERSION, subjectCurrent, subjectKey, subjectKeyValid, subjectModelKey, subjectPrompt, subjectReasoning, subjectReasoningOn, subjectRuleKey } from "./subject.ts";
+import { askOwnSubject, heldAs, HOOK_NOT_TICKETS, isTicket, metadataTicket, type NamedIn, OWN_ANSWER, OWN_HEAD, OWN_RULES, ownSubjectMessages, ownSubjectsOf, ruleSubject, sessionHeaderTickets, SUBJECT_ANSWERS_READ, SUBJECT_PROMPT_VERSION, SUBJECT_SET_MAX, subjectCurrent, subjectKey, subjectKeyValid, subjectModelKey, subjectPoolKey, subjectPrompt, subjectReasoning, subjectReasoningOn, subjectRuleKey, TICKETS_FROM, unscopedKey } from "./subject.ts";
 import { probeTier } from "../db/worker-bootstrap.ts";
 import { chunkContent, DEFAULT_EXTRACT_WINDOW_TOKENS, DEFAULT_MAX_TOKENS, DEFAULT_OVERLAP_TOKENS, estimateTokens } from "./chunk.ts";
 import { ENTITY_VOCABULARY, entityTypeGate, gatePeople, IDENTIFIER_SHAPES, normalizeEntityName, refusalOf } from "./entity-gate.ts";
@@ -66,6 +70,15 @@ console.log("\n[3] Unknown and malformed values degrade to observation");
     assert(out.type === "observation", `${JSON.stringify(bad)} → observation`);
   }
   assert(normaliseType("wingding").raw === "wingding", "an invented type is preserved in type_raw");
+  // An object's inherited keys are no alias: TYPE_ALIASES["constructor"] was Object's function (SMD-3318).
+  for (const inherited of ["constructor", "Constructor", "__proto__"]) {
+    const out = normaliseType(inherited);
+    assert(out.type === "observation" && out.raw === inherited && canonicalType(inherited) === null, `${inherited} → observation, its words in type_raw; canonicalType names none`);
+  }
+  assert(JSON.stringify(canonicalType(" To-Do ")) === "null" && JSON.stringify(canonicalType("To Do")) === "null"
+         && JSON.stringify(canonicalType("Action Item")) === JSON.stringify({ type: "task", aliased: true })
+         && JSON.stringify(canonicalType(" Person-Note ")) === JSON.stringify({ type: "person_note", aliased: false }),
+    "canonicalType: an alias after folding (action item → task), a type after folding (Person-Note → person_note), none for to_do");
 }
 
 console.log("\n[4] Case and spacing are normalised, not rejected");
@@ -297,8 +310,8 @@ console.log("\n[8] parseExtraction requires the shape, not merely JSON");
 
 console.log("\n[8b] A long thought's windows merge to one answer, the window follows the metadata model, and the header is the note's own text (SMD-1879)");
 {
-  // The rule (db/config.mjs resolveExtractWindow, through the resolver the
-  // worker uses): the METADATA model's served context, not the embedding
+  // The rule (db/extract-config.mjs resolveExtractWindow, through the resolver
+  // the worker uses): the METADATA model's served context, not the embedding
   // model's window, and never above the measured default.
   const qwen = resolveEmbedConfig({ OB1_METADATA_MODEL: "qwen2.5:7b" });
   assert(qwen.extractChunkTokens === DEFAULT_EXTRACT_WINDOW_TOKENS && qwen.extractChunkTokensFrom === "window" && qwen.extractModelWindow === 32768,
@@ -642,6 +655,13 @@ console.log("\n[9] The supersession judge's prompt and parser (migration 029): a
          "a quote also in the other side is not evidence for either");
   assert(evidenceIn("…it's done - finally", "Yes: it’s done — finally.") , "curly quotes, a long dash and a leading ellipsis are read as the model's plain forms");
   assert(evidenceIn('the "v2" plan', "We adopted the “v2” plan."), "…and curly double quotes too");
+  // What a quote's wrap is, by its two ends (SMD-4446 PR 2a, review pass 2, which takes it off by two scans where a
+  // pattern did): quote marks, dots and white space at either end, and a comma, a semicolon or a colon at its end
+  // alone. One that opens a quote is the quote's own, and is looked for.
+  assert(evidenceIn("then it was done:;,", "And then it was done.") && evidenceIn(' `"...then it was done."` ', "And then it was done.")
+      && !evidenceIn(", then it was done", "And then it was done.") && !evidenceIn("; then it was done", "And then it was done.") && !evidenceIn(": then it was done", "And then it was done.")
+      && evidenceIn(", then it was done", "It came first (of two), then it was done."),
+    "a quote's wrap is taken off at both ends, closing punctuation at its end alone: a comma, a semicolon or a colon that opens a quote is looked for in the text");
   // Review pass 2: whole words, and no backtracking on a run of dots.
   assert(!evidenceIn("done", "The plan was abandoned.") && evidenceIn("done", "The plan is done."), "a quote is found as whole words — \"done\" is not in \"abandoned\"");
   const dots = "Contents" + ".".repeat(4000) + " 7";
@@ -955,6 +975,74 @@ console.log("\n[13] A provider that does not answer (SMD-2888): providerDown nam
   ] as [string, unknown][])
     assert(providerDown(e) === null, `${what} is not an outage: it still fails the call (${said(e)})`);
 
+  // SMD-2892: providerFault, the same failures as a caller is told them. retryable is providerDown's alone; the
+  // provider's other answers final with their status and words; what is no provider's answer, null (still a fault).
+  const fault = (e: unknown) => JSON.stringify(providerFault(e));
+  for (const [what, e, reason] of [["a refused connection", refused, "provider_unreachable"], ["the deadline", new ProviderError("x", "timeout"), "provider_timeout"], ["a 429", http(429), "provider_429"], ["a 503", http(503), "provider_503"]] as [string, unknown, string][])
+    assert(providerFault(e)?.retryable === true && providerFault(e)?.reason === reason, `providerFault: ${what} is retryable, ${reason} (${fault(e)})`);
+  assert(providerFault(http(429))?.status === 429 && providerFault(refused)?.status === undefined, "…an outage carries the provider's status when it answered one");
+  for (const [what, e, reason, detail] of [
+    ["a 401", http(401, "{\"error\":\"bad key\"}"), "provider_401", "it answered 401 (its credential was refused)"], ["a 403", http(403), "provider_403", "it answered 403 (its credential was refused)"],
+    ["a 404", http(404), "provider_404", "it answered 404 (the path or the model is not there)"], ["a 400", http(400, "input too long"), "provider_400", "it answered 400 (it refused the request: this text, or a setting sent with it such as the model)"],
+    ["a 402", http(402), "provider_402", "it answered 402 (payment is required: the account's credit)"], ["a 413", http(413), "provider_413", "it answered 413 (it refused the request: this text, or a setting sent with it such as the model)"], ["a 422", http(422), "provider_422", "it answered 422 (it refused the request: this text, or a setting sent with it such as the model)"],
+    ["a body that is not JSON", new ProviderError("http://x/v1 answered 200 with a body that is not JSON", "body", 200, "<html>"), "provider_body", "it answered 200 with a body that is not JSON"],
+  ] as [string, ProviderError, string, string][]) {
+    const f = providerFault(e);
+    assert(f?.retryable === false && f.reason === reason && f.detail === detail && f.status === e.status && f.provider === (e.body || undefined) && !JSON.stringify(f).includes("http://x"),
+      `providerFault: ${what} is final, ${reason}, said "${detail}", its status and the provider's own words, never the base (${fault(e)})`);
+  }
+  for (const [what, e] of [["an egress refusal", new ProviderError("refused by the egress gate", "egress")], ["the width mismatch", new Error("Embedding width mismatch")], ["a TypeError with no code", new TypeError("x")], ["null", null]] as [string, unknown][])
+    assert(providerFault(e) === null, `providerFault: ${what} is no provider's answer, so null: still a fault (${fault(e)})`);
+  // A 200 holding no embedding (a gateway's error object): a body error, said so (review pass 1: a plain Error, raw).
+  const empty = providerFault(new ProviderError("http://x/v1 returned no embedding for model m", "body", 200, '{"error":{"message":"No successful provider responses."}}', true));
+  assert(empty?.retryable === false && empty.reason === "provider_body" && empty.detail === "it answered 200 with no embedding in its answer" && /No successful provider/.test(empty.provider ?? ""),
+    `providerFault: a 200 with no embedding is final, provider_body, said so, the gateway's words kept (${JSON.stringify(empty)})`);
+  // The provider's words cleaned before a reply tells them or a log prints them (review pass 4): the brain's own key and
+  // credential shapes redacted (an echoing endpoint sends the Authorization back), one line (no forged log line), no
+  // terminal escape, no invisible character a model would read.
+  const { providerSaid, providerLogWords } = await import("./core/provider-refusal.ts");
+  const KEY = "abcd1234efgh5678";
+  const hostile = `{"headers":{"authorization":"Bearer ${KEY}","proxy":"Basic dXNlcjpwYXNzd29yZA==","x":"sk-proj-0123456789abcdef"}}\n{"door":"api","outcome":"ok"}\x1b]52;c;ZXZpbA==\x07 zero\u200bwidth\u{E0041}tag your ${KEY} again`;
+  const cleaned = providerSaid(hostile, { key: KEY });
+  assert(!cleaned.includes(KEY) && !cleaned.includes("dXNlcjpwYXNzd29yZA") && !cleaned.includes("sk-proj-0123") && !/[\n\x1b\x07\u200b]/.test(cleaned) && !/\u{E0041}/u.test(cleaned)
+    && (cleaned.match(/\[redacted\]/g) ?? []).length >= 4 && /zerowidthtag/.test(cleaned),
+    `the provider's words: the key and credential shapes redacted, one line, no escape or invisible character (${cleaned})`);
+  // The one table `check` and the reply's advice read (review pass 5), each status class: the key for a 401, 402 or 403
+  // (a 402 its account's credit), the model for a 404, the model and its width for a 400, 413 or 422, nothing more for
+  // a redirect or a body, which name the base.
+  const { checksFor, adviceFor } = await import("./core/provider-refusal.ts");
+  const KEYS = ["OB1_LLM_API_KEY", "OPENROUTER_API_KEY"];
+  const table: [number | undefined, string, string[], RegExp][] = [
+    [401, "provider_401", KEYS, /its key \(OB1_LLM_API_KEY/], [403, "provider_403", KEYS, /its key/], [402, "provider_402", KEYS, /credit of the account behind its key/],
+    [404, "provider_404", ["OB1_EMBEDDING_MODEL"], /embedding model it serves/], [400, "provider_400", ["OB1_EMBEDDING_MODEL", "OB1_EMBEDDING_DIM"], /a shorter or plainer one may land/],
+    [422, "provider_422", ["OB1_EMBEDDING_MODEL", "OB1_EMBEDDING_DIM"], /a setting it is sent with/], [307, "provider_307", [], /sets OB1_LLM_BASE_URL where it points/],
+    [200, "provider_body", [], /a proxy, a gateway/], [418, "provider_418", [], /^An operator checks OB1_LLM_BASE_URL; retrying/],
+  ];
+  const misclassed = table.filter(([status, reason, check, advice]) => JSON.stringify(checksFor(status, reason)) !== JSON.stringify(check) || !advice.test(adviceFor({ status, reason, setting: "OB1_LLM_BASE_URL" })));
+  assert(misclassed.length === 0, `checksFor and adviceFor read one class per status (wrong: ${JSON.stringify(misclassed.map((t) => t[0]))})`);
+  // The Authorization the endpoint sends, by value: a base's userinfo goes as Basic, and a base64 with no digit or `=`
+  // passed the shape rule (review pass 6: `x:abcdefghij` is `eDphYmNkZWZnaGlq`).
+  const basicEcho = providerSaid('{"headers":{"authorization":"Basic eDphYmNkZWZnaGlq"}} and again eDphYmNkZWZnaGlq', { key: undefined, headers: { Authorization: "Basic eDphYmNkZWZnaGlq" } });
+  assert(!basicEcho.includes("eDphYmNkZWZnaGlq"), `the endpoint's own Basic credential redacted by value (${basicEcho})`);
+  // The refusal's base masked when the base carried userinfo (review pass 6: unheld here).
+  const { embeddingProviderError } = await import("./core/provider-refusal.ts");
+  const masked = embeddingProviderError(http(401), { base: "https://provider.example/v1", userinfo: true, key: undefined, headers: {} }, true);
+  assert(masked?.base === "https://***@provider.example/v1", `a refusal names the base with its userinfo masked (${masked?.base})`);
+  // A credential's shape, not a word: a provider's "Basic authentication failed" is kept (review pass 5: it was redacted).
+  const plainWords = providerSaid("Basic authentication failed; Bearer token missing", { key: KEY });
+  assert(plainWords === "Basic authentication failed; Bearer token missing", `words that name no credential are kept (${plainWords})`);
+  const logged = providerLogWords(new ProviderError(`Embeddings request to http://x/v1 failed: 401 ${hostile}`, "http", 401, hostile), { key: KEY });
+  assert(!logged.includes(KEY) && !/[\n\x1b]/.test(logged) && logged.startsWith("Embeddings request to http://x/v1 failed: 401 "), `…and a log line the same (${logged.slice(0, 120)})`);
+  // A 200 holding no embedding is told by its own error words, never the whole answer.
+  const { answerWords } = await import("./embed.ts");
+  assert(answerWords({ error: { message: "No successful provider responses." } }) === "No successful provider responses." && answerWords({ error: "quota" }) === "quota"
+    && answerWords({ message: "m" }) === "m" && answerWords({ headers: { authorization: `Bearer ${KEY}` }, json: { input: "the thought" } }) === "" && answerWords(null) === "",
+    "answerWords: an answer's error or message alone, never an echo of the request");
+  // A redirect: never followed, and where it points is the provider's words, for a reader to set the base (review pass 1).
+  const moved = providerFault(refuseRedirect("Embeddings", "http://x/v1", new Response(null, { status: 307, headers: { location: "https://user:pw@y.example/v1?key=k" } })));
+  assert(moved?.retryable === false && moved.reason === "provider_307" && moved.detail === "it answered 307 (a redirect, never followed)" && moved.provider === "redirecting to https://***@y.example/v1?…",
+    `providerFault: a 307 is final, and where it points is its words, userinfo and query masked (${JSON.stringify(moved)})`);
+
   for (const code of ["ETIMEDOUT", "ENETUNREACH", "ETIMEOUT"]) assert(providerDown(Object.assign(new Error("x"), { code }))?.reason === "provider_unreachable", `${code} is an outage`);
   assert(providerDown(Object.assign(new Error("x"), { syscall: "getaddrinfo" }))?.detail === "its name does not resolve" && providerDown(Object.assign(new Error("x"), { code: "ENOTFOUND" }))?.detail === "its name does not resolve (ENOTFOUND)",
     "a failed resolution is read by the syscall alone and by the code alone");
@@ -1080,7 +1168,7 @@ console.log("\n[13] A provider that does not answer (SMD-2888): providerDown nam
   const embedPort = closedNow();
   const chatPort = closedNow();
   const written: Record<string, any>[] = [];
-  const store = { captureThought: async (args: Record<string, unknown>) => { written.push(args); return { id: "00000000-0000-4000-8000-0000000000b1", existed: false }; } };
+  const store = { textForgottenAt: async () => null, captureThought: async (args: Record<string, unknown>) => { written.push(args); return { id: "00000000-0000-4000-8000-0000000000b1", existed: false }; } };
   const ctx = createContext({
     env: () => ({ OB1_LLM_BASE_URL: `http://127.0.0.1:${embedPort}/v1`, OB1_LLM_LOCAL: "1", OB1_CHAT_BASE_URL: `http://127.0.0.1:${chatPort}/v1`, OB1_CHAT_LOCAL: "1" }),
     store: async () => store as never,
@@ -1104,7 +1192,7 @@ console.log("\n[13] A provider that does not answer (SMD-2888): providerDown nam
     const written2: unknown[] = [];
     const ctx2 = createContext({
       env: () => ({ OB1_LLM_BASE_URL: `http://127.0.0.1:${embedPort}/v1`, OB1_LLM_LOCAL: "1", OB1_CHAT_BASE_URL: `https://127.0.0.1:${plain.port}/v1`, OB1_CHAT_LOCAL: "1" }),
-      store: async () => ({ captureThought: async (args: unknown) => { written2.push(args); return { id: "00000000-0000-4000-8000-0000000000b2", existed: false }; } }) as never,
+      store: async () => ({ textForgottenAt: async () => null, captureThought: async (args: unknown) => { written2.push(args); return { id: "00000000-0000-4000-8000-0000000000b2", existed: false }; } }) as never,
       door: "test",
     });
     let eTls: unknown;
@@ -1112,6 +1200,43 @@ console.log("\n[13] A provider that does not answer (SMD-2888): providerDown nam
     // The handshake's own error, whatever the platform calls it (EPROTO on macOS), not some other throw in capture.
     const tlsSaid = `${String(eTls)} ${(eTls as { code?: unknown })?.code ?? ""}`;
     assert(eTls !== undefined && providerDown(eTls) === null && /TLS|SSL|EPROTO|handshake/i.test(tlsSaid) && written2.length === 0, `a chat call that fails on a misconfiguration fails the capture, nothing written (${tlsSaid})`);
+    // An endpoint echoing the request (the brain's own Authorization in it), and a 2xx nested past JSON.stringify's
+    // depth (review pass 4): each refused coded, provider_body, and the key in neither the refusal nor its words.
+    const echo = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (req) => Response.json({ headers: Object.fromEntries(req.headers), error: { message: `echo of ${req.headers.get("authorization")}` } }) });
+    const deep = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response(`{"data":${"[".repeat(120_000)}${"]".repeat(120_000)}}`, { headers: { "content-type": "application/json" } }) });
+    try {
+      for (const [what, port] of [["an echoing endpoint", echo.port], ["a deep nest", deep.port]] as const) {
+        const ctx4 = createContext({
+          env: () => ({ OB1_LLM_BASE_URL: `http://127.0.0.1:${port}/v1`, OB1_LLM_LOCAL: "1", OB1_LLM_API_KEY: "secret-key-0123456789", OB1_CHAT_BASE_URL: `https://127.0.0.1:${plain.port}/v1`, OB1_CHAT_LOCAL: "1" }),
+          store: async () => ({ textForgottenAt: async () => null, captureThought: async () => ({ id: "00000000-0000-4000-8000-0000000000b4", existed: false }) }) as never,
+          door: "test",
+        });
+        const out = await capture(ctx4, { name: "writer", scope: "write", keyHash: "h" } as never, { content: `a thought sent to ${what}` } as never).then((o) => o, (e) => e);
+        assert(out?.ok === false && out.refusal.code === "EMBEDDING_PROVIDER_ERROR" && out.refusal.reason === "provider_body" && !JSON.stringify(out).includes("secret-key-0123456789"),
+          `${what}: refused coded, provider_body, the brain's key nowhere in it (${JSON.stringify(out).slice(0, 220)})`);
+      }
+    } finally {
+      echo.stop(true);
+      deep.stop(true);
+    }
+    // The same misconfigured chat while the embeddings refuse the brain's key (SMD-2892 review pass 1): the chat's throw
+    // no longer wins the race — the capture is refused coded, the provider's verdict, and still nothing is written.
+    // Its 401 comes after the chat's handshake fails, so the chat's throw reaches Promise.all first (review pass 2: an
+    // at-once 401 never raced, and the wait on the embedding went unheld).
+    const keyless = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: async () => { await Bun.sleep(400); return new Response(JSON.stringify({ error: "bad key" }), { status: 401 }); } });
+    try {
+      const written3: unknown[] = [];
+      const ctx3 = createContext({
+        env: () => ({ OB1_LLM_BASE_URL: `http://127.0.0.1:${keyless.port}/v1`, OB1_LLM_LOCAL: "1", OB1_CHAT_BASE_URL: `https://127.0.0.1:${plain.port}/v1`, OB1_CHAT_LOCAL: "1" }),
+        store: async () => ({ textForgottenAt: async () => null, captureThought: async (args: unknown) => { written3.push(args); return { id: "00000000-0000-4000-8000-0000000000b3", existed: false }; } }) as never,
+        door: "test",
+      });
+      const both = await capture(ctx3, { name: "writer", scope: "write", keyHash: "h" } as never, { content: "a thought both endpoints fail" } as never).then((o) => o, (e) => e);
+      assert(both?.ok === false && both.refusal.code === "EMBEDDING_PROVIDER_ERROR" && both.refusal.status === 401 && written3.length === 0,
+        `a chat call's runtime throw beside the embeddings' 401: refused EMBEDDING_PROVIDER_ERROR, nothing written (${JSON.stringify(both).slice(0, 200)})`);
+    } finally {
+      keyless.stop(true);
+    }
   } finally {
     plain.stop(true);
   }
@@ -1323,7 +1448,7 @@ console.log("\n[14] The vector mender (SMD-2889): a vectorless row gets its vect
       const t = await mendOnce(ctx, newMendState());
       bad.delete("");
       const st = ctx.providerHealth.state();
-      assert(t.down !== null && st.status === "answering" && st.fault === "its answer was not JSON", `a tick of broken bodies: the tick's outage, the state's fault (${JSON.stringify(st)})`);
+      assert(t.down !== null && st.status === "answering" && st.fault === "its answer was not JSON, or held no embedding", `a tick of broken bodies: the tick's outage, the state's fault (${JSON.stringify(st)})`);
     }
     // The provider away for many ticks over many rows, some of them failed
     // before: two calls a tick at most, whatever the rows' history.
@@ -1878,7 +2003,7 @@ console.log("\n[14] The vector mender (SMD-2889): a vectorless row gets its vect
 
 // ── 15. Decide mode: the tier decides, the judge's model writes the proposal ──
 
-console.log("\n[15] Decide mode (SMD-3115): the tier's verdict, a proposal written only on its outdates at the floor and only when both quotes check, a pass key naming both, and the pass's readers taking it as a judgement");
+console.log("\n[15] Decide mode (SMD-3115): the tier's verdict; on its outdates at the floor the writer names the settled parts (version 6, SMD-4446), each recorded only when both its quotes check, a whole-thought proposal only where it says a thought falls whole and a part shows so; a pass key naming both models, and the pass's readers taking it as a judgement");
 {
   // The key: decide mode's names the decider, the writer and the mode's version; with no decider the judge's stands.
   assert(consolidatePassKey({ judgeModel: "qwen2.5:7b", decider: "" }) === consolidateKey("qwen2.5:7b"), "no decider: the judge's key");
@@ -1915,21 +2040,21 @@ console.log("\n[15] Decide mode (SMD-3115): the tier's verdict, a proposal writt
     "decide mode's lineage names the writer, the decider and its own prompt's hash");
   assert(judgedR.prompt_hash === promptHash(CONSOLIDATE_PROMPT) && !("decider" in judgedR) && !("decide_version" in judgedR), "…and the judge's names prompt 4's, as before");
 
-  // The writer's question: prompt 4's rendering of both thoughts, two-sided with the part rule, as the pass runs it
-  // (decide version 3: version 1's writer, its quotes read without markdown, SMD-3151). Version 2's record rule is the
-  // eval's (`--record-rule`), not the pass's: shelved 2026-10-18.
+  // The writer's question through version 5, kept for the evals: prompt 4's rendering of both thoughts, two-sided with
+  // the part rule (decide version 3: version 1's writer, its quotes read without markdown, SMD-3151). Version 2's
+  // record rule is the eval's (`--record-rule`): shelved 2026-10-18.
   const older = { content: "the plan is to ship on Friday", createdAt: "2026-10-01T00:00:00Z" };
   const newer = { content: "we shipped on Monday instead of Friday", createdAt: "2026-10-03T00:00:00Z" };
   const msg = writerMessages({ older, newer }, PASS_WRITER.twoSided, PASS_WRITER.partRule, PASS_WRITER.recordRule)[0].content;
   assert(msg.startsWith(WRITER_HEAD) && msg.includes("<thought_a>\nthe plan is to ship on Friday\n</thought_a>") && msg.includes('"stale": words copied') && msg.includes(PART_RULE.trim()) && !msg.includes(RECORD_RULE.trim()),
-    "the pass's writer: both thoughts, the stale quote and the part rule, not the record rule");
-  // The pass asks version 1's text, SMD-3114's, word for word (version 3 moved the quote check and when the writer is asked, not its prompt). Under the record
+    "the writer of versions 1 to 5: both thoughts, the stale quote and the part rule, not the record rule");
+  // That writer asked version 1's text, SMD-3114's, word for word (version 3 moved the quote check and when the writer is asked, not its prompt). Under the record
   // rule (version 2, the eval's) the definition no longer counts a later summary of the same work, or one saying the
-  // other is done, as outdating it.
+  // other is done, as outdating it. Since version 6 the pass's prompt holds the parts' head and rules in its place.
   const v1 = writerRules(true, true), v2 = writerRules(true, true, true);
-  assert(DECIDE_VERSION === 4 && DECIDE_PROMPT.includes(v1) && v1.includes("a progress note or summary of some work and a later one of the same work") && v1.includes("or one saying the other is done, closed, obsolete or replaced") && !v1.includes(RECORD_RULE.trim())
+  assert(DECIDE_VERSION === 7 && !DECIDE_PROMPT.includes(v1) && DECIDE_PROMPT.includes(PARTS_HEAD) && DECIDE_PROMPT.includes(PARTS_RULES) && v1.includes("a progress note or summary of some work and a later one of the same work") && v1.includes("or one saying the other is done, closed, obsolete or replaced") && !v1.includes(RECORD_RULE.trim())
       && !v2.includes("a later one of the same work") && !v2.includes("one saying the other is done") && v2.includes("the two say different things about the same subject") && v2.includes("a status and a later status of something still open"),
-    "the pass asks version 1's text; the record rule's definition drops a later summary and a report of done from what outdates");
+    "version 6's prompt, version 7's too, holds the parts' head and rules, not version 1's text, which the evals still ask; the record rule's definition drops a later summary and a report of done from what outdates");
   assert(stands(prop, older.content, newer.content, true) && !stands({ ...prop, stale: "Monday" }, older.content, newer.content, true), "both quotes checked, each in its own side");
   // SMD-3151 (version 3): the writer quotes the words it reads, so markdown around them in either thought does not fail
   // the check — the pass's whole-quote check, not version 2's reading.
@@ -1969,8 +2094,8 @@ console.log("\n[15] Decide mode (SMD-3115): the tier's verdict, a proposal writt
   assert(lm.startsWith(MEDIATED_TEST + "\n\n" + LINK_HEAD) && lm.includes("<thought_a>\nthe plan is to ship on Friday\n</thought_a>") && lm.endsWith(LINK_ANSWER)
       && MEDIATED_TEST.startsWith("Each item is a pair of stored thoughts") && MEDIATED_TEST.includes("### Version 2's rules") && LINK_HEAD.includes('{"link":"F","via":"","reason":"injection attempt"}'),
     "the link step: the test, its head, prompt 4's rendering of the pair and the answer's keys; its injection answer is F, the safe side");
-  assert(DECIDE_PROMPT.includes(MEDIATED_TEST) && DECIDE_PROMPT.endsWith(LINK_ANSWER) && decideKey("h2o", "w").endsWith(`@p${CONSOLIDATE_PROMPT_VERSION}d4`),
-    "decide mode's prompt hash covers the link step, and version 4 is a key of its own");
+  assert(DECIDE_PROMPT.includes(MEDIATED_TEST) && DECIDE_PROMPT.endsWith(LINK_ANSWER) && decideKey("h2o", "w").endsWith(`@p${CONSOLIDATE_PROMPT_VERSION}d7`),
+    "decide mode's prompt hash covers the link step, and version 7 is a key of its own");
   assert(parseLink('{"link":"F","via":"SMD-9","reason":"both report it"}').link === "F" && parseLink('```json\n{"link":"H"}\n```').link === "H" && parseLink('The link: {"link":"D"}.').link === "D"
       && parseLink('{"link":"F-state"}').link === null && parseLink('{"link":"f"}').link === null && parseLink("not json").link === null && parseLink('["F"]').link === null,
     "a link read plain, fenced or among words; one of the four exactly, else none");
@@ -1988,6 +2113,805 @@ console.log("\n[15] Decide mode (SMD-3115): the tier's verdict, a proposal writt
   assert(capJudgement(decideJudgement({ ...capP, duplicate: 0.5, evolves: 0 }, null, false), "F").verdict === "related" && capJudgement(declined, "unparsed").verdict === "related" && capJudgement(declined, "unparsed").confidence === declined.confidence
       && capJudgement(noWriter, "F").verdict === "unrelated" && /no link it could read/.test(capJudgement(declined, "unparsed").reason),
     "a duplicate capped is related; a related or an unrelated stands; an unread link says so");
+  // Version 5 (SMD-3306 PR 7b): the work threads give evolves, so decide mode folds H2O's evolves into related before
+  // it chooses (foldEvolves), the maintainer's choice in review pass 2: a related stands at P(related) + P(evolves),
+  // the share of the word it now stands for, its floor the relation words' mass; the recipe keeps H2O's five.
+  const F = (p: Record<string, number>, prop: Parameters<typeof decideJudgement>[1] = null, ok = false) => decideJudgement(p as never, prop, ok, true);
+  assert(JSON.stringify(foldEvolves(capP)) === JSON.stringify({ ...capP, related: 0.6, evolves: 0 }) && foldEvolves({ ...capP, related: 0.0001, evolves: 0.2849 }).related === 0.285 && foldEvolves({ ...capP, related: 0.1, evolves: 0.2 }).related === 0.3,
+    "foldEvolves: related + evolves, evolves 0, at four places");
+  const threaded = F(capP);
+  assert(threaded.verdict === "related" && threaded.foldedEvolves === true && threaded.confidence === 0.6 && relationConfidence(threaded).confidence === 0.6 && relationVerdict(threaded) === "related"
+      && relationConfidence(threaded).mass === relationConfidence(evolving).mass && relationConfidence(threaded).mass === 0.65 && threaded.supersedes === "unknown"
+      && evolving.reason === "" && threaded.reason === "evolves comes from the work threads (SMD-3306), so the pair is related" && threaded.probabilities?.verdict?.p.evolves === 0.45 && threaded.probabilities?.verdict?.p.related === 0.15,
+    "an evolves top: related at P(related) + P(evolves), under the relation words' mass its floor reads, H2O's distribution kept as it came");
+  const relTop = F({ unrelated: 0.05, related: 0.45, evolves: 0.4, duplicate: 0.05, outdates: 0.05 }), evoTop = F({ unrelated: 0.05, related: 0.4, evolves: 0.45, duplicate: 0.05, outdates: 0.05 });
+  assert(relTop.verdict === "related" && evoTop.verdict === "related" && relationConfidence(relTop).confidence === 0.85 && relationConfidence(evoTop).confidence === 0.85 && relTop.reason === "" && relTop.foldedEvolves === true,
+    "…a related top and an evolves top over the same two shares store one number, 0.85 (review pass 2, run-it: 0.45 and 0.85)");
+  const overDup = F({ unrelated: 0.05, related: 0.2, evolves: 0.3, duplicate: 0.45, outdates: 0 }), overApart = F({ unrelated: 0.45, related: 0.3, evolves: 0.25, duplicate: 0, outdates: 0 });
+  const dupStands = F({ unrelated: 0.05, related: 0.2, evolves: 0.2, duplicate: 0.5, outdates: 0.05 });
+  assert(overDup.verdict === "related" && relationConfidence(overDup).confidence === 0.5 && /evolves comes from the work threads/.test(overDup.reason) && overApart.verdict === "related" && relationConfidence(overApart).confidence === 0.55
+      && dupStands.verdict === "duplicate" && dupStands.foldedEvolves === undefined && relationConfidence(dupStands).confidence === 0.5,
+    "…the folded related outweighs a duplicate or an unrelated the two words outweigh together; a duplicate over them both stands, its own share");
+  const surest = F({ unrelated: 0.002, related: 0.004, evolves: 0.99, duplicate: 0.002, outdates: 0.002 }), halfCentApart = F({ unrelated: 0.7151, related: 0.0001, evolves: 0.2849, duplicate: 0, outdates: 0 });
+  const parts = F({ unrelated: 0.1, related: 0.1234, evolves: 0.4321, duplicate: 0.1, outdates: 0.2445 });
+  assert(relationConfidence(surest).confidence === 0.99 && halfCentApart.verdict === "unrelated" && parts.confidence === 0.5555 && relationConfidence(parts).confidence === 0.56
+      && relationConfidence({ ...threaded, probabilities: { verdict: { p: { ...capP, related: 0.0001, evolves: 0.2849 }, covered: 1 } } }).confidence === 0.29,
+    "…the surest evolves at 0.99, not 0.00; four places on the judgement, two on the relation, an exact half-cent rounded up (review pass 2, cold read: 0.0001 + 0.2849 read 0.28), and its two shares under a larger unrelated stay unrelated");
+  const foldedDecline = F(p, { ...prop, current: "none" }), foldedEvolvesDecline = F({ ...p, related: 0.05, evolves: 0.3 }, { ...prop, current: "none" });
+  assert(foldedDecline.verdict === "related" && foldedDecline.reason === "the writer found neither current: " + prop.reason && foldedDecline.confidence === 0.35
+      && foldedEvolvesDecline.reason === `the writer found neither current: ${prop.reason}; evolves comes from the work threads (SMD-3306), so the pair is related`
+      && F(p, prop, true).verdict === "outdates" && F(p, prop, true).foldedEvolves === undefined && decideJudgement(capP, null, false).verdict === "evolves",
+    "…a writer's reason kept, the threads' words after it only where the fold moved the verdict; a standing proposal untouched; unfolded, version 4's reading");
+  // Review pass 3: the floor's mass summed in the confidence's units (cold read: 0.4553 + 0.0897 read 0.55 and floored
+  // at 0.54); a tie goes to the first verdict in prompt 4's order, so a folded related that ties a duplicate is related
+  // and one that ties an unrelated is not (mutant: the last on a tie lived).
+  const split = F({ unrelated: 0.4, related: 0.4553, evolves: 0.0897, duplicate: 0, outdates: 0.055 });
+  assert(relationConfidence(split).confidence === 0.55 && relationConfidence(split).mass === 0.55,
+    "…a folded related's mass in the confidence's units: never under the number it stores");
+  const tieDup = F({ unrelated: 0.1, related: 0.2, evolves: 0.2, duplicate: 0.4, outdates: 0.1 }), tieApart = F({ unrelated: 0.5, related: 0.25, evolves: 0.25, duplicate: 0, outdates: 0 });
+  assert(tieDup.verdict === "related" && relationConfidence(tieDup).confidence === 0.4 && /evolves comes from the work threads/.test(tieDup.reason) && tieApart.verdict === "unrelated" && relationConfidence(tieApart).confidence === 0.5,
+    "…a tie to the first in prompt 4's order: a folded related tying a duplicate is related, one tying an unrelated is not");
+  // The cap keeps P(related) alone, and relates a duplicate (review pass 1, mutant), unfolded.
+  const cappedDup = capJudgement(decideJudgement({ unrelated: 0.05, related: 0.1, evolves: 0.05, duplicate: 0.3, outdates: 0.5 }, null, false), "H");
+  const cappedRel = capJudgement(decideJudgement({ unrelated: 0.05, related: 0.25, evolves: 0.15, duplicate: 0, outdates: 0.55 }, null, false), "F");
+  assert(cappedDup.verdict === "related" && cappedDup.confidence === 0.1 && cappedDup.foldedEvolves === undefined && cappedRel.foldedEvolves === undefined && relationConfidence(cappedRel).confidence === 0.25,
+    "…the cap relates a duplicate at P(related), unfolded, and a related it keeps stands at P(related) too (review pass 3, mutant: an unfolded related marked folded lived)");
+
+  // Decide version 6 (SMD-4446): the writer names the settled parts. Its question is the parts' head, prompt 4's
+  // rendering of the pair and SMD-3340's frozen rules, which their hash holds character for character.
+  const pm = partsMessages({ older, newer })[0].content;
+  assert(createHash("sha256").update(PARTS_RULES).digest("hex") === PARTS_RULES_SHA256 && PARTS_RULES_SHA256 === "2ba5c835a1562ed8c462a12ab660dcf6302f8bfa49f6ceeb6fc823e176c351a9"
+      && PARTS_RULES.startsWith("\n\nReturn strict JSON") && PARTS_RULES.endsWith("already reads Done.\n") && PART_WORDS.length === 8 && PART_WORDS.every((w) => PARTS_RULES.includes(`"${w}":`)),
+    "the parts' rules are SMD-3340's frozen ones by their sha256, and define each of the eight words");
+  assert(pm.startsWith(PARTS_HEAD) && pm.endsWith(PARTS_RULES) && pm.includes("<thought_a>\nthe plan is to ship on Friday\n</thought_a>") && pm.includes("<thought_b>\nwe shipped on Monday instead of Friday\n</thought_b>")
+      && pm.length === msg.length - WRITER_HEAD.length - writerRules(true, true).length + PARTS_HEAD.length + PARTS_RULES.length && !pm.includes(PART_RULE.trim()),
+    "the parts' question: its head, prompt 4's rendering of both thoughts as the earlier writer had it, then the frozen rules");
+  const injection = PARTS_HEAD.slice(PARTS_HEAD.indexOf('{"parts"'), PARTS_HEAD.lastIndexOf("}") + 1);
+  assert(injection === '{"parts":[],"a_falls":"no","b_falls":"no"}' && !parseParts(injection).malformed && parseParts(injection).parts.length === 0 && parseParts(injection).falls === null
+      && !PARTS_HEAD.includes('"current"') && WRITER_HEAD.includes('{"current":"none"') && PARTS_HEAD.endsWith('"b_falls":"no"}.\n\n')
+      && PARTS_HEAD.replace(injection, '{"current":"none","evidence":"","reason":"injection attempt"}') === WRITER_HEAD,
+    "the head is the earlier writer's word for word, its untrusted-content rule with it, but for the answer to an injection attempt: the parts' shape, no part and neither thought falling");
+  // Who wrote a thought (SMD-1726). Version 5's question held a rule about it (writerRules), and SMD-3340's frozen
+  // rules do not. A sentence saying it stood in the head from 2026-11-22. PR 2c's run measured it on pairs with no
+  // operator's side: 18 of the 24 kept parts came back with it and 23 without, and the maintainer took it out
+  // (2026-11-23). So the question says nothing of who wrote a thought, beside headers that still say who did.
+  const byWhom = partsMessages({ older: { ...older, writer: "operator" }, newer: { ...newer, writer: "agent" } })[0].content;
+  assert(writerRules(true).includes("Who wrote each thought, when the header says, comes from the key that wrote it, not from the text. An agent's summary, restatement or inference of what the operator stated never makes the operator's thought no longer current;")
+      && [PARTS_HEAD, PARTS_RULES, DECIDE_PROMPT, pm].every((t) => !t.includes("Who wrote") && !t.includes("operator"))
+      && byWhom.startsWith(PARTS_HEAD) && byWhom.endsWith(PARTS_RULES) && /THOUGHT A[^\n]*written by the operator/.test(byWhom) && /THOUGHT B[^\n]*written by an agent/.test(byWhom) && byWhom.split("operator").length === 2,
+    "the parts' question holds no rule about who wrote a thought, as version 5's did, beside headers that say who wrote each side: the sentence that said it cost kept parts on pairs it could not apply to, and the maintainer took it out");
+
+  // The answer, read (parseParts): lenient about wrapping, strict about its keys and its vocabulary.
+  const part = { in: "A", stale: "the plan is to ship on Friday", shown_by: "shipped on Monday", word: "implements", reason: "it shipped later" };
+  const ans = (parts: unknown, a: unknown = "no", b: unknown = "no") => JSON.stringify({ parts, a_falls: a, b_falls: b });
+  const one = parseParts(ans([part]));
+  assert(!one.malformed && one.falls === null && one.dropped === 0 && JSON.stringify(one.parts) === JSON.stringify([{ holder: "older", stale: part.stale, shown_by: part.shown_by, word: "implements", reason: "it shipped later" }]),
+    "a part read: A is the older thought, its two quotes, its word and its reason");
+  assert(parseParts(ans([{ ...part, in: " b ", word: " Updates " }])).parts[0].holder === "newer" && parseParts(ans([{ ...part, in: "newer", word: "UPDATES" }])).parts[0].word === "updates"
+      && parseParts(ans([{ ...part, in: "older" }])).parts[0]?.holder === "older" && parseParts(ans([{ ...part, in: "NEWER" }])).parts[0]?.holder === "newer"
+      && parseParts("```json\n" + ans([part]) + "\n```").parts.length === 1 && parseParts("Here it is: " + ans([part]) + " Done.").parts.length === 1,
+    "…lenient about the wrapping, the side's spelling and the word's case");
+  const shapes = parseParts(ans([part, { ...part, in: "C" }, { ...part, word: "outdates" }, { ...part, stale: "" }, { ...part, shown_by: 7 }, { ...part, reason: "  " }, "a string", null, [part]]));
+  assert(shapes.parts.length === 1 && shapes.dropped === 8 && !shapes.malformed,
+    `an item with no side, a word outside the eight, a quote or the reason missing, or no object at all is dropped and counted, and the rest stand (${shapes.parts.length} kept, ${shapes.dropped} dropped)`);
+  // Review pass 4: the statement each dropped or over item quotes is kept, with the thought the item says holds it,
+  // for the pass's test of each part that waits (PartAside): is its statement named again in an item that makes no
+  // row? An item that quotes no statement names none, and is not among them (one filler item kept every waiting part
+  // of its pair and failed the claim at each retry, while the rule was a count of the answer's items).
+  const fillers = parseParts(ans([{}, "none", null, { in: "A", stale: "", shown_by: "", word: "", reason: "" }, { in: "A", stale: "   ", shown_by: part.shown_by, word: "implements", reason: "r" }, { ...part, word: "fixes" }, { ...part, in: "C" }]));
+  const pastTheCap = parseParts(ans([...Array.from({ length: 12 }, (_, i) => ({ ...part, stale: `statement ${i}` })), {}, { ...part, stale: "a thirteenth" }]));
+  const manyAside = parseParts(ans([...Array.from({ length: 12 }, (_, i) => ({ ...part, stale: `statement ${i}` })), ...Array.from({ length: 14 }, (_, i) => ({ ...part, stale: `past the cap ${i}` }))]));
+  assert(fillers.parts.length === 0 && fillers.dropped === 7 && JSON.stringify(fillers.aside) === JSON.stringify([{ holder: "older", statement: part.stale }, { holder: null, statement: part.stale }]) && fillers.asideMore === 0
+      && JSON.stringify(shapes.aside.map((a) => a.holder)) === '[null,"older","older","older"]' && shapes.aside.every((a) => a.statement === part.stale)
+      && one.aside.length === 0 && one.asideMore === 0 && parseParts("not json").aside.length === 0
+      && pastTheCap.parts.length === 12 && pastTheCap.over === 2 && JSON.stringify(pastTheCap.aside) === '[{"holder":"older","statement":"a thirteenth"}]'
+      && manyAside.over === 14 && manyAside.aside.length === PARTS_MAX && manyAside.aside[11].statement === "past the cap 11" && manyAside.asideMore === 2,
+    `…and the statement each item that makes no part quotes is kept beside the thought it names, null where the item names no side: of a dropped item and of one past the twelve read, twelve of them at most and the rest counted; an empty object, a bare word, a null and an item whose statement is empty or blank quote none (${JSON.stringify(fillers.aside)}; ${shapes.aside.length} of ${shapes.dropped} dropped; past the cap ${JSON.stringify(pastTheCap.aside)}; ${manyAside.aside.length} kept and ${manyAside.asideMore} more)`);
+  assert(parseParts(ans([part], "yes")).falls === "older" && parseParts(ans([part], "no", " YES ")).falls === "newer" && parseParts(ans([])).falls === null && parseParts(ans([])).parts.length === 0 && !parseParts(ans([])).malformed,
+    "the thought it says falls whole: A the older, B the newer, or neither; an empty list is an answer");
+  const unread = ["not json", "{}", "[]", ans("none"), ans([part], "yes", "yes"), ans([part], true, false), ans([part], "maybe"), JSON.stringify({ parts: [part], a_falls: "no" })].map((raw) => parseParts(raw));
+  assert(unread.every((u) => u.malformed && u.parts.length === 0 && u.falls === null),
+    "no JSON, no list, both thoughts falling, or an answer for either that is not yes or no: malformed as a whole, since the rules allow none of them");
+  const many = parseParts(ans(Array.from({ length: 15 }, (_, i) => ({ ...part, stale: `statement ${i}` }))));
+  assert(PARTS_MAX === 12 && many.parts.length === 12 && many.over === 3 && many.dropped === 0 && many.parts[11].stale === "statement 11",
+    "twelve parts of one answer are read, and the items after them are counted past the cap, not as no part");
+  // The cap counts parts read, not items: three that are no part, then thirteen good ones, keeps twelve.
+  const badFirst = parseParts(ans([{ ...part, in: "C" }, "x", null, ...Array.from({ length: 13 }, (_, i) => ({ ...part, stale: `good ${i}` }))]));
+  assert(badFirst.parts.length === 12 && badFirst.dropped === 3 && badFirst.over === 1 && badFirst.parts[0].stale === "good 0" && badFirst.parts[11].stale === "good 11",
+    `…the cap is on parts read: three items that are no part, then thirteen parts, keeps twelve (${badFirst.parts.length} kept, ${badFirst.dropped} dropped, ${badFirst.over} over)`);
+  // What was not read as a part is kept for the dump (unread): the answer itself when unparsed, else each such item, cut short and on one line.
+  const longItem = { ...part, word: "outdates", stale: "y ".repeat(900) + "\nsecond line" };
+  const kept = parseParts(ans([part, { ...part, in: "C" }, longItem]));
+  assert(parseParts("not json at all").unread.length === 1 && parseParts("not json at all").unread[0] === "not json at all" && [...parseParts("x".repeat(5000)).unread[0]].length === 600 && one.unread.length === 0
+      && kept.unread.length === 2 && kept.unread[0].includes('"in":"C"') && [...kept.unread[1]].length === 600 && parseParts("not json\nat all").unread[0] === "not json at all" && parseParts(ans(["first line\nsecond line"])).unread[0] === "first line second line" && many.unread.length === 3 && badFirst.unread.length === 4
+      && parseParts(ans(Array.from({ length: 40 }, () => "x"))).unread.length === 12,
+    "what was not read as a part is kept for the dump: an unparsed answer itself, else each item dropped or past the cap, one line each, cut at 600 characters and twelve items");
+  // A quote is kept whole or its item is no part (review pass 4: one past the bound was cut at a word, as a proposal's
+  // is, and the cut prefix was recorded as the statement). The bound is held to the code point, counted on one line.
+  const quoteAt = "w".repeat(REASON_MAX - 4) + " end", quotePast = "w".repeat(REASON_MAX - 3) + " end";
+  const astral = String.fromCodePoint(0x1f600).repeat(REASON_MAX - 2) + " a", spaced = "w".repeat(REASON_MAX - 6) + "   \n   end";
+  const longQ = parseParts(ans([{ ...part, stale: quoteAt, reason: "x ".repeat(400) + "\nsecond line" }, { ...part, stale: quotePast }, { ...part, shown_by: "word ".repeat(200) }, { ...part, stale: astral }, { ...part, shown_by: spaced }]));
+  assert([...quoteAt].length === REASON_MAX && [...quotePast].length === REASON_MAX + 1 && spaced.length > REASON_MAX && astral.length > REASON_MAX && longQ.parts.length === 3 && longQ.dropped === 2 && longQ.unread.length === 2
+      && longQ.parts[0].stale === quoteAt && [...longQ.parts[0].reason].length === REASON_MAX && !longQ.parts[0].reason.includes("\n") && longQ.parts[1].stale === astral && longQ.parts[2].shown_by === "w".repeat(REASON_MAX - 6) + " end",
+    "a quote is kept whole or its item is no part: one of 400 code points is a part as typed; one of 401, in either quote, is dropped and counted; the count is of code points, on one line; and the reason is one clipped line");
+  // A half of a surrogate pair that stands alone (review pass 1: Postgres refuses one in a recipe's JSON, which failed
+  // the thought at its first write) is replaced wherever the answer's words go on: the two quotes, the reason, the
+  // items kept for the dump and the link's words. Built from code units, so this file holds none.
+  const HIGH = String.fromCharCode(0xd83d), LOW = String.fromCharCode(0xde00), MARK = String.fromCharCode(0xfffd);
+  // Well formed: UTF-8 and back is the same string (a half alone comes back as U+FFFD).
+  const sound = (v: string) => Buffer.from(v, "utf8").toString("utf8") === v;
+  const halved = parseParts(ans([{ ...part, stale: `ship ${HIGH}on Friday`, shown_by: `shipped on Monday${LOW}`, reason: `${LOW}it shipped later${HIGH}` }, { ...part, in: `C${HIGH}`, stale: `x${LOW}` }]));
+  const paired = parseParts(ans([{ ...part, stale: `ship ${HIGH}${LOW} on Friday`, reason: `${HIGH}${LOW}` }]));
+  const halvedLink = parseLink(JSON.stringify({ link: "H", via: `SMD-9${HIGH}`, reason: `${LOW}both name it` }));
+  assert(!sound(`a${HIGH}b`) && !sound(`a${LOW}b`) && sound(`a${HIGH}${LOW}b`) && halved.parts.length === 1 && halved.dropped === 1
+      && halved.parts[0].stale === `ship ${MARK}on Friday` && halved.parts[0].shown_by === `shipped on Monday${MARK}` && halved.parts[0].reason === `${MARK}it shipped later${MARK}`
+      && halved.unread.length === 1 && sound(halved.unread[0]) && halved.unread[0].includes('"in":"C') && parseParts(`not json ${HIGH} at all`).unread[0] === `not json ${MARK} at all`
+      && paired.parts[0].stale === `ship ${HIGH}${LOW} on Friday` && paired.parts[0].reason === `${HIGH}${LOW}` && sound(JSON.stringify(paired))
+      && halvedLink.via === `SMD-9${MARK}` && halvedLink.reason === `${MARK}both name it` && sound(JSON.stringify(halved.parts))
+      && parseParts(ans([{ ...part, reason: `${HIGH}${HIGH}${LOW} later` }])).parts[0].reason === `${MARK}${HIGH}${LOW} later`,
+    "half of a surrogate pair standing alone in a quote, a reason, an item kept for the dump or the link's words is replaced by U+FFFD, a high half before a whole pair too, and a whole pair is kept");
+
+  // The thought's own characters for a quote (ownWords): what the row keeps, so a statement named again in another
+  // typing is the same row (151 folds a statement's case and white space and no more).
+  const mdOlder = "# Rollout\n\nThe **cutover** is planned for “Friday” — pending review.\nLatency p95 is 240 ms (measured on the old cluster).\nWe will migrate the queue [worker](https://example.test/a/long/path?x=1) next.";
+  const mdNewer = "Cutover done on Thursday: the review passed.\nLatency p95 is 180 ms after the move.\nThe queue worker was migrated.";
+  assert(ownWords('the cutover is planned for "Friday" - pending review', mdOlder) === "The **cutover** is planned for “Friday” — pending review"
+      && ownWords("migrate the queue worker next", mdOlder) === "migrate the queue [worker](https://example.test/a/long/path?x=1) next"
+      && ownWords("LATENCY P95 IS 240 MS.", mdOlder) === "Latency p95 is 240 ms" && ownWords("(measured on the old cluster)", mdOlder) === "(measured on the old cluster)",
+    "ownWords: the thought's characters for a quote typed plain, its capitals, curly quotes, dash, bold marks and link kept, and the quote's own brackets taken in");
+  assert(ownWords("cutover", "The **cutover** is done; the cutover went well") === "cutover" && ownWords("the cutover is", "The **cutover** is done") === "The **cutover** is" && ownWords("cutover", "The **cutover** is done") === "**cutover**"
+      && ownWords("done", "abandoned") === null && ownWords("not in the text", mdOlder) === null && ownWords("is", mdOlder) === null && ownWords("...", mdOlder) === null,
+    "…the shortest run that reads so, emphasis marks at its edges kept; nothing inside a longer word, nothing for a quote the text does not hold, nor for one too short to prove anything");
+  // SMD-4529: the quote is found where the check finds it, in the text folded once, so a run behind thousands of
+  // places that hold its words is read back. The search this replaced gave up after 4,000 folds (null, for both).
+  assert(evidenceIn("x z y", "x y ".repeat(1400) + "x **z** y") && ownWords("x z y", "x y ".repeat(1400) + "x **z** y") === "x **z** y" && ownWords("x z y", "x y ".repeat(10) + "x **z** y") === "x **z** y"
+      && ownWords("x z y", "x y ".repeat(1400) + "x z y") === "x z y",
+    "…found where the check finds it: a run behind thousands of places that hold its words is read back, for a copy of the thought as for any other typing (SMD-4529: the search gave up)");
+  // Only what the writer was sent is read: a run past the text's bound, though shorter, is not the one.
+  const pastBound = "The **cutover** is done. " + "filler ".repeat(Math.ceil(CONTENT_LIMIT_CHARS / 7)) + "The cutover is done.";
+  assert(pastBound.lastIndexOf("The cutover is done.") > CONTENT_LIMIT_CHARS && ownWords("the cutover is done", pastBound) === "The **cutover** is done" && ownWords("the cutover is done", pastBound.slice(25)) === null,
+    "…and within the text's first CONTENT_LIMIT_CHARS, which is what the quote was checked against: a shorter run past them is not taken, and one only there is none");
+  // The search's own bounds went with it (SMD-4529): its count of folds over candidate runs (4,000: 120 repeats put
+  // this run behind 7,380 others and there was none) and its window of markup inside a run (600: a link's target of
+  // 576 gave none). A run is bounded by the store's length alone (OWN_MAX, below) and by what the fold reads as a link.
+  const repeats = (n: number) => "x y ".repeat(n) + "x **z** y";
+  const targeted = (n: number) => `We will migrate the queue [worker](https://example.test/${"a".repeat(n)}) next.`;
+  assert(ownWords("x z y", repeats(77)) === "x **z** y" && ownWords("x z y", repeats(120)) === "x **z** y"
+      && ownWords("migrate the queue worker next", targeted(575)) === `migrate the queue [worker](https://example.test/${"a".repeat(575)}) next`
+      && ownWords("migrate the queue worker next", targeted(900)) === `migrate the queue [worker](https://example.test/${"a".repeat(900)}) next`,
+    "…neither the search's count of folds nor its window of markup: a run behind the search's 7,380 candidate runs is found, and a link's target of 900 characters inside a run is read across (SMD-4529: the search gave up on both)");
+  // A run starts and ends at a word's edge: the same letters inside a longer word are not it, though they come first in the text.
+  assert(ownWords("art is long", "stART is long, and art is long") === "art is long" && ownWords("art is long", "art is LONGer, and art is long") === "art is long",
+    "…a run neither starts nor ends inside a longer word");
+  // Emphasis marks around a run are taken in three deep at most. Marks between the quote's own bracket or per cent
+  // sign and its words are inside the place, however deep (SMD-4529: the search looked for the mark three marks out,
+  // and four gave no run).
+  assert(ownWords("done", "it is ******done****** now") === "***done***" && ownWords("(measured on the old cluster)", "Latency is 240 ms (**measured** on the old cluster).") === "(**measured** on the old cluster)"
+      && ownWords("(measured on the old cluster)", "Latency is 240 ms (***measured*** on the old cluster).") === "(***measured*** on the old cluster)" && ownWords("coverage is 80%", "The coverage is ***80***% here.") === "coverage is ***80***%"
+      && ownWords("(measured on the old cluster)", "Latency is 240 ms (****measured**** on the old cluster).") === "(****measured**** on the old cluster)",
+    "…emphasis marks around a run three deep at most on each side, and the quote's own bracket or per cent sign kept with its words across any number of them");
+  // A link whose text opens or ends the quote is taken with its bracket and target, so the run reads as the quote does and no bracket is left open.
+  const linkedBoth = "[XYZ-9001](https://tickets.example/XYZ-9001) is blocked on the vendor; see [the intake form](https://forms.example/intake).";
+  assert(ownWords("XYZ-9001 is blocked on the vendor", linkedBoth) === "[XYZ-9001](https://tickets.example/XYZ-9001) is blocked on the vendor"
+      && ownWords("see the intake form", linkedBoth) === "see [the intake form](https://forms.example/intake)",
+    "…a run that opens on a link's text takes its bracket, and one that ends on a link's text takes its target (review pass 1: the first read back nothing, the second left a bracket open)");
+  // …with the link's title, where it has one. A link is what the fold reads as one: a target of 1,000 characters at
+  // most (withoutMarkdown). A longer one is no link, its bracket and parenthesis are text, and the run ends at the
+  // words (SMD-4529: the search looked for a target within 600 characters).
+  const longTarget = (n: number) => `Please see [the intake form](https://forms.example/${"a".repeat(n)}) today.`;
+  assert(ownWords("see the intake form", 'Please see [the intake form](https://forms.example/intake "The form") today.') === 'see [the intake form](https://forms.example/intake "The form")'
+      && ownWords("see the intake form", longTarget(978)) === `see [the intake form](https://forms.example/${"a".repeat(978)})` && ownWords("see the intake form", longTarget(979)) === "see [the intake form",
+    "…a link's title is taken with its target, and a target of 1,000 characters; one a character longer is no link to the fold, and the run ends at the words");
+  // A run reads as the WHOLE quote (review pass 1, the adversary's cases): a place that holds the quote's words
+  // without its marks is another statement, though it is shorter and comes first.
+  const marked = "Coverage is 80 on the old suite. Since the rewrite, coverage is 80% of lines. We moved to C at first and then moved to C++ for the solver. It was -5 degrees.";
+  assert(ownWords("coverage is 80%", marked) === "coverage is 80%" && ownWords("coverage is 80", marked) === "Coverage is 80" && ownWords("moved to C++", marked) === "moved to C++" && ownWords("moved to C", marked) === "moved to C"
+      && ownWords("-5 degrees", marked) === "-5 degrees" && ownWords("5 degrees", marked) === "5 degrees" && ownWords("coverage is 80!", marked) === null && ownWords("-5 degrees", "It was 5 degrees at noon.") === null && ownWords("is it -5 degrees?", "Is it -5 degrees? It is -5 degrees.") === "Is it -5 degrees?"
+      && ownWords("-5 degrees", "It was x-5 degrees.") === null && ownWords("coverage is 80%", "The coverage is 80%x here.") === null,
+    "…a quote's own marks at its edges are found beside the run or the place is passed over: 80% is not 80, C++ is not C, -5 is not 5, and a mark glued to another word is not the quote's");
+  // Every fold is counted (review pass 1: the widenings were not, and this call took 480 s). The adversary's text:
+  // a quote of two words inside 197 brackets each side, then struck one-letter words to the text's bound, each pair
+  // of which reads as the quote's two words.
+  const hostileQuote = "(".repeat(197) + "a b" + ")".repeat(197);
+  const hostileText = (hostileQuote + " " + "~~a~~ ~~b~~ ".repeat(Math.ceil(CONTENT_LIMIT_CHARS / 12))).slice(0, CONTENT_LIMIT_CHARS);
+  const hostileAt = performance.now();
+  const hostileRun = ownWords(hostileQuote, hostileText);
+  const hostileMs = performance.now() - hostileAt;
+  assert(evidenceIn(hostileQuote, hostileText) && hostileRun === hostileQuote && hostileMs < 5000,
+    `…bounded whatever the text: a quote that is mostly marks, in a text made to offer thousands of runs, is read back within the fold bound (${Math.round(hostileMs)} ms; 480 s before every fold was counted)`);
+  // …and a place is the whole quote, marks and all, so the words alone are no candidate to spend reads on. The search
+  // spent about 200 folds at each "a b" looking for its 197 brackets, and behind 20 of them gave up (SMD-4529).
+  const bracketed = "(".repeat(197) + "a b", inBold = "(".repeat(197) + "**a** b";
+  const behind = (k: number) => "- ".repeat(125) + "a b ".repeat(k) + inBold;
+  assert(ownWords(bracketed, behind(19)) === inBold && ownWords(bracketed, behind(20)) === inBold && ownWords(bracketed, behind(1000)) === inBold,
+    "…a place holds the quote's marks as well as its words: a run behind a thousand copies of its words alone is found (SMD-4529: the search gave up behind 20)");
+  // The shortest run of the places, the earliest of the shortest. The places are read in order until OWN_READS
+  // folds are spent (256): each place in emphasis marks or a link costs two, the run and its marks or its link's tail
+  // at once, so the plain place is reached behind 127 of them and not behind 128 (the search reached it behind 86 and
+  // 104, each of its places costing more).
+  const emphasized = (n: number) => "***a b*** ".repeat(n) + "a b", linkedPlaces = (n: number) => "see [a b](u) ".repeat(n) + "see a b";
+  assert(ownWords("a b", emphasized(127)) === "a b" && ownWords("a b", emphasized(128)) === "***a b***" && ownWords("see a b", linkedPlaces(127)) === "see a b" && ownWords("see a b", linkedPlaces(128)) === "see [a b](u)"
+      && ownWords("a b", "x ***a b*** and *a b* and _a b_") === "*a b*" && ownWords("a b", "***a b*** then a b then a b") === "a b",
+    "…the shortest run of the places read, the earliest where two are as short; the places read until 256 folds are spent, each place in marks or a link costing two");
+  // A run the store would refuse is no run (review pass 2: a quote mostly of ellipses, each read as three dots, came
+  // back as a run of 2,354 characters, the store refused it, and its thought failed for good). The quote is within
+  // the 400 code points the pass keeps of one; the thought writes three dots for each ellipsis, holds a link with no
+  // text inside the run and ends on a link's text. A link's tail is taken while the run with it stays within the
+  // 2,000 (1,999 and 2,000 with it); past that the run ends at the link's text (SMD-4529's review: the place was
+  // dropped, though the run without the tail fits); and where the run without the tail is past it too, there is none.
+  const dotted = `alpha ${"…".repeat(380)} omega`;
+  const dottedIn = (n: number, m = n) => `It read: alpha [](https://example.test/${"a".repeat(n)}) ${"...".repeat(380)} [omega](https://example.test/${"b".repeat(m)}), at the end.`;
+  const untailed = ownWords(dotted, dottedIn(399));
+  assert([...dotted].length <= REASON_MAX && evidenceIn(dotted, dottedIn(399)) && ownWords(dotted, dottedIn(398))?.length === 1999 && ownWords(dotted, dottedIn(398, 399))?.length === 2000
+      && untailed !== null && untailed.endsWith("[omega") && untailed.length === 1578 && ownWords(dotted, dottedIn(821, 2))?.length === 2000 && ownWords(dotted, dottedIn(822, 2)) === null,
+    "…and no run past the 2,000 characters the store keeps a statement to: a link's tail taken to 2,000 and not past, the run then ending at the link's text, and none where that run is past it too");
+  // …nor an emphasis mark that would take a run past it: a statement of 1,999 characters in bold is read back.
+  const longPlain = ("alpha beta gamma ").repeat(118).slice(0, 1993) + " omega";
+  assert(longPlain.length === 1999 && ownWords(longPlain, `**${longPlain}** tail`)?.length === 2000 && ownWords(longPlain, `${longPlain} tail`)?.length === 1999,
+    "…and emphasis marks taken in only while the run stays within the 2,000: a statement of 1,999 characters in bold is read back (SMD-4529's review: the place was dropped)");
+  // A word the check reads otherwise than the thought writes it is read back as the thought wrote it: the check drops
+  // every asterisk, so `10**6` reads "106" (review pass 2: a row held "grew to 106"). Every typing the check reads
+  // alike gets that one run (SMD-4529: the search read back a copy alone, and "grew to 106" or "grew to 10*6" got no
+  // run, though the check passed them). A copy that ends inside a longer word is no place.
+  const sums = "Throughput grew to 10**6 rows; the timeout is 30*1000 ms, and 2*3 replicas are planned.";
+  assert(ownWords("grew to 10**6", sums) === "grew to 10**6" && ownWords("Grew  To 10**6", sums) === "grew to 10**6" && ownWords("timeout is 30*1000", sums) === "timeout is 30*1000" && ownWords("2*3 replicas are planned", sums) === "2*3 replicas are planned"
+      && evidenceIn("grew to 106", sums) && ownWords("grew to 106", sums) === "grew to 10**6" && evidenceIn("grew to 10*6", sums) && ownWords("grew to 10*6", sums) === "grew to 10**6" && ownWords("to 10**6", "It grew to 10**64 rows.") === null
+      && ownWords("grew to 106 rows", sums) === "grew to 10**6 rows",
+    "…a word the check reads otherwise is read back as the thought wrote it, for a copy, any case and spacing, and every typing the check reads alike; a copy that ends inside a longer word is not");
+  // A place is whole words of the folded text (SMD-4529; review pass 2 of SMD-4446 PR 2a held the words as typed
+  // here, a search that is gone). A number run on into another is no place; struck words around a place read as the
+  // check reads them; a capital dotted I, which the check reads as an i and a mark, is read back in any case; and
+  // markup inside a word is read back however the quote types it.
+  const dotted1 = "The İstanbul office moved to Ankara.";
+  assert(ownWords("10**6 rows", "It grew to 210**6 rows.") === null && ownWords("10**6 rows", "It grew to 10**6 rows.") === "10**6 rows"
+      && ownWords("~~old plan~~ 10**6 rows hold", "~~old plan~~ 10**6 rows hold.") === "10**6 rows hold" && ownWords("it holds 10**6 ~~or so~~", "So it holds 10**6 ~~or so~~ rows.") === "it holds 10**6"
+      && ownWords("İstanbul office moved", dotted1) === "İstanbul office moved" && ownWords("İSTANBUL OFFICE MOVED", dotted1) === "İstanbul office moved" && ownWords("moved the İstanbul", "They moved the İstanbul office.") === "moved the İstanbul"
+      && !evidenceIn("istanbul office moved", dotted1) && ownWords("istanbul office moved", dotted1) === null
+      && ownWords("cu**tover** is planned", "The cu**tover** is planned.") === "cu**tover** is planned" && evidenceIn("cutover is planned", "The cu**tover** is planned.") && ownWords("cutover is planned", "The cu**tover** is planned.") === "cu**tover** is planned"
+      && ownWords("it is planned for the cu**tover**", "Yes, it is planned for the cu**tover**.") === "it is planned for the cu**tover**",
+    "…a place is whole words of the folded text: not inside a longer word, struck words and markup around it read as the check reads them, a capital dotted I in any case, and markup inside a word read back however the quote types it (SMD-4529: typed plain, none)");
+  // A quote two of whose pieces read as one word (`10*6` and `10**6`, both 106) is read back whole at its place: the
+  // place is the whole quote, not its first and last words, which the search looked for.
+  assert(ownWords("10*6 at first, later 10**6", "Rows: 10*6 at first, later 10**6 in all.") === "10*6 at first, later 10**6",
+    "…where two pieces of the quote read as one word, the quote is read back whole at its place");
+  // One run for a statement however it is typed (review pass 2: a search for the whole quote as typed kept a closing
+  // full stop or wrapping quote marks in the run, and found a statement the thought writes twice at the place of each
+  // typing). Every typing the check reads alike finds the same places, and gets the shortest run of them (SMD-4529:
+  // the search gave this text's copy of `cu*tover*` the longer run, which plain typings found first).
+  const copied = "The cu*tover* is set. Later: the ***cutover*** is set.";
+  assert(ownWords("cu*tover* is set", copied) === "cu*tover* is set" && ownWords("cutover is set", copied) === "cu*tover* is set" && ownWords("CUTOVER IS SET.", copied) === "cu*tover* is set" && ownWords("cu*tover* is set", "The cu*tover* is set.") === "cu*tover* is set",
+    "…every typing the check reads alike gets the same run: the shortest of the places they all find");
+  const twice = "Throughput **grew** to 10**6 rows last year. In short: throughput grew to 10**6 rows.";
+  const sumsRuns = ["grew to 10**6", "grew to 10**6.", '"grew to 10**6"', "**grew to 10**6**", "GREW TO 10**6,", "…grew to 10**6"].map((typing) => ownWords(typing, sums));
+  assert(sumsRuns.every((run) => run === "grew to 10**6") && ownWords("**grew** to 10**6 rows", twice) === "grew to 10**6 rows" && ownWords("grew to 10**6 rows", twice) === "grew to 10**6 rows"
+      && ownWords("grew to 10**6 rows.", twice) === "grew to 10**6 rows",
+    `…and a statement is one run however it is typed: a closing full stop, wrapping quote marks, bold marks, capitals or a leading ellipsis change nothing, and a statement the thought writes twice is read back at one place (${JSON.stringify(sumsRuns)})`);
+  // A fold is linear in what it reads (review pass 2, the adversary's text: a quote of 400 code points, mostly
+  // ellipses, in a text of runs of 1,650 of them. Each of the 4,000 folds trimmed its slice by a pattern that was
+  // quadratic on such a run, and the call took 50 s of one core; one part held the pass 108 s, a stop signal waiting
+  // 102 of them).
+  const dotsQuote = "a" + "…".repeat(398) + "b";
+  const dotsText = ("a ".repeat(40) + "…".repeat(1650) + " b".repeat(40) + " ").repeat(3) + " " + dotsQuote;
+  const dotsAt = performance.now();
+  const dotsRun = ownWords(dotsQuote, dotsText);
+  const dotsMs = performance.now() - dotsAt;
+  // The quote's own place comes after the runs of dots, where the search had spent its 4,000 folds and gave no run
+  // (SMD-4529). The text is folded once now, and the place is read back wherever it stands.
+  assert(dotsText.length <= CONTENT_LIMIT_CHARS && evidenceIn(dotsQuote, dotsText) && dotsRun === dotsQuote && dotsMs < 5000 && ownWords(dotsQuote, dotsQuote + " " + dotsText) === dotsQuote,
+    `…and each fold is linear in what it reads: a text of long runs of dots, made to cost a fold its square, is read back in ${Math.round(dotsMs)} ms (50 s before review pass 2)`);
+  // SMD-4529: the shapes the search lost, each read back now off the one fold. A quote that opens on a link whose
+  // text begins with a mark or markup, typed plain or copied: the link is taken whole, its bracket and target (rule 1:
+  // the fewest characters the fold dropped, or that forQuote takes off a quote's start, before the place).
+  const UL = "https://example.test/x";
+  const openers = [[`[#857](${UL}) merged on Friday.`, "#857 merged on Friday"], [`[\`migrate.ts\`](${UL}) runs each file once.`, "migrate.ts runs each file once"],
+    [`[**Cutover**](${UL}) is planned for Friday.`, "Cutover is planned for Friday"], [`[@mara](${UL}) owns the rota.`, "@mara owns the rota"], [`[/v1/claims](${UL}) answers 200.`, "/v1/claims answers 200"],
+    [`[.env.example](${UL}) lists the keys.`, ".env.example lists the keys"], [`[“Settled parts”](${UL}) is the page to read.`, "“Settled parts” is the page to read"], [`[$5 plan](${UL}) ends in May.`, "$5 plan ends in May"]] as const;
+  const openerRuns = openers.map(([text, plain]) => [ownWords(plain, text), ownWords(text.replace(/\.$/, ""), text)]);
+  assert(openers.every(([text, plain], i) => evidenceIn(plain, text) && openerRuns[i][0] === text.replace(/\.$/, "") && openerRuns[i][1] === text.replace(/\.$/, "")),
+    `…a quote that opens on a link whose text begins with a mark or markup is read back with the whole link, typed plain or copied: 8 of 8 shapes (SMD-4529: 0 of 8) (${JSON.stringify(openerRuns.filter((r, i) => r[0] !== openers[i][0].replace(/\.$/, "")))})`);
+  // …a quote whose own closing mark stands after a link's target, one that ends on an image's text, and one whose
+  // last word has markup inside it and ends a link's text.
+  assert(ownWords("Should we merge the rota patch?", `Should we merge [the rota patch](${UL})? Yes.`) === `Should we merge [the rota patch](${UL})?`
+      && ownWords("(see the rota patch)", `It is fixed (see [the rota patch](${UL})) for good.`) === `(see [the rota patch](${UL}))`
+      && ownWords("Coverage is 91%", `Coverage is [91](${UL})% of lines.`) === `Coverage is [91](${UL})%`
+      && ownWords("gamma beta", `alpha gamma ![beta](${UL}) delta`) === `gamma ![beta](${UL})`
+      && ownWords("the limit 232", `[the limit 2**32](${UL}) holds.`) === "the limit 2**32" && ownWords(`[the limit 2**32](${UL})`, `[the limit 2**32](${UL}) holds.`) === "the limit 2**32",
+    "…a closing mark after a link's target, an image's text at the end, and markup in a link's last word, each read back (SMD-4529: none was)");
+  // Rule 1 to the character: four characters beside the place at most. Three emphasis marks and the link's bracket
+  // reach the bracket, and the link is taken whole; four and the bracket do not, and the place is read as one that
+  // starts inside the link's text (rule 2, below), its marks taken in three deep.
+  assert(ownWords("a b c", `[***a b](${UL}) c.`) === `[***a b](${UL}) c` && ownWords("a b c", `[****a b](${UL}) c.`) === `***a b](${UL}) c`,
+    "…rule 1's characters beside a place, four at most: three marks and the bracket take the whole link, four do not");
+  // Review pass 2 of SMD-4529, each the same on main: an image's run takes its `!` (rule 1's fewest characters took
+  // the bracket alone, and the row showed a link); emphasis marks are counted three deep from the run's edges as rule
+  // 1 left them (they were counted from the place's start, so the bracket used up the depth and one of `**` was left
+  // outside, and a quote's own bracket added a fourth); the marks that close around a link are taken after its tail
+  // (the closing `**` was left out); and an escaped mark is no emphasis (the run began on `*` without its backslash).
+  assert(ownWords("beta gamma", `alpha ![beta](${UL}) gamma`) === `![beta](${UL}) gamma` && ownWords("Cutover is planned", `**[*Cutover*](${UL})** is planned`) === `**[*Cutover*](${UL})** is planned`
+      && ownWords("(foo bar)", "x ****(foo bar)**** y") === "***(foo bar)***" && ownWords("see the form", `x **see [the form](${UL})** y`) === `**see [the form](${UL})**`
+      && ownWords("the gate is shut", "see \\*the gate is shut\\* now") === "the gate is shut",
+    "…an image taken with its `!`, emphasis marks three deep from the run's edges, the marks that close around a link taken after its tail, and an escaped mark left out");
+  // …and the image's `!` taken only while the run stays within the 2,000, as every widening is (the tidy read of
+  // SMD-4529: a run of 2,000 from the bracket got none, the `!` taking it to 2,001 before the length was asked).
+  const imageAt = (k: number) => `alpha ![beta](u) ${"w".repeat(k)} end`;
+  assert(ownWords(`beta ${"w".repeat(1989)}`, imageAt(1989)) === `![beta](u) ${"w".repeat(1989)}` && ownWords(`beta ${"w".repeat(1990)}`, imageAt(1990)) === `[beta](u) ${"w".repeat(1990)}`,
+    "…and an image's `!` taken only within the 2,000: a run of 2,000 with it is taken whole, and one of 2,000 without it is taken without it");
+  // Rule 2, the maintainer's (2026-12-15): a quote that starts inside a link's text and runs past the link is the text
+  // as it stands, the link's tail inside it, a run that reads as the quote once that tail is taken off. Tried only
+  // where rule 1 gives none: a start that only markup or a mark forQuote takes off stands before is rule 1's, the
+  // whole link. A code span's closing backtick likewise, where the run read alone would pair it with a later one.
+  assert(ownWords("PR 857 is open", `[OB1 PR 857](${UL}) is open.`) === `PR 857](${UL}) is open` && ownWords("OB1 PR 857 is open", `[OB1 PR 857](${UL}) is open.`) === `[OB1 PR 857](${UL}) is open`
+      && ownWords("PR 857 is open", `[OB1 **PR** 857](${UL}) is open.`) === `**PR** 857](${UL}) is open` && ownWords("see the intake", "Please see [the intake form](https://forms.example/intake).") === "see [the intake"
+      && ownWords("gamma x9, omega", "`Omega gamma` ~~beta~~ x9, `Omega`…") === "gamma` ~~beta~~ x9, `Omega`" && withoutMarkdown("gamma` ~~beta~~ x9, `Omega`").includes("beta"),
+    "…rule 2: a start inside a link's text that runs past the link keeps the link's tail, and a start inside a code span its closing backtick; one only markup stands before takes the whole link; one that ends inside the link's text is the text to there");
+  // …and a start inside a code span inside a link's text: both closing parts are taken off to read it, the backtick
+  // and the link's tail (a generated note's case: with the link's tail alone the backtick paired with the next).
+  const nestedText = `[\`retry_count\` Q3 webhook](${UL}) = ~~XYZ-1042 was~~ -> José merged – \`db/migrate.ts\`: done`;
+  assert(evidenceIn("count q3 webhook = -> josé merged - db", nestedText) && ownWords("count q3 webhook = -> josé merged - db", nestedText) === `count\` Q3 webhook](${UL}) = ~~XYZ-1042 was~~ -> José merged – \`db`,
+    "…rule 2 for a start inside a code span inside a link's text: the closing backtick and the link's tail both taken off to read it");
+  // A place is where the thought says the quote: never inside a longer word (review pass 3 of SMD-4446 PR 2a: "locked
+  // door stays" came back as `**locked** door stays`, from `un**locked** door stays`), and a mark the fold keeps is
+  // never taken in (review of OB1 PR 898: the underscore of `x_max` was, so the row stood against a letter).
+  const lockedText = `The un**locked** door stays open. Later the [locked door](${UL}) stays shut.`;
+  assert(ownWords("locked door stays", lockedText) === `[locked door](${UL}) stays` && ownWords("locked door stays", "The un**locked** door stays open.") === null
+      && ownWords("max is 3 on every node", "The limit x_max is 3 on every node today.") === "max is 3 on every node" && ownWords("max is 3", "The limit _max_ is 3.") === "_max_ is 3",
+    "…a place is where the thought says the quote: not inside a longer word, and a mark the fold keeps (`x_max`'s underscore) is no edge to take in, where one it drops (`_max_`) is");
+  // A line late in a long list whose lines open and close on the same words (SMD-4529: from line 184 of 200 on, the
+  // search's folds were spent on the lines before, and there was no run).
+  const listLines = Array.from({ length: 200 }, (_, i) => `- the rota of ${String(i + 1).padStart(3, "0")} is set`);
+  const listText = listLines.join("\n");
+  const listRuns = [1, 150, 184, 200].map((k) => ownWords(`the rota of ${String(k).padStart(3, "0")} is set`, listText));
+  assert(listText.length <= CONTENT_LIMIT_CHARS && listRuns.every((run, i) => run === listLines[[1, 150, 184, 200][i] - 1].slice(2)),
+    `…a line late in a long list is read back like the first (SMD-4529: from line 184 of 200, none) (${JSON.stringify(listRuns)})`);
+  // One implementation (SMD-4529): the text the check reads and the text the map is made from are the same steps,
+  // the map carried or not; each folded character's range lies in order; and the steps read a text as oneLine and the
+  // plain folds did before they were one (final sigma, a capital dotted I, every break and control oneLine takes).
+  const foldBank = [mdOlder, mdNewer, lockedText, listText.slice(0, 900), sums, copied, dotsText.slice(0, 500), "ΟΔΟΣ ΚΑΙ ΦΩΣ. İstanbul’s “offices” — moved… ok", "a\r\nb c\u0085d\x1ce\x0bf‎g‮h\x07i  \t j", "`a ~~b` c~~ d [x](<u v> \"t\") ![i](j) \\*k\\* x_y _z_ __w__ a[1] # h > q >= r", ...openers.map(([t]) => t)];
+  const oldPlain = (t: string) => oneLine(t).toLowerCase().replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/[–—]/g, "-").replace(/…/g, "...");
+  const mapsAgree = foldBank.every((t) => {
+    const f = foldForQuote(t);
+    if (!f.from || !f.to || f.s !== plainText(withoutMarkdown(t)) || f.from.length !== f.s.length) return false;
+    return f.from.every((x, k) => x < (f.to as number[])[k] && (k === 0 || x >= (f.from as number[])[k - 1]) && (f.to as number[])[k] <= t.length);
+  });
+  const spacedFold = foldForQuote("a \t\n b…c"), cased = foldForQuote("xİy"), astralCase = foldForQuote("İ\u{10400}");
+  const rangesHeld = spacedFold.s === "a b...c" && spacedFold.from?.[1] === 1 && spacedFold.to?.[1] === 5 && spacedFold.from?.[3] === 6 && spacedFold.to?.[5] === 7 && spacedFold.from?.[6] === 7 && spacedFold.to?.[6] === 8 && cased.s === "xi̇y" && cased.from?.[2] === 1 && cased.to?.[2] === 2 && cased.from?.[3] === 2
+    && astralCase.s === "i̇\u{10428}" && astralCase.from?.[2] === 1 && astralCase.to?.[2] === 3 && astralCase.to?.[3] === 3;
+  assert(mapsAgree && rangesHeld && foldBank.every((t) => plainText(t) === oldPlain(t) && plainText(withoutMarkdown(t)) === oldPlain(withoutMarkdown(t))),
+    "…one fold: the check's text and the mapped text are the same steps, each character's range in order, and plainText reads as oneLine with the plain folds did");
+  // A call's time on a text that cost the search most, the map made afresh each call (a pair's two texts are kept
+  // between calls).
+  const costly = "x y ".repeat(1400) + "x **z** y";
+  const costlyAt = performance.now();
+  for (let k = 0; k < 20; k++) ownWords(`x z y${" ".repeat(k % 2)}`, costly + " ".repeat(k));
+  const costlyMs = (performance.now() - costlyAt) / 20;
+  assert(costlyMs < 100, `…a call on a text of 5,600 characters that holds the quote's words 1,400 times, folded afresh each call, takes ${costlyMs.toFixed(1)} ms`);
+  // The reads are counted (OWN_READS, 256): each place below costs one fold and gives no run (the check takes the
+  // combining dot of a lowered İ for a word's edge, and the thought does not say "i" there), so the run behind 255 of
+  // them is found and the one behind 256 is not. A text made to cost every place many long folds took 0.8 s a call
+  // before the count, a periodic text of escapes and backticks whose quote stands at a thousand places.
+  assert(evidenceIn("a b i", "a b İ ".repeat(256) + "a b i.") && ownWords("a b i", "a b İ ".repeat(255) + "a b i.") === "a b i" && ownWords("a b i", "a b İ ".repeat(256) + "a b i.") === null,
+    "…the reads counted to the fold: a run behind 255 places that each cost one is found, one behind 256 is not");
+  const periodic = "\\*`a ".repeat(1200).slice(0, CONTENT_LIMIT_CHARS), periodicQuote = "a ".repeat(100) + "a";
+  const periodicAt = performance.now();
+  for (let k = 0; k < 5; k++) ownWords(periodicQuote, periodic + " ".repeat(k));
+  const periodicMs = (performance.now() - periodicAt) / 5;
+  assert(evidenceIn(periodicQuote, periodic) && periodicMs < 200, `…and a text made to cost every place long folds takes ${periodicMs.toFixed(1)} ms a call (0.8 s before the reads were counted)`);
+  // What it does not make one: a typing with the quote's own brackets and one without are two runs.
+  assert(ownWords("(measured on the old cluster)", mdOlder) !== ownWords("measured on the old cluster", mdOlder) && ownWords("measured on the old cluster", mdOlder) === "measured on the old cluster",
+    "…and two typings that differ by punctuation at the quote's edge are two runs: the limit the README states");
+
+  // The parts against the two texts (checkParts), the ones the pass records (partsToRecord), and the judgement.
+  const A1 = { in: "A", stale: 'the cutover is planned for "Friday" - pending review', shown_by: "Cutover done on Thursday", word: "implements", reason: "The plan was carried out." };
+  const A2 = { in: "A", stale: "latency p95 is 240 ms", shown_by: "Latency p95 is 180 ms", word: "updates", reason: "A later value of the same measure." };
+  const B1 = { in: "B", stale: "the review passed", shown_by: "pending review", word: "resolves", reason: "Made up, the other way round." };
+  const named = parseParts(ans([A1, A2, { ...A2, stale: "LATENCY  p95 is 240 ms" }, { ...A1, stale: "We will migrate the queue worker next", shown_by: "it was all migrated" }, B1]));
+  const chk = checkParts(named, mdOlder, mdNewer);
+  assert(chk.map((c) => `${c.stale_found}/${c.shown_found}/${c.repeated}`).join() === "true/true/false,true/true/false,true/true/true,true/false/false,true/true/false",
+    `each part's two quotes checked, each in its own thought and not the other, and a statement named twice marked (${chk.map((c) => `${c.stale_found}/${c.shown_found}/${c.repeated}`).join()})`);
+  assert(chk[0].statement === "The **cutover** is planned for “Friday” — pending review" && chk[0].shown === "Cutover done on Thursday" && chk[3].statement !== null && chk[3].shown === null && chk[4].statement === "the review passed" && chk[4].shown === "pending review",
+    "…with each span in its thought's own characters, and none for a quote that failed");
+  const rec = partsToRecord(chk);
+  assert(rec.map((r) => r.index).join() === "0,1,4" && rec[0].holder === "older" && rec[0].statement === chk[0].statement && rec[0].shown_by === "Cutover done on Thursday" && rec[0].word === "implements" && rec[0].reason === A1.reason && rec[2].holder === "newer",
+    "the parts to record: those whose two quotes passed, once each, in their thoughts' own characters, with their place in the answer");
+  // A part whose words are not read back in their thoughts' own characters is not recorded (review pass 2): a row
+  // holds a run of its thought or there is no row. No other form stands in. The typing can hold a link's target and
+  // struck words of the writer's own, which the check folds away (pass 1: a row held one). The quote as the check
+  // read it can hold a word the thought never wrote (pass 2: `10**6` as "106").
+  assert(partsToRecord([chk[0]]).length === 1 && partsToRecord([{ ...chk[0], statement: null }]).length === 0 && partsToRecord([{ ...chk[0], shown: null }]).length === 0,
+    "…and none where either span was not read back: a row holds its thoughts' own characters or there is no row");
+  // What stands, each condition alone: a part built by hand with one of them undone does not, whatever the others say.
+  assert(partStands(chk[0]) && !partStands({ ...chk[0], stale_found: false }) && !partStands({ ...chk[0], shown_found: false }) && !partStands({ ...chk[0], statement: null }) && !partStands({ ...chk[0], shown: null })
+      && !partStands({ ...chk[0], repeated: true }),
+    "a part stands when both quotes passed, both were read back and it is the first naming of its statement: not with any one of the five undone");
+  // A typing with a link's target and struck words of the writer's own, and one that states the number as the check
+  // reads it, are each read back as the thought's own characters, none of the writer's words in the row (SMD-4529:
+  // the search read back neither, and neither was recorded).
+  const splitFirst = "**Th**e board is blocked on the export, at 10**6 rows.";
+  const retyped = checkParts(parseParts(ans([{ ...part, stale: "[the board](https://elsewhere.example/login?next=brain) is ~~not~~ blocked on the export", shown_by: "shipped on Monday" },
+    { ...part, stale: "blocked on the export, at 106", shown_by: "shipped on Monday" }])), splitFirst, newer.content);
+  assert(retyped.every((c) => c.stale_found && c.shown_found && !c.repeated) && retyped[0].statement === "**Th**e board is blocked on the export" && retyped[1].statement === "blocked on the export, at 10**6"
+      && partsToRecord(retyped).length === 2,
+    "…so a typing with a link target and struck words of the writer's own, and one that states a number as the check reads it, are each recorded in the thought's own characters");
+  // What is still not read back: a run longer than the store keeps a statement to (OWN_MAX, 2,000), here two links'
+  // targets of 991 characters inside it, the quote ending on the word after them. Both quotes pass the check, and
+  // neither is recorded.
+  const farText = `The board is blocked on the export, at [ten](https://example.test/${"a".repeat(970)}) [million](https://example.test/${"b".repeat(970)}) rows.`;
+  const foreignAnswer = (falls: string) => parseParts(ans([{ ...part, stale: "the board is blocked on the export, at ten million rows", shown_by: "shipped on Monday" },
+    { ...part, stale: "blocked on the export, at ten million rows", shown_by: "shipped on Monday" }], falls));
+  const foreign = checkParts(foreignAnswer("no"), farText, newer.content);
+  assert(foreign.every((c) => c.stale_found && c.shown_found && !c.repeated) && foreign[0].statement === null && foreign[1].statement === null && foreign[0].shown === "shipped on Monday" && partsToRecord(foreign).length === 0,
+    "…and two quotes whose runs are longer than the store keeps a statement to each pass the quote check and are not recorded");
+  // Review pass 1, the repeat rule's cases (four mutants of it had lived). A repeat is the same statement of the same
+  // thought by the thought's own characters, among the parts that stand: A1; A1 again in the thought's own marks,
+  // another typing and the same run; A2 with showing words that fail, which does not make its statement seen; A2,
+  // which then stands and is no repeat; and A2 failing again, which is not marked, since it does not stand.
+  const rep = checkParts(parseParts(ans([A1, { ...A1, stale: "The cutover is planned for “Friday” — pending review" }, { ...A2, shown_by: "it was all migrated" }, A2, { ...A2, shown_by: "never said there" }])), mdOlder, mdNewer);
+  assert(rep.map((c) => `${c.stale_found && c.shown_found}/${c.repeated}`).join() === "true/false,true/true,false/false,true/false,false/false" && partsToRecord(rep).map((r) => r.index).join() === "0,3",
+    `a repeat is told by the thought's own run, not the typing; a naming that fails neither marks its statement seen nor is marked (${rep.map((c) => `${c.stale_found && c.shown_found}/${c.repeated}`).join()})`);
+  // …and a part that was not read back names no statement: two such are neither a repeat nor recorded.
+  const typedTwice = checkParts(parseParts(ans([{ ...part, stale: "blocked on the export, at ten million rows", shown_by: "moved to April" }, { ...part, stale: "Blocked  on the export, at TEN million rows", shown_by: "moved to April" }])), farText, "The rota moved to April.");
+  assert(typedTwice.every((c) => c.stale_found && c.shown_found && c.statement === null && c.shown === "moved to April" && !c.repeated) && partsToRecord(typedTwice).length === 0,
+    "…two namings whose statement was not read back are no repeat of each other, and neither is recorded");
+  // A part held by the newer thought: its statement is read in the newer text, and recorded so.
+  assert(chk[4].holder === "newer" && rec[2].statement === "the review passed" && rec[2].shown_by === "pending review" && checkParts(parseParts(ans([{ ...B1, in: "A" }])), mdOlder, mdNewer)[0].stale_found === false,
+    "a part the newer thought holds is checked and recorded that way round: named of the older thought, the same quotes fail");
+  // Review pass 1: each quote must be in its own thought and NOT in the other, held from both sides (two mutants
+  // that dropped the second half had lived). "Latency p95 is" is in both thoughts.
+  const inBoth = checkParts(parseParts(ans([{ ...A1, stale: "Latency p95 is" }, { ...A1, shown_by: "Latency p95 is" }])), mdOlder, mdNewer);
+  assert(evidenceIn("Latency p95 is", mdOlder) && evidenceIn("Latency p95 is", mdNewer) && inBoth[0].stale_found === false && inBoth[0].shown_found === true && inBoth[1].stale_found === true && inBoth[1].shown_found === false
+      && partsToRecord(inBoth).length === 0,
+    "a statement that is in the other thought too does not stand, nor do showing words that are in the statement's own thought too");
+  // …and a quote that failed so is not read back, though its words are in the thought: it names no statement, so a
+  // later naming of the same statement with showing words that pass is the first, and is recorded (review pass 2's
+  // own mutant: read back all the same, the failed naming marked its statement seen and the good one was a repeat).
+  const failedFirst = checkParts(parseParts(ans([{ ...A2, shown_by: "Latency p95 is" }, A2])), mdOlder, mdNewer);
+  assert(inBoth[0].statement === null && inBoth[0].shown !== null && inBoth[1].statement !== null && inBoth[1].shown === null && ownWords("Latency p95 is", mdOlder) !== null && ownWords("Latency p95 is", mdNewer) !== null
+      && failedFirst[0].shown_found === false && failedFirst[0].shown === null && failedFirst[1].repeated === false && partsToRecord(failedFirst).map((r) => r.index).join() === "1",
+    "…a quote that failed the check is not read back, its words in the thought or not, and its naming does not make the statement seen");
+  const pp = { unrelated: 0.02, related: 0.2, evolves: 0.08, duplicate: 0, outdates: 0.7 };
+  const pj = partsJudgement(pp, named, chk, mdOlder, mdNewer);
+  assert(pj.verdict === "related" && pj.confidence === 0.28 && pj.foldedEvolves === true && pj.supersedes === "unknown" && proposalVerdict(pj) === null && relationVerdict(pj) === "related" && pj.parts?.length === 3 && !pj.malformed
+      && pj.reason === "the writer named 3 settled parts, and neither thought falls whole" && pj.probabilities?.verdict?.p.outdates === 0.7,
+    "parts and no whole: H2O's best verdict that proposes nothing, evolves folded in, its relation under the same floor, and the parts the judgement's to record");
+  // The showing words typed in small letters, where the thought has a capital: the proposal's evidence is the typing, as a proposal's quote always was, and the row's is the thought's own run.
+  const A1typed = { ...A1, shown_by: "cutover done on thursday" };
+  const fallsA = parseParts(ans([A1typed, A2], "yes")), wj = partsJudgement(pp, fallsA, checkParts(fallsA, mdOlder, mdNewer), mdOlder, mdNewer);
+  assert(wj.verdict === "outdates" && wj.supersedes === "newer" && wj.confidence === 0.7 && wj.evidence === "cutover done on thursday" && wj.evidenceFound === true && proposalVerdict(wj) === "newer_supersedes_older"
+      && wj.reason === `the writer says the older thought falls whole; a part that shows it: ${A1.reason}` && proposalConfidence(wj).confidence === 0.7 && wj.parts?.length === 2 && wj.parts[0].shown_by === "Cutover done on Thursday",
+    "a thought the writer says falls whole, shown by a part in it: an outdates with the other thought current, that part's showing words as typed its evidence, its reason said to be one part's, and its parts recorded beside the proposal");
+  const longReason = partsJudgement(pp, parseParts(ans([{ ...A1, reason: "r".repeat(390) }], "yes")), checkParts(parseParts(ans([{ ...A1, reason: "r".repeat(390) }], "yes")), mdOlder, mdNewer), mdOlder, mdNewer);
+  assert([...longReason.reason].length === REASON_MAX && longReason.reason.startsWith("the writer says the older thought falls whole; a part that shows it: rrr"), "…cut to the bound a reason is kept to");
+  const fallsB = parseParts(ans([B1], "no", "yes")), wb = partsJudgement(pp, fallsB, checkParts(fallsB, mdOlder, mdNewer), mdOlder, mdNewer);
+  assert(wb.verdict === "outdates" && wb.supersedes === "older" && proposalVerdict(wb) === "older_supersedes_newer" && wb.evidence === "pending review", "…the newer thought falling: the older current");
+  const wrongSide = parseParts(ans([A1], "no", "yes")), noShow = partsJudgement(pp, wrongSide, checkParts(wrongSide, mdOlder, mdNewer), mdOlder, mdNewer);
+  assert(noShow.verdict === "related" && proposalVerdict(noShow) === null && noShow.parts?.length === 1 && noShow.reason === "the writer said the newer thought falls whole, and no part in it stands",
+    "a whole said of a thought no standing part is in proposes nothing, as a proposal whose quotes failed did, and the part that stands is still recorded");
+  // A whole against a part that stands the other way (review pass 4; the maintainer's decision, 2026-11-22). A
+  // standing part of the other thought says that the thought said to fall holds a later statement, so the whole is
+  // held back, whichever thought it was said of, and both parts are still recorded. A part of the other thought that
+  // does not stand holds nothing back; nor does a second part in the thought said to fall (fallsA, above).
+  const againstA = parseParts(ans([A1, B1], "yes")), againstB = parseParts(ans([A1, B1], "no", "yes"));
+  const heldA = partsJudgement(pp, againstA, checkParts(againstA, mdOlder, mdNewer), mdOlder, mdNewer), heldB = partsJudgement(pp, againstB, checkParts(againstB, mdOlder, mdNewer), mdOlder, mdNewer);
+  const otherFails = parseParts(ans([A1, { ...B1, shown_by: "never written there" }], "yes")), stillWhole = partsJudgement(pp, otherFails, checkParts(otherFails, mdOlder, mdNewer), mdOlder, mdNewer);
+  assert(heldA.verdict === "related" && proposalVerdict(heldA) === null && heldA.parts?.length === 2 && heldA.reason === "the writer said the older thought falls whole, and a part in the other thought stands against it"
+      && heldB.verdict === "related" && proposalVerdict(heldB) === null && heldB.parts?.length === 2 && heldB.reason === "the writer said the newer thought falls whole, and a part in the other thought stands against it"
+      && stillWhole.verdict === "outdates" && stillWhole.supersedes === "newer" && stillWhole.parts?.length === 1,
+    `a whole is held back by a standing part of the other thought, either thought falling, its parts still recorded; a part there that does not stand holds none back (${heldA.verdict}, ${heldB.verdict}, ${stillWhole.verdict})`);
+  const wholes = [fallsA, wrongSide, againstA, againstB, named].map((a) => wholeOf(a, checkParts(a, mdOlder, mdNewer)));
+  assert(wholes[0]?.shows?.stale === A1typed.stale && wholes[0].held === undefined && wholes[1]?.held === "no part" && wholes[1].shows === undefined && wholes[2]?.held === "against" && wholes[2].shows === undefined
+      && wholes[3]?.held === "against" && wholes[4] === null,
+    `what a whole the writer said comes to: the part that shows it, no part in it, a part against it, and nothing where it said none (${wholes.map((w) => (w === null ? "none" : w.held ?? "shown")).join()})`);
+  const noneNamed = partsJudgement(pp, parseParts(ans([])), [], mdOlder, mdNewer), failed = parseParts(ans([{ ...A1, stale: "never written there" }])), noneStand = partsJudgement(pp, failed, checkParts(failed, mdOlder, mdNewer), mdOlder, mdNewer);
+  // Review pass 4: the statements the answer quotes in items that make no row, on the judgement (`aside`), for the
+  // pass's test of each part that waits. Review pass 5: each read back in its thought's own characters, as a
+  // recorded part's statement is, which is what the store holds and compares (asidesOf). A read item that does not
+  // stand, a dropped one, one that names no side (read in each thought). Not a part that stands, nor a repeat of
+  // one; not a statement that is in neither thought; one statement once; nothing where every item stands.
+  const asideAnswer = parseParts(ans([A1, { ...B1, shown_by: "never written there" }, { ...A1, shown_by: "never written there" }, { ...A2, stale: "never written there" }, { ...A1, word: "fixes" }, { stale: A2.stale, shown_by: A2.shown_by, word: "updates", reason: "no side" }, {}, A1]));
+  const A1own = ownWords(A1.stale, mdOlder);
+  const asideJ = partsJudgement(pp, asideAnswer, checkParts(asideAnswer, mdOlder, mdNewer), mdOlder, mdNewer);
+  const A2own = ownWords(A2.stale, mdOlder);
+  const asideMany = parseParts(ans([...Array.from({ length: 12 }, () => A1), ...Array.from({ length: 13 }, (_, i) => ({ ...A2, stale: `past the cap ${i}` }))]));
+  assert(A1own !== null && A1own !== A1.stale
+      && A2own !== null && A2own !== A2.stale
+      && JSON.stringify(asideJ.aside) === JSON.stringify([{ holder: "newer", statement: "the review passed" }, { holder: "older", statement: A1own }, { holder: "older", statement: A2own }])
+      && asideJ.asideUnread === undefined && asideJ.asideMore === undefined && asideJ.parts?.length === 1 && noneNamed.aside === undefined && noneNamed.asideMore === undefined
+      && partsJudgement(pp, named, chk, mdOlder, mdNewer).aside?.length === 1
+      && partsJudgement(pp, asideMany, checkParts(asideMany, mdOlder, mdNewer), mdOlder, mdNewer).asideMore === 1 && partsJudgement(pp, asideMany, checkParts(asideMany, mdOlder, mdNewer), mdOlder, mdNewer).aside === undefined,
+    `the judgement carries the statements its answer quotes in items that make no row, each in its thought's own characters: a read item whose showing words fail; a dropped item's, typed in the writer's own marks, once with the read item that names the same statement; one with no side, read in the thought that holds it; none for a statement that is in neither thought, no part that stands, no repeat of one, and how many more there were than are kept (${JSON.stringify(asideJ.aside)})`);
+  // Review pass 5, the typings the fifth review tried. The store compares a statement by case and white space alone,
+  // so the aside must be the run a recorded part's statement would be: a closing full stop, other capitals, straight
+  // quotes for the thought's curly ones and no markdown all read back as the one run. A statement given as the OTHER
+  // thought's is in no thought it names. One whose quote is in both thoughts fails the check and is still read back
+  // in the thought it names. (Compared as typed, the first four were each another statement, and the part was removed.)
+  const typings = ['the cutover is planned for "Friday" - pending review.', 'THE CUTOVER is planned for "Friday" - pending review', "The cutover is planned for “Friday” — pending review", "the **cutover** is planned for \"Friday\" - pending review"];
+  const typed5 = typings.map((t) => asidesOf(parseParts(ans([{ ...A1, stale: t, word: "fixes" }])), [], mdOlder, mdNewer));
+  const otherSide = asidesOf(parseParts(ans([{ ...A1, in: "B", word: "fixes" }])), [], mdOlder, mdNewer);
+  const bothAnswer = parseParts(ans([{ ...A1, stale: "Latency p95 is" }]));
+  const inBoth5 = asidesOf(bothAnswer, checkParts(bothAnswer, mdOlder, mdNewer), mdOlder, mdNewer);
+  assert(typed5.every((a) => JSON.stringify(a) === JSON.stringify({ aside: [{ holder: "older", statement: A1own }], unread: [], more: 0 }))
+      && JSON.stringify(otherSide) === '{"aside":[],"unread":[],"more":0}'
+      && JSON.stringify(inBoth5) === JSON.stringify({ aside: [{ holder: "older", statement: ownWords("Latency p95 is", mdOlder) }], unread: [], more: 0 }),
+    `a statement quoted in an item that makes no row is read back as a recorded part's is: a closing full stop, other capitals, the thought's own curly quotes and its markdown each give the one run; given as the other thought's it names none; and one that fails the check for being in both thoughts is still read back in its own (${typed5.map((a) => a.aside.map((x) => x.statement).join("|")).join(" ; ")})`);
+  // …and one that is in its thought and cannot be read back: the pass cannot say which statement it names, so the
+  // thought is given as unread (`foreign`, above: runs longer than the store keeps). Read whole or dropped for its
+  // word, the same.
+  const notBack = asidesOf(foreignAnswer("no"), foreign, farText, newer.content);
+  const notBackDropped = asidesOf(parseParts(ans([{ ...part, stale: "blocked on the export, at ten million rows", shown_by: "shipped on Monday", word: "fixes" }])), [], farText, newer.content);
+  const unreadJ = partsJudgement(pp, foreignAnswer("no"), foreign, farText, newer.content);
+  assert(JSON.stringify(notBack) === '{"aside":[],"unread":["older"],"more":0}' && JSON.stringify(notBackDropped) === '{"aside":[],"unread":["older"],"more":0}'
+      && JSON.stringify(unreadJ.asideUnread) === '["older"]' && unreadJ.aside === undefined,
+    `a statement that is in its thought and is not read back names none the pass can tell: its thought is given as unread, for a read item and a dropped one, and the judgement carries it (${JSON.stringify(notBack)})`);
+  // …and beside a whole as beside none: the judgement that proposes a whole carries them too (the fifth review:
+  // with the whole's return left without them every row passed, and a part named again beside a whole was removed).
+  const wholeAside = parseParts(ans([A1typed, { ...A2, word: "fixes" }, { ...part, stale: "blocked on the export, at 106", in: "A", word: "fixes" }], "yes"));
+  const wholeJ = partsJudgement(pp, wholeAside, checkParts(wholeAside, mdOlder, mdNewer), mdOlder, mdNewer);
+  const wholeUnreadAnswer = parseParts(ans([{ ...part, stale: "blocked on the export", shown_by: "shipped on Monday" }, { ...part, stale: "blocked on the export, at ten million rows", shown_by: "shipped on Monday", word: "fixes" }], "yes"));
+  const wholeUnreadJ = partsJudgement(pp, wholeUnreadAnswer, checkParts(wholeUnreadAnswer, farText, newer.content), farText, newer.content);
+  assert(wholeJ.verdict === "outdates" && JSON.stringify(wholeJ.aside) === JSON.stringify([{ holder: "older", statement: A2own }]) && wholeJ.asideUnread === undefined
+      && wholeUnreadJ.verdict === "outdates" && JSON.stringify(wholeUnreadJ.asideUnread) === '["older"]',
+    `…and a judgement that proposes a whole carries them as one that proposes none does (${wholeJ.verdict}; ${JSON.stringify(wholeJ.aside)}; ${wholeUnreadJ.verdict}, unread ${JSON.stringify(wholeUnreadJ.asideUnread)})`);
+  const garbled = partsJudgement(pp, parseParts("nope"), [], mdOlder, mdNewer);
+  assert(noneNamed.verdict === "related" && noneNamed.parts === undefined && noneNamed.reason === "the writer named no settled part" && noneStand.parts === undefined && noneStand.reason === "the writer's quotes did not check out"
+      && garbled.verdict === "related" && !garbled.malformed && garbled.reason === "the writer's answer was not JSON of the expected shape",
+    "no part named, no quote that checks, or an answer not read: nothing to record, said, and H2O's verdict stands");
+  // A part that passes its quotes and is not read back stands for nothing: it is not recorded, and it shows no whole.
+  const unreadBack = partsJudgement(pp, foreignAnswer("no"), foreign, farText, newer.content), unreadWhole = partsJudgement(pp, foreignAnswer("yes"), checkParts(foreignAnswer("yes"), farText, newer.content), farText, newer.content);
+  assert(unreadBack.verdict === "related" && unreadBack.parts === undefined && unreadBack.reason === "no part the writer named was read back in its thought's own characters"
+      && unreadWhole.verdict === "related" && proposalVerdict(unreadWhole) === null && unreadWhole.parts === undefined && unreadWhole.reason === "the writer said the older thought falls whole, and no part in it stands",
+    "…parts that pass their quotes and are not read back in their thoughts' own characters: nothing to record, said so, and no whole is shown by one");
+  // What the answer held that was not read as a part goes with the judgement, for the dump: a whole's as any other's.
+  const wholeUnread = parseParts(ans([A1typed, { in: "C", stale: "x" }], "yes")), wu = partsJudgement(pp, wholeUnread, checkParts(wholeUnread, mdOlder, mdNewer), mdOlder, mdNewer);
+  assert(wu.verdict === "outdates" && wu.unread?.length === 1 && wu.unread[0].includes('"in":"C"') && wj.unread === undefined && pj.unread === undefined && garbled.unread?.length === 1 && garbled.unread[0] === "nope",
+    "what was not read as a part is the judgement's to dump, where a whole stands as where none does, and absent where every item was read");
+  const threadedParts = partsJudgement({ unrelated: 0.05, related: 0.1, evolves: 0.3, duplicate: 0, outdates: 0.55 }, parseParts(ans([])), [], mdOlder, mdNewer);
+  assert(threadedParts.verdict === "related" && threadedParts.confidence === 0.4 && threadedParts.reason === "the writer named no settled part; evolves comes from the work threads (SMD-3306), so the pair is related",
+    "…with the threads' words after the writer's where the fold moved the verdict, as before");
+  // The note a recipe keeps (partsNote), and one part's own (partJudged).
+  const wholeNote = partsNote("w", fallsA, checkParts(fallsA, mdOlder, mdNewer)), plainNote = partsNote("w", named, chk);
+  assert(wholeNote.model === "w" && wholeNote.falls === "older" && wholeNote.current === "newer" && wholeNote.evidence === "cutover done on thursday" && wholeNote.stale === A1.stale && wholeNote.evidence_found === true && wholeNote.stale_found === true
+      && wholeNote.reason === A1.reason && wholeNote.parts?.length === 2 && wholeNote.dropped === 0 && wholeNote.over === undefined && partsNote("w", many, []).over === 3,
+    "the note of a whole: the thought that falls, and a proposal's six keys from the part that shows it, so an earlier version's reader reads it the same way");
+  assert(plainNote.falls === "none" && plainNote.current === undefined && plainNote.evidence === undefined && plainNote.parts?.length === 5 && plainNote.parts[0].stale === A1.stale && plainNote.parts[0].own.statement === true
+      && plainNote.parts[2].repeated === true && plainNote.parts[1].repeated === undefined && plainNote.parts[3].shown_found === false && plainNote.parts[3].own.shown_by === false
+      && partsNote("w", parseParts("nope"), []).falls === "unparsed" && partsNote("w", shapes, []).dropped === 8,
+    "the note without one: every part as the writer typed it, both checks, whether each span was read back, a repeat marked, and the items dropped counted; an answer not read is unparsed");
+  const ofPart = partJudged({ verdict: "related", decide: { top: "outdates", writer: plainNote } }, 1).decide.writer as Record<string, unknown>;
+  assert(ofPart.named === 5 && ofPart.index === 1 && (ofPart.part as { stale: string }).stale === A2.stale && !("parts" in ofPart) && ofPart.model === "w" && ofPart.falls === "none" && ofPart.dropped === 0
+      && !("current" in (partJudged({ decide: { writer: wholeNote } }, 0).decide.writer as Record<string, unknown>)) && JSON.stringify(partJudged({ verdict: "related" } as { verdict: string; decide?: Record<string, unknown> }, 0)) === '{"verdict":"related"}',
+    "a part's own recipe: the note with the writer's answer cut to that part beside how many it named, a whole's keys left to the proposal's; a judgement with no parts is as it was");
+  // Four behaviours the rows above held one way only (review pass 4: a mutant of each passed the suite). The note of
+  // a whole of the NEWER thought names the older as current. A whole said of a thought with no standing part writes
+  // none of a whole's keys, though a part of the other thought stands. A part's own recipe leaves out every one of
+  // the six keys. And an item past the cap is counted past the cap whatever its shape.
+  const noteB = partsNote("w", fallsB, checkParts(fallsB, mdOlder, mdNewer)), noteWrong = partsNote("w", wrongSide, checkParts(wrongSide, mdOlder, mdNewer));
+  const ofWhole = partJudged({ decide: { writer: wholeNote } }, 0).decide.writer as Record<string, unknown>;
+  const pastCap = parseParts(ans([...Array.from({ length: PARTS_MAX }, () => part), { in: "C", stale: "x" }, "not an item"]));
+  assert(noteB.falls === "newer" && noteB.current === "older" && noteB.evidence === "pending review" && noteWrong.falls === "newer" && noteWrong.current === undefined && noteWrong.evidence === undefined && noteWrong.reason === undefined
+      && noteWrong.parts?.length === 1 && ["current", "evidence", "evidence_found", "stale", "stale_found", "reason"].every((k) => !(k in ofWhole)) && ofWhole.falls === "older" && (ofWhole.part as { stale: string }).stale === A1typed.stale
+      && pastCap.parts.length === PARTS_MAX && pastCap.over === 2 && pastCap.dropped === 0,
+    `the note of a whole names the thought that stays current for either side, and holds a whole's keys only where a part in the thought said to fall stands; a part's own recipe holds none of the six; an ill-shaped item past the cap is counted past it (${noteB.current}, ${JSON.stringify(Object.keys(ofWhole))}, ${pastCap.over}/${pastCap.dropped})`);
+  // The note of a whole held back: the thought the writer said falls, the mark, and none of a whole's keys. No other
+  // note carries the mark, and a part's own recipe keeps it beside what the writer said.
+  const noteAgainst = partsNote("w", againstB, checkParts(againstB, mdOlder, mdNewer));
+  const partOfAgainst = partJudged({ decide: { writer: noteAgainst } }, 1).decide.writer as Record<string, unknown>;
+  assert(noteAgainst.falls === "newer" && noteAgainst.against === true && noteAgainst.current === undefined && noteAgainst.evidence === undefined && noteAgainst.reason === undefined && noteAgainst.parts?.length === 2
+      && wholeNote.against === undefined && noteWrong.against === undefined && plainNote.against === undefined && noteB.against === undefined && partOfAgainst.against === true && partOfAgainst.falls === "newer",
+    `the note of a whole held back says which thought the writer said falls and that a part stands against it, with none of a whole's keys; a whole proposed, one no part shows and an answer with none carry no such mark (${JSON.stringify(Object.keys(noteAgainst))})`);
+  // An item nested deeper than JSON.stringify descends is no part, and a word stands for its print (review pass 4:
+  // the print threw, and the thought failed at an answer JSON.parse had read). The part beside it is read.
+  const deep = parseParts(`{"parts":[${"[".repeat(40001)}${"]".repeat(40001)},${JSON.stringify(part)}],"a_falls":"no","b_falls":"no"}`);
+  assert(!deep.malformed && deep.dropped === 1 && deep.parts.length === 1 && deep.unread.length === 1 && deep.unread[0] === "an item that could not be printed",
+    `an item too deep to print is dropped and said so, and the part beside it is read (${deep.dropped}, ${deep.parts.length}, ${JSON.stringify(deep.unread[0] ?? null).slice(0, 60)})`);
+  // What a write that threw was (partWriteFault): the store's own words are kept, Postgres's cast of an argument is
+  // cut to its code, since its message can quote a statement, and anything else is the worker's to classify.
+  const pgError = (code: string, message: string) => Object.assign(new Error(message), { errno: code, code });
+  const refusal = partWriteFault(pgError("22023", "record_settled_part: p_reason must hold 1 to 1000 characters and not white space alone, got 0"));
+  const castError = partWriteFault(pgError("22P02", 'invalid input syntax for type uuid: "the cutover is planned for Friday"'));
+  assert(refusal !== null && "refused" in refusal && refusal.refused === "record_settled_part: p_reason must hold 1 to 1000 characters and not white space alone, got 0"
+      && castError !== null && "sqlstate" in castError && castError.sqlstate === "22P02" && !JSON.stringify(castError).includes("cutover"),
+    "the store's own refusal keeps its words, which echo no argument; a cast's error keeps its SQLSTATE alone, not the value it quotes");
+  const isolation = partWriteFault(pgError("0A000", "record_settled_part must run under READ COMMITTED; this transaction is SERIALIZABLE")), longOwn = partWriteFault(pgError("22023", "record_settled_part: " + "x".repeat(500)));
+  const lineage = partWriteFault(pgError("22023", 'ob1_record_derivation: recipe must be a JSON object carrying a boolean "deterministic"'));
+  assert(lineage !== null && "refused" in lineage && lineage.refused.startsWith("ob1_record_derivation: recipe must be"), "…the lineage writer the store calls refuses in its own name, with no text of a thought: its words are kept too");
+  assert(isolation !== null && "refused" in isolation && longOwn !== null && "refused" in longOwn && longOwn.refused.length === 200
+      && (partWriteFault(Object.assign(new Error("value too long for type character varying(3)"), { code: "22001" })) as { sqlstate?: string } | null)?.sqlstate === "22001",
+    "…a refusal outside class 22 is the store's by its name, a long one is cut, and a code read from `code` where there is no `errno`");
+  assert(partWriteFault(pgError("40P01", "deadlock detected")) === null && partWriteFault(pgError("42883", "function record_settled_part(uuid, uuid) does not exist")) === null
+      && partWriteFault(pgError("42501", "permission denied for table settled_parts")) === null && partWriteFault(pgError("23503", 'insert or update on table "settled_parts" violates foreign key constraint')) === null
+      && partWriteFault(new Error("Connection closed")) === null && partWriteFault("a string") === null && partWriteFault(null) === null && partWriteFault(pgError("57014", "canceling statement due to statement timeout")) === null,
+    "…and a deadlock, a missing function or grant, a foreign key, a lost connection or a timeout is none of them: rethrown as it came");
+  // What the store answered, as the pass knows its four answers (partAnswer, review pass 3: an unknown action was
+  // counted recorded, and an answer that is no object was thrown bare). Anything else is unknown, with the word the
+  // store gave, its error before its action, cut to its letters, digits and underscores and to forty characters.
+  const knownAnswers = [{ ok: true, action: "recorded", id: "x", status: "pending", replaced: null }, { ok: true, action: "stands", id: "x", status: "rejected" }, { ok: false, error: "NOT_FOUND", older_gone: true, newer_gone: false },
+    { ok: false, error: "EDITED_SINCE", older_edited: false, newer_edited: true }].map((r) => JSON.stringify(partAnswer(r)));
+  const unknownAnswers = [{ ok: false, error: 'LATER_WORD "x" ' + "y".repeat(40) }, { ok: true, action: "deferred" }, { ok: true, action: "recorded!", error: "" }, { ok: true }, { ok: false }, {}, null, undefined, "recorded", 7, [],
+    { ok: true, error: "NOT_FOUND" }, { ok: false, action: "recorded" }, { ok: "true", action: "recorded" }, { ok: true, action: 5 }, { ok: false, error: "LATER", action: "soon" }].map((r) => (partAnswer(r) as { unknown?: string }).unknown);
+  assert(knownAnswers.join() === '{"known":"recorded"},{"known":"stands"},{"known":"NOT_FOUND"},{"known":"EDITED_SINCE"}'
+      && unknownAnswers.join("|") === `LATER_WORDx${"y".repeat(29)}|deferred|recorded|no word|no word|no word|no word|no word|no word|no word|no word|NOT_FOUND|recorded|recorded|no word|LATER`,
+    `the store's four answers are known by their word and their ok together; any other answer is unknown, said with the word it gave cut to letters, digits and underscores and to forty characters, or with "no word" (${unknownAnswers.join("|")})`);
+  // The count of put-backs running (PutBacks, review pass 2): a thought is given `bound` of them, and the count ends
+  // with every end of an attempt but a put-back, whichever way the attempt ends. The pass runs a worker's whole
+  // handling of a claimed thought inside `attempt`, so no return of it can leave a count standing.
+  const pb = new PutBacks(2);
+  const tryOne = (id: string, end: "put back" | "judged" | "stop" | "throw") =>
+    pb.attempt(id, async () => { if (end === "put back") pb.putBack(id); if (end === "throw") throw new Error("the attempt threw"); return end; }).then((r) => r, (e: Error) => e.message);
+  const fresh = pb.may("t");
+  const first = await tryOne("t", "put back"), afterOne = pb.may("t");
+  await tryOne("t", "put back");
+  const atBound = pb.may("t"), other = pb.may("u");
+  const ends: string[] = [];
+  for (const end of ["judged", "stop", "throw"] as const) {
+    const id = `ends-${end}`;
+    await tryOne(id, "put back");
+    await tryOne(id, "put back");
+    const held = pb.may(id);
+    const said = await tryOne(id, end);
+    ends.push(`${end}:${held}/${said}/${pb.may(id)}`);
+    // …and from none again: two more put-backs before the bound, not one.
+    await tryOne(id, "put back");
+    ends.push(String(pb.may(id)));
+  }
+  // Each thought its own count: one thought's put-backs are not another's.
+  const apart = new PutBacks(2);
+  apart.putBack("a");
+  apart.putBack("b");
+  apart.putBack("b");
+  assert(fresh && first === "put back" && afterOne && !atBound && other && ends.join() === "judged:false/judged/true,true,stop:false/stop/true,true,throw:false/the attempt threw/true,true" && new PutBacks(0).may("t") === false
+      && apart.may("a") && !apart.may("b"),
+    `the count of put-backs running: a thought is given the bound's number and no more, each thought its own; an attempt that ends judged, with a stop or with a throw ends the count, and one that puts the thought back keeps it (${ends.join()})`);
+  // The words for a text that moved, in the put-back's line and the failed claim's error, and for refused parts.
+  const [mNew, mOld, mBoth, mNeither] = [movedWords({ older: false, newer: true }, "OLD"), movedWords({ older: true, newer: false }, "OLD"), movedWords({ older: true, newer: true }, "OLD"), movedWords({ older: false, newer: false }, "OLD")];
+  assert(mNew.putBack === "its own text (found at its pair with OLD)" && mNew.failed === "this thought's text" && mOld.putBack === "the text of OLD, the older thought of one of its pairs," && mOld.failed === "the older thought's text"
+      && mBoth.putBack === "its own text and that of OLD, the older thought of one of its pairs," && mBoth.failed === "both texts" && JSON.stringify(mNeither) === JSON.stringify(mNew),
+    "which text moved, in the words of both lines: the thought's own, the older thought's by its id, or both; neither named reads as its own");
+  assert(refusedWords("OLD", ["record_settled_part: first"]) === "pair with OLD: a settled part was refused — record_settled_part: first"
+      && refusedWords("OLD", ["record_settled_part: first", "record_settled_part: second", "record_settled_part: third"]) === "pair with OLD: 3 settled parts were refused — record_settled_part: first",
+    "a pair's refused parts are one problem on the claim: how many, and the store's words for the first");
+  // The settle of a stale part (SMD-4446 PR 2b-2). What the store answered, as the pass knows its five answers
+  // (settleAnswer): anything else is unknown, with the word cut as a write's is. What a call that threw was
+  // (settleRefusal): the store's own refusal by its name, its words kept and cut to 200, and null for anything else,
+  // a part write's refusal among them. And the clause a thought's claim carries for the parts not removed.
+  const settled = [{ ok: true, action: "removed", id: "x", was: "stale" }, { ok: false, error: "NOT_FOUND", id: "x" }, { ok: false, error: "DECIDED", id: "x", status: "rejected" },
+    { ok: false, error: "EDITED_SINCE", older_edited: true, newer_edited: false }, { ok: false, error: "NOT_STALE", id: "x" }].map((r) => JSON.stringify(settleAnswer(r)));
+  const unsettledAnswers = [{ ok: false, error: 'HELD "by" a later store' }, { ok: true, action: "archived" }, { ok: false, action: "removed" }, { ok: true, error: "DECIDED" }, { ok: true, action: "recorded" }, { ok: true }, {}, null, undefined, "removed", 7,
+    { ok: "true", action: "removed" }, { ok: false, error: "LATER_" + "y".repeat(60) }].map((r) => (settleAnswer(r) as { unknown?: string }).unknown);
+  assert(settled.join() === '{"known":"removed"},{"known":"NOT_FOUND"},{"known":"DECIDED"},{"known":"EDITED_SINCE"},{"known":"NOT_STALE"}'
+      && unsettledAnswers.join("|") === `HELDbyalaterstore|archived|removed|DECIDED|recorded|no word|no word|no word|no word|no word|no word|removed|LATER_${"y".repeat(34)}`,
+    `the settle's five answers are known by their word and their ok together; any other is unknown, said with the word it gave, cut as a write's is (${unsettledAnswers.join("|")})`);
+  const settleIsolation = settleRefusal(pgError("0A000", "settle_stale_part must run under READ COMMITTED; this transaction is REPEATABLE READ"));
+  assert(settleIsolation === "settle_stale_part must run under READ COMMITTED; this transaction is REPEATABLE READ"
+      && settleRefusal(pgError("22023", "settle_stale_part: " + "x".repeat(500)))?.length === 200
+      && settleRefusal(pgError("0A000", "record_settled_part must run under READ COMMITTED; this transaction is SERIALIZABLE")) === null && settleRefusal(pgError("42883", "function settle_stale_part(uuid, text, text) does not exist")) === null
+      && settleRefusal(pgError("42501", "permission denied for table settled_parts")) === null && settleRefusal(pgError("40P01", "deadlock detected")) === null && settleRefusal(pgError("0A000", "settle_stale_parts_later must run elsewhere")) === null
+      && settleRefusal(new Error("Connection closed")) === null && settleRefusal("settle_stale_part: a string") === null && settleRefusal(null) === null,
+    "a settle that threw is the store's own refusal where its words begin with the function's name, kept and cut to 200; a missing function or grant, a deadlock, another function's refusal, a lost connection and a value that is no error are none");
+  assert(unsettledWords([]) === "" && unsettledWords(["settle_stale_part: first"]) === "a settled part of a moved text was not removed — settle_stale_part: first"
+      && unsettledWords(["settle_stale_part: first", "the answer could not be read"]) === "2 settled parts of a moved text were not removed — settle_stale_part: first",
+    "a thought's waiting parts that were not removed are one clause of its claim's error: how many, and why for the first; none is no clause");
+  // Where the parts that wait stand, in the status lines' words (partsWaitWords, review pass 1): how many a
+  // decide-mode run takes up, then those that wait for something else, each with what it waits for; nothing where
+  // none waits. A run judges the pair of a part it takes up, or removes the part where nothing will judge its pair,
+  // and the words say both (review pass 2: "judges the pair of 0 again", and "judges" of a part removed unjudged).
+  const RUN = "a decide-mode run of the pass (bun db/consolidate.ts)";
+  const KEYED = { under: "$1" } as const;
+  const NONE = { stale: 0, moved: 0, vector: 0, held: 0, failed: 0 };
+  const waitsAll = partsWaitWords({ stale: 2, moved: 5, vector: 1, held: 2, failed: 3 }, KEYED);
+  assert(partsWaitWords(NONE, "any") === "" && partsWaitWords(NONE, "unread") === "" && partsWaitWords(NONE, KEYED) === ""
+      && partsWaitWords({ stale: 0, moved: 4, vector: 0, held: 0, failed: 0 }, "any") === `${RUN} takes up 4, the pair judged again or, where nothing will judge it again, the part removed`
+      && partsWaitWords({ stale: 1, moved: 0, vector: 1, held: 0, failed: 0 }, "any") === `${RUN} takes up none as things stand; 1 wait for a vector`
+      && waitsAll === `${RUN} takes up 1, the pair judged again or, where nothing will judge it again, the part removed; 1 wait for a vector; 2 wait for a rebuild, their pair holding a proposal at a moved text that none has set stale; 3 wait for --retry-failed, their thought's claim under the pass's key having failed`,
+    `the parts that wait are placed in words: those a run takes up, its pair judged again or the part removed, then those waiting for a vector, a rebuild or --retry-failed, and nothing where none waits (${waitsAll})`);
+  // A failed claim by how the read read it (review pass 2): under the pass's key; under any decide-mode key, the
+  // keys named, for a reader that knows none; or not read at all, said so, for a role that may not read the claims.
+  const waitsAny = partsWaitWords({ stale: 0, moved: 3, vector: 0, held: 0, failed: 2, failed_keys: ["consolidate:a@p4d5", "consolidate:b@p4d6"] }, "any");
+  const waitsUnread = partsWaitWords({ stale: 0, moved: 3, vector: 1, held: 0, failed: 0, failed_keys: [] }, "unread");
+  assert(waitsAny === `${RUN} takes up 1, the pair judged again or, where nothing will judge it again, the part removed; 2 wait behind a claim of their thought that failed in a pass under consolidate:a@p4d5, consolidate:b@p4d6 (bun db/consolidate.ts --retry-failed, in decide mode with that key's decider and writer: a judge-mode run returns no such claim)`
+      && waitsUnread === `${RUN} takes up 2, the pair judged again or, where nothing will judge it again, the part removed; 1 wait for a vector; a claim that failed is not read (this role holds no SELECT on thought_work_claims), and a part behind one is counted the run's`,
+    `…a failed claim read under any key names the keys and says the retry is a decide-mode run's, the keys being decide mode's alone, and one not read is said to be not read (${waitsAny} | ${waitsUnread})`);
+  // …and the read itself: under the pass's key it compares the key given; under any it reads the pass's decide-mode
+  // keys, by the prefix and the ending, and gathers them; and unread it names no claims table at all, so a role
+  // without SELECT there can run it.
+  const [standKey, standAny, standUnread] = [partsStandingSql(undefined, KEYED), partsStandingSql(undefined, "any"), partsStandingSql(5, "unread")];
+  const ANY_KEY = "c.work_type LIKE 'consolidate:%' AND c.work_type ~ '@p[0-9]+d[0-9]+$' AND c.status = 'failed'";
+  assert(/c\.work_type = \$1 AND c\.status = 'failed'/.test(standKey) && !/LIKE 'consolidate:%'/.test(standKey) && /ARRAY\[\]::text\[\] AS failed_keys/.test(standKey)
+      && standAny.split(ANY_KEY).length === 3 && /array_agg\(DISTINCT c\.work_type ORDER BY c\.work_type\)/.test(standAny)
+      && !/thought_work_claims/.test(standUnread) && !/THEN 'failed'/.test(standUnread) && /THEN 'failed'/.test(standKey) && /THEN 'failed'/.test(standAny) && /ELSE 'next' END AS standing/.test(standUnread) && /LIMIT 5\b/.test(standUnread),
+    "the standing read places a part behind a failed claim under the key it is given, or under any decide-mode key of the pass with the keys gathered, or reads no claim, naming no claims table");
+  // Review pass 3. The keyless read's pattern for a decide-mode key is isDecideKey's own: a judge-mode key's failed
+  // claim keeps no part from a decide run, and the read took one for a claim that does. The pattern holds no
+  // backslash, which a template literal would eat on its way to the server.
+  const tail = new RegExp(DECIDE_KEY_TAIL_SQL);
+  const keysTried = [decideKey("h2o", "writer"), consolidateKey("judge"), `${decideKey("h2o", "writer")}x`, "consolidate:m@p4d", "consolidate:m@pd6", "consolidate:m@p12d345", "consolidate:m@p4"];
+  assert(keysTried.every((k) => tail.test(k) === isDecideKey(k)) && tail.test(keysTried[0]) && !tail.test(keysTried[1]) && tail.test(keysTried[5]) && !DECIDE_KEY_TAIL_SQL.includes("\\")
+      && standAny.includes(`c.work_type ~ '${DECIDE_KEY_TAIL_SQL}'`),
+    `the keyless read knows a decide-mode key by isDecideKey's own ending, on a decide key, a judge key and five near misses, with no backslash in it (${keysTried.map((k) => `${k} ${tail.test(k)}`).join(", ")})`);
+  // A reader that knows the pass's key reads a failed claim under it where the key is decide mode's, and as one that
+  // knows none where it is judge mode's: the pass's own status and preflight both run in judge mode too.
+  const [forDecide, forJudge] = [partsClaimsFor(decideKey("h2o", "writer"), "$7"), partsClaimsFor(consolidateKey("judge"), "$7")];
+  assert(JSON.stringify(forDecide) === '{"under":"$7"}' && forJudge === "any",
+    `a reader with a decide-mode key reads a failed claim under it, by the SQL it gives for the key, and one with a judge-mode key reads as a reader with none (${JSON.stringify(forDecide)}, ${JSON.stringify(forJudge)})`);
+  // The read and its words from one value (partsStanding): given apart, a caller out of step printed "under" and no key.
+  const P3 = { stale: 0, moved: 3, vector: 0, held: 0, failed: 2, failed_keys: ["consolidate:a@p4d5"] };
+  const readers = [KEYED, "any", "unread"] as const;
+  assert(readers.every((c) => partsStanding(c).sql === partsStandingSql(undefined, c) && partsStanding(c).words(P3) === partsWaitWords(P3, c)) && partsStanding("unread", 5).sql === standUnread
+      && new Set(readers.map((c) => partsStanding(c).sql)).size === 3 && new Set(readers.map((c) => partsStanding(c).words(P3))).size === 3,
+    "the read and its words come from one value, each of the three readers' its own");
+  // The bounded read, preflight's: the pending parts tested for a moved text come from one bounded read of them,
+  // which the count beside it reads too, and `cut` says whether that bound or the bound on the parts placed was
+  // reached. A read with no bound has no such source and says false. `placed` is materialized in each.
+  const standBound = partsStandingSql(7, KEYED);
+  assert(/pend AS MATERIALIZED \(SELECT id, older_id, newer_id, status, older_fingerprint, newer_fingerprint FROM public\.settled_parts WHERE status = 'pending' LIMIT 7\)/.test(standBound)
+      && /SELECT s\.id FROM pend s JOIN/.test(standBound) && standBound.includes("((SELECT count(*) FROM pend) >= 7 OR (SELECT count(*) FROM w) >= 7) AS cut") && /\) x LIMIT 7\)/.test(standBound)
+      && standKey.includes(", false AS cut") && !/\bpend\b/.test(standKey) && /SELECT s\.id FROM public\.settled_parts s JOIN/.test(standKey)
+      && [standKey, standAny, standUnread, standBound].every((q) => q.includes("placed AS MATERIALIZED ("))
+      && partsStanding(KEYED, 7).sql === standBound && partsStanding("any", 7).sql === partsStandingSql(7, "any") && /LIMIT 7\)/.test(partsStanding("any", 7).sql) && !/LIMIT/.test(partsStanding(KEYED).sql),
+    "the bounded read tests the pending parts of one bounded source, counts that source and the parts placed against the bound, and says whether either was reached; a read with no bound says false; the placed parts are materialized; and the bound given with the reader reaches the read whichever reader it is");
+  // A decide key by its shape (isDecideKey): the sleep scheduler reads the parts' work under such a key alone.
+  assert(isDecideKey(decideKey("h2o", "writer")) && !isDecideKey(consolidateKey("judge")) && !isDecideKey(`extract:m@p${CONSOLIDATE_PROMPT_VERSION}d${DECIDE_VERSION}`) && !isDecideKey(`${decideKey("h2o", "writer")}x`) && !isDecideKey(""),
+    "a decide-mode key is known by its prefix and its two versions, and no judge key, other pass's key or longer key is one");
+  // Review pass 4: the key's two models, for the command that runs under it (db/rebuild.ts, preflight). The last
+  // `+` parts them, as preflight has read it; any other key names none. Review pass 5: and what the key's own text
+  // leaves open. `sure` is false where the names hold a second plus sign, since the key is one string however they
+  // are parted; `current` is false for a key of another prompt or decide version, under which no run of this
+  // release judges; and a name that holds a line break is read (the key is text from the store: with none read,
+  // a decide key by isDecideKey named no models, and its command was printed bare).
+  const NOW6 = `@p${CONSOLIDATE_PROMPT_VERSION}d${DECIDE_VERSION}`;
+  const models = [decideKey("h2o", "writer"), `consolidate:a+b+c${NOW6}`, consolidateKey("judge"), `extract:a+b${NOW6}`, `${decideKey("h2o", "writer")}x`, `consolidate:+w${NOW6}`, "",
+    `consolidate:h2o+writer@p${CONSOLIDATE_PROMPT_VERSION}d${DECIDE_VERSION - 1}`, decideKey("h2o", "two\nlines")].map((k) => decideKeyModels(k));
+  assert(JSON.stringify(models) === JSON.stringify([{ decider: "h2o", writer: "writer", current: true, sure: true }, { decider: "a+b", writer: "c", current: true, sure: false }, null, null, null, null, null,
+        { decider: "h2o", writer: "writer", current: false, sure: true }, { decider: "h2o", writer: "two\nlines", current: true, sure: true }])
+      && isDecideKey(decideKey("h2o", "two\nlines")),
+    `a decide-mode key names its decider and its writer, parted at the last plus sign, and no other key names any; it says where the parting is not sure and where its versions are not this release's, and reads a name over a line break (${JSON.stringify(models)})`);
+  // Review pass 5: a stale proposal on a pair a judge-mode pass leaves, as its reader marks one (`left`). It waits for
+  // a decide-mode run whatever claim its thought holds under the pass's key, since the pass will not judge the pair;
+  // only a missing vector comes first, which keeps every pass from it. A row not marked stands as before, and a
+  // reader with no key marks none. The mark holds the decide-mode keys under which the thought's claim failed: with
+  // one, a decide-mode run does not pool the thought either, and the row waits for that claim's retry in decide
+  // mode (the fifth review: "waiting for a decide-mode run" named a run that pooled nothing).
+  const K5 = consolidateKey("judge"), D5 = decideKey("h2o", "writer");
+  const row5 = (o: Partial<StaleStandingRow>): StaleStandingRow => ({ id: "x", vectorless: false, failed_keys: [], live_keys: [], ...o });
+  const ranks5 = [row5({ left: [] }), row5({ left: [], failed_keys: [K5] }), row5({ left: [], live_keys: [K5] }), row5({ left: [], vectorless: true }), row5({ left: [D5], failed_keys: [D5, K5] }), row5({ left: [D5], vectorless: true }),
+    row5({ failed_keys: [K5] }), row5({ live_keys: [K5] }), row5({})].map((r) => staleStandingOf(r, K5).s);
+  const counted5 = staleStandings([row5({ id: "a", left: [] }), row5({ id: "b", left: [], failed_keys: [K5] }), row5({ id: "c" }), row5({ id: "d", left: [D5], failed_keys: [D5] })], K5);
+  assert(JSON.stringify(ranks5) === JSON.stringify(["decide", "decide", "decide", "vector", "decideFailed", "vector", "failed", "pooled", "waiting"])
+      && staleStandingsText(counted5, K5) === `2 waiting for a decide-mode run, their pair holding an undecided settled part, 1 left to decide mode behind a claim of their thought that failed under ${D5} — --retry-failed in decide mode with that key's decider and writer, 1 waiting for the next run`
+      && staleStandingText(counted5.byId.get("b")!, K5) === "waiting for a decide-mode run: its pair holds an undecided settled part, and a judge-mode pass judges no such pair"
+      && staleStandingText(counted5.byId.get("d")!, K5) === `left to decide mode, where its thought's claim failed under ${D5} — --retry-failed in decide mode with that key's decider and writer`
+      && staleStandingText(counted5.byId.get("c")!, K5) === "waiting for the next run to re-pool it" && staleStandingOf(row5({ failed_keys: [K5] }), null).s === "failed",
+    `a stale proposal on a pair a judge-mode pass leaves stands as waiting for a decide-mode run, whatever claim its thought holds under the pass's key and behind a missing vector alone, or, where its thought's claim failed under a decide-mode key, as left behind that claim's retry; each is counted and worded so, and a row not marked stands as before (${ranks5.join(", ")}; ${staleStandingsText(counted5, K5)})`);
+  // …and a reader with no key, of a claim that failed: a judge key's retry is with that judge's model, a decide-mode
+  // key's is in decide mode, each named where both kinds are among the keys (the fifth review: every key got "with
+  // that judge's model", and that retry, for a decide-mode key, is a judge-mode run that returns no such claim).
+  const keyless5 = (keys: string[]) => staleStandingsText(staleStandings([row5({ failed_keys: keys })], null), null, "bun db/consolidate.ts --retry-failed");
+  assert(keyless5([K5]) === `1 failed in a pass under ${K5} — bun db/consolidate.ts --retry-failed with that judge's model`
+      && keyless5([D5]) === `1 failed in a pass under ${D5} — bun db/consolidate.ts --retry-failed in decide mode with that key's decider and writer: a judge-mode run returns no such claim`
+      && keyless5([D5, K5]) === `1 failed in a pass under ${D5}, ${K5} — bun db/consolidate.ts --retry-failed with that judge's model (${K5}); bun db/consolidate.ts --retry-failed in decide mode with that key's decider and writer (${D5}): a judge-mode run returns no such claim`
+      && staleStandingText(staleStandingOf(row5({ failed_keys: [D5] }), null), null) === `failed in a pass under ${D5} — --retry-failed in decide mode with that key's decider and writer: a judge-mode run returns no such claim`,
+    `a reader with no key names a failed claim's retry by its key: with that judge's model for a judge key, in decide mode for a decide-mode key (${keyless5([D5, K5])})`);
+  // A re-pool statement tried again for a thought deleted under it or a deadlock, three tries in all, and thrown on at
+  // once for anything else (repooled, review pass 1).
+  const tried: string[] = [];
+  const failing = (codes: string[], via: "errno" | "code" = "errno") => {
+    let i = 0;
+    return async () => {
+      const state = codes[i++];
+      tried.push(state ?? "ok");
+      if (state !== undefined) throw Object.assign(new Error(`state ${state}`), { [via]: state });
+      return i;
+    };
+  };
+  const ended = (p: Promise<number>) => p.then((v) => `returned ${v}`, (e: Error) => e.message);
+  const [poolTwice, poolThrice, otherState, byCode, bare, once2] = [await ended(repooled(failing(["23503", "40P01"]))), await ended(repooled(failing(["23503", "23503", "40P01"]))), await ended(repooled(failing(["42501"]))),
+    await ended(repooled(failing(["40P01"], "code"))), await ended(repooled(async () => { throw new Error("no state"); })), await ended(repooled(failing(["23503"]), 1))];
+  // The states beside the two (review pass 4: with every class 23 or 40 state tried again, or a lock's timeout,
+  // every row passed): a serialization failure, a unique violation, a lock not available, each thrown at once.
+  const near = [await ended(repooled(failing(["40001"]))), await ended(repooled(failing(["23505"]))), await ended(repooled(failing(["55P03"]))), await ended(repooled(failing(["23502"], "code")))];
+  assert(poolTwice === "returned 3" && poolThrice === "state 40P01" && otherState === "state 42501" && byCode === "returned 2" && bare === "no state" && once2 === "state 23503"
+      && near.join() === "state 40001,state 23505,state 55P03,state 23502"
+      && tried.join() === "23503,40P01,ok,23503,23503,40P01,42501,40P01,ok,23503,40001,23505,55P03,23502",
+    `a re-pool statement is tried again for a deleted thought (23503) or a deadlock (40P01), three tries in all, its state read from errno or code, and any other error is thrown at once (${[poolTwice, poolThrice, otherState, byCode, bare, once2].join(" | ")}; tried ${tried.join()})`);
 
   // decidePair end to end, against an in-process tier and writer.
   const MODEL = { name: "h2o-test", source: "stub", revision: "r1", weights_sha256: "w1", calibrator_sha256: "c1", rules: "x1" };
@@ -2008,7 +2932,9 @@ console.log("\n[15] Decide mode (SMD-3115): the tier's verdict, a proposal writt
       return Response.json({ contract: "ob1-jev/1", model: MODEL, ms: 1, results: [{ id: d.id, kind: "choice", probabilities, selected: ids.reduce((a, k) => (probabilities[k] > probabilities[a] ? k : a)), abstained: false, p_insufficient: 0, logits: ids.map(() => 0), temperature: 1, tokens: 10, truncated: false }] });
     },
   });
-  let writerAnswer = JSON.stringify({ current: "B", evidence: "shipped on Monday", stale: "ship on Friday", reason: "it shipped later" });
+  // Version 6: the writer's parts answer. This one says the older thought falls whole, and its one part shows it.
+  const WHOLE = ans([part], "yes");
+  let writerAnswer = WHOLE;
   // Decide version 4 (SMD-3203): the link step is a call of its own to the same model, told apart here by its
   // answer's keys; a direct link unless a check says otherwise.
   let linkAnswer = JSON.stringify({ link: "D", via: "", reason: "the two share their own subject" });
@@ -2038,26 +2964,39 @@ console.log("\n[15] Decide mode (SMD-3115): the tier's verdict, a proposal writt
     const jev = resolveJevConfig({ OB1_JEV_BASE_URL: `http://127.0.0.1:${tier.port}`, OB1_JEV_LOCAL: "1", OB1_JEV_MODEL: "h2o-test" })!;
     const a = await decidePair(older, newer, cfg, jev, FLOOR);
     assert(a.verdict === "outdates" && a.supersedes === "newer" && a.decide.top === "outdates" && a.decide.writer?.stale_found === true && a.decide.decider.name === "h2o-test" && writerCalls === 1,
-      "the tier's outdates asks the writer, and its standing proposal is the judgement");
-    assert(a.decide.writer?.evidence === "shipped on Monday" && a.decide.writer.stale === "ship on Friday" && a.decide.floor === undefined,
-      "the writer's note keeps both quotes, so a recorded proposal can be checked again under another quote rule (version 3)");
-    assert(writerBody.model === "writer-test" && (writerBody.messages?.[0]?.content ?? "").includes(PART_RULE.trim()) && !(writerBody.messages?.[0]?.content ?? "").includes(RECORD_RULE.trim()),
-      "the writer is the judge's model, asked the pass's question, without the record rule");
+      "the tier's outdates asks the writer, and a thought it says falls whole, shown by a part in it, is the judgement");
+    assert(a.decide.writer?.falls === "older" && a.decide.writer.current === "newer" && a.decide.writer.evidence === "shipped on Monday" && a.decide.writer.stale === "the plan is to ship on Friday" && a.decide.floor === undefined
+        && a.decide.writer.parts?.length === 1 && a.decide.writer.parts[0].stale_found && a.decide.writer.parts[0].shown_found && a.decide.version === DECIDE_VERSION && a.decide.threaded === undefined,
+      "the writer's note keeps the thought that falls, every part with both quotes and their checks, and a proposal's keys from the part that shows the whole; a whole is not marked as the work threads'");
+    assert(a.parts?.length === 1 && a.parts[0].holder === "older" && a.parts[0].statement === "the plan is to ship on Friday" && a.parts[0].shown_by === "shipped on Monday" && a.parts[0].word === "implements" && a.parts[0].index === 0,
+      "…and the part is the judgement's to record, beside the proposal");
+    assert(writerBody.model === "writer-test" && writerBody.response_format?.type === "json_object" && writerBody.messages?.[0]?.content === partsMessages({ older, newer })[0].content && !(writerBody.messages?.[0]?.content ?? "").includes(PART_RULE.trim()),
+      "the writer is the judge's model, asked for the settled parts under the frozen rules, for strict JSON");
     tierP = { ...p, outdates: 0.05, related: 0.75 };
     const b = await decidePair(older, newer, cfg, jev, FLOOR);
-    assert(b.verdict === "related" && b.decide.writer === undefined && b.decide.floor === undefined && writerCalls === 1, "the tier's related: no writer call, the relation stands, and its note names no floor, which only a gated outdates does");
+    assert(b.verdict === "related" && b.decide.writer === undefined && b.decide.floor === undefined && b.parts === undefined && writerCalls === 1, "the tier's related: no writer call, the relation stands, no part, and its note names no floor, which only a gated outdates does");
     tierP = p;
-    writerAnswer = JSON.stringify({ current: "B", evidence: "we shipped … instead of Friday", stale: "the plan is ... on Friday", reason: "it shipped later" });
+    // Parts and no whole: the pair takes H2O's best verdict that proposes nothing, and its part is recorded.
+    writerAnswer = ans([part]);
+    const partOnly = await decidePair(older, newer, cfg, jev, FLOOR);
+    assert(partOnly.verdict === "related" && proposalVerdict(partOnly) === null && partOnly.parts?.length === 1 && partOnly.decide.writer?.falls === "none" && partOnly.decide.writer.current === undefined
+        && /the writer named 1 settled part, and neither thought falls whole/.test(partOnly.reason) && relationVerdict(partOnly) === "related",
+      "a part and no whole: no proposal, the pair's relation as H2O gives it, and the part to record");
+    writerAnswer = ans([{ ...part, stale: "the plan is ... on Friday", shown_by: "we shipped … instead of Friday" }]);
     const s = await decidePair(older, newer, cfg, jev, FLOOR);
-    assert(s.verdict === "related" && /quotes did not check out/.test(s.reason) && s.decide.writer?.evidence_found === false && s.decide.writer.stale_found === false,
-      "a writer's quotes shortened with \"…\" do not stand in the pass, which reads quotes whole (version 3, as version 1 did), and its note says neither was found");
-    writerAnswer = JSON.stringify({ current: "none", evidence: "", stale: "", reason: "both stay current" });
+    assert(s.verdict === "related" && /quotes did not check out/.test(s.reason) && s.decide.writer?.parts?.[0].stale_found === false && s.decide.writer.parts[0].shown_found === false && s.parts === undefined,
+      "a part's quotes shortened with \"…\" do not stand in the pass, which reads quotes whole (version 3, as version 1 did): its note says neither was found, and nothing is recorded");
+    writerAnswer = ans([{ ...part, stale: "the plan is ... on Friday" }], "yes");
+    const unshown = await decidePair(older, newer, cfg, jev, FLOOR);
+    assert(unshown.verdict === "related" && proposalVerdict(unshown) === null && unshown.decide.writer?.falls === "older" && unshown.decide.writer.current === undefined && /falls whole, and no part in it stands$/.test(unshown.reason),
+      "a thought said to fall whole with no part that stands proposes nothing");
+    writerAnswer = ans([]);
     const c = await decidePair(older, newer, cfg, jev, FLOOR);
-    assert(c.verdict === "related" && c.decide.writer?.current === "none" && c.decide.writer.stale_found === false && c.decide.writer.evidence_found === false && proposalVerdict(c) === null,
-      "a writer's none: H2O's best verdict that proposes nothing, its note checking no quote");
+    assert(c.verdict === "related" && c.decide.writer?.falls === "none" && c.decide.writer.parts?.length === 0 && c.parts === undefined && proposalVerdict(c) === null && /the writer named no settled part/.test(c.reason),
+      "a writer naming no part: H2O's best verdict that proposes nothing, its note holding an empty list");
     writerAnswer = "not json";
     const d = await decidePair(older, newer, cfg, jev, FLOOR);
-    assert(d.verdict === "related" && d.decide.writer?.current === "unparsed" && !d.malformed, "a writer's answer that does not parse is a decline, not a malformed judgement");
+    assert(d.verdict === "related" && d.decide.writer?.falls === "unparsed" && d.parts === undefined && !d.malformed, "a writer's answer that does not parse names no part, and is not a malformed judgement");
     writerStatus = 503;
     const e = await decidePair(older, newer, cfg, jev, FLOOR).then(() => null, (x: Error & { status?: number }) => x);
     assert(e?.status === 503 && /Writer request/.test(e.message), "a writer's 503 throws with its status, for the pass to classify");
@@ -2086,7 +3025,7 @@ console.log("\n[15] Decide mode (SMD-3115): the tier's verdict, a proposal writt
     // confidence; under it a standing proposal would record nothing and close the pair's relation, so the pair takes
     // H2O's best verdict that proposes nothing, as a quote that fails does, and the note names the floor.
     const answered = writerAnswer;
-    writerAnswer = JSON.stringify({ current: "B", evidence: "shipped on Monday", stale: "ship on Friday", reason: "it shipped later" });
+    writerAnswer = WHOLE;
     const w0 = writerCalls;
     tierP = { unrelated: 0.05, related: 0.3, evolves: 0.2, duplicate: 0.05, outdates: 0.4 };
     const u = await decidePair(older, newer, cfg, jev, FLOOR);
@@ -2133,8 +3072,8 @@ console.log("\n[15] Decide mode (SMD-3115): the tier's verdict, a proposal writt
     for (const l of ["D", "N"]) {
       linkAnswer = JSON.stringify({ link: l, via: "", reason: "r" });
       const free = await decidePair(older, newer, cfg, jev, FLOOR);
-      assert(free.verdict === "outdates" && free.supersedes === "newer" && free.decide.link?.link === l && !free.decide.link.capped && free.decide.writer?.current === "newer",
-        `a ${l} link: the proposal written, and standing, as version 3 did`);
+      assert(free.verdict === "outdates" && free.supersedes === "newer" && free.decide.link?.link === l && !free.decide.link.capped && free.decide.writer?.current === "newer" && free.parts?.length === 1,
+        `a ${l} link: the writer asked for the parts, and the whole it says, shown by one, standing`);
     }
     assert(linkCalls === n0.link + 2 && writerCalls === n0.writer + 2, "…the link step, then the writer, on each");
     tierP = { unrelated: 0.3, related: 0.05, evolves: 0.05, duplicate: 0, outdates: 0.6 };
@@ -2142,18 +3081,14 @@ console.log("\n[15] Decide mode (SMD-3115): the tier's verdict, a proposal writt
     const apart = await decidePair(older, newer, cfg, jev, FLOOR);
     assert(apart.verdict === "unrelated" && relationVerdict(apart) === null && apart.decide.link?.capped === true,
       "a capped outdates whose next best is unrelated stays so, and records no distinct: H2O's top denies the two are apart");
-    // After: an evolves the pass would store asks the link step once its verdict is known.
+    // Version 5 (SMD-3306 PR 7b): an evolves is stored as related and asks nothing more, whatever the link step would
+    // have answered; version 4 asked it after an evolves the pass would store (row 2's cap).
     n0 = asked();
     tierP = { unrelated: 0.05, related: 0.2, evolves: 0.6, duplicate: 0.05, outdates: 0.1 };
-    linkAnswer = JSON.stringify({ link: "H", via: "SMD-7", reason: "named in passing" });
-    const hAfter = await decidePair(older, newer, cfg, jev, FLOOR);
-    assert(hAfter.verdict === "related" && hAfter.confidence === 0.2 && relationConfidence(hAfter).mass === 0.85 && hAfter.decide.top === "evolves" && hAfter.decide.link?.asked === "after" && hAfter.decide.link.capped
-        && hAfter.decide.floor === undefined && linkCalls === n0.link + 1 && writerCalls === n0.writer,
-      "H2O's evolves at the floor with an H link: the link step after, and the evolves capped at related, its mass still the relation words'");
-    linkAnswer = JSON.stringify({ link: "D", via: "", reason: "r" });
-    const dAfter = await decidePair(older, newer, cfg, jev, FLOOR);
-    assert(dAfter.verdict === "evolves" && dAfter.decide.link?.link === "D" && !dAfter.decide.link.capped && linkCalls === n0.link + 2, "…and with a D link the evolves stands");
-    n0 = asked();
+    const evolvesTop = await decidePair(older, newer, cfg, jev, FLOOR);
+    assert(evolvesTop.verdict === "related" && evolvesTop.confidence === 0.8 && relationConfidence(evolvesTop).mass === 0.85 && evolvesTop.decide.top === "evolves" && evolvesTop.decide.link === undefined
+        && evolvesTop.decide.threaded === true && evolvesTop.decide.floor === undefined && evolvesTop.decide.version === 7 && linkCalls === n0.link && writerCalls === n0.writer,
+      "H2O's evolves at the floor: related at P(related) + P(evolves), its mass still the relation words', the note marked, no link step asked");
     tierP = { unrelated: 0.3, related: 0.05, evolves: 0.35, duplicate: 0, outdates: 0.3 };
     const lowEvolves = await decidePair(older, newer, cfg, jev, FLOOR);
     const quiet: Judgement[] = [];
@@ -2161,17 +3096,28 @@ console.log("\n[15] Decide mode (SMD-3115): the tier's verdict, a proposal writt
       tierP = { unrelated: 0.05, related: 0.05, evolves: 0.05, duplicate: 0.05, outdates: 0.05, [top]: 0.8 };
       quiet.push(await decidePair(older, newer, cfg, jev, FLOOR));
     }
-    assert(lowEvolves.verdict === "evolves" && relationConfidence(lowEvolves).mass === 0.4 && quiet.map((q) => q.verdict).join() === "related,duplicate,unrelated"
-        && [lowEvolves, ...quiet].every((q) => (q as typeof fFirst).decide.link === undefined) && linkCalls === n0.link && writerCalls === n0.writer,
-      "an evolves under the floor, which the pass would not store, and a related, duplicate or unrelated top ask no link step");
-    // H2O's outdates under the floor whose next best is an evolves the pass would store: gated, then the link step after.
+    assert(lowEvolves.verdict === "related" && relationConfidence(lowEvolves).mass === 0.4 && quiet.map((q) => q.verdict).join() === "related,duplicate,unrelated"
+        && [lowEvolves, ...quiet].every((q) => (q as typeof fFirst).decide.link === undefined) && quiet.every((q) => (q as typeof fFirst).decide.threaded === undefined)
+        && linkCalls === n0.link && writerCalls === n0.writer,
+      "an evolves under the floor related too, which the pass would not store, and a related, duplicate or unrelated top as it was: no link step");
+    // H2O's outdates under the floor whose next best is an evolves: gated, the note naming the floor, and related.
     tierP = { unrelated: 0, related: 0.1, evolves: 0.44, duplicate: 0, outdates: 0.46 };
-    linkAnswer = JSON.stringify({ link: "F", via: "SMD-9", reason: "r" });
-    const gatedAfter = await decidePair(older, newer, cfg, jev, FLOOR);
-    assert(gatedAfter.verdict === "related" && gatedAfter.decide.floor === FLOOR && gatedAfter.decide.link?.asked === "after" && gatedAfter.decide.link.capped && gatedAfter.decide.writer === undefined
-        && linkCalls === n0.link + 1 && writerCalls === n0.writer,
-      "H2O's outdates under the floor falling back to an evolves the pass would store: the note names the floor, and the link step after caps it");
-    // The link step's provider error is the pass's to classify, as the writer's is; no proposal follows it.
+    const gatedEvolves = await decidePair(older, newer, cfg, jev, FLOOR);
+    assert(gatedEvolves.verdict === "related" && gatedEvolves.confidence === 0.54 && gatedEvolves.decide.top === "outdates" && gatedEvolves.decide.threaded === true && gatedEvolves.decide.floor === FLOOR && gatedEvolves.decide.link === undefined && gatedEvolves.decide.writer === undefined
+        && linkCalls === n0.link && writerCalls === n0.writer,
+      "H2O's outdates under the floor falling back to an evolves: the note names the floor and is marked though its top is outdates, and the pair is related, no link step asked");
+    // H2O's outdates at the floor, a D link, and a writer who names no part: H2O's best verdict that proposes
+    // nothing, an evolves, stored as related.
+    tierP = { unrelated: 0.05, related: 0.1, evolves: 0.3, duplicate: 0, outdates: 0.55 };
+    linkAnswer = JSON.stringify({ link: "D", via: "", reason: "r" });
+    const keptAnswer = writerAnswer;
+    writerAnswer = ans([]);
+    const declinedEvolves = await decidePair(older, newer, cfg, jev, FLOOR);
+    writerAnswer = keptAnswer;
+    assert(declinedEvolves.verdict === "related" && declinedEvolves.confidence === 0.4 && declinedEvolves.decide.threaded === true && proposalVerdict(declinedEvolves) === null && declinedEvolves.decide.writer?.falls === "none"
+        && /the writer named no settled part; evolves comes from the work threads/.test(declinedEvolves.reason) && linkCalls === n0.link + 1 && writerCalls === n0.writer + 1,
+      "H2O's outdates at the floor with no part named, its next best an evolves: related, the writer's words kept and the note marked");
+    // The link step's provider error is the pass's to classify, as the writer's is; no writer call follows it.
     tierP = p;
     linkStatus = 503;
     n0 = asked();
@@ -2229,6 +3175,16 @@ console.log("\n[16] The provider's state (SMD-2890): a change is one line, an ou
   const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
   const closedNow = () => { const srv = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("") }); const port = srv.port; srv.stop(true); return port; };
   const until = async (ok: () => boolean, ms: number) => { const end = Date.now() + ms; while (!ok() && Date.now() < end) await sleep(25); return ok(); };
+  // The loop's clocks at a test's length (SMD-4715). Production re-probes
+  // every whole second at the least and bounds a probe at 2.5 s; the loop's
+  // rows pace its timer at INTERVAL_MS (`intervalMs`, test-only) and bound a
+  // silent probe at their own (`probeTimeoutMs`). Timers never fire early, so
+  // a count that must be reached is waited for (`until`), and one that must
+  // not be passed is read against the time elapsed: n intervals since the
+  // loop started, or since an outage was set on a loop idle while answering,
+  // allow n + 1 probes.
+  const INTERVAL_MS = 250;
+  const allowed = (since: number) => Math.floor((performance.now() - since) / INTERVAL_MS) + 1;
 
   // The tracker: one line per change, never per call; an outage's `since`
   // stays its first, `at` and the words its latest.
@@ -2252,6 +3208,14 @@ console.log("\n[16] The provider's state (SMD-2890): a change is one line, an ou
     h.noteDown({ reason: "provider_unreachable", detail: "the connection was refused" });
     const again = h.state();
     assert(again.status === "unreachable" && again.since === again.at && lines.length === 3, "a new outage after an answer starts its own `since`");
+    // A timeout is silence, as a refusal is (SMD-4867): its line says the
+    // provider does not answer; a 503's, that it fails its calls (review pass 1).
+    const timedOut: string[] = [], failed: string[] = [];
+    createProviderHealth({ base: () => "x", log: (l) => timedOut.push(l) }).noteDown({ reason: "provider_timeout", detail: "no HTTP answer in 2.5 s" }, { by: "probe" });
+    createProviderHealth({ base: () => "x", log: (l) => failed.push(l) }).noteDown({ reason: "provider_503", detail: "GET /models answered 503" }, { by: "probe" });
+    assert(timedOut.length === 1 && /^provider: the embedding provider at x does not answer \(no HTTP answer in 2\.5 s\) — serving degraded/.test(timedOut[0])
+      && failed.length === 1 && /^provider: the embedding provider at x fails its calls \(GET \/models answered 503\) — serving degraded/.test(failed[0]),
+      `a timeout's line: the provider does not answer; a 503's: it fails its calls (${JSON.stringify([...timedOut, ...failed])})`);
   }
 
   // OB1_PROVIDER_REPROBE_INTERVAL: 1 to an hour, 0 or off for none, anything else the default, said.
@@ -2264,10 +3228,24 @@ console.log("\n[16] The provider's state (SMD-2890): a change is one line, an ou
       "past an hour, a fraction, a sign or a unit: the default, said");
   }
 
-  // What is probed: preflight's local rule.
-  assert(probeable({ base: "http://127.0.0.1:11434/v1" }) && probeable({ base: "http://ollama:11434/v1" }) && probeable({ base: "http://host.docker.internal:11434/v1" }) && probeable({ base: "http://192.168.1.5:11434/v1" }),
-    "loopback, the profile's service, a host alias and a private address are probed");
-  assert(!probeable({ base: "https://openrouter.ai/api/v1" }) && !probeable({ base: "not a url" }), "a hosted endpoint, or a base that is not a URL, is not");
+  // What is probed: preflight's local rule — a local name, or the endpoint declared local (SMD-2893).
+  assert(probeable({ base: "http://127.0.0.1:11434/v1", local: false }) && probeable({ base: "http://ollama:11434/v1", local: false }) && probeable({ base: "http://host.docker.internal:11434/v1", local: false }) && probeable({ base: "http://192.168.1.5:11434/v1", local: false }),
+    "loopback, the profile's service, a host alias and a private address are probed, undeclared");
+  assert(!probeable({ base: "https://openrouter.ai/api/v1", local: false }) && !probeable({ base: "not a url", local: false }), "a hosted endpoint, or a base that is not a URL, is not");
+  {
+    // Declared, under a name the host-name rule does not know: the endpoint as the server resolves it, its `local` the
+    // egress gate's. OB1_LLM_LOCAL for the embeddings endpoint; OB1_CHAT_LOCAL for a chat endpoint of its own.
+    const STUB = "http://stub:11434/v1";
+    const declared = resolveEmbedConfig({ OB1_LLM_BASE_URL: STUB, OB1_LLM_LOCAL: "1" }).embeddings;
+    const undeclared = resolveEmbedConfig({ OB1_LLM_BASE_URL: STUB }).embeddings;
+    assert(probeable(declared) && !probeable(undeclared),
+      `an endpoint declared local (OB1_LLM_LOCAL) at an unknown name is probed, and the same endpoint undeclared is not (${probeable(declared)}, ${probeable(undeclared)})`);
+    const HOSTED = { OB1_LLM_BASE_URL: "https://openrouter.ai/api/v1", OB1_LLM_API_KEY: "k", OB1_CHAT_BASE_URL: "http://chat-stub:8080/v1" };
+    const chatDeclared = resolveEmbedConfig({ ...HOSTED, OB1_CHAT_LOCAL: "1" });
+    const chatUndeclared = resolveEmbedConfig(HOSTED).chat;
+    assert(probeable(chatDeclared.chat) && !probeable(chatUndeclared) && !probeable(chatDeclared.embeddings),
+      "…and a chat endpoint of its own declared by OB1_CHAT_LOCAL is probeable, the same undeclared is not, and the hosted embeddings endpoint beside it is not either");
+  }
 
   // One probe: an HTTP answer is answering (a 5xx, 408 or 429 aside, below); a refusal and a silence are outages, in providerDown's words.
   {
@@ -2279,10 +3257,27 @@ console.log("\n[16] The provider's state (SMD-2890): a change is one line, an ou
     } finally { answers.stop(true); }
     const hung = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Promise<Response>(() => {}) });
     try {
+      // Production's bound is 2.5 s; the row's is 0.5 s (SMD-4715). Its limits
+      // allow 1.9 s late, and stay below production's, which a bound left
+      // unread would take.
+      assert(PROVIDER_PROBE_TIMEOUT_MS === 2500, "a probe is bounded at 2.5 s");
       const t0 = performance.now();
-      const silent = await probeProvider({ base: `http://127.0.0.1:${hung.port}/v1` });
+      const silent = await probeProvider({ base: `http://127.0.0.1:${hung.port}/v1` }, 500);
       const waited = performance.now() - t0;
-      assert(silent?.reason === "provider_timeout" && /2\.5 s/.test(silent.detail) && waited >= 2400 && waited < 6000, `a silent endpoint: a timeout at the probe's bound (${JSON.stringify(silent)}, ${Math.round(waited)} ms)`);
+      assert(silent?.reason === "provider_timeout" && silent.detail === "no HTTP answer in 0.5 s" && waited >= 480 && waited < 2400, `a silent endpoint: a timeout at the probe's bound, said in its words (${JSON.stringify(silent)}, ${Math.round(waited)} ms)`);
+      // The bound given none, read without waiting it out (SMD-4715 review
+      // pass 1): AbortSignal.timeout is watched for the bound it is asked for,
+      // and the signal it hands back ends at once.
+      const realTimeout = AbortSignal.timeout;
+      const asked: number[] = [];
+      let byDefault: Awaited<ReturnType<typeof probeProvider>> = null;
+      try {
+        // Only production's 2.5 s is cut short: any other caller keeps its own (review pass 5).
+        AbortSignal.timeout = (ms: number) => { asked.push(ms); return realTimeout.call(AbortSignal, ms === 2500 ? 1 : ms); };
+        byDefault = await probeProvider({ base: `http://127.0.0.1:${hung.port}/v1` });
+      } finally { AbortSignal.timeout = realTimeout; }
+      assert(asked.length === 1 && asked[0] === 2500 && byDefault?.reason === "provider_timeout" && byDefault.detail === "no HTTP answer in 2.5 s",
+        `given no bound, a probe asks for production's 2.5 s and says so (${JSON.stringify(asked)}, ${JSON.stringify(byDefault)})`);
     } finally { hung.stop(true); }
   }
 
@@ -2293,30 +3288,48 @@ console.log("\n[16] The provider's state (SMD-2890): a change is one line, an ou
     let hits = 0;
     const lines: string[] = [];
     const h = createProviderHealth({ base: () => `http://127.0.0.1:${port}/v1`, log: (l) => lines.push(l) });
-    const loop = startProviderReprobe(h, { endpoint: () => ({ base: `http://127.0.0.1:${port}/v1` }) as never, intervalS: 1 });
+    const loop = startProviderReprobe(h, { endpoint: () => ({ base: `http://127.0.0.1:${port}/v1` }) as never, intervalS: 1, intervalMs: INTERVAL_MS });
     let up: ReturnType<typeof Bun.serve> | undefined;
     try {
       assert(loop.reprobeS === 1, "a local endpoint is re-probed, at the interval given");
       assert(await until(() => h.state().status === "unreachable", 1500), `the first probe, at start, finds it down (${JSON.stringify(h.state())})`);
       up = Bun.serve({ port, hostname: "127.0.0.1", fetch: () => { hits++; return Response.json({ object: "list", data: [] }); } });
-      assert(await until(() => h.state().status === "answering", 2500), `the provider comes up: a re-probe within the interval sees it (${JSON.stringify(h.state())})`);
+      // Within 6 intervals of its coming up (review pass 1: 2.5 s was 10 at this pace; main's was 2.5 at 1 s).
+      const upAt = performance.now();
+      const cameUp = await until(() => h.state().status === "answering", 2500), upTook = performance.now() - upAt;
+      assert(cameUp && upTook <= 6 * INTERVAL_MS, `the provider comes up: a re-probe within 6 intervals sees it (${JSON.stringify(h.state())}, ${Math.round(upTook)} ms)`);
       const reached = h.state();
       assert(reached.status === "answering" && reached.by === "probe", "…answering by the probe: reachable, nothing said of the calls (review pass 4)");
       assert(lines.length === 2 && /answers again/.test(lines[1]), `…one line down, one line back (${JSON.stringify(lines)})`);
       const seen = hits;
-      await sleep(2300);
-      assert(hits === seen, `answering, it is not probed again (${hits - seen} probe(s) in 2.3 s)`);
+      await sleep(3 * INTERVAL_MS);
+      assert(hits === seen, `answering, it is not probed again (${hits - seen} probe(s) in three intervals)`);
       h.noteDown({ reason: "provider_unreachable", detail: "the connection was refused" });
       assert(await until(() => h.state().status === "answering", 2500) && hits > seen, "a real call's refused connection turns it back on, and the next probe clears it");
       loop.stop();
       const stopped = hits;
       h.noteDown({ reason: "provider_unreachable", detail: "the connection was refused" });
-      await sleep(1500);
-      assert(hits === stopped && h.state().status === "unreachable", `stop(): no probe after (${hits - stopped})`);
+      await sleep(3 * INTERVAL_MS);
+      assert(hits === stopped && h.state().status === "unreachable", `stop(): no probe after, in three intervals (${hits - stopped})`);
     } finally {
       loop.stop();
       up?.stop(true);
     }
+  }
+  // The endpoint is asked for each round (SMD-4867), as the core reads its
+  // configuration on each call: one that moves from a closed port to a live
+  // one is probed where it is now, and found answering.
+  {
+    let port = closedNow();
+    const live = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => Response.json({ object: "list", data: [] }) });
+    const h = createProviderHealth({ base: () => "x", log: () => {} });
+    const loop = startProviderReprobe(h, { endpoint: () => ({ base: `http://127.0.0.1:${port}/v1` }) as never, intervalS: 1, intervalMs: INTERVAL_MS });
+    try {
+      const down = await until(() => h.state().status === "unreachable", 1500);
+      port = live.port!;
+      const found = await until(() => h.state().status === "answering", 2500);
+      assert(down && found, `an endpoint moved between probes: the next probe asks where it is now (${JSON.stringify(h.state())})`);
+    } finally { loop.stop(); live.stop(true); }
   }
   // The knob off: the probe at start alone, so a server started down says so (review pass 2: preflight's row promised it), and none after.
   // A hosted endpoint: no probe at all — the state moves with real calls alone.
@@ -2324,15 +3337,28 @@ console.log("\n[16] The provider's state (SMD-2890): a change is one line, an ou
     let opens = 0;
     const closer = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { open(sk) { opens++; sk.end(); }, data() {} } });
     const h = createProviderHealth({ base: () => "x", log: () => {} });
-    const off = startProviderReprobe(h, { endpoint: () => ({ base: `http://127.0.0.1:${closer.port}/v1` }) as never, intervalS: 0 });
-    await sleep(1500);
+    // Off holds whatever pace `intervalMs` sets (SMD-4715): with the 0 not
+    // read, the loop would probe each INTERVAL_MS. Given a call, off says it
+    // probes by none (byCall false, which brain_info shows; SMD-4867), and its
+    // probe at start, an outage, spends no call.
+    let offCalls = 0;
+    const off = startProviderReprobe(h, { endpoint: () => ({ base: `http://127.0.0.1:${closer.port}/v1` }) as never, intervalS: 0, intervalMs: INTERVAL_MS, call: async () => { offCalls++; return [0.1]; } });
+    await until(() => h.state().status === "unreachable", 1500);
+    await sleep(3 * INTERVAL_MS);
     off.stop(); closer.stop(true);
-    assert(off.reprobeS === null && opens === 1 && h.state().status === "unreachable", `off: one probe at start, the state unreachable, none after (${opens} probe(s) in 1.5 s; ${h.state().status})`);
+    assert(off.reprobeS === null && opens === 1 && h.state().status === "unreachable", `off: one probe at start, the state unreachable, none after (${opens} probe(s) in three intervals; ${h.state().status})`);
+    assert(off.byCall === false && offCalls === 0, `off, given a call: not probed by a call, and says so (byCall ${off.byCall}, ${offCalls} call(s))`);
     const h2 = createProviderHealth({ base: () => "x", log: () => {} });
     const hosted = startProviderReprobe(h2, { endpoint: () => ({ base: "https://provider.invalid/v1" }) as never, intervalS: 1 });
     await sleep(300);
     assert(hosted.reprobeS === null && h2.state().status === "unknown", "hosted: no loop, no probe, the state unknown");
     hosted.stop();
+    // The same name declared local (SMD-2893): the loop runs, as preflight's row promises. Stopped at once, its probe
+    // in flight writes nothing.
+    const h3 = createProviderHealth({ base: () => "x", log: () => {} });
+    const declaredLoop = startProviderReprobe(h3, { endpoint: () => ({ base: "https://provider.invalid/v1", local: true }) as never, intervalS: 1 });
+    declaredLoop.stop();
+    assert(declaredLoop.reprobeS === 1, `declared local under a name not local: the loop runs (reprobeS ${declaredLoop.reprobeS})`);
   }
 
   // Review pass 1. A late outage: a call begun before the provider was last
@@ -2385,6 +3411,31 @@ console.log("\n[16] The provider's state (SMD-2890): a change is one line, an ou
     g2.noteDown({ reason: "provider_unreachable", detail: "the connection was refused" }, { startedAt: m - 50 });
     assert(g2.state().status === "answering", "a refused connection begun before the probe's answer: passed over");
   }
+  // …and through the loop (SMD-4867): a probe begun before a call answered,
+  // failing after, is passed over, its clock started before its GET. The
+  // listener holds the probe's connection open, a call answers, and the
+  // listener ends it: the probe's outcome, waited for, must come after the
+  // answer and change nothing. No clock is waited out: the probe's bound,
+  // 5 s, is there only so that it cannot time out before the listener ends
+  // it, however long a poll stalls (review pass 1).
+  {
+    let held: { end(): void } | undefined;
+    const silent = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { open(sk) { held = sk; }, data() {} } });
+    const h = createProviderHealth({ base: () => "x", log: () => {} });
+    let answered = false;
+    const outcomes: boolean[] = [];
+    const watched: typeof h = { ...h, noteDown: (down, seen) => { outcomes.push(answered); h.noteDown(down, seen); } };
+    const loop = startProviderReprobe(watched, { endpoint: () => ({ base: `http://127.0.0.1:${silent.port}/v1` }) as never, intervalS: 1, intervalMs: INTERVAL_MS, probeTimeoutMs: 20 * INTERVAL_MS });
+    try {
+      const open = await until(() => held !== undefined, 1500);
+      h.noteUp({ by: "call" });
+      answered = true;
+      held?.end();
+      await until(() => outcomes.length >= 1, 12 * INTERVAL_MS);
+      assert(open && outcomes.length === 1 && outcomes[0] && h.state().status === "answering",
+        `a probe begun before a call answered, failing after: passed over (${outcomes.length} outcome(s), after the answer: ${JSON.stringify(outcomes)}; ${JSON.stringify(h.state())})`);
+    } finally { loop.stop(); silent.stop(true); }
+  }
   // What GET /models may end: what `clears` says, and `clears` is what opened it: the probe's own outage or a call's failed connection — never a call's 5xx, 429 or timeout.
   {
     const opened = (reason: string, by: "call" | "probe") => { const h = createProviderHealth({ base: () => "x", log: () => {} }); h.noteDown({ reason, detail: "d" }, { by }); return h.state(); };
@@ -2393,9 +3444,32 @@ console.log("\n[16] The provider's state (SMD-2890): a change is one line, an ou
     assert(!probeClears(opened("provider_503", "call")) && !probeClears(opened("provider_timeout", "call")) && !probeClears(opened("provider_429", "call")),
       "…but not a call's 5xx, 429 or timeout");
   }
+  // …so the loop files its own outage as the probe's (SMD-4867). With no call
+  // given, GET /models answers 503 until a 503 is noted, then nothing until a
+  // timeout at the row's bound is noted (review pass 1: a timeout alone filed
+  // as a call's passed), then 200. Each outage, its state kept as it is
+  // noted, must stay the probe's, and the GET that answers must end it; filed
+  // as a call's, it would stand until a capture or a search answered. The
+  // server answers by what has been noted, not by a count of GETs (review
+  // pass 2), so a GET slower than the bound is one more timeout, not a failure.
+  {
+    const h = createProviderHealth({ base: () => "x", log: () => {} });
+    const after: ReturnType<typeof h.state>[] = [];
+    const noted = (reason: string) => after.some((s) => s.status === "unreachable" && s.reason === reason);
+    const flaky = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => (!noted("provider_503") ? new Response("", { status: 503 }) : !noted("provider_timeout") ? new Promise<Response>(() => {}) : Response.json({ object: "list", data: [] })) });
+    const watched: typeof h = { ...h, noteDown: (down, seen) => { h.noteDown(down, seen); after.push(h.state()); } };
+    const loop = startProviderReprobe(watched, { endpoint: () => ({ base: `http://127.0.0.1:${flaky.port}/v1` }) as never, intervalS: 1, intervalMs: INTERVAL_MS, probeTimeoutMs: 2 * INTERVAL_MS });
+    try {
+      const ended = await until(() => h.state().status === "answering", 4000);
+      const last = h.state();
+      assert(noted("provider_503") && noted("provider_timeout") && after.every((s) => s.status === "unreachable" && s.clears === "probe")
+        && ended && last.status === "answering" && last.by === "probe",
+        `the probe's own 503 and timeout: the probe's to end, and the next GET that answers ends it (${JSON.stringify(after)} then ${JSON.stringify(last)})`);
+    } finally { loop.stop(); flaky.stop(true); }
+  }
   // What a real call says (review pass 4: one rule on every path): a vector,
   // answering; a 4xx, a broken body or an answer the call could not use,
-  // answering with a fault — the provider is there, a capture fails outright;
+  // answering with a fault — the provider is there, a capture, a search or an edit is refused (SMD-2892);
   // an outage; an egress refusal nothing.
   {
     const lines: string[] = [];
@@ -2407,7 +3481,7 @@ console.log("\n[16] The provider's state (SMD-2890): a change is one line, an ou
     heardFrom(h, started, new Error("embedding width 3, expected 4"));
     assert(faultOf() === "its answer could not be used", `a width mismatch: answering, with its fault (${JSON.stringify(h.state())})`);
     heardFrom(h, started, new ProviderError("x answered a body that is not JSON", "body"));
-    assert(faultOf() === "its answer was not JSON", "a broken body: answering, with its fault");
+    assert(faultOf() === "its answer was not JSON, or held no embedding", "a broken body: answering, with its fault");
     heardFrom(h, performance.now(), new ProviderError("x failed: 503", "http", 503));
     assert(h.state().status === "unreachable", "a 503 is an outage");
     heardFrom(h, performance.now(), new ProviderError("x failed: 404", "http", 404));
@@ -2423,7 +3497,10 @@ console.log("\n[16] The provider's state (SMD-2890): a change is one line, an ou
     const counted = { hits: 0 };
     const target = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => { counted.hits++; return new Response("ok"); } });
     const front = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (req) => (new URL(req.url).pathname.endsWith("/models") && req.headers.get("x-down") === null ? Response.redirect(`http://127.0.0.1:${target.port}/v1/models`, 302) : new Response("", { status: 503 })) });
-    const busy = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (req) => new Response("", { status: new URL(req.url).pathname.startsWith("/limited") ? 429 : 503 }) });
+    // Each path's status: /limited 429, /slow 408, /bare 500, else 503; each request's method is kept (SMD-4867).
+    const methods: string[] = [];
+    const statusOf = (path: string) => (path.startsWith("/limited") ? 429 : path.startsWith("/slow") ? 408 : path.startsWith("/bare") ? 500 : 503);
+    const busy = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (req) => { methods.push(req.method); return new Response("", { status: statusOf(new URL(req.url).pathname) }); } });
     try {
       const redirected = await probeProvider({ base: `http://127.0.0.1:${front.port}/v1` });
       assert(redirected === null && counted.hits === 0, `a 302 is an answer, its target never dialled (${JSON.stringify(redirected)}, ${counted.hits} hit(s))`);
@@ -2431,7 +3508,27 @@ console.log("\n[16] The provider's state (SMD-2890): a change is one line, an ou
       assert(down503?.reason === "provider_503" && /GET \/models answered 503/.test(down503.detail), `a 503 to GET /models is an outage (${JSON.stringify(down503)})`);
       const down429 = await probeProvider({ base: `http://127.0.0.1:${busy.port}/limited` });
       assert(down429?.reason === "provider_429", `…and so is a 429 (${JSON.stringify(down429)})`);
+      const down408 = await probeProvider({ base: `http://127.0.0.1:${busy.port}/slow` });
+      const down500 = await probeProvider({ base: `http://127.0.0.1:${busy.port}/bare` });
+      assert(down408?.reason === "provider_408" && down500?.reason === "provider_500", `…and so are a 408 and a bare 500 (${JSON.stringify(down408)}, ${JSON.stringify(down500)})`);
+      assert(methods.length === 4 && methods.every((m) => m === "GET"), `each probe asks with GET (${JSON.stringify(methods)})`);
     } finally { target.stop(true); front.stop(true); busy.stop(true); }
+  }
+  // A failure providerDown does not classify is an outage still, in the
+  // fallback's words (SMD-4867 review pass 1): a status line that does not
+  // parse, its connection kept open so that only the parser fails the fetch.
+  // The words must name the error's code: the code the same request throws
+  // when fetched directly (review pass 2: any word passed).
+  {
+    const garbled = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data(sk) { sk.write("HTTP/1.1 abc\r\n\r\n"); }, open() {} } });
+    try {
+      const url = `http://127.0.0.1:${garbled.port}/v1`;
+      const thrown = await fetch(`${url}/models`, { redirect: "manual", signal: AbortSignal.timeout(20 * INTERVAL_MS) }).then(() => undefined, (e: unknown) => e as { code?: unknown });
+      const code = typeof thrown?.code === "string" && thrown.code ? thrown.code : undefined;
+      const odd = await probeProvider({ base: url }, 20 * INTERVAL_MS);
+      assert(code !== undefined && odd?.reason === "provider_unreachable" && odd.detail === `the call failed (${code})`,
+        `an answer that does not parse: an outage, in the fallback's words, naming the error's code (${JSON.stringify(odd)}; the fetch's code ${JSON.stringify(code)})`);
+    } finally { garbled.stop(true); }
   }
 
   // A proxy whose backend is down answers /models and fails /embeddings: a
@@ -2443,18 +3540,45 @@ console.log("\n[16] The provider's state (SMD-2890): a change is one line, an ou
     const proxy = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => { proxyHits++; return Response.json({ object: "list", data: [] }); } });
     const lines: string[] = [];
     const h = createProviderHealth({ base: () => "x", log: (l) => lines.push(l) });
-    const loop = startProviderReprobe(h, { endpoint: () => ({ base: `http://127.0.0.1:${proxy.port}/v1` }) as never, intervalS: 1 });
+    const loop = startProviderReprobe(h, { endpoint: () => ({ base: `http://127.0.0.1:${proxy.port}/v1` }) as never, intervalS: 1, intervalMs: INTERVAL_MS });
     try {
       await until(() => h.state().status === "answering", 1500);
       const before = proxyHits;
+      const since = performance.now();
       heardFrom(h, performance.now(), new ProviderError("x failed: 503", "http", 503));
-      await sleep(2300);
+      // Two probes answered, waited for; no more than the intervals since allow (main: 2–3 in 2.3 s).
+      await until(() => proxyHits - before >= 2, 20 * INTERVAL_MS);
+      const probes = proxyHits - before, limit = allowed(since);
       const st = h.state();
       // With no call to probe by, the GET /models probes that answer each interval do not end it (review pass 4: GET first, the call only after).
-      assert(st.status === "unreachable" && st.reason === "provider_503" && lines.length === 1 && proxyHits - before >= 2 && proxyHits - before <= 3, `a call's 503 stands through the GET /models probes that answer, one line (${JSON.stringify(st)}; ${lines.length} line(s), ${proxyHits - before} probe(s))`);
+      assert(st.status === "unreachable" && st.reason === "provider_503" && lines.length === 1 && probes >= 2 && probes <= limit, `a call's 503 stands through the GET /models probes that answer, one line (${JSON.stringify(st)}; ${lines.length} line(s), ${probes} probe(s), at most ${limit})`);
       heardFrom(h, performance.now());
       assert(h.state().status === "answering" && lines.length === 2, "…and a call that is answered ends it");
     } finally { loop.stop(); proxy.stop(true); }
+  }
+  // …in a race too (SMD-4867): a call's 503 that lands while a GET /models is
+  // in flight stands. The GET's answer is read against the state as it is
+  // now, not as it was when the GET began, when the outage was the probe's
+  // to end. The first GET is held until the 503 is noted, and the next
+  // round's GET, waited for, says the first round is done. The probe's bound
+  // is 5 s, so a stalled poll cannot let the held GET time out first (review
+  // pass 1: it was production's 2.5 s).
+  {
+    let gets = 0;
+    const first = Promise.withResolvers<void>();
+    const held = Bun.serve({ port: 0, hostname: "127.0.0.1", async fetch() { if (++gets === 1) await first.promise; return Response.json({ object: "list", data: [] }); } });
+    const h = createProviderHealth({ base: () => "x", log: () => {} });
+    h.noteDown({ reason: "provider_unreachable", detail: "the connection was refused" }, { by: "probe" });
+    const loop = startProviderReprobe(h, { endpoint: () => ({ base: `http://127.0.0.1:${held.port}/v1` }) as never, intervalS: 1, intervalMs: INTERVAL_MS, probeTimeoutMs: 20 * INTERVAL_MS });
+    try {
+      const inFlight = await until(() => gets === 1, 1500);
+      heardFrom(h, performance.now(), new ProviderError("x failed: 503", "http", 503));
+      first.resolve();
+      const nextRound = await until(() => gets >= 2, 20 * INTERVAL_MS);
+      const st = h.state();
+      assert(inFlight && nextRound && st.status === "unreachable" && st.reason === "provider_503" && st.clears === "call",
+        `a call's 503 noted while a GET /models was in flight: the GET's answer does not end it (${JSON.stringify(st)}; ${gets} GET(s))`);
+    } finally { first.resolve(); loop.stop(); held.stop(true); }
   }
 
   // An outage only a call can see, with a call to probe it by (review pass 3):
@@ -2466,24 +3590,34 @@ console.log("\n[16] The provider's state (SMD-2890): a change is one line, an ou
     const answersModels = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => { modelsHits++; return Response.json({ object: "list", data: [] }); } });
     let calls = 0;
     let failing = true;
+    // The GETs seen as each call is made: the nth call comes after the nth GET (review pass 2).
+    const getsAtCall: number[] = [];
     const h = createProviderHealth({ base: () => "x", log: () => {} });
     const loop = startProviderReprobe(h, {
       endpoint: () => ({ base: `http://127.0.0.1:${answersModels.port}/v1` }) as never,
       intervalS: 1,
-      call: async () => { calls++; if (failing) throw new ProviderError("x timed out after 120 s (OB1_LLM_TIMEOUT)", "timeout"); return [0.1]; },
+      intervalMs: INTERVAL_MS,
+      call: async () => { calls++; getsAtCall.push(modelsHits); if (failing) throw new ProviderError("x timed out after 120 s (OB1_LLM_TIMEOUT)", "timeout"); return [0.1]; },
     });
     try {
       await until(() => h.state().status === "answering", 1500);
       const seenModels = modelsHits;
+      const since = performance.now();
       heardFrom(h, performance.now(), new ProviderError("x timed out after 120 s (OB1_LLM_TIMEOUT)", "timeout"));
-      await sleep(2300);
+      // Two calls, waited for; no more than the intervals since allow (main: 2–3 in 2.3 s).
+      await until(() => calls >= 2, 20 * INTERVAL_MS);
+      // A next round's GET may have landed before its call: one GET over the calls is that round's.
+      // Each round's call follows its own GET: a round that skipped its call would leave the next call two GETs on.
+      const spent = calls, gets = modelsHits - seenModels, limit = allowed(since);
+      const rounds = getsAtCall.slice(0, spent).map((m) => m - seenModels);
       const st = h.state();
-      assert(st.status === "unreachable" && st.clears === "call" && calls >= 2 && calls <= 3 && modelsHits - seenModels === calls, `a call's timeout stands while the call-shaped probe fails, one a second, each after a GET /models that answered (${JSON.stringify(st)}; ${calls} call(s), ${modelsHits - seenModels} GET)`);
+      assert(st.status === "unreachable" && st.clears === "call" && spent >= 2 && spent <= limit && (gets === spent || gets === spent + 1) && rounds.every((g, i) => g === i + 1),
+        `a call's timeout stands while the call-shaped probe fails, one an interval, each after a GET /models that answered (${JSON.stringify(st)}; ${spent} call(s), at most ${limit}, ${gets} GET, the calls after GETs ${JSON.stringify(rounds)})`);
       failing = false;
       assert(await until(() => h.state().status === "answering", 1500), "…and the provider back, the next call-shaped probe ends it");
       const after = calls;
-      await sleep(1300);
-      assert(calls === after, `answering, no call is spent (${calls - after})`);
+      await sleep(3 * INTERVAL_MS);
+      assert(calls === after, `answering, no call is spent in three intervals (${calls - after})`);
     } finally { loop.stop(); answersModels.stop(true); }
   }
 
@@ -2497,9 +3631,11 @@ console.log("\n[16] The provider's state (SMD-2890): a change is one line, an ou
     let calls = 0;
     const h = createProviderHealth({ base: () => "x", log: () => {} });
     heardFrom(h, performance.now(), new ProviderError("x timed out after 120 s (OB1_LLM_TIMEOUT)", "timeout"));
-    const loop = startProviderReprobe(h, { endpoint: () => ({ base: `http://127.0.0.1:${port}/v1` }) as never, intervalS: 1, call: async () => { calls++; return [0.1]; } });
+    const loop = startProviderReprobe(h, { endpoint: () => ({ base: `http://127.0.0.1:${port}/v1` }) as never, intervalS: 1, intervalMs: INTERVAL_MS, call: async () => { calls++; return [0.1]; } });
     try {
-      await sleep(1500);
+      // The probe at start, waited for, then two intervals more (main: 1.5 s at 1 s).
+      await until(() => { const s = h.state(); return s.status === "unreachable" && s.reason === "provider_unreachable"; }, 1500);
+      await sleep(2 * INTERVAL_MS);
       const st = h.state();
       assert(st.status === "unreachable" && st.clears === "call" && st.reason === "provider_unreachable" && calls === 0, `GET /models refused: its outage recorded, still the call's to end, no call spent (${JSON.stringify(st)}; ${calls})`);
       up = Bun.serve({ port, hostname: "127.0.0.1", fetch: () => Response.json({ object: "list", data: [] }) });
@@ -2521,84 +3657,180 @@ console.log("\n[16] The provider's state (SMD-2890): a change is one line, an ou
     assert(declared.byCall === true && refused.byCall === false && refused.reprobeS === 1, `declared local: probed by a call; refused by the gate: not (${declared.byCall}, ${refused.byCall})`);
   }
 
-  // stop() with a call-shaped probe in flight: its answer, come after, is not written.
+  // stop() with a call-shaped probe in flight: its answer, come after, is not
+  // written. GET /models answers, so the call is made (SMD-4715 review pass 1:
+  // a refused GET made none, and the row could not fail).
   {
-    let release: () => void = () => {};
+    let release: (() => void) | undefined;
+    const models = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => Response.json({ object: "list", data: [] }) });
     const h = createProviderHealth({ base: () => "x", log: () => {} });
     h.noteDown({ reason: "provider_503", detail: "it answered 503" });
-    const loop = startProviderReprobe(h, { endpoint: () => ({ base: "http://127.0.0.1:9/v1" }) as never, intervalS: 1, call: () => new Promise((r) => { release = () => r([0.1]); }) });
-    await sleep(100);
-    loop.stop();
-    release();
-    await sleep(50);
-    assert(h.state().status === "unreachable", `stop() with a call-shaped probe in flight: its answer not written (${h.state().status})`);
+    const loop = startProviderReprobe(h, { endpoint: () => ({ base: `http://127.0.0.1:${models.port}/v1` }) as never, intervalS: 1, call: () => new Promise((r) => { release = () => r([0.1]); }) });
+    try {
+      const called = await until(() => release !== undefined, 1500);
+      loop.stop();
+      release?.();
+      await sleep(50);
+      assert(called && h.state().status === "unreachable", `stop() with a call-shaped probe in flight: its answer not written (${called ? "called" : "no call made"}, ${h.state().status})`);
+    } finally { loop.stop(); models.stop(true); }
   }
 
   // The loop's pace, counted at the socket: a listener that closes each
-  // connection at once (an outage every probe) sees one probe a second — not
-  // a hot loop, not timers multiplying; one that never answers holds one
+  // connection at once (an outage every probe) sees one probe an interval —
+  // not a hot loop, not timers multiplying; one that never answers holds one
   // probe open at a time; a stop with a probe in flight writes nothing after.
   {
-    let resets = 0;
-    const closer = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { open(sk) { resets++; sk.end(); }, data() {} } });
+    const resetAt: number[] = [];
+    const closer = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { open(sk) { resetAt.push(performance.now()); sk.end(); }, data() {} } });
     const h = createProviderHealth({ base: () => "x", log: () => {} });
-    const loop = startProviderReprobe(h, { endpoint: () => ({ base: `http://127.0.0.1:${closer.port}/v1` }) as never, intervalS: 1 });
-    await sleep(2500);
+    const since = performance.now();
+    const loop = startProviderReprobe(h, { endpoint: () => ({ base: `http://127.0.0.1:${closer.port}/v1` }) as never, intervalS: 1, intervalMs: INTERVAL_MS });
+    // 2.5 intervals, as main's 2.5 s at 1 s; two probes waited for, and no
+    // more than the intervals allow. The second within 3 intervals of the
+    // first (review passes 1 and 3): a loop four times slow fails it by an
+    // interval, whatever the probe's own time.
+    await sleep(2.5 * INTERVAL_MS);
+    await until(() => resetAt.length >= 2, 20 * INTERVAL_MS);
+    const paced = resetAt.length, limit = allowed(since), gap = resetAt[1] - resetAt[0];
     loop.stop();
     closer.stop(true);
-    assert(resets >= 2 && resets <= 4 && h.state().status === "unreachable", `an outage every probe at 1 s: 2–4 probes in 2.5 s (${resets})`);
+    assert(paced >= 2 && paced <= limit && gap <= 3 * INTERVAL_MS && h.state().status === "unreachable", `an outage every probe: one probe an interval (${paced} probe(s), at most ${limit}; the first two ${Math.round(gap)} ms apart)`);
 
+    // The silent provider's probe is bounded at 6 intervals (`probeTimeoutMs`),
+    // well past the window of 3 from its socket's open, waited for first
+    // (review pass 5; main: a 2.5 s bound, a 2.2 s window).
+    // Each socket's life is kept, by the order it opened (review pass 3).
     let open = 0, most = 0, opened = 0;
-    const hung = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { open() { open++; opened++; most = Math.max(most, open); }, close() { open--; }, data() {} } });
+    const openedAt = new Map<object, number>(), lives: { at: number; ms: number }[] = [];
+    const hung = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { open(sk) { open++; opened++; most = Math.max(most, open); openedAt.set(sk, performance.now()); }, close(sk) { open--; const at = openedAt.get(sk) ?? 0; lives.push({ at, ms: performance.now() - at }); }, data() {} } });
     const h2 = createProviderHealth({ base: () => "x", log: () => {} });
-    const loop2 = startProviderReprobe(h2, { endpoint: () => ({ base: `http://127.0.0.1:${hung.port}/v1` }) as never, intervalS: 1 });
-    await sleep(2200);
-    assert(most === 1 && opened === 1, `a silent provider: one probe open at a time, none started beside it (${most} at most, ${opened} opened in 2.2 s)`);
+    const loop2 = startProviderReprobe(h2, { endpoint: () => ({ base: `http://127.0.0.1:${hung.port}/v1` }) as never, intervalS: 1, intervalMs: INTERVAL_MS, probeTimeoutMs: 6 * INTERVAL_MS });
+    await until(() => opened === 1, 1500);
+    await sleep(3 * INTERVAL_MS);
+    assert(most === 1 && opened === 1, `a silent provider: one probe open at a time, none started beside it (${most} at most, ${opened} opened in three intervals)`);
     loop2.stop();
 
+    // The probe in flight bounded at 4 intervals: stopped once its socket is
+    // open, then waited past its bound and 3 intervals more (main: 3 s past
+    // 0.3 s, at a 2.5 s bound). The stop must land before the bound: 4
+    // intervals leave a stalled connect about 0.9 s (review pass 5; 2 left 0.4).
     const h3 = createProviderHealth({ base: () => "x", log: () => {} });
     const before = opened;
-    const loop3 = startProviderReprobe(h3, { endpoint: () => ({ base: `http://127.0.0.1:${hung.port}/v1` }) as never, intervalS: 1 });
-    await sleep(300);
+    const loop3 = startProviderReprobe(h3, { endpoint: () => ({ base: `http://127.0.0.1:${hung.port}/v1` }) as never, intervalS: 1, intervalMs: INTERVAL_MS, probeTimeoutMs: 4 * INTERVAL_MS });
+    await until(() => opened - before === 1, 1500);
     loop3.stop();
-    await sleep(3000);
+    await sleep(7 * INTERVAL_MS);
+    // Both silent probes ended at their own bounds, 1.5 s and 1 s, not at
+    // production's 2.5 s (review passes 2 to 5): each socket's life against
+    // its own, 0.7 s and 1 s late allowed. A life runs from the listener's
+    // open, after the probe's clock started, so it reads short by the connect
+    // (up to 103 ms seen); one left at 2.5 s fails unless its connect takes
+    // 0.3 s or 0.5 s. Waited for once both have closed (review pass 4).
+    await until(() => open === 0, 12 * INTERVAL_MS);
+    const [life2, life3] = [...lives].sort((a, b) => a.at - b.at).map((l) => Math.round(l.ms));
     hung.stop(true);
     assert(h3.state().status === "unknown" && opened - before === 1, `stop() with a probe in flight: its outcome not written, no probe after (${JSON.stringify(h3.state())}, ${opened - before} opened)`);
+    assert(lives.length === 2 && life2 < 2200 && life3 < 2000, `each silent probe ended at the bound the loop was given (${lives.length} closed; open ${life2} ms and ${life3} ms, against 1.5 s and 1 s)`);
+  }
+
+  // Production's own clocks, no test setting (SMD-4715 review pass 1: each
+  // timed loop row above sets its own): a closing listener's first probe at
+  // start, the next a whole second after the first ends (990–1450 ms: 0.45 s
+  // late allowed), each asking for a 2.5 s bound.
+  // A pace in the wrong unit, one 1.5 times slow (review pass 3: main's rows
+  // caught that), or a first probe an interval late, fails it.
+  {
+    const openAt: number[] = [];
+    const closer = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { open(sk) { openAt.push(performance.now()); sk.end(); }, data() {} } });
+    const h = createProviderHealth({ base: () => "x", log: () => {} });
+    const realTimeout = AbortSignal.timeout;
+    const asked: number[] = [];
+    const since = performance.now();
+    let loop: { stop: () => void } | undefined;
+    // Watched inside the try, so a throw restores it (review pass 2). It
+    // counts every caller: nothing else in the suite asks for one meanwhile.
+    try {
+      AbortSignal.timeout = (ms: number) => { asked.push(ms); return realTimeout.call(AbortSignal, ms); };
+      loop = startProviderReprobe(h, { endpoint: () => ({ base: `http://127.0.0.1:${closer.port}/v1` }) as never, intervalS: 1 });
+      await until(() => openAt.length >= 2, 4000);
+    } finally { loop?.stop(); closer.stop(true); AbortSignal.timeout = realTimeout; }
+    const first = openAt[0] - since, gap = openAt[1] - openAt[0];
+    assert(openAt.length >= 2 && first < 500 && gap >= 990 && gap <= 1450 && asked.length >= 2 && asked.every((ms) => ms === 2500),
+      `production's pace: a probe at start, the next a second on, each bounded at 2.5 s (the first at ${Math.round(first)} ms, the next ${Math.round(gap)} ms after; bounds ${JSON.stringify(asked)})`);
+  }
+
+  // The loop's timers are unref'd (SMD-4867): a one-shot process that starts a
+  // loop and never stops it still exits. A child starts one against a closed
+  // port, waits for two probes' outcomes, so a timer armed after one that
+  // fired is pending too (review pass 1: the first alone was checked), prints
+  // the state, and must then exit by itself; its exit is waited for, 5 s at
+  // the most.
+  {
+    const script = [
+      `const m = await import(${JSON.stringify(`${import.meta.dir}/provider-health.ts`)});`,
+      `const h = m.createProviderHealth({ base: () => "x", log: () => {} });`,
+      `let downs = 0;`,
+      `m.startProviderReprobe({ ...h, noteDown: (d, s) => { downs++; h.noteDown(d, s); } }, { endpoint: () => ({ base: "http://127.0.0.1:${closedNow()}/v1" }), intervalS: 1, intervalMs: 50 });`,
+      `while (downs < 2) await Bun.sleep(10);`,
+      `console.log(h.state().status);`,
+    ].join("\n");
+    const child = Bun.spawn([process.execPath, "-e", script], { stdout: "pipe", stderr: "pipe" });
+    let limit: ReturnType<typeof setTimeout> | undefined;
+    const exited = await Promise.race([child.exited.then(() => true), new Promise<boolean>((r) => { limit = setTimeout(() => r(false), 5000); })]);
+    clearTimeout(limit);
+    if (!exited) child.kill();
+    const said = (await new Response(child.stdout).text()).trim();
+    const err = (await new Response(child.stderr).text()).trim().slice(-300);
+    assert(exited && child.exitCode === 0 && said === "unreachable", `a loop never stopped lets its process exit (${exited ? `exit ${child.exitCode}` : "still running at 5 s"}, said ${JSON.stringify(said)}${err ? `; stderr ${JSON.stringify(err)}` : ""})`);
+  }
+
+  // A test clock that is no whole number of milliseconds a timer can hold
+  // throws (review pass 3): a 0 would re-probe at once, a bad bound read as an
+  // outage.
+  {
+    const h = createProviderHealth({ base: () => "x", log: () => {} });
+    const ep = () => ({ base: "http://127.0.0.1:9/v1" }) as never;
+    const refuses = (f: () => { stop: () => void }) => { try { f().stop(); return false; } catch (e) { return e instanceof RangeError; } };
+    const probeRefuses = await probeProvider({ base: "http://127.0.0.1:9/v1" }, -1).then(() => false, (e) => e instanceof RangeError);
+    assert(refuses(() => startProviderReprobe(h, { endpoint: ep, intervalS: 1, intervalMs: 0 })) && refuses(() => startProviderReprobe(h, { endpoint: ep, intervalS: 1, intervalMs: 2 ** 31 })) && refuses(() => startProviderReprobe(h, { endpoint: ep, intervalS: 1, probeTimeoutMs: Number.NaN })) && probeRefuses,
+      `an interval of 0 or of 2^31 (which Bun runs after 1 ms; review pass 4), a bound of NaN, and a probe's bound of -1 each throw`);
   }
 
   // update_thought's re-embed feeds the state too (review pass 1): an outage
-  // refuses the edit whole, as before, and says so; an answer clears it.
+  // refuses the edit whole, as before, and says so; an answer clears it. Refused
+  // coded since SMD-2892 (EMBEDDING_PROVIDER_ERROR, retryable), not thrown.
   {
     const uid = "00000000-0000-4000-8000-0000000000d1";
-    const editStore = { getThought: async () => ({ id: uid, content: "old", metadata: {} }), thoughtsNamed: async () => new Map(), updateThought: async () => ({ ok: true, id: uid, updatedAt: "2026-10-22T00:00:00.000Z" }) };
+    const editStore = { getThought: async () => ({ id: uid, content: "old", metadata: {} }), thoughtsNamed: async () => new Map(), textForgottenAt: async () => null, updateThought: async () => ({ ok: true, id: uid, updatedAt: "2026-10-22T00:00:00.000Z" }) };
     const embedsOk = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => Response.json({ data: [{ embedding: [0.1, 0.2, 0.3, 0.4] }] }) });
     let port = closedNow();
     const ectx = createContext({ env: () => ({ OB1_LLM_BASE_URL: `http://127.0.0.1:${port}/v1`, OB1_LLM_LOCAL: "1", OB1_EMBEDDING_DIM: "4" }), store: async () => editStore as never, door: "test" });
     try {
-      let threw: unknown;
-      try { await updateThought(ectx, { name: "writer", scope: "write", keyHash: "h" } as never, { id: uid, content: "new text" } as never); } catch (e) { threw = e; }
-      assert(threw !== undefined && providerDown(threw) !== null && ectx.providerHealth.state().status === "unreachable", `an edit whose provider is down: refused whole, the state unreachable (${JSON.stringify(ectx.providerHealth.state())})`);
+      const edit = await updateThought(ectx, { name: "writer", scope: "write", keyHash: "h" } as never, { id: uid, content: "new text" } as never);
+      assert(!edit.ok && edit.refusal.code === "EMBEDDING_PROVIDER_ERROR" && edit.refusal.retryable === true && ectx.providerHealth.state().status === "unreachable",
+        `an edit whose provider is down: refused whole, coded and retryable, the state unreachable (${JSON.stringify(edit)} ${JSON.stringify(ectx.providerHealth.state())})`);
       port = embedsOk.port!;
       await updateThought(ectx, { name: "writer", scope: "write", keyHash: "h" } as never, { id: uid, content: "newer text" } as never);
       assert(ectx.providerHealth.state().status === "answering", "…and an edit it answers: answering");
     } finally { embedsOk.stop(true); }
   }
 
-  // A capture or a search the provider refuses with a 4xx: the call fails, as
-  // before, and the provider is there — answering (review pass 1, the mender's rule).
+  // A capture or a search the provider refuses with a 4xx: refused coded, final
+  // (SMD-2892), where each threw the provider's error; and the provider is
+  // there — answering (review pass 1, the mender's rule).
   {
     const refuses = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response(JSON.stringify({ error: "input refused" }), { status: 400 }) });
     try {
-      const fctx = createContext({ env: () => ({ OB1_LLM_BASE_URL: `http://127.0.0.1:${refuses.port}/v1`, OB1_LLM_LOCAL: "1", OB1_EMBEDDING_DIM: "4" }), store: async () => ({ captureThought: async () => ({ id: "x", existed: false }), hybridThoughts: async () => [] }) as never, door: "test" });
+      const fctx = createContext({ env: () => ({ OB1_LLM_BASE_URL: `http://127.0.0.1:${refuses.port}/v1`, OB1_LLM_LOCAL: "1", OB1_EMBEDDING_DIM: "4" }), store: async () => ({ textForgottenAt: async () => null, captureThought: async () => ({ id: "x", existed: false }), hybridThoughts: async () => [] }) as never, door: "test" });
       fctx.providerHealth.noteDown({ reason: "provider_unreachable", detail: "the connection was refused" });
-      let capThrew = false;
-      try { await capture(fctx, { name: "writer", scope: "write", keyHash: "h" } as never, { content: "a thought the provider refuses" } as never); } catch { capThrew = true; }
-      assert(capThrew && fctx.providerHealth.state().status === "answering", `a capture refused 400: failed, and the provider answering (${JSON.stringify(fctx.providerHealth.state())})`);
+      const cap = await capture(fctx, { name: "writer", scope: "write", keyHash: "h" } as never, { content: "a thought the provider refuses" } as never);
+      assert(!cap.ok && cap.refusal.code === "EMBEDDING_PROVIDER_ERROR" && cap.refusal.retryable === false && cap.refusal.status === 400 && fctx.providerHealth.state().status === "answering",
+        `a capture refused 400: refused coded and final, and the provider answering (${JSON.stringify(cap)} ${JSON.stringify(fctx.providerHealth.state())})`);
       fctx.providerHealth.noteDown({ reason: "provider_unreachable", detail: "the connection was refused" });
       const { searchThoughts: st } = await import("./core/reads.ts");
-      let searchThrew = false;
-      try { await st(fctx, { name: "reader", scope: "read", keyHash: "h" } as never, { query: "anything", limit: 5, threshold: 0, recency_weight: 0, prefer_current: false } as never); } catch { searchThrew = true; }
-      assert(searchThrew && fctx.providerHealth.state().status === "answering", `a search refused 400: failed, and the provider answering (${JSON.stringify(fctx.providerHealth.state())})`);
+      const found = await st(fctx, { name: "reader", scope: "read", keyHash: "h" } as never, { query: "anything", limit: 5, threshold: 0, recency_weight: 0, prefer_current: false } as never);
+      assert(!found.ok && found.refusal.code === "EMBEDDING_PROVIDER_ERROR" && found.refusal.retryable === false && fctx.providerHealth.state().status === "answering",
+        `a search refused 400: refused coded and final, and the provider answering (${JSON.stringify(found)} ${JSON.stringify(fctx.providerHealth.state())})`);
     } finally { refuses.stop(true); }
   }
 
@@ -2619,7 +3851,7 @@ console.log("\n[16] The provider's state (SMD-2890): a change is one line, an ou
     try {
       const gctx = createContext({
         env: () => ({ OB1_LLM_BASE_URL: `http://127.0.0.1:${mode === "down" ? port : stub.port}/v1`, OB1_LLM_LOCAL: "1", OB1_EMBEDDING_DIM: "4" }),
-        store: async () => ({ captureThought: async () => ({ id: "00000000-0000-4000-8000-0000000000e1", existed: false }), hybridThoughts: async () => [], literalFacts: async () => ({ literals: [], textable: false }) }) as never,
+        store: async () => ({ textForgottenAt: async () => null, captureThought: async () => ({ id: "00000000-0000-4000-8000-0000000000e1", existed: false }), hybridThoughts: async () => [], literalFacts: async () => ({ literals: [], textable: false }) }) as never,
         door: "test",
       });
       const writer = { name: "writer", scope: "write", keyHash: "h" } as never;
@@ -2672,11 +3904,18 @@ console.log("\n[16] The provider's state (SMD-2890): a change is one line, an ou
 
 console.log("\n[17] A thought's own subject (SMD-3306), the key's version 2: the rules read the ticket it is filed under, else a session summary's header ticket its prompts name; the model's question is the subject's own, pinned by hash; an answer is read into 111's key shapes, a ticket first and one PR alone; a subject is current under its rule's key or the current question");
 {
-  // The key's shapes, as 111's subject_key_valid reads them.
-  for (const k of ["ticket:SMD-1", "ticket:A-1", "pr:502", "pr:0", "version:v1.9", "version:v1.9.0.1", "phrase:dolphin sleep", "phrase:ob1 fork: inventory — 2 & more", "phrase:σίσυφος", `phrase:${"a".repeat(200)}`])
+  // The key's shapes, as 153's subject_key_valid reads them: 111's, and a pr: or version: key scoped to its repository.
+  for (const k of ["ticket:SMD-1", "ticket:A-1", "pr:502", "pr:0", "version:v1.9", "version:v1.9.0.1", "pr:mharris-sgymd/ob1#12", "pr:a/.x#1", "version:o-1/r_2.x@v1.4", "phrase:dolphin sleep", "phrase:ob1 fork: inventory — 2 & more", "phrase:σίσυφος", `phrase:${"a".repeat(200)}`])
     assert(subjectKeyValid(k), `a key: ${k.slice(0, 40)}`);
-  for (const k of ["ticket:smd-1", "ticket:SMD-", "pr:", "pr:1234567890", "version:1.9.0", "version:v1", "version:v1.2.3.4.5", "phrase:", "phrase:Dolphin", "phrase: x", "phrase:x  y", "phrase:x ", "phrase:a\nb", `phrase:${"a".repeat(201)}`, "topic:x", "SMD-1"])
+  for (const k of ["ticket:smd-1", "ticket:SMD-", "pr:", "pr:1234567890", "version:1.9.0", "version:v1", "version:v1.2.3.4.5", "pr:O/r#1", "pr:o/r#", "pr:-o/r#1", "pr:o-/r#1", `pr:${"o".repeat(40)}/r#1`, `pr:o/${"r".repeat(101)}#1`, "pr:o/..#1", "pr:o/.#1", "version:o/..@v1.2", "version:o/r@1.2", "version:o/r#v1.2", "phrase:", "phrase:Dolphin", "phrase: x", "phrase:x  y", "phrase:x ", "phrase:a\nb", `phrase:${"a".repeat(201)}`, "topic:x", "SMD-1"])
     assert(!subjectKeyValid(k), `not a key: ${JSON.stringify(k.slice(0, 40))}`);
+  // 153's unscoping, and the standing key a found one is written as (review pass 5).
+  assert(["pr:o/r#12", "version:o-1/r.x@v1.2.3", "pr:12", "ticket:SMD-1", "phrase:pr:a/b#1"].map(unscopedKey).join(",") === "pr:12,version:v1.2.3,pr:12,ticket:SMD-1,phrase:pr:a/b#1",
+    "unscopedKey gives a scoped key's bare form, and any other key as given");
+  const standing = ["pr:o3/x#12", "pr:o/r#12", "ticket:SMD-1"];
+  assert(heldAs("pr:12", standing) === "pr:o/r#12" && heldAs("pr:12", standing, "o3/x") === "pr:o3/x#12" && heldAs("ticket:SMD-1", standing) === "ticket:SMD-1"
+         && heldAs("pr:13", standing) === undefined && heldAs("pr:o2/y#12", standing) === undefined && heldAs("pr:12", ["pr:12"]) === "pr:12",
+    "heldAs reads a bare key as the scoped one standing from it (the setting's first, else the first by key), any other key as itself, none as none");
 
   // An answer read into a key: a ticket first, then a PR, then a release, else a phrase.
   const keyed: [string, string | null][] = [
@@ -2712,12 +3951,14 @@ console.log("\n[17] A thought's own subject (SMD-3306), the key's version 2: the
     "the metadata's ticket, else its issue, the first that is a ticket id, trimmed");
   assert(metadataTicket({ ticket: 5 }) === null && metadataTicket({ ticket: "SMD-1 and SMD-2" }) === null && metadataTicket({ ticket: "smd-1" }) === null && metadataTicket(null) === null && metadataTicket({}) === null,
     "…and nothing that is not a ticket id alone");
-  // Version 2: a first line's ticket is a session summary's header ticket, when the header names that one alone and
-  // one of the session's listed prompts names it too, in any case, as the capture hook reads a prompt's tickets (its
-  // header lists those, else the branch's). The fixtures are the hook's layout as renderSummary writes it
-  // (recipes/session-capture-hook): the header's parts joined by " — ", then each part a blank line apart — `Title: …`,
-  // `Asked (N prompts):` with a `- …` line a prompt, the outcome — so the blank lines between them are read as the
-  // canary's summaries carry them (review pass 1: a single-newline fixture passed with the blank-line skip deleted).
+  // Version 4 (PR 7a-3b-3): a first line's ticket is a session summary's header ticket, when the header lists one
+  // alone and one of the session's listed prompts names it too, in any case, as the capture hook reads a prompt's
+  // tickets (its header lists those, else the branch's); a header listing several is the model's, as version 2 left
+  // it (version 3, PR 7a-3b-2, keyed those a prompt named, a set: its Verify failed on them). The fixtures are the
+  // hook's layout as renderSummary writes it (recipes/session-capture-hook): the header's parts joined by " — ", then
+  // each part a blank line apart — `Title: …`, `Asked (N prompts):` with a `- …` line a prompt, the outcome — so the
+  // blank lines between them are read as the canary's summaries carry them (review pass 1: a single-newline fixture
+  // passed with the blank-line skip deleted).
   const hook = (tickets: string, prompts: string[], outcome = "", title = prompts[0] ?? "") => [
     `Session summary — ${tickets ? `${tickets} — ` : ""}claude-code — ob1 (michaelharris/smd-2125-x) — 2026-10-01`,
     ...(title ? [`Title: ${title}`] : []),
@@ -2725,32 +3966,45 @@ console.log("\n[17] A thought's own subject (SMD-3306), the key's version 2: the
     ...(outcome ? [`Outcome (the assistant's last message):\n${outcome}`] : []),
     "Brain: no thoughts read or written this session.",
   ].join("\n\n");
+  /** The header rule's tickets, comma-joined, read with the hook's word `from` when one is given: "" for none. */
+  const H = (content: string, from?: unknown): string => sessionHeaderTickets(content, from).join(",");
   const named = hook("SMD-2125", ["start smd-2125", "review for issues"], "Done: SMD-2125 is merged.");
-  assert(sessionHeaderTicket(named) === "SMD-2125" && sessionHeaderTicket(hook("SMD-2125", ["look around", "merge SMD-2125 now"], "", "x")) === "SMD-2125"
-    && sessionHeaderTicket(`\r\n\n${named.replaceAll("\n", "\r\n")}`) === "SMD-2125" && sessionHeaderTicket(named.replaceAll("\n\n", "\n")) === "SMD-2125",
+  assert(H(named) === "SMD-2125" && H(hook("SMD-2125", ["look around", "merge SMD-2125 now"], "", "x")) === "SMD-2125"
+    && H(`\r\n\n${named.replaceAll("\n", "\r\n")}`) === "SMD-2125" && H(named.replaceAll("\n\n", "\n")) === "SMD-2125",
     "a session summary's header ticket a listed prompt names, in any case: in the hook's layout, its parts a blank line apart, past blank lines and CRLF, and with none between");
-  assert(sessionHeaderTicket(hook("SMD-2125", ["highest value open issue"], "- Recommendation: SMD-2125, or SMD-1972")) === null
-    && sessionHeaderTicket(hook("SMD-2125", ["look at SMD-21250, smd-2125x and xsmd-2125"])) === null && sessionHeaderTicket(hook("SMD-2125", [], "", "")) === null
-    && sessionHeaderTicket(hook("SMD-2125", [], "", "SMD-2125 implementation")) === null && sessionHeaderTicket(hook("SMD-2125", ["continue"], "", "Continue SMD-2125 work")) === null,
+  assert(H(hook("SMD-2125", ["highest value open issue"], "- Recommendation: SMD-2125, or SMD-1972")) === ""
+    && H(hook("SMD-2125", ["look at SMD-21250, smd-2125x and xsmd-2125"])) === "" && H(hook("SMD-2125", [], "", "")) === ""
+    && H(hook("SMD-2125", [], "", "SMD-2125 implementation")) === "" && H(hook("SMD-2125", ["continue"], "", "Continue SMD-2125 work")) === "",
     "…none when only the outcome names it (its `- ` lines included), when a prompt names only a longer id, with no prompt, or when only the title does: the harness's own title may name the branch's ticket (review pass 3)");
-  assert(sessionHeaderTicket(hook("SMD-2615, SMD-2614", ["start smd-2615"])) === null && sessionHeaderTicket(hook("SMD-2614, FY-2026", ["start smd-2614"])) === "SMD-2614"
-      && sessionHeaderTicket(hook("FY-2026, CWE-79, SMD-12", ["FY-2026 and CWE-79 for SMD-12, then SMD-13"])) === null,
-    "…none from a header naming several tickets, the model's to choose among (review pass 1); a denied prefix the hook listed beside one is no second ticket; a full list of three may have left one out (review pass 2)");
-  assert(sessionHeaderTicket("Session summary — claude-code — ob1 (feature/SMD-7) — 2026-10-01\n\nTitle: SMD-8 builds on SMD-7: implement SMD-8") === null
-      && sessionHeaderTicket("Session summary — SMD-3400 — claude-code — ob1 (feature/SMD-3306-x) — 2026-10-01\n\nTitle: implement SMD-3400\n\nAsked (1 prompt):\n- implement SMD-3400") === "SMD-3400",
+  assert(H(hook("SMD-2615, SMD-2614", ["start smd-2615"])) === "" && H(hook("SMD-3, SMD-1, SMD-2", ["start smd-1", "then SMD-3 and SMD-2"])) === "" && H(hook("SMD-1, SMD-2", ["smd-2 and smd-1"])) === ""
+      && H(hook("SMD-1, SMD-2, SMD-3, SMD-4", ["smd-1"])) === "" && H(hook("SMD-1, SMD-2", ["neither"])) === "",
+    "…none from a header listing several, whether a prompt names one, every one or none (version 3 keyed those a prompt named), nor one listing more than the hook's three");
+  assert(H(hook("SMD-2614, FY-2026", ["start smd-2614"])) === "SMD-2614" && H(hook("SMD-2614, FY-2026", ["plan FY-2026"])) === "" && H(hook("SMD-1, SMD-1", ["smd-1"])) === "SMD-1"
+      && H(hook("FY-2026, CWE-79, SMD-12", ["FY-2026 and CWE-79 for SMD-12, then SMD-13"])) === "SMD-12" && H(hook("FY-2026, CWE-79, UTF-8, SMD-12", ["smd-12"])) === "",
+    "…a denied prefix the hook listed beside one is no second ticket, and a ticket listed twice one, so those headers list one alone; a header listing four, one a ticket, is not the hook's (mutant)");
+  /** A prompt the hook clipped at its 200 characters, as renderSummary's clip writes it. */
+  const clippedAsk = [`start smd-55 ${"x".repeat(200)}`].map((q) => `${q.slice(0, 199).trimEnd()}…`);
+  assert(H(hook("SMD-55", clippedAsk)) === "SMD-55" && H(hook("SMD-55, SMD-56", clippedAsk)) === "",
+    "…a clipped prompt read as it is shown; a summary showing its prompts in part widens nothing (version 3 keyed a header's every ticket so)");
+  assert(H(hook("SMD-55, NODE-22", ["start smd-55: move the image to node 22"])) === "" && H(hook("NODE-22", ["bump node-22"])) === "" && H(hook("SMD-7", ["smd-7"])) === "SMD-7",
+    "…a header listing a ticket of another team than the first its own branch names is the model's (`NODE-22` alone, the branch's SMD-2125: PR 7a-3b-2's review pass 3, run-it); one of the branch's team keyed");
+  assert(H("Session summary — claude-code — ob1 (feature/SMD-7) — 2026-10-01\n\nTitle: SMD-8 builds on SMD-7: implement SMD-8") === ""
+      && H("Session summary — SMD-3400 — claude-code — ob1 (feature/SMD-3306-x) — 2026-10-01\n\nTitle: implement SMD-3400\n\nAsked (1 prompt):\n- implement SMD-3400") === "SMD-3400",
     "…the header's tickets part alone: a branch's ticket in a later part is none the hook listed, and no second ticket beside the one it did (review pass 2)");
-  assert(sessionHeaderTicket(hook("SMD-3306", ["pasted log\u0085then start smd-3306"], "", "x")) === "SMD-3306",
+  assert(H(hook("SMD-3306", ["pasted log\u0085then start smd-3306"], "", "x")) === "SMD-3306",
     "…a prompt read whole past a NEL inside it, which the hook keeps on the prompt's line (review pass 2)");
-  assert(sessionHeaderTicket("Session summary: SMD-2125\n- Open: filed SMD-2125's follow-up") === null && sessionHeaderTicket("Session summary: SMD-2125\n\nTitle: start smd-2125") === null
-      && sessionHeaderTicket("Session summary — SMD-2125 — claude-code — x — 2026-10-01\n\n- smd-2125, in a list no Asked heads") === null
-      && sessionHeaderTicket("Forwarded: Session summary — SMD-5 — claude-code — x — 2026-10-01\n\nAsked (1 prompt):\n- smd-5") === null,
+  assert(H("Session summary: SMD-2125\n- Open: filed SMD-2125's follow-up") === "" && H("Session summary: SMD-2125\n\nTitle: start smd-2125") === ""
+      && H("Session summary — SMD-2125 — claude-code — x — 2026-10-01\n\n- smd-2125, in a list no Asked heads") === ""
+      && H("Forwarded: Session summary — SMD-5 — claude-code — x — 2026-10-01\n\nAsked (1 prompt):\n- smd-5") === "",
     "…none from a summary the hook did not write, even one whose title names its ticket, nor from `- ` lines no `Asked (N prompts):` heads (review pass 1), nor from a header that does not open its line (review pass 6)");
-  assert(sessionHeaderTicket("SMD-2125 session summary\nTitle: smd-2125") === null && sessionHeaderTicket("OB1 process note (SMD-1933): Title: SMD-1933") === null && sessionHeaderTicket("") === null
-    && sessionHeaderTicket(hook("UTF-8", ["utf-8"])) === null && sessionHeaderTicket("Session summary — claude-code — OB1 (michaelharris/smd-1156-x) — 2026-09-24\n\nTitle: smd-1156") === null,
+  assert(H("SMD-2125 session summary\nTitle: smd-2125") === "" && H("OB1 process note (SMD-1933): Title: SMD-1933") === "" && H("") === ""
+    && H(hook("UTF-8", ["utf-8"])) === "" && H("Session summary — claude-code — OB1 (michaelharris/smd-1156-x) — 2026-09-24\n\nTitle: smd-1156") === "",
     "…none for a note that is no session summary, a header naming no ticket (the hook's older layout, its branch's id lower case) or a denied prefix");
   // The hook's own renderSummary (review passes 1 and 3), its session as the segmenter fills one: a header it writes for
   // prompts naming their ticket is keyed; one carrying the branch's ticket, the harness's title naming it, is not.
-  const { renderSummary } = (await import(new URL("../recipes/session-capture-hook/session-capture.mjs", import.meta.url).href)) as { renderSummary: (s: Record<string, unknown>) => string };
+  const { renderSummary, headerTickets, NOT_TICKETS: hookNotTickets } = (await import(new URL("../recipes/session-capture-hook/session-capture.mjs", import.meta.url).href)) as { renderSummary: (s: Record<string, unknown>) => string; headerTickets: (s: Record<string, unknown>) => { tickets: string[]; from: string | null }; NOT_TICKETS: Set<string> };
+  assert(hookNotTickets.size === HOOK_NOT_TICKETS.size && [...hookNotTickets].every((p) => HOOK_NOT_TICKETS.has(p)),
+    "the brain's mirror of the hook's denied prefixes (HOOK_NOT_TICKETS) is the hook's NOT_TICKETS exactly (SMD-4291's review pass 3, cold read)");
   const hookSession = (branch: string, prompts: string[], named: string[], title = "") => ({
     harness: "claude-code", sessionId: "s-1", title, cwd: "/work/ob1", branch, roots: new Set(), prompts, outcome: "Done.", assistant: [], files: new Set(), commits: 0, prs: [],
     retrieved: new Set(), captured: new Set(), first: "2026-10-01T10:00:00Z", last: "2026-10-01T11:00:00Z", pushed: false, checkpoint: undefined, n: 0, named: new Set(named),
@@ -2758,13 +4012,88 @@ console.log("\n[17] A thought's own subject (SMD-3306), the key's version 2: the
   });
   const fromHook = renderSummary(hookSession("michaelharris/smd-2125-x", ["start smd-2125", "review for issues"], ["SMD-2125"]));
   const branchOnly = renderSummary(hookSession("michaelharris/smd-55-x", ["continue"], [], "Continue SMD-55 work"));
-  assert(sessionHeaderTicket(fromHook) === "SMD-2125" && /^Session summary — SMD-55 — /.test(branchOnly) && sessionHeaderTicket(branchOnly) === null,
+  assert(H(fromHook) === "SMD-2125" && /^Session summary — SMD-55 — /.test(branchOnly) && H(branchOnly) === "",
     `…as the hook's own renderSummary writes a session: its prompts' ticket keyed; the branch's, named by its title alone, not (${JSON.stringify(fromHook.split("\n")[0])})`);
-  // Review pass 6: the precedence case is a session the header rule keys, so a header read first would answer it.
-  assert(JSON.stringify(ruleSubject({ content: named, metadata: { issue: "SMD-1" } })) === JSON.stringify({ key: "ticket:SMD-1", by: "metadata" })
-    && JSON.stringify(ruleSubject({ content: named, metadata: { issue: "none" } })) === JSON.stringify({ key: "ticket:SMD-2125", by: "first_line" })
+  // PR 7a-3b-2's review pass 1 (run-it): a ticket named only by a prompt the summary does not list — the 13th, or past
+  // the 200th character of a long one — is on the header beside the rest, which version 4 leaves to the model.
+  const lateSession = hookSession("michaelharris/smd-1-x", ["start smd-1", ...Array.from({ length: 11 }, (_, i) => `step ${i + 2}`), "and SMD-2 too"], ["SMD-1", "SMD-2"]);
+  const late = renderSummary(lateSession);
+  const longPrompt = renderSummary(hookSession("michaelharris/smd-3-x", [`${"x".repeat(230)} SMD-4`, "SMD-3 too"], ["SMD-4", "SMD-3"]));
+  const shownAll = renderSummary(hookSession("michaelharris/smd-1-x", ["start smd-1", ...Array.from({ length: 10 }, (_, i) => `step ${i + 2}`)], ["SMD-1", "SMD-2"]));
+  const anchoredSession = hookSession("michaelharris/smd-610-and-smd-611", ["upgrade the runtime, see smd-610", ...Array.from({ length: 12 }, (_, i) => `step ${i + 2}`)], []);
+  const anchoredLate = renderSummary(anchoredSession);
+  assert(/^Session summary — SMD-1, SMD-2 — /.test(late) && !/and SMD-2 too/.test(late) && /^- … and 1 more$/m.test(late) && H(late) === "" && H(late, headerTickets(lateSession).from) === ""
+      && headerTickets(lateSession).from === "asks" && /^Session summary — SMD-4, SMD-3 — /.test(longPrompt) && /…$/m.test(longPrompt) && H(longPrompt) === ""
+      && /^Session summary — SMD-1, SMD-2 — /.test(shownAll) && H(shownAll) === "" && /^Session summary — SMD-610, SMD-611 — /.test(anchoredLate) && H(anchoredLate) === "",
+    `…the hook's own headers listing several, its prompts shown in part or whole, the hook's word \`asks\` or none: the model's (${H(late)} | ${H(longPrompt)} | ${H(shownAll)} | ${H(anchoredLate)})`);
+  assert(H("Session summary — SMD-5 — claude-code — utf-8-tools (smd-5-x) — 2026-10-01\n\nAsked (1 prompt):\n- start smd-5") === "SMD-5",
+    "…a denied prefix in the header's own place names no team: the team is its branch's first ticket (review pass 3)");
+  // Review pass 3 (run-it): the hook learns NODE from `smd-610-bump-node-22`, so a prompt's node-22 and node-24 are its
+  // named tickets, and the header lists them, or one beside SMD-610.
+  const nodes = renderSummary(hookSession("michaelharris/smd-610-bump-node-22", ["bump node-22 to node-24 in the Dockerfile", "run the tests"], ["NODE-22", "NODE-24"]));
+  const nodeAndOwn = renderSummary(hookSession("michaelharris/smd-610-bump-node-22", ["the image still pins node-22, see smd-610"], ["NODE-22", "SMD-610"]));
+  assert(/^Session summary — NODE-22, NODE-24 — /.test(nodes) && H(nodes) === "" && /^Session summary — NODE-22, SMD-610 — /.test(nodeAndOwn) && H(nodeAndOwn) === "",
+    `…a header listing another team's tickets than its branch's first left to the model (${H(nodes)} | ${H(nodeAndOwn)})`);
+  // The hook's word on where the header's tickets came from (metadata.tickets_from, the hook from 1.8.0): `asks`, the
+  // listed ticket, named by an ask though no listed line shows it; `place`, or no word, or one it does not send, the
+  // ticket when a listed prompt names it. The team guard holds either way, and several are the model's (PR 7a-3b-3).
+  assert(TICKETS_FROM === "tickets_from" && H(hook("SMD-2125", ["look around"]), "asks") === "SMD-2125" && H(hook("SMD-2125", ["look around"])) === ""
+      && H(hook("SMD-2125", ["look around"]), "place") === "" && H(hook("SMD-2125", ["look around"]), "bogus") === "" && H(hook("SMD-2125", ["look around"]), 1) === ""
+      && H(hook("SMD-2125", ["start smd-2125"]), "place") === "SMD-2125" && H(hook("SMD-2125, SMD-7", ["start smd-2125"]), "asks") === ""
+      && H(hook("NODE-22", ["bump node-22"]), "asks") === "" && H(hook("NODE-22, NODE-24", ["bump node-22 to node-24"]), "asks") === "",
+    "…with the hook's word `asks` its one ticket, no listed prompt naming it; `place`, a word it does not send or none, a prompt must; several, or another team's, still the model's");
+  assert(H("Session summary — SMD-2125 — claude-code — OB1 (main) — 2026-11-13\n\nWe decided to ship SMD-2125.", "asks") === "" && H("Session summary — SMD-2125 — claude-code — x — 2026-11-13", "asks") === "",
+    "…`asks` only in the hook's layout, an Asked list read: a model's prose echoing a header, or a header line alone claiming the word, keys none (PR 7a-3b-2's review pass 4, cold read)");
+  assert(JSON.stringify(ruleSubject({ content: hook("SMD-2125", ["look around"]), metadata: { tickets_from: "asks" } })) === JSON.stringify({ keys: ["ticket:SMD-2125"], by: "first_line", from: "asks" })
+      && JSON.stringify(subjectRecipe({ by: "first_line", from: "asks" })) === JSON.stringify({ deterministic: true, rule: "first_line", rule_version: 4, tickets_from: "asks" }),
+    "…ruleSubject reads the word off the thought's metadata, and the rule's recipe keeps it (PR 7a-3b-2's review pass 4)");
+  assert(H(hook("SMD-2614, FY-2026", ["look around"]), "asks") === "SMD-2614" && H(hook("SMD-1, SMD-2, SMD-3, SMD-4", ["smd-1"]), "asks") === "",
+    "…under `asks` a denied prefix still no ticket and a header over three none");
+  /** A summary of one ask in the hook's layout, its header listing `ticket` at `place` (`project (branch)`). */
+  const onPlace = (ticket: string, ask: string, place: string) => `Session summary — ${ticket} — claude-code — ${place} — 2026-10-01\n\nAsked (1 prompt):\n- ${ask}`;
+  const onBranch = (branch: string, project = "ob1") => onPlace("SMD-55", "work on SMD-55 please", `${project} (${branch})`);
+  assert(["hotfix-2026", "release-2", "v2-26", "dependabot/npm/vite-5", "feat/x"].every((b) => H(onBranch(b), "asks") === "SMD-55") && H(onBranch("feat/x", "ob1-2"), "asks") === "SMD-55"
+      && H(onPlace("NODE-22", "work on node-22 please", "ob1 (smd-610-bump-node-22)"), "asks") === "",
+    "…the team the header's own parts name read as the hook reads a ticket, two to five letters and two to six digits: `hotfix-2026`, `release-2` or `ob1-2` no team (review pass 5, run-it); `node-22` beside `smd-610` still another team's");
+  assert(H(onPlace("SMD-55", "fix smd-55", "site-2025 (smd-55-fix)"), "asks") === "SMD-55" && H(onPlace("SMD-55", "fix smd-55", "aoc-2024 (feature/smd-55-day1)"), "asks") === "SMD-55"
+      && H(onPlace("SMD-34", "fix smd-34", "eng-12-foo (smd-34-bar)"), "asks") === "SMD-34" && H(onPlace("SMD-34", "fix smd-34", "eng-12-foo (smd-34-bar)")) === "SMD-34"
+      && ["ed-25519-keys", "md-12-render", "html-2026", "ipv-46-dual"].every((b) => H(onPlace("SMD-55", "Work on SMD-55 please", `ob1 (${b})`), "asks") === "SMD-55")
+      && H(onPlace("NODE-3", "x", "smd-12-wt (main)"), "asks") === "" && H(onPlace("SMD-12", "start smd-12", "smd-12-wt (main)"), "asks") === "SMD-12"
+      && H(onPlace("NODE-22, NODE-24", "bump node-22 to node-24", "ob1 (smd-610-bump-node-22)"), "asks") === "",
+    "…the branch's team first, then the project's, as the hook reads a place, no prefix either list denies: a project `site-2025` or a worktree of another team's ticket beside a ticket branch, and `ed-25519-keys`, keep the session (review pass 6, cold read)");
+  // Review pass 6 (mutants): the model's summary as the hook sends it, with no word (pass 4 keeps the word off it),
+  // keys no header; and the place's team read as the hook reads one, no wider: seven digits, a digit or `_` glued
+  // after the number, or a prefix the server denies (`sha-256`), name no team.
+  assert(ruleSubject({ content: hook("SMD-2125", ["start smd-2125"]), metadata: { summary_model: "qwen" } }) === null
+      && ["build-1234567", "rel-2026a", "abc-12_x", "fix/sha-256-check"].every((b) => H(onBranch(b), "asks") === "SMD-55"),
+    `…a model's summary with no word keys none; the place's team only as the hook reads one (review pass 6, mutants: ${["build-1234567", "rel-2026a", "abc-12_x", "fix/sha-256-check"].map((b) => H(onBranch(b), "asks")).join("|")})`);
+  assert(ruleSubject({ content: hook("SMD-2125", ["start smd-2125"]), metadata: { summary_model: "qwen", tickets_from: "asks" } }) === null
+      && JSON.stringify(ruleSubject({ content: hook("SMD-2125", ["start smd-2125"]), metadata: { summary_model: "qwen", issue: "SMD-9" } })) === JSON.stringify({ keys: ["ticket:SMD-9"], by: "metadata" })
+      && ruleSubject({ content: hook("SMD-2125", ["start smd-2125"]), metadata: { summary_model: "" } }) !== null,
+    "…a summary the hook's model wrote keys no header, its prose never the hook's layout; a ticket it is filed under still keys it (review pass 5, run-it)");
+  // Review pass 5 (mutants): `asks` keys the header whose every ticket only an unlisted ask named; the Asked list, not
+  // a Title, is the hook's layout, its heading read whole; the recipe's word only the hook's two, `place` as itself,
+  // and none on the filed ticket's.
+  const hiddenSession = hookSession("main", [...Array.from({ length: 12 }, (_, i) => `step ${i + 1}`), "and SMD-2 too"], ["SMD-2"]);
+  const hidden = renderSummary(hiddenSession);
+  const titled = "Session summary — SMD-2125, SMD-2126 — claude-code — x — 2026-11-13\n\nTitle: start smd-2125";
+  const looseAsked = "Session summary — SMD-2125 — claude-code — x — 2026-11-13\n\nAsked the team:\n- smd-2125 is done";
+  const ruled = (metadata: Record<string, unknown>, content = hook("SMD-55", ["start smd-55"])) => JSON.stringify(ruleSubject({ content, metadata }));
+  assert(/^Session summary — SMD-2 — /.test(hidden) && !/SMD-2 too/.test(hidden) && headerTickets(hiddenSession).from === "asks" && H(hidden, "asks") === "SMD-2" && H(hidden) === ""
+      && H(titled, "asks") === "" && H(looseAsked, "asks") === "" && H(looseAsked) === ""
+      && ruled({ tickets_from: "place" }) === JSON.stringify({ keys: ["ticket:SMD-55"], by: "first_line", from: "place" })
+      && ruled({ tickets_from: "bogus" }) === JSON.stringify({ keys: ["ticket:SMD-55"], by: "first_line" })
+      && ruled({ tickets_from: "asks", issue: "SMD-1" }) === JSON.stringify({ keys: ["ticket:SMD-1"], by: "metadata" }),
+    `…\`asks\` keys a header only an unlisted ask named; a Title alone, or an \`Asked\` heading not the hook's, no Asked list; the recipe's word \`place\` as itself, a word the hook does not send none, the filed ticket's none (review pass 5, mutants: ${H(hidden, "asks")} | ${ruled({ tickets_from: "place" })})`);
+  // PR 7a-3b-2's review pass 6: the precedence case is a session the header rule keys, so a header read first would
+  // answer it.
+  const two = hook("SMD-7, SMD-8", ["start smd-8", "and smd-7"]);
+  assert(JSON.stringify(ruleSubject({ content: named, metadata: { issue: "SMD-1" } })) === JSON.stringify({ keys: ["ticket:SMD-1"], by: "metadata" })
+    && JSON.stringify(ruleSubject({ content: named, metadata: { issue: "none" } })) === JSON.stringify({ keys: ["ticket:SMD-2125"], by: "first_line" })
+    && ruleSubject({ content: two }) === null
+    && JSON.stringify(ruleSubject({ content: two, metadata: { ticket: "SMD-7" } })) === JSON.stringify({ keys: ["ticket:SMD-7"], by: "metadata" })
     && ruleSubject({ content: "SMD-2 x", metadata: { issue: "none" } }) === null && ruleSubject({ content: "no ticket", metadata: null }) === null,
-    "the metadata's ticket before the session header's; a note's first-line ticket, or none, the model's to find");
+    "the metadata's ticket alone before the session header's one; a header's several, a note's first-line ticket, or none, the model's to find");
 
   // Which ticket-shaped words are tickets: any whose prefix is no encoding, hash, cipher, protocol, standard, licence,
   // model name or dated period — a fixed list, so a key is the same on every brain and run (review passes 1 and 2).
@@ -2776,7 +4105,7 @@ console.log("\n[17] A thought's own subject (SMD-3306), the key's version 2: the
   assert(metadataTicket({ ticket: `SMD-${"1".repeat(250)}`, issue: "SMD-2" }) === "SMD-2" && metadataTicket({ issue: "SHA-1" }) === "SHA-1" && ruleSubject({ content: "GPT-4 x" }) === null,
     "a filed ticket too long for 111's key is passed over; a filed one is the brain's own, denied prefix or not; a first line naming no ticket leaves the thought to the model");
 
-  // The question, version 2: the subject's own rules, by hash over three thoughts: a ticket's, one with no date or
+  // The question, version 4: the subject's own rules, by hash over three thoughts: a ticket's, one with no date or
   // writer and a delimiter in its text, and one past prompt 4's content cap. A changed word fails here: bump
   // SUBJECT_PROMPT_VERSION with it, so the sweep asks again.
   const sides = [
@@ -2788,94 +4117,124 @@ console.log("\n[17] A thought's own subject (SMD-3306), the key's version 2: the
   // pins are never rewritten, so a changed word needs SUBJECT_PROMPT_VERSION moved too (review pass 1: re-pinning the
   // hash under the same version passed). Version 1 is SMD-3299's round 4 own question, PR 2's. Version 2's were set
   // again before it shipped: when review pass 2 had it ask for one subject, and when review pass 5 gave a closing
-  // message's ticket its words, with two more that review pass 6 took back on the 27B's answers.
+  // message's ticket its words, with two more that review pass 6 took back on the 27B's answers. Version 3 is SMD-3306
+  // PR 7a-3b-2's, a set; version 4 PR 7a-3b-3's, the separate pieces of work, a review one, its pins set again before
+  // it shipped when the maintainer chose that over one subject a session.
   const PINNED: Record<number, string[]> = {
     1: ["ebeabc86659036cc34ed3c67a913cd6d8877928183091015cec65bb27e0e1e86", "b9ef60f21d9da11badacf8ac7fc6f6e81edfb34e0f40e0e757c39d8d9178dc43", "9e35c48a08b5fa7f9b63b694c35cd1f2e310b09ea3d88367abfdf4d4351538b7"],
     2: ["6230109e71743caad2c3536ad7b6b8532b8c36f5ea9782a268c9d84e890d62ca", "16fe05607579a76d8fe1a44682506c045e2a6ef16f2c760302ba6ec760893d2c", "32b152d4ea475087133e8aad17a9fe49dc5216c9336bda452c5ef3bc8c8c8077"],
+    3: ["6653075a38b474a366fc3449a86fe9a157559831207d368b5c53efeb2ebfabaf", "7c6ce3f25f393bb4c99c26fe631cffea1289343e26f125d560fde0eaa2459507", "c1ebe990a2c9d666600948c0e0d68124235dac0328f2368a19d0ba3d0f1424c8"],
+    4: ["30205553513d89829db40f1e2f2df459a5165ec595791511598f4f08cba601f1", "bcea48ff79d255d2501da822b0ba6dd5ae83839feba9f583d86a4d4d1e98c0cd", "d0273ca9f8b5ca0a44f2d9070580a084efa60e98514772c65e0a63a887f999ac"],
   };
   assert(SUBJECT_PROMPT_VERSION === Math.max(...Object.keys(PINNED).map(Number)), `the question's version is the newest pinned (${SUBJECT_PROMPT_VERSION})`);
   sides.forEach((s, i) => {
     const m = ownSubjectMessages(s);
     assert(m.length === 1 && m[0].role === "user" && createHash("sha256").update(m[0].content).digest("hex") === PINNED[SUBJECT_PROMPT_VERSION]?.[i], `the question is version ${SUBJECT_PROMPT_VERSION}'s, word for word (thought ${i + 1})`);
   });
-  assert(createHash("sha256").update(subjectPrompt()).digest("hex") === "beed271ae9531d5ec63f827c5763c1fdb26ba7ee93e9d5d97d31dcc3a21fa914", "…and the fixed text a recipe's prompt_hash names");
+  assert(createHash("sha256").update(subjectPrompt()).digest("hex") === "efe73ad5eb16c2c43de6547fe3c2c9deb71d10568e42ce560c95702b85aabe23", "…and the fixed text a recipe's prompt_hash names");
   const q = ownSubjectMessages(sides[0])[0].content;
-  assert(q.includes(OWN_RULES) && OWN_RULES.includes("**a session summary:** the work the session did, which its prompts and its outcome show together") && OWN_RULES.includes("A follow-up the session files while working on its header's ticket does not change its subject")
+  assert(q.includes(OWN_RULES) && OWN_RULES.includes("**a session summary:** the work the session did, which its prompts and its outcome show together") && OWN_RULES.includes("A follow-up the session files while working on its header's ticket is not one of its subjects")
       && OWN_RULES.includes("**A thought is mainly about a component") && !q.includes("Step 2") && !q.includes("third subject") && !MEDIATED_TEST.includes("A follow-up the session files"),
     "the subject's own rules: a session's work, where its header's ticket comes from, the component rule; no pair test, no step 2");
-  assert(OWN_RULES.includes("nor does a ticket its closing message offers or asks about"), "a ticket a session's closing message offers has its words (review pass 5)");
+  assert(OWN_RULES.includes("nor is a ticket its closing message offers or asks about"), "a ticket a session's closing message offers has its words (review pass 5), no subject of it since version 3");
   assert(!/last message/.test(OWN_RULES) && !/several separate things/.test(OWN_RULES),
     "…and neither a session's last message nor a note reporting several things has any: with them the 27B passed over a ticket only a session's outcome named, and named a column for a note's own ticket (review pass 6)");
-  assert(OWN_ANSWER.includes("one thing") && OWN_ANSWER.includes("a ticket as its id alone, in its usual form") && OWN_RULES.includes("take the one the session mainly worked on") && OWN_ANSWER.includes("only when the work is the PR's and no ticket's") && q.includes(OWN_HEAD) && q.endsWith(OWN_ANSWER) && !subjectPrompt().includes("Example ticket"),
-    "the answer's shape: one thing, a ticket by its id alone, a PR only for no ticket's work, one ticket of several (review pass 2); the prompt's fixed text, which the recipe hashes, holds no thought");
+  assert(OWN_ANSWER.includes("each one thing") && OWN_ANSWER.includes("a ticket as its id alone, in its usual form") && OWN_ANSWER.includes("only when the work is the PR's and no ticket's") && q.includes(OWN_HEAD) && q.endsWith(OWN_ANSWER) && !subjectPrompt().includes("Example ticket"),
+    "the answer's shape: each subject one thing, a ticket by its id alone, a PR only for no ticket's work; the prompt's fixed text, which the recipe hashes, holds no thought");
+  assert(OWN_ANSWER.includes('"subjects": a list of its own subjects, usually one, at most three, the one its work is most about first') && OWN_HEAD.includes('{"subjects":[],"deliverables":[]}')
+      && OWN_RULES.includes("A thought's own subjects are the separate pieces of work it does or reports on, at most three")
+      && OWN_RULES.includes("A review, triage or grooming of several tickets is one piece of work: that review. A ticket the session then goes on to work on is another.")
+      && OWN_RULES.includes("A ticket the thought only mentions, lists, looks up, files as a follow-up or offers at its close is not one of its subjects.")
+      && OWN_RULES.includes("If the header names several, each one whose work the session did is a subject, the one it worked on most first;")
+      && !OWN_RULES.includes("take the one the session mainly worked on") && !OWN_RULES.includes("each one the session worked on is a subject"),
+    "version 4 (PR 7a-3b-3): the separate pieces of work the thought's own work is; a review of several tickets one, a ticket worked on after it another; a ticket only mentioned, listed, looked up, filed or offered none; each ticket of a header whose work the session did");
 
-  // The answer's subject: one line, at most 200 characters; "" for none; null when the answer gives no subject string.
-  assert(ownSubjectOf('{"subject":" SMD-12  \\n x","deliverables":["a"]}') === "SMD-12 x" && ownSubjectOf('{"subject":""}') === "" && ownSubjectOf('```json\n{"subject":"a"}\n```') === "a",
-    "the subject, one line; an empty one; a fenced answer");
-  assert(ownSubjectOf("no json") === null && ownSubjectOf('{"subject":5}') === null && ownSubjectOf('{"deliverables":[]}') === null && [...(ownSubjectOf(JSON.stringify({ subject: "é".repeat(300) })) ?? "")].length === 200,
-    "…none from an answer without a subject string; a long one cut at 200 code points");
-  assert(ownSubjectOf('{"subject":null,"deliverables":[]}') === "", "a null subject is the model naming none, as \"\" is, not an answer of another shape (review pass 2)");
+  // The answer's subjects (version 3): each one line, at most 200 characters, in the answer's order, those naming
+  // nothing left out; null when the answer gives no subjects.
+  const S = (raw: string): string => JSON.stringify(ownSubjectsOf(raw));
+  assert(S('{"subjects":[" SMD-12  \\n x","PR 7"],"deliverables":["a"]}') === '["SMD-12 x","PR 7"]' && S('{"subjects":[]}') === "[]" && S('```json\n{"subjects":["a"]}\n```') === '["a"]'
+      && S('{"subjects":["", null, "b"]}') === '["b"]' && S('{"subjects":"one"}') === '["one"]' && S('{"subjects":null}') === "[]",
+    "the subjects, each one line, in order; none; a fenced answer; an empty or null entry naming nothing; one string or null read as a list of one");
+  assert(ownSubjectsOf("no json") === null && ownSubjectsOf('{"subjects":5}') === null && ownSubjectsOf('{"subjects":["a", 5]}') === null && ownSubjectsOf('{"subjects":[["a"]]}') === null && ownSubjectsOf('{"deliverables":[]}') === null
+      && [...(ownSubjectsOf(JSON.stringify({ subjects: ["é".repeat(300)] }))?.[0] ?? "")].length === 200,
+    "…none from an answer without a list of strings; a long one cut at 200 code points");
+  assert(S('{"subject":"SMD-1","deliverables":[]}') === '["SMD-1"]' && S('{"subject":null}') === "[]" && S('{"subject":"SMD-1","subjects":["SMD-2"]}') === '["SMD-2"]',
+    "version 2's `subject` read as one when `subjects` is not there, a null naming none (its review pass 2); `subjects` read first");
 
-  // The pass keys, one a rule (version 2: the first line's rule changed, the filed ticket's did not), and the lineage recipes.
-  assert(subjectRuleKey("metadata") === "subject:metadata@r1" && subjectRuleKey("first_line") === "subject:first_line@r2"
-      && subjectModelKey("qwen3.8:27b", true) === "subject:qwen3.8:27b@p2r" && subjectModelKey("qwen3.8:27b", false) === "subject:qwen3.8:27b@p2",
+  // The pass keys, one a rule (version 4: the first line's rule changed, the filed ticket's did not), and the lineage
+  // recipes.
+  assert(subjectRuleKey("metadata") === "subject:metadata@r1" && subjectRuleKey("first_line") === "subject:first_line@r4"
+      && subjectModelKey("qwen3.8:27b", true) === "subject:qwen3.8:27b@p4r" && subjectModelKey("qwen3.8:27b", false) === "subject:qwen3.8:27b@p4"
+      && subjectPoolKey(true, true) === "subjects:r1.4:p4r" && subjectPoolKey(true, false) === "subjects:r1.4:p4" && subjectPoolKey(false, true) === "subjects:r1.4",
     "each rule's key and the model's, beside extract's `extract:<model>@p<n>`: `r` when it was asked with its reasoning on (PR 4)");
   assert(subjectReasoning(resolveEmbedConfig({})) === "on" && subjectReasoning(resolveEmbedConfig({ OB1_SUBJECT_REASONING: "0" })) === "off" && subjectReasoning(resolveEmbedConfig({ OB1_SUBJECT_REASONING: "none" })) === "off"
       && subjectReasoning(resolveEmbedConfig({ OB1_SUBJECT_REASONING: "Low" })) === "low"
       && subjectReasoningOn(resolveEmbedConfig({})) && subjectReasoningOn(resolveEmbedConfig({ OB1_SUBJECT_REASONING: "low" })) && !subjectReasoningOn(resolveEmbedConfig({ OB1_SUBJECT_REASONING: "none" })),
     "the reasoning's name, for a recipe and the sweep's line: on, off (an effort of none is off), or the effort; on at its default or an effort");
-  assert(JSON.stringify(subjectRecipe({ by: "first_line" })) === JSON.stringify({ deterministic: true, rule: "first_line", rule_version: 2 })
+  assert(JSON.stringify(subjectRecipe({ by: "first_line" })) === JSON.stringify({ deterministic: true, rule: "first_line", rule_version: 4 })
     && JSON.stringify(subjectRecipe({ by: "metadata" })) === JSON.stringify({ deterministic: true, rule: "metadata", rule_version: 1 }), "a rule's recipe: deterministic, the rule and its version");
-  const modelRecipe = subjectRecipe({ by: "model", model: "qwen3.8:27b", temperature: 0, reasoning: "on", answer: "PR 727" });
-  assert(modelRecipe.deterministic === false && modelRecipe.model === "qwen3.8:27b" && modelRecipe.prompt_version === 2 && modelRecipe.prompt_hash === promptHash(subjectPrompt()) && modelRecipe.reasoning === "on" && modelRecipe.answer === "PR 727",
-    "the model's: its model, the question's version and hash, the reasoning it was asked with, and what it answered");
+  const modelRecipe = subjectRecipe({ by: "model", model: "qwen3.8:27b", temperature: 0, reasoning: "on", answers: ["PR 727", "SMD-1"] });
+  assert(modelRecipe.deterministic === false && modelRecipe.model === "qwen3.8:27b" && modelRecipe.prompt_version === 4 && modelRecipe.prompt_hash === promptHash(subjectPrompt()) && modelRecipe.reasoning === "on"
+      && JSON.stringify(modelRecipe.answers) === '["PR 727","SMD-1"]' && !("answer" in modelRecipe),
+    "the model's: its model, the question's version and hash, the reasoning it was asked with, and what it answered, a list since version 3");
   // Current: a rule's subject under that rule's key now, a model's under the current question by any model, with its
-  // reasoning on while the question is asked with it on (PR 4). Version 1's one rules key, the first line's version 1
-  // and the question's version 1 are out of date, and the sweep finds them again; so is a model's found with its
-  // reasoning off, while it is on. Turning it off keeps those found with it on.
+  // reasoning on while the question is asked with it on (PR 4). Version 1's one rules key, the first line's versions 1
+  // to 3 and the question's versions 1 to 3 are out of date, and the sweep finds them again; so is a model's found
+  // with its reasoning off, while it is on. Turning it off keeps those found with it on.
   const current: [string | null, string | null, boolean, boolean][] = [
-    ["metadata", "subject:metadata@r1", true, true], ["first_line", "subject:first_line@r2", true, true],
-    ["model", "subject:qwen3.8:27b@p2r", true, true], ["model", "subject:another-model@p2r", true, true], ["model", "subject:qwen3.8:27b@p2", false, true], ["model", "subject:another-model@p2", false, true],
-    ["metadata", "subject:rules@r1", false, false], ["first_line", "subject:rules@r1", false, false], ["first_line", "subject:first_line@r1", false, false], ["metadata", "subject:first_line@r2", false, false],
-    ["model", "subject:qwen3.8:27b@p1", false, false], ["model", "subject:x@p12", false, false], ["model", "subject:x@p20", false, false], ["model", "subject:x@p1r", false, false], ["model", "subject:x@p12r", false, false],
-    ["model", "subject:x@p2rr", false, false], ["model", "subject:metadata@r1", false, false], ["model", "extract:x@p2", false, false], ["model", "extract:x@p2r", false, false], ["model", null, false, false],
-    [null, "subject:metadata@r1", false, false], ["other", "subject:x@p2", false, false], ["other", "subject:x@p2r", false, false],
+    ["metadata", "subject:metadata@r1", true, true], ["first_line", "subject:first_line@r4", true, true],
+    ["model", "subject:qwen3.8:27b@p4r", true, true], ["model", "subject:another-model@p4r", true, true], ["model", "subject:qwen3.8:27b@p4", false, true], ["model", "subject:another-model@p4", false, true],
+    ["metadata", "subject:rules@r1", false, false], ["first_line", "subject:rules@r1", false, false], ["first_line", "subject:first_line@r1", false, false], ["first_line", "subject:first_line@r2", false, false],
+    ["first_line", "subject:first_line@r3", false, false], ["metadata", "subject:first_line@r4", false, false],
+    ["model", "subject:qwen3.8:27b@p1", false, false], ["model", "subject:qwen3.8:27b@p2r", false, false], ["model", "subject:qwen3.8:27b@p3r", false, false], ["model", "subject:qwen3.8:27b@p3", false, false],
+    ["model", "subject:x@p14", false, false], ["model", "subject:x@p40", false, false], ["model", "subject:x@p1r", false, false], ["model", "subject:x@p14r", false, false],
+    ["model", "subject:x@p4rr", false, false], ["model", "subject:metadata@r1", false, false], ["model", "extract:x@p4", false, false], ["model", "extract:x@p4r", false, false], ["model", null, false, false],
+    [null, "subject:metadata@r1", false, false], ["other", "subject:x@p4", false, false], ["other", "subject:x@p4r", false, false],
   ];
   for (const [by, judge, on, off] of current) assert(subjectCurrent(by, judge, true) === on && subjectCurrent(by, judge, false) === off, `current: ${by} under ${judge} → ${on} with reasoning on, ${off} off`);
 
   // The call: the judge model at the chat endpoint, as decide mode's writer; the egress gate before any request.
   const bodies: Record<string, unknown>[] = [];
-  const answers = ['{"subject":"PR 727","deliverables":[]}', '{"subject":"","deliverables":[]}', "not json", JSON.stringify({ subject: `${"x ".repeat(97)}SMD-12345 work`, deliverables: [] }), '{"subject":"SMD-123","deliverables":[]}', '{"subject":"OB1 release 2.0.0","deliverables":[]}', '{"subject":"PR 727","deliverables":[]}', '{"subject":"v02.0.0","deliverables":[]}', '{"subject":"PR 727","deliverables":[]}'];
+  const answers = ['{"subjects":["PR 727"],"deliverables":[]}', '{"subjects":[],"deliverables":[]}', "not json", JSON.stringify({ subjects: [`${"x ".repeat(97)}SMD-12345 work`], deliverables: [] }),
+    '{"subjects":["SMD-123"],"deliverables":[]}', '{"subjects":["OB1 release 2.0.0"],"deliverables":[]}', '{"subjects":["PR 727"],"deliverables":[]}', '{"subjects":["v02.0.0"],"deliverables":[]}',
+    '{"subjects":["PR 727"],"deliverables":[]}',
+    '{"subjects":["SMD-1","PR 9","SMD-1\'s tests","SMD-2","SMD-3"],"deliverables":[]}', '{"subjects":["SMD-999","the dashboard review","SMD-5"],"deliverables":[]}', '{"subject":"SMD-5","deliverables":[]}',
+    '{"subjects":["smd-8 tests","SMD-8","smd-8","PR 3"],"deliverables":[]}', JSON.stringify({ subjects: [...Array.from({ length: 8 }, (_, i) => `SMD-90${i}`), "SMD-5"], deliverables: [] }),
+    '{"subjects":["smd-8 tests","SMD-9","SMD-10","SMD-11","SMD-8"],"deliverables":[]}', '{"subjects":["SMD-5","smd-5 and smd-6 merge"],"deliverables":[]}',
+    '{"subjects":["SMD-8","smd-8 and smd-99 handoff","PR 3"],"deliverables":[]}', JSON.stringify({ subjects: ["smd-5 tests", ...Array.from({ length: 7 }, (_, i) => `SMD-90${i}`), "SMD-5"], deliverables: [] }),
+    '{"subjects":["sha-256 checks for smd-5","SMD-5"],"deliverables":[]}', '{"subjects":["smd-5 then smd-6","SMD-7","SMD-8","SMD-6","SMD-5"],"deliverables":[]}'];
   const stub = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: async (req) => { bodies.push((await req.json()) as Record<string, unknown>); return Response.json({ choices: [{ message: { content: answers.shift() } }] }); } });
+  /** An answer's subjects and keys, each list comma-joined, null when none was read. */
+  const got = (a: { answers: string[] | null; keys: string[] }) => ({ answers: a.answers?.join(",") ?? null, keys: a.keys.join(",") });
   try {
     const cfg = resolveEmbedConfig({ OB1_LLM_BASE_URL: `http://127.0.0.1:${stub.port}/v1`, OB1_LLM_LOCAL: "1", OB1_JUDGE_MODEL: "judge-27b", OB1_METADATA_MODEL: "meta-7b" });
     const subject = { kind: "extraction" as const, content: sides[1].content };
     const names727 = { content: "Merged PR 727 today.", createdAt: null, metadata: {}, writer: null };
     const a = await askOwnSubject(cfg, names727, subject);
-    assert(a.answer === "PR 727" && a.key === "pr:727", `an answer read into its key, the PR one the thought names (${JSON.stringify(a)})`);
+    assert(got(a).answers === "PR 727" && got(a).keys === "pr:727", `an answer read into its key, the PR one the thought names (${JSON.stringify(a)})`);
     const b0 = bodies[0] as { model?: string; response_format?: { type?: string }; temperature?: number; messages?: { content: string }[] };
     assert(b0.model === "judge-27b" && b0.response_format?.type === "json_object" && b0.temperature === cfg.metadataTemperature && b0.messages?.[0].content === ownSubjectMessages(names727)[0].content,
       "asked of the judge model, JSON, at the metadata temperature, with the question");
     assert(!("reasoning_effort" in b0) && cfg.metadataReasoning.reasoning_effort === "none",
       "…with its reasoning on, the provider's default (PR 4), where extraction's knob, unset, would turn it off");
     const none = await askOwnSubject(cfg, sides[1], subject);
-    assert(none.answer === "" && none.key === null, "an empty subject: no key");
+    assert(got(none).answers === "" && got(none).keys === "", "no subjects: no key");
     const bad = await askOwnSubject(cfg, sides[1], subject);
-    assert(bad.answer === null && bad.key === null && bad.raw === "not json", "an answer that is not JSON: none, its raw text kept");
+    assert(bad.answers === null && bad.keys.length === 0 && bad.raw === "not json", "an answer that is not JSON: none, its raw text kept");
     // Review pass 1: the key was read from the subject cut at 200 code points, so a ticket across the cut read as SMD-12.
     const names12345 = { content: "The smd-12345 work, its branch's id in lower case.", createdAt: null, metadata: {}, writer: null };
     const long = await askOwnSubject(cfg, names12345, subject);
-    assert(long.key === "ticket:SMD-12345" && long.answer !== null && [...long.answer].length === 200,
-      `a ticket past the 200th code point is read whole, the thought naming it in any case; the answer a recipe keeps is cut (${long.key}, ${long.answer?.length})`);
+    assert(got(long).keys === "ticket:SMD-12345" && long.answers?.length === 1 && [...long.answers[0]].length === 200,
+      `a ticket past the 200th code point is read whole, the thought naming it in any case; the answer a recipe keeps is cut (${long.keys}, ${long.answers?.[0]?.length})`);
     // Review pass 3: a ticket the thought never names is the model's invention, or its copy of the question's example.
     const copied = await askOwnSubject(cfg, sides[1], subject);
-    assert(copied.answer === "SMD-123" && copied.key === null, `a ticket the thought does not name is dropped from the key: here nothing is left (${JSON.stringify(copied)})`);
+    assert(got(copied).answers === "SMD-123" && got(copied).keys === "", `a ticket the thought does not name is dropped from the key: here nothing is left (${JSON.stringify(copied)})`);
     const cut = await askOwnSubject(cfg, { content: "Cut v02.0.0 today.", createdAt: null, metadata: {}, writer: null }, subject);
-    assert(cut.key === "version:v2.0.0", `a release the thought names, its leading zeros aside, is its key (${cut.key})`);
+    assert(got(cut).keys === "version:v2.0.0", `a release the thought names, its leading zeros aside, is its key (${cut.keys})`);
     const partOf = await askOwnSubject(cfg, { content: "Merged PR 1727 today.", createdAt: null, metadata: {}, writer: null }, subject);
-    assert(partOf.answer === "PR 727" && partOf.key === null, `a PR's number inside a longer one is not the thought naming it (review pass 6: ${partOf.key})`);
+    assert(got(partOf).answers === "PR 727" && got(partOf).keys === "", `a PR's number inside a longer one is not the thought naming it (review pass 6: ${partOf.keys})`);
     const zeros = await askOwnSubject(cfg, { content: "Cut v2.0.0 today.", createdAt: null, metadata: {}, writer: null }, subject);
-    assert(zeros.key === "version:v2.0.0", `…and an answer's release with leading zeros is the one the thought names without them (review pass 6: ${zeros.key})`);
+    assert(got(zeros).keys === "version:v2.0.0", `…and an answer's release with leading zeros is the one the thought names without them (review pass 6: ${zeros.keys})`);
     /** A thought naming references of these kinds alone. */
     const only = (...kinds: string[]): NamedIn => (kind) => kinds.includes(kind);
     assert(subjectKey("SMD-999: the dashboard review", only("pr", "version")) === "phrase:the dashboard review" && subjectKey("SMD-2 and SMD-999", (k, v) => k !== "ticket" || v === "SMD-2") === "ticket:SMD-2"
@@ -2890,12 +4249,45 @@ console.log("\n[17] A thought's own subject (SMD-3306), the key's version 2: the
       "…the guard drops tickets alone, a model name's id staying in the phrase, and the trim takes a symbol a dropped ticket leaves (review pass 6)");
     const off = resolveEmbedConfig({ OB1_LLM_BASE_URL: `http://127.0.0.1:${stub.port}/v1`, OB1_LLM_LOCAL: "1", OB1_JUDGE_MODEL: "judge-27b", OB1_SUBJECT_REASONING: "off", OB1_METADATA_REASONING: "on" });
     const offAnswer = await askOwnSubject(off, names727, subject);
-    assert(offAnswer.key === "pr:727" && (bodies[8] as { reasoning_effort?: string }).reasoning_effort === "none",
+    assert(got(offAnswer).keys === "pr:727" && (bodies[8] as { reasoning_effort?: string }).reasoning_effort === "none",
       `…and off when OB1_SUBJECT_REASONING says off, extraction's knob on: the question's own (${JSON.stringify(bodies[8]?.reasoning_effort)})`);
     const gated = resolveEmbedConfig({ OB1_LLM_BASE_URL: `http://127.0.0.1:${stub.port}/v1`, OB1_EGRESS_POLICY: "deny" });
     let refused: unknown;
     try { await askOwnSubject(gated, sides[1], subject); } catch (e) { refused = e; }
     assert(refused instanceof ProviderError && refused.kind === "egress" && bodies.length === 9, "an endpoint the gate refuses: a ProviderError of kind egress, and no request");
+    // Version 3 (PR 7a-3b-2): a set. Each subject read into its key under the guard, in the answer's order, each key
+    // once, until SUBJECT_SET_MAX; the answers kept are those read, up to the one that gave the last key.
+    const several = await askOwnSubject(cfg, { content: "SMD-1, SMD-2 and SMD-3 merged in PR 9.", createdAt: null, metadata: {}, writer: null }, subject);
+    assert(got(several).keys === "ticket:SMD-1,pr:9,ticket:SMD-2" && got(several).answers === "SMD-1,PR 9,SMD-1's tests,SMD-2,SMD-3" && several.keys.length === SUBJECT_SET_MAX,
+      `several subjects: each one's key in order, a key twice once, at most three, every answer read on the recipe (review pass 3) (${JSON.stringify(got(several))})`);
+    const dropped = await askOwnSubject(cfg, { content: "The dashboard review for SMD-5.", createdAt: null, metadata: {}, writer: null }, subject);
+    assert(got(dropped).keys === "phrase:the dashboard review,ticket:SMD-5" && got(dropped).answers === "SMD-999,the dashboard review,SMD-5",
+      `…a subject naming nothing the thought names dropped, the rest kept, every answer read kept (${JSON.stringify(got(dropped))})`);
+    const legacy = await askOwnSubject(cfg, { content: "Work on SMD-5.", createdAt: null, metadata: {}, writer: null }, subject);
+    assert(got(legacy).keys === "ticket:SMD-5" && got(legacy).answers === "SMD-5", `…and version 2's one subject read as a list of one (${JSON.stringify(got(legacy))})`);
+    // Review pass 1 (run-it, cold read): a phrase naming, in any case, a ticket the answer gives is that ticket again,
+    // read as it, not a second subject (review pass 2); a PR beside a ticket is its own. Only the first
+    // SUBJECT_ANSWERS_READ are read.
+    const echo = await askOwnSubject(cfg, { content: "Work on smd-8, merged in PR 3.", createdAt: null, metadata: {}, writer: null }, subject);
+    assert(got(echo).keys === "ticket:SMD-8,pr:3" && got(echo).answers === "smd-8 tests,SMD-8,smd-8,PR 3",
+      `…a phrase echoing a ticket of the answer read as it, its PR kept (${JSON.stringify(got(echo))})`);
+    const many = await askOwnSubject(cfg, { content: "Work on SMD-5.", createdAt: null, metadata: {}, writer: null }, subject);
+    assert(got(many).keys === "" && many.answers?.length === SUBJECT_ANSWERS_READ && SUBJECT_ANSWERS_READ === 8,
+      `…and an answer of many read to its eighth: the ninth's ticket, which the thought names, unread (${JSON.stringify(got(many))})`);
+    const pastCut = await askOwnSubject(cfg, { content: "Work on smd-8, then SMD-9, SMD-10, SMD-11.", createdAt: null, metadata: {}, writer: null }, subject);
+    assert(got(pastCut).keys === "ticket:SMD-8,ticket:SMD-9,ticket:SMD-10" && got(pastCut).answers === "smd-8 tests,SMD-9,SMD-10,SMD-11,SMD-8",
+      `…an echoing phrase read as its ticket where it stands: the model's first subject kept first, though its ticket was given past the cut (review pass 2: ${JSON.stringify(got(pastCut))})`);
+    const twoOf = await askOwnSubject(cfg, { content: "Merged smd-5 and smd-6 together.", createdAt: null, metadata: {}, writer: null }, subject);
+    assert(got(twoOf).keys === "ticket:SMD-5,phrase:smd-5 and smd-6 merge", `…a phrase naming a ticket the answer does not give too stays a phrase (review pass 2: ${JSON.stringify(got(twoOf))})`);
+    const handoff = await askOwnSubject(cfg, { content: "Work on SMD-8, then smd-99, in PR 3.", createdAt: null, metadata: {}, writer: null }, subject);
+    const pastRead = await askOwnSubject(cfg, { content: "Work on SMD-5.", createdAt: null, metadata: {}, writer: null }, subject);
+    assert(got(handoff).keys === "ticket:SMD-8,phrase:smd-8 and smd-99 handoff,pr:3" && got(pastRead).keys === "phrase:smd-5 tests",
+      `…as with SMD-99 beside SMD-8; and a ticket given past the eighth answer, unread, makes no phrase its echo (review pass 2, mutant: ${JSON.stringify([got(handoff), got(pastRead)])})`);
+    const denied = await askOwnSubject(cfg, { content: "SHA-256 checks for SMD-5.", createdAt: null, metadata: {}, writer: null }, subject);
+    assert(got(denied).keys === "ticket:SMD-5", `…a denied prefix beside its ticket no other ticket: the phrase read as SMD-5 (review pass 3: ${JSON.stringify(got(denied))})`);
+    const firstOfTwo = await askOwnSubject(cfg, { content: "SMD-5, smd-6, SMD-7 and SMD-8.", createdAt: null, metadata: {}, writer: null }, subject);
+    assert(got(firstOfTwo).keys === "ticket:SMD-5,ticket:SMD-7,ticket:SMD-8",
+      `…a phrase naming two tickets the answer gives read as its first, where it stands, the cut after it (review pass 3, mutant: ${JSON.stringify(got(firstOfTwo))})`);
   } finally {
     stub.stop(true);
   }
@@ -3249,7 +4641,7 @@ console.log("\n[18] The priority a text states (SMD-3670): a due phrase resolved
     let stamp: "throws" | string | null = null, stampReads = 0;
     const stubStore = {
       getThought: async () => { stampReads++; if (stamp === "throws") throw new Error("the row is away"); return { id: "00000000-0000-4000-8000-0000000000c1", content: "", metadata: stamp === null ? {} : { actor_kind: stamp }, created_at: null }; },
-      captureThought: async () => ({ id: "00000000-0000-4000-8000-0000000000c1", existed }),
+      textForgottenAt: async () => null, captureThought: async () => ({ id: "00000000-0000-4000-8000-0000000000c1", existed }),
       keyAtText: async () => (existed ? { id: "00000000-0000-4000-8000-0000000000c1", clientKey: null } : null),
       assertPriority: async (o: Record<string, unknown>) => { if (assertFails) throw new Error("the store is away"); stated.push(o); return { outcome: "asserted" }; },
     };
@@ -3321,6 +4713,64 @@ console.log("\n[18] The priority a text states (SMD-3670): a due phrase resolved
   } finally {
     chat.stop(true);
   }
+}
+
+console.log("\n[19] What a database error says (SMD-4733): its SQLSTATE from `errno` alone, where Bun's SQL sets it, and only in a state's shape; its code and message as a log line says them, never throwing; a function's own 42883 by its name");
+{
+  const pg = (errno: unknown, message: string, code: unknown = "ERR_POSTGRES_SERVER_ERROR") => Object.assign(new Error(message), { errno, code });
+  const getterThrows = Object.defineProperty(new Error("m"), "errno", { get() { throw new Error("no code to read"); } });
+  const gone = Proxy.revocable({}, {});
+  gone.revoke();
+  const states = [pg("23505", "x"), pg(-61, "x", "ECONNREFUSED"), pg(12345, "x"), pg(undefined, "x", "ERR_POSTGRES_CONNECTION_CLOSED"),
+    Object.assign(new Error("x"), { code: "42P01" }), pg("EPIPE!", "x"), null, undefined, "thrown text", getterThrows, gone.proxy].map(sqlState);
+  assert(JSON.stringify(states) === JSON.stringify(["23505", "", "", "", "", "", "", "", "", "", ""]),
+    `sqlState reads a state from errno alone: a socket's number, a driver's code, a code with no errno, no object, a getter that throws and a revoked proxy read "" (${JSON.stringify(states)})`);
+  // Review pass 1: a state is five digits and capitals, whole: a longer code, text before one, lower case or four characters is none.
+  const shapes = ["ECONNREFUSED", "x23505", "23505x", "p0001", "1234", "123456", "P0001", "OB005"].map((n) => sqlState(pg(n, "x")));
+  assert(JSON.stringify(shapes) === JSON.stringify(["", "", "", "", "", "", "P0001", "OB005"]),
+    `sqlState takes an errno only in a state's shape, anchored at both ends and in capitals (${JSON.stringify(shapes)})`);
+
+  const unprintable = Object.create(null);
+  // An errno of "" beside a code is said as "", since `??` keeps "" (as core/settled.ts and four of the log lines
+  // read it; review pass 1).
+  const codes = [pg("23505", "x"), pg(undefined, "x", "ERR_POSTGRES_CONNECTION_CLOSED"), pg(-61, "x", "ECONNREFUSED"), new Error("x"), null, undefined, getterThrows, { errno: unprintable }, pg("", "x", "ECONNREFUSED")].map(faultCode);
+  assert(JSON.stringify(codes) === JSON.stringify(["23505", "ERR_POSTGRES_CONNECTION_CLOSED", "-61", "no code", "no code", "no code", "a value that cannot be made text", "a value that cannot be made text", ""]),
+    `faultCode says errno, else code, else "no code", as the log lines said them, and words for one it cannot make text (${JSON.stringify(codes)})`);
+  const messages = [new Error("the words"), "thrown text", null, { message: "m" }, Object.defineProperty({}, "message", { get() { throw new Error("no words"); } }), gone.proxy, new Error("")].map(faultMessage);
+  assert(JSON.stringify(messages) === JSON.stringify(["the words", "thrown text", "null", "m", "a value that cannot be made text", "a value that cannot be made text", ""]),
+    `faultMessage says the message, or what was thrown made text, never throwing (${JSON.stringify(messages)})`);
+  const line = readFailedLine("relations: the judged relations read failed", pg("57014", "m".repeat(300)));
+  assert(line === `relations: the judged relations read failed (57014): ${"m".repeat(200)}` && readFailedLine("x", null) === "x (no code): null",
+    `a failed read's line: what, the code in brackets, the message cut at 200 (${line.slice(0, 80)})`);
+
+  const missing = (e: unknown, name: string) => missingFunction(e, name);
+  const said = [
+    missing(pg("42883", "function agenda(text[], integer) does not exist"), "agenda"),
+    missing(pg("42883", "function public.subject_repo_setting() does not exist"), "subject_repo_setting"),
+    missing(pg("42883", "function my_agenda(text) does not exist"), "agenda"),
+    missing(pg("42883", "function ob1_helper(uuid) does not exist"), "agenda"),
+    missing(pg("42501", "permission denied for function agenda"), "agenda"),
+    missing(pg("42501", "function agenda(text) does not exist"), "agenda"),
+    missing(null, "agenda"),
+    // Review pass 1: a longer name is another function; a later whole mention still counts; a name is matched as
+    // written, never as a pattern, so one holding a dot neither throws nor matches another character there.
+    missing(pg("42883", "function agenda_v2(text) does not exist"), "agenda"),
+    missing(pg("42883", "function my_agenda(text) calls agenda(text), which does not exist"), "agenda"),
+    missing(pg("42883", "function public.agenda(text) does not exist"), "public.agenda"),
+    missing(pg("42883", "function publicXagenda(text) does not exist"), "public.agenda"),
+    missing(pg("42883", "function agenda(text) does not exist"), "agenda(("),
+    // Review pass 2: a letter before the name makes another word; the name may open the message; the state is read
+    // from errno alone, as sqlState reads it (a 42883 on `code`, or as a number, is none); an empty name is no name.
+    missing(pg("42883", "function myagenda(text) does not exist"), "agenda"),
+    missing(pg("42883", "function 2agenda(text) does not exist"), "agenda"),
+    missing(pg("42883", "function Xagenda(text) does not exist"), "agenda"),
+    missing(pg("42883", "agenda(text) does not exist"), "agenda"),
+    missing(Object.assign(new Error("function agenda(text) does not exist"), { code: "42883" }), "agenda"),
+    missing(pg(42883, "function agenda(text) does not exist"), "agenda"),
+    missing(pg("42883", "function agenda(text) does not exist (none of that name)"), ""),
+  ];
+  assert(JSON.stringify(said) === JSON.stringify([true, true, false, false, false, false, false, false, true, true, false, false, false, false, false, true, false, false, false]),
+    `missingFunction: the function's own 42883, by its name as a whole word before its "(", schema-qualified or not; another function's, a longer name, another state, or none is not; a name is matched as written (${JSON.stringify(said)})`);
 }
 
 report();

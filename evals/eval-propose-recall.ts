@@ -11,19 +11,20 @@
  * It also reports candidate count per doc (the decide-cost proxy), which channel
  * found each hit, and the misses (what the proposer cannot see).
  *
- * Run against the dogfood stable brain (read-only):
- *   podman run … --network open-brain_data --env-file deploy/.env … \
+ * Run against the dogfood stable brain (read-only), on its data network,
+ * <project>_data (open-brain_data for the default project):
+ *   podman run … --network <project>_data --env-file deploy/.env … \
  *     bun /repo/evals/eval-propose-recall.ts
  */
 import { SQL } from "bun";
 import { readFileSync } from "node:fs";
 import { proposeCandidates, type ProposalSource, type Candidate } from "../server-portable/propose.ts";
 import { normalizeEntityName } from "../server-portable/entity-gate.ts";
+import type { LongdocGrades } from "./lib.ts";
 
 const TYPES = ["tool", "topic", "project", "person", "organization", "place"] as const;
 const sql = new SQL(process.env.DATABASE_URL as string);
-const gold = JSON.parse(readFileSync(new URL("./fixtures/longdoc-grades.json", import.meta.url), "utf8")) as
-  { mentions: { thought: string; entity: string; valid: 0 | 1; type: number }[] };
+const gold = JSON.parse(readFileSync(new URL("./fixtures/longdoc-grades.json", import.meta.url), "utf8")) as LongdocGrades;
 
 // distinct thoughts, and the entity ids we must resolve to names
 const thoughtIds = [...new Set(gold.mentions.map((m) => m.thought))];

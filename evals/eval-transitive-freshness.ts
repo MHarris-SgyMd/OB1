@@ -144,11 +144,14 @@
  * default_transaction_read_only on, from a one-off container on its network;
  * DATABASE_URL is built inside it from $POSTGRES_PASSWORD (never on argv). The
  * query is embedded with the brain's own model through the egress gate, as
- * db/tier.ts's replay does.
+ * db/tier.ts's replay does. The container joins the brain's networks,
+ * <project>_data and <project>_egress
+ * (open-brain_data and open-brain_egress for the default project):
  *
- *   podman run --rm --network open-brain_data --network open-brain_egress --env-file deploy/.env \
+ *   podman run --rm --network <project>_data --network <project>_egress --env-file deploy/.env \
  *     -e OB1_LLM_LOCAL=1 -e OB1_LLM_BASE_URL=http://host.containers.internal:11434/v1 \
  *     -e OB1_EMBEDDING_MODEL=qwen3-embedding:4b \
+ *     -e BUN_OPTIONS=--no-install \
  *     -v <worktree>:/repo -w /repo oven/bun:1.4.3-alpine \
  *     sh -c 'export DATABASE_URL="postgres://postgres:${POSTGRES_PASSWORD}@postgres:5432/openbrain"; bun evals/eval-transitive-freshness.ts'
  *
@@ -168,7 +171,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createEmbedder, resolveEmbedConfig, type EmbedEnv } from "../server-portable/embed.ts";
 import { egressRefusal } from "../db/worker-bootstrap.ts";
-import { DEMOTE_WEIGHT, refsOf, RULES, SHARE_MIN, transitiveDemotion, type Refs, type Rule, type StatusOf } from "./transitive-freshness.ts";
+import { DEMOTE_WEIGHT, refsOf, RULES, transitiveDemotion, type Refs, type Rule, type StatusOf } from "./transitive-freshness.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const LABELS_PATH = join(HERE, "fixtures", "transitive-freshness-labels.json");

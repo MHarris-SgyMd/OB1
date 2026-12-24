@@ -22,8 +22,8 @@
  */
 
 import { SQL } from "bun";
-import { createAssert, requireDatabaseUrl, resetSchema } from "../db/test-support.ts";
-import { mcpClient, mcpUnderTest, servedByMcpServer } from "./test-support.ts";
+import { createAssert, requireDatabaseUrl } from "../db/test-support.ts";
+import { bootBrain, stubProvider } from "./test-support.ts";
 import { hashKey } from "./auth.ts";
 import { visibleToolNames } from "./tools.ts";
 
@@ -32,58 +32,34 @@ const { assert, report } = createAssert();
 
 const DIM = 64;
 const EMB_MODEL = "stub-embed";
-await resetSchema(URL_, { dim: DIM, model: EMB_MODEL });
 
+/** Every text the stub was asked to embed, so [12] can say a forgotten text never reached the provider. */
+const embeddedTexts: string[] = [];
 /** Vector keyed off text length, so a changed embedding is observable. */
-const provider = Bun.serve({
-  port: 0,
-  hostname: "127.0.0.1",
-  async fetch(req) {
-    const url = new URL(req.url);
-    const body = (await req.json()) as Record<string, unknown>;
-    if (url.pathname.endsWith("/embeddings")) {
-      const v = new Array(DIM).fill(0);
-      v[String(body.input ?? "").length % DIM] = 1;
-      return Response.json({ data: [{ embedding: v }], model: body.model });
-    }
-    return Response.json({
-      choices: [{ message: { content: JSON.stringify({ topics: ["edit"], type: "observation", people: [] }) } }],
-    });
+const provider = stubProvider({
+  dim: DIM,
+  metadata: { topics: ["edit"], type: "observation", people: [] },
+  answer: ({ path, body }) => {
+    if (path.endsWith("/embeddings")) embeddedTexts.push(...[body.input].flat().map(String));
+    return undefined;
   },
 });
 
 const WRITE = "w".repeat(64);
 const READ = "r".repeat(64);
-process.env.MCP_ACCESS_KEYS = [
-  `laptop:write:${hashKey(WRITE)}`,
-  `viewer:read:${hashKey(READ)}`,
-].join(",");
-delete process.env.MCP_ACCESS_KEY;
-
-process.env.OB1_STORE = "sql";
-process.env.DATABASE_URL = URL_;
-process.env.OB1_LLM_BASE_URL = `http://127.0.0.1:${provider.port}/v1`;
-// Declared local to the egress gate (SMD-1903): the stub is on this box, and
-// the gate reads the flag, never the address — without it the default, deny,
-// refuses every call to it. test-egress.ts holds that case. (CI caught this
-// suite, the one the change's local run had not exercised: BSD grep reads
-// this file as binary, so it was missing from the list of suites that name
-// the provider.)
-process.env.OB1_LLM_LOCAL = "1";
-process.env.OB1_EMBEDDING_MODEL = EMB_MODEL;
-process.env.OB1_EMBEDDING_DIM = String(DIM);
-process.env.OB1_METADATA_MODEL = "stub-meta";
-// Small enough that a modest thought chunks, so [4] has chunks to check.
-process.env.OB1_CHUNK_TOKENS = "60";
-delete process.env.OPENROUTER_API_KEY;
-delete process.env.SUPABASE_URL;
-
-const worker = await mcpUnderTest();
-assert(servedByMcpServer(), "the server under test is the MCP server, the REST core behind it");
-const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: worker.fetch });
-const BASE = `http://127.0.0.1:${server.port ?? 0}`;
-const writer = mcpClient(BASE, WRITE);
-const viewer = mcpClient(BASE, READ);
+const CAPTURE = "c".repeat(64);
+const { server, client } = await bootBrain(assert, {
+  url: URL_, dim: DIM, model: EMB_MODEL, provider: provider.base,
+  env: {
+    MCP_ACCESS_KEYS: [`laptop:write:${hashKey(WRITE)}`, `viewer:read:${hashKey(READ)}`, `hook:capture:${hashKey(CAPTURE)}`].join(","),
+    MCP_ACCESS_KEY: undefined,
+    // Small enough that a modest thought chunks, so [4] has chunks to check.
+    OB1_CHUNK_TOKENS: "60",
+  },
+});
+const writer = client(WRITE);
+const viewer = client(READ);
+const hook = client(CAPTURE);
 const sql = new SQL({ url: URL_, max: 2 });
 
 const LONG = "A decision recorded at length. " + "Filler that pads this note well past one chunk window. ".repeat(12) + "The conclusion: we chose the zeppelin.";
@@ -526,7 +502,157 @@ console.log("\n[11] A patch naming trust, actor_kind or actor_name says which th
   assert(/^Updated [0-9a-f-]{36} \(actor_name not taken\)\./.test(legacyReply), `a row with no updated_at still has its kept key reported (${legacyReply.split("\n")[0]})`);
 }
 
+console.log("\n[12] forget_thought: refused without the id echoed and while cited; then forgotten with its citations, the evidence said; its text refused on capture and on edit before the provider sees it, and by the trigger's OB005 on a brain without the ledger check; forgotten again FORGOTTEN, an unknown id NOT_FOUND; a read key cannot see it (SMD-1723 PR 2)");
+{
+  const idOf = (reply: string) => reply.match(/id ([0-9a-f-]{36})/)?.[1] ?? "";
+  const full = async (name: string, args: Record<string, unknown>, client = writer) => {
+    const body = (await client.rpc("tools/call", { name, arguments: args })) as { result?: { content?: { text?: string }[]; structuredContent?: Record<string, unknown>; isError?: boolean }; error?: { message?: string } };
+    return { text: (body.result?.content ?? []).map((c) => c.text ?? "").join("\n") || String(body.error?.message ?? ""), sc: body.result?.structuredContent ?? {}, isError: body.result?.isError === true || body.error !== undefined };
+  };
+  const SECRET = "[12] the vault code is 4417-ALPHA";
+  const id = idOf(await writer.call("capture_thought", { content: SECRET }));
+  const note = idOf(await writer.call("capture_thought", { content: "[12] a note that cites the vault code" }));
+  const cited = ((await sql`SELECT record_citation(${note}::uuid, ${id}::uuid, ${"the code is 4417"}, ${"retrieved"}) AS r`)[0] as { r: { ok: boolean } }).r;
+  assert(id.length === 36 && cited.ok === true, "(a thought, and a citation of it on another)");
+
+  const listed = ((await writer.rpc("tools/list")) as { result?: { tools?: { name: string }[] } }).result?.tools?.map((t) => t.name) ?? [];
+  const viewed = ((await viewer.rpc("tools/list")) as { result?: { tools?: { name: string }[] } }).result?.tools?.map((t) => t.name) ?? [];
+  assert(listed.includes("forget_thought") && !viewed.includes("forget_thought"), "a write key sees forget_thought, a read key does not");
+
+  // The echo: missing, then not the id; nothing touched.
+  const noEcho = await full("forget_thought", { id });
+  const wrongEcho = await full("forget_thought", { id, confirm: id.toUpperCase() });
+  const standing = async () => Number((await sql`SELECT count(*)::int AS c FROM thoughts WHERE id = ${id}::uuid`)[0].c);
+  assert(noEcho.isError && /confirm/i.test(noEcho.text) && wrongEcho.isError && wrongEcho.sc.code === "REFUSED_CONFIRM" && /`confirm` must be the `id` again, exactly as passed/.test(wrongEcho.text) && (await standing()) === 1,
+    `without confirm, or with it not the id exactly, refused and nothing touched (${wrongEcho.text.slice(0, 60)})`);
+
+  // Cited: refused, the way through spelled for a forget.
+  const citedRefusal = await full("forget_thought", { id, confirm: id });
+  assert(citedRefusal.isError && citedRefusal.sc.code === "REFUSED_CITED" && /To forget anyway, pass detach_citations: true — the citation is deleted with it/.test(citedRefusal.text) && (await standing()) === 1,
+    `a cited thought is refused, the reply saying the citation goes with it (${citedRefusal.text.split("\n").pop()?.slice(0, 90)})`);
+
+  // Forgotten: the evidence, the row gone, its events redacted, the citation deleted, the ledger naming the key.
+  const forgot = await full("forget_thought", { id, confirm: id, detach_citations: true });
+  const removed = forgot.sc.removed as Record<string, number> | undefined;
+  const after = (await sql`SELECT
+      (SELECT count(*)::int FROM thought_audit WHERE thought_id = ${id}::uuid AND (redacted_at IS NULL OR diff::text LIKE '%4417-ALPHA%')) AS open,
+      (SELECT count(*)::int FROM thought_facets WHERE thought_id = ${note}::uuid AND kind = 'citation') AS cites,
+      (SELECT actor_name FROM thought_forgotten WHERE thought_id = ${id}::uuid) AS who`)[0] as { open: number; cites: number; who: string };
+  assert(!forgot.isError && new RegExp(`^Forgot ${id} at `).test(forgot.text) && /^Removed or redacted, by store: .*audit events \d+.*detached citations 1/m.test(forgot.text) && removed?.detached_citations === 1 && (removed?.audit_events ?? 0) >= 2
+      && forgot.sc.id === id && typeof forgot.sc.forgottenAt === "string" && (await standing()) === 0 && after.open === 0 && after.cites === 0 && after.who === "laptop",
+    `forgotten: the evidence in words and values, the row gone, every event redacted, the citation deleted, the ledger naming the key (${forgot.text.split("\n")[1]}; ${JSON.stringify(after)})`);
+
+  // Its text again: refused at capture and at an edit, before the provider is asked.
+  const asked = embeddedTexts.length;
+  const recapture = await full("capture_thought", { content: SECRET });
+  const other = idOf(await writer.call("capture_thought", { content: "[12] a note someone will try to overwrite" }));
+  const askedBetween = embeddedTexts.length;
+  const reedit = await full("update_thought", { id: other, content: SECRET });
+  const otherText = String((await sql`SELECT content FROM thoughts WHERE id = ${other}::uuid`)[0].content);
+  assert(recapture.isError && recapture.sc.code === "FORGOTTEN" && typeof recapture.sc.forgottenAt === "string" && /this text was forgotten on .*do not retry/.test(recapture.text)
+      && reedit.isError && reedit.sc.code === "FORGOTTEN" && /the thought keeps its text/.test(reedit.text) && otherText === "[12] a note someone will try to overwrite"
+      && !embeddedTexts.slice(asked).includes(SECRET) && askedBetween === embeddedTexts.length,
+    `its text refused FORGOTTEN on capture and on edit, the provider never asked (${recapture.text.slice(0, 60)})`);
+
+  // A capture-only key is told the text was forgotten, and not when: in the text and in the values (review pass 1).
+  const hooked = await full("capture_thought", { content: SECRET }, hook);
+  const untimed = (r: { text: string; sc: Record<string, unknown> }) => r.sc.code === "FORGOTTEN" && !("forgottenAt" in r.sc) && /this text was forgotten \(forget_thought\)/.test(r.text) && !/forgotten on /.test(r.text);
+  assert(hooked.isError && untimed(hooked), `a capture-only key's capture of it: FORGOTTEN, no time in the values or the text (${hooked.text.slice(0, 70)})`);
+
+  // A brain without 144's ledger check: the trigger's OB005 is the same refusal, not a fault — after the embedding.
+  await sql`DROP FUNCTION ob1_text_forgotten_at(text)`;
+  const raised = await full("capture_thought", { content: SECRET });
+  const raisedEdit = await full("update_thought", { id: other, content: SECRET });
+  const raisedHook = await full("capture_thought", { content: SECRET }, hook);
+  const migration144 = await Bun.file(new URL("../db/migrations/144_forget_thought_definer.sql", import.meta.url)).text();
+  await sql.unsafe(migration144);
+  assert(raised.isError && raised.sc.code === "FORGOTTEN" && typeof raised.sc.forgottenAt === "string" && raisedEdit.isError && raisedEdit.sc.code === "FORGOTTEN"
+      && raisedHook.isError && untimed(raisedHook) && embeddedTexts.slice(asked).includes(SECRET),
+    `without the ledger check the trigger's OB005 is refused FORGOTTEN, with its time, on capture and on edit — and without it to a capture-only key (${raised.text.slice(0, 60)} | ${raisedHook.text.slice(0, 50)})`);
+
+  // Again: FORGOTTEN. An id the log never held: NOT_FOUND.
+  const again = await full("forget_thought", { id, confirm: id });
+  const ghost = "00000000-0000-4000-8000-000000001723";
+  const never = await full("forget_thought", { id: ghost, confirm: ghost });
+  assert(again.isError && again.sc.code === "FORGOTTEN" && /was forgotten already/.test(again.text) && never.isError && never.sc.code === "NOT_FOUND" && /was ever in the brain's log/.test(never.text),
+    `forgotten again is FORGOTTEN; an unknown id NOT_FOUND (${again.text.slice(0, 50)} | ${never.text.slice(0, 50)})`);
+
+  // A thought another brain copied here under its client_key, deleted here by a copied delete, is forgotten by that key:
+  // the tombstone kept it (SMD-1723 PR 3, the fan-out's case). Its text redacted, the ledger written.
+  const KEY = "11111111-2222-4333-8444-555555555555";
+  const keyed = idOf(await writer.call("capture_thought", { content: "[12] a copy another brain made, deleted then forgotten here", client_key: KEY }));
+  await writer.call("delete_thought", { id: KEY });
+  const byKey = await full("forget_thought", { id: KEY, confirm: KEY });
+  const keyedLeft = (await sql`SELECT
+      (SELECT count(*)::int FROM thought_audit WHERE thought_id = ${keyed}::uuid AND (redacted_at IS NULL OR diff::text LIKE '%deleted then forgotten%')) AS open,
+      (SELECT count(*)::int FROM thought_forgotten WHERE thought_id = ${keyed}::uuid) AS led`)[0] as { open: number; led: number };
+  const keyedAgain = await full("forget_thought", { id: KEY, confirm: KEY });
+  assert(!byKey.isError && byKey.sc.id === keyed && byKey.sc.byClientKey === KEY && new RegExp(`^Forgot ${keyed}, named by its client_key ${KEY} at `).test(byKey.text)
+      && /deleted earlier/.test(byKey.text) && keyedLeft.open === 0 && keyedLeft.led === 1 && keyedAgain.isError && keyedAgain.sc.code === "NOT_FOUND",
+    `a deleted thought is forgotten by the client_key its tombstone kept, its events redacted; the key no longer names it once forgotten (${byKey.text.split("\n")[0].slice(0, 90)}; ${JSON.stringify(keyedLeft)}; ${keyedAgain.sc.code})`);
+
+  // Every thought here the name is, one thought across brains: a standing re-capture under a key and the deleted copy
+  // before it; two deleted copies under one key; a deleted thought's id that a standing one keeps as its key. Each
+  // forgotten by the one call, the others listed; and a thought's own client_key named in the reply (review pass 1).
+  const count = async (id: string) => Number((await sql`SELECT count(*)::int AS c FROM thought_audit WHERE thought_id = ${id}::uuid AND redacted_at IS NULL`)[0].c);
+  const KA = "22222222-2222-4222-8222-222222222222", KB = "33333333-3333-4333-8333-333333333333";
+  const a1 = idOf(await writer.call("capture_thought", { content: "[12] key A, first copy", client_key: KA }));
+  await writer.call("delete_thought", { id: KA });
+  const a2 = idOf(await writer.call("capture_thought", { content: "[12] key A, captured again", client_key: KA }));
+  const byA = await full("forget_thought", { id: KA, confirm: KA });
+  const b1 = idOf(await writer.call("capture_thought", { content: "[12] key B, first copy", client_key: KB }));
+  await writer.call("delete_thought", { id: KB });
+  const b2 = idOf(await writer.call("capture_thought", { content: "[12] key B, second copy", client_key: KB }));
+  await writer.call("delete_thought", { id: KB });
+  const byB = await full("forget_thought", { id: KB, confirm: KB });
+  const s1 = idOf(await writer.call("capture_thought", { content: "[12] the thought deleted under its own id" }));
+  await writer.call("delete_thought", { id: s1 });
+  const t1 = idOf(await writer.call("capture_thought", { content: "[12] a thought keeping that id as its key", client_key: s1 }));
+  const byS = await full("forget_thought", { id: s1, confirm: s1 });
+  const KC = "44444444-4444-4444-8444-444444444444";
+  const c1 = idOf(await writer.call("capture_thought", { content: "[12] a keyed thought forgotten by its id", client_key: KC }));
+  const byId = await full("forget_thought", { id: c1, confirm: c1 });
+  // A keyed thought deleted first, then forgotten by its id: the reply still names its key, read from the tombstone, so
+  // a copy of the forget reaches the brain it began on (pass 6's whole-diff mutant).
+  const KE = "66666666-6666-4666-8666-666666666666";
+  const e1 = idOf(await writer.call("capture_thought", { content: "[12] a keyed thought deleted, then forgotten by its id", client_key: KE }));
+  await writer.call("delete_thought", { id: e1 });
+  const byIdGone = await full("forget_thought", { id: e1, confirm: e1 });
+  assert(!byIdGone.isError && byIdGone.sc.clientKey === KE && new RegExp(`^Forgot ${e1}, its client_key ${KE} at `).test(byIdGone.text),
+    `a keyed thought deleted, then forgotten by its id, names its key from the tombstone (${byIdGone.text.split("\n")[0].slice(0, 120)})`);
+  const opens = await Promise.all([a1, a2, b1, b2, s1, t1, c1, e1].map(count));
+  // A name tried again as an id (NOT_FOUND), or a copy forgotten already, is nothing left: never listed as not
+  // forgotten, or every copied forget would be kept and sent again (pass 6's whole-diff mutant).
+  const noneLeft = [byA, byB, byS, byId, byIdGone].every((r) => r.sc.notForgotten === undefined && !/Not forgotten/.test(r.text));
+  assert(noneLeft, `a forget with nothing left names nothing not forgotten (${[byA, byB, byS, byId, byIdGone].map((r) => JSON.stringify(r.sc.notForgotten ?? null)).join(" ")})`);
+  assert(!byA.isError && byA.sc.id === a2 && JSON.stringify(byA.sc.alsoForgottenIds) === JSON.stringify([a1])
+      && !byB.isError && byB.sc.id === b2 && JSON.stringify(byB.sc.alsoForgottenIds) === JSON.stringify([b1])
+      && !byS.isError && byS.sc.id === t1 && JSON.stringify(byS.sc.alsoForgottenIds) === JSON.stringify([s1]) && /Also forgotten here, the same thought under that name/.test(byS.text)
+      && !byId.isError && byId.sc.clientKey === KC && new RegExp(`^Forgot ${c1}, its client_key ${KC} at `).test(byId.text) && opens.every((n) => n === 0),
+    `every thought here a name is goes with one forget — a re-capture and its deleted copy, two deleted copies, a deleted id and the thought keeping it as its key — and a keyed thought's reply names its key (${JSON.stringify({ a: byA.sc.alsoForgottenIds, b: byB.sc.alsoForgottenIds, s: byS.sc.alsoForgottenIds, key: byId.sc.clientKey, opens })})`);
+
+  // A thought standing under the name as its id (an import or a refresh keeps ids) beside one keeping that name as its
+  // key: both go (review pass 2: the keyed one was left).
+  const KD = "55555555-5555-4555-8555-555555555555";
+  const keyedD = idOf(await writer.call("capture_thought", { content: "[12] a copy keeping a name another thought has as its id", client_key: KD }));
+  await sql`INSERT INTO thoughts (id, content, content_fingerprint) VALUES (${KD}::uuid, ${"[12] a thought written under that id"}, content_fingerprint_of(${"[12] a thought written under that id"}))`;
+  const byD = await full("forget_thought", { id: KD, confirm: KD });
+  const standingD = Number((await sql`SELECT count(*)::int AS c FROM thoughts WHERE id IN (${KD}::uuid, ${keyedD}::uuid)`)[0].c);
+  assert(!byD.isError && byD.sc.id === KD && JSON.stringify(byD.sc.alsoForgottenIds) === JSON.stringify([keyedD]) && standingD === 0,
+    `a name that is one thought's id and another's key takes both (${JSON.stringify(byD.sc.alsoForgottenIds)}; ${standingD} standing)`);
+
+  // An edit resending a row's own text is the database's to take, as its trigger does, though the text was forgotten:
+  // a row holding it with no fingerprint (an operator's reinstating write) (review pass 3).
+  const keyless = String((await sql.begin(async (tx) => {
+    await tx`SELECT set_config('ob1.reinstate_forgotten', 'on', true)`;
+    return tx`INSERT INTO thoughts (content, content_fingerprint) VALUES (${SECRET}, NULL) RETURNING id`;
+  }))[0].id);
+  const resent = await full("update_thought", { id: keyless, content: SECRET, metadata_patch: { resent: true } });
+  assert(!resent.isError && /^Updated /.test(resent.text), `an edit resending a row's own forgotten text is not refused before the database, which takes it (${resent.text.slice(0, 60)})`);
+  await sql`DELETE FROM thoughts WHERE id = ${keyless}::uuid`;
+}
+
 await sql.close();
 server.stop();
-provider.stop();
+provider.server.stop();
 report();

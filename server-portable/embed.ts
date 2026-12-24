@@ -36,15 +36,17 @@ import {
   resolveChunkContext,
   resolveChunkTokens,
   resolveEmbeddingDimensions,
+  type ChunkTokensFrom,
+} from "../db/config.mjs";
+import {
   resolveExtractWindow,
   resolveExtractMaxWindows,
   EXTRACT_WINDOW_HEADER,
   EXTRACT_RETRY_RUNAWAY,
   EXTRACT_STREAM_ABORT,
-  type ChunkTokensFrom,
   type ExtractWindowFrom,
-} from "../db/config.mjs";
-import { flagOn, mayLeaveBox, resolveEgressPolicy, type EgressDecision, type EgressPolicy, type EgressSubject } from "./egress.ts";
+} from "../db/extract-config.mjs";
+import { flagOn, hostOf, mayLeaveBox, resolveEgressPolicy, type EgressDecision, type EgressPolicy, type EgressSubject } from "./egress.ts";
 import { statusType, usageOf, withProviderSpan } from "./spans.ts";
 import { currentCallClass, modelCall } from "./model-call.ts";
 
@@ -74,7 +76,7 @@ export type EmbedEnv = {
   OB1_METADATA_MODEL?: string;
   /** Estimated tokens of thought text per entity-extraction call; unset derives it from the metadata model's served context (SMD-1879). */
   OB1_EXTRACT_CHUNK_TOKENS?: string;
-  /** The most windows one thought is extracted in; a longer one is extracted over its first this many (SMD-2240). Unset: db/config.mjs's EXTRACT_MAX_WINDOWS, 24. */
+  /** The most windows one thought is extracted in; a longer one is extracted over its first this many (SMD-2240). Unset: db/extract-config.mjs's EXTRACT_MAX_WINDOWS, 24. */
   OB1_EXTRACT_MAX_WINDOWS?: string;
   /** The supersession judge's model, when it is not the metadata model (SMD-1901). */
   OB1_JUDGE_MODEL?: string;
@@ -121,19 +123,22 @@ export const PROVIDER_ERROR_CHARS = 500;
  * What a provider call can fail with, told apart without parsing messages:
  * the deadline passed (`timeout`), the provider answered with an error status
  * (`http`, with the status — a redirect among them, never followed:
- * refuseRedirect, SMD-2908), or it answered 2xx with a body that is not JSON
- * (`body`) — or the call was never made, because the egress gate refused to
- * send the text to an endpoint not declared local (`egress`, SMD-1903; no
- * status, and nothing about the provider). Anything else — a refused
- * connection, a reset — is the runtime's own error and is rethrown as it came.
+ * refuseRedirect, SMD-2908), or it answered 2xx with a body that is not JSON,
+ * or JSON holding no embedding (`body`; SMD-2892) — or the call was never
+ * made, because the egress gate refused to send the text to an endpoint not
+ * declared local (`egress`, SMD-1903; no status, and nothing about the
+ * provider). Anything else — a refused connection, a reset — is the runtime's
+ * own error and is rethrown as it came.
  */
 export class ProviderError extends Error {
   /**
    * @param body The provider's own words, capped — what refusesLength reads,
    *   kept apart from the message so the base URL in the message cannot be
    *   mistaken for them.
+   * @param noEmbedding A `body` error whose answer was JSON holding no embedding (a gateway's error object, an empty
+   *   `data`), as against one that is not JSON: told apart by this, not by the message (SMD-2892 review pass 5).
    */
-  constructor(message: string, readonly kind: "timeout" | "http" | "body" | "egress", readonly status?: number, readonly body = "") {
+  constructor(message: string, readonly kind: "timeout" | "http" | "body" | "egress", readonly status?: number, readonly body = "", readonly noEmbedding = false) {
     super(message);
     this.name = "ProviderError";
   }
@@ -182,6 +187,54 @@ export function providerDown(e: unknown): { reason: string; detail: string } | n
 }
 
 /**
+ * What a 2xx answer with no embedding says of itself: its `error` (a string, or its `message`), else its `message` —
+ * never the whole answer, which an endpoint echoing the request fills with the brain's own headers, and which a deep
+ * nest makes JSON.stringify throw on (SMD-2892 review pass 4). Capped.
+ */
+export function answerWords(d: unknown): string {
+  const o = typeof d === "object" && d !== null ? (d as { error?: unknown; message?: unknown }) : {};
+  const e = o.error;
+  const said = typeof e === "string" ? e : typeof e === "object" && e !== null && typeof (e as { message?: unknown }).message === "string" ? (e as { message: string }).message
+    : typeof o.message === "string" ? o.message : "";
+  return said.slice(0, PROVIDER_ERROR_CHARS);
+}
+
+/**
+ * A provider call's failure as a caller may be told it (SMD-2892): the
+ * outages providerDown names, retryable; and the provider's other answers —
+ * an error status that is no outage (a credential refused, a model or path
+ * that is not there, an input refused), or a 2xx whose body is not JSON or
+ * holds no embedding — final, as providerDown's rule makes them (decided
+ * 2026-10-26: no rule of its own; SMD-2461's classifier takes both later).
+ * `status` is the provider's; `provider` its own capped words, which a caller
+ * that can read is shown and the server logs — never the runtime's text, nor
+ * the message, which leads with the base the caller names itself.
+ *
+ * Null for what is no provider's answer: an egress refusal (the gate's, with a
+ * code of its own), a caller's abort, and a plain Error such as the width
+ * mismatch, which stays a fault.
+ */
+export function providerFault(e: unknown): { retryable: boolean; reason: string; detail: string; status?: number; provider?: string } | null {
+  const down = providerDown(e);
+  if (down) return { retryable: true, ...down, ...(e instanceof ProviderError && e.status !== undefined ? { status: e.status } : {}) };
+  if (!(e instanceof ProviderError) || e.kind === "egress") return null;
+  const provider = e.body ? { provider: e.body } : {};
+  if (e.kind === "body") {
+    // A 2xx with no embedding in it (a gateway's error object, an empty `data`) or no JSON at all (a proxy's page).
+    const what = e.noEmbedding ? "with no embedding in its answer" : "with a body that is not JSON";
+    return { retryable: false, reason: "provider_body", detail: `it answered ${e.status ?? "2xx"} ${what}`, ...(e.status !== undefined ? { status: e.status } : {}), ...provider };
+  }
+  const s = e.status;
+  if (s === undefined) return null;
+  // Why, where the status says it: the key or the model (an operator's), a redirect never followed (where it points
+  // is the provider's words: refuseRedirect), or the request — this text, or a setting it is sent with.
+  const why = s === 401 || s === 403 ? " (its credential was refused)" : s === 402 ? " (payment is required: the account's credit)" : s === 404 ? " (the path or the model is not there)"
+    : isRedirect(s) ? " (a redirect, never followed)"
+    : s === 400 || s === 413 || s === 422 ? " (it refused the request: this text, or a setting sent with it such as the model)" : "";
+  return { retryable: false, reason: `provider_${s}`, detail: `it answered ${s}${why}`, status: s, ...provider };
+}
+
+/**
  * One call to the OpenAI-compatible provider: URL join, headers, the timeout
  * and its name, the status attached, the error body capped, the JSON parsed.
  * The server's embedding, blurb and metadata calls and the bulk passes' all
@@ -219,24 +272,65 @@ export function providerDown(e: unknown): { reason: string; detail: string } | n
  * reason — an AbortError for a plain abort(), never OB1_LLM_TIMEOUT's error —
  * rather than running out OB1_LLM_TIMEOUT. The deadline still holds beside
  * it, and a deadline that passes is still the timeout, named.
+ *
+ * `subject` may be several: a call that carries several rows' text (lint-sweep's
+ * Tier 3, SMD-3318 PR 2b) names each row, and goes only when the gate lets every
+ * one leave; the first refused refuses the call. An empty list is refused too:
+ * a call that names no row has nothing the policy could have judged.
  */
-export async function providerCall<T>(cfg: EmbedConfig, path: "/embeddings" | "/chat/completions", body: unknown, subject: EgressSubject, signal?: AbortSignal): Promise<T> {
+export async function providerCall<T>(cfg: EmbedConfig, path: "/embeddings" | "/chat/completions", body: unknown, subject: EgressSubject | readonly EgressSubject[], signal?: AbortSignal): Promise<T> {
   const what = path === "/embeddings" ? "Embeddings" : "Chat completion";
   // The endpoint the PATH selects, and the one every message below names: a
   // chat call that fails names the chat base, which since SMD-1902 need not be
   // the embeddings base.
   const at = endpointFor(cfg, path);
-  const gate = mayLeaveBox(subject, at, cfg.egress);
-  if (!gate.allowed) throw refuseEgress(what, at.base, gate);
+  const subjects: readonly EgressSubject[] = Array.isArray(subject) ? subject : [subject as EgressSubject];
+  if (subjects.length === 0) throw new Error(`${what}: no subject for the egress gate to judge; the text was not sent to ${hostOf(at.base)}`);
+  for (const one of subjects) {
+    const gate = mayLeaveBox(one, at, cfg.egress);
+    if (!gate.allowed) throw refuseEgress(what, at.base, gate);
+  }
   const model = typeof body === "object" && body !== null ? (body as { model?: unknown }).model : undefined;
   // Through the model-call seam (SMD-3379 PR 2a), the gate's refusal before it, so a refused call waits for no slot,
   // and the span inside it, so the span times the call and not a wait; the deadline starts in exchange.
-  return modelCall({ type: path === "/embeddings" ? "embed" : "chat", model: typeof model === "string" ? model : undefined, base: at.base, local: at.local, purpose: subject.kind, ...(signal ? { signal } : {}) },
+  return modelCall({ type: path === "/embeddings" ? "embed" : "chat", model: typeof model === "string" ? model : undefined, base: at.base, local: at.local, purpose: subjects[0].kind, ...(signal ? { signal } : {}) },
     () => withProviderSpan(path === "/embeddings" ? "embeddings" : "chat", model, at.base, async (span) => {
       const answer = await exchange<T>(cfg, path, body, at, what, signal);
       span.set(usageOf(answer));
       return answer;
     }, providerErrorType, { "ob1.call.class": currentCallClass() }));
+}
+
+/**
+ * providerCall with its request made inside the model-call seam: `prepare` runs once the hook lets the call run (a slot
+ * taken, any wait for it over) and returns the body and the subject of every row it carries, each gated then, or null
+ * for nothing to send (the call ends with null, dialling nothing). A caller whose rows can change while the call waits
+ * for a slot (a thought deleted, restricted or edited meanwhile) reads them in `prepare`: lint-sweep's Tier 3 (SMD-3318
+ * PR 2b, review pass 5, which found its rows read before a wait of minutes). An empty subject list is refused. Unlike
+ * providerCall, a refusal is met after the wait for a slot (the subjects are known only then), and the seam tallies the
+ * call as one even when `prepare` returns null, and as failed when it throws: a caller that pre-judges its rows, as
+ * Tier 3 does, meets those rarely.
+ */
+export async function providerCallPrepared<T>(
+  cfg: EmbedConfig, path: "/embeddings" | "/chat/completions", model: string, purpose: EgressSubject["kind"],
+  prepare: () => Promise<{ body: unknown; subjects: readonly EgressSubject[] } | null>, signal?: AbortSignal,
+): Promise<T | null> {
+  const what = path === "/embeddings" ? "Embeddings" : "Chat completion";
+  const at = endpointFor(cfg, path);
+  return modelCall({ type: path === "/embeddings" ? "embed" : "chat", model, base: at.base, local: at.local, purpose, ...(signal ? { signal } : {}) }, async () => {
+    const prepared = await prepare();
+    if (prepared === null) return null;
+    if (prepared.subjects.length === 0) throw new Error(`${what}: no subject for the egress gate to judge; the text was not sent to ${hostOf(at.base)}`);
+    for (const one of prepared.subjects) {
+      const gate = mayLeaveBox(one, at, cfg.egress);
+      if (!gate.allowed) throw refuseEgress(what, at.base, gate);
+    }
+    return withProviderSpan(path === "/embeddings" ? "embeddings" : "chat", model, at.base, async (span) => {
+      const answer = await exchange<T>(cfg, path, prepared.body, at, what, signal);
+      span.set(usageOf(answer));
+      return answer;
+    }, providerErrorType, { "ob1.call.class": currentCallClass() });
+  });
 }
 
 /**
@@ -353,9 +447,12 @@ export function refuseRedirect(what: string, base: string, r: Response, opts: { 
   if (!isRedirect(r.status)) return null;
   const to = r.headers.get("location");
   void r.body?.cancel().catch(() => {});
+  // Where it points, as the message prints it, is also the error's provider words: providerFault hands those to a
+  // reader, so a refused search or capture still says where to set the base (SMD-2892; SETUP.md, SMD-2908).
+  const shown = to ? shownLocation(to, r.url || base, opts) : "";
   return new ProviderError(
-    `${what} request to ${base} answered ${r.status}${to ? ` redirecting to ${shownLocation(to, r.url || base, opts)}` : ""}: a redirect is never followed, since it would carry the text past the egress gate (SMD-2908); set the base to where it points`,
-    "http", r.status);
+    `${what} request to ${base} answered ${r.status}${to ? ` redirecting to ${shown}` : ""}: a redirect is never followed, since it would carry the text past the egress gate (SMD-2908); set the base to where it points`,
+    "http", r.status, shown ? `redirecting to ${shown}` : "");
 }
 
 /** How long a redirect's target may print: a hostile endpoint's `Location` lands in every log line naming it. */
@@ -605,9 +702,10 @@ export type EmbedConfig = {
   /**
    * Estimated tokens of thought text per entity-extraction call (SMD-1879): a
    * thought over it is extracted in windows of this size. OB1_EXTRACT_CHUNK_TOKENS,
-   * else derived from the metadata model's served context (db/config.mjs,
-   * KNOWN_CHAT_MODEL_WINDOW) and never above entities.ts's default, else that
-   * default. The server never extracts; preflight prints the rule and its source.
+   * else derived from the metadata model's served context
+   * (db/extract-config.mjs, KNOWN_CHAT_MODEL_WINDOW) and never above
+   * entities.ts's default, else that default. The server never extracts;
+   * preflight prints the rule and its source.
    */
   extractChunkTokens: number;
   extractChunkTokensFrom: ExtractWindowFrom;
@@ -624,7 +722,7 @@ export type EmbedConfig = {
    * bound a run chunk.ts cannot split meets (entities.ts, boundedWindows): a longer
    * thought is extracted over its first windows and its claim recorded
    * succeeded with a caveat naming the coverage. OB1_EXTRACT_MAX_WINDOWS,
-   * else db/config.mjs's EXTRACT_MAX_WINDOWS.
+   * else db/extract-config.mjs's EXTRACT_MAX_WINDOWS.
    */
   extractMaxWindows: number;
   extractMaxWindowsFrom: "OB1_EXTRACT_MAX_WINDOWS" | "default";
@@ -662,6 +760,7 @@ export type EmbedConfig = {
    * the judge's model then only writing the proposals it calls and, since decide version 4, answering the mediated-pair
    * test's link step (consolidate-decide.ts, SMD-3203); "" when the judge decides.
    * The pass key names it with the judge's model (consolidatePassKey), so turning it on starts a fresh pass.
+   * Since decide version 6 (SMD-4446) what the judge's model writes of such a pair is its settled parts.
    */
   decider: string;
   metadataTemperature: number;
@@ -839,6 +938,9 @@ function reasoningFields(rawValue: string | undefined, unset: "on" | "off"): Rec
 
 export type EmbedKind = "query" | "document";
 
+/** One window of a thought's text as it is stored: its words, its vector, and the blurb it was embedded with, if any (SMD-5391). */
+export type EmbeddedChunk = { content: string; embedding: number[]; context?: string };
+
 export type EmbeddedCapture = {
   embedding: number[];
   /**
@@ -847,7 +949,7 @@ export type EmbeddedCapture = {
    * re-reading the configuration at each call site.
    */
   model: string;
-  chunks: { content: string; embedding: number[]; context?: string }[];
+  chunks: EmbeddedChunk[];
   /** Windows that were meant to carry a blurb and went in bare instead. */
   contextFailures: number;
   /**
@@ -990,7 +1092,11 @@ export function createEmbedder(config: () => EmbedConfig, opts: { rememberRefusa
     }, subject, signal);
     const embedding = d?.data?.[0]?.embedding;
     if (!Array.isArray(embedding)) {
-      throw new Error(`${cfg.embeddings.base} returned no embedding for model ${cfg.embeddingModel}`);
+      // The provider's answer, not this server's fault (SMD-2892): a gateway answering 200 with an error object, or
+      // an empty `data`. A body error, as a 2xx that is not JSON is, so a caller is refused coded rather than told the
+      // base in a raw message; its words kept (capped) for a reader. The message's phrase is reembed's and the
+      // orchestration runner's to match (deploy/orchestration/runner.ts REEMBED_PHRASES).
+      throw new ProviderError(`${cfg.embeddings.base} returned no embedding for model ${cfg.embeddingModel}`, "body", 200, answerWords(d), true);
     }
 
     // Refuse a width the column cannot hold. Postgres would reject the insert

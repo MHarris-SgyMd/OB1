@@ -20,14 +20,16 @@
 import { chmodSync, existsSync, lchownSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CHILDREN, COORDINATOR_OWN, OWNED, PASSES, childEnv, childHome, coordinate, planPasses, runOnce, type Child } from "./coordinator.ts";
+import { CHILDREN, COORDINATOR_OWN, OWNED, PASSES, childEnv, childHome, coordinate, coordinatorValue, planPasses, relayMark, relaySettings, runOnce, type Child } from "./coordinator.ts";
+import type { Relay, RelayPort } from "./slot-relay.ts";
+import { hashKey, parseRegistry, startBroker } from "../deploy/federated/broker.ts";
+import { rowWriter } from "./pass-stamp.ts";
+import { relayKeyProblem } from "../server-portable/slots.ts";
 import { supervise } from "./supervise.ts";
+import { createAssert, type BooleanAssert } from "./test-support.ts";
 
-let pass = 0;
-let fail = 0;
-function ok(cond: boolean, msg: string): void {
-  if (cond) { pass++; } else { fail++; console.error(`  ✗ ${msg}`); }
-}
+const { assert, report } = createAssert();
+const ok: BooleanAssert = assert;
 
 const names = (raw: string | undefined) => planPasses(raw).children.map((c) => c.name).join(",");
 
@@ -65,6 +67,7 @@ const names = (raw: string | undefined) => planPasses(raw).children.map((c) => c
     MCP_ACCESS_KEYS: "keys", OB1_WORKER_KEY: "wk", LINEAR_API_KEY: "lin", LINEAR_COMMENT_API_KEY: "linc", OB1_BOARD_SYNC_INTERVAL: "300",
     OB1_SLEEP_CAPTURE: "60", OB1_SLEEP_DUMP_DIR: "/d", OB1_EXTRACT_FOLLOW: "30", OB1_CONSOLIDATE_WORKERS: "2",
     OB1_PASSES: "sleep", PORT: "", UNSET: undefined,
+    OB1_SLOT_BROKER_URL: "ws://host.containers.internal:8095/v1/slots", OB1_SLOT_BROKER_KEY: "slot_brain", OB1_SLOT_RELAY_KEY: "relay-key-of-this-brain",
   };
   const of = (name: keyof typeof CHILDREN) => childEnv(CHILDREN[name], env);
   const board = of("board-sync");
@@ -82,7 +85,8 @@ const names = (raw: string | undefined) => planPasses(raw).children.map((c) => c
     const e = of(name);
     ok(e.PATH === "/usr/bin" && e.DATABASE_URL === "postgres://x" && e.OB1_LLM_BASE_URL === "http://m" && e.OB1_EXTRACT_CHUNK_TOKENS === "900",
       `${name}: the shared settings, OB1_EXTRACT_CHUNK_TOKENS among them (the server's, though it starts like extract's own)`);
-    ok(!("OB1_PASSES" in e) && !("PORT" in e) && !("UNSET" in e), `${name}: never the coordinator's own settings, nor an unset one`);
+    ok(!("OB1_PASSES" in e) && !("PORT" in e) && !("UNSET" in e) && !("OB1_SLOT_BROKER_URL" in e) && !("OB1_SLOT_BROKER_KEY" in e) && !("OB1_SLOT_RELAY" in e) && !("OB1_SLOT_RELAY_KEY" in e),
+      `${name}: never the coordinator's own settings — the slot broker's URL and key (SMD-3379 PR 3b-1) and the api's key to its relay (PR 3b-2) among them — nor an unset one`);
   }
   ok(childEnv(CHILDREN.sleep, env, { HOME: "/tmp/ob1-sleep-x" }).HOME === "/tmp/ob1-sleep-x" && childHome(CHILDREN.sleep) === "/tmp/ob1-sleep-", "a HOME of its own, given, beneath its prefix");
   const uids = Object.values(CHILDREN).map((c) => c.uid);
@@ -105,9 +109,10 @@ const names = (raw: string | undefined) => planPasses(raw).children.map((c) => c
   ok(args("extract") === "--follow --workers 1" && args("extract", { OB1_EXTRACT_FOLLOW: "30", OB1_EXTRACT_WORKERS: "2" }) === "--follow 30 --workers 2",
     "extract: --follow with its seconds only when set, one worker unless set");
   ok(args("consolidate") === "--follow --workers 1" && args("consolidate", { OB1_CONSOLIDATE_FOLLOW: "45" }) === "--follow 45 --workers 1", "consolidate: the same");
-  ok(args("sleep") === "--follow --capture 20 --abort-after 60 --max-wait 60 --rescan 3600 --poll 5 --workers 1 --statement-timeout 300 --work-mem 4 --maintenance-work-mem 64"
+  ok(args("sleep") === "--follow --capture 20 --abort-after 60 --reembed-share 120 --max-wait 60 --rescan 3600 --poll 5 --workers 1 --statement-timeout 300 --work-mem 4 --maintenance-work-mem 64"
       && args("sleep", { OB1_SLEEP_CAPTURE: "45" }).includes("--capture 45") && CHILDREN.sleep.digits.includes("OB1_SLEEP_CAPTURE")
       && args("sleep", { OB1_SLEEP_ABORT_AFTER: "90" }).includes("--abort-after 90") && CHILDREN.sleep.digits.includes("OB1_SLEEP_ABORT_AFTER")
+      && args("sleep", { OB1_SLEEP_REEMBED_SHARE: "0" }).includes("--reembed-share 0") && CHILDREN.sleep.digits.includes("OB1_SLEEP_REEMBED_SHARE")
       && args("sleep", { OB1_SLEEP_MAX_WAIT: "120" }).includes("--max-wait 120") && CHILDREN.sleep.digits.includes("OB1_SLEEP_MAX_WAIT")
       && args("sleep", { OB1_SLEEP_RESCAN: "600" }).includes("--rescan 600") && CHILDREN.sleep.digits.includes("OB1_SLEEP_RESCAN")
       && !args("sleep", { OB1_SLEEP_QUIET: "300", OB1_SLEEP_BUDGET: "60" }).includes("--quiet") && !args("sleep", { OB1_SLEEP_BUDGET: "60" }).includes("--budget"),
@@ -115,9 +120,14 @@ const names = (raw: string | undefined) => planPasses(raw).children.map((c) => c
   const dumped = CHILDREN.sleep.args({ OB1_SLEEP_DUMP_DIR: "/var/lib/ob1/no such dir", OB1_SLEEP_STATEMENT_TIMEOUT: "0" });
   ok(dumped.slice(-2).join("|") === "--dump-dir|/var/lib/ob1/no such dir" && dumped[dumped.indexOf("--statement-timeout") + 1] === "0",
     "sleep: --dump-dir only when set, the path one argument with its space; a 0 kept, not the default");
+  // Re-tag's opt-out (SMD-2298 PR 4b-3): handed as it is, sleep the judge of the word; unset or blank, no flag, re-tag on.
+  const retagOff = CHILDREN.sleep.args({ OB1_SLEEP_RETAG: "off" });
+  ok(retagOff.slice(-2).join("|") === "--retag|off" && CHILDREN.sleep.args({ OB1_SLEEP_RETAG: "maybe" }).slice(-2).join("|") === "--retag|maybe"
+      && !args("sleep").includes("--retag") && !args("sleep", { OB1_SLEEP_RETAG: "" }).includes("--retag") && CHILDREN.sleep.own.includes("OB1_SLEEP_RETAG") && !CHILDREN.sleep.digits.includes("OB1_SLEEP_RETAG" as never),
+    `sleep: OB1_SLEEP_RETAG handed as --retag, a word sleep refuses unless on or off; unset or blank, none (${retagOff.join(" ")})`);
   ok(CHILDREN.sleep.requireKey && CHILDREN.extract.requireKey && CHILDREN.consolidate.requireKey && !CHILDREN["board-sync"].requireKey,
     "the key guard on the three that name themselves by OB1_WORKER_KEY, not on board-sync");
-  ok(CHILDREN.sleep.digits.length === 9 && CHILDREN.extract.digits.join() === "OB1_EXTRACT_FOLLOW,OB1_EXTRACT_WORKERS", "every number setting guarded digits only");
+  ok(CHILDREN.sleep.digits.length === 10 && CHILDREN.extract.digits.join() === "OB1_EXTRACT_FOLLOW,OB1_EXTRACT_WORKERS", "every number setting guarded digits only");
 }
 
 // ---------------------------------------------------------------------------
@@ -179,12 +189,17 @@ if (!existsSync(composePath)) {
   ok(missing.length === 0, `every setting a child owns is handed to the coordinator (missing: ${missing.join(", ") || "none"})`);
   ok(JSON.stringify(coordinator?.command) === JSON.stringify(["db/coordinator.ts"]) && coordinator?.profiles === undefined, "its command is the coordinator, and it is a default service");
 
-  // The image carries what the passes import: every db/ module in their graph is
-  // a top-level file .dockerignore lets into the server image's context and its
-  // Dockerfile copies by name — and it copies no db/ script beyond them.
+  // The image carries what the passes and the servers import: every db/ module in
+  // their graph is a top-level file .dockerignore lets into the server image's
+  // context and its Dockerfile copies by name — and it copies no db/ script
+  // beyond them. The servers' entries reach db/ too: the plugin SDK reads
+  // db/sensitivity.ts (SMD-4721). Not dashboard/serve.ts: it imports the GUI's
+  // build output, which a checkout lacks until the image builds it, so bun build
+  // cannot read its graph here; it imports nothing of db/.
   const out = mkdtempSync(join(tmpdir(), "ob1-coordinator-graph-"));
   try {
-    const entries = ["coordinator.ts", ...new Set(Object.values(CHILDREN).map((c) => c.script))].map((f) => join(import.meta.dir, f));
+    const servers = ["../server-portable/api.ts", "../server-portable/preflight.ts", "../mcp-server/index.ts"];
+    const entries = ["coordinator.ts", ...new Set(Object.values(CHILDREN).map((c) => c.script)), ...servers].map((f) => join(import.meta.dir, f));
     const built = Bun.spawnSync([process.execPath, "build", ...entries, "--target", "bun", "--packages", "external", "--outdir", out, `--metafile=${join(out, "meta.json")}`], { cwd: join(import.meta.dir, ".."), stdout: "ignore", stderr: "pipe" });
     const inputs = built.exitCode === 0 ? Object.keys(JSON.parse(readFileSync(join(out, "meta.json"), "utf8")).inputs as Record<string, unknown>) : [];
     const dbFiles = inputs.filter((f) => f.startsWith("db/"));
@@ -196,14 +211,213 @@ if (!existsSync(composePath)) {
     const copied = new Set(dockerfile.replace(/\\\n\s*/g, " ").split("\n").filter((l) => /^COPY .* \/app\/db\/$/.test(l)).flatMap((l) => l.split(/\s+/).slice(1, -1)));
     const missing = dbFiles.filter((f) => f.split("/").length !== 2 || !kept(f) || !copied.has(f));
     const extra = [...copied].filter((f) => f.endsWith(".ts") && !dbFiles.includes(f));
-    ok(built.exitCode === 0 && dbFiles.length >= 15 && dbFiles.includes("db/sleep.ts") && dbFiles.includes("db/supervise.ts"), `the passes' import graph read (${dbFiles.length} db/ modules${built.exitCode === 0 ? "" : `; bun build: ${built.stderr.toString().slice(0, 200)}`})`);
-    ok(missing.length === 0, `every db/ module the passes import reaches the server image: .dockerignore lets it in and the Dockerfile copies it (missing: ${missing.join(", ") || "none"})`);
-    ok(extra.length === 0 && copied.has("db/config.mjs"), `…and the image copies no db/ script the passes do not import, beside the contract the server reads (extra: ${extra.join(", ") || "none"})`);
+    ok(built.exitCode === 0 && dbFiles.length >= 15 && dbFiles.includes("db/sleep.ts") && dbFiles.includes("db/supervise.ts") && dbFiles.includes("db/sensitivity.ts"), `the passes' and the servers' import graph read (${dbFiles.length} db/ modules${built.exitCode === 0 ? "" : `; bun build: ${built.stderr.toString().slice(0, 200)}`})`);
+    ok(missing.length === 0, `every db/ module the passes and the servers import reaches the server image: .dockerignore lets it in and the Dockerfile copies it (missing: ${missing.join(", ") || "none"})`);
+    ok(extra.length === 0 && copied.has("db/config.mjs"), `…and the image copies no db/ script the passes and the servers do not import (extra: ${extra.join(", ") || "none"})`);
     ok(!kept("db/test-coordinator.ts") && !kept("db/test-live.ts"), "…and the suites stay out of it (the guard's teeth: the rules do exclude)");
   } finally {
     rmSync(out, { recursive: true, force: true });
   }
   ok(!["sleep", "extract", "consolidate", "board-sync"].some((s) => s in compose.services), "the four services it replaced are gone");
+}
+
+// ---------------------------------------------------------------------------
+// The slot relay (SMD-3379 PR 3b-1): its settings read, and each child started
+// with a channel to it and told so, only where there is one.
+// ---------------------------------------------------------------------------
+{
+  const url = "ws://host.containers.internal:8095/v1/slots";
+  ok(relaySettings({}) === null && relaySettings({ OB1_SLOT_BROKER_URL: " ", OB1_SLOT_BROKER_KEY: "" }) === null, "no broker settings: no relay, and nothing said");
+  const both = relaySettings({ OB1_SLOT_BROKER_URL: ` ${url} `, OB1_SLOT_BROKER_KEY: " slot_k " });
+  ok(!!both && "url" in both && both.url === url && both.key === "slot_k", `both set: the URL and key, trimmed (${JSON.stringify(both)})`);
+  const halves = [relaySettings({ OB1_SLOT_BROKER_URL: url }), relaySettings({ OB1_SLOT_BROKER_KEY: "slot_k" })];
+  ok(halves.every((h) => !!h && "problem" in h && /is unset beside/.test(h.problem)) && /OB1_SLOT_BROKER_KEY is unset/.test((halves[0] as { problem: string }).problem),
+    `one without the other: said, naming the one unset, and no relay (${JSON.stringify(halves)})`);
+  ok(["http://host:8095/v1/slots", "not a url"].every((u) => { const r = relaySettings({ OB1_SLOT_BROKER_URL: u, OB1_SLOT_BROKER_KEY: "k" }); return !!r && "problem" in r && /no ws:\/\/ or wss:\/\//.test(r.problem); })
+      && (() => { const r = relaySettings({ OB1_SLOT_BROKER_URL: "wss://broker.example/v1/slots", OB1_SLOT_BROKER_KEY: "k" }); return !!r && "url" in r; })(),
+    "a URL that is no ws:// or wss:// one is said; wss is taken");
+
+  const dir = mkdtempSync(join(tmpdir(), "ob1-coordinator-relay-"));
+  const probe = join(dir, "probe.ts");
+  writeFileSync(probe, `import { writeFileSync } from "node:fs";\nwriteFileSync(process.env.PROBE_OUT, JSON.stringify({ relay: process.env.OB1_SLOT_RELAY ?? null, channel: typeof process.send, key: "OB1_SLOT_BROKER_KEY" in process.env }));\nif (typeof process.send === "function") process.send({ slot: "ask", id: "p1", base: "http://h:1/v1", model: "m", cls: "background" });\nsetInterval(() => {}, 1000);\nprocess.on("SIGTERM", () => process.exit(0));\n`);
+  const runWith = async (relay: Relay | null, out: string) => {
+    const frames: unknown[] = [];
+    let attached = 0, detached = 0;
+    const c = coordinate({
+      env: { PATH: process.env.PATH ?? "", PROBE_OUT: out, OB1_SLOT_BROKER_URL: url, OB1_SLOT_BROKER_KEY: "slot_k" }, sql: null, asOwnUsers: false,
+      children: [{ ...CHILDREN["board-sync"], script: probe, args: () => [] }], writer: { out: () => {}, err: () => {} },
+      relay: relay ? { ...relay, port: () => ({ onMessage: (m) => frames.push(m), attach: () => { attached++; }, detach: () => { detached++; } }) } : null,
+    });
+    for (let i = 0; i < 100 && !existsSync(out); i++) await Bun.sleep(50);
+    for (let i = 0; i < 40 && relay && frames.length === 0; i++) await Bun.sleep(50);
+    c.stop("SIGTERM");
+    await Promise.race([c.done, Bun.sleep(5000)]);
+    return { seen: existsSync(out) ? JSON.parse(readFileSync(out, "utf8")) : null, frames, attached, detached };
+  };
+  const fake: Relay = { port: () => ({ onMessage: () => {}, attach: () => {}, detach: () => {} }) as RelayPort, state: () => ({ broker: "up", boot: null, since: 0, asks: 0, parked: 0, grants: 0, own: 0 }), stop: async () => {} };
+  const withRelay = await runWith(fake, join(dir, "with.json"));
+  ok(withRelay.seen?.relay === "ipc" && withRelay.seen?.channel === "function" && withRelay.seen?.key === false,
+    `under a relay, a child is told OB1_SLOT_RELAY=ipc and has a channel — never the broker's key (${JSON.stringify(withRelay.seen)})`);
+  ok(withRelay.frames.length === 1 && (withRelay.frames[0] as { id?: string }).id === "p1" && withRelay.attached === 1 && withRelay.detached === 1,
+    `its frames reach the relay's port, attached at its start and detached at its end (${withRelay.frames.length} frame, ${withRelay.attached}/${withRelay.detached})`);
+  const without = await runWith(null, join(dir, "without.json"));
+  ok(without.seen?.relay === null && without.seen?.channel === "undefined", `without one, no flag and no channel (${JSON.stringify(without.seen)})`);
+
+  // The relay the coordinator opens itself, from its environment, to a real broker: the planted child's ask counted there.
+  const reg = parseRegistry(`broker:\n  warm_s: 0\nservers:\n  o:\n    bases: [http://h:1/v1]\n    slots: 1\n    reserve: 0\nbrains:\n  b:\n    key: "${hashKey("slot_k")}"\n`).registry!;
+  const broker = startBroker(reg, { port: 0, log: () => {} });
+  try {
+    const out = join(dir, "real.json");
+    const c = coordinate({
+      env: { PATH: process.env.PATH ?? "", PROBE_OUT: out, OB1_SLOT_BROKER_URL: `ws://127.0.0.1:${broker.port}/v1/slots`, OB1_SLOT_BROKER_KEY: "slot_k" }, sql: null, asOwnUsers: false,
+      children: [{ ...CHILDREN["board-sync"], script: probe, args: () => [] }], writer: { out: () => {}, err: () => {} },
+    });
+    let counted = false;
+    for (let i = 0; i < 100 && !counted; i++) { await Bun.sleep(50); counted = broker.snapshot()["o/m"]?.background === 1; }
+    c.stop("SIGTERM");
+    await Promise.race([c.done, Bun.sleep(5000)]);
+    let gone = false;
+    for (let i = 0; i < 40 && !gone; i++) { await Bun.sleep(50); gone = !("o/m" in broker.snapshot()); }
+    ok(counted && gone, `the coordinator opens the relay from OB1_SLOT_BROKER_URL and _KEY: its pass's ask is granted at the broker, and given back when the pass ends (${counted}, ${gone})`);
+
+    // The api's listener (SMD-3379 PR 3b-2): OB1_SLOT_RELAY_KEY beside the broker's settings, and the coordinator takes
+    // the api's socket — with no pass to run, too.
+    const key = "relay-key-of-this-brain-0123";
+    const lines: string[] = [];
+    const api = coordinate({
+      env: { PATH: process.env.PATH ?? "", OB1_SLOT_BROKER_URL: `ws://127.0.0.1:${broker.port}/v1/slots`, OB1_SLOT_BROKER_KEY: "slot_k", OB1_SLOT_RELAY_KEY: ` ${key} ` }, sql: null, asOwnUsers: false,
+      children: [], writer: { out: () => {}, err: (l) => lines.push(l) }, relayPort: 0,
+    });
+    const port = Number(/on :(\d+)\/v1\/relay \(OB1_SLOT_RELAY_KEY\)/.exec(lines.join("\n"))?.[1] ?? 0);
+    ok(port > 0 && !lines.some((l) => /the passes ask/.test(l)), `with the key, it listens for the api and says where; with no pass, says nothing of passes (${lines.join(" | ")})`);
+    const heard: { slot?: string; id?: string }[] = [];
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/v1/relay`, { headers: { "x-brain-key": key } } as unknown as string[]);
+    ws.onmessage = (ev) => heard.push(JSON.parse(String(ev.data)));
+    let opened = false;
+    ws.onopen = () => { opened = true; ws.send(JSON.stringify({ slot: "ask", id: "a1", base: "http://h:1/v1", model: "m", cls: "background" })); };
+    let granted = false;
+    for (let i = 0; i < 100 && !granted; i++) { await Bun.sleep(50); granted = heard.some((m) => m.slot === "go" && m.id === "a1") && broker.snapshot()["o/m"]?.background === 1; }
+    ws.close();
+    let back = false;
+    for (let i = 0; i < 40 && !back; i++) { await Bun.sleep(50); back = !("o/m" in broker.snapshot()); }
+    ok(opened && granted && back, `an api socket's ask, with the key, is granted at the broker through it, and given back at the socket's close (${opened}, ${granted}, ${back})`);
+    api.stop("SIGTERM");
+    ok(await Promise.race([api.done.then(() => true), Bun.sleep(5000).then(() => false)]), "and it stops with no pass to wait for");
+  } finally { await broker.stop(); }
+  // Listening, its relay's first hello holds `synced` until the api's socket is back and its calls named (review pass 1
+  // of 3b-2): a stand-in broker records what the coordinator's relay sends.
+  {
+    const ops: { op: string; conn: number }[] = [];
+    let conns = 0;
+    const fakeBroker = Bun.serve<{ n: number }, never>({
+      port: 0, hostname: "127.0.0.1",
+      fetch: (req, srv) => (srv.upgrade(req, { data: { n: ++conns } }) ? undefined : new Response("no", { status: 400 })),
+      websocket: {
+        open(ws) { ws.send(JSON.stringify({ op: "hello", brain: "b", boot: "x", idle_s: 10, max_waiting: 1024, servers: [{ bases: ["http://h:1/v1"] }] })); },
+        message(ws, m) { const f = JSON.parse(String(m)); ops.push({ op: f.op, conn: ws.data.n }); if (f.op === "ping") ws.send(JSON.stringify({ op: "pong", id: f.id })); },
+        close(ws) { ops.push({ op: "closed", conn: ws.data.n }); },
+      },
+    });
+    const key = "relay-key-of-this-brain-0123";
+    const lines: string[] = [];
+    const c = coordinate({
+      env: { PATH: process.env.PATH ?? "", OB1_SLOT_BROKER_URL: `ws://127.0.0.1:${fakeBroker.port}/v1/slots`, OB1_SLOT_BROKER_KEY: "slot_k", OB1_SLOT_RELAY_KEY: key }, sql: null, asOwnUsers: false,
+      children: [], writer: { out: () => {}, err: (l) => lines.push(l) }, relayPort: 0,
+    });
+    const port = Number(/on :(\d+)\/v1\/relay/.exec(lines.join("\n"))?.[1] ?? 0);
+    await Bun.sleep(1000);
+    const before = ops.filter((o) => o.op === "synced").length;
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/v1/relay`, { headers: { "x-brain-key": key } } as unknown as string[]);
+    let openedAt = 0;
+    ws.onopen = () => { openedAt = performance.now(); ws.send(JSON.stringify({ slot: "running", id: "r1", base: "http://h:1/v1", model: "m", cls: "background" })); };
+    for (let i = 0; i < 40 && openedAt === 0; i++) await Bun.sleep(25);
+    // Open, its call sent, but not yet its `named`: still held (review pass 4 of 3b-2: a timer after the open, not its word).
+    await Bun.sleep(400);
+    const beforeNamed = ops.filter((o) => o.op === "synced").length;
+    ws.send(JSON.stringify({ slot: "named", id: "" }));
+    for (let i = 0; i < 20 && !ops.some((o) => o.op === "synced"); i++) await Bun.sleep(25);
+    const held = ops.findIndex((o) => o.op === "held"), synced = ops.findIndex((o) => o.op === "synced");
+    ok(before === 0 && beforeNamed === 0 && openedAt > 0 && held >= 0 && synced > held,
+      `listening, the first hello's synced waits for the api's socket and its named, after its calls' held (${before} before, ${beforeNamed} before named; ${ops.map((o) => o.op).join(", ")})`);
+    ws.close();
+    c.stop("SIGTERM");
+    await Promise.race([c.done, Bun.sleep(5000)]);
+    // Its port taken and no pass to run, it does not listen after all, and closes its relay: none held to the broker for no one (review pass 5 of 3b-2).
+    ops.length = 0;
+    const firstConns = conns;
+    const taken = Bun.serve({ port: 0, fetch: () => new Response("") });
+    const lines2: string[] = [];
+    const c2 = coordinate({
+      env: { PATH: process.env.PATH ?? "", OB1_SLOT_BROKER_URL: `ws://127.0.0.1:${fakeBroker.port}/v1/slots`, OB1_SLOT_BROKER_KEY: "slot_k", OB1_SLOT_RELAY_KEY: key }, sql: null, asOwnUsers: false,
+      children: [], writer: { out: () => {}, err: (l) => lines2.push(l) }, relayPort: taken.port as number,
+    });
+    // None of its own left open: never dialled, or closed (the relay stopped before or after its dial).
+    await Bun.sleep(1000);
+    const openOwn = conns - firstConns - ops.filter((o) => o.op === "closed" && o.conn > firstConns).length;
+    ok(lines2.some((l) => /could not listen on/.test(l)) && openOwn === 0, `its port taken and no pass to run, it says so and holds no relay to the broker for no one (review pass 5 of 3b-2) (${lines2.filter((l) => /listen/.test(l)).join(" | ")}; ${conns - firstConns} dialled, ${openOwn} open)`);
+    c2.stop("SIGTERM");
+    await Promise.race([c2.done, Bun.sleep(5000)]);
+    // With a pass to run, the relay stays for it, and its held synced goes at once: no api is coming (review pass 2 of 3b-2).
+    const before3 = conns;
+    const c3 = coordinate({
+      env: { PATH: process.env.PATH ?? "", PROBE_OUT: join(dir, "taken.json"), OB1_SLOT_BROKER_URL: `ws://127.0.0.1:${fakeBroker.port}/v1/slots`, OB1_SLOT_BROKER_KEY: "slot_k", OB1_SLOT_RELAY_KEY: key }, sql: null, asOwnUsers: false,
+      children: [{ ...CHILDREN["board-sync"], script: probe, args: () => [] }], writer: { out: () => {}, err: () => {} }, relayPort: taken.port as number,
+    });
+    for (let i = 0; i < 30 && !ops.some((o) => o.op === "synced" && o.conn > before3); i++) await Bun.sleep(50);
+    ok(ops.some((o) => o.op === "synced" && o.conn > before3), "its port taken but a pass to run: the relay kept for the pass, its synced not held for an api");
+    c3.stop("SIGTERM");
+    await Promise.race([c3.done, Bun.sleep(5000)]);
+    void taken.stop(true);
+    void fakeBroker.stop(true);
+  }
+  // Its row: the relay's mark, its age counted back from the stamp, the api's sockets where it listens.
+  const mark = (relay?: { broker: "up" | "down"; since: number; sockets?: number } | null) =>
+    JSON.stringify(coordinatorValue({ id: "i", host: "h", passes: [], children: [], keys: new Map(), states: new Map(), now: 10_000, everyS: 60, relay }).relay ?? null);
+  ok(mark({ broker: "up", since: 4_000, sockets: 2 }) === '{"broker":"up","for_s":6,"sockets":2}' && mark({ broker: "down", since: 9_400 }) === '{"broker":"down","for_s":1}' && mark(null) === "null" && mark() === "null",
+    `the row carries the relay's mark where there is one: its state's seconds, the api's sockets where it listens (${mark({ broker: "up", since: 4_000, sockets: 2 })}, ${mark({ broker: "down", since: 9_400 })})`);
+  const st = { broker: "down" as const, boot: null, since: 7, asks: 0, parked: 0, grants: 0, own: 0 };
+  const relayOf = { port: () => ({}) as RelayPort, state: () => st, stop: async () => {} } as Relay;
+  ok(JSON.stringify(relayMark(relayOf, { port: 1, sockets: () => 3, stop() {} })) === '{"broker":"down","since":7,"sockets":3}' && JSON.stringify(relayMark(relayOf, null)) === '{"broker":"down","since":7}' && relayMark(null, null) === null,
+    "the mark is read from the relay's state, with the listener's sockets where it listens, and none without a relay");
+  // The key's rule (review pass 5 of 3b-2): 16 characters or more, each printable ASCII — a header goes out as UTF-8 and
+  // is read as Latin-1, so two equal keys of another character never match.
+  ok(relayKeyProblem("relay-key-of-this-brain-0123") === null && /shorter than 16/.test(relayKeyProblem("short-key") ?? "")
+      && /not printable ASCII/.test(relayKeyProblem("clé-de-relais-0123456789") ?? "") && /not printable ASCII/.test(relayKeyProblem("relay key of this brain 01") ?? ""),
+    "a relay key: 16 printable ASCII characters or more; a short one, or one with a space or a character outside ASCII, refused by name");
+  // Its row's writes coalesced: changes while a write waits its turn are that write's (review pass 5 of 3b-2).
+  {
+    let writes = 0, n = 0;
+    const w = rowWriter({ value: () => n, everyS: 3600, timeoutMs: 5000, failed: () => {}, write: async () => { writes++; await Bun.sleep(100); return true; } });
+    for (let i = 0; i < 50; i++) { n = i; w.changed(); await Bun.sleep(2); }
+    await w.end();
+    ok(writes <= 4, `fifty changes in a tenth of a second while writes take as long: a few writes, not fifty (${writes})`);
+  }
+  // Listening, with OB1_LISTEN_HOST: on that address.
+  {
+    const lines: string[] = [];
+    const reg2 = parseRegistry(`broker:\n  warm_s: 0\nservers:\n  o:\n    bases: [http://h:1/v1]\n    slots: 1\n    reserve: 0\nbrains:\n  b:\n    key: "${hashKey("slot_k")}"\n`).registry!;
+    const br = startBroker(reg2, { port: 0, log: () => {} });
+    const c = coordinate({ env: { PATH: process.env.PATH ?? "", OB1_SLOT_BROKER_URL: `ws://127.0.0.1:${br.port}/v1/slots`, OB1_SLOT_BROKER_KEY: "slot_k", OB1_SLOT_RELAY_KEY: "relay-key-of-this-brain-0123", OB1_LISTEN_HOST: "127.0.0.1" }, sql: null, asOwnUsers: false, children: [], writer: { out: () => {}, err: (l) => lines.push(l) }, relayPort: 0 });
+    const lport = Number(/on :(\d+)\/v1\/relay/.exec(lines.join("\n"))?.[1] ?? 0);
+    const r = await fetch(`http://127.0.0.1:${lport}/v1/relay`).then((x) => x.status).catch(() => 0);
+    ok(lport > 0 && r === 401, `with OB1_LISTEN_HOST, the listener answers there (${lport}, ${r})`);
+    c.stop("SIGTERM");
+    await Promise.race([c.done, Bun.sleep(5000)]);
+    await br.stop();
+  }
+  // The key, but no broker named, or too short: said, and not listened for.
+  for (const [what, env, said] of [
+    ["no broker", { OB1_SLOT_RELAY_KEY: "relay-key-of-this-brain-0123" }, /OB1_SLOT_RELAY_KEY is set, but no broker is named here/],
+    ["a short key", { OB1_SLOT_RELAY_KEY: "short", OB1_SLOT_BROKER_URL: "ws://127.0.0.1:1/v1/slots", OB1_SLOT_BROKER_KEY: "slot_k" }, /shorter than 16 characters — not listening/],
+    ["a key outside ASCII", { OB1_SLOT_RELAY_KEY: "clé-de-relais-0123456789", OB1_SLOT_BROKER_URL: "ws://127.0.0.1:1/v1/slots", OB1_SLOT_BROKER_KEY: "slot_k" }, /not printable ASCII.* — not listening/],
+  ] as const) {
+    const lines: string[] = [];
+    const c = coordinate({ env: { PATH: process.env.PATH ?? "", ...env }, sql: null, asOwnUsers: false, children: [], writer: { out: () => {}, err: (l) => lines.push(l) }, relayPort: 0 });
+    c.stop("SIGTERM");
+    await Promise.race([c.done, Bun.sleep(5000)]);
+    ok(lines.some((l) => said.test(l)) && !lines.some((l) => /\/v1\/relay \(OB1_SLOT_RELAY_KEY\)/.test(l)), `${what}: said, and nothing listens (${lines.join(" | ")})`);
+  }
+  rmSync(dir, { recursive: true, force: true });
 }
 
 // ---------------------------------------------------------------------------
@@ -313,5 +527,4 @@ if (!root) {
     `without users of their own the reader reads the holder's secret, so the refusal is the users' doing (got ${shared.r?.got ?? "no answer"})`);
 }
 
-console.log(`\ntest-coordinator: ${pass} passed, ${fail} failed`);
-if (fail > 0) process.exit(1);
+report();

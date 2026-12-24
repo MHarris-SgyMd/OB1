@@ -85,7 +85,7 @@ async function hasThreads(sql: SQL): Promise<true | string | null> {
   return r.ok ? true : r.unresolved;
 }
 
-/** What a re-link writes that this role lacks, and the groups that grant it (consolidate.ts's words for its door's). */
+/** What a re-link writes that this role lacks, and the groups that grant it, in the words consolidate-review.ts's relationsOff uses for its door. */
 async function relinkLacks(sql: SQL): Promise<string | null> {
   const [g] = (await sql`
     SELECT current_user AS role, has_any_column_privilege('thought_facets', 'INSERT') AS fi, has_any_column_privilege('thought_facets', 'UPDATE') AS fu,
@@ -154,7 +154,7 @@ export async function run(opts: ThreadsOptions): Promise<number> {
   }
   // 111's rule, before any connection: a key no subject can hold has no thread.
   if (KEY !== undefined && !subjectKeyValid(KEY)) {
-    err(`--key is a subject key — ticket:<ID>, pr:<number>, version:<v1.2.3> or phrase:<lower-case words> — got ${JSON.stringify(KEY.slice(0, 80))}\n${flagList(FLAGS, HINTS)}`);
+    err(`--key is a subject key — ticket:<ID>, pr:<number> or pr:<owner>/<repo>#<number>, version:<v1.2.3> or version:<owner>/<repo>@<v1.2.3>, or phrase:<lower-case words> — got ${JSON.stringify(KEY.slice(0, 80))}\n${flagList(FLAGS, HINTS)}`);
     return 2;
   }
   const BATCH = opts.batch ?? DEFAULT_BATCH;

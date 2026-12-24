@@ -15,7 +15,9 @@
  * A change file's first line is `# N. <title>`; the index shows the part of the
  * title before " — " (the house shape is "Thing — consequence") and the ticket
  * its title ends with. A changes/smd-NNNN.md file is SMD-1804's release
- * fragment — a change that has landed and takes its number at the next release —
+ * fragment — a change that has landed and takes its number at the next release;
+ * one pull request of a ticket that lands as several may name its own,
+ * changes/smd-NNNN-<piece>.md (SMD-4630) —
  * and is not listed: the block is the numbered table and one fixed sentence
  * pointing at the fragments, so a PR that adds a fragment leaves the index alone
  * and two such PRs never conflict on it. The block moves when a numbered file
@@ -34,7 +36,20 @@ export const FIRST_FILED = 18;
 export const START = "<!-- changes-index:start — generated from changes/ by scripts/changes-index.ts; do not edit by hand -->";
 export const END = "<!-- changes-index:end -->";
 export const NUMBERED = /^(\d{3})-([a-z0-9]+(?:-[a-z0-9]+)*)\.md$/;
-export const FRAGMENT = /^smd-(\d+)\.md$/;
+/**
+ * A release fragment's file name, unanchored: `smd-NNNN.md`, or
+ * `smd-NNNN-<piece>.md` for one pull request of a ticket that lands as several
+ * (SMD-4630). A piece is lower-case ASCII words joined by dashes (`pr-3c-2`), as
+ * a numbered file's slug is, and opens with a letter: `smd-1301-1302.md`, a name
+ * for two tickets, is no fragment's. No number in the name has a leading zero
+ * (`smd-09.md`, `smd-9-pr-02.md`), so a number has one spelling. Every reader of
+ * a fragment's name is built on this one pattern: the index, the fragment check,
+ * the release step and the landing check. Its group is the ticket's number.
+ */
+export const FRAGMENT_NAME = String.raw`smd-([1-9]\d*)(?:-(?![a-z0-9-]*[a-z-]0\d)[a-z][a-z0-9]*(?:-[a-z0-9]+)*)?\.md`;
+export const FRAGMENT = new RegExp(`^${FRAGMENT_NAME}$`);
+/** The pattern in words, for the refusals that send an author to it: check 15's of a stray name and the landing check's. */
+export const FRAGMENT_NAME_RULE = "smd-NNNN.md, or smd-NNNN-<piece>.md for one pull request of a ticket that lands as several: the piece in lower-case ASCII words joined by dashes, a letter first, as pr-3c-2; no number with a leading zero";
 export const H1 = /^# ([1-9]\d*)\. (.+?)\s*$/;
 
 /** `{ n, title }` from a change file's first line, or null when it is not `# N. Title`. */
@@ -138,8 +153,20 @@ export function classifyChanges(entries: ChangeEntry[]): ClassifiedChanges {
     else if (name !== "README.md" && !name.startsWith(".")) other.push({ name, text }); // a dotfile is the OS's, not a record
   }
   numbered.sort((a, b) => a.n - b.n || a.name.localeCompare(b.name));
-  fragments.sort((a, b) => Number(a.ticket.slice(4)) - Number(b.ticket.slice(4)) || a.name.localeCompare(b.name));
+  fragments.sort(fragmentOrder);
   return { numbered, fragments, other };
+}
+
+/**
+ * The order fragments are listed in, and numbered in when they landed in one
+ * merge: by name without its `.md`, a run of digits read as its number. So by
+ * ticket number, a ticket's `smd-NNNN.md` before its pieces (a name sorts before
+ * a longer one it opens), `pr-2` before `pr-10`, `pr-3b-2` before `pr-3c-1`.
+ * No two names tie: a number has one spelling (FRAGMENT_NAME). The order is
+ * English's whatever the machine's locale.
+ */
+export function fragmentOrder(a: FragmentChange, b: FragmentChange): number {
+  return a.name.slice(0, -3).localeCompare(b.name.slice(0, -3), "en", { numeric: true });
 }
 
 /**

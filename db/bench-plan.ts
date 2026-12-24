@@ -73,6 +73,7 @@ import { SQL } from "bun";
 import { applyFunctionSettings, applyMigrations, explainPrepared, extractBody, loadChunkRows, matchThoughtsOid, requireDatabaseUrl, resetSchema, routingAt, seededRandom } from "./test-support.ts";
 import { commandLine } from "./cli.ts";
 import { openSql } from "./connect.ts";
+import { fmtMs, median } from "./bench-common.ts";
 import type { Branch } from "./test-support.ts";
 import { EMBEDDING_DIM } from "./config.mjs";
 
@@ -102,8 +103,6 @@ const CHUNK_EVERY = 5;
 const REPEATS = Number(process.env.OB1_BENCH_REPEATS ?? 5);
 
 const lit = (v: number[]) => `[${v.join(",")}]`;
-const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];
-const fmtMs = (ms: number) => (ms < 10 ? `${ms.toFixed(2)} ms` : `${ms.toFixed(1)} ms`);
 
 // ── Data ─────────────────────────────────────────────────────────────────────
 

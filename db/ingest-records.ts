@@ -94,9 +94,11 @@ import { actorPayload } from "../server-portable/store.ts";
 import { dueInstant, levelOf, reasonOf, type PriorityLevel, type PriorityScale } from "../server-portable/priority-scale.ts";
 import { priorityWritersProblem } from "./priority-writers.ts";
 import { LINEAR_SYSTEM, linearAdapter, renderIssue, SAMPLE_ISSUE, WATERMARK_KEY } from "./ingest-linear.ts";
-import { markdownAdapter, markdownFiles, MARKDOWN_SYSTEM } from "./ingest-markdown.ts";
+import { markdownAdapter, markdownFiles } from "./ingest-markdown.ts";
 import { ItemsRefusal, parseItems, PIPELINE_META_KEYS, RESERVED_SYSTEMS, SAMPLE_ITEM, SAMPLE_LINE } from "./ingest-items.ts";
-import { IdentityHeld, recordStructure, runName as structureRunName, type Structure, type StructureResult } from "./ingest-structure.ts";
+import { IdentityHeld, identityHash, partSupport, recordStructure, runName as structureRunName, type Structure, type StructureResult } from "./ingest-structure.ts";
+import { recordSupportOn } from "../server-portable/store-sql.ts";
+import { supportCounted, supportSaid, supportUnavailable, type SupportWrite } from "../server-portable/support.ts";
 import { commandLine } from "./cli.ts";
 import { databaseUrl, openSql } from "./connect.ts";
 
@@ -271,7 +273,7 @@ export function docOf(ingested: Ingested): Doc {
     source,
     meta: { ...ingested.facets, ...(wm ? { [wm.key]: wm.value } : {}) },
     createdAt: ingested.createdAt,
-    structure: { identity: ingested.identity, canonical: ingested.canonical, links: ingested.links, mentions: ingested.mentions },
+    structure: { identity: ingested.identity, canonical: ingested.canonical, links: ingested.links, mentions: ingested.mentions, ...(ingested.keepLinks ? { keepLinks: ingested.keepLinks } : {}) },
     scope: ingested.scope,
     ...(ingested.watermark ? { watermark: ingested.watermark } : {}),
     ...(p ? { priority: { kind: p.on?.kind ?? "thought", key: p.on?.key ?? id, level: levelOf(p.scale, p.value), due: dueInstant(p.due), reason: p.value === null ? null : reasonOf(p.scale, p.value) } } : {}),
@@ -434,8 +436,8 @@ export function commitDocs(since: string, cwd: string = REPO_ROOT): Doc[] {
 // Write path — bare rows, idempotent by id, safe on a duplicate-content record.
 // ---------------------------------------------------------------------------
 
-/** inserted: a new row. updated: the text moved (vector and chunks cleared). patched: the text stood and metadata moved. unchanged: nothing to write. skipped: another record already holds this text. held: another thought already IS this source item (thought_sources), nothing written. stale: the row carries a newer watermark than the record — an older dump over a brain kept current — nothing written. */
-export type UpsertResult = "inserted" | "updated" | "patched" | "unchanged" | "skipped" | "held" | "stale";
+/** inserted: a new row. updated: the text moved (vector and chunks cleared). patched: the text stood and metadata moved. unchanged: nothing to write. skipped: another record already holds this text. held: another thought already IS this source item (thought_sources), nothing written. stale: the row carries a newer watermark than the record — an older dump over a brain kept current — nothing written. forgotten: the brain forgot this record (forget_thought, migration 139) — by its id or its identity, or its text refused OB005 — nothing written. */
+export type UpsertResult = "inserted" | "updated" | "patched" | "unchanged" | "skipped" | "held" | "stale" | "forgotten";
 
 function isFingerprintCollision(e: unknown): boolean {
   // Bun's PostgresError carries the SQLSTATE in `errno` (`code` is the generic
@@ -494,6 +496,13 @@ export type RecordResult = {
   priority?: PriorityStated;
   /** For `held`: the thought that holds the identity. */
   heldBy?: string;
+  /**
+   * For a part whose row stands deriving from its parent (SMD-3896 PR 3): its support record's write, after the
+   * record's transaction (partSupport); a raise is the value UNAVAILABLE, the row standing, and `supportFault` the
+   * error's first line, for the run to say.
+   */
+  support?: SupportWrite;
+  supportFault?: string;
 };
 
 /**
@@ -540,17 +549,46 @@ export type RecordResult = {
  * With `priorities` (the caller has asked that the brain has 116's writers and
  * the role may run them), a record's priority is stated in the same
  * transaction once its row stands (SMD-3666); without it, none is.
+ *
+ * A part (`derivedFrom`) whose row stands deriving from its parent — inserted,
+ * updated, patched or unchanged — gets its support record (SMD-3896 PR 3,
+ * partSupport) once the record's transaction has committed, in a short
+ * transaction of its own as the run's actor: record_support takes the
+ * supersession advisory lock before the rows, and inside the record's
+ * transaction it would come after the row's lock, the reverse of a thought
+ * write's order. The same record again writes nothing. `support` false (a
+ * brain before 173, the caller has asked) writes none.
  */
-export async function upsertRecord(sql: SQL, doc: Doc, run: string = runName(), actor: IngestActor = INGEST_ACTOR, priorities = false): Promise<RecordResult> {
+export async function upsertRecord(sql: SQL, doc: Doc, run: string = runName(), actor: IngestActor = INGEST_ACTOR, priorities = false, support = true): Promise<RecordResult> {
   const meta = { ...doc.meta, source: doc.source };
   for (const k of ACTOR_KEYS) delete (meta as Record<string, unknown>)[k];
   const created = doc.createdAt ?? null;
   const wmKey = doc.watermark?.key ?? null;
   const wmValue = doc.watermark?.value ?? null;
   const asOf = doc.watermark?.asOf ?? null;
+  /** The parent's row this part was written deriving from, read inside the transaction. */
+  let parent = null as string | null;
+  let r: RecordResult;
   try {
-    return await sql.begin(async (tx) => {
+    r = await sql.begin(async (tx): Promise<RecordResult> => {
       await tx`SELECT set_config('ob1.actor', ${JSON.stringify(actorPayload(actor))}, true)`;
+      // A record the brain forgot (139, SMD-1723): the whole record, not its
+      // text alone (the maintainer, review pass 8), so an edited record — a
+      // new text the refusal would not know — stays out too. Known by this
+      // row's id, or by its identity when another writer's row was the one
+      // forgotten (the board sync's, under an id of its own: review pass 8);
+      // left out while no row stands at either (one reinstated does).
+      const [fg] = (await tx`SELECT to_regclass('thought_forgotten') IS NOT NULL AS has`) as { has: boolean }[];
+      if (fg?.has) {
+        const sys = doc.structure?.identity.system ?? null;
+        const key = doc.structure?.identity.key ?? null;
+        const [f] = (await tx`SELECT (EXISTS (SELECT 1 FROM thought_forgotten WHERE thought_id = ${doc.id}::uuid)
+                                      OR (${sys}::text IS NOT NULL AND EXISTS (SELECT 1 FROM thought_forgotten g
+                                            WHERE g.evidence->'source'->>'system' = ${sys}::text AND g.evidence->'source'->>'identity_sha256' = ${key === null ? null : identityHash(key)}::text)))
+                                 AND NOT EXISTS (SELECT 1 FROM thoughts WHERE id = ${doc.id}::uuid)
+                                 AND (${sys}::text IS NULL OR source_thought(${sys}::text, ${key}::text) IS NULL) AS gone`) as { gone: boolean }[];
+        if (f?.gone) return { outcome: "forgotten" };
+      }
       // Another thought already IS this item — the board sync's row for a
       // ticket, found by identity (thought_sources; on a brain the sync filled
       // before 053, its metadata.issue claim). Asked BEFORE the write: with one
@@ -571,6 +609,7 @@ export async function upsertRecord(sql: SQL, doc: Doc, run: string = runName(), 
       if (doc.derivedFrom) {
         const [p] = (await tx`SELECT source_thought(${doc.derivedFrom.system}, ${doc.derivedFrom.key})::text AS t`) as { t: string | null }[];
         if (p?.t) derivedFrom = [p.t];
+        parent = p?.t ?? null;
       }
       // `old` is read before the write so RETURNING can say whether the text
       // moved — an UPDATE's RETURNING sees only the new row. The two actor
@@ -606,7 +645,13 @@ export async function upsertRecord(sql: SQL, doc: Doc, run: string = runName(), 
       // no, to a record that had something to write? Then the structure is not
       // recorded either — the record's links and mentions are the older
       // state's, and would close what the sync wrote. A record with nothing to
-      // write is `unchanged` whatever the clocks say (the same dump twice).
+      // write is `unchanged` whatever the clocks say (the same dump twice), and
+      // records its structure: a re-run is how a link or mention kind a mapping
+      // learned since reaches a row. A relation the record does not speak for
+      // (a dump built before Linear's children were fetched says nothing of
+      // parent_of) is kept by recordStructure, not closed (`keepLinks`,
+      // SMD-5218 review pass 2: pass 1 skipped the structure here instead, and
+      // every re-run of a dump with `fetchedAt` wrote none).
       if (!rows.length && wmValue !== null) {
         const [w] = (await tx`
           SELECT ((metadata->>(${wmKey}::text)) > ${wmValue}::text
@@ -625,7 +670,9 @@ export async function upsertRecord(sql: SQL, doc: Doc, run: string = runName(), 
         // (cold read, SMD-1731's second review pass).
         await tx`DELETE FROM derivations WHERE artifact_kind = 'chunks' AND artifact_id = ${doc.id}::uuid`;
       }
-      const structure = doc.structure ? await recordStructure(tx, doc.id, doc.structure, run) : undefined;
+      // A partial view (keepLinks) with nothing to write is no newer than the row: its canonical is not written over the
+      // row's (SMD-5218 review pass 3).
+      const structure = doc.structure ? await recordStructure(tx, doc.id, doc.structure, run, { keepCanonical: outcome === "unchanged" && (doc.structure.keepLinks?.length ?? 0) > 0 }) : undefined;
       // The record's priority, stated as the run's actor in the record's own transaction, once its row stands
       // (SMD-3666): the row's thought is there for 116's existence check, and a ticket's head is the trigger's.
       const priority = priorities && doc.priority ? await statePriority(tx, doc.priority, actor) : undefined;
@@ -638,7 +685,17 @@ export async function upsertRecord(sql: SQL, doc: Doc, run: string = runName(), 
     // real second writer (the board sync's row for a ticket — db/README.md,
     // "Two writers of one identity"), reported, not taken over.
     if (e instanceof IdentityHeld) return { outcome: "held", heldBy: e.heldBy };
+    // 139 (SMD-1723): the record's text was forgotten, and the brain refuses it on its way back. Counted and named,
+    // as a held record is, rather than ending the run (review pass 4: every later run ended there too).
+    if ((e as { errno?: string }).errno === "OB005") return { outcome: "forgotten" };
     throw e;
+  }
+  // After the commit, never inside the record's transaction (above).
+  if (!support || parent === null || !["inserted", "updated", "patched", "unchanged"].includes(r.outcome)) return r;
+  try {
+    return { ...r, support: await recordSupportOn(sql, { thought: doc.id, record: partSupport(parent), actor, scope: "write", textWritten: doc.content }) };
+  } catch (e) {
+    return { ...r, support: supportUnavailable(e), supportFault: (e as Error).message.split("\n")[0] };
   }
 }
 
@@ -987,7 +1044,7 @@ async function main(): Promise<void> {
 
   const sql = openSql(url);
   const run = runName();
-  const tally: Record<UpsertResult, number> = { inserted: 0, updated: 0, patched: 0, unchanged: 0, skipped: 0, held: 0, stale: 0 };
+  const tally: Record<UpsertResult, number> = { inserted: 0, updated: 0, patched: 0, unchanged: 0, skipped: 0, held: 0, stale: 0, forgotten: 0 };
   const structure = { canonical: { inserted: 0, updated: 0, unchanged: 0 } as Record<string, number>, links: { added: 0, closed: 0, kept: 0, dropped: 0 }, mentions: 0, records: 0 };
   const heldBy = new Map<string, number>();
   // The records' priorities (SMD-3666), when the brain has 116's writers and this role may run them; else said once.
@@ -998,19 +1055,35 @@ async function main(): Promise<void> {
   const priorities = docsWithPriority > 0 && priorityProblem === null;
   if (priorityProblem) console.error(`  priority: ${docsWithPriority} record(s) state or clear a priority, and none is: ${priorityProblem}`);
   const priorityTally = new Map<string, number>();
+  // The derived parts' support records (SMD-3896 PR 3) are 173's: asked once, as the priorities' writers are.
+  const derivedParts = docs.filter((d) => d.derivedFrom).length;
+  const supports = derivedParts > 0 && ((await sql`SELECT to_regprocedure('record_support(uuid, jsonb)') IS NOT NULL AS ok`)[0] as { ok: boolean }).ok;
+  if (derivedParts > 0 && !supports) console.error(`  support: ${derivedParts} record(s) are derived parts, and none gets a support record: migration 173 is not applied (cd db && bun migrate.ts --url …)`);
+  const supportTally = new Map<string, number>();
   /** Why an item wrote nothing, in the emitter's terms (held names the holder inline). */
-  const ITEM_OUTCOME_WHY = { skipped: "another row already holds this text", stale: "the row carries a newer watermark, or the same one written after this view was taken" } as const;
+  const ITEM_OUTCOME_WHY = { skipped: "another row already holds this text", stale: "the row carries a newer watermark, or the same one written after this view was taken", forgotten: "its text was forgotten (forget_thought)" } as const;
   try {
     for (const doc of docs) {
-      const r = await upsertRecord(sql, doc, run, actor, priorities);
+      const r = await upsertRecord(sql, doc, run, actor, priorities, supports);
       tally[r.outcome]++;
+      if (r.support) {
+        const k = supportCounted(r.support);
+        const n = (supportTally.get(k) ?? 0) + 1;
+        supportTally.set(k, n);
+        // A refusal is the record's own, said each time; a fault (a role without the support group, say) is every
+        // part's alike, said once and counted.
+        if (!r.support.ok && (r.support.error !== "UNAVAILABLE" || n === 1)) {
+          console.error(`  support: ${name(doc)}'s support record was ${supportSaid(r.support)}${r.supportFault ? `: ${r.supportFault}` : ""}; its row stands${r.support.error === "UNAVAILABLE" ? " (said once; the count below has every part it met)" : ""}`);
+        }
+      }
       if (r.priority) {
         priorityTally.set(r.priority, (priorityTally.get(r.priority) ?? 0) + 1);
         if (r.priority.startsWith("refused")) console.error(`  priority: ${name(doc)}'s priority ${r.priority} on ${doc.priority!.kind} ${doc.priority!.key}`);
       }
       if (r.outcome === "held") heldBy.set(doc.source, (heldBy.get(doc.source) ?? 0) + 1);
       // An item counted but not named is a line the emitter cannot find (fifth review pass, run-it).
-      if (itemIds.has(doc.id) && (r.outcome === "skipped" || r.outcome === "stale" || r.outcome === "held")) {
+      if (r.outcome === "forgotten") console.error(`  forgotten: ${name(doc)}'s text was forgotten; nothing written for it`);
+      if (itemIds.has(doc.id) && (r.outcome === "skipped" || r.outcome === "stale" || r.outcome === "held" || r.outcome === "forgotten")) {
         const why = r.outcome === "held" ? `thought ${r.heldBy} already is this item` : ITEM_OUTCOME_WHY[r.outcome];
         note("items", `${name(doc)} ${r.outcome} — ${why}; nothing written for it`);
       }
@@ -1028,13 +1101,14 @@ async function main(): Promise<void> {
 
   printCounts();
   const parts = docs.filter((d) => d.derivedFrom).length;
-  console.log(`  tier=${tier}  inserted ${tally.inserted}  updated ${tally.updated}  patched ${tally.patched}  unchanged ${tally.unchanged}  skipped ${tally.skipped}  held ${tally.held}  stale ${tally.stale}${dropped ? `  (+${dropped} duplicate-content dropped)` : ""}${parts ? `  (${parts} of the records are derived parts — a ticket's dated sections, SMD-2059)` : ""}`);
+  console.log(`  tier=${tier}  inserted ${tally.inserted}  updated ${tally.updated}  patched ${tally.patched}  unchanged ${tally.unchanged}  skipped ${tally.skipped}  held ${tally.held}  stale ${tally.stale}${tally.forgotten ? `  forgotten ${tally.forgotten}` : ""}${dropped ? `  (+${dropped} duplicate-content dropped)` : ""}${parts ? `  (${parts} of the records are derived parts — a ticket's dated sections, SMD-2059)` : ""}`);
   for (const [source, n] of heldBy) console.log(`  ${source}: ${n} record(s) HELD — another thought already is that source item${source === LINEAR_SYSTEM ? " (the board sync's row for a ticket, on a brain it keeps)" : ""}; nothing written for them. db/README.md, "Two writers of one identity".`);
   if (tally.stale) console.log(`  ${tally.stale} record(s) STALE — the row carries a newer watermark than the record${perSource.linear ? " (the board sync moved the ticket past this dump)" : ""}; nothing written for them. ${perSource.linear ? "Rebuild the dump, or let the sync keep the board." : "Re-export from the source, or let the newer row stand."}`);
   if (structure.records) {
     console.log(`  structure (${structure.records} record(s), run ${run}): canonical inserted ${structure.canonical.inserted ?? 0} updated ${structure.canonical.updated ?? 0} unchanged ${structure.canonical.unchanged ?? 0}; links added ${structure.links.added} closed ${structure.links.closed} kept ${structure.links.kept} dropped ${structure.links.dropped}; structured mentions ${structure.mentions}`);
   }
   if (priorityTally.size) console.log(`  priorities (SMD-3666, as ${actor.name}): ${[...priorityTally].map(([k, n]) => `${k} ${n}`).join(", ")}`);
+  if (supportTally.size) console.log(`  support records of the derived parts (SMD-3896, as ${actor.name}): ${[...supportTally].map(([k, n]) => `${k} ${n}`).join(", ")}`);
   console.log(`  next: bun db/reembed.ts --url … — embed the new rows (vectors + chunks) through the claim path.`);
 }
 

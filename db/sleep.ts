@@ -6,18 +6,20 @@
  * pass with none, and it ends once its pools drain — the sleep scheduler,
  * "dolphin sleep" (SMD-1794, SMD-3379; the work period since 2.0.0, PR 1c-4b).
  * Its passes: re-embed, extraction, consolidation and, since SMD-3306 PR
- * 6b-2, the subject sweep (db/subject-sweep.ts) beside consolidation.
+ * 6b-2, the subject sweep (db/subject-sweep.ts) beside consolidation, and
+ * since SMD-2298 PR 4b-3 re-tag (db/retag.ts) beside them.
  *
  *   bun db/sleep.ts --url postgres://… --follow     # a period whenever there is work, for ever
  *   bun db/sleep.ts --url …                         # one period, if there is work — until its pools drain, pausing for live writes — then exit
  *   bun db/sleep.ts --url … --dry-run               # the idle reading and each pass's pool; writes nothing
  *   await run({ url, follow: true, signal })         # in-process: import { run } from "./sleep.ts" (SMD-2304's engine shape)
- *   --capture SECONDS (20)   --abort-after SECONDS (60; at least extraction's 60 s stall floor)   --rescan SECONDS (3600; 60 to 86,400)   --poll SECONDS (5; at most 60)   --workers N (1, for each claim pass; the subject sweep runs one)
+ *   --capture SECONDS (20)   --abort-after SECONDS (60; at least extraction's 60 s stall floor)   --reembed-share SECONDS (120; 0 to 86,400, 0: alone until its pool drains)   --rescan SECONDS (3600; 60 to 86,400)   --poll SECONDS (5; at most 60)   --workers N (1, for each claim pass; the subject sweep runs one)
  *   --statement-timeout SECONDS (300; 0: the role's or database's own)   --work-mem MB (4)   --maintenance-work-mem MB (64)
- *   --max-wait SECONDS (60; 1 to 86,400)   among this process's calls waiting for a share of a model server's slots, consolidation's go first, and one queued this long goes first at the next turn — as the call ahead of it takes its slot — after older ones that go first; not a timeout (SMD-3379 PR 2c-2)
+ *   --max-wait SECONDS (60; 1 to 86,400)   among this process's calls waiting for a share of a model server's slots, consolidation's go first, and one queued this long goes first at the next turn — as the call ahead of it takes its slot — after older ones that go first; not a timeout (SMD-3379 PR 2c-2); also the most one stretch of extraction's calls holds consolidation and a model subject sweep back where they yield to it (SMD-4495)
  *   --dump-dir DIR (none)   each consolidation pass appends every verdict to DIR/<its pass key>.jsonl, consolidate.ts's --dump (SMD-3203)
+ *   --retag on|off (on)   off keeps re-tag out of the periods — its check, its pool, its key on the row — the maintainer's opt-out (OB1_SLEEP_RETAG through the coordinator); re-tag is then a hand run's, a follower by hand not refused (SMD-2298 PR 4b-3)
  *   --quiet and --budget were removed in 2.0.0: either given is refused (2), naming what replaced it; OB1_SLEEP_QUIET and OB1_SLEEP_BUDGET are read by nothing
- *   exits 0 done — no work, or a period's pools drained — or --follow stopped by one signal · 1 one period whose re-embed was set down or aside, or with a pass a statement held (N9) or the subject sweep held or set down, or no work but a backlog a model switch leaves aside or the sweep held or set down, a pass that ended by itself with 0, or an uncaught error · 2 usage, configuration (a pass's start checked before the first period included, but the subject sweep's, which sets it down), followers running outside sleep, or a pass's refusal (under --follow, all but a model, provider or lookup refusal at the start of a pass that got through its start earlier, which is retried — "Refusals" below) · 75 a migration seen — migrate.ts's lock held at two polls or the ledger moved since the start — which its supervisor runs again at once; a hand run is run again once it is done (SMD-3379 PR 1c-1) · 130 a signal before one period ended, or a second signal (at once)
+ *   exits 0 done — no work, or a period's pools drained — or --follow stopped by one signal · 1 one period whose re-embed was set down or aside, or gave way at its share, or caught up, with its pool left (SMD-4384), or with a pass a statement held (N9) or the subject sweep or re-tag held or set down, or no work but a backlog a model switch leaves aside or the sweep or re-tag held or set down, a pass that ended by itself with 0, or an uncaught error · 2 usage, configuration (a pass's start checked before the first period included, but the subject sweep's and re-tag's, which set each down), followers running outside sleep, or a pass's refusal (under --follow, all but a model, provider or lookup refusal at the start of a pass that got through its start earlier, which is retried — "Refusals" below) · 75 a migration seen — migrate.ts's lock held at two polls or the ledger moved since the start — which its supervisor runs again at once; a hand run is run again once it is done (SMD-3379 PR 1c-1) · 130 a signal before one period ended, or a second signal (at once)
  *
  * ── Work ────────────────────────────────────────────────────────────────────
  * A period begins once a pass has work and no live write has landed for
@@ -25,7 +27,8 @@
  * the quiet and the clock). The work is read whole at the process's start —
  * the baseline: each pass's pool, re-embed's backlog and extraction's
  * thoughts not yet in its pool among them, the subject sweep's pooling due,
- * and the re-derive sweep's orphans — and every --rescan seconds after; between, each
+ * re-tag's backlog, and the re-derive sweep's orphans — and every --rescan
+ * seconds after; between, each
  * poll reads one EXISTS a claim pass, a row pending or in hand under its key,
  * which a capture queues in its own transaction (016; 113 the subject
  * sweep's, its pool named). The subject sweep's claims are read by date
@@ -79,7 +82,9 @@
  *  - The passes it runs write no thought_audit row (extraction writes the
  *    entity tables; consolidation writes proposals and, since 084, relation
  *    facets with their lineage) and call no server, so its own work never
- *    pauses it.
+ *    pauses it — but re-embed's and re-tag's edits, which are audited and
+ *    marked background (actor_context.background), read past as the
+ *    mender's are (SMD-2679 PR 4b, SMD-2298 PR 4b-3).
  * Before 2.0.0 the brain fell asleep after --quiet seconds with no live write
  * and slept for --budget minutes at most; the figures behind the old 300 s
  * default are in this header at v1.9.0.
@@ -108,22 +113,114 @@
  * those grants meets 42501 at the first call instead, said with the grant,
  * and the sweeps end for the process. Then the passes, in a fixed
  * order. Re-embed first (SMD-2679 PR 4b), alone, so the vectors consolidation
- * judges neighbours by are current: only when its backlog has work — rows
+ * judges neighbours by are current (within its share, below: a backlog
+ * longer than that, a model switch's, is re-embedded across turns, and
+ * consolidation judges some neighbours on the old vectors meanwhile): only
+ * when its backlog has work — rows
  * pending or in flight under the configured model's own key, thoughts not at
  * the model, finished rows whose thought has moved (reembed.ts's
  * reembedBacklog; another process's live lease, which its follower would not
  * claim, is not counted) — so an empty one starts no pass, and nothing probes
  * the embedding endpoint: its start is no check of the scheduler's (Refusals).
  * It runs until its pool drains, then stops after the thought in hand, and
- * extraction starts. Anything else that ends it sets it down for that period —
+ * extraction starts — or until it has had its share, alone (SMD-4384, the
+ * maintainer's choices of 2026-11-19): REEMBED_SHARE_S (120 s,
+ * --reembed-share, OB1_SLEEP_REEMBED_SHARE) on re-embed's clock, which a
+ * live write's pause stops, its start counted, its isolation of an outage
+ * below not counted, which its own cap bounds; a share spent mid-isolation
+ * gives way once the isolation settles or is set down. Under a steady inflow
+ * of thoughts with no vector its pool never drains — the follower pools
+ * every 15 s, so one not yet pooled is always there — and before the share
+ * it held the claim passes the whole period. It gives way after the thought
+ * in hand, said, a model switch's backlog too, but only while a claim pass
+ * has work — a claim pending or in hand, or thoughts not yet in extraction's
+ * pool — so on a brain with nothing else to do it runs
+ * on until its pool drains (review pass 1); nothing set down, nothing backed
+ * off. Then the two take turns in the period (review pass 1, the
+ * maintainer's choice: alternate turns): under an inflow the claim passes'
+ * pools never drain either — extraction's follower pools every 15 s too —
+ * so once they have run as long as the share with re-embed's pool not
+ * drained, they wait at their turn gate between thoughts, windows and pairs,
+ * as at a live write's pause, holding no claim between thoughts, and
+ * re-embed runs alone again for its share, then they go on (review pass 2:
+ * the first cut ended the period at each turn, soft-stopping them with calls
+ * in hand, and consolidation joined again each turn). Either side hands over
+ * sooner once caught up — re-embed with nothing pending or in hand, only
+ * thoughts its follower has yet to pool; the claim passes with nothing in
+ * hand and nothing pending since before the last turn floor, as 016's trigger
+ * pools each capture at once — after TURN_FLOOR, the followers' own poll, so
+ * under an inflow both keep up turn by turn (review pass 2, the maintainer's
+ * choice). The claim passes' work is their claims, and thoughts not yet in
+ * extraction's pool, read whole at most once a turn floor: on a fresh brain
+ * no trigger pools a capture until extraction records its key. Each re-embed
+ * turn has its own isolation cap, below, as a period had, and a re-embed set
+ * down in the period for an outage is tried again at the claim passes' whole
+ * turn's end, as a period's start would — not while SMD-4254's back-off sets
+ * such an outage down at once, and no other kind (review passes 2 and 3).
+ * The period ends as before, once the claim passes drain: drained a turn
+ * floor or more into their turn, re-embed has had a turn first and, with
+ * nothing to give way to, drained; drained sooner, what re-embed left begins
+ * the next period, by the next idle poll's whole read of its own — re-embed's
+ * claims are read by no poll between, and the rescan's clock is left be —
+ * re-embed first again, and a one-shot run exits 1, its pool left, as at a
+ * set-down. 0 is
+ * no share and no turns: alone until its pool drains, as before. Anything
+ * else that ends re-embed sets it down for that period —
  * refused at its start (a key, credit, the model not served, the egress
  * policy) or mid-pass (the provider refusing the request itself), its
  * provider not answering (the embedding endpoint can be down while chat
  * serves) — said, on the row (`aside`, its kind; the row's outcome failed for
  * a cause the operator mends, not for an outage; a thrown error's reason in
  * the log), the other passes running on; the next period tries it
- * again (Work). A statement past its timeout holds it until a restart, as it
- * holds any pass (Budget).
+ * again (Work), or for an outage the claim passes' whole turn's end (above).
+ * But an outage that made the thought in hand a suspect — or a
+ * suspect's alone (worker-bootstrap.ts's ProviderOutage.byThought), as when
+ * a thought's call crashes the provider — is waited out mid-pass, said, the
+ * provider probed every REEMBED_THOUGHT_PROBE_MS (5 s) from the wait's start
+ * (SMD-4254, the maintainer's choice of 2026-11-18): up to
+ * REEMBED_THOUGHT_WAIT_MS (120 s) a wait, and REEMBED_THOUGHT_PERIOD_MS
+ * (240 s) of isolation a period — counted from the first such wait's start
+ * until the suspects settle, the retries and probes between the waits
+ * included. Once the provider answers the run retries the suspects one at a
+ * time and fails the thought at its third outage alone, as a re-embed
+ * follower by hand does. A crashing thought costs four waits — its batch's
+ * outage, two alone, and the one it leaves once recorded failed — so it is
+ * failed in one period if the provider is back under about 80 s after each
+ * crash, and the backlog behind it re-embedded too if under about 60 s; a
+ * crash of a few seconds costs about 20 s once. Past either limit re-embed is
+ * set down as at any outage, said — past the cap between waits too, the
+ * retry's call or probe in hand aborted and its thought set back — so the
+ * claim passes are held 4 minutes and a poll at most a period from the first
+ * wait's start, a live write's pause not counted. And it backs off by time
+ * (the maintainer's decisions of 2026-11-18): a set-down at a limit with no
+ * thought recorded failed alone in the isolation makes such an outage met in
+ * the next REEMBED_THOUGHT_BACKOFF_MS (4 min) set re-embed down at once, as
+ * before SMD-4254, said ("backing off"); the first one met after that is
+ * waited out once more, a try, and a try ending at a limit backs off 8 min,
+ * then 16, 32, then an hour at each (REEMBED_THOUGHT_BACKOFF_MAX_MS), until
+ * re-embed drains or a suspect retried alone is recorded failed — the
+ * crashing thought found — for the scheduler's life. So a crash
+ * that ends between about 80 and 120 s is tried at 0, 8, 20, 40, … min, each
+ * try held to the cap; one longer than the bound that ends, at 0, 6, 16, 34,
+ * … min, each held to the bound, plus the wait for the provider to come back;
+ * one that never ends, once, every period after finding the provider down at
+ * its start. A try with a provider that hangs costs about 6 min (two
+ * OB1_LLM_TIMEOUTs and the bound) when it hangs for good, about 8 (the two
+ * and the cap) for a hang of about 240-360 s. The back-off spares the claim
+ * passes, not the provider: a crasher outlasting the limits crashes it every
+ * crash length, as before SMD-4254. At a limit's set-down and a backed-off one the
+ * outage's suspects, handed back at the pool's front, are moved behind the
+ * backlog pooled then, so the next periods re-embed it before claiming them
+ * again; thoughts captured after land behind them, so under a steady inflow
+ * each period still claims the crashing thought before its new captures, a
+ * new note waiting about one crash length, and on an idle brain the move pays
+ * at the next rescan. An endpoint simply down that a call first meets
+ * mid-pass with a 5xx, a refused or reset connection or a timeout makes a
+ * suspect too, and costs up to the bound once; the next period's start finds
+ * it down and sets re-embed down at once.
+ * An outage with no suspect — a 429, a 503, the model loading — and a wait at
+ * its start set it down at once, as before. A statement past its timeout
+ * holds it until a restart, as it holds any pass (Budget).
  * Before this, sleep needed no embedding endpoint, and a refused one would
  * have stopped the passes that do not use it. Its writes are marked
  * background, as the vector mender's are, so a vectorless row it gives a
@@ -138,14 +235,38 @@
  * which carry no model, re-embeds them in its first periods — one call a row,
  * a pause's abort setting the one in hand back — and the start line and
  * --dry-run count them (reembed.ts --dry-run before upgrading). The
- * extraction follower runs alone until its pool is drained — nothing
- * pending, in flight or not yet in the pool — because consolidation judges
- * a thought against neighbours that must be extracted first (consolidate.ts's
+ * extraction follower runs alone until no thought captured before the period
+ * began is left to extract — none pending or in flight without an entity
+ * under extraction's key, a write during the period dated today aside, and
+ * none not yet pooled (backlogCut, SMD-4468) — because consolidation judges a
+ * thought against neighbours that must be extracted first (consolidate.ts's
  * header; deploy/README.md's "Extraction alone on a backlog", a rule there
  * until now). The consolidation follower then joins it, beside it as the
  * coordinator's workers pass runs the two (SMD-2424): safe for what arrives
- * from then on, as a candidate was captured on an
- * earlier UTC date. It joins as well once extraction holds nothing but
+ * from then on, as a candidate was captured on an earlier UTC date (029) —
+ * but across 00:00 UTC, consolidate.ts's exception, and a write dated an
+ * earlier day landing after the join, which no read waits for. Until SMD-4468
+ * the join waited for extraction's whole pool, which seldom drained while
+ * writes kept arriving — 016's trigger pools each as it is written — so
+ * consolidation joined only at a poll that found it empty, mostly once they
+ * stopped. Where consolidation joins on the backlog, the subject sweep waits
+ * for the whole pool, below. Where the judge's calls would take extraction's
+ * turn — on a local chat endpoint the judge's model is not extraction's, so
+ * each turn between them can load the other model, or extraction's background
+ * share of its model is one slot — consolidation and a model subject sweep
+ * yield to extraction from the start of either to the period's end: they wait
+ * between calls while an extraction call is asked for or running, and
+ * YIELD_GRACE_MS after; one stretch of extraction's calls holds them
+ * --max-wait at most, then lets them through for a turn of YIELD_GRACE_MS
+ * before holding them again (SMD-4495, the maintainer's rule: on a stub server
+ * of one slot, SMD-4468's join took extraction's median wait from 26 s to
+ * 64 s, and with two models and a 5 s load from 14 s to 439 s). With one
+ * model, or on a hosted provider, and slots to spare, the judge runs beside
+ * extraction. A limit stands (review passes 1 and 2, the
+ * maintainer's choice to name it): a backlog thought a pause has taken is
+ * dated behind the captures since, as below, so while they come faster than
+ * extraction takes them it is not reached, and the join waits for it, as
+ * before. It joins as well once extraction holds nothing but
  * thoughts that SLEEP_STALLED_JOIN (3) or more long hard stops in a row took
  * with no window saved between, and none saved since (migration 093's
  * `stalled` and `gained`, SMD-2694; long: the thought held a minute,
@@ -191,8 +312,8 @@
  * named; read on the row once the scheduler is restarted after 101. A stalled
  * thought is tried in every period once consolidation's pool drains, and
  * finished by the first run between pauses long enough for it.
- * A brain before 093, or a role that cannot read it,
- * joins once extraction is drained alone, and the start says so; granted
+ * A brain before 093, or a role that cannot read it, joins once the backlog is
+ * extracted, never past a stalled thought, and the start says so; granted
  * later, the scheduler takes it up once restarted.
  * A failed row stays failed — the operator's --retry-failed.
  * Followers, not one-shot runs: a follower waits out a database restart or a
@@ -264,6 +385,42 @@
  * call's limit; the window in which a thought that hangs the provider is its
  * own grows with it. SMD-3379 PR 2b, which keeps a slot's wait out of the
  * limit, replaces it.
+ * Re-tag (SMD-2298 PR 4b-3), a following run of db/retag.ts, gives each
+ * thought whose tags are behind its text or their recipe the capture's tag
+ * extractor's answer, one call to the metadata model a thought. It starts
+ * where the subject sweep does, once extraction's whole pool has drained or a
+ * statement holds it, once a period, stopped before the period ends only by
+ * a key recorded under it (below): re-tag calls extraction's own model, so a capture's extraction goes
+ * first, and it yields to extraction's calls wherever the judge's passes do
+ * (SMD-4495's rule); where the judge's model is another on one local model
+ * server it waits besides on the judge's calls, consolidation's and a model
+ * subject sweep's, each turn between the two models able to load the other —
+ * test-live [38t] measures it (the maintainer's choice of 2026-11-27:
+ * measure, then decide). Its follower pools the backlog again at every pass
+ * — no capture trigger feeds it; rebuild_derived's requeue does, which each
+ * poll's claim read sees, and a whole read sees the rest — and the period
+ * stays open until what is behind is re-tagged. Where ob1_config records no
+ * re-tag key, the first period records this stack's — the metadata model and
+ * this tree's tag prompt version — as a first run by hand does, and re-tags
+ * the corpus behind it: on a brain whose captures were tagged under that
+ * model, the thoughts tagged before 061 and the captures that fell back. The
+ * dry run counts it. It never switches a key: while ob1_config records
+ * another — a model changed in deploy/.env, a new prompt version — re-tag is
+ * held (`key`), said with the ways out (a --switch-key run by hand under
+ * this stack's model, which re-tags the corpus under its key; the model set
+ * back where the recorded key is another model's at this prompt version; a
+ * newer tree's key left to that tree), read before the start's check, at
+ * each idle poll, each period's start and each poll while re-tag runs — its
+ * run reads the key once, at its start, so a key recorded under it stops it
+ * after the thought in hand, where it re-tagged the rest of its pass under
+ * the key it began with (review pass 1). Anything else that ends it sets it down for the period alone,
+ * the subject sweep's rule: its start's refusal by its kind, any other end of
+ * its own `failed` — the provider refusing the request itself, its shape
+ * check's stop among them — the others running on, re-armed at the next
+ * period or rescan; a statement past its timeout holds it until a restart
+ * (Budget). --retag off (OB1_SLEEP_RETAG=off) keeps it out, the maintainer's
+ * opt-out, re-tag then a hand run's; so does a metadata model's name no row
+ * carries (retagKeyUnfit), said once, as re-embed's is.
  *
  * ── Pausing ─────────────────────────────────────────────────────────────────
  * Every --poll seconds in a period the logs are read for a live write newer
@@ -345,7 +502,7 @@
  * clock, and as `stops` the passes a statement holds) and each held pass in
  * `holds`, why `statement`, until null; one period with a pass held exits 1.
  * A row written before 2.0.0 — `slept.budget`, `slept.limit`, `resting` — is
- * still read (preflight.ts), for a rollback.
+ * still read (preflight/schema/workers.ts), for a rollback.
  *
  * ── Refusals ────────────────────────────────────────────────────────────────
  * Before its first period the scheduler runs each pass's start once (the
@@ -391,7 +548,10 @@
  *  - nor is the subject sweep: whatever ends it, a refusal of any kind at its
  *    check, a period's start or mid-pass, holds it (another pool named, a
  *    trip) or sets it down for the period, the scheduler reading the holds
- *    itself, and a statement timeout holds it until a restart (Working).
+ *    itself, and a statement timeout holds it until a restart (Working);
+ *  - nor is re-tag, by the sweep's rule: whatever ends it holds it (another
+ *    key recorded) or sets it down for the period, and a statement timeout
+ *    holds it until a restart (Working).
  *
  * ── Heartbeat ───────────────────────────────────────────────────────────────
  * `heartbeat:sleep` in ob1_config (db/pass-stamp.ts, SMD-2261): running in a
@@ -411,7 +571,10 @@
  * with why and until when (PR 1c-4a: re-embed set aside or down, a retried
  * start refusal; PR 1c-4b: a statement past its timeout, until null; SMD-3306
  * PR 6b-2: the subject sweep held, `key` or `judge`, or set down by its
- * kind, until null); `aside`,
+ * kind, until null; SMD-2298 PR 4b-3: re-tag held, `key`, or set down by its
+ * kind, until null); `reembedJob` and `retagJob`, the re-embed and re-tag keys
+ * it runs, where it runs each, for preflight to tell its pass from a hand
+ * follower's (SMD-2679 PR 4b-2, SMD-2298 PR 4b-2); `aside`,
  * re-embed set aside on a model switch, with the model the brain records and
  * this stack's, or down for the period, with what set it
  * down (SMD-2679 PR 4b); `held`, the thoughts
@@ -426,7 +589,8 @@
  * at work. Only --follow
  * stamps: one period leaves no row to go stale, as a one-shot pass does not.
  * Followers run outside sleep (the coordinator's workers, never beside it
- * there, or a hand run) do not yield, so the two are alternatives: a run
+ * there, or a hand run — a re-embed or re-tag follower, re-tag's not counted
+ * where the scheduler runs no re-tag, which it is then the runner of) do not yield, so the two are alternatives: a run
  * refuses (2) while any of their heartbeats
  * is fresh — at its start, and at every poll idle or in a period, since a
  * follower brought up beside it stamps only past its own start probe — and
@@ -466,6 +630,11 @@
  * preflight's `sleep` row reads idle, or retry the claims consolidation failed
  * beside it (the maintainer's choice). No row shows a hung judgement before its
  * limit has passed (review pass 3, walkthrough).
+ * Of re-tag (SMD-2298 PR 4b-3): N12's cap a period's hour, which
+ * consolidation's and the subject sweep's long calls have, and a tags call is
+ * short. Preflight reads its holds, its set-downs and its run of the retag
+ * pass since PR 4b-4, and deploy/README.md and db/README.md's Sleep say it
+ * since PR 4b-5.
  */
 
 import type { SQL } from "bun";
@@ -473,26 +642,31 @@ import { accessSync, constants, statSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { resolveEmbedConfig, type EmbedEnv } from "../server-portable/embed.ts";
-import { DEFAULT_MAX_WAIT_S, installBackgroundSlots, MAX_MAX_WAIT_S } from "../server-portable/slots.ts";
+import { DEFAULT_MAX_WAIT_S, installBackgroundSlots, MAX_MAX_WAIT_S, shareOf, slotsSettingFrom } from "../server-portable/slots.ts";
+import { watchPassCalls } from "../server-portable/model-call.ts";
 import { extractionKey, windowingFor } from "../server-portable/entities.ts";
-import { consolidatePassKey } from "../server-portable/consolidate-decide.ts";
-import { budgetWords, heldWords, NAME_CHARS, REEMBED_DOWN, reembedKeyUnfit, shellWord, SLEEP_HELD_NAMED, SLEEP_HOLD_WHY, SLEEP_STALLED_JOIN, STALE_AFTER_INTERVALS, type ReembedDown, type SleepAside, type SleepHeld, type SleepHold, type SleepHoldWhy } from "../server-portable/brain-info.ts";
+import { consolidatePassKey, isDecideKey, PARTS_STORE_SQL, type PartsStoreRow, partsToPoolSql, staleToPoolSql } from "../server-portable/consolidate-decide.ts";
+import { budgetWords, heldWords, NAME_CHARS, REEMBED_DOWN, reembedKeyUnfit, retagKeyUnfit, shellWord, SLEEP_HELD_NAMED, SLEEP_HOLD_WHY, SLEEP_STALLED_JOIN, STALE_AFTER_INTERVALS, type ReembedBackoff, type ReembedDown, type ReembedThoughtWait, type SleepAside, type SleepHeld, type SleepHold, type SleepHoldWhy } from "../server-portable/brain-info.ts";
 import { run as runExtract, STALL_FLOOR_MS } from "./extract-entities.ts";
 import { JUDGE_TIMEOUT_S, run as runConsolidate } from "./consolidate.ts";
 import { JUDGE_WINDOW_KEY, judgeHeld, MAX_ATTEMPTS as SUBJECT_MAX_ATTEMPTS, readJudgeWindow, SET_BACK_AHEAD_MS, subjectsTimeoutS, sweepSubjects } from "./subject-sweep.ts";
 import { subjectPoolKey, subjectReasoningOn } from "../server-portable/subject.ts";
 import { cleanForDisplay } from "../server-portable/consolidate.ts";
 import { reembedBacklog, run as runReembed } from "./reembed.ts";
+import { run as runRetag } from "./retag.ts";
+import { METADATA_PROMPT_VERSION } from "../server-portable/metadata.ts";
 import { orphanCensus, sweepOrphans, type SweepResult } from "./rebuild.ts";
 import { databaseUnavailable, outageWait, PERMANENT_REFUSALS, throughOutage, type StartRefusal, type StartResult } from "./worker-bootstrap.ts";
-import { liveGate, MAX_WORKERS, sleepUnless, stopOnSignals, STOPPED_EARLY, type InHandAbort, type PassStop } from "./lease.ts";
+import { liveGate, MAX_WORKERS, sleepUnless, stopOnSignals, STOPPED_EARLY, type Admit, type InHandAbort, type PassStop } from "./lease.ts";
 import { MIN_STAMP_EVERY_S, passStamper, type MalformedBlock, type PassOutcome, type PassStamper, type SleepMark } from "./pass-stamp.ts";
-import { embeddingContract, MIGRATE_LOCK, MIGRATE_LOCK_HOLDER_SQL, MIGRATION_EXIT, reembedKey, startRefusalRemedy } from "./config.mjs";
-import { commandLine, consoleWriter, flagList, numberProblem, type Writer } from "./cli.ts";
+import { embeddingContract, MIGRATE_LOCK, MIGRATE_LOCK_HOLDER_SQL, MIGRATION_EXIT } from "./config.mjs";
+import { startRefusalRemedy } from "./pass-remedies.mjs";
+import { reembedKey, RETAG_BACKLOG_AS_KEY_SQL, retagHoldWays, retagKey } from "./pass-keys.mjs";
+import { commandLine, consoleWriter, flagList, numberProblem, optionReader, type Writer } from "./cli.ts";
 import { closeThenExit, databaseUrl, databaseUrlProblem, NO_DATABASE_URL, openSql, type SessionSettings } from "./connect.ts";
 
-const FLAGS = { url: "one", capture: "one", "abort-after": "one", "max-wait": "one", rescan: "one", poll: "one", workers: "one", "statement-timeout": "one", "work-mem": "one", "maintenance-work-mem": "one", "dump-dir": "one", follow: "none", "dry-run": "none" } as const;
-const HINTS = { url: "<postgres://…>", capture: "<SECONDS>", "abort-after": "<SECONDS>", "max-wait": "<SECONDS>", rescan: "<SECONDS>", poll: "<SECONDS>", workers: "<N>", "statement-timeout": "<SECONDS>", "work-mem": "<MB>", "maintenance-work-mem": "<MB>", "dump-dir": "<DIR>" };
+const FLAGS = { url: "one", capture: "one", "abort-after": "one", "reembed-share": "one", "max-wait": "one", rescan: "one", poll: "one", workers: "one", "statement-timeout": "one", "work-mem": "one", "maintenance-work-mem": "one", "dump-dir": "one", retag: "one", follow: "none", "dry-run": "none" } as const;
+const HINTS = { url: "<postgres://…>", capture: "<SECONDS>", "abort-after": "<SECONDS>", "reembed-share": "<SECONDS>", "max-wait": "<SECONDS>", rescan: "<SECONDS>", poll: "<SECONDS>", workers: "<N>", "statement-timeout": "<SECONDS>", "work-mem": "<MB>", "maintenance-work-mem": "<MB>", "dump-dir": "<DIR>", retag: "<on|off>" };
 
 /**
  * The flags v2.0.0 removed (SMD-3379 PR 1c-4b): the work period replaced the
@@ -514,6 +688,126 @@ const DEFAULT_RESCAN_S = 3600;
 const VECTOR_FLOOR_S = 60;
 /** How often the logs are read in a period: the most a pass goes on claiming beside a live call before it pauses; a call in hand runs on, to N12's bound once paused. */
 const DEFAULT_POLL_S = 5;
+/**
+ * How long the poll leaves re-embed waiting mid-pass on an outage that made the thought in hand a suspect (SMD-4254,
+ * the maintainer's choice of 2026-11-18), from the wait's start, before it sets re-embed down for the period as at any
+ * other outage. A provider a thought crashed comes back in seconds: its probe answering ends the wait, and the run
+ * retries the outage's suspects one at a time and fails the thought at its third outage alone, where a set-down forgot
+ * them and the thought, handed back at the pool's front, crashed the provider at every period's first claim. But
+ * re-embed runs alone at a period's start, the claim passes starting only once it ends, so a wait with no bound would
+ * hold extraction and consolidation for the period whenever the embedding endpoint is really down with a thought in
+ * hand — what the set-down is for, as the chat endpoint can serve while the embedding one is down. Two minutes: a
+ * crashed model server's restart, not an endpoint's outage. An endpoint simply down, first met mid-pass with a 5xx, a
+ * refused or reset connection or a timeout, makes a suspect too, and costs up to this once, before the next period's
+ * start finds it down and sets re-embed down at once. Each wait's own, from its start: REEMBED_THOUGHT_PERIOD_MS caps
+ * the isolation they belong to. Exported for test-worker-bootstrap.ts's row on the shipped numbers.
+ */
+export const REEMBED_THOUGHT_WAIT_MS = 120_000;
+/**
+ * Each turn's length, in seconds, as re-embed and the claim passes take turns in a period (SMD-4384, the maintainer's
+ * choices of 2026-11-19: a share of the period by time, 120 s, a model switch's backlog included; review pass 1:
+ * alternate turns): re-embed alone first for this at most, its pool not drained, then the claim passes as long while
+ * it has work, waiting at their turn gate in its turns; either hands over sooner caught up, after TURN_FLOOR (review
+ * pass 2). --reembed-share, OB1_SLEEP_REEMBED_SHARE; 0 for no share and no turns, re-embed alone until its pool drains
+ * as before. On re-embed's clock, a live write's pause not counted; re-embed's start (its probe, a model loading)
+ * counted in its turn, its isolation of an outage that made a thought a suspect not — REEMBED_THOUGHT_PERIOD_MS caps
+ * that, a turn — so the claim passes are held for the share plus REEMBED_THOUGHT_PERIOD_MS a turn at most, and the
+ * thought in hand as it gives way. It gives way only while a claim pass has work: a claim pending or in hand, or
+ * thoughts not yet in extraction's pool (review passes 1 and 2). About 400 vectors at 0.3 s each; under a steady inflow
+ * of thoughts with no vector, re-embed's pool never drains (its follower pools every 15 s), and without a share
+ * extraction ran 0 of 64 thoughts in 240 s (SMD-4384's measurement).
+ */
+export const REEMBED_SHARE_S = 120;
+/**
+ * The most re-embed spends isolating a turn (REEMBED_THOUGHT_WAIT_MS's waits; SMD-4254, the maintainer's choices of
+ * 2026-11-18), begun again at each re-embed turn's start (SMD-4384; a period's before): an isolation counted from its
+ * first such wait's start until its suspects settle (the follower's next drain not isolated — ProviderOutage.isolating)
+ * or re-embed ends — the waits, and
+ * the retries' calls and blame probes between them, where re-embed runs alone too. Past it re-embed is set down for the
+ * period as at the bound, between waits too: there the call or probe in hand is aborted (abortInHand), its thought set
+ * back, so the claim passes are held 4 minutes and a poll at most a period from the first wait's start. The bound is a
+ * wait's, so without this a provider that keeps erring and coming back within it — a flapping endpoint, each error
+ * making a suspect — would keep re-embed waiting, and the claim passes behind it, the whole period; and a cap on the
+ * waits alone left a provider that hangs holding them two OB1_LLM_TIMEOUTs a retry besides (review pass 2: ~16 min a
+ * period at the defaults). A crashing thought costs four waits (its batch's outage, two alone, then the outage it leaves
+ * once recorded failed): under this cap it is failed in one period if the provider is back under about 80 s after each
+ * crash (three waits, the retries between them a call each), the backlog behind it re-embedded too under about 60 s
+ * (four). Longer crashes are set down at the cap, as before SMD-4254, and re-embed backs off (ThoughtWaitBackoff)
+ * before it tries the thought again. A live write's pause does not count: the clock stops while the period's gate
+ * is closed (review pass 3), as the wait's bound's does.
+ */
+export const REEMBED_THOUGHT_PERIOD_MS = 240_000;
+/**
+ * How often re-embed's follower probes its provider while waiting on such an outage under the scheduler, from each
+ * wait's start (ReembedOptions' thoughtProbeMs, waitOutProvider's fixedProbeMs; SMD-4254, the maintainer's choice of
+ * 2026-11-18): a fixed interval, no doubling and nothing carried from the last wait. The schedule a follower by hand
+ * keeps (5, 15, 35, 75, 155 s, carried across waits nothing settles between) carried an isolation's waits past the
+ * bound: a provider back 36-75 s after each crash waited 75 s, then 80 s, then the bound, every period. At 5 s a
+ * crash of a few seconds costs about 20 s over its four waits, and a wait outlasts its provider by under 5 s.
+ */
+export const REEMBED_THOUGHT_PROBE_MS = 5_000;
+/**
+ * How long re-embed backs off after a try at a crashing thought ends at a limit, the first time (ThoughtWaitBackoff;
+ * SMD-4254, the maintainer's decision of 2026-11-18 after review pass 3): 4 minutes, then 8, 16, … at each limit a try
+ * reaches. By time, not periods: a period is capture-driven on a busy brain, about 30 s apart, and a back-off counted
+ * in periods set re-embed down at once in a crash's own aftermath — the periods after a skipped one met the provider
+ * still down from its crash — so a crash of 80 s or more still held the claim passes 40-63% of the time (review pass 3,
+ * run-it). Doubling up to REEMBED_THOUGHT_BACKOFF_MAX_MS. It spares the claim passes, not the provider: a crasher
+ * outlasting the limits is claimed by each period once the provider is back, and crashes it every crash length, as on
+ * main (about 24 times an hour at 150 s a crash, 40 at 90 s). Exported for test-worker-bootstrap.ts's row on the
+ * shipped numbers.
+ */
+export const REEMBED_THOUGHT_BACKOFF_MS = 240_000;
+/**
+ * The longest re-embed backs off after a try's limit (ThoughtWaitBackoff; SMD-4254 review pass 4): the window doubles
+ * from REEMBED_THOUGHT_BACKOFF_MS — 4, 8, 16, 32 min — and is then held at an hour, the hourly rescan's scale, so a
+ * crasher outlasting the limits is tried at most an hour after each try's limit; without it the next try after ten
+ * limits was about 68 hours away. Exported for test-worker-bootstrap.ts's row on the shipped numbers.
+ */
+export const REEMBED_THOUGHT_BACKOFF_MAX_MS = 3_600_000;
+/** The back-off's state on the scheduler's clock (ThoughtWaitBackoff.state): when it ends, and the back-off the next limit a try reaches begins. */
+export type ThoughtWaitBackoffState = { until: number; nextMs: number };
+/**
+ * Re-embed's back-off from waiting out outages that made a thought a suspect (SMD-4254, the maintainer's decisions of
+ * 2026-11-18): a crasher whose crash outlasts the limits cost the cap every period, where main set it down in a poll.
+ * A try — a wait on such an outage met outside a back-off — set down at a limit, the bound or the cap, with no suspect
+ * recorded failed alone in its isolation (`limited`), makes such an outage met before `until`, `windowMs` from then,
+ * set re-embed down at once, as before SMD-4254 (`skipping`): 4 min (REEMBED_THOUGHT_BACKOFF_MS), then 8, 16, 32, then
+ * an hour at each (REEMBED_THOUGHT_BACKOFF_MAX_MS, `maxMs`) — the first such outage met after `until` is waited out once
+ * more, a try, and a try ending at a limit again doubles it, up to the ceiling.
+ * By time, not by periods (review pass 3): see REEMBED_THOUGHT_BACKOFF_MS. Re-embed drained, or a suspect retried alone
+ * recorded failed — the isolation worked, the crashing thought found — resets it (`reset`). For the scheduler's life,
+ * not persisted: a restart tries at once. Pure: the scheduler passes its clock.
+ */
+export class ThoughtWaitBackoff {
+  /** The back-off's end on the caller's clock; null while none has begun since the last reset. */
+  until: number | null = null;
+  /** The back-off the next limit a try reaches begins: `baseMs`, doubled at each, held at `maxMs`. */
+  windowMs: number;
+  constructor(readonly baseMs: number = REEMBED_THOUGHT_BACKOFF_MS, readonly maxMs: number = REEMBED_THOUGHT_BACKOFF_MAX_MS) {
+    this.windowMs = Math.min(baseMs, maxMs);
+  }
+  /** Whether such an outage met at `now` sets re-embed down at once. */
+  skipping(now: number): boolean {
+    return this.until !== null && now < this.until;
+  }
+  /** A try set down at a limit at `now`: back off `windowMs` from now, and double it up to `maxMs`. Within a back-off none begins (false): only a try's limit begins one. */
+  limited(now: number): boolean {
+    if (this.skipping(now)) return false;
+    this.until = now + this.windowMs;
+    this.windowMs = Math.min(this.windowMs * 2, this.maxMs);
+    return true;
+  }
+  /** Re-embed drained, or a suspect retried alone recorded failed: no back-off. */
+  reset(): void {
+    this.until = null;
+    this.windowMs = Math.min(this.baseMs, this.maxMs);
+  }
+  /** The state while it backs off, or has since its last reset — `until` past then, a try due; null otherwise. */
+  state(): ThoughtWaitBackoffState | null {
+    return this.until === null ? null : { until: this.until, nextMs: this.windowMs };
+  }
+}
 /**
  * The time after the newest live write before a period begins or paused
  * passes go on (SMD-3379 PR 1c-3b, 1c-4b): draft 5's 20 s until 1c measures
@@ -540,6 +834,12 @@ const SUBJECTS_ABORTS = 3;
  * judgement hold the model through each pause (SMD-3379 PR 1c-4b, review pass 2).
  */
 const CONSOLIDATE_CAP_WINDOW_MS = 3_600_000;
+/**
+ * How long after extraction's last call the judge model's passes still yield to it (SMD-4495): the writes and the
+ * next claim between two of a worker's thoughts, or two of a thought's windows, take less, so the yield holds across
+ * them.
+ */
+const YIELD_GRACE_MS = 1000;
 /** The followers' own poll for new work, their bare --follow's. */
 const PASS_FOLLOW_S = 15;
 /** How far ahead the stopped thoughts are dated as a period begins (stoppedLast): past any period shorter than that, so every capture made during one is taken first (SMD-3008). */
@@ -550,6 +850,16 @@ const RESTART_EVERY_MS = 60_000;
 const WAKE_SLACK_S = 30;
 /** The longest --poll: the idle wait is at most a minute, the heartbeat's floor, and a poll past it would break that. */
 const MAX_POLL_S = 60;
+/** The priority review's least interval (SMD-3671): its scan reads every pool holding a statement, so not every period. */
+export const PRIORITY_REVIEW_EVERY_MS = 6 * 3600 * 1000;
+/** A failed review is tried again after this, not the whole interval (review pass 1). */
+const PRIORITY_REVIEW_RETRY_MS = 10 * 60 * 1000;
+/** The window pass's rows a call (SMD-2011): ob1_close_windows' own default. */
+const WINDOW_LIMIT = 500;
+/** The window pass's calls a run at most: a backlog past WINDOW_LIMIT × WINDOW_ROUNDS is the next run's. */
+const WINDOW_ROUNDS = 10;
+/** A failed window pass is tried again after this. */
+const WINDOW_RETRY_MS = 10 * 60 * 1000;
 /** A pass's statement_timeout: a statement past it is cancelled (57014), and the pass is held until a restart (N9). 0 is none. */
 const DEFAULT_STATEMENT_TIMEOUT_S = 300;
 /** A pass's work_mem: Postgres's own default, which a server SMD-1499 sizes up would otherwise hand the background passes too. */
@@ -568,10 +878,11 @@ const MAX_MEM_MB = 2_097_151;
 const PASS_STOP_LINE = /^\s*(stopping after the current thought|second signal — exiting now|stopped before the pass began|stopped after \d+ thought\(s\)|stopped at the admit gate|stopped at the subject pool's lock|stopped before pool \S+ was (named|pooled))/;
 
 /**
- * The four passes, in their order: re-embed first, so the vectors consolidation judges neighbours by are current
- * (SMD-2679 PR 4b); the subject sweep last, beside consolidation (SMD-3306 PR 6b-2).
+ * The five passes, in their order: re-embed first, so the vectors consolidation judges neighbours by are current
+ * (SMD-2679 PR 4b), within its share of a period (SMD-4384); the subject sweep beside consolidation (SMD-3306 PR 6b-2),
+ * and re-tag beside them, on extraction's model once extraction has drained (SMD-2298 PR 4b-3).
  */
-const PASSES = ["reembed", "extract", "consolidate", "subjects"] as const;
+const PASSES = ["reembed", "extract", "consolidate", "subjects", "retag"] as const;
 type PassName = (typeof PASSES)[number];
 
 /**
@@ -598,6 +909,8 @@ export interface SleepOptions {
   capture?: number;
   /** N12's bound in seconds (DEFAULT_ABORT_AFTER_S): --abort-after, at or above the stall floor (SMD-3379 PR 1c-4a). */
   abortAfter?: number;
+  /** Each turn's length, in seconds, as re-embed and the claim passes take turns in a period (REEMBED_SHARE_S): --reembed-share, 0 for none (SMD-4384). */
+  reembedShare?: number;
   /**
    * --max-wait, said at the start where given: the order of the slots' hook, which the CLI installs with it and run()
    * does not (SMD-3379 PR 2c-2, review pass 2: nothing showed the value in force).
@@ -636,12 +949,18 @@ export interface SleepOptions {
   rescanMs?: number;
   /** The sweep's thoughts a period in place of sweepOrphans' 500, when a test reaches its limit sooner (SMD-3379 PR 1c-4b). */
   sweepLimit?: number;
+  /** The priority review's least interval in ms in place of PRIORITY_REVIEW_EVERY_MS (six hours), when a test runs it each period (SMD-3671). */
+  priorityReviewEveryMs?: number;
   /** The capture in ms in place of `capture`'s whole seconds, when a test drives it faster. */
   captureMs?: number;
   /** N12's bound in ms in place of `abortAfter`'s whole seconds, when a test drives it faster: at or above the stall floor. */
   abortAfterMs?: number;
   /** The most of consolidation's calls N12 aborts in a period's hour, in place of CONSOLIDATE_ABORTS, when a test reaches the cap sooner. */
   consolidateAborts?: number;
+  /** YIELD_GRACE_MS in place of its default, when a test drives the yield to extraction (SMD-4495). */
+  yieldGraceMs?: number;
+  /** The yield's cap in ms (SMD-4495): the CLI's --max-wait, or a test's, to reach it sooner; `maxWait`'s, else 60 s, unset. */
+  yieldCapMs?: number;
   /** The most of the subject sweep's calls N12 aborts in a period's hour, in place of SUBJECTS_ABORTS, when a test reaches the cap sooner. */
   subjectsAborts?: number;
   /**
@@ -649,6 +968,13 @@ export interface SleepOptions {
    * consolidation — for a test of the other three passes' periods (SMD-3306 PR 6b-2). The CLI runs it.
    */
   subjects?: boolean;
+  /**
+   * False keeps re-tag out of the scheduler — its start's check, its hold, its pool, its turn beside consolidation and
+   * its key on the row — the CLI's --retag off (OB1_SLEEP_RETAG through the coordinator), the maintainer's opt-out
+   * (SMD-2298 PR 4b-3): re-tag is then a hand run's, a follower by hand included, which the scheduler does not refuse
+   * beside it. A test of the other passes' periods passes it too.
+   */
+  retag?: boolean;
   /** Consolidation's judge call limit in seconds, in place of its own JUDGE_TIMEOUT_S, when a test reaches it sooner (review pass 2 of PR 6b-2). */
   consolidateTimeoutS?: number;
   /** The subject sweep's call limit in seconds, in place of its own subjectsTimeoutS, when a test reaches it sooner (review pass 2 of PR 6b-2). */
@@ -657,10 +983,22 @@ export interface SleepOptions {
   wakeSlackMs?: number;
   /** The least time between two whole reads a vector's arrival brings forward, in ms, in place of VECTOR_FLOOR_S, when a test reaches it sooner (SMD-3379 PR 1d). */
   vectorFloorMs?: number;
+  /** Re-embed's share in ms in place of `reembedShare`'s whole seconds, when a test reaches it sooner (SMD-4384). */
+  reembedShareMs?: number;
+  /** How long re-embed is left waiting on an outage that made a thought a suspect, in ms, in place of REEMBED_THOUGHT_WAIT_MS, when a test reaches it sooner (SMD-4254). */
+  reembedThoughtWaitMs?: number;
+  /** How long re-embed may isolate such outages in a period, its waits and the retries between them, in ms, in place of REEMBED_THOUGHT_PERIOD_MS, when a test reaches it sooner (SMD-4254). */
+  reembedThoughtPeriodMs?: number;
+  /** How often re-embed's follower probes on such an outage, in ms, in place of REEMBED_THOUGHT_PROBE_MS, when a test scales it (SMD-4254). */
+  reembedThoughtProbeMs?: number;
+  /** How long re-embed first backs off after a try at such an outage ends at a limit, in ms, in place of REEMBED_THOUGHT_BACKOFF_MS, when a test scales it (SMD-4254 review pass 3). */
+  reembedThoughtBackoffMs?: number;
+  /** The longest re-embed backs off after such a try, in ms, in place of REEMBED_THOUGHT_BACKOFF_MAX_MS, when a test reaches it sooner (SMD-4254 review pass 4). */
+  reembedThoughtBackoffMaxMs?: number;
 }
 
 /** The scheduler's numbers, its flags' or their defaults. */
-type Numbers = { capture: number; abortAfter: number; rescan: number; poll: number; workers: number; statementTimeout: number; workMem: number; maintenanceWorkMem: number };
+type Numbers = { capture: number; abortAfter: number; reembedShare: number; rescan: number; poll: number; workers: number; statementTimeout: number; workMem: number; maintenanceWorkMem: number };
 
 /**
  * The memory settings, alone: what the scheduler's own two connections open
@@ -722,9 +1060,12 @@ export const statementTimedOut = (e: unknown): boolean => (e as { errno?: unknow
  * restart — is no thought this one holds. `unlabelled`, re-embed's alone
  * (reembedBacklog's): of the unpooled, the vectors that carry no model.
  * `later`, the subject sweep's alone: its claims past the bound it is read
- * by, no work (subjectsPool).
+ * by, no work (subjectsPool). `backlogLeft`, extraction's alone, on a read
+ * asked for it and not claims-only: whether any thought backlogCut takes is
+ * pending or in flight, or any captured before the period is not yet pooled —
+ * what consolidation's join waits for (SMD-4468).
  */
-type Pool = { pending: number; claimed: number; failed: number; unpooled: number; stalled: number; stalledPending: number; stalledRead: boolean; mine: number; stalledMine: number; unlabelled?: number; later?: number };
+type Pool = { pending: number; claimed: number; failed: number; unpooled: number; stalled: number; stalledPending: number; stalledRead: boolean; mine: number; stalledMine: number; unlabelled?: number; later?: number; backlogLeft?: boolean };
 /** Nothing for the pass to do: no row pending or in flight, and nothing to add. A failed row is the operator's. */
 const drained = (p: Pool): boolean => p.pending + p.claimed + p.unpooled === 0;
 /**
@@ -827,13 +1168,61 @@ async function subjectsPool(sql: SQL, job: string, at: { bound?: string; mineSin
 }
 
 /**
+ * The re-tag pass's pool (SMD-2298 PR 4b-3): its claims under its key by status, and as `unpooled` the backlog its
+ * pool step adds or puts back — db/pass-keys.mjs's RETAG_BACKLOG_AS_KEY_SQL with the key as the target, the backlog a run
+ * recording it finds, which while the key is recorded is the recorded key's, and before a first period records it is
+ * what that period re-tags. The backlog read first: a thought the pass pools between the two reads is counted twice
+ * for a poll rather than nowhere (consolidation's parts' rule). A failed claim is the operator's, as every pass's is.
+ */
+async function retagPool(sql: SQL, job: string): Promise<Pool> {
+  const [b] = (await sql.unsafe(RETAG_BACKLOG_AS_KEY_SQL, [job])) as { unpooled: number; due: number }[];
+  const [c] = (await sql`
+    SELECT count(*) FILTER (WHERE status = 'pending')::int AS pending, count(*) FILTER (WHERE status = 'claimed')::int AS claimed,
+           count(*) FILTER (WHERE status = 'failed')::int AS failed
+      FROM thought_work_claims WHERE work_type = ${job}`) as { pending: number; claimed: number; failed: number }[];
+  return { pending: Number(c.pending), claimed: Number(c.claimed), failed: Number(c.failed), unpooled: Number(b.unpooled) + Number(b.due), stalled: 0, stalledPending: 0, stalledRead: false, mine: 0, stalledMine: 0 };
+}
+
+/**
+ * The thoughts consolidation's join waits for (SMD-4468, the maintainer's choices): captured before the period began
+ * (`since`, the database's clock) and not extracted. 029 pairs a thought only with thoughts captured on an earlier UTC
+ * date, so once these are extracted every neighbour of a thought captured since is, but across 00:00 UTC
+ * (consolidate.ts's exception) and a write dated an earlier day landing after the join, which no read waits for.
+ * A pooled thought that has an entity under extraction's key is extracted whatever its claim says: an edit pools it
+ * again (016), and it keeps its entities until its extraction replaces them — a neighbour meanwhile, board-sync's
+ * re-rendered tickets among them (review pass 3: the period's re-derive sweep runs orphans only, and clears none).
+ * Another key's entities count for nothing: after an extraction model's switch every thought carries the old key's
+ * until re-extracted, and consolidate.ts asks that such a backlog drain first (review pass 4: read by any entity, the
+ * join came at once and judged against the old model's for the whole re-extraction). One whose extraction found no
+ * entity counts. A write during the period dated today — board-sync's observation of the day, dated 00:00 UTC — is no
+ * neighbour of a thought captured since, and holds nothing back (review pass 2): pooled since the start and not dated
+ * ahead (a stopped thought set last, SMD-3008, stays backlog). That window also takes in today's thoughts that
+ * extraction's first pool, or stoppedLast's dating them now again, pools since the start: no one's neighbour either, so
+ * only the join's order beside them moves. One not yet pooled counts by its date alone: on a fresh brain or after a
+ * key's switch every thought is, and a per-row entity test across them cost 30 times main's read at 1M thoughts (review
+ * pass 3).
+ * Over `t`, a thoughts row, and `c`, its claim row under extraction's key.
+ */
+const backlogCut = (sql: SQL, since: string, job: string) =>
+  sql`t.created_at < ${since}::timestamptz AND NOT EXISTS (SELECT 1 FROM thought_entities te WHERE te.thought_id = t.id AND te.extraction_key = ${job})
+      AND NOT ((t.created_at AT TIME ZONE 'UTC')::date = (now() AT TIME ZONE 'UTC')::date AND c.enqueued_at >= ${since}::timestamptz AND c.enqueued_at <= now())`;
+
+/**
  * A pass's pool, read as its own --status reads it: extraction's universe is
  * every thought (enqueue_thoughts adds those with no row under the key);
  * consolidation's is migration 029's consolidation_pool; the subject sweep's,
- * subjectsPool's.
+ * subjectsPool's. Consolidation's `unpooled` also counts the thoughts its
+ * pool step would pool again: for a stale proposal, in either mode, and under
+ * a decide-mode key for a settled part that waits (below). Extraction's with `backlogSince` (ISO text of the
+ * database's clock: a period's start), not claims only, carries
+ * `backlogLeft`: whether a thought captured before the period is still to
+ * extract, backlogCut's exceptions aside (SMD-4468): every neighbour of a
+ * thought captured since, and today's thoughts pooled before the period, so
+ * consolidation does not start beside a long thought of today's.
  */
-async function poolOf(sql: SQL, pass: PassName, job: string, stalledUnder?: string, unread?: (e: Error) => void, claimsOnly = false, mineSince?: Date): Promise<Pool> {
+async function poolOf(sql: SQL, pass: PassName, job: string, stalledUnder?: string, unread?: (e: Error) => void, claimsOnly = false, mineSince?: Date, backlogSince?: string): Promise<Pool> {
   if (pass === "subjects") return subjectsPool(sql, job, { mineSince });
+  if (pass === "retag") return retagPool(sql, job);
   // Re-embed's is its own backlog read (reembed.ts): the rows pending or in
   // flight, and what a first pool would add — the thoughts not at the model,
   // and the finished rows whose thought has moved (SMD-2679 PR 4b).
@@ -847,6 +1236,28 @@ async function poolOf(sql: SQL, pass: PassName, job: string, stalledUnder?: stri
   // process's worker id: a container restarted in place keeps its hostname and
   // pid, and its last run's lease lives on for its TTL (post-merge review).
   const since = mineSince === undefined ? sql`'-infinity'::timestamptz` : sql`${mineSince}::timestamptz`;
+  // Decide mode's settled parts (SMD-4446 PR 2b-2, review pass 1): the thoughts the pass's pool step would pool
+  // again for a part that waits are consolidation's work, with no claim row to show it until that step has run.
+  // They are counted with the thoughts not yet in the pool, so a period begins for them, and none ends before the
+  // pass has pooled them (unread, no period began for one on an idle brain, and a period could end between the
+  // pass's start and its first pool step). Read BEFORE the claims: a thought the pass pools between the two reads
+  // is then counted twice for a poll, where the other order counted it nowhere and the pool read drained. So is
+  // a thought with no claim under the key yet that holds such a part, by this read and by the pool's, until the
+  // pass has pooled it: the number said is one high for it, and the period begins all the same. A judge-mode pass
+  // pools nothing for a part, so its key reads none; nor does a claims-only read.
+  //
+  // So are the thoughts it would pool again for a stale proposal (SMD-4446 PR 4, review pass 1), in either mode:
+  // a request (175) queues no claim for the proposal it sets stale, and one a rebuild requeued under another judge's
+  // key has none under this one. Unread, an idle brain read drained with such a proposal waiting, and no period
+  // began for it. The pass's own read (staleToPoolSql), a judge-mode pass that reads the parts leaving the pairs
+  // it leaves. One count over both reads, a thought that is in each counted once.
+  let forParts = 0;
+  if (pass === "consolidate" && !claimsOnly) {
+    const [store] = (await sql.unsafe(PARTS_STORE_SQL)) as PartsStoreRow[];
+    const reads = Boolean(store.has) && Boolean(store.reads), decide = isDecideKey(job);
+    const again = [`SELECT id FROM (${staleToPoolSql(!decide && reads)}) s`, ...(decide && reads ? [`SELECT id FROM (${partsToPoolSql()}) w`] : [])];
+    forParts = Number(((await sql.unsafe(`SELECT count(*)::int AS n FROM (${again.join(" UNION ")}) x`, [job])) as { n: number }[])[0].n);
+  }
   // One statement, so one snapshot: read apart, a claim made between the two
   // reads counted neither claimed nor unpooled, and a pool just being claimed
   // read drained — extraction resumed 14 ms after consolidation joined, before
@@ -854,19 +1265,32 @@ async function poolOf(sql: SQL, pass: PassName, job: string, stalledUnder?: stri
   // `claimsOnly` skips the thoughts not yet in the pool, a scan of every
   // thought for extraction: read every poll while consolidation waits on its
   // provider, where the capture trigger keeps it near nought (SMD-3008).
+  // The backlog (SMD-4468) in the same statement: its unpooled from the same
+  // scan, by date alone, and its claims an EXISTS over those pending or in
+  // flight, which stops at the first — the join reads only whether any is left
+  // (review pass 3: counted, a 10M backlog's read took seconds a poll). Not on a
+  // claims-only read, which no join reads, kept cheap (review pass 1).
+  const bounded = pass === "extract" && backlogSince !== undefined && !claimsOnly;
+  const before = bounded ? sql`t.created_at < ${backlogSince}::timestamptz` : sql`false`;
   const unpooled = claimsOnly
-    ? sql`SELECT 0`
+    ? sql`SELECT 0 AS n, 0 AS bn`
     : pass === "extract"
-    ? sql`SELECT count(*)::int FROM thoughts t WHERE NOT EXISTS (SELECT 1 FROM thought_work_claims c WHERE c.thought_id = t.id AND c.work_type = ${job})`
-    : sql`SELECT count(*)::int FROM consolidation_pool(${job})`;
+    ? sql`SELECT count(*)::int AS n, count(*) FILTER (WHERE ${before})::int AS bn FROM thoughts t WHERE NOT EXISTS (SELECT 1 FROM thought_work_claims c WHERE c.thought_id = t.id AND c.work_type = ${job})`
+    : sql`SELECT count(*)::int AS n, 0 AS bn FROM consolidation_pool(${job})`;
+  const backlogClaims = bounded
+    ? sql`SELECT EXISTS (SELECT 1 FROM thought_work_claims c JOIN thoughts t ON t.id = c.thought_id
+                          WHERE c.work_type = ${job} AND c.status IN ('pending', 'claimed') AND ${backlogCut(sql, backlogSince, job)}) AS bl`
+    : sql`SELECT false AS bl`;
   const [by] = (await sql`
+    WITH u AS (${unpooled}), b AS (${backlogClaims})
     SELECT count(*) FILTER (WHERE status = 'pending')::int AS pending, count(*) FILTER (WHERE status = 'claimed')::int AS claimed,
-           count(*) FILTER (WHERE status = 'failed')::int AS failed, (${unpooled}) AS n,
-           count(*) FILTER (WHERE status = 'claimed' AND starts_with(worker_id, ${MINE}) AND claimed_at >= ${since})::int AS mine
-      FROM thought_work_claims WHERE work_type = ${job}`) as { pending: number; claimed: number; failed: number; n: number; mine: number }[];
+           count(*) FILTER (WHERE status = 'failed')::int AS failed, (SELECT n FROM u) AS n, (SELECT bn FROM u) AS bn,
+           count(*) FILTER (WHERE status = 'claimed' AND starts_with(worker_id, ${MINE}) AND claimed_at >= ${since})::int AS mine,
+           (SELECT bl FROM b) AS bl
+      FROM thought_work_claims WHERE work_type = ${job}`) as { pending: number; claimed: number; failed: number; n: number; bn: number; mine: number; bl: boolean }[];
   // Read only where the start found 093's table readable (stalledUnder, the
   // windowing). One gone or refused since reads none stalled, said by the
-  // caller, so the scheduler joins once extraction drains rather than ends
+  // caller, so the scheduler joins once the backlog is extracted rather than ends
   // (review pass 2: the read ran inside reading(), which rethrows it).
   let s = 0, sp = 0, sm = 0, read = false;
   if (pass === "extract" && stalledUnder !== undefined) {
@@ -884,7 +1308,8 @@ async function poolOf(sql: SQL, pass: PassName, job: string, stalledUnder?: stri
       unread?.(e as Error);
     }
   }
-  return { pending: Number(by.pending), claimed: Number(by.claimed), failed: Number(by.failed), unpooled: Number(by.n), stalled: Number(s), stalledPending: Number(sp), stalledRead: read, mine: Number(by.mine), stalledMine: Number(sm) };
+  const whole: Pool = { pending: Number(by.pending), claimed: Number(by.claimed), failed: Number(by.failed), unpooled: Number(by.n) + forParts, stalled: Number(s), stalledPending: Number(sp), stalledRead: read, mine: Number(by.mine), stalledMine: Number(sm) };
+  return bounded ? { ...whole, backlogLeft: by.bl === true || Number(by.bn) > 0 } : whole;
 }
 
 /**
@@ -1013,12 +1438,22 @@ export async function vectorCome(sql: SQL, mark: VectorMark, slackS: number): Pr
  * under the read's bound (review pass 2).
  */
 const FOLLOWER_KEY = new RegExp(`^heartbeat:(extract|consolidate|reembed):${NAME_CHARS}{1,120}$`);
+/**
+ * …and a re-tag follower's beside them, where the scheduler runs re-tag (SMD-2298 PR 4b-3): one by hand does not yield
+ * to a live call either — held (key) too, which lifts at any idle poll, both then running (review pass 6); the hold's
+ * own way out is a one-shot run, which writes no heartbeat. Where the scheduler runs no re-tag — --retag off, or a metadata model's name no row carries
+ * (review pass 1: refused beside one, where preflight reads its row with no retagJob and starts it) — it is no follower
+ * beside the scheduler but re-tag's runner, the pass a hand run's, and is not counted.
+ */
+const FOLLOWER_KEY_RETAG = new RegExp(`^heartbeat:(extract|consolidate|reembed|retag):${NAME_CHARS}{1,120}$`);
+/** A follower run by hand — no compose service runs a re-embed or re-tag follower — whose stop ends its row at once. */
+const HAND_KEY = /^heartbeat:(reembed|retag):/;
 
-/** The claim followers stamping outside this scheduler, fresh as brain-info.ts reads a heartbeat: they do not yield to a live call. Newest first, so stale rows never hide a fresh one past the bound. */
-async function followersOutside(sql: SQL): Promise<string[]> {
+/** The claim followers stamping outside this scheduler, fresh as brain-info.ts reads a heartbeat: they do not yield to a live call. Newest first, so stale rows never hide a fresh one past the bound. A re-tag follower's counted only where the scheduler runs re-tag (`retag`, its RETAG_OK). */
+async function followersOutside(sql: SQL, retag: boolean): Promise<string[]> {
   const rows = (await sql`
     SELECT key, value, extract(epoch FROM now() - updated_at)::float8 AS age_s FROM ob1_config
-     WHERE key ~ ${FOLLOWER_KEY.source} ORDER BY updated_at DESC LIMIT 20`) as { key: string; value: string; age_s: number }[];
+     WHERE key ~ ${(retag ? FOLLOWER_KEY_RETAG : FOLLOWER_KEY).source} ORDER BY updated_at DESC LIMIT 20`) as { key: string; value: string; age_s: number }[];
   return rows.filter((r) => {
     try {
       const v = JSON.parse(r.value) as { every_s?: number; ended?: boolean };
@@ -1057,12 +1492,22 @@ async function lastSlept(sql: SQL): Promise<SleepMark | null> {
  * are FOLLOWER_KEY's alphabet, so the DELETE it prints is safe to paste.
  */
 function outsideLine(outside: string[], dryRun: boolean): string {
-  // A re-embed follower is a hand run — no compose service runs one — whose stop ends its row at once (review pass 1).
-  const hand = outside.filter((k) => k.startsWith("heartbeat:reembed:"));
-  const handFix = "a reembed.ts --follow run by hand: stop it (Ctrl-C, or its container) — its row ends as it stops — and start sleep again";
+  // A re-embed follower is a hand run — no compose service runs one — whose stop ends its row at once (review pass 1);
+  // and a re-tag follower, once the scheduler runs re-tag (SMD-2298 PR 4b-3).
+  const hand = outside.filter((k) => HAND_KEY.test(k));
+  const retags = hand.filter((k) => k.startsWith("heartbeat:retag:")).length;
+  const scripts = retags === 0 ? "reembed.ts" : retags === hand.length ? "retag.ts" : "reembed.ts or retag.ts";
+  const handFix = `a ${scripts} --follow run by hand: stop it (Ctrl-C, or its container) — its row ends as it stops — and start sleep again`;
   // Hand runs alone: the followers' remedy names containers that are not running (review pass 2).
   if (hand.length === outside.length) {
-    return `  ${dryRun ? "a re-embed follower running outside sleep, which does not yield to a live call" : "refused: a re-embed follower is running outside sleep, and it does not yield to a live call"}: ${hand.join(", ")} — ${handFix}`;
+    // More than one in the plural (review pass 5).
+    if (hand.length > 1) {
+      const whoAll = retags === 0 ? "re-embed followers" : retags === hand.length ? "re-tag followers" : "re-embed and re-tag followers";
+      const fixAll = `${scripts} --follow runs by hand: stop them (Ctrl-C, or their containers) — each row ends as its run stops — and start sleep again`;
+      return `  ${dryRun ? `${whoAll} running outside sleep, which do not yield to a live call` : `refused: ${whoAll} are running outside sleep, and they do not yield to a live call`}: ${hand.join(", ")} — ${fixAll}`;
+    }
+    const who = retags === 0 ? "a re-embed follower" : "a re-tag follower";
+    return `  ${dryRun ? `${who} running outside sleep, which does not yield to a live call` : `refused: ${who} is running outside sleep, and it does not yield to a live call`}: ${hand.join(", ")} — ${handFix}`;
   }
   const handWords = hand.length ? `. ${hand.join(", ")} is ${handFix}` : "";
   return `${outsideLineOf(outside, dryRun)}${handWords}`;
@@ -1082,7 +1527,8 @@ const ago = (now: Date, t: Date | null): string => (t ? `${Math.max(0, Math.roun
  * refusal).
  */
 function refusedLine(pass: PassName, kind: StartRefusal | undefined, ends: string): string {
-  // The other kinds' own words name their fix; preflight's row gives every kind's (db/config.mjs, SMD-2752).
+  // The other kinds' own words name their fix; preflight's row gives every
+  // kind's (db/pass-remedies.mjs, SMD-2752).
   const remedy = kind === "key" || kind === "identity" ? `; ${startRefusalRemedy(kind)}` : "";
   return `  ${pass}'s start is refused${kind ? ` (${kind})` : ""} — ${ends}: fix what it names, then start the service again${remedy}`;
 }
@@ -1111,11 +1557,7 @@ export function dumpDirProblem(dir: string): string | null {
 
 /** The scheduler's numbers from its options, or the refusal of the first that breaks its flag's rule. */
 function numbers(opts: SleepOptions): Numbers | string {
-  const read = (flag: string, v: number | null | undefined, absent: number, rule: { min: number; max?: number }): number | string => {
-    if (v == null) return absent;
-    const problem = numberProblem(flag, v, rule);
-    return problem === null ? v : `${problem}\n${flagList(FLAGS, HINTS)}`;
-  };
+  const read = optionReader(FLAGS, HINTS);
   // A caller's options from before v2.0.0 (SMD-3379 PR 1c-4b): refused with what replaced them.
   for (const [k, words] of Object.entries(REMOVED_FLAGS)) if ((opts as Record<string, unknown>)[k] != null) return `${words}\n${flagList(FLAGS, HINTS)}`;
   const capture = read("--capture", opts.capture, DEFAULT_CAPTURE_S, { min: 1, max: 86_400 });
@@ -1123,6 +1565,8 @@ function numbers(opts: SleepOptions): Numbers | string {
   // At or above the stall floor: below it an abort is a short stop, and a stalled thought never stalls.
   const abortAfter = read("--abort-after", opts.abortAfter, DEFAULT_ABORT_AFTER_S, { min: STALL_FLOOR_MS / 1000, max: 86_400 });
   if (typeof abortAfter === "string") return abortAfter;
+  const reembedShare = read("--reembed-share", opts.reembedShare, REEMBED_SHARE_S, { min: 0, max: 86_400 });
+  if (typeof reembedShare === "string") return reembedShare;
   const rescan = read("--rescan", opts.rescan, DEFAULT_RESCAN_S, { min: 60, max: 86_400 });
   if (typeof rescan === "string") return rescan;
   const poll = read("--poll", opts.poll, DEFAULT_POLL_S, { min: 1, max: MAX_POLL_S });
@@ -1135,7 +1579,7 @@ function numbers(opts: SleepOptions): Numbers | string {
   if (typeof workMem === "string") return workMem;
   const maintenanceWorkMem = read("--maintenance-work-mem", opts.maintenanceWorkMem, DEFAULT_MAINTENANCE_WORK_MEM_MB, { min: 1, max: MAX_MEM_MB });
   if (typeof maintenanceWorkMem === "string") return maintenanceWorkMem;
-  return { capture, abortAfter, rescan, poll, workers, statementTimeout, workMem, maintenanceWorkMem };
+  return { capture, abortAfter, reembedShare, rescan, poll, workers, statementTimeout, workMem, maintenanceWorkMem };
 }
 
 /**
@@ -1164,10 +1608,13 @@ export async function run(opts: SleepOptions): Promise<number> {
   // --follow at all. The rule the flags' numbers keep (SMD-3048).
   const followProblem = opts.passFollowS === undefined ? null : numberProblem("passFollowS", opts.passFollowS, { min: 1 });
   if (followProblem !== null) throw new RangeError(followProblem);
-  for (const [name, v] of [["pollMs", opts.pollMs], ["captureMs", opts.captureMs], ["rescanMs", opts.rescanMs], ["sweepLimit", opts.sweepLimit]] as const) {
+  for (const [name, v] of [["pollMs", opts.pollMs], ["captureMs", opts.captureMs], ["rescanMs", opts.rescanMs], ["sweepLimit", opts.sweepLimit], ["reembedThoughtWaitMs", opts.reembedThoughtWaitMs], ["reembedThoughtPeriodMs", opts.reembedThoughtPeriodMs], ["reembedThoughtProbeMs", opts.reembedThoughtProbeMs], ["reembedThoughtBackoffMs", opts.reembedThoughtBackoffMs], ["reembedThoughtBackoffMaxMs", opts.reembedThoughtBackoffMaxMs]] as const) {
     const problem = v === undefined ? null : numberProblem(name, v, { min: 1 });
     if (problem !== null) throw new RangeError(problem);
   }
+  // The tests' share in ms, 0 for none, as --reembed-share's seconds (SMD-4384 review pass 3).
+  const shareProblem = opts.reembedShareMs === undefined ? null : numberProblem("reembedShareMs", opts.reembedShareMs, { min: 0 });
+  if (shareProblem !== null) throw new RangeError(shareProblem);
   // N12's bound at or above the stall floor: below it an abort is a short stop, and a stalled thought never stalls (SMD-3379 PR 1c-3b).
   const abortProblem = opts.abortAfterMs === undefined ? null : numberProblem("abortAfterMs", opts.abortAfterMs, { min: opts.stallFloorMs ?? STALL_FLOOR_MS });
   if (abortProblem !== null) throw new RangeError(abortProblem);
@@ -1217,10 +1664,25 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
   const RESCAN = opts.rescanMs !== undefined ? opts.rescanMs / 1000 : n.rescan;
   /** N12's bound (SMD-3379 PR 1c-3b). */
   const ABORT_AFTER_MS = opts.abortAfterMs ?? n.abortAfter * 1000;
+  /** How long re-embed is left waiting on an outage that made a thought a suspect, a wait and a period's isolation, and how often it probes meanwhile (SMD-4254). */
+  const REEMBED_THOUGHT_WAIT = opts.reembedThoughtWaitMs ?? REEMBED_THOUGHT_WAIT_MS;
+  const REEMBED_THOUGHT_PERIOD = opts.reembedThoughtPeriodMs ?? REEMBED_THOUGHT_PERIOD_MS;
+  const REEMBED_THOUGHT_PROBE = opts.reembedThoughtProbeMs ?? REEMBED_THOUGHT_PROBE_MS;
+  /** Each turn's length, re-embed's alone and the claim passes', in ms; 0 for no share and no turns (SMD-4384). */
+  const REEMBED_SHARE = opts.reembedShareMs ?? n.reembedShare * 1000;
+  /**
+   * The least a side runs its turn before it hands over caught up, in ms (SMD-4384 review pass 2, the maintainer's
+   * choice): the followers' own poll for new work (--follow's interval), so a side that has pooled and worked what
+   * there was hands over at its next pooling at the soonest, not every poll. Also how often the pools a turn's end
+   * reads whole — scans — are read again.
+   */
+  const TURN_FLOOR = (opts.passFollowS ?? PASS_FOLLOW_S) * 1000;
   /** N12's caps a period's hour, by pass: consolidation's and the subject sweep's (SMD-3306 PR 6b-2). */
   const ABORT_CAPS: Partial<Record<PassName, number>> = { consolidate: opts.consolidateAborts ?? CONSOLIDATE_ABORTS, subjects: opts.subjectsAborts ?? SUBJECTS_ABORTS };
   /** Whether the subject sweep is one of the passes (SMD-3306 PR 6b-2): a test of the other three keeps it out. */
   const SUBJECTS = opts.subjects !== false;
+  /** Whether re-tag is one of the passes (SMD-2298 PR 4b-3): --retag off keeps it out, the maintainer's opt-out, as a test of the others does. */
+  const RETAG = opts.retag !== false;
   /** How far before a read the next reads back (WAKE_SLACK_S). */
   const WAKE_SLACK = opts.wakeSlackMs !== undefined ? opts.wakeSlackMs / 1000 : WAKE_SLACK_S;
   /** The least time between two whole reads a vector brings forward, in ms (PR 1d). */
@@ -1232,16 +1694,179 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
    * period holds none.
    */
   let gate = liveGate();
+  /**
+   * The claim passes' second gate (SMD-4384 review pass 2): closed while re-embed has its turn mid-period, so they wait
+   * between thoughts, windows and pairs as at a live write's pause — holding no claim between thoughts, their calls in
+   * hand run out under a running pass's rules, consolidation joined and the subject sweep kept — where the first cut of
+   * the turns ended the period, soft-stopping them with calls in hand. One a period, as `gate` is. Re-embed is not
+   * held by it.
+   */
+  let turnGate = liveGate();
+  /**
+   * The judge model's passes' third gate (SMD-4495), consolidation's and a model subject sweep's: under YIELD_WHY's
+   * rule, from the start of either in a period to its end, closed while an extraction call is asked for or running,
+   * or ended under YIELD_GRACE ago. A stretch of extraction's calls closes it for YIELD_CAP at most, then opens it for a
+   * turn of YIELD_GRACE before it closes again — a thought stalled on long calls, or captures extraction never catches
+   * up with, holds neither pass for good, as --max-wait holds no call. One a period, as the others are; open, and
+   * nothing watched, outside a yield.
+   */
+  let yieldGate = liveGate();
+  /** The yield's unwatch and timers, while it lasts. */
+  let yieldStop: (() => void) | null = null;
+  /**
+   * The yield begins, as consolidation or a model sweep starts in a period: the gate follows extraction's calls in this
+   * process, the period's line said as it first closes. A stretch is extraction's calls with less than YIELD_GRACE
+   * between them; one that reaches YIELD_CAP opens the gate for a turn of YIELD_GRACE, the passes waiting at it let
+   * through, and closes it again while extraction's calls go on, its cap counted afresh (review pass 1: open until the
+   * count reached 0, the gate stayed open for the rest of the period under two extraction workers, whose calls seldom
+   * all end).
+   */
+  const startYield = () => {
+    if (YIELD_WHY === null || yieldStop !== null) return;
+    yieldStop = yieldTo(yieldGate, ["extract"], `  ${RETAG_OK ? "consolidation, a model subject sweep and re-tag" : "consolidation and a model subject sweep"} now yield to extraction's calls, for the rest of the period`);
+  };
+  /**
+   * `g` follows `passes`' calls in this process, `line` said as it first closes: shut while any of them is asked for or
+   * running, and YIELD_GRACE after the last ends; a stretch of their calls with less than YIELD_GRACE between them that
+   * reaches YIELD_CAP opens it for a turn of YIELD_GRACE, and it closes again while their calls go on, its cap counted
+   * afresh (SMD-4495's yield, and re-tag's wait on the judge model's calls, SMD-2298 PR 4b-3). Returns the unwatch, which
+   * leaves `g` open.
+   */
+  const yieldTo = (g: ReturnType<typeof liveGate>, passes: readonly string[], line: string): (() => void) => {
+    let grace: ReturnType<typeof setTimeout> | undefined;
+    let cap: ReturnType<typeof setTimeout> | undefined;
+    /** The waiting passes' turn past a cap, while it runs. */
+    let turn: ReturnType<typeof setTimeout> | undefined;
+    /** Each watched pass's calls in flight, as last told. */
+    const told = new Map<string, number>();
+    const inFlight = (): number => [...told.values()].reduce((a, b) => a + b, 0);
+    let said = false;
+    const hold = () => {
+      g.close();
+      cap = setTimeout(() => {
+        g.open();
+        turn = setTimeout(() => {
+          turn = undefined;
+          if (inFlight() > 0) hold();
+        }, YIELD_GRACE);
+      }, YIELD_CAP);
+    };
+    const unwatch = passes.map((pass) => watchPassCalls(pass, (calls) => {
+      told.set(pass, calls);
+      clearTimeout(grace);
+      if (inFlight() > 0) {
+        if (g.closed || turn !== undefined) return;
+        if (!said) {
+          said = true;
+          out(line);
+        }
+        hold();
+      } else if (g.closed) {
+        grace = setTimeout(() => { clearTimeout(cap); g.open(); }, YIELD_GRACE);
+      }
+    }));
+    return () => { for (const u of unwatch) u(); clearTimeout(grace); clearTimeout(cap); clearTimeout(turn); g.open(); };
+  };
+  /**
+   * Re-tag's fourth gate (SMD-2298 PR 4b-3, the maintainer's choice of 2026-11-27, measured in test-live [38t]): where
+   * the judge's model is not extraction's on one local model server (TWO_MODELS), re-tag, on extraction's model, waits
+   * between calls while a judge call — consolidation's, or a model subject sweep's — is asked for or running, as the
+   * judge's passes wait on extraction's: each turn between the two can load the other model. From re-tag's start in a
+   * period to its end; open, and nothing watched, outside it.
+   */
+  let judgeGate = liveGate();
+  let judgeStop: (() => void) | null = null;
+  const startJudgeWait = () => {
+    if (!TWO_MODELS || judgeStop !== null) return;
+    judgeStop = yieldTo(judgeGate, ["consolidate", "subjects"], "  re-tag now waits on the judge model's calls, for the rest of the period");
+  };
+  /** The yield ends, and re-tag's wait on the judge's calls: their gates open, nothing watched. */
+  const endYield = () => {
+    yieldStop?.();
+    yieldStop = null;
+    judgeStop?.();
+    judgeStop = null;
+  };
+  /**
+   * The claim passes' admit: the live gate, then the turn gate, asked again while the live gate closed meanwhile.
+   * Open, an ask settled at once, as liveGate's is, so `admitted` reads it open. `closedSince` either's: a closure of
+   * either moves a thought's stall clock and has its claim read again.
+   */
+  const claimAdmit: Admit = Object.assign((signal: AbortSignal): Promise<void> => {
+    if (!gate.closed && !turnGate.closed) return Promise.resolve();
+    return (async () => {
+      for (;;) {
+        await gate.admit(signal);
+        await turnGate.admit(signal);
+        if (!gate.closed) return;
+      }
+    })();
+  }, { closedSince: (t: number) => (gate.admit.closedSince?.(t) ?? false) || (turnGate.admit.closedSince?.(t) ?? false) });
+  /**
+   * The judge model's passes' admit, consolidation's and a model subject sweep's: the claim passes', then the yield
+   * (SMD-4495), asked again while either closed meanwhile. A yield's closure has the claim in hand read again before
+   * the next call, as a pause's does: two short reads a pair (review pass 1).
+   */
+  const judgeAdmit: Admit = Object.assign((signal: AbortSignal): Promise<void> => {
+    if (!gate.closed && !turnGate.closed && !yieldGate.closed) return Promise.resolve();
+    return (async () => {
+      for (;;) {
+        await claimAdmit(signal);
+        await yieldGate.admit(signal);
+        if (!gate.closed && !turnGate.closed) return;
+      }
+    })();
+  }, { closedSince: (t: number) => (claimAdmit.closedSince?.(t) ?? false) || (yieldGate.admit.closedSince?.(t) ?? false) });
+  /**
+   * Re-tag's admit (SMD-2298 PR 4b-3): the judge's passes', so it yields to extraction as they do, then its wait on the
+   * judge's calls where the two models share a local server, asked again while any closed meanwhile.
+   */
+  const retagAdmit: Admit = Object.assign((signal: AbortSignal): Promise<void> => {
+    if (!gate.closed && !turnGate.closed && !yieldGate.closed && !judgeGate.closed) return Promise.resolve();
+    return (async () => {
+      for (;;) {
+        await judgeAdmit(signal);
+        await judgeGate.admit(signal);
+        if (!gate.closed && !turnGate.closed && !yieldGate.closed) return;
+      }
+    })();
+  }, { closedSince: (t: number) => (judgeAdmit.closedSince?.(t) ?? false) || (judgeGate.admit.closedSince?.(t) ?? false) });
   /** Each pass's session settings, named as the scheduler's own (SCHEDULER_TAG) (SMD-2679). */
   const SESSION: SessionSettings = { ...budgetSession(n), application_name: SCHEDULER_TAG };
   const FOLLOW = opts.follow === true;
   const env = opts.env ?? process.env;
   const cfg = resolveEmbedConfig(env as EmbedEnv);
+  /** The judge's model not extraction's on one local model server, where each turn between the two can load the other (SMD-4495's first clause; re-tag's wait on the judge's calls, SMD-2298 PR 4b-3). */
+  const TWO_MODELS = cfg.chat.local && cfg.judgeModel !== cfg.metadataModel;
+  /**
+   * Why consolidation and a model subject sweep yield to extraction from the start of either to the period's end, or
+   * null where they do not (SMD-4495, the maintainer's rule; re-tag too, SMD-2298 PR 4b-3, on extraction's own model, so
+   * that each of its calls takes no turn of extraction's): the judge's calls and extraction's go to one model server
+   * (cfg.chat.base, both), and where the judge's model is not extraction's, each turn between them can make the server
+   * load the other model — 141 loads in a stub run's 300 s of captures, 18 of 74 extracted by its end — or where
+   * extraction's background share of its model is one slot, each judge call takes extraction's turn. Elsewhere the
+   * judge runs beside extraction, as SMD-4468 made it. The two models only on a local chat endpoint (OB1_CHAT_LOCAL,
+   * OB1_LLM_LOCAL): a hosted provider loads nothing in turn and shares no slot of the brain's (review pass 1).
+   * Extraction's share as this brain counts it (OB1_BACKGROUND_SLOTS, OB1_MODEL_SLOTS): one the server's own setting
+   * does not match, a host Ollama answering one call at a time while the brain counts four, is not seen.
+   */
+  const YIELD_WHY: string | null = TWO_MODELS
+    ? `the judge's model, ${cfg.judgeModel}, is not extraction's, ${cfg.metadataModel}, on one local model server`
+    : shareOf(slotsSettingFrom(env.OB1_BACKGROUND_SLOTS, env.OB1_MODEL_SLOTS), { type: "chat", model: cfg.metadataModel, base: cfg.chat.base, cls: "background", local: cfg.chat.local })?.limit === 1
+      ? `extraction's background share of ${cfg.metadataModel} is one slot`
+      : null;
+  const YIELD_GRACE = opts.yieldGraceMs ?? YIELD_GRACE_MS;
+  /** The longest one stretch of extraction's calls holds the yield's gate shut: --max-wait's, as the slots' order ages a call (SMD-4495). */
+  const YIELD_CAP = opts.yieldCapMs ?? (opts.maxWait ?? DEFAULT_MAX_WAIT_S) * 1000;
   // Consolidation's key is decide mode's when OB1_CONSOLIDATE_DECIDER is set (SMD-3115), the judge's otherwise.
   /** The embedding model and width this stack is configured for, as reembed.ts reads them (config.mjs's embeddingContract). */
   const EMBED = embeddingContract(env);
   // The subject sweep's is its own run's, the judge model's question with OB1_SUBJECT_REASONING as it reads it (SMD-3306 PR 6b-2).
-  const JOBS: Record<PassName, string> = { reembed: reembedKey(EMBED.model, EMBED.dim), extract: extractionKey(cfg.metadataModel), consolidate: consolidatePassKey(cfg), subjects: subjectPoolKey(true, subjectReasoningOn(cfg)) };
+  // Re-tag's, the capture's tag extractor's recipe: the metadata model and this tree's tag prompt version (SMD-2298 PR 4b-3).
+  const JOBS: Record<PassName, string> = {
+    reembed: reembedKey(EMBED.model, EMBED.dim), extract: extractionKey(cfg.metadataModel), consolidate: consolidatePassKey(cfg), subjects: subjectPoolKey(true, subjectReasoningOn(cfg)),
+    retag: retagKey(cfg.metadataModel, METADATA_PROMPT_VERSION),
+  };
   /**
    * The subject sweep's two pools for this stack (SMD-3306 PR 6b-2): the judge model's, which the scheduler names when
    * none is, and the rules', which it follows when an operator names it — its sweep then asks no model, a brain whose
@@ -1261,6 +1886,14 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
   const REEMBED_OK = REEMBED_UNFIT === null;
   /** Its re-embed key on its heartbeat row, where it forms one (review pass 5). */
   const REEMBED_JOB = REEMBED_OK ? JOBS.reembed : undefined;
+  /**
+   * Why this stack's metadata model and tag prompt version form no re-tag key its row carries, or null (SMD-2298 PR
+   * 4b-2's retagKeyUnfit): such a key keeps re-tag out of sleep, said once, as re-embed's does. RETAG_OK: re-tag runs —
+   * not opted out, and its key fit; RETAG_JOB, its key on the row, which preflight reads as the scheduler taking re-tag.
+   */
+  const RETAG_UNFIT = retagKeyUnfit(cfg.metadataModel, METADATA_PROMPT_VERSION);
+  const RETAG_OK = RETAG && RETAG_UNFIT === null;
+  const RETAG_JOB = RETAG_OK ? JOBS.retag : undefined;
   /** --dump-dir: every consolidation verdict, appended to the pass key's own file (SMD-3203). */
   const DUMP = opts.dumpDir === undefined ? undefined : passDumpFile(opts.dumpDir, JOBS.consolidate);
 
@@ -1301,10 +1934,17 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
   if (startedAt === null) { err(STOPPED_EARLY); return 130; }
   out(`  work:   a period begins once a pass has work — a claim pending or in hand, read each poll, or its pools read whole every ${RESCAN} s and once a vector comes — and no live write has landed for ${CAPTURE} s; a live write is one in thought_audit but sync's (actor_kind 'ingested') and the vector mender's (marked background), and a search is none`);
   out(`  pause:  in a period, a live write pauses the passes between thoughts, windows and pairs until ${CAPTURE} s with none, a call in hand past ${ABORT_AFTER_MS / 1000} s aborted meanwhile; the period ends once its pools drain`);
+  if (REEMBED_OK) out(`  share:  ${REEMBED_SHARE > 0 ? `re-embed and the claim passes take turns in a period, ${REEMBED_SHARE / 1000} s each while the other has work — re-embed alone first, the claim passes waiting between thoughts in its turns, either side handing over sooner once caught up, after ${TURN_FLOOR / 1000} s; a pause and re-embed's isolation of an outage not counted` : "re-embed runs alone first in a period until its pool drains (--reembed-share 0)"}`);
   out(`  budget: ${budgetWords({ minutes: 0, statementTimeoutS: n.statementTimeout, workMemMb: n.workMem, maintenanceWorkMemMb: n.maintenanceWorkMem, stops: 0 })}${n.statementTimeout ? " — a statement past it holds its pass until a restart" : ""}`);
   if (opts.maxWait !== undefined) out(`  order:  among this process's calls waiting for a share of a model server's slots, consolidation's go first, and a call queued ${opts.maxWait} s goes first at the next turn, after older ones that go first; not a timeout`);
+  if (YIELD_WHY !== null) out(`  yield:  ${YIELD_WHY}, so from the start of consolidation${RETAG_OK ? ", a model subject sweep or re-tag" : " or a model subject sweep"} in a period to its end, they wait between calls while an extraction call is asked for or running and for ${YIELD_GRACE / 1000} s after, ${YIELD_CAP / 1000} s at most in one stretch of extraction's calls (less than ${YIELD_GRACE / 1000} s apart), then go on for ${YIELD_GRACE / 1000} s before waiting again; a call already in hand runs on${opts.maxWait !== undefined ? ", and the order above ranks only calls queued" : ""}`);
+  // Re-tag's wait on the judge's calls (SMD-2298 PR 4b-3), measured on test-live [38t]'s stub; and why it does not run.
+  if (TWO_MODELS && RETAG_OK) out(`  retag:  the judge's model, ${cfg.judgeModel}, is not re-tag's, ${cfg.metadataModel}, on one local model server, so from re-tag's start in a period to its end it waits between calls while a judge call — consolidation's or a model subject sweep's — is asked for or running and for ${YIELD_GRACE / 1000} s after, ${YIELD_CAP / 1000} s at most in one stretch of them, then goes on for ${YIELD_GRACE / 1000} s before waiting again`);
+  if (!RETAG) out("  retag:  off (--retag off, OB1_SLEEP_RETAG=off) — the periods re-tag nothing, and a re-tag follower run by hand is no follower beside the scheduler: re-tag is a hand run's (bun db/retag.ts)");
+  // The name not printed, as re-embed's: what makes it unfit may be a character a log should not carry either.
+  else if (RETAG_UNFIT !== null) err(`  re-tag: ${RETAG_UNFIT === "model" ? "OB1_METADATA_MODEL is no model name this scheduler's row can carry (ASCII letters, digits and . _ : @ / + -, the name and the prompt version at most 120 characters as <name>@p<version>)" : `this tree's tag prompt version (${METADATA_PROMPT_VERSION}) is no whole number below 10^9`} — re-tag does not run in sleep; run bun db/retag.ts by hand, without --follow, when it has work, as preflight's retag pass row says`);
   if (DUMP) out(`  dump:   each consolidation pass appends every verdict to ${DUMP}`);
-  const outside = await atStart(() => followersOutside(sql));
+  const outside = await atStart(() => followersOutside(sql, RETAG_OK));
   if (outside === null) { err(STOPPED_EARLY); return 130; }
   // Followers outside the scheduler do not yield to a live call, so a period
   // beside them would not pause for one: a run refuses (2) rather than start
@@ -1336,7 +1976,7 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
    */
   const endAtStart = async (refused?: StartRefusal): Promise<void> => {
     if (!FOLLOW) return;
-    const once = passStamper({ sql, worker: "sleep", intervalS: POLL, minEveryS: opts.minStampEveryS, reembedJob: REEMBED_JOB, onError: (e) => err(`  heartbeat: could not stamp heartbeat:sleep (${e.message})`) });
+    const once = passStamper({ sql, worker: "sleep", intervalS: POLL, minEveryS: opts.minStampEveryS, reembedJob: REEMBED_JOB, retagJob: RETAG_JOB, onError: (e) => err(`  heartbeat: could not stamp heartbeat:sleep (${e.message})`) });
     const last = await lastSlept(sql).catch(() => null);
     if (last) once.slept?.(last);
     // The start refusal that ended it, when a pass's start was the cause:
@@ -1355,7 +1995,8 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
   // past a thought extraction holds only when it can tell one, and the row
   // names the held thoughts only then. Read once, as the query log's state is;
   // a brain before 093, or a role without the extraction group's grant on it,
-  // joins once extraction is drained, as before, and is told so once.
+  // joins once the backlog (backlogCut) is extracted, never past a stalled
+  // thought, and is told so once.
   // With it, whether 101's `cuts` is there to read (SMD-3060) — probed as the
   // held read resolves the table, unqualified: another schema's first on the
   // path lacks it too (review pass 3; board-findings.ts's rule).
@@ -1369,7 +2010,7 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
   const CUTS = progressRead.cuts;
   /** The windowing extraction runs under, which a kept row must match to speak for the thought: set only when the rows are readable. */
   const SIG = progressState === "yes" ? JSON.stringify(windowingFor(cfg)) : undefined;
-  if (progressState !== "yes") err(`  extraction_progress: ${progressState === "missing" ? "no such table (migration 093 not applied)" : "this role cannot read it (the extraction group's grant)"} — consolidation joins only once extraction is drained, and a thought its stops hold back goes unnamed; a running scheduler takes it up once restarted`);
+  if (progressState !== "yes") err(`  extraction_progress: ${progressState === "missing" ? "no such table (migration 093 not applied)" : "this role cannot read it (the extraction group's grant)"} — consolidation joins only once the thoughts captured before the period began are extracted, never past a stalled one, and a thought its stops hold back goes unnamed; a running scheduler takes it up once restarted`);
   // The re-derive sweep's function (063) and this role's EXECUTE on it, read
   // once as the rest are (SMD-2679): without either the periods sweep nothing,
   // said once.
@@ -1379,7 +2020,153 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
   if (sweepRead === null) { err(STOPPED_EARLY); return 130; }
   /** Whether each period runs the re-derive sweep: off for this process once a call is refused its privilege. */
   let sweeps = sweepRead === "yes";
+  // The priority review's scan (142, SMD-3671) and what it takes: EXECUTE on
+  // it and the priority group's write on its findings, read once as the
+  // sweep's is. Without them the periods review nothing, said once.
+  const reviewRead = await atStart(async () => (await sql`
+    SELECT CASE WHEN to_regprocedure('ob1_priority_review(integer, timestamp with time zone)') IS NULL THEN 'missing'
+                WHEN has_function_privilege('ob1_priority_review(integer, timestamp with time zone)', 'EXECUTE')
+                 AND has_table_privilege('priority_findings', 'SELECT') AND has_table_privilege('priority_findings', 'INSERT')
+                 AND has_table_privilege('priority_findings', 'UPDATE') AND has_table_privilege('priority_findings', 'DELETE')
+                 AND has_table_privilege('priority_assertions', 'SELECT')
+                 -- Every table the scan reads (review pass 4: an entity's mentions are the extraction group's).
+                 AND has_table_privilege('thought_audit', 'SELECT') AND has_table_privilege('thought_entities', 'SELECT')
+                 AND has_table_privilege('thought_facets', 'SELECT') AND has_table_privilege('open_items', 'SELECT')
+                 AND has_table_privilege('ob1_ticket_head', 'SELECT')
+                 -- And what effective_priority and the pool read inside it (review pass 6).
+                 AND has_table_privilege('priority_weight_settings', 'SELECT') AND has_table_privilege('thought_sources', 'SELECT')
+                 AND has_table_privilege('thoughts', 'SELECT')
+                 -- The scan's working tables are temporary (review pass 3).
+                 AND has_database_privilege(current_database(), 'TEMP') THEN 'yes' ELSE 'denied' END AS s`)[0].s as "yes" | "missing" | "denied");
+  if (reviewRead === null) { err(STOPPED_EARLY); return 130; }
   if (!sweeps) err(`  re-derive: ${sweepRead === "missing" ? "rebuild_derived is not on this brain (migration 063 not applied)" : "this role cannot execute rebuild_derived (GRANT EXECUTE ON FUNCTION rebuild_derived(uuid, text, boolean, text[], boolean, boolean) TO the role, as the owner)"} — the periods sweep no orphaned lineage row; a running scheduler takes it up once restarted`);
+  /** Whether the periods run the priority review: off for this process once a call is refused its privilege. */
+  // A dry run writes nothing, so it reviews nothing, and says nothing of it (review pass 2: it said the role lacked grants).
+  let reviews = reviewRead === "yes" && !opts.dryRun;
+  if (reviewRead !== "yes" && !opts.dryRun) err(`  priority review: ${reviewRead === "missing" ? "ob1_priority_review is not on this brain (migration 142 not applied)" : "this role lacks what it takes (EXECUTE on ob1_priority_review, the priority group's grant on priority_findings, SELECT on thought_audit, thought_entities, thought_facets, open_items, ob1_ticket_head, priority_weight_settings, thought_sources and thoughts, TEMP on the database)"} — the periods propose no priority finding; a running scheduler takes it up once restarted`);
+  // The window pass's function (179, SMD-2011) and what it takes, read once as the sweep's is: EXECUTE on it, the
+  // queue's rows, and the write it makes (an update event appended and projected). Without them the polls close no
+  // window, said once.
+  const windowRead = await atStart(async () => (await sql`
+    SELECT CASE WHEN to_regprocedure('ob1_close_windows(integer)') IS NULL THEN 'missing'
+                WHEN has_function_privilege('ob1_close_windows(integer)', 'EXECUTE')
+                 AND has_table_privilege('ob1_window_queue', 'SELECT') AND has_table_privilege('ob1_window_queue', 'INSERT')
+                 AND has_table_privilege('ob1_window_queue', 'UPDATE') AND has_table_privilege('ob1_window_queue', 'DELETE')
+                 AND has_table_privilege('thoughts', 'UPDATE')
+                 AND has_table_privilege('thought_audit', 'INSERT') THEN 'yes' ELSE 'denied' END AS s`)[0].s as "yes" | "missing" | "denied");
+  if (windowRead === null) { err(STOPPED_EARLY); return 130; }
+  /** Whether the polls run the window pass: off for this process once a call is refused its privilege. A dry run writes nothing. */
+  let windows = windowRead === "yes" && !opts.dryRun;
+  if (windowRead === "denied" && !opts.dryRun) err("  window pass: this role lacks what it takes (EXECUTE on ob1_close_windows, the worker group's SELECT, INSERT, UPDATE and DELETE on ob1_window_queue, the capture group's UPDATE on thoughts and INSERT on thought_audit; sleep's other steps want every group: cd db && bun migrate.ts --grant <role>) — no supersession closes a window; a running scheduler takes it up once restarted");
+  /** When the window pass last failed, so a failing call is tried again only after WINDOW_RETRY_MS (0: never failed). */
+  let windowFailedAt = 0;
+  /**
+   * The window pass (SMD-2011): ob1_close_windows() over what the queue holds, at each idle poll and at a period's
+   * start, up to WINDOW_ROUNDS calls of WINDOW_LIMIT rows — a pointer set, moved or cleared closes or reopens the
+   * older thought's valid_until here, as an update event of its own. No model, no work claim; its events are marked
+   * background (actor_context.background), so they pause nothing, and carry no key's name (the pass is no key's).
+   * One statement a call on a connection of its own, held to a minute and its locks to half of one; the function
+   * waits on no thought's row (SKIP LOCKED), only on 068's buckets. A courtesy, as the re-derive sweep is: a failure
+   * is said and tried again after WINDOW_RETRY_MS; a call refused its privilege (42501) or a function gone (42883)
+   * ends the pass for this process. It speaks only when it moved a window. An empty queue is read on the scheduler's
+   * own pool first, so an idle poll opens nothing.
+   */
+  const windowPass = async (): Promise<void> => {
+    if (!windows || stopping || (windowFailedAt && Date.now() - windowFailedAt < WINDOW_RETRY_MS)) return;
+    // An empty queue — most polls — costs one read on the scheduler's own pool, not a connection and a write
+    // transaction (review pass 1). A read that fails goes on to the call, which says why.
+    const pending = await sql`SELECT EXISTS (SELECT 1 FROM ob1_window_queue) AS p`.then((r) => Boolean((r as { p: boolean }[])[0]?.p), () => true);
+    if (!pending) return;
+    const client = openSql(url, { max: 1, session: { ...SESSION, statement_timeout: "60s", lock_timeout: "30s" } });
+    const actor = JSON.stringify({ via: "db/sleep.ts", background: "windows" });
+    const sum = { closed: 0, reopened: 0, moved: 0, held: 0, queued: 0 };
+    try {
+      for (let round = 0; round < WINDOW_ROUNDS && !stopping && !onStop.signal.aborted; round++) {
+        const [row] = await client.begin(async (tx) => {
+          await tx`SELECT set_config('ob1.actor', ${actor}, true)`;
+          return tx`SELECT ob1_close_windows(${WINDOW_LIMIT}::int) AS r`;
+        });
+        const r = row.r as { taken: number; closed: number; reopened: number; moved: number; held: number; queued: number };
+        sum.closed += r.closed; sum.reopened += r.reopened; sum.moved += r.moved; sum.held += r.held; sum.queued = r.queued;
+        if (r.taken < WINDOW_LIMIT || r.queued === 0) break;
+      }
+      windowFailedAt = 0;
+      if (sum.closed + sum.reopened + sum.moved > 0) {
+        out(`  [windows] ${sum.closed} closed, ${sum.reopened} reopened, ${sum.moved} moved${sum.held ? `; ${sum.held} held by a writer, queued again` : ""}; ${sum.queued} queued`);
+      }
+    } catch (e) {
+      const code = (e as { errno?: string }).errno;
+      if (code === "42501" || code === "42883") {
+        windows = false;
+        err(`  window pass: ${(e as Error).message} — the window pass stops for this process${code === "42501" ? "; grant the role every group, as sleep's other steps want (cd db && bun migrate.ts --grant <role>), and restart the scheduler" : ""}`);
+      } else {
+        windowFailedAt = Date.now();
+        err(`  window pass: ${(e as Error).message} — tried again in ${WINDOW_RETRY_MS / 60_000} minutes`);
+      }
+    } finally {
+      await client.close().catch(() => {});
+    }
+  };
+  /** When the priority review last ran, or is next due after a failure (0: due now). */
+  let reviewedAt = 0;
+  const REVIEW_EVERY_MS = opts.priorityReviewEveryMs ?? PRIORITY_REVIEW_EVERY_MS;
+  /**
+   * The priority review (SMD-3671): ob1_priority_review()'s scan, at an idle poll and at a period's start, at most once
+   * every REVIEW_EVERY_MS and first at the process's first poll — an idle brain's priorities are the ones that go stale,
+   * so the review waits on no work (review pass 1). A stop cancels it on the server (review pass 2). One statement on a connection of its own, held to a minute and its locks waited half of one: it proposes
+   * findings and changes no priority, so nothing waits on it long. A courtesy, as the re-derive sweep is: a failure is
+   * said and tried again after PRIORITY_REVIEW_RETRY_MS; a call refused its privilege (42501) or a function gone (42883)
+   * ends the reviews for this process.
+   */
+  const priorityReview = async (): Promise<void> => {
+    if (!reviews || stopping || Date.now() - reviewedAt < REVIEW_EVERY_MS) return;
+    const client = openSql(url, { max: 1, session: { ...SESSION, statement_timeout: "60s", lock_timeout: "30s" } });
+    try {
+      // A stop cancels the scan on the server, as the sweep's grace does, rather than waiting out its minute (review
+      // pass 2): its backend read first, on its one connection.
+      const pid = Number((await client`SELECT pg_backend_pid() AS pid`)[0].pid);
+      // A stop while the backend was read starts no scan: a cancel sent before it began would reach an idle backend
+      // and cancel nothing (review pass 4).
+      if (stopping || onStop.signal.aborted) return;
+      const scan = client`SELECT ob1_priority_review() AS r`.then((rows) => ({ rows }), (e: unknown) => ({ e: e as Error }));
+      let onAbort = (): void => {};
+      const stopped = new Promise<"stop">((res) => {
+        onAbort = () => res("stop");
+        if (onStop.signal.aborted) res("stop");
+        else onStop.signal.addEventListener("abort", onAbort, { once: true });
+      });
+      const won = await Promise.race([scan, stopped]).finally(() => onStop.signal.removeEventListener("abort", onAbort));
+      if (won === "stop") {
+        // Cancelled on a connection of the scheduler's own, as the sweep's killer is: a caller's client may lack the
+        // right to signal it (review pass 3).
+        const killer = openSql(url, { max: 1 });
+        await killer`SELECT pg_cancel_backend(${pid})`.catch(() => {});
+        await killer.close().catch(() => {});
+        await scan;
+        return;
+      }
+      if ("e" in won) throw won.e;
+      const r = won.rows[0].r as { found: number; refreshed: number; moot: number; suppressed: number; pending: number };
+      reviewedAt = Date.now();
+      out(`  [priority review] ${r.found} found, ${r.refreshed} still standing, ${r.moot} moot, ${r.suppressed} held back by a decision; ${r.pending} pending`);
+    } catch (e) {
+      const code = (e as { errno?: string }).errno;
+      if (code === "42501" || code === "42883") {
+        reviews = false;
+        err(`  priority review: ${(e as Error).message} — the reviews stop for this process`);
+      } else if (statementTimedOut(e)) {
+        // Past its minute: tried again at the next interval, not every ten minutes (review pass 2: a brain whose scan
+        // always runs long would spend a minute of the database's time every ten, and write nothing).
+        reviewedAt = Date.now();
+        err(`  priority review: the scan ran past its minute and was cancelled — tried again in ${REVIEW_EVERY_MS / 3_600_000} hours`);
+      } else {
+        reviewedAt = Date.now() - REVIEW_EVERY_MS + PRIORITY_REVIEW_RETRY_MS;
+        err(`  priority review: ${(e as Error).message} — tried again in ${PRIORITY_REVIEW_RETRY_MS / 60_000} minutes`);
+      }
+    } finally {
+      await client.close().catch(() => {});
+    }
+  };
 
   /** The embedding model the brain records ("" for none): re-embed never switches it, and a record unlike EMBED's sets the pass aside. */
   const recordedModel = async (): Promise<string> => ((await sql`SELECT value FROM ob1_config WHERE key = 'embedding_model'`)[0]?.value as string | undefined) ?? "";
@@ -1399,13 +2186,38 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
   /**
    * Re-embed set down for this period (review pass 1, the maintainer's
    * choice): refused at its start or mid-pass, its provider not answering —
-   * said, on the row, the claim passes running on; the next period with work
-   * tries it again. Cleared as each period begins — but a statement past its
-   * timeout holds it until a restart (N9).
+   * past REEMBED_THOUGHT_WAIT_MS a wait or REEMBED_THOUGHT_PERIOD_MS of
+   * isolation a period for an outage that made a thought a suspect, or at
+   * once while the back-off runs (SMD-4254) — said, on the
+   * row, the claim passes running on; the next period with work
+   * tries it again, or for an outage, not backing off, the claim passes' whole
+   * turn's end (SMD-4384). Cleared as each period begins, or as that turn's end
+   * tries it again — but a statement past its timeout holds it until a restart
+   * (N9).
    */
   let reembedDown: ReembedDown | null = null;
+  /** Re-embed's back-off from waiting out outages that made a thought a suspect, for the scheduler's life (SMD-4254, review pass 2), by time on the scheduler's clock (review pass 3): ThoughtWaitBackoff. */
+  const reembedBackoff = new ThoughtWaitBackoff(opts.reembedThoughtBackoffMs, opts.reembedThoughtBackoffMaxMs);
+  /** Whether the period in hand set re-embed down at once, backed off: the row's `skipped`, so preflight says "this period" only of one that was (review pass 3). */
+  let reembedSkipped = false;
+  /**
+   * The database's clock at the period's last live read, and the scheduler's then (SMD-4254, review pass 2): an
+   * instant of the scheduler's taken onto the database's clock, as the row's other times are (`paused.since`, `slept`),
+   * so preflight's reading of the mark against the row's stamp holds when the two clocks differ.
+   */
+  let dbClock: { db: number; at: number } | null = null;
+  const onDbClock = (at: number): string => new Date(dbClock === null ? at : dbClock.db + (at - dbClock.at)).toISOString();
+  /** The back-off's mark on the row (brain-info.ts's ReembedBackoff): its end on the database's clock, the back-off the next try's limit begins, and whether this period was set down at once. */
+  /** A span on the row in whole seconds, at least 1: the back-off's and the left wait's marks. */
+  const rowS = (ms: number): number => Math.max(1, Math.round(ms / 1000));
+  const backoffMark = (): ReembedBackoff | null => {
+    const st = reembedBackoff.state();
+    return st === null ? null : { until: onDbClock(st.until), nextS: rowS(st.nextMs), skipped: reembedSkipped };
+  };
   /** Re-embed set down or aside at any point of this period: its pool left, so a one-shot run exits 1 (review pass 3: one taken up mid-sleep exited 0). */
   let reembedLeft = false;
+  /** Re-embed gave way at its share in this period and no read since found its pool drained: its pool left, so a one-shot run exits 1 (SMD-4384). */
+  let shareLeft = false;
   const asideWord = (): SleepAside | null =>
     reembedAside ? { reembed: { kind: "model-switch", recorded: reembedAside.recorded, configured: EMBED.model } } : reembedDown ? { reembed: { kind: reembedDown } } : null;
   /**
@@ -1542,9 +2354,79 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
     return `  the subject sweep set down${when} (${kind}) — ${cause}, a setting mended in deploy/.env reaching it once the coordinator is recreated (up -d coordinator); the other passes run on, and the next period — begun by other work, or a later rescan of its pools — tries it again`;
   };
   /**
+   * Re-tag held, read from the brain (SMD-2298 PR 4b-3, the subject sweep's rule): `key` while ob1_config.retag_key
+   * names a key that is not this stack's (JOBS.retag) — another metadata model's, or another tag prompt version's — for
+   * the scheduler records the key when none is, as a first run does, and never switches one: re-tagging the corpus under
+   * another model is a --switch-key run by hand's to decide (db/retag.ts, PR 3b). Read before the start's check, at each
+   * idle poll, each period's start and as re-tag ends; null while it does not stand. Blank is none, as retag.ts reads it.
+   */
+  let retagHeld: "key" | null = null;
+  /** The key ob1_config recorded at that read, null for none: for the hold's words, and the first period's. */
+  let retagNamed: string | null = null;
+  /**
+   * Re-tag set down for this period (SMD-2298 PR 4b-3, the subject sweep's rule): its start refused, at the scheduler's
+   * check or a period's, by its kind; any other end of its own `failed`, its lines saying why — the provider refusing
+   * the request itself, its shape check's stop among them. Re-armed at the next period's start or a later rescan.
+   */
+  let retagDown: SleepHoldWhy | null = null;
+  /** Re-tag held or set down in this period, or idle in a one-shot run: its pool left, so a one-shot run exits 1, said with why. */
+  let retagLeft = false;
+  let retagLeftWhy = "";
+  /** Whether the period's re-tag was started: once a period, beside consolidation — again only after a stop for a key moved under it whose hold lifted in the period (review pass 5). */
+  let retagStarted = false;
+  /** Whether re-tag may run: one of the passes, its key fit, and neither held, set down nor held by a statement (N9). */
+  const retagRuns = (): boolean => RETAG_OK && retagHeld === null && retagDown === null && !statementHeld.has("retag");
+  /** The passes that start beside consolidation — the subject sweep, re-tag — which a period with extraction and consolidation held still gives their turn. */
+  const laterRuns = (): boolean => subjectsRuns() || retagRuns();
+  const laterTurn = (): string => (subjectsRuns() && retagRuns() ? "the subject sweep's and re-tag's turn" : retagRuns() ? "re-tag's turn" : "the subject sweep's turn");
+  /** The key ob1_config records, and the hold it makes: one read. */
+  const retagHoldNow = async (): Promise<{ held: "key" | null; named: string | null }> => {
+    const [r] = (await sql`SELECT NULLIF(value, '') AS v FROM ob1_config WHERE key = 'retag_key'`) as { v: string | null }[];
+    const named = r?.v ?? null;
+    return { held: named !== null && named !== JOBS.retag ? "key" : null, named };
+  };
+  /**
+   * The key hold in words: both keys, and the ways out — the corpus re-tagged under this stack's key by a --switch-key
+   * run by hand, its dry run counting first, the scheduler's runs taking the rest; or the recorded key kept, its model
+   * set back in deploy/.env, or this run from the tree whose tag prompt is its version.
+   */
+  const retagKeyLine = (named: string): string => {
+    const shown = cleanForDisplay(named);
+    const lead = `  re-tag held (key): ob1_config.retag_key is ${shown}, and this stack tags under ${JOBS.retag} (OB1_METADATA_MODEL, and this tree's tag prompt version ${METADATA_PROMPT_VERSION}) — the scheduler records the key when none is, and never switches one.`;
+    // The ways out, defined once with preflight's sleep row (db/pass-keys.mjs's retagHoldWays, SMD-2298 PR 4b-4).
+    return `${lead} ${retagHoldWays(named, cfg.metadataModel, METADATA_PROMPT_VERSION, shellWord, cleanForDisplay)} Read again at each idle poll, each period's start and while re-tag runs; the other passes run on`;
+  };
+  /**
+   * Re-tag's hold as just read: said when it changes — held, or lifted, the next period with work re-tagging, or
+   * (`inPeriod`) this period once its stopped run ends — and its pool left while it stands; lifted, its pool left no
+   * more unless a set-down stands (review pass 6: a one-shot run whose hold lifted mid-period and whose re-tag drained
+   * exited 1). True when it changed, for the row's next write (sayAside), which each caller makes.
+   */
+  const noteRetagHold = (now: { held: "key" | null; named: string | null }, inPeriod = false): boolean => {
+    const changed = now.held !== retagHeld || (now.held === "key" && now.named !== retagNamed);
+    if (changed && now.held === "key") err(retagKeyLine(now.named as string));
+    else if (changed) out(`  re-tag's hold (key) is lifted: ob1_config.retag_key ${now.named === null ? `names no key now, and re-tag records ${JOBS.retag}` : `is ${JOBS.retag}, this stack's`} — ${inPeriod ? "re-tag starts again in this period once its stopped run ends" : "the next period with work re-tags"}`);
+    if (changed && now.held === null && retagDown === null) retagLeft = false;
+    retagHeld = now.held;
+    retagNamed = now.named;
+    if (now.held !== null) {
+      retagLeft = true;
+      retagLeftWhy = "re-tag is held (key)";
+    }
+    return changed;
+  };
+  /** Re-tag set down, in words: its own lines name the cause; this says what the scheduler does about it. `when`: " for this period", or nothing at the start's check. */
+  const retagDownLine = (kind: SleepHoldWhy, when: string): string => {
+    const cause = kind === "failed" ? "it ended by itself, its lines above saying why"
+      : `its start is refused, its lines above naming the cause${kind === "identity" ? `; ${startRefusalRemedy(kind)}` : ""}`;
+    retagLeftWhy = `re-tag was set down (${kind})`;
+    return `  re-tag set down${when} (${kind}) — ${cause}, a setting mended in deploy/.env reaching it once the coordinator is recreated (up -d coordinator); the other passes run on, and the next period — begun by other work, or a later rescan of its pools — tries it again`;
+  };
+  /**
    * The row's `holds` (SMD-3379 PR 1c-4a, brain-info's SleepHold): re-embed
    * set aside on a model switch, or set down until the next period — neither
-   * with a time — the subject sweep held or set down (SMD-3306 PR 6b-2), and a
+   * with a time — the subject sweep held or set down (SMD-3306 PR 6b-2), re-tag
+   * held or set down (SMD-2298 PR 4b-3), and a
    * claim pass held for its start's retry, one whose refusal names no kind
    * holding nothing. Only a reason brain-info reads, which reads none of a
    * list with one it does not.
@@ -1556,6 +2438,8 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
     if (why) list.push({ pass: "reembed", why, until: null });
     const su = statementHeld.has("subjects") ? null : subjectsHeld ?? subjectsDown;
     if (su) list.push({ pass: "subjects", why: su, until: null });
+    const rt = statementHeld.has("retag") ? null : retagHeld ?? retagDown;
+    if (rt) list.push({ pass: "retag", why: rt, until: null });
     if (retryHold && !list.some((h) => h.pass === retryHold!.pass)) list.push(retryHold);
     return list.filter((h) => (SLEEP_HOLD_WHY as readonly string[]).includes(h.why));
   };
@@ -1578,6 +2462,14 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
     for (const pass of PASSES) {
       if (pass === "reembed" && !REEMBED_OK) continue;
       if (pass === "subjects" && !SUBJECTS) continue;
+      if (pass === "retag" && !RETAG_OK) continue;
+      // Re-tag's (SMD-2298 PR 4b-3): held, the hold alone said, as the subject sweep's key hold is; else its pool as a
+      // period would read it, and a first period's recording of the key said with its cost.
+      const rt = pass === "retag" ? await retagHoldNow() : null;
+      if (rt?.held === "key") {
+        out(retagKeyLine(rt.named as string));
+        continue;
+      }
       // The subject sweep's: the pool the brain names, the rules' or the judge model's, its claims read as an idle
       // poll reads them; held, its pool is no work, and under another pool named its counts are no pool's the
       // scheduler would sweep, so the hold alone is said (SMD-3306 PR 6b-2, review pass 1, walkthrough).
@@ -1591,7 +2483,10 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
       // A claim in hand is another run's here, none the scheduler's: no work, as an idle poll reads it.
       const work = su === null ? !drained(p) : p.pending + p.unpooled > 0;
       if (work && !(pass === "reembed" && switched(recorded)) && !su?.held) hasWork = true;
-      if (su === null) {
+      if (rt !== null) {
+        const first = rt.named === null ? ` — no re-tag key recorded yet: the first period records ${job}${drained(p) ? "" : `, and re-tags these, one call to ${cleanForDisplay(cfg.metadataModel)} a thought`}` : "";
+        out(`  ${pass} (${job}): ${p.claimed} in flight, ${p.pending} pending, ${p.unpooled} behind their tags and not yet in the pool or due again, ${p.failed} failed${drained(p) ? " — drained" : ""}${first}`);
+      } else if (su === null) {
         out(`  ${pass} (${job}): ${p.claimed} in flight, ${p.pending} pending, ${p.unpooled} not yet in the pool, ${p.failed} failed${drained(p) ? " — drained" : joinsPast(p) ? ` — only ${p.stalled} stalled thought(s), which consolidation would join past` : ""}`);
       } else {
         // No pool named is the judge model's pool to come: the rules' is named by hand (review pass 2, mutant: a rules
@@ -1651,7 +2546,7 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
     // and whatever refuses it sets it down for that period rather than ending
     // the scheduler (review pass 1, the maintainer's choice): no probe of the
     // embedding endpoint at the scheduler's start.
-    if (pass === "reembed" || (pass === "subjects" && !SUBJECTS)) continue;
+    if (pass === "reembed" || (pass === "subjects" && !SUBJECTS) || (pass === "retag" && !RETAG_OK)) continue;
     // Written in the callback, which control-flow analysis does not follow:
     // the cast keeps the declared type (SMD-1932's idiom).
     let result = null as StartResult | null;
@@ -1688,6 +2583,31 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
       if (result?.ok && result.provider === "up") begun.add(pass);
       continue;
     }
+    // Re-tag's the same way (SMD-2298 PR 4b-3): its hold read first, no check under it; its check refused or throwing
+    // sets it down alone, the others running on; a key recorded since the read is its hold, read again.
+    if (pass === "retag") {
+      const held = await atStart(retagHoldNow);
+      if (held === null) { err(STOPPED_EARLY); return 130; }
+      noteRetagHold(held);
+      if (retagHeld !== null) continue;
+      const checked = await runRetag(checking).then((code) => ({ code, why: null }), (e: unknown) => ({ code: 1, why: e instanceof Error ? e.message : String(e) }));
+      if (checked.code === 130) return 130;
+      const kind = result && !result.ok ? result.refused : undefined;
+      if (checked.code !== 0 && kind === "key") {
+        const again = await atStart(retagHoldNow);
+        if (again === null) { err(STOPPED_EARLY); return 130; }
+        noteRetagHold(again);
+      }
+      // A key refusal no hold bears out sets it down `failed`, as the sweep's does.
+      if (checked.code !== 0 && retagHeld === null) {
+        if (checked.why !== null) err(`  retag: ${checked.why.split("\n")[0]}`);
+        retagDown = downKind(kind);
+        retagLeft = true;
+        err(retagDownLine(retagDown, ""));
+      }
+      if (result?.ok && result.provider === "up") begun.add(pass);
+      continue;
+    }
     const code = await (pass === "extract" ? runExtract(checking) : runConsolidate(checking)).catch(async (e: unknown) => {
       await endAtStart().catch(() => {});
       throw e;
@@ -1710,12 +2630,13 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
   // ── The heartbeat ────────────────────────────────────────────────────────
   // Only --follow stamps, as only a follower does: one period leaves no row to go stale.
   const stamper: PassStamper = FOLLOW
-    ? passStamper({ sql, worker: "sleep", intervalS: POLL, minEveryS: opts.minStampEveryS, reembedJob: REEMBED_JOB, onError: (e) => seen.migration || err(`  heartbeat: could not stamp heartbeat:sleep (${e.message}) — the scheduler goes on as it was; the row keeps its last word until a stamp lands`) })
+    ? passStamper({ sql, worker: "sleep", intervalS: POLL, minEveryS: opts.minStampEveryS, reembedJob: REEMBED_JOB, retagJob: RETAG_JOB, onError: (e) => seen.migration || err(`  heartbeat: could not stamp heartbeat:sleep (${e.message}) — the scheduler goes on as it was; the row keeps its last word until a stamp lands`) })
     : { key: "", stamp: async () => {}, end: async () => {}, during: (p) => p, alive: async () => {} };
-  /** Re-embed's word and the holds, for the row's next write (SMD-3379 PR 1c-4a: `holds` beside `aside`). */
+  /** Re-embed's word and the holds, for the row's next write (SMD-3379 PR 1c-4a: `holds` beside `aside`), and re-embed's back-off beside them (SMD-4254). */
   const sayAside = (): void => {
     stamper.aside?.(asideWord());
     stamper.holds?.(holdList());
+    stamper.reembedBackoff?.(backoffMark());
   };
   sayAside();
   /** A statement hold's timeout and remedy, in words: with OB1_SLEEP_STATEMENT_TIMEOUT 0 the role's or the database's own timed it out (review pass 1 of PR 1c-4b). */
@@ -1766,7 +2687,7 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
   // No read here: the first idle stamp reads them, as does a period's first poll.
   let saidStalled = false;
   const stalledUnread = (e: Error): void => {
-    if (!saidStalled && !seen.migration) err(`  could not read the stalled thoughts (${e.message}) — consolidation joins only once extraction is drained while it stays unreadable; every poll reads it again`);
+    if (!saidStalled && !seen.migration) err(`  could not read the stalled thoughts (${e.message}) — consolidation joins only once the thoughts captured before the period began are extracted, never past a stalled one, while it stays unreadable; every poll reads it again`);
     saidStalled = true;
   };
   /** The row's end, the held thoughts read first: an operator's hand run since may have finished one. */
@@ -1795,9 +2716,78 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
    * provider rather than that its passes run (SMD-2905).
    */
   const waitingMidPass = new Set<PassName>();
+  /**
+   * Re-embed's clock for its bound and cap (SMD-4254 review pass 3, cold read): the scheduler's, stopped while a
+   * period's gate is closed. A live write's pause holds the isolated drain at the gate, and the claim passes are paused
+   * besides, so the pause is no hold of the isolation's; counted, it used up the cap, and the resume set re-embed down,
+   * the thought pending after one crash and the back-off begun. `gatePaused` the closures' time in all, `gateClosedAt`
+   * the one in hand's start.
+   */
+  let gatePaused = 0;
+  let gateClosedAt: number | null = null;
+  const reembedClock = (now = Date.now()): number => now - gatePaused - (gateClosedAt === null ? 0 : now - gateClosedAt);
+  /** The gate closed: re-embed's clock stops. */
+  const stopReembedClock = (): void => {
+    gateClosedAt ??= Date.now();
+  };
+  /** The gate open, or a period begun: re-embed's clock runs again, the closure's time folded in. */
+  const runReembedClock = (): void => {
+    if (gateClosedAt !== null) gatePaused += Date.now() - gateClosedAt;
+    gateClosedAt = null;
+  };
+  /**
+   * Re-embed's wait mid-pass on an outage that made the thought in hand a
+   * suspect (providerWait's byThought, SMD-4254): when it began on
+   * re-embed's clock (`since`), the period's isolation counted as it began
+   * (`earlier`), and whether the poll has said it leaves it running. The
+   * poll leaves such a wait running up to REEMBED_THOUGHT_WAIT from its
+   * start, and while the period's isolation stays under
+   * REEMBED_THOUGHT_PERIOD, each on re-embed's clock; null while re-embed
+   * waits on no such outage.
+   */
+  let reembedThoughtWait: { since: number; earlier: number; said: boolean } | null = null;
+  /**
+   * Re-embed's isolation in hand (SMD-4254, review pass 2, the maintainer's decision): from its first such wait's
+   * start, on re-embed's clock, through the retries' calls and blame probes between its waits, until the
+   * follower's next drain is not isolated — its suspects settled — or re-embed ends; null while none is.
+   */
+  let reembedIsolation: number | null = null;
+  /**
+   * A suspect of the isolation in hand recorded failed alone (SMD-4254 review pass 3, cold read): its limit then
+   * begins no back-off. The crashing thought found and failed, the outage it leaves (the fourth wait, begun with
+   * `blamed`) passing the cap re-armed the back-off blamedAlone had just reset. Cleared as the isolation ends.
+   */
+  let reembedBlamed = false;
+  /** The period's ended isolations in all, in ms: begun again as each period begins (asleep). */
+  let reembedIsolated = 0;
+  /** The period's isolation at `now` on re-embed's clock, the one in hand counted: what REEMBED_THOUGHT_PERIOD caps. */
+  const isolatedMs = (now = reembedClock()): number => reembedIsolated + (reembedIsolation === null ? 0 : now - reembedIsolation);
+  /** The isolation in hand, if any, ended: its length counted to the period's. */
+  const endIsolation = (): void => {
+    if (reembedIsolation !== null) reembedIsolated += reembedClock() - reembedIsolation;
+    reembedIsolation = null;
+    reembedBlamed = false;
+  };
+  /**
+   * The suspects re-embed's follower handed back at the pool's front in the period in hand (PassStamper.suspectBack;
+   * SMD-4254 review pass 3): moved behind the pool at a set-down at a limit, or backed off (suspectsBehind).
+   */
+  const reembedSuspects = new Set<string>();
+  /**
+   * Re-embed's left wait for the row, or null (SMD-4254): its start on the database's clock — the wall-clock instant as
+   * far back from now as the wait has run on re-embed's clock, so a pause does not count there either — its limits
+   * beside it. Not while the back-off sets such an outage down at once: the poll does not leave it waiting.
+   */
+  const waitMark = (): ReembedThoughtWait | null => {
+    const now = Date.now();
+    if (reembedThoughtWait === null || !waitingMidPass.has("reembed") || reembedBackoff.skipping(now)) return null;
+    return { since: onDbClock(now - (reembedClock(now) - reembedThoughtWait.since)), earlierS: Math.round(reembedThoughtWait.earlier / 1000), boundS: rowS(REEMBED_THOUGHT_WAIT), periodS: rowS(REEMBED_THOUGHT_PERIOD), backoffS: reembedBlamed ? 0 : rowS(reembedBackoff.windowMs) };
+  };
   const sayWaiting = async (outcome?: "ok" | "failed"): Promise<void> => {
     stamper.waiting?.(PASSES.filter((p) => waitingAtStart.has(p)));
     stamper.waitingMidPass?.(PASSES.filter((p) => waitingMidPass.has(p)));
+    // Re-embed left waiting, its limits beside it, for preflight's fix (SMD-4254).
+    stamper.reembedWait?.(waitMark());
     await stamper.alive(outcome);
   };
   /** What a pass stamps goes to the sleep's row: its outcome mid-period, never an end, which is the scheduler's. */
@@ -1819,9 +2809,19 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
       else waitingAtStart.delete(pass);
       await sayWaiting();
     },
-    async providerWait(on) {
+    async providerWait(on, byThought) {
       if (on) waitingMidPass.add(pass);
       else waitingMidPass.delete(pass);
+      // Each wait its own: its start is the bound's, taken as the word comes (SMD-4254). The first of an isolation
+      // begins the isolation's count, which runs on between its waits (review pass 2).
+      if (pass === "reembed") {
+        reembedThoughtWait = null;
+        if (on && byThought === true) {
+          const now = reembedClock();
+          reembedIsolation ??= now;
+          reembedThoughtWait = { since: now, earlier: isolatedMs(now), said: false };
+        }
+      }
       // Re-embed's provider not answering is the provider's state, not a
       // failure (SMD-2679 PR 4b): the failed word its follower stamps as the
       // wait begins goes at once, not at the poll that sets it down, where the
@@ -1829,6 +2829,27 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
       const cleared = on && pass === "reembed" && words.reembed === "failed";
       if (cleared) delete words.reembed;
       await sayWaiting(cleared ? sleepOutcome() : undefined);
+    },
+    // Re-embed's drain not isolated, with no such wait in hand: the isolation's suspects settled — the crashing
+    // thought recorded failed alone, or each re-embedded — so its count ends (SMD-4254, review pass 2).
+    isolating(on) {
+      if (pass !== "reembed" || on || reembedThoughtWait !== null) return;
+      endIsolation();
+    },
+    // A suspect retried alone recorded failed, its own: the isolation worked, and the back-off ends (SMD-4254, review
+    // pass 2, the maintainer's decision); a limit later in this isolation begins none (review pass 3), and the row says
+    // so now, not at its next stamp.
+    blamedAlone() {
+      if (pass !== "reembed") return;
+      reembedBackoff.reset();
+      if (reembedIsolation !== null) reembedBlamed = true;
+      sayAside();
+      void stamper.alive().catch(() => {});
+    },
+    // A suspect handed back at the pool's front: moved behind it if re-embed is set down at a limit or backed off
+    // (SMD-4254 review pass 3).
+    suspectBack(id) {
+      if (pass === "reembed") reembedSuspects.add(id);
     },
   });
 
@@ -1926,6 +2947,18 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
     // pass 2 of PR 1c-4b: a both-held end or a drained-and-held end skipped left one started each period).
     if (statementHeld.has(name)) return { name, done: Promise.resolve(0), settled: true, code: 0, stop: null, abortInHand: null, abort, hushed: true, start: null, timedOut: false };
     const p: Running = { name, done: Promise.resolve(0), settled: false, code: null, stop: null, abortInHand: null, abort, hushed: false, start: null, timedOut: false };
+    // The judge model's passes, consolidation and a model subject sweep (a rules sweep asks no model), yield to
+    // extraction from the start of either to the period's end (SMD-4495), begun before its first call (review pass 1:
+    // begun at the next poll, its first calls went out unheld) — a model sweep's own start too, where a statement holds
+    // consolidation and the sweep has its turn alone (review pass 2).
+    const judgePass = name === "consolidate" || (name === "subjects" && JOBS.subjects !== SUBJECTS_RULES_POOL);
+    if (judgePass) startYield();
+    // Re-tag yields to extraction too, and where the judge's model is another on the one local server waits on the
+    // judge's calls besides, both begun before its first call (SMD-2298 PR 4b-3).
+    if (name === "retag") {
+      startYield();
+      startJudgeWait();
+    }
     // Its banner and its summary's queries are left out: the check said the
     // one at the scheduler's start, and the other is a scan the scheduler
     // would wait for at a period's end (SMD-2752). Its start is reported, so a
@@ -1935,8 +2968,10 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
       banner: false, summary: false, session: SESSION,
       onStart: (r: StartResult) => { p.start = r; },
       onPass: (s: PassStop, a?: InHandAbort) => { p.stop = s; p.abortInHand = a ?? null; begun.add(name); },
-      // The period's gate (SMD-3379 PR 1c-3b): closed while the brain is live.
-      admit: gate.admit,
+      // The period's gate (SMD-3379 PR 1c-3b): closed while the brain is live; the claim passes' turn gate besides,
+      // closed while re-embed has its turn mid-period (SMD-4384 review pass 2); the judge model's passes' yield besides
+      // (SMD-4495).
+      admit: name === "reembed" ? gate.admit : name === "retag" ? retagAdmit : judgePass ? judgeAdmit : claimAdmit,
       writer: tagged(name, () => p.hushed),
     };
     const ended = passEnded;
@@ -1944,7 +2979,10 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
     // and summary read by none of it, under the pool the brain names — the rules' asking no model — its claims bounded
     // by the period's (SMD-3306 PR 6b-2); consolidation its judge calls' limit, read at each call, beside it (review
     // passes 2 and 3).
-    p.done = (name === "reembed" ? runReembed(common) : name === "extract" ? runExtract({ ...common, stallFloorMs: opts.stallFloorMs })
+    // Re-embed's waits on an outage that made a thought a suspect probe on a fixed interval, carrying nothing from the
+    // last wait, so each fits the poll's bound (SMD-4254).
+    p.done = (name === "reembed" ? runReembed({ ...common, thoughtProbeMs: REEMBED_THOUGHT_PROBE }) : name === "extract" ? runExtract({ ...common, stallFloorMs: opts.stallFloorMs })
+      : name === "retag" ? runRetag(common)
       : name === "subjects" ? sweepSubjects({ ...common, model: JOBS.subjects !== SUBJECTS_RULES_POOL, ...(subjectsBound === null ? {} : { claimsBy: subjectsBound }), ...(opts.subjectsTimeoutS === undefined ? {} : { timeout: opts.subjectsTimeoutS }) })
       : runConsolidate({ ...common, ...(opts.consolidateTimeoutS === undefined ? {} : { timeout: opts.consolidateTimeoutS }), timeoutNow: consolidateTimeoutS, ...(DUMP ? { dump: DUMP } : {}) })).then((code) => {
       p.settled = true;
@@ -2021,6 +3059,11 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
       waitingMidPass.clear();
       stamper.waitingMidPass?.([]);
     }
+    if (reembedThoughtWait !== null) {
+      reembedThoughtWait = null;
+      stamper.reembedWait?.(null);
+    }
+    endIsolation();
     const thrown = results.find((r) => r.status === "rejected");
     if (thrown) throw (thrown as PromiseRejectedResult).reason;
   };
@@ -2084,13 +3127,18 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
    */
   let foreign: string[] = [];
   const outsideNow = async (): Promise<boolean> => {
-    const found = await reading(() => followersOutside(sql));
+    const found = await reading(() => followersOutside(sql, RETAG_OK));
     if (found && found.length) foreign = found;
     return foreign.length > 0;
   };
 
   /** When the idle scheduler last read its work whole on the rescan's clock (Date.now()), 0 for never: the rescan counts from it (PR 1c-4b); a read a vector brought forward is not counted (PR 1d). */
   let lastWhole = 0;
+  /**
+   * The next idle poll reads the work whole, once, apart from the rescan's clock: re-embed gave way at its share with
+   * its pool left (SMD-4384), which no claim read sees — `workClaimed` skips re-embed — so it would wait for the rescan.
+   */
+  let wholeNext = false;
   /**
    * Where the last whole read stood on the vectors come (PR 1d), null before
    * the first: an idle poll with one come since reads the work whole, at most
@@ -2125,10 +3173,12 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
    * nor set down — a set-down re-arms at the next period's start, begun by
    * other work, or at the next rescan, so a re-embed refused again does not
    * begin a period every poll; the subject sweep only while it runs, neither
-   * held nor set down, by the same rule (SMD-3306 PR 6b-2).
+   * held nor set down, by the same rule (SMD-3306 PR 6b-2); re-tag only while it runs, by that rule too (SMD-2298 PR
+   * 4b-3) — its claims a rebuild requeues show to each poll, and the rest of its backlog to a whole read.
    */
   const mayBegin = (pass: PassName): boolean =>
-    !statementHeld.has(pass) && (pass !== "reembed" || (REEMBED_OK && reembedAside === null && reembedDown === null)) && (pass !== "subjects" || subjectsRuns());
+    !statementHeld.has(pass) && (pass !== "reembed" || (REEMBED_OK && reembedAside === null && reembedDown === null)) && (pass !== "subjects" || subjectsRuns())
+    && (pass !== "retag" || retagRuns());
   /**
    * The work a period's start would read, whole (PR 1c-4b): each pass's pool
    * — re-embed's backlog, extraction's claims and the thoughts not yet in its
@@ -2217,6 +3267,10 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
     let wholeWork = false;
     for (let first = true; !stopping; first = false) {
       if (await outsideNow()) return null;
+      // The priority review, at most once an interval, whether or not a pass has work (SMD-3671).
+      await priorityReview();
+      // The window pass, every poll: a pointer's window closes while the brain is idle (SMD-2011).
+      await windowPass();
       // A model switch's record put right while idle — a --switch-model run by hand, which writes no audited row —
       // read each poll, as a period reads it: the next read whole takes up re-embed's backlog.
       if (reembedAside !== null) {
@@ -2251,6 +3305,17 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
           if ((was !== null && subjectsHeld === null) || jobWas !== JOBS.subjects) lastWhole = 0;
         }
       }
+      // Re-tag's, the same way (SMD-2298 PR 4b-3): a --switch-key by hand writes no audited row; lifted, the next read
+      // is whole, its backlog showing in no claim row.
+      if (RETAG_OK) {
+        const held = await reading(retagHoldNow);
+        if (held === null) return null;
+        const was = retagHeld;
+        if (noteRetagHold(held)) {
+          sayAside();
+          if (was !== null && retagHeld === null) lastWhole = 0;
+        }
+      }
       const due = Date.now() - lastWhole >= RESCAN * 1000;
       if (due && reembedDown !== null && !statementHeld.has("reembed")) {
         // The rescan re-arms a set-down re-embed — not one a statement holds until a restart (N9).
@@ -2264,6 +3329,11 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
         subjectsDown = null;
         sayAside();
       }
+      // And a set-down re-tag, by the same rule (SMD-2298 PR 4b-3).
+      if (due && lastWhole !== 0 && retagDown !== null) {
+        retagDown = null;
+        sayAside();
+      }
       // A vector come since the last whole read brings the next forward (SMD-3379 PR 1d): what it gives
       // consolidation shows in no claim, and would wait for the rescan. Not read once a whole read found work, which
       // holds until the period, nor while consolidation may begin none, nor within VECTOR_FLOOR_MS of the last read
@@ -2273,7 +3343,8 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
         ? await reading(() => vectorCome(sql, mark, WAKE_SLACK)) : { came: false, mark };
       if (come === null) return null;
       vectorsAt = come.mark;
-      const whole: boolean = due || come.came;
+      const whole: boolean = due || come.came || wholeNext;
+      wholeNext = false;
       // The mark taken before the whole read, so a vector committed during it is read again at the next poll.
       const read: boolean | null = await reading(whole ? async () => {
         const at = await vectorMark(sql, WAKE_SLACK);
@@ -2398,7 +3469,10 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
         if (ended !== null) break;
         // Null only when a stop ended an outage's wait.
         const live = stopping ? null : await reading(() => newestLive(sql, { us: fromUs }));
-        if (live !== null) sleptUntil = live.now.at;
+        if (live !== null) {
+          sleptUntil = live.now.at;
+          dbClock = { db: live.now.at.getTime(), at: Date.now() };
+        }
         const woken = live === null ? null : live.write;
         if (woken !== null) wokeBy = `write at ${woken.at.toISOString()}`;
         why = stopping || live === null ? "stopping" : woken !== null ? "woke" : null;
@@ -2480,7 +3554,8 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
   let sleptUntil = new Date(0);
   /**
    * A work period from `since` (SMD-3379 PR 1c-4b): the re-derive sweep, then re-embed
-   * alone while it has work, then extraction alone until its pool drains,
+   * alone while it has work, for its share at most, re-embed and the claim passes then taking turns (SMD-4384),
+   * extraction alone until the thoughts captured before the period began are extracted (SMD-4468),
    * then consolidation beside it and the subject sweep beside that (SMD-3306
    * PR 6b-2), a live write pausing them. Returns one of:
    * "woken" on a live write during the re-derive sweep; "done" once its pools drain, or
@@ -2494,7 +3569,20 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
     for (const k of PASSES) delete words[k];
     // The last period's set-down gone before the re-derive sweep, whose clock reads it (review pass 4: the row kept its word).
     reembedLeft = false;
+    shareLeft = false;
     subjectsLeft = false;
+    retagLeft = false;
+    // Re-embed's isolations on outages that made a thought a suspect are capped a period: the count begins again
+    // (SMD-4254, review pass 2), its clock running (a stop mid-pause left it stopped: review pass 3). The back-off is
+    // not: it runs on the scheduler's clock across periods; this period has set nothing down at once yet.
+    endIsolation();
+    reembedIsolated = 0;
+    reembedSuspects.clear();
+    runReembedClock();
+    if (reembedSkipped) {
+      reembedSkipped = false;
+      sayAside();
+    }
     // Not a statement's hold, which lasts until a restart (N9; review pass 1 of PR 1c-4b).
     if (reembedDown !== null && !statementHeld.has("reembed")) {
       reembedDown = null;
@@ -2503,6 +3591,11 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
     // The subject sweep's set-down too, its statement hold apart (SMD-3306 PR 6b-2).
     if (subjectsDown !== null) {
       subjectsDown = null;
+      sayAside();
+    }
+    // And re-tag's (SMD-2298 PR 4b-3).
+    if (retagDown !== null) {
+      retagDown = null;
       sayAside();
     }
     passEnded = new AbortController();
@@ -2520,7 +3613,15 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
     }
     subjectsBound = usText(since.us + SET_BACK_AHEAD_MS * 1000);
     sweepJob = null;
-    out(`  working: a pass has work and no live write has landed for ${CAPTURE} s — ${sweeps ? "the re-derive sweep, then " : ""}extracting, then consolidating${subjectsRuns() ? " and the subject sweep beside it" : ""}, until the pools drain${REEMBED_OK ? ", re-embed first when it has work" : ""}`);
+    // Re-tag's hold read again as the period begins, said once it changes (SMD-2298 PR 4b-3).
+    if (RETAG_OK) {
+      const held = await reading(retagHoldNow);
+      if (held === null) return stopped();
+      if (noteRetagHold(held)) sayAside();
+    }
+    retagStarted = false;
+    const beside = [subjectsRuns() ? "the subject sweep" : "", retagRuns() ? "re-tag" : ""].filter(Boolean).join(" and ");
+    out(`  working: a pass has work and no live write has landed for ${CAPTURE} s — ${sweeps ? "the re-derive sweep, then " : ""}extracting, then consolidating${beside ? ` and ${beside} beside it` : ""}, until the pools drain${REEMBED_OK ? ", re-embed first when it has work" : ""}`);
     sleptUntil = since.at;
     // An audit row carries its transaction's start: a capture begun before the
     // period and committed after it was not visible when it began, and is
@@ -2531,6 +3632,11 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
     const swept = await sweep(from);
     if (swept === "stopped") return stopped();
     if (swept === "woken") return "woken";
+    // The priority review after it, at most once an interval (SMD-3671); a stop during it starts no pass.
+    await priorityReview();
+    // The window pass after it (SMD-2011); a stop during it starts no pass.
+    await windowPass();
+    if (stopping) return stopped();
     // ── The pause (SMD-3379 PR 1c-3b) ──────────────────────────────────────
     // A live write closes this period's gate: the passes stay up and wait at it
     // between thoughts, windows and pairs, holding no claim between thoughts,
@@ -2541,6 +3647,10 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
     // PR 6b-2). The period ends once its pools drain, a live write no end of it
     // (PR 1c-4b).
     gate = liveGate();
+    turnGate = liveGate();
+    endYield();
+    yieldGate = liveGate();
+    judgeGate = liveGate();
     /** The live read's lower bound: the last poll's now less the slack, so a long period's read stays short. */
     let readFrom = from;
     /** The newest live write seen, and when it landed, in the database's epoch microseconds: the capture counts from the landing. */
@@ -2564,6 +3674,15 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
     /** Whether the stopped thoughts can be moved behind newer work: a restart for it is no use otherwise. */
     let reorders = await stoppedLast();
     let consolidating = false;
+    /** Consolidation joined on the backlog alone: the subject sweep waits for extraction's whole pool (SMD-4468 review pass 2). */
+    let sweepWaits = false;
+    /**
+     * When the claim passes' turn began, on re-embed's clock (a pause not counted), null before their first; and when
+     * re-embed's pool may next be read for their turn's end (SMD-4384 review pass 1, the maintainer's choice:
+     * alternate turns).
+     */
+    let claimsFrom: number | null = null;
+    let turnReadAt = 0;
     /**
      * Extraction set aside while consolidation goes first (review pass 5):
      * when extraction holds only stalled thoughts, starting it would claim one
@@ -2582,8 +3701,12 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
     let behindPolls = 0;
     let restartedAt = 0;
     const restartEvery = opts.restartEveryMs ?? RESTART_EVERY_MS;
-    /** Extraction's pool as this period reads it: 093's stalled read, this run's claims, the claims alone when asked. */
-    const extractPool = (claimsOnly = false) => poolOf(sql, "extract", JOBS.extract, SIG, stalledUnread, claimsOnly, startedAt);
+    /**
+     * Extraction's pool as this period reads it: 093's stalled read, this run's claims, the claims alone when asked;
+     * and its backlog when asked, which consolidation's join waits for (SMD-4468, backlogCut) — the join's read alone
+     * (review pass 2: the others read the whole pool).
+     */
+    const extractPool = (claimsOnly = false, withBacklog = false) => poolOf(sql, "extract", JOBS.extract, SIG, stalledUnread, claimsOnly, startedAt, withBacklog ? usText(since.us) : undefined);
     /**
      * Extraction let out of the set-aside while consolidation waits for its
      * provider — at its start, or mid-pass (providerWait) — for the
@@ -2621,6 +3744,8 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
     };
     /** The claim passes' first start, as each sleep's was before re-embed ran first: false when a stop landed during its read. */
     const startClaims = async (): Promise<boolean> => {
+      // Their turn begins (SMD-4384 review pass 1).
+      claimsFrom ??= reembedClock();
       // Extraction held by a statement past its timeout (N9): consolidation alone, unless held too (PR 1c-4b).
       if (statementHeld.has("extract")) {
         if (!statementHeld.has("consolidate")) {
@@ -2723,6 +3848,32 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
       }
       return stopping;
     };
+    /**
+     * The suspects re-embed's follower handed back at the pool's front this period (reembedSuspects), moved behind the
+     * pool (SMD-4254 review pass 3, the maintainer's decision), as re-embed is set down at a limit or backed off, its
+     * leases returned: at the front, the crashing thought among them was every next period's first claim, which crashed
+     * the provider again, so a period backed off re-embedded nothing and the one after met the provider still down.
+     * Dated now, as setBackAborted's set-back is (lease.ts' setBack): behind every row pooled before it, ahead of every
+     * thought captured after — so under a steady inflow each period still claims it before that period's new captures,
+     * a new note waiting about one crash length (review pass 4: a median 120-228 s measured), and on an idle brain the
+     * move pays at the next rescan. Pending rows alone — one re-embedded, recorded failed or claimed meanwhile is not
+     * the pool's to move. A courtesy, as stoppedLast is: one that fails is said, and the period goes on. The rows moved.
+     */
+    const suspectsBehind = async (): Promise<number> => {
+      if (reembedSuspects.size === 0) return 0;
+      const ids = [...reembedSuspects];
+      reembedSuspects.clear();
+      try {
+        const rows = (await sql`
+          UPDATE thought_work_claims SET enqueued_at = now()
+           WHERE work_type = ${JOBS.reembed} AND status = 'pending' AND thought_id = ANY(${sql.array(ids, "TEXT")}::uuid[])
+          RETURNING 1 AS ok`) as { ok: number }[];
+        return rows.length;
+      } catch (e) {
+        err(`  could not move re-embed's suspects behind its pool (${(e as Error).message}) — its next turn claims them first`);
+        return 0;
+      }
+    };
     /** The words for what set re-embed down: its own lines name the cause; this says what the scheduler does about it. */
     const downCause: Record<ReembedDown, string> = {
       provider: "the embedding provider refused it (a key, credit, or the request itself)",
@@ -2736,7 +3887,8 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
     };
     /**
      * Re-embed set down for this period: said, on the row; the next period with
-     * work tries again. The period's outcome reads failed for a cause the
+     * work tries again, an outage's the claim passes' whole turn's end first
+     * unless backing off (SMD-4384). The period's outcome reads failed for a cause the
      * operator mends — a refusal, a statement timeout, a throw — so preflight's
      * row flags it before it reads `aside`; not for its provider not answering,
      * the provider's state (review pass 2).
@@ -2748,7 +3900,7 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
       else words.reembed = "failed";
       err(kind === "statement"
         ? `  re-embed held until a restart — ${downCause[kind]}; the other passes run on`
-        : `  re-embed set down for this period — ${downCause[kind]}; the other passes run on, and the next period — begun by other work, or the next rescan of its pools — tries re-embed again`);
+        : `  re-embed set down for this period — ${downCause[kind]}; the other passes run on, and ${kind === "outage" && REEMBED_SHARE > 0 ? "the end of their whole turn, or " : ""}the next period — begun by other work, or the next rescan of its pools — tries re-embed again`);
       await sayReembed();
     };
     /**
@@ -2769,6 +3921,20 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
         saidJudgeLimit = true;
         out(`  consolidation's judge calls get ${consolidateTimeoutS()} s each while the subject sweep asks the judge model: their own and one of the sweep's, which a call can wait out on a model server of one slot`);
       }
+    };
+    /**
+     * Re-tag's start beside consolidation (SMD-2298 PR 4b-3, the maintainer's choice of 2026-11-27): at the subject
+     * sweep's point, once extraction's whole pool has drained or a statement holds it — re-tag calls extraction's own
+     * model, and a capture's extraction goes first — once a period, stopped in it only by a key recorded under it
+     * (review pass 1), and started again should that hold lift in the period (pass 5): its follower pools again at every
+     * pass, and the period's end stops it holding no claim. Where no key is recorded its run records this
+     * stack's, as a first run by hand does, and re-tags what is behind it.
+     */
+    const startRetag = (): void => {
+      if (!retagRuns() || retagStarted) return;
+      retagStarted = true;
+      out(`  re-tag starts beside consolidation, under ${JOBS.retag}${retagNamed === null ? ` — no key recorded yet: it records ${JOBS.retag}, and re-tags what is behind it, one call to ${cleanForDisplay(cfg.metadataModel)} a thought` : ""}`);
+      start("retag");
     };
     /**
      * The subject sweep ended (SMD-3306 PR 6b-2), which ends no period and no scheduler, as re-embed's end does not:
@@ -2806,6 +3972,38 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
       await sayOutcome();
       return true;
     };
+    /**
+     * Re-tag ended (SMD-2298 PR 4b-3), which ends no period and no scheduler, as the subject sweep's end does not:
+     * stopped with nothing of its own to say (0, or 130 at a hard stop), it is done; else its hold read again — another
+     * key recorded (its refusal `key`) — and held, said; or set down for this period, said: its start's refusal by its
+     * kind, anything else `failed`, its lines saying why — the provider refusing the request itself, its shape check's
+     * stop among them, a grant refused, the database lost past its start, a 0 unasked, or a throw, whose reason is said
+     * here. The row is written now. False when a stop ended the read.
+     */
+    const retagEnded = async (rt: Running): Promise<boolean> => {
+      const why = await rt.done.then(() => null, (e: unknown) => (e instanceof Error ? e.message : String(e)));
+      // Stopped as its key moved, it may start again in the period should the key be put back before the next poll reads
+      // it (review pass 5: lifted while it finished the thought in hand, re-tag was never restarted, and the claims its
+      // follower had pooled held the period open for good); held still, retagRuns keeps it out.
+      if (why === null && rt.hushed && (rt.code === 0 || rt.code === 130)) {
+        retagStarted = false;
+        return true;
+      }
+      if (why !== null) err(`  retag: ${why.split("\n")[0]}`);
+      const held = await reading(retagHoldNow);
+      if (held === null) return false;
+      noteRetagHold(held);
+      if (retagHeld === null) {
+        const refused = rt.start && !rt.start.ok ? rt.start.refused : undefined;
+        retagDown = downKind(refused);
+        retagLeft = true;
+        err(retagDownLine(retagDown, " for this period"));
+      }
+      words.retag = "failed";
+      sayAside();
+      await sayOutcome();
+      return true;
+    };
     // Re-embed first (SMD-1794's order, SMD-2679 PR 4b): consolidation judges
     // neighbours by vector, so the vectors are made current before it runs.
     // Only when its backlog has work — an empty one starts no pass, so no
@@ -2818,6 +4016,12 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
     if (REEMBED_OK && switched(recorded)) await setReembedAside(recorded);
     else if (reembedAside !== null) await takeUpReembed(recorded, true);
     /**
+     * Whether re-embed is this period's at all (SMD-4384 review pass 3, ci-parity's [38r]): not set aside at its start,
+     * its key formed, no statement holding it. A set-aside cleared at a poll mid-period — a --switch-model run by hand —
+     * takes no turn in it: the next period re-embeds, as before, and a one-shot run exits 1 with its pool left.
+     */
+    const reembedThisPeriod = REEMBED_OK && reembedAside === null && !statementHeld.has("reembed");
+    /**
      * Re-embed's pool as this period reads it: the leases this process can
      * work — its own taken in this period, not one an earlier period's failed
      * release stranded, which its follower could not claim either (review
@@ -2826,17 +4030,101 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
     const reembedPool = () => poolOf(sql, "reembed", JOBS.reembed, undefined, undefined, false, since.at);
     /** Whether re-embed's pool is this period's work: not set aside, not set down, its key formed. */
     const reembedRuns = (): boolean => REEMBED_OK && reembedAside === null && reembedDown === null && !statementHeld.has("reembed");
+    /** A claim pass's claim pending or in hand: extraction's, consolidation's, the subject sweep's by the period's bound — one index read a pass (SMD-4384 review pass 1). */
+    const claimsWork = async (): Promise<boolean> =>
+      (!statementHeld.has("extract") && (await claimsBusy("extract"))) || (!statementHeld.has("consolidate") && (await claimsBusy("consolidate")))
+      || (subjectsRuns() && (await claimsBusy("subjects", subjectsBound ?? undefined, since.at))) || (retagRuns() && (await claimsBusy("retag")));
+    /**
+     * The claim passes behind: of the passes running now, a claim of this run's in hand, or one pending since before
+     * the last turn floor — what their followers have had a poll to claim (SMD-4384 review pass 2). Not caught up
+     * while it holds. A claim pending since then is none: 016's trigger pools each capture for extraction at once, and
+     * 113's into the named subject pool, so under an inflow one is always pending between their followers' polls, and
+     * caught up only by an empty pool they never were — a vector waited out the whole turn. Of the passes running only
+     * (review pass 3, cold read): consolidation's rows while it has not joined, or the subject sweep's before it
+     * starts, are no turn's work — under an inflow consolidation joins only once the backlog is extracted (SMD-4468) —
+     * and another process's lease is not theirs. A thought dated ahead — a stopped thought set last, a sweep's set-back
+     * — is none either: it waits for the newer work by design. The subject sweep's by the period's bound, as claimsBusy
+     * reads it.
+     */
+    const claimsBehind = async (): Promise<boolean> => {
+      for (const pass of ["extract", "consolidate", "subjects", "retag"] as const) {
+        if (statementHeld.has(pass) || !running.some((r) => r.name === pass && !r.settled)) continue;
+        const bound = pass === "subjects" ? sql` AND enqueued_at <= ${byWhen(sql, subjectsBound ?? undefined)}` : sql``;
+        const [r] = (await sql`
+          SELECT EXISTS (SELECT 1 FROM thought_work_claims WHERE work_type = ${JOBS[pass]}
+                           AND ((status = 'claimed' AND claimed_at >= ${startedAt}::timestamptz AND NOT COALESCE(ttl_expires_at < now(), false))
+                             OR (status = 'pending' AND enqueued_at < now() - make_interval(secs => ${TURN_FLOOR / 1000})${bound}))) AS behind`) as { behind: boolean }[];
+        if (r.behind) return true;
+      }
+      return false;
+    };
+    /**
+     * Thoughts not yet in extraction's pool, which no claim row shows — on a fresh brain, or after an extraction key's
+     * switch, no trigger pools a capture until extraction's first pass records the key (SMD-4384 review pass 2:
+     * re-embed never gave way there) — read whole, a scan, at most once a turn floor. Consolidation's work with no
+     * claim row comes as extraction finishes a thought, which claims show.
+     */
+    /**
+     * Re-tag's pool, as the period's end reads it, its work kept a turn floor once found (SMD-2298 PR 4b-3, review pass 7):
+     * its backlog read is a scan of every thought beside its tags row — a median 357 ms at 300,000 thoughts and 1,009 ms
+     * at a million, against 46 and 130 for extraction's unpooled scan — and the end read ran it at every poll its claims
+     * were all settled, the backlog waiting for its follower's next pooling a turn floor (its --follow) apart. Read again
+     * once the turn floor has passed, so the period ends at most a turn floor late, never early: a drained read is kept
+     * for nothing.
+     */
+    let retagWorkUntil = 0;
+    const retagDrained = async (): Promise<boolean> => {
+      if (Date.now() < retagWorkUntil) return false;
+      const d = drained(await retagPool(sql, JOBS.retag));
+      if (!d) retagWorkUntil = Date.now() + TURN_FLOOR;
+      return d;
+    };
+    let unpooledReadAt = 0;
+    let unpooledWork = false;
+    const claimsUnpooled = async (): Promise<boolean> => {
+      if (statementHeld.has("extract")) return false;
+      if (Date.now() < unpooledReadAt) return unpooledWork;
+      unpooledReadAt = Date.now() + TURN_FLOOR;
+      unpooledWork = !drained(await extractPool());
+      return unpooledWork;
+    };
     /** The claim passes due to start, re-embed having ended by itself: started after this poll's live read (review pass 2). */
     let claimsDue = false;
     let reembedding = false;
+    /** When re-embed's turn began, on its clock: its share counts from here (SMD-4384). */
+    let reembedFrom = 0;
+    /**
+     * Re-embed's turn begun, alone: at the period's start, or mid-period once the claim passes have had theirs, which
+     * wait at their turn gate meanwhile (SMD-4384 review pass 2). Each turn its own share, counted from here, and its
+     * own isolation's count and cap (REEMBED_THOUGHT_PERIOD), as a period's was: the claim passes are held at most the
+     * two a turn.
+     */
+    const reembedTurn = (): void => {
+      endIsolation();
+      reembedIsolated = 0;
+      reembedSuspects.clear();
+      start("reembed");
+      reembedding = true;
+      reembedFrom = reembedClock();
+    };
+    /**
+     * Re-embed's turn over: the claim passes start, the first time in the period, or go on from their turn gate, their
+     * turn counted from now (SMD-4384 review pass 2).
+     */
+    const resumeClaims = async (): Promise<boolean> => {
+      if (claimsFrom === null) return startClaims();
+      claimsFrom = reembedClock();
+      turnReadAt = 0;
+      turnGate.open();
+      return true;
+    };
     if (reembedRuns()) {
       const backlog = await reading(reembedPool);
       if (backlog === null) return stopped();
       if (!drained(backlog)) {
         const unlabelled = backlog.unlabelled ? ` (${backlog.unlabelled} of them unlabelled: vectors from before migration 021, which nothing vouches for)` : "";
-        out(`  re-embedding ${backlog.pending + backlog.claimed + backlog.unpooled} thought(s) to ${EMBED.model} first${unlabelled} — extraction starts once that pool drains`);
-        start("reembed");
-        reembedding = true;
+        out(`  re-embedding ${backlog.pending + backlog.claimed + backlog.unpooled} thought(s) to ${EMBED.model} first${unlabelled} — extraction starts once that pool drains${REEMBED_SHARE > 0 ? ` or re-embed has had its ${REEMBED_SHARE / 1000} s share, or caught up, with a claim pass's work waiting` : ""}`);
+        reembedTurn();
       }
     }
     if (!reembedding && !(await startClaims())) return stopped();
@@ -2846,6 +4134,7 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
       const live = await reading(() => newestLive(sql, { us: readAt }));
       if (live === null) return stopped();
       sleptUntil = live.now.at;
+      dbClock = { db: live.now.at.getTime(), at: Date.now() };
       const nowUs = live.now.us;
       // A write newer than any seen: it stays new, read again, until a poll
       // reaches the pause below — one cut short by a pass's end (re-embed's
@@ -2912,6 +4201,15 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
         if (!(await subjectsEnded(suEnded))) return stopped();
         continue;
       }
+      // Nor does re-tag's (SMD-2298 PR 4b-3): done, held or set down (retagEnded), the others running on.
+      const rtEnded = running.find((p) => p.name === "retag" && p.settled);
+      if (rtEnded) {
+        running.splice(running.indexOf(rtEnded), 1);
+        passEnded = new AbortController();
+        wake = AbortSignal.any([onStop.signal, passEnded.signal]);
+        if (!(await retagEnded(rtEnded))) return stopped();
+        continue;
+      }
       if (ended) {
         // A pass that threw rejects out of stopPasses, after the others stop,
         // so past it the pass returned a code; a 0 unasked is no success.
@@ -2919,6 +4217,23 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
         const code = ended.code || 1;
         err(`  ${ended.name} ended by itself (exit ${ended.code}) — the period stops`);
         return { pass: ended.name, code, started: ended.stop !== null, refused: ended.start && !ended.start.ok ? ended.start.refused : undefined };
+      }
+      // The key moved under a running re-tag (SMD-2298 PR 4b-3, review pass 1): its run reads ob1_config.retag_key once,
+      // at its start, so after a --switch-key by hand it would re-tag the rest of its pass under the key it began with —
+      // a corpus's first re-tag hours of calls, each wasted now that another key is the target. The period's end reads
+      // the pool under this stack's key, so it ends all the same, the hold read at the next idle poll. Read each poll
+      // while it runs, one row; held, it is stopped after the thought in hand, said.
+      const rtRunning = running.find((p) => p.name === "retag" && !p.settled);
+      if (rtRunning) {
+        const held = await reading(retagHoldNow);
+        if (held === null) return stopped();
+        // Said on the row either way: held, or lifted again before the stopped run settled (review pass 6: the row kept
+        // the hold once it lifted here, and no later read saw a change to write).
+        if (noteRetagHold(held, true)) {
+          if (retagHeld !== null) softStop(rtRunning);
+          sayAside();
+          await sayOutcome();
+        }
       }
       // The write acted on from here: it landed at its own date, or — one
       // committed late, dated before the last read's now — at that read, and
@@ -2934,6 +4249,8 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
       if (meets) {
         gate.close();
         closedAt = Date.now();
+        // Re-embed's bound and cap do not count the pause (SMD-4254 review pass 3).
+        stopReembedClock();
         abortedNow = 0;
         out(`  paused: a live write at ${live.write!.at.toISOString()} — the passes wait between thoughts, windows and pairs until no live write for ${CAPTURE} s`);
         stamper.paused?.(live.now.at.toISOString());
@@ -2953,6 +4270,9 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
           closedAt = 0;
           out(`  resumed: no live write for ${CAPTURE} s — the passes go on (paused ${Math.round(pausedFor / 1000)} s${abortedNow ? `, ${abortedNow} call(s) in hand aborted` : ""})`);
           stamper.paused?.(null);
+          // Re-embed's clock runs again, and a left wait's start on the row moves past the pause (SMD-4254 review pass 3).
+          runReembedClock();
+          stamper.reembedWait?.(waitMark());
           await sayHeld();
           await sayOutcome();
           gate.open();
@@ -2961,6 +4281,8 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
           // and the worker going on to wait at the gate; never in a poll that
           // may cut, which a closed poll is not.
           let n = 0;
+          /** Of them, re-tag's: one may be its shape check's note, no thought's, which sets nothing back (SMD-2298 PR 4b-1). */
+          let retagN = 0;
           if (Date.now() - capFrom >= CONSOLIDATE_CAP_WINDOW_MS) {
             for (const k of Object.keys(cappedAborts) as PassName[]) delete cappedAborts[k];
             saidAbortCap.clear();
@@ -2977,11 +4299,12 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
             const k = p.abortInHand(ABORT_AFTER_MS);
             if (cap !== undefined) cappedAborts[p.name] = (cappedAborts[p.name] ?? 0) + k;
             if (p.name === "extract") abortedExtract += k;
+            if (p.name === "retag") retagN += k;
             n += k;
           }
           if (n > 0) {
             abortedNow += n;
-            out(`  paused: ${n} call(s) in hand past ${ABORT_AFTER_MS / 1000} s aborted — set back in the queue, extraction's answered windows kept`);
+            out(`  paused: ${n} call(s) in hand past ${ABORT_AFTER_MS / 1000} s aborted — set back in the queue, extraction's answered windows kept${retagN > 0 ? "; re-tag's shape check, if one was among them, sets no thought back and is asked again at the next refusal" : ""}`);
           }
           behindPolls = 0;
           await sleepUnless(POLL * 1000, wake);
@@ -2998,30 +4321,176 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
       }
       if (claimsDue) {
         claimsDue = false;
-        if (!(await startClaims())) return stopped();
+        if (!(await resumeClaims())) return stopped();
       }
-      // Re-embed alone first: once its pool drains, or while its provider
+      // Re-embed alone first: once its pool drains, or its share is spent with
+      // a claim pass's work waiting (SMD-4384), or while its provider
       // does not answer — the embedding endpoint can be down while chat
       // serves — it stops after the thought in hand and the claim passes
-      // start as they would have; it tries again at the next period.
+      // start, or go on from their turn gate, as they would have; it tries
+      // again at its next turn (below) or the next period. But a
+      // wait mid-pass on an outage that made the thought in hand a suspect is
+      // left running, up to REEMBED_THOUGHT_WAIT from its start and while the
+      // period's isolation stays under REEMBED_THOUGHT_PERIOD (SMD-4254): the
+      // provider back, the run retries the outage's suspects one at a time and
+      // fails the thought that crashes it at its third outage alone, where a
+      // set-down forgot them and the thought crashed every period's first claim.
+      // The cap counts the isolation from its first wait's start, the retries
+      // between its waits included, and sets re-embed down between waits too
+      // (review pass 2), each on re-embed's clock, which a pause stops (review
+      // pass 3); such an outage met while the back-off runs sets it down at
+      // once, and a set-down at a limit or backed off moves the outage's
+      // suspects behind the pool.
       if (reembedding) {
         const rp = await reading(reembedPool);
         if (rp === null) return stopped();
         const waits = waitingAtStart.has("reembed") || waitingMidPass.has("reembed");
-        if (drained(rp) || waits) {
-          if (drained(rp)) out("  re-embed drained — extracting");
+        const thoughtWait = waitingMidPass.has("reembed") && !waitingAtStart.has("reembed") ? reembedThoughtWait : null;
+        const wall = Date.now();
+        const now = reembedClock(wall);
+        const pastBound = thoughtWait !== null && now - thoughtWait.since >= REEMBED_THOUGHT_WAIT;
+        const pastPeriod = reembedIsolation !== null && isolatedMs(now) >= REEMBED_THOUGHT_PERIOD;
+        const backingOff = thoughtWait !== null && reembedBackoff.skipping(wall);
+        const leftWaiting = thoughtWait !== null && !pastBound && !pastPeriod && !backingOff;
+        if (leftWaiting && !thoughtWait.said) {
+          thoughtWait.said = true;
+          out(`  re-embed waits for its provider after an outage that made the thought in hand a suspect — left running up to ${REEMBED_THOUGHT_WAIT / 1000} s from the wait's start and ${REEMBED_THOUGHT_PERIOD / 1000} s of isolation this period, its waits and the retries between them (${Math.round(thoughtWait.earlier / 1000)} s before this wait), its provider probed every ${REEMBED_THOUGHT_PROBE / 1000} s, so once it answers the outage's suspects are retried one at a time`);
+        }
+        // Past the cap between waits: a retry's call or its blame probe in hand, which a provider that hangs holds to
+        // OB1_LLM_TIMEOUT each.
+        const capBetween = pastPeriod && !waits;
+        // Its share of the period spent (SMD-4384): on re-embed's clock from its start, its isolation not counted, and
+        // never mid-isolation, which its own limits end; it gives way after the thought in hand — and only to a claim
+        // pass with a claim pending or in hand, one index read a pass (review pass 1: on a brain with nothing else to
+        // do, a model switch's backlog stopped every share for nothing, each round starting the claim passes, their
+        // probes, the period's end reads and the next period's sweep and re-embed start).
+        // Or caught up (review pass 2, the maintainer's choice): nothing pending or in hand, only thoughts its follower
+        // has yet to pool, once it has run a turn floor — so under an inflow it hands over at its next pooling, not
+        // after the whole share. The claim passes' work besides their claims read too, at most once a turn floor.
+        const turnMs = now - reembedFrom - isolatedMs(now);
+        const caughtUp = rp.pending + rp.claimed === 0;
+        const shareDue = REEMBED_SHARE > 0 && !drained(rp) && !waits && reembedIsolation === null && (turnMs >= REEMBED_SHARE || (caughtUp && turnMs >= TURN_FLOOR));
+        const others = shareDue ? await reading(async () => (await claimsWork()) || (await claimsUnpooled())) : false;
+        if (others === null) return stopped();
+        const shareSpent = shareDue && others;
+        if (drained(rp) || (waits && !leftWaiting) || capBetween || shareSpent) {
+          // The call or probe in hand aborted first, so the set-down does not wait out its timeout (review pass 2), and
+          // said aborted only when one was (review pass 3: said with nothing in hand).
+          const aborted = capBetween ? (running.find((r) => r.name === "reembed")?.abortInHand?.(0) ?? 0) : 0;
+          /** A set-down at a limit or backed off: the outage's suspects go behind the pool (review pass 3). */
+          let behind = false;
+          if (drained(rp)) {
+            out("  re-embed drained — extracting");
+            // What an earlier turn's share, or a set-down a later turn retried, left is re-embedded (SMD-4384 review pass 2).
+            shareLeft = false;
+            reembedLeft = false;
+            reembedBackoff.reset();
+            sayAside();
+            await sayOutcome();
+          } else if (backingOff) {
+            behind = true;
+            reembedSkipped = true;
+            out(`  re-embed's provider stopped answering after an outage that made the thought in hand a suspect, while re-embed backs off from a try's wait on such an outage that ended at a limit — set down at once, backing off: ${Math.max(0, Math.ceil(((reembedBackoff.until ?? wall) - wall) / 1000))} s more, then the first such outage is waited out once more`);
+          } else if (thoughtWait !== null || capBetween) {
+            // Which limit it passed, the wait's before the period's (SMD-4254); a try ended at a limit backs off, unless a
+            // suspect of its isolation was recorded failed alone — the outage that thought leaves (review pass 3).
+            behind = true;
+            const window = reembedBackoff.windowMs;
+            const backs = !reembedBlamed && reembedBackoff.limited(wall);
+            out(`${pastBound
+              ? `  re-embed's provider has not answered in ${REEMBED_THOUGHT_WAIT / 1000} s from the wait's start, after an outage that made the thought in hand a suspect — set down as at any outage`
+              : `  re-embed has spent ${REEMBED_THOUGHT_PERIOD / 1000} s this period isolating outages that made the thought in hand a suspect, its waits and the retries between them — set down as at any outage${capBetween ? (aborted > 0 ? ", a retry's call or probe in hand aborted, its thought set back in the queue" : ", between its waits") : ""}`}; ${backs
+              ? `backing off: such an outage met in the next ${Math.round(window / 1000)} s sets re-embed down at once`
+              : reembedBlamed ? "not backing off: a suspect was recorded failed alone in this isolation" : "backing off already"}`);
+          } else if (shareSpent) {
+            // Its pool left, as at a set-down (a one-shot run exits 1), but nothing set down: the next idle poll reads
+            // the pools whole — no poll between reads re-embed's claims — so, should the claim passes drain before
+            // re-embed's next turn in this period (below), the next period begins once they do, re-embed first again
+            // (SMD-4384); by a read of its own, not the rescan's, whose clock and
+            // re-arm of a set-down pass it leaves be (review pass 1). An outage met as it stops — a wait begun after
+            // this poll's reads — leaves its suspects behind the pool, not at its front (review pass 1).
+            shareLeft = true;
+            wholeNext = true;
+            behind = true;
+            const isolated = isolatedMs(now);
+            out(turnMs >= REEMBED_SHARE
+              ? `  re-embed has had its share — ${REEMBED_SHARE / 1000} s alone${isolated > 0 ? `, besides ${Math.round(isolated / 1000)} s isolating outages` : ""} — ${rp.pending + rp.claimed + rp.unpooled} thought(s) left for its next turn, once the claim passes have had theirs or drained — extracting`
+              : `  re-embed has caught up — ${Math.round(turnMs / 1000)} s alone — ${rp.unpooled} thought(s) not yet in its pool left for its next turn, once the claim passes have had theirs or drained — extracting`);
+          }
           if (await endReembed()) return stopped();
-          if (!drained(rp) && reembedDown === null && reembedAside === null) await setReembedDown("outage");
+          endIsolation();
+          // The outage's suspects behind the pool, the crashing thought among them: at its front, every period's first
+          // claim crashed the provider again (review pass 3).
+          if (behind) {
+            const moved = await suspectsBehind();
+            if (moved > 0) out(`  ${moved} suspect(s) of the outage moved behind re-embed's pool — its next turn re-embeds the backlog before claiming them again`);
+          }
+          if (!drained(rp) && !shareSpent && reembedDown === null && reembedAside === null) await setReembedDown("outage");
           reembedding = false;
-          if (!(await startClaims())) return stopped();
+          if (!(await resumeClaims())) return stopped();
         }
         await sleepUnless(POLL * 1000, wake);
         continue;
       }
+      // The claim passes' turn (SMD-4384 review pass 1, the maintainer's choice of 2026-11-19: alternate turns). Under a
+      // steady inflow their pools never drain either — extraction's follower pools every 15 s too — so the period never
+      // ended, and re-embed, once it had given way, waited for the inflow to stop (review pass 1's run: vectors 131-202
+      // s late over a 5-minute inflow, main 15 s). Once they have run the share on re-embed's clock with re-embed's
+      // pool not drained — read at most once a turn floor, once a share past a whole turn — they wait at their turn
+      // gate between thoughts, windows and pairs, as at a live write's pause, and re-embed runs alone again in the
+      // same period, for its share at most;
+      // then they go on (review pass 2: the first cut ended the period, soft-stopping them with calls in hand, which
+      // then ran under a stopping run's rules — a timeout recorded against its thought, not probed — and consolidation
+      // had to join again each turn).
+      //
+      // Caught up too (review pass 2, the maintainer's choice): none of this run's claims in hand and none pending since
+      // before the last turn floor (claimsBehind), once they have run a turn floor. And a re-embed set down in the
+      // period for an outage — its provider not answering at a turn's start — is tried again at their whole turn's
+      // end, as a period's start would (review pass 2's run: a set-down at a turn's start held the vectors until the
+      // inflow stopped, the period never ending); not while SMD-4254's back-off sets such an outage down at once, which
+      // would claim the crashing thought again each turn, and no other kind — a key, credit, the egress policy, the
+      // tables, a refusal mid-pass — which the next period or rescan tries, as before (review pass 3, cold read: each
+      // was tried again every turn). Not one set aside, nor one a statement holds.
+      const retryable = reembedDown === null || (reembedDown === "outage" && !reembedBackoff.skipping(Date.now()));
+      if (REEMBED_SHARE > 0 && claimsFrom !== null && reembedThisPeriod && reembedAside === null && !statementHeld.has("reembed") && retryable) {
+        const at = reembedClock();
+        const ran = at - claimsFrom;
+        if (ran >= TURN_FLOOR && at >= turnReadAt) {
+          const full = ran >= REEMBED_SHARE;
+          // A set-down re-embed is tried again at a whole turn's end only: its start's probe at most once a share.
+          const caught = full ? true : reembedDown !== null ? false : await reading(async () => !(await claimsBehind()));
+          if (caught === null) return stopped();
+          if (full || caught) {
+            const rp = await reading(reembedPool);
+            if (rp === null) return stopped();
+            if (!drained(rp)) {
+              if (reembedDown !== null) {
+                out(`  re-embed, set down earlier in this period (${reembedDown}), is tried again at the claim passes' turn's end`);
+                reembedDown = null;
+                if (words.reembed !== undefined) delete words.reembed;
+                sayAside();
+              }
+              out(full
+                ? `  the claim passes have had their turn — ${REEMBED_SHARE / 1000} s — with ${rp.pending + rp.claimed + rp.unpooled} thought(s) waiting for re-embed: they wait between thoughts while re-embed runs alone again`
+                : `  the claim passes have caught up — ${Math.round(ran / 1000)} s — with ${rp.pending + rp.claimed + rp.unpooled} thought(s) waiting for re-embed: they wait between thoughts while re-embed runs alone again`);
+              turnGate.close();
+              reembedTurn();
+              await sleepUnless(POLL * 1000, wake);
+              continue;
+            }
+            // Its pool drained: nothing a share left (review pass 3, walkthrough); read again in a turn floor, or a
+            // share past a whole turn, where it was read every floor for the rest of the period (review pass 3, cold read).
+            shareLeft = false;
+            turnReadAt = at + (full ? REEMBED_SHARE : TURN_FLOOR);
+          }
+        }
+      }
       // The pools decide when consolidation joins, when extraction resumes
       // after it, and when one period is done — so a --follow consolidating
       // with extraction running reads none: the extraction pool's count is a
-      // scan of every thought.
+      // scan of every thought. (The subject sweep's wait after a join on the
+      // backlog reads extraction's claims a poll, below, and the pool whole only
+      // once they are empty: SMD-4468.)
       if (parked) {
         // A consolidation a statement held while extraction was parked drains
         // nothing: extraction resumes at once (N9; review pass 1 of PR 1c-4b).
@@ -3039,7 +4508,7 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
           if (!statementHeld.has("extract")) {
             out(`  consolidation ${coHeld ? "held until a restart" : "drained"} — extracting${coHeld ? "" : " beside it"}, the stalled thought(s) last`);
             start("extract");
-          } else if (coHeld && !subjectsRuns()) {
+          } else if (coHeld && !laterRuns()) {
             // Both held: said as such, not read as drained at the next poll (review pass 2 of PR 1c-4b); the subject
             // sweep's turn first, the drain's end its (SMD-3306 PR 6b-2).
             out("  every pass with work is held until a restart — the period ends");
@@ -3100,27 +4569,40 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
       } else if (!consolidating && statementHeld.has("extract")) {
         // Extraction held (N9): consolidation alone, or, held too, the period's end (PR 1c-4b) — but for the subject
         // sweep's turn, the drain's end its (SMD-3306 PR 6b-2).
-        if (statementHeld.has("consolidate") && !subjectsRuns()) {
+        if (statementHeld.has("consolidate") && !laterRuns()) {
           out("  every pass with work is held until a restart — the period ends");
           await stopPasses(false);
           return "done";
         }
-        if (statementHeld.has("consolidate")) out("  extraction and consolidation are held until a restart — the subject sweep's turn alone");
+        if (statementHeld.has("consolidate")) out(`  extraction and consolidation are held until a restart — ${laterTurn()} alone`);
         else start("consolidate");
         consolidating = true;
       } else if (!consolidating) {
-        const pools = await reading(async () => ({ extract: await extractPool() }));
+        const pools = await reading(async () => ({ extract: await extractPool(false, true) }));
         if (pools === null) return stopped();
         behindPolls = queuesBehind(pools.extract) ? behindPolls + 1 : 0;
-        if (drained(pools.extract) && statementHeld.has("consolidate") && !subjectsRuns()) {
+        // What the join waits for (SMD-4468, the maintainer's choices): the thoughts captured before the period began
+        // not yet extracted, a write since dated today and an edit of a thought already extracted aside — backlogCut,
+        // which says why that is every neighbour of a thought captured since, and where it is not. Main's rule waited
+        // for the whole pool, which 016's trigger refills between polls; under an inflow it seldom drained, so
+        // consolidation joined mostly once the inflow stopped.
+        if (drained(pools.extract) && statementHeld.has("consolidate") && !laterRuns()) {
           out("  the pools drained, consolidation held until a restart — the period ends");
           await stopPasses(false);
           return "done";
         } else if (drained(pools.extract)) {
           // Consolidation held, the subject sweep's turn alone (SMD-3306 PR 6b-2).
-          out(statementHeld.has("consolidate") ? "  extraction drained, consolidation held until a restart — the subject sweep's turn" : "  extraction drained — consolidating beside it");
+          out(statementHeld.has("consolidate") ? `  extraction drained, consolidation held until a restart — ${laterTurn()}` : "  extraction drained — consolidating beside it");
           start("consolidate");
           consolidating = true;
+        } else if (pools.extract.backlogLeft === false && !statementHeld.has("consolidate")) {
+          // The backlog done, today's thoughts still coming: consolidation joins; the subject sweep waits for the
+          // whole pool, as before (review pass 2, the maintainer's choice: its judge calls beside consolidation's
+          // slowed extraction on a model server of one slot while captures came).
+          out("  extraction has done the thoughts captured before the period began — consolidating beside it while it extracts the writes since");
+          start("consolidate");
+          consolidating = true;
+          sweepWaits = true;
         } else if (joinsPast(pools.extract) && !statementHeld.has("consolidate") && !running.some((r) => r.name === "extract" && r.settled)) {
           // (An extraction that ended by itself during the reads is the next
           // poll's to report, not the join's to swallow: review pass 6.)
@@ -3166,12 +4648,16 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
         // stopping once every pass with work has drained or is held. The
         // subject sweep's by the period's bound, a thought set back in the
         // period no work, and none while it is held or set down (SMD-3306 PR
-        // 6b-2).
+        // 6b-2). Re-tag's claims, and its backlog not yet pooled, by the same
+        // rule (SMD-2298 PR 4b-3): the period stays open until it has re-tagged
+        // what is behind its tags, as it does for extraction's.
         const exHeld = statementHeld.has("extract");
         const coHeld = statementHeld.has("consolidate");
         const suOut = !subjectsRuns();
+        const rtOut = !retagRuns();
         const bound = subjectsBound ?? undefined;
-        const busy = await reading(async () => (!exHeld && (await claimsBusy("extract"))) || (!coHeld && (await claimsBusy("consolidate"))) || (!suOut && (await claimsBusy("subjects", bound, since.at))));
+        const busy = await reading(async () => (!exHeld && (await claimsBusy("extract"))) || (!coHeld && (await claimsBusy("consolidate"))) || (!suOut && (await claimsBusy("subjects", bound, since.at)))
+          || (!rtOut && (await claimsBusy("retag"))));
         if (busy === null) return stopped();
         if (!busy) {
           // The vectors' mark taken first: the pools read whole after it, the vectors come in the period are read
@@ -3179,7 +4665,7 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
           const at = await reading(() => vectorMark(sql, WAKE_SLACK));
           if (at === null) return stopped();
           const empty = await reading(async () => (exHeld || drained(await extractPool())) && (coHeld || drained(await poolOf(sql, "consolidate", JOBS.consolidate)))
-            && (suOut || drained(await subjectsPool(sql, JOBS.subjects, { bound, mineSince: since.at }))));
+            && (suOut || drained(await subjectsPool(sql, JOBS.subjects, { bound, mineSince: since.at }))) && (rtOut || (await retagDrained())));
           if (empty === null) return stopped();
           if (empty) {
             vectorsAt = { ...at, atMs: Date.now() };
@@ -3189,8 +4675,31 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
           }
         }
       }
-      // The subject sweep beside consolidation once it has joined, started once a period (SMD-3306 PR 6b-2).
-      if (consolidating) startSweep();
+      // The subject sweep beside consolidation once it has joined, started once a period (SMD-3306 PR 6b-2) — once
+      // extraction's whole pool has drained, or a statement holds it, where consolidation joined on the backlog alone
+      // (SMD-4468 review pass 2, the maintainer's choice).
+      // Its claims read first each poll while extraction works (about 50 ms at 1M claims, review pass 4); the pool
+      // whole only once they are empty (review pass 3). A join past is read off the claims alone, since the trigger
+      // leaves none unpooled; otherwise it starts at the drain.
+      // Re-tag's start waits so too, the sweep out or not (SMD-2298 PR 4b-3).
+      if (consolidating && sweepWaits && ((subjectsRuns() && sweepJob === null) || (retagRuns() && !retagStarted))) {
+        if (statementHeld.has("extract")) sweepWaits = false;
+        else {
+          const claims = await reading(() => extractPool(true));
+          if (claims === null) return stopped();
+          if (joinsPast(claims)) sweepWaits = false;
+          else if (claims.pending + claims.claimed === 0) {
+            const ex = await reading(() => extractPool());
+            if (ex === null) return stopped();
+            if (drained(ex)) sweepWaits = false;
+          }
+        }
+      }
+      // Re-tag at the same point (SMD-2298 PR 4b-3).
+      if (consolidating && !sweepWaits) {
+        startSweep();
+        startRetag();
+      }
       await sleepUnless(POLL * 1000, wake);
     }
   };
@@ -3288,12 +4797,14 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
         out("  idle: no work — nothing to do");
         // Said last, where it was said once at the start (review pass 1, walkthrough).
         if (subjectsLeft) err(`  exit 1: ${subjectsLeftWhy}, its line above saying why`);
-        return reembedLeft || subjectsLeft ? 1 : 0;
+        if (retagLeft) err(`  exit 1: ${retagLeftWhy}, its line above saying why`);
+        return reembedLeft || shareLeft || subjectsLeft || retagLeft ? 1 : 0;
       }
       // The row says when this period began, and once it is over when it ended,
       // on the database's clock (preflight's `sleep` row, SMD-2678).
       stamper.slept?.({ from: since.at.toISOString(), to: null });
-      const r = await stamper.during(asleep(since));
+      // No yield watched once the period is over, however it ended, a throw included (SMD-4495, review pass 1).
+      const r = await stamper.during(asleep(since)).finally(endYield);
       // Paused no longer once the period is over, however it ended (SMD-3379 PR 1c-3b).
       stamper.paused?.(null);
       stamper.slept?.({ from: since.at.toISOString(), to: sleptUntil.toISOString() });
@@ -3384,7 +4895,8 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
       // subject sweep held or set down (SMD-3306 PR 6b-2).
       if (!FOLLOW) {
         if (subjectsLeft) err(`  exit 1: ${subjectsLeftWhy}, its line above saying why`);
-        return !reembedLeft && !subjectsLeft && statementHeld.size === 0 ? 0 : 1;
+        if (retagLeft) err(`  exit 1: ${retagLeftWhy}, its line above saying why`);
+        return !reembedLeft && !shareLeft && !subjectsLeft && !retagLeft && statementHeld.size === 0 ? 0 : 1;
       }
     }
     await endRow("stopped", malformed ?? undefined);
@@ -3416,6 +4928,7 @@ if (import.meta.main) {
   const url = databaseUrl(cli.value("url"));
   const capture = cli.int("capture", { absent: DEFAULT_CAPTURE_S, min: 1, max: 86_400 });
   const abortAfter = cli.int("abort-after", { absent: DEFAULT_ABORT_AFTER_S, min: STALL_FLOOR_MS / 1000, max: 86_400 });
+  const reembedShare = cli.int("reembed-share", { absent: REEMBED_SHARE_S, min: 0, max: 86_400 });
   const maxWait = cli.int("max-wait", { absent: DEFAULT_MAX_WAIT_S, min: 1, max: MAX_MAX_WAIT_S });
   const rescan = cli.int("rescan", { absent: DEFAULT_RESCAN_S, min: 60, max: 86_400 });
   const poll = cli.int("poll", { absent: DEFAULT_POLL_S, min: 1, max: MAX_POLL_S });
@@ -3424,6 +4937,12 @@ if (import.meta.main) {
   const workMem = cli.int("work-mem", { absent: DEFAULT_WORK_MEM_MB, min: 1, max: MAX_MEM_MB });
   const maintenanceWorkMem = cli.int("maintenance-work-mem", { absent: DEFAULT_MAINTENANCE_WORK_MEM_MB, min: 1, max: MAX_MEM_MB });
   const dumpDir = cli.value("dump-dir");
+  // Re-tag in the periods, or not (SMD-2298 PR 4b-3): on by default, the maintainer's opt-out off.
+  const retagWord = cli.value("retag");
+  if (retagWord !== undefined && retagWord !== "on" && retagWord !== "off") {
+    console.error(`--retag takes on or off, not ${JSON.stringify(retagWord)}\n${flagList(FLAGS, HINTS)}`);
+    process.exit(2);
+  }
   // Background calls held to their share, once for the process (SMD-3379 PR 2b-1): a local model server's by default (PR 2b-2b), OB1_BACKGROUND_SLOTS' own, or none under `off`;
   // consolidation's first in a share, and a call queued --max-wait first at the next turn whatever its pass, after older ones that go first (PR 2c-2).
   const slots = installBackgroundSlots({ url, raw: process.env.OB1_BACKGROUND_SLOTS, modelSlots: process.env.OB1_MODEL_SLOTS, maxWaitS: maxWait });
@@ -3431,10 +4950,13 @@ if (import.meta.main) {
   let uninstall = () => {};
   await closeThenExit(sql, async () => {
     return run({
-      sql, url, capture, abortAfter, rescan, poll, workers, statementTimeout, workMem, maintenanceWorkMem,
+      sql, url, capture, abortAfter, reembedShare, rescan, poll, workers, statementTimeout, workMem, maintenanceWorkMem,
       // The order said only where the hook is in: under `off` there is none (review pass 3).
       ...(slots.installed ? { maxWait } : {}),
+      // The yield's cap is --max-wait's under `off` too (review pass 1).
+      yieldCapMs: maxWait * 1000,
       ...(dumpDir === undefined ? {} : { dumpDir }),
+      ...(retagWord === "off" ? { retag: false } : {}),
       follow: cli.has("follow"),
       dryRun: cli.has("dry-run"),
       onPass: (stop) => { uninstall = stopOnSignals(stop); },

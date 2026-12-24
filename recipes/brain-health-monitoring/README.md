@@ -97,7 +97,7 @@ SELECT * FROM ops_type_distribution;
 - `ops_enrichment_gaps`: Should be near 0 if the enrichment pipeline is active. A growing backlog means enrichment is stalled.
 - `ops_type_distribution`: Diverse types across `idea`, `decision`, `lesson`, `reference`, `person_note`, etc. If everything is `idea`, the classifier may not be running.
 - `ops_sensitivity_distribution`: Mostly `standard` with some `personal`. A spike in `restricted` is worth investigating.
-- `ops_graph_coverage`: `coverage_pct` should climb toward 100% over time. Stalled at a low percentage means the entity worker isn't running.
+- `ops_graph_coverage`: `coverage_pct` stays near 0: nothing here processes the extraction queue since its vendored worker retired (SMD-3319), and the brain's own extract pass fills `ob1_entities` instead.
 - `ops_stalled_entity_queue`: Should be empty. Items here need manual intervention (reset `processing` items, investigate `failed` items).
 
 ### Common Remediation Actions
@@ -109,7 +109,7 @@ SELECT * FROM ops_type_distribution;
 | All types are "idea" | Verify the LLM classifier is configured (`OPENROUTER_API_KEY` set) |
 | Stalled queue items | Reset with: `UPDATE entity_extraction_queue SET status = 'pending' WHERE status = 'processing' AND started_at < now() - interval '10 minutes'` |
 | Failed queue items | Check `last_error` column. Common: LLM rate limits, empty content |
-| Low graph coverage | Run the entity extraction worker (`integrations/entity-extraction-worker`) |
+| Low graph coverage | Nothing in this repository processes this queue since its vendored worker retired (SMD-3319); the brain's own extract pass (`db/extract-entities.ts`, run by sleep) fills `ob1_entities` instead |
 
 ## Expected Outcome
 

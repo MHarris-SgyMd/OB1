@@ -45,8 +45,9 @@ export function reprobeIntervalFrom(raw: string | undefined): { intervalS: numbe
  *   which — a probe's GET /models answering says the provider is reachable,
  *   a call's that it embeds. `fault`, when set, is an answered call the
  *   provider refused or answered unusably (a 4xx — a model not pulled, a
- *   key refused —, a body that is not JSON, a vector of the wrong width):
- *   the provider is there, and a capture fails outright, not degraded.
+ *   key refused —, a body that is not JSON or holds no embedding, a vector
+ *   of the wrong width): the provider is there, and a capture, a search or
+ *   an edit is refused (EMBEDDING_PROVIDER_ERROR, SMD-2892), not degraded.
  * - `unreachable`: an outage since `since` (the first of this run of them),
  *   `at` the latest, with providerDown's word and words for the latest —
  *   never the text, nor the base — and `clears`, what evidence may end it:
@@ -122,7 +123,7 @@ export function createProviderHealth(opts: { base: () => string; log?: (line: st
       if (by === "call") callAnsweredMono = answeredMono;
       s = { status: "answering", at: now().toISOString(), by, ...(seen.fault ? { fault: seen.fault } : {}) };
       const hadFault = was.status === "answering" && was.fault !== undefined;
-      if (seen.fault && (was.status !== "answering" || !hadFault)) log(`provider: the embedding provider at ${opts.base()} answers, but refuses its embedding calls (${seen.fault}) — a capture fails outright until that is fixed`);
+      if (seen.fault && (was.status !== "answering" || !hadFault)) log(`provider: the embedding provider at ${opts.base()} answers, but refuses its embedding calls (${seen.fault}) — a capture, a search or an edit of a thought's text is refused (EMBEDDING_PROVIDER_ERROR) until that is fixed`);
       else if (was.status === "unreachable") log(`provider: the embedding provider at ${opts.base()} answers again — no longer degraded`);
       else if (hadFault && by === "call" && !seen.fault) log(`provider: the embedding provider at ${opts.base()} embeds again`);
     },
@@ -144,7 +145,7 @@ export function heardFrom(health: ProviderHealth, startedAt: number, e?: unknown
   if (down) { health.noteDown(down, { by: "call", startedAt }); return; }
   if (e instanceof ProviderError) {
     if (e.kind === "http") health.noteUp({ by: "call", fault: `it answered ${e.status}` });
-    else if (e.kind === "body") health.noteUp({ by: "call", fault: "its answer was not JSON" });
+    else if (e.kind === "body") health.noteUp({ by: "call", fault: "its answer was not JSON, or held no embedding" });
     return;
   }
   // A runtime error carries a code (the socket's); one with none was raised on an answer.
@@ -152,7 +153,7 @@ export function heardFrom(health: ProviderHealth, startedAt: number, e?: unknown
   if (code === undefined) health.noteUp({ by: "call", fault: "its answer could not be used" });
 }
 
-/** What preflight's probe of a local endpoint found, by kind (preflight.ts probeFailure). */
+/** What preflight's probe of a local endpoint found, by kind (preflight/local-endpoint.ts's probeFailure). */
 export type ProbeKind = "silent" | "unresolved" | "refused" | "unroutable" | "reset" | "tls" | "other";
 
 /** Whether this process runs in a container: the marker file Docker writes, or podman's. */
@@ -194,8 +195,14 @@ export function isLoopback(host: string, addresses: string[] = []): boolean {
   return one(host) || addresses.some(one);
 }
 
-/** An endpoint the server may dial with no credential and no content: preflight's local rule (loopback, a private network, the host aliases, the stack's own service names). */
-export function probeable(at: Pick<ProviderEndpoint, "base">): boolean {
+/**
+ * An endpoint the server may dial with no credential and no content: preflight's local rule — its name local
+ * (loopback, a private network, the host aliases, the stack's own service names), or the endpoint declared local
+ * (OB1_LLM_LOCAL; OB1_CHAT_LOCAL at its base) under any name (SMD-2893). Preflight probes a declared one at start
+ * and promises this re-probe on its row, so the two read one rule.
+ */
+export function probeable(at: Pick<ProviderEndpoint, "base" | "local">): boolean {
+  if (at.local) return true;
   try {
     return isLocalHostname(new URL(at.base).hostname, [...LOCAL_PROVIDER_SERVICES]);
   } catch {
@@ -204,23 +211,36 @@ export function probeable(at: Pick<ProviderEndpoint, "base">): boolean {
 }
 
 /**
+ * A test-only clock (SMD-4715), when given, is a whole number of
+ * milliseconds from 1 to 2^31 - 1, anything else throws: Bun runs a
+ * setTimeout of 0, or past 2^31 - 1, after about 1 ms, so the interval's
+ * limits are the loop's; the probe's bounds keep the same limits for one
+ * rule, a bound past them having no use in a test.
+ */
+function testClock(name: string, ms: number | undefined): void {
+  if (ms !== undefined && !(Number.isInteger(ms) && ms >= 1 && ms <= 2_147_483_647)) throw new RangeError(`${name} must be a whole number of milliseconds from 1 to 2147483647, not ${ms}`);
+}
+
+/**
  * One probe, as preflight's: GET /models, no credential, no redirect followed,
- * PROVIDER_PROBE_TIMEOUT_MS. An HTTP answer is the provider answering (null),
+ * PROVIDER_PROBE_TIMEOUT_MS (`timeoutMs`, test-only, sets another bound for
+ * the suite, SMD-4715). An HTTP answer is the provider answering (null),
  * but for the statuses providerDown reads as an outage — 5xx, 408, 429, a
  * proxy in front of a backend that is down (review pass 1); otherwise the
  * outage in providerDown's terms, a timeout and a failure it does not
  * classify included — the error's code or name, never its message, which may
  * carry the URL.
  */
-export async function probeProvider(at: Pick<ProviderEndpoint, "base">): Promise<{ reason: string; detail: string } | null> {
+export async function probeProvider(at: Pick<ProviderEndpoint, "base">, timeoutMs = PROVIDER_PROBE_TIMEOUT_MS): Promise<{ reason: string; detail: string } | null> {
+  testClock("timeoutMs", timeoutMs);
   try {
-    const r = await fetch(`${at.base}/models`, { method: "GET", redirect: "manual", signal: AbortSignal.timeout(PROVIDER_PROBE_TIMEOUT_MS) });
+    const r = await fetch(`${at.base}/models`, { method: "GET", redirect: "manual", signal: AbortSignal.timeout(timeoutMs) });
     await r.body?.cancel();
     if (r.status >= 500 || r.status === 408 || r.status === 429) return { reason: `provider_${r.status}`, detail: `GET /models answered ${r.status}` };
     return null;
   } catch (e) {
     const err = e as Error & { code?: unknown };
-    if (err?.name === "TimeoutError") return { reason: "provider_timeout", detail: `no HTTP answer in ${PROVIDER_PROBE_TIMEOUT_MS / 1000} s` };
+    if (err?.name === "TimeoutError") return { reason: "provider_timeout", detail: `no HTTP answer in ${timeoutMs / 1000} s` };
     return providerDown(e) ?? { reason: "provider_unreachable", detail: `the call failed (${typeof err?.code === "string" && err.code ? err.code : err?.name ?? "error"})` };
   }
 }
@@ -254,8 +274,19 @@ export function probeClears(s: ProviderState): boolean {
  * only a call that is answered ends such an outage. While answering, nothing
  * is probed. Timers are unref'd, never overlap, and stop() starts no further
  * probe and writes nothing a probe in flight finds.
+ *
+ * Test-only, for the suite (SMD-4715): `intervalMs` paces the timer in place
+ * of `intervalS` whole seconds, and `probeTimeoutMs` bounds each GET /models
+ * in place of PROVIDER_PROBE_TIMEOUT_MS. `intervalS` still says whether the
+ * loop runs (0 is off, whatever `intervalMs` says) and is what `reprobeS`
+ * reports. Nothing else passes them. Each, when given, must be a whole
+ * number of milliseconds a timer can hold: a 0 would re-probe at once, and
+ * a bad bound would read as an outage, so either throws at the start
+ * (probeProvider, given a bad `timeoutMs`, returns a rejected promise).
  */
-export function startProviderReprobe(health: ProviderHealth, opts: { endpoint: () => ProviderEndpoint; intervalS: number; call?: () => Promise<unknown> }): { stop: () => void; reprobeS: number | null; byCall: boolean } {
+export function startProviderReprobe(health: ProviderHealth, opts: { endpoint: () => ProviderEndpoint; intervalS: number; call?: () => Promise<unknown>; intervalMs?: number; probeTimeoutMs?: number }): { stop: () => void; reprobeS: number | null; byCall: boolean } {
+  testClock("intervalMs", opts.intervalMs);
+  testClock("probeTimeoutMs", opts.probeTimeoutMs);
   const at = opts.endpoint();
   if (!probeable(at)) return { stop: () => {}, reprobeS: null, byCall: false };
   let stopped = false;
@@ -265,7 +296,7 @@ export function startProviderReprobe(health: ProviderHealth, opts: { endpoint: (
     const s = health.state();
     if (s.status !== "answering") {
       const startedAt = performance.now();
-      const down = await probeProvider(opts.endpoint());
+      const down = await probeProvider(opts.endpoint(), opts.probeTimeoutMs);
       if (stopped) return;
       if (down) health.noteDown(down, { by: "probe", startedAt });
       else if (probeClears(health.state())) health.noteUp({ by: "probe" });
@@ -278,7 +309,7 @@ export function startProviderReprobe(health: ProviderHealth, opts: { endpoint: (
       }
     }
     if (stopped || opts.intervalS === 0) return;
-    timer = setTimeout(() => void tick(), opts.intervalS * 1000);
+    timer = setTimeout(() => void tick(), opts.intervalMs ?? opts.intervalS * 1000);
     (timer as { unref?: () => void }).unref?.();
   };
   void tick();

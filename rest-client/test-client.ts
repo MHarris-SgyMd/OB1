@@ -21,7 +21,7 @@ import { ROUTES } from "../server-portable/rest/routes.ts";
 import { createRestApp } from "../server-portable/rest/app.ts";
 import { loadPlugins } from "../server-portable/core/plugins.ts";
 // SMD-3249 review pass 2: a cursor the real core reads, made for the selection beside it (a hand-written one went stale with pass 1).
-import { proposalCursor } from "../server-portable/core/list-cursor.ts";
+import { partsCursor, proposalCursor } from "../server-portable/core/list-cursor.ts";
 import { TOOL_NAMES, type ToolName } from "../server-portable/tools.ts";
 import { renderAll } from "./generate.ts";
 import { createRestClient, FORWARDER_HEADER, OPERATIONS, type Answer, type InputOf } from "./index.ts";
@@ -59,7 +59,7 @@ console.log("\n[2] Every operation's method and path is its route's");
     assert(op.method === ROUTES[name].method && op.path === ROUTES[name].path, `${name}: ${op.method} ${op.path}`);
   }
   const extra = Object.keys(OPERATIONS).filter((k) => !(TOOL_NAMES as readonly string[]).includes(k)).sort();
-  assert(same(extra, ["health", "job_stream", "plugins", "whoami"]), `beside the tools: the REST core's own operations (${extra.join(", ")})`);
+  assert(same(extra, ["callers_standing", "health", "job_stream", "plugins", "whoami"]), `beside the tools: the REST core's own operations (${extra.join(", ")})`);
 }
 
 // ── The real REST app over a stub core that records what each operation got ──
@@ -102,9 +102,20 @@ console.log("\n[3] Every operation through the client: its input arrives as the 
     thread: { key: "phrase:a key & more?", after: "dGhyZWFk", limit: 7 },
     // Judged relations (SMD-2726; SMD-3306 PR 7a-2b).
     relations: { id: ID, relation: "evolves", after: "cmVsYXRpb25z", limit: 3 },
+    // SMD-2993 PR 1: the thought in the path, its page in the query; PR 1b: an entity by its id in the path, its filters a
+    // pass key with a + and a :.
+    thought_entities: { id: ID, after: "dGhvdWdodF9lbnRpdGllcw", limit: 7 },
+    entity: { id: ID, role: "author", extraction_key: "extract:qwen2.5:7b+x@p3", after: "ZW50aXR5", limit: 4, neighbours: 0 },
+    // SMD-2993 PR 2: the listing's name with spaces and & in the query, its key with a +; the counts' filters likewise.
+    list_entities: { name: "Ada & Byron?", type: "person", role: "author", extraction_key: "source:api:gmail+x", min_mentions: 0, order: "mentions", after: "ZW50aXRpZXM", limit: 3 },
+    entity_counts: { type: "tool", role: "cc", extraction_key: "extract:qwen2.5:7b+x@p3" },
+    // SMD-2993 PR 3: the two ends and the cap ride the query string.
+    entity_path: { from: ID, to: "22222222-2222-4222-8222-222222222222", max_hops: 2 },
     list_thought_ids: { limit: 2, after: ID },
     list_logged_searches: { since: "2026-10-01T00:00:00+02:00", limit: 3 },
     list_supersession_proposals: { status: "all", lineage: false, limit: 2, judge_key: "consolidate:h2o-lightning-4b+qwen3.8:27b@p4d3", after: proposalCursor({ status: "all", lineage: false, judgeKey: "consolidate:h2o-lightning-4b+qwen3.8:27b@p4d3" }, "0.90", "2026-09-25 00:00:00+00", "22222222-2222-4222-8222-222222222222") },
+    // The settled parts' listing (SMD-4446 PR 3a): its filters and its own cursor ride the query string, the key's + among them.
+    list_settled_parts: { status: "all", limit: 2, judge_key: "consolidate:h2o-lightning-4b+qwen3.8:27b@p4d6", after: partsCursor({ list: "parts", status: "all", judgeKey: "consolidate:h2o-lightning-4b+qwen3.8:27b@p4d6" }, "2026-09-25 00:00:00+00", "22222222-2222-4222-8222-222222222222") },
     thought_stats: {},
     thought_changes: { actions: ["capture", "delete"], others_only: true, limit: 4 },
     worker_status: {},
@@ -113,26 +124,43 @@ console.log("\n[3] Every operation through the client: its input arrives as the 
     job_status: { job_id: "job/with?odd chars" },
     scan_thoughts: { limit: 10 },
     capture_thought: { content: "c", derived_from: [ID], metadata: { k: "v", n: 2, b: true } },
-    update_thought: { id: ID, content: "new text", supersedes: null },
+    // SMD-3896 PR 2: a support record rides the PATCH body, a contradicting source in no set beside a set's.
+    update_thought: { id: ID, content: "new text", supersedes: null, support: { entries: [{ source_id: ID, relation: "supports", set: 1 }, { source_id: "22222222-2222-4222-8222-222222222222", relation: "contradicts", set: null }], coverage: "unknown", recipe: { model: "m & more?", prompt_version: "v1" } } },
     delete_thought: { id: ID, detach_citations: true },
+    forget_thought: { id: ID, confirm: ID, detach_citations: true },
     reset_capture_stamp: { id: ID },
     // SMD-2690 PR 3b: the thought in the path, the entry in the body.
     append_thought_evidence: { id: ID, source_label: "a file & more?", excerpt: "the passage", source: "smart_ingest", extracted_at: "2026-11-10T09:00:00+01:00" },
+    // SMD-3339 PR 2: the thought in the path, the source and the set in the body; a role, nulls and a name with odd characters.
+    record_thought_mentions: { id: ID, source: "gmail", mentions: [{ name: "Ada & more?", type: "person", confidence: 0.9, role: "author" }, { name: "PostgreSQL", type: "tool", confidence: null, role: null }] },
     review_supersession_proposal: { id: ID, decision: "accept", direction: "older", note: "a note & more?", force: true },
+    review_settled_part: { id: ID, decision: "accept", was: "rejected", was_at: "2026-12-14T05:00:52.419Z", note: "a note & more?", force: true },
     retry_failed: { work_type: "extract:x@p1" },
     release_stale_leases: { work_type: "extract:x@p1", include_live: false },
     run_worker: { work_type: "extract:x@p1", dry_run: true, limit: 3 },
     // Work claims (SMD-3598): the token rides the JSON body of each POST, never the URL.
     list_claims: { ticket: "SMD-3379", holder: "a key", include_ended: true, limit: 7 },
+    claimed_neighbours: { ticket: "smd-3379" },
     claim_work: { ticket: "smd-3379", piece: "PR 1b-2", label: "a session & a branch", lease_seconds: 600, token: "wc_" + "0".repeat(64) },
+    set_work_claim_cap: { cap: 50 },
     renew_claim: { id: ID, token: "wc_" + "1".repeat(64), lease_seconds: 3600 },
     release_claim: { id: ID, token: "wc_" + "2".repeat(64), reason: "merged", force: false },
+    set_claim_waiting: { id: ID, state: "maintainer", token: "wc_" + "3".repeat(64), behind_ticket: "SMD-3379", behind_piece: "PR 1 & more?", note: "review, please & thanks" },
+    // The review list (SMD-4596 PR 3): its limit, rise age and weights ride the query string.
+    review_list: { limit: 7, rise_hours: 0.5, weights: { unknown: 3, count_inferred: true } },
+    release_holder_claims: { holder: "claude-code & a branch", reason: "retired a hog & more?" },
+    end_listen_streams: { name: " oauth:op+gui/α & more?", reason: "its client is gone & more?" },
+    // The operator's subject-key repository (SMD-3887 PR 3b-2): padding and any case in, trimmed and lowercase as parsed.
+    set_subject_repo: { repo: " Acme/App ", remap_previous: true },
     // Priority assertions (SMD-3664): the item in the path — a ticket key and a uuid — the rest in the body or none.
     set_priority: { kind: "ticket", key: "smd-3664", level: 4, due_at: "2027-03-01", not_before: "2027-02-01T09:00:00+01:00", due_ref: { kind: "thought", key: ID }, reason: "a reason & more?", inferred: false },
     clear_priority: { kind: "thought", key: ID },
     priority_history: { kind: "entity", key: ID },
     // The operator's weights (SMD-4193 PR 2): the weights ride the POST body.
     set_priority_weights: { weights: { overdue: 3, unblocks_many_at: 2, count_inferred: true } },
+    // The priority review's findings (SMD-3671 PR 2): the list's filters ride the query string; the finding the path, the decision the body.
+    list_priority_findings: { status: "all", kind: "disagree", limit: 7 },
+    review_priority_finding: { id: ID, decision: "accept", level: 3, due_at: "2027-03-01T17:00:00+01:00", note: "a note & more?" },
     // Open items (SMD-3665 PR 2): an item's or a proposal's id in the path; a null rides the PATCH body to clear.
     open_item: { text: "call the dentist & more?", owner: "me", due_at: "2027-03-01", origin_thought: ID, plugin_row: "task-1", proposed: true },
     update_item: { id: ID, text: "call the dentist", owner: null, due_at: "2027-03-02T09:00:00+01:00" },
@@ -145,6 +173,22 @@ console.log("\n[3] Every operation through the client: its input arrives as the 
     capture_deliverable: { content: "shipped the thing & more?", spec: ID, checkpoint: "c0ffee" },
     verify_deliverable: { id: ID, status: "verified", method: "review & tests", finding: "it meets the spec?" },
     deliverable_history: { id: ID },
+    // Ticket approvals (SMD-5000 PR 1b): the ticket in the path, the policy and reasons with characters a query or path would mangle, a pin in either case; the listing's cursor in the query.
+    approve_ticket: { ticket: "SMD-3379", policy: "docs & tests", reasons: "small, clear & read whole?", title_sha256: "a".repeat(64), description_sha256: "B".repeat(64) },
+    withdraw_ticket_approval: { ticket: "SMD-3379" },
+    ticket_approvals: { before_seq: 42 },
+    // Ticket text provenance (SMD-5001 PR 2): the ticket in the path, the sources and note in the body with characters a query or path would mangle; the read's pins in the query; a record by its id in the path.
+    record_ticket_text: { ticket: "SMD-3379", sources: [{ kind: "pr", ref: "owner/repo#12" }, { kind: "url", ref: "https://example.com/a?b=c&d" }], note: "drew on #12 & more?", title_sha256: "a".repeat(64), description_sha256: "B".repeat(64) },
+    withdraw_ticket_text: { id: ID },
+    ticket_text_provenance: { ticket: "SMD-3379", title_sha256: "a".repeat(64), description_sha256: "b".repeat(64) },
+    validity: { ids: [ID] },
+    // The revalidation read (SMD-3900 PR 1): each id with the version held rides the body.
+    revalidate: { thoughts: [{ id: ID, fingerprint: "a".repeat(64), seq: 7 }, { id: ID }] },
+    // Support records (SMD-3896 PR 2): the thought in the path, the limit in the query.
+    thought_support: { id: ID },
+    thought_dependents: { id: ID, limit: 7 },
+    // What correcting a thought touches (SMD-3897 PR 2): the thought in the path; the version, bounds and a cursor with characters a query would mangle in the query.
+    thought_impact: { id: ID, fingerprint: "c".repeat(64), max_depth: 3, work_cap: 50, after: "a+b/c=?&d", limit: 7 },
     // The agenda (SMD-3669): its scope and flags ride the query string.
     agenda: { source: "linear", project: "Retrieval & more?", label: "bug", holder: "mine", limit: 7, include_blocked: true, include_claimed: true, include_proposed: true },
     // plan_context (SMD-2684): the request rides the body.

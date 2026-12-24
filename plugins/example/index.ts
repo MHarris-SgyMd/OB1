@@ -36,6 +36,7 @@ export default definePlugin({
   // not captured (plugins/README.md).
   hooks: {
     capture: {
+      calls: ["capture_thought"],
       description: "Captures the delivery's text as a thought of trust ingested, when it is signed with the secret OB1_HOOK_SECRETS gives the example within five minutes; a delivery whose id it has seen is answered with that thought and runs nothing.",
       async handler(ctx, request) {
         // Over the bytes sent; the REST core has refused already if no secret is set.
@@ -70,6 +71,10 @@ export default definePlugin({
         if ("duplicate" in once) return { status: 200, body: { id: once.duplicate, duplicate: true } };
         if ("inFlight" in once) return { status: 409, body: { code: "IN_FLIGHT", retryable: true } };
         const captured = once.ran;
+        // The brain's embedding provider refusing the call, any status (SMD-2892; the maintainer's call, 2026-11-12: a 400
+        // may be a setting it will not take, for every call): an operator's to mend, so a 503 the sender sends again once
+        // it is, rather than a final 422 that loses the delivery.
+        if (!captured.ok && captured.refusal.code === "EMBEDDING_PROVIDER_ERROR") return { status: 503, body: { code: "EMBEDDING_PROVIDER_REFUSED", retryable: true, refused: captured.refusal.code } };
         // The core's refusal, as the sender reads it: one the core says is worth retrying is a 503 it will send again.
         if (!captured.ok) return { status: captured.refusal.retryable ? 503 : 422, body: { code: "CORE_REFUSED", retryable: captured.refusal.retryable, refused: captured.refusal.code } };
         return { status: 202, body: { id: captured.value.id } };
@@ -78,6 +83,7 @@ export default definePlugin({
   },
   operations: {
     recent: operation({
+      calls: ["list_thoughts"],
       title: "Recent thought ids",
       description: "The ids, types and capture times of the most recent thoughts, newest first — read through the core's list_thoughts as the caller, so a key that cannot read cannot call it.",
       scope: "read",
@@ -100,6 +106,7 @@ export default definePlugin({
       },
     }),
     add_note: operation({
+      calls: ["fetch"],
       title: "Pin a note to a thought",
       description: "Pins a short note to a thought. The thought is looked up through the core as the caller first, so a thought the caller cannot read, or one that is not there, is refused (NO_SUCH_THOUGHT).",
       scope: "write",

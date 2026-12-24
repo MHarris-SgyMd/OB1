@@ -133,9 +133,11 @@ import { SQL } from "bun";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync, renameSync } from "node:fs";
 import { loadEnv } from "./env.ts";
-import { EVAL_BASE, EVAL_HEADERS, applyPrompt, parseSpec } from "./lib.ts";
+import { embedMany, parseSpec, toVector } from "./lib.ts";
 import { chunkContent, DEFAULT_MAX_TOKENS, estimateTokens } from "../server-portable/chunk.ts";
 import { resolveChunkTokens } from "../db/config.mjs";
+import type { LmeQuestion, LmeTurn as Turn } from "./lib.ts";
+type Question = Pick<LmeQuestion, "question_id" | "question_type" | "question" | "answer_session_ids" | "haystack_session_ids" | "haystack_sessions" | "haystack_dates">;
 
 loadEnv();
 
@@ -156,19 +158,6 @@ if (!["load", "score", "both", "windows"].includes(PHASE)) { console.error(`OB1_
 /** The windows table the direct arms read and the windows phase writes; an identifier, interpolated, so it is checked. */
 const CHUNKS = process.env.OB1_EVAL_LME_CHUNKS ?? "thought_chunks";
 if (!/^[a-z_][a-z0-9_]{0,62}$/.test(CHUNKS)) { console.error(`OB1_EVAL_LME_CHUNKS must be a plain lower-case identifier, not ${CHUNKS}.`); process.exit(2); }
-
-type Turn = { role: string; content: string };
-type Question = {
-  question_id: string;
-  question_type: string;
-  question: string;
-  answer: string;
-  question_date: string;
-  haystack_dates: string[];
-  haystack_session_ids: string[];
-  haystack_sessions: Turn[][];
-  answer_session_ids: string[];
-};
 
 /**
  * Only the fields scoring reads — the gold set, the question text and type, and
@@ -286,27 +275,6 @@ function toIso(d: string): string | null {
   return m ? `${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:00Z` : null;
 }
 
-/** Batched embeddings under the server's own prompt templates. */
-async function embedMany(texts: string[], isQuery: boolean): Promise<number[][]> {
-  const out: number[][] = [];
-  for (let i = 0; i < texts.length; i += BATCH) {
-    const slice = texts.slice(i, i + BATCH).map((t) => applyPrompt(spec, t, isQuery));
-    const r = await fetch(`${EVAL_BASE}/embeddings`, {
-      method: "POST",
-      headers: EVAL_HEADERS,
-      body: JSON.stringify({ model: spec.name, input: slice, ...(spec.dims ? { dimensions: spec.dims } : {}) }),
-    });
-    if (!r.ok) throw new Error(`${r.status} ${(await r.text()).slice(0, 200)}`);
-    const data = (await r.json()) as { data: { index: number; embedding: number[] }[] };
-    const sorted = [...data.data].sort((a, b) => a.index - b.index).map((d) => d.embedding);
-    for (const v of sorted) if (v.length !== DIM) throw new Error(`provider returned ${v.length}-wide vectors for a vector(${DIM}) column`);
-    out.push(...sorted);
-  }
-  return out;
-}
-
-const toVector = (v: number[]) => `[${v.join(",")}]`;
-
 const sql = new SQL({ url: URL_, max: 4 });
 
 /** session id → thought id, persisted so a load resumes and a score needs no re-derivation. */
@@ -400,7 +368,7 @@ async function load(): Promise<void> {
     // The server's shape: the whole content, then the windows chunkContent() cut.
     const items = round.map((s) => ({ s, windows: chunkContent(s.text).map((c) => c.content) }));
     const texts = items.flatMap((it) => [it.s.text, ...it.windows]);
-    const vectors = await embedMany(texts, false);
+    const vectors = await embedMany(spec, texts, { isQuery: false, batch: BATCH, expectDim: DIM });
     let k = 0;
     for (const it of items) {
       const whole = vectors[k++];
@@ -481,7 +449,7 @@ async function loadWindows(): Promise<void> {
   const PER_ROUND = Math.max(1, Math.floor(BATCH / 4));
   for (let i = 0; i < items.length; i += PER_ROUND) {
     const round = items.slice(i, i + PER_ROUND).map(([id, s]) => ({ id, windows: chunkContent(s.text, { maxTokens: limit }).map((c) => c.content) }));
-    const vectors = await embedMany(round.flatMap((r) => r.windows), false);
+    const vectors = await embedMany(spec, round.flatMap((r) => r.windows), { isQuery: false, batch: BATCH, expectDim: DIM });
     let k = 0;
     for (const r of round) {
       // A thought's windows land together or not at all: the resume reads
@@ -668,7 +636,7 @@ async function scoreCurrent(map: SidMap, idToSids: Map<string, string[]>): Promi
   type Out = { both: boolean; currentIn: boolean; currentFirst: boolean; staleOnly: boolean; currentAt1: boolean; rCur: number; rStale: number };
   const outcomes = new Map<string, Out>(); // `${arm}|${k}|${qid}`
   let outside = 0, queryMs = 0;
-  const qvs = await embedMany(pairs.map((p) => p.q.question), true);
+  const qvs = await embedMany(spec, pairs.map((p) => p.q.question), { isQuery: true, batch: BATCH, expectDim: DIM });
   for (let i = 0; i < pairs.length; i++) {
     const p = pairs[i];
     const qv = toVector(qvs[i]);
@@ -865,7 +833,7 @@ async function score(): Promise<void> {
   let queryMs = 0;
   const t0 = Date.now();
 
-  const qvs = await embedMany(use.map((q) => q.question), true);
+  const qvs = await embedMany(spec, use.map((q) => q.question), { isQuery: true, batch: BATCH, expectDim: DIM });
   for (let i = 0; i < use.length; i++) {
     const q = use[i];
     const qv = toVector(qvs[i]);

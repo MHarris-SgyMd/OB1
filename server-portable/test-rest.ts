@@ -16,7 +16,7 @@ import { hashKey, type Principal } from "./auth.ts";
 import { TOOLS, TOOL_NAMES, READ_TOOL_NAMES, CAPTURE_TOOL_NAMES, type ToolName } from "./tools.ts";
 import { SPECS, type Core } from "./core/index.ts";
 import { RESERVED_META } from "./core/writes.ts";
-import { META_KEYS_MAX, ok, refuse, TICKET_META_KEYS } from "./core/refusal.ts";
+import { META_BYTES_MAX, META_DEPTH_MAX, META_KEYS_MAX, META_SCALAR_KEYS, ok, refuse, TICKET_META_KEYS } from "./core/refusal.ts";
 import type { AgentOutcome } from "./agents.ts";
 import { ROUTES, pathFields } from "./rest/routes.ts";
 import { createRestApp, inputFromQuery, headerKeys, REFUSAL_STATUS } from "./rest/app.ts";
@@ -92,11 +92,15 @@ console.log("\n[2] The OpenAPI document lists every operation the tools expose, 
   }
   assert(ops.includes("whoami") && ops.includes("job_stream"), "whoami and the job stream are operations");
   // The capture body's metadata says what is refused, from the constants the
-  // check reads (SMD-2617): the bound, and a capture-only key's ticket keys.
+  // check reads (SMD-2617): the bounds (SMD-4769), the keys held to one value, and a capture-only key's ticket keys.
   const capOp = doc.paths[ROUTES.capture_thought.path][ROUTES.capture_thought.method.toLowerCase()];
   const metaDesc = String((capOp.requestBody?.content["application/json"].schema.properties?.metadata as { description?: string } | undefined)?.description ?? "");
-  assert(metaDesc.includes(`at most ${META_KEYS_MAX} keys`) && TICKET_META_KEYS.every((k) => metaDesc.includes(`\`${k}\``)) && /for a capture-only key/.test(metaDesc),
-    `the capture body's metadata names its bound and every ticket key a capture-only key is refused (${metaDesc.slice(-160)})`);
+  assert(metaDesc.includes(`At most ${META_KEYS_MAX} keys, each 2–40 lower-case letters`) && metaDesc.includes(`at most ${META_DEPTH_MAX} arrays or objects deep`) && metaDesc.includes(`at most ${META_BYTES_MAX} bytes as compact UTF-8 JSON`)
+      && META_SCALAR_KEYS.every((k) => metaDesc.includes(`\`${k}\``)) && TICKET_META_KEYS.every((k) => metaDesc.includes(`\`${k}\``)) && /for a capture-only key/.test(metaDesc),
+    `the capture body's metadata names its bounds, every key held to one value, and every ticket key a capture-only key is refused (${metaDesc.slice(-160)})`);
+  // Every key the server refuses is named, not "and the like" (SMD-4769 review pass 2).
+  const unnamed = [...RESERVED_META].filter((k) => !metaDesc.includes(`\`${k}\``));
+  assert(unnamed.length === 0, `the description names every key the server keeps for itself (${unnamed.join(", ") || `${RESERVED_META.size} keys`})`);
   assert(!JSON.stringify(doc).includes("GET /jobs/"), "no description sends a REST client to the MCP server's /jobs");
   for (const path of ["/v1/whoami", "/v1/jobs/{job_id}/stream", "/health"]) assert("405" in (doc.paths[path].get as unknown as { responses: Record<string, unknown> }).responses, `${path} documents its 405`);
   // Every status a keyed operation can answer is documented, each refusal's code under its own.
@@ -154,11 +158,16 @@ let resolveThrows = false;
 /** Set to hold every registry answer until it resolves (a request in flight at the registry, for a stop to cut). */
 let resolveGate: Promise<void> | null = null;
 const lines: string[] = [];
+/** The digests the registry has revoked, for the read that asks of callers who are not calling (SMD-4493); what it was asked; and whether it can be read. */
+const revokedNow = new Set<string>();
+const revokedAsked: string[][] = [];
+let revokedThrows = false;
 const app = createRestApp({
   core,
   init: () => {},
-  keys: () => ({ MCP_ACCESS_KEYS: `r:read:${hashKey("read-raw")},w:write:${hashKey("write-raw")},c:capture:${hashKey("cap-raw")},f:forward:${hashKey("fwd-raw")}` }),
+  keys: () => ({ MCP_ACCESS_KEYS: `r:read:${hashKey("read-raw")},w:write:${hashKey("write-raw")},c:capture:${hashKey("cap-raw")},f:forward:${hashKey("fwd-raw")},u:run:${hashKey("run-raw")},o:coordinate:${hashKey("coord-raw")}` }),
   resolve: async (p) => { resolvedNames.push(p.name); if (resolveGate) await resolveGate; if (resolveThrows) throw new Error("the registry threw"); return p.scope === "forward" ? carrierIdentity : identity; },
+  revoked: async (hashes) => { revokedAsked.push([...hashes]); if (revokedThrows) throw new Error("the registry could not be read"); return hashes.filter((h) => revokedNow.has(h)); },
   track: (run) => run(),
   log: (l) => lines.push(l),
 });
@@ -175,15 +184,18 @@ console.log("\n[5] The authorization ladder: a wrong key 401, a revoked one 401,
   assert(r.status === 401 && r.body.code === "UNAUTHORIZED", `a wrong key → 401 (${r.status})`);
   r = await json(await hit("/v1/stats?key=read-raw"));
   assert(r.status === 401, `a key in the query string is no key (${r.status})`);
-  // A forwarder key (SMD-2284) grants nothing: alone it is no caller, whatever
-  // it asks for, and the operation never runs.
+  // A forwarder key (SMD-2284) is no caller's: alone in a caller's slot it is
+  // refused, whatever it asks for, and the operation never runs. So are the run
+  // path's two keys, which nothing reads yet (SMD-5499).
   calls.length = 0;
-  for (const [path, init] of [["/v1/stats", {}], ["/v1/whoami", {}], ["/v1/thoughts", { method: "POST", body: JSON.stringify({ content: "x" }) }]] as const) {
-    r = await json(await hit(path, { key: "fwd-raw", ...init }));
-    assert(r.status === 401 && r.body.code === "UNAUTHORIZED", `a forwarder key alone → 401 UNAUTHORIZED at ${"method" in init ? "POST " : "GET "}${path} (${r.status} ${r.body.code})`);
+  for (const [what, key] of [["a forwarder key", "fwd-raw"], ["a run key", "run-raw"], ["a coordinate key", "coord-raw"]] as const) {
+    for (const [path, init] of [["/v1/stats", {}], ["/v1/whoami", {}], ["/v1/thoughts", { method: "POST", body: JSON.stringify({ content: "x" }) }]] as const) {
+      r = await json(await hit(path, { key, ...init }));
+      assert(r.status === 401 && r.body.code === "UNAUTHORIZED", `${what} alone → 401 UNAUTHORIZED at ${"method" in init ? "POST " : "GET "}${path} (${r.status} ${r.body.code})`);
+    }
   }
   assert(calls.length === 0, `…and no operation ran (${calls.length})`);
-  // In a caller's slot beside a caller's key, it is passed over, not taken for the caller.
+  // In a caller's slot beside a caller's key, a forwarder key is passed over, not taken for the caller.
   const beside = await json(await app.fetch(new Request("http://api/v1/whoami", { headers: { "x-brain-key": "fwd-raw", authorization: "Bearer read-raw" } })));
   assert(beside.status === 200 && beside.body.name === "r" && beside.body.scope === "read", `a forwarder key beside a read key: the read key is the caller (${beside.status} ${JSON.stringify(beside.body).slice(0, 60)})`);
   r = await json(await hit("/v1/stats", { key: "read-raw" }));
@@ -275,7 +287,7 @@ console.log("\n[5b] Forwarded: a caller's key beside the forwarder slot — the 
   calls.length = 0;
   resolvedNames.length = 0;
   for (const [caller, path, init] of [["read-raw", "/v1/stats", {}], ["write-raw", "/v1/thoughts", { method: "POST", body: JSON.stringify({ content: "x" }) }], ["cap-raw", "/v1/thoughts", { method: "POST", body: JSON.stringify({ content: "x" }) }]] as const) {
-    for (const [label, carrier] of [["a read key", "read-raw"], ["a write key", "write-raw"], ["an unknown key", "nope"], ["an empty value", ""], ["the caller's own key", caller]] as const) {
+    for (const [label, carrier] of [["a read key", "read-raw"], ["a write key", "write-raw"], ["a run key", "run-raw"], ["a coordinate key", "coord-raw"], ["an unknown key", "nope"], ["an empty value", ""], ["the caller's own key", caller]] as const) {
       const x = await fwd(path, caller, carrier, init);
       const b = await json(x);
       assert(b.status === 401 && b.body.code === "UNAUTHORIZED" && b.body.credential === "forwarder" && x.headers.get("www-authenticate") === "Bearer",
@@ -319,7 +331,317 @@ console.log("\n[5b] Forwarded: a caller's key beside the forwarder slot — the 
   const schemes = (doc.body.components as { securitySchemes: Record<string, { in?: string; name?: string }> }).securitySchemes;
   const statsSecurity = ((doc.body.paths as Record<string, Record<string, { security?: Record<string, unknown>[] }>>)["/v1/stats"].get.security ?? []).map((x) => Object.keys(x).sort().join("+"));
   assert(schemes.forwarder?.in === "header" && schemes.forwarder?.name === "x-brain-forwarder" && statsSecurity.includes("brainKey+forwarder") && statsSecurity.includes("brainKey") && !statsSecurity.includes("forwarder"),
-    `the document names the forwarder slot, beside a caller's key and never alone (${statsSecurity.join(", ")})`);
+    `the document names the forwarder slot, for an operation beside a caller's key and never alone (${statsSecurity.join(", ")})`);
+}
+
+console.log("\n[5b2] Whether callers still stand (SMD-4493): the forwarder's own question, alone in its own slot — revoked by the registry, unknown to the key list, or standing; all answered or none");
+{
+  const ask = (body: unknown, headers: Record<string, string> = { "x-brain-forwarder": "fwd-raw" }, method = "POST") =>
+    app.fetch(new Request("http://api/v1/callers/standing", { method, headers: { ...headers, "content-type": "application/json" }, ...(method === "POST" ? { body: typeof body === "string" ? body : JSON.stringify(body) } : {}) }));
+  const standings = (body: Record<string, unknown>) => (body.callers as { name: string; digest: string; standing: string }[]);
+  identity = { status: "ok", agentId: "agent-1" };
+  carrierIdentity = { status: "ok", agentId: "agent-f" };
+  const R = hashKey("read-raw"), W = hashKey("write-raw"), F = hashKey("fwd-raw"), GONE = hashKey("a key whose line has gone"), GONE2 = hashKey("a key revoked, whose line has gone too"), T1 = "a".repeat(64), T2 = "b".repeat(64);
+  revokedNow.clear();
+  revokedNow.add(W);
+  revokedNow.add(T2);
+  revokedNow.add(GONE2);
+  revokedAsked.length = 0;
+  resolvedNames.length = 0;
+  calls.length = 0;
+  const asked = [
+    { name: "r", digest: R },
+    { name: "renamed-since", digest: R },
+    { name: "w", digest: W },
+    { name: "gone", digest: GONE },
+    { name: "oauth:operator+gui", digest: T1 },
+    { name: "oauth:operator+cli", digest: T2 },
+    { name: "f", digest: F },
+    { name: "c", digest: hashKey("cap-raw") },
+    { name: "gone-and-revoked", digest: GONE2 },
+    { name: "oauth-like", digest: GONE },
+    { name: " r ", digest: R },
+    { name: "u", digest: hashKey("run-raw") },
+    { name: "o", digest: hashKey("coord-raw") },
+  ];
+  let r = await json(await ask({ callers: asked }));
+  assert(r.status === 200 && same(standings(r.body).map((c) => c.standing), ["stands", "stands", "revoked", "unknown", "stands", "revoked", "unknown", "stands", "revoked", "unknown", "stands", "unknown", "unknown"]),
+    `a listed key stands, under the name it had too (a rename keeps the digest); a digest the registry revoked is revoked; a key's digest in no line is unknown; a token caller is in no key list and stands, or is revoked; a forwarder's digest, a run key's and a coordinate key's are no caller's (SMD-5499); a capture key stands as a read or a write key does; a revoked key whose line has gone too is revoked, the registry's word first; and a key whose name only begins like a token caller's, with no colon, is a key (${r.status} ${JSON.stringify(standings(r.body).map((c) => c.standing))})`);
+  assert(same(standings(r.body).map(({ name, digest }) => ({ name, digest })), asked), "…each pair answered as it was asked, in the order asked");
+  assert(revokedAsked.length === 1 && same([...revokedAsked[0]].sort(), [...new Set(asked.map((a) => a.digest))].sort()), `…the registry read once, each digest once (${revokedAsked.length} read(s), ${revokedAsked[0]?.length} digests)`);
+  assert(same(resolvedNames, ["f"]) && calls.length === 0, `…the forwarder alone looked up, so no caller asked of is registered or stamped, and no operation run (${JSON.stringify(resolvedNames)}, ${calls.length})`);
+  const line = JSON.parse(lines[lines.length - 1]) as Record<string, unknown>;
+  assert(line.route === "/v1/callers/standing" && line.agent === "f" && line.status === 200 && line.outcome === "ok" && line.tool === undefined, `…and its line names the route and the forwarder, and no tool (${lines[lines.length - 1]})`);
+  // Each pair's latest order (decision 4, SMD-4493 PR 3a): read once a question, each name once, after the revocations;
+  // carried by every pair of its name, whatever the pair's standing, and by no other; and never the answer's failure,
+  // which says whether the orders were read.
+  {
+    const ORDER = { id: "464cfc44-e73c-4a1f-b17f-aeb6e83c1472", at: "2026-11-30T20:21:13.755Z", ageSeconds: 12.5 };
+    const ROW = { id: ORDER.id, orderedAt: ORDER.at, ageSeconds: ORDER.ageSeconds };
+    const ordersAsked: string[][] = [];
+    const faults: string[] = [];
+    let ordersRead: "read" | "thrown" | "no order" | "ahead" | "no name" | "no time" | "not finite" | "zero" | "long" | "held" | "held to fail" | "odd" = "read";
+    // A read that is held open until it is let go: `held` is read in the end, the reads after it failing meanwhile; `held to fail` fails in the end, the reads after it read.
+    let letGo = () => {};
+    let revokedRead: "read" | "thrown" = "read";
+    const ordered = createRestApp({
+      core, init: () => {}, keys: () => ({ MCP_ACCESS_KEYS: `r:read:${R},w:write:${W},f:forward:${F}` }), resolve: async () => ({ status: "ok" }),
+      revoked: async () => { if (revokedRead === "thrown") throw new Error("the registry is away"); return [W]; },
+      orders: async (names) => {
+        ordersAsked.push([...names]);
+        if (ordersRead === "thrown") throw new Error('relation "listen_stream_orders" does not exist\nLINE 1: a second line the log does not need');
+        if (ordersRead === "held") {
+          const held = new Promise<void>((resolve) => { letGo = resolve; });
+          ordersRead = "thrown";
+          await held;
+          return [{ name: "r", ...ROW }];
+        }
+        if (ordersRead === "held to fail") {
+          const held = new Promise<void>((resolve) => { letGo = resolve; });
+          ordersRead = "read";
+          await held;
+          throw new Error("a read that failed late");
+        }
+        // Something thrown whose words cannot be read: no message, and no way to a string.
+        if (ordersRead === "odd") throw Object.create(null);
+        // A row that is no order, after one that is: the read has failed, and the one read before it is not answered either.
+        if (ordersRead === "no order") return [{ name: "r", ...ROW }, { name: "w", orderedAt: ORDER.at, ageSeconds: 1 } as never];
+        if (ordersRead === "ahead") return [{ name: "r", ...ROW, ageSeconds: -1 }];
+        if (ordersRead === "no name") return [{ ...ROW } as never];
+        if (ordersRead === "no time") return [{ name: "r", id: ORDER.id, ageSeconds: 1 } as never];
+        if (ordersRead === "not finite") return [{ name: "r", ...ROW, ageSeconds: Infinity }];
+        if (ordersRead === "zero") return [{ name: "r", ...ROW, ageSeconds: 0 }];
+        if (ordersRead === "long") throw new Error("x".repeat(400));
+        return [{ name: "r", ...ROW }, { name: "w", ...ROW }, { name: "not asked of", ...ROW }];
+      },
+      faultLog: (line) => faults.push(line), track: (run) => run(),
+    });
+    const askOrdered = async (callers: { name: string; digest: string }[]) =>
+      json(await ordered.fetch(new Request("http://api/v1/callers/standing", { method: "POST", headers: { "x-brain-forwarder": "fwd-raw" }, body: JSON.stringify({ callers }) })));
+    const orderOf = (body: Record<string, unknown>) => (body.callers as { name: string; standing: string; order?: { id: string; at: string; ageSeconds: number } }[]).map((c) => [c.name, c.standing, c.order ?? null]);
+    const four = [{ name: "r", digest: R }, { name: "r", digest: GONE }, { name: "w", digest: W }, { name: "gone", digest: GONE }];
+    const withOrders = await askOrdered(four);
+    assert(withOrders.status === 200 && withOrders.body.ordersRead === true && same(orderOf(withOrders.body), [["r", "stands", ORDER], ["r", "unknown", ORDER], ["w", "revoked", ORDER], ["gone", "unknown", null]])
+        && ordersAsked.length === 1 && same(ordersAsked[0], ["r", "w", "gone"]) && faults.length === 0,
+      `a name's latest order rides on each pair of that name, whatever the pair's standing, as its id, its time and its age; a name with none carries none, and an order for a name not asked of is not answered; the orders are read once, each name once, the answer says they were read, and no line is written (${JSON.stringify(orderOf(withOrders.body))}; asked ${JSON.stringify(ordersAsked)})`);
+    // The orders unread: every pair answered with its standing and no order, the answer saying so, and the log one line as that begins and one as it ends.
+    ordersRead = "thrown";
+    const unread1 = await askOrdered(four);
+    const unread2 = await askOrdered(four);
+    const linesWhileUnread = faults.length;
+    ordersRead = "read";
+    const readAgain = await askOrdered(four);
+    const linesOnceRead = faults.length;
+    ordersRead = "no order";
+    const noOrderRow = await askOrdered(four);
+    ordersRead = "ahead";
+    const aheadRow = await askOrdered(four);
+    assert(unread1.status === 200 && unread1.body.ordersRead === false && same(orderOf(unread1.body), [["r", "stands", null], ["r", "unknown", null], ["w", "revoked", null], ["gone", "unknown", null]]) && same(orderOf(unread2.body), orderOf(unread1.body))
+        && linesWhileUnread === 1 && /^callers\/standing: an operator's orders to end listen streams could not be read \(relation "listen_stream_orders" does not exist\); each caller is answered with its standing and no order/.test(faults[0]) && !faults[0].includes("LINE 1")
+        && same(orderOf(readAgain.body), orderOf(withOrders.body)) && readAgain.body.ordersRead === true && linesOnceRead === 2 && faults[1] === "callers/standing: an operator's orders to end listen streams are read again"
+        && noOrderRow.body.ordersRead === false && same(orderOf(noOrderRow.body), orderOf(unread1.body)) && aheadRow.body.ordersRead === false && same(orderOf(aheadRow.body), orderOf(unread1.body))
+        && faults.length === 3 && /the orders' read answered a row that is no order/.test(faults[2]),
+      `orders that cannot be read are never the answer's failure: each pair has its standing and no order and the answer says the orders were not read, in one line while it lasts, by the fault's first line, and one more as they are read again; a row that is no order, or an age below nought, is a read that failed, and nothing of it is answered (${unread1.status}; ${JSON.stringify(faults.map((l) => l.slice(0, 70)))})`);
+    // What is no order, each alone: a row with no name, one with no time, an age that is no number of seconds. An age of
+    // nought is an order's, as a row dated inside the clock's grace has. And the line holds 200 characters of a fault's words at the most.
+    const notOrders: Record<string, unknown>[] = [];
+    for (const mode of ["no name", "no time", "not finite"] as const) {
+      ordersRead = mode;
+      notOrders.push((await askOrdered(four)).body);
+    }
+    ordersRead = "zero";
+    const zero = await askOrdered(four);
+    ordersRead = "long";
+    await askOrdered(four);
+    assert(notOrders.every((b) => b.ordersRead === false && same(orderOf(b), orderOf(unread1.body))) && zero.body.ordersRead === true && same(orderOf(zero.body)[0], ["r", "stands", { ...ORDER, ageSeconds: 0 }])
+        && faults.length === 5 && faults[3] === faults[1] && faults[4].includes(`(${"x".repeat(200)})`),
+      `a row with no name, one with no time and an age that is not finite are each a read that failed; an age of nought is an order's and is answered; and the line cuts a fault's words at 200 characters (${notOrders.map((b) => b.ordersRead).join(",")}; ${String(zero.body.ordersRead)}; ${faults.length} lines, the last ${faults[4]?.length} long)`);
+    // The REST core given no read of the orders says nothing of them, and answers as it did before there were any.
+    const plain = await json(await ask({ callers: four }));
+    assert(plain.status === 200 && !("ordersRead" in plain.body) && orderOf(plain.body).every((c) => c[2] === null),
+      `a REST core given no read of the orders answers each standing, no order and no word of whether they were read (${plain.status}; ${JSON.stringify(Object.keys(plain.body))})`);
+    // A question whose names all hold a NUL, asked while the orders cannot be read: nothing is read, the answer is `ordersRead: true` all the same (no name asked of can have an order),
+    // and the outage's line is neither ended by it nor begun again by the pass after it.
+    const nul = `n${String.fromCharCode(0)}ul`;
+    const askedSoFar = ordersAsked.length, linesSoFar = faults.length;
+    const allNul = await askOrdered([{ name: nul, digest: W }, { name: `${nul}2`, digest: W }]);
+    const afterAllNul = await askOrdered(four);
+    assert(allNul.status === 200 && allNul.body.ordersRead === true && same(orderOf(allNul.body), [[nul, "revoked", null], [`${nul}2`, "revoked", null]]) && afterAllNul.body.ordersRead === false
+        && ordersAsked.length === askedSoFar + 1 && faults.length === linesSoFar,
+      `a question whose names all hold a NUL reads no order and is answered with each standing and no order, and while the orders cannot be read it neither ends the outage's line nor has the next pass write it again (${String(allNul.body.ordersRead)}, then ${String(afterAllNul.body.ordersRead)}; ${ordersAsked.length - askedSoFar} read(s), ${faults.length - linesSoFar} line(s))`);
+    ordersRead = "read";
+    // A name that holds a NUL beside one that does not: it is left out of the read, so the names beside it are read, and it is answered with its standing and no order.
+    const withNul = await askOrdered([{ name: "r", digest: R }, { name: nul, digest: W }]);
+    assert(withNul.status === 200 && withNul.body.ordersRead === true && same(ordersAsked[ordersAsked.length - 1], ["r"]) && same(orderOf(withNul.body), [["r", "stands", ORDER], [nul, "revoked", null]]),
+      `a name that holds a NUL is left out of the orders' read, the names beside it read, and is answered with its standing and no order (asked ${JSON.stringify(ordersAsked[ordersAsked.length - 1])}; ${String(withNul.body.ordersRead)})`);
+    // Such a question when nothing is wrong begins no outage either: the good read after it writes no line.
+    const linesAtRest = faults.length;
+    const quietNul = await askOrdered([{ name: nul, digest: W }]);
+    const afterQuiet = await askOrdered(four);
+    assert(quietNul.body.ordersRead === true && afterQuiet.body.ordersRead === true && faults.length === linesAtRest,
+      `a question whose names all hold a NUL, asked while the orders can be read, begins no outage: the read after it writes no line (${String(quietNul.body.ordersRead)}, ${String(afterQuiet.body.ordersRead)}; ${faults.length - linesAtRest} line(s))`);
+    // Reads that overlap, as several MCP servers' do: one begun while the orders could be read, and ended, read, after a later one had failed. The line follows the read begun
+    // last: the straggler's answer is its own, with its order, and it neither ends the outage in the log nor has the next failure begin it again.
+    ordersRead = "held";
+    const begunSoFar = ordersAsked.length;
+    const straggler = askOrdered(four);
+    // Until the held read has begun, two seconds at the most: a route that never began it fails the row below, and does not hang the suite.
+    for (let waited = 0; ordersAsked.length === begunSoFar && waited < 2000; waited++) await new Promise((resolve) => setTimeout(resolve, 1));
+    const laterFailed = await askOrdered(four);
+    const linesInOutage = faults.length;
+    letGo();
+    const late = await straggler;
+    const stillFailed = await askOrdered(four);
+    assert(laterFailed.body.ordersRead === false && linesInOutage === linesAtRest + 1 && late.status === 200 && late.body.ordersRead === true && same(orderOf(late.body)[0], ["r", "stands", ORDER])
+        && stillFailed.body.ordersRead === false && faults.length === linesInOutage,
+      `of two reads that overlap, the one begun first and ended last, read, is answered its own orders and writes no line: the outage the later read began is not said over, nor begun again by the next (${String(laterFailed.body.ordersRead)}, ${String(late.body.ordersRead)}, ${String(stillFailed.body.ordersRead)}; ${linesInOutage - linesAtRest} then ${faults.length - linesInOutage} line(s))`);
+    // And the other way round, once the orders are read again: a read begun first that fails after a later one was read is answered unread, and begins no outage in the log.
+    ordersRead = "read";
+    await askOrdered(four);
+    const linesOnceOver = faults.length;
+    ordersRead = "held to fail";
+    const begunBeforeFailure = ordersAsked.length;
+    const lateFailure = askOrdered(four);
+    for (let waited = 0; ordersAsked.length === begunBeforeFailure && waited < 2000; waited++) await new Promise((resolve) => setTimeout(resolve, 1));
+    const laterRead = await askOrdered(four);
+    letGo();
+    const failedLate = await lateFailure;
+    const readAfter = await askOrdered(four);
+    assert(linesOnceOver === linesInOutage + 1 && laterRead.body.ordersRead === true && failedLate.status === 200 && failedLate.body.ordersRead === false && same(orderOf(failedLate.body), orderOf(unread1.body))
+        && readAfter.body.ordersRead === true && faults.length === linesOnceOver,
+      `of two reads that overlap, the one begun first and ended last, failed, is answered its orders unread and writes no line: no outage is begun, and the read after it says none over (${String(laterRead.body.ordersRead)}, ${String(failedLate.body.ordersRead)}, ${String(readAfter.body.ordersRead)}; ${faults.length - linesOnceOver} line(s))`);
+    // A fault whose words cannot be read is a read that failed like any other: the answer is the 200 it was, and the line says so.
+    ordersRead = "odd";
+    const odd = await askOrdered(four);
+    assert(odd.status === 200 && odd.body.ordersRead === false && same(orderOf(odd.body), orderOf(unread1.body)) && (faults[faults.length - 1] ?? "").includes("could not be read (a fault whose words could not be read)"),
+      `something thrown whose words cannot be read is a read that failed: each standing, no order, and a line that says so (${odd.status}, ${String(odd.body.ordersRead)}; ${(faults[faults.length - 1] ?? "no line").slice(0, 110)})`);
+    ordersRead = "read";
+    // No caller asked of reads no order and says nothing of them; and where the revocations cannot be read the answer is the 503 it was, the orders unread.
+    const askedBefore = ordersAsked.length;
+    const none = await askOrdered([]);
+    revokedRead = "thrown";
+    const away = await askOrdered(four);
+    assert(none.status === 200 && same(none.body.callers, []) && !("ordersRead" in none.body) && away.status === 503 && away.body.code === "STORE_UNAVAILABLE" && ordersAsked.length === askedBefore,
+      `a question that names no caller reads no order and says nothing of them, and one the registry's revocations cannot be read for is the 503 it was, the orders not read (${none.status}, ${away.status} ${away.body.code}; ${ordersAsked.length - askedBefore} read(s))`);
+  }
+  // The old single key is in no list, and is a caller's all the same.
+  const legacy = createRestApp({ core, init: () => {}, keys: () => ({ MCP_ACCESS_KEYS: `r:read:${R},f:forward:${F}`, MCP_ACCESS_KEY: "legacy-raw" }), resolve: async () => ({ status: "ok" }), revoked: async () => [], track: (run) => run() });
+  r = await json(await legacy.fetch(new Request("http://api/v1/callers/standing", { method: "POST", headers: { "x-brain-forwarder": "fwd-raw" }, body: JSON.stringify({ callers: [{ name: "MCP_ACCESS_KEY", digest: hashKey("legacy-raw") }, { name: "MCP_ACCESS_KEY", digest: GONE }, { name: "r", digest: R }] }) })));
+  assert(r.status === 200 && same(standings(r.body).map((c) => c.standing), ["stands", "unknown", "stands"]), `the old single key's digest stands, another under its name is unknown, and a listed key beside the old single key stands as ever (${JSON.stringify(r.body)})`);
+  // The key list is read as each question is asked: a line gone since the last one is gone.
+  let movingKeys = `r:read:${R},f:forward:${F}`;
+  const moving = createRestApp({ core, init: () => {}, keys: () => ({ MCP_ACCESS_KEYS: movingKeys }), resolve: async () => ({ status: "ok" }), revoked: async () => [], track: (run) => run() });
+  const askMoving = async () => standings((await json(await moving.fetch(new Request("http://api/v1/callers/standing", { method: "POST", headers: { "x-brain-forwarder": "fwd-raw" }, body: JSON.stringify({ callers: [{ name: "r", digest: R }] }) })))).body).map((c) => c.standing);
+  const whileListed = await askMoving();
+  movingKeys = `f:forward:${F}`;
+  assert(same(whileListed, ["stands"]) && same(await askMoving(), ["unknown"]), "a key stands while its line is there, and is unknown at the next question once the line has gone");
+  // A read cut short, or one that answers for some of what it was asked, must show: 256 callers, each its own digest.
+  const many = Array.from({ length: 256 }, (_, i) => ({ name: `k${i}`, digest: hashKey(`[5b2] caller ${i}`) }));
+  for (const i of [8, 100, 255]) revokedNow.add(many[i].digest);
+  revokedAsked.length = 0;
+  r = await json(await ask({ callers: many }));
+  const said = r.status === 200 ? standings(r.body).map((c) => c.standing) : [];
+  assert(said.length === 256 && said.every((s, i) => s === ([8, 100, 255].includes(i) ? "revoked" : "unknown")) && revokedAsked[0]?.length === 256,
+    `256 callers of 256 digests: the registry is asked of every one, the three it revoked are said at their places, the ninth, the hundred-and-first and the last, and each other, in no line, is unknown (${r.status}, ${revokedAsked[0]?.length} asked, ${said.filter((s) => s === "revoked").length} revoked)`);
+  // A key whose scope the list has changed keeps its digest, and stands.
+  const rescoped = createRestApp({ core, init: () => {}, keys: () => ({ MCP_ACCESS_KEYS: `r:write:${R},f:forward:${F}` }), resolve: async () => ({ status: "ok" }), revoked: async () => [], track: (run) => run() });
+  r = await json(await rescoped.fetch(new Request("http://api/v1/callers/standing", { method: "POST", headers: { "x-brain-forwarder": "fwd-raw" }, body: JSON.stringify({ callers: [{ name: "r", digest: R }] }) })));
+  assert(r.status === 200 && same(standings(r.body).map((c) => c.standing), ["stands"]), `a key whose scope changed stands (${JSON.stringify(r.body)})`);
+  // Who may ask: the forwarder's own key, in its own slot, and no caller.
+  revokedAsked.length = 0;
+  let res = await ask({ callers: asked }, {});
+  r = await json(res);
+  assert(r.status === 401 && r.body.code === "UNAUTHORIZED" && r.body.credential === "forwarder" && !("callers" in r.body) && res.headers.get("www-authenticate") === "Bearer", `no forwarder slot → 401 UNAUTHORIZED, credential forwarder, WWW-Authenticate (${JSON.stringify(r.body)})`);
+  r = await json(await ask({ callers: asked }, { "x-brain-forwarder": "write-raw" }));
+  assert(r.status === 401 && r.body.credential === "forwarder", `a caller's key in the forwarder slot → 401, credential forwarder (${JSON.stringify(r.body)})`);
+  for (const key of ["run-raw", "coord-raw"]) {
+    r = await json(await ask({ callers: asked }, { "x-brain-forwarder": key }));
+    assert(r.status === 401 && r.body.credential === "forwarder" && !("callers" in r.body), `${key === "run-raw" ? "a run" : "a coordinate"} key in the forwarder slot → 401, credential forwarder: no forwarder (SMD-5499) (${JSON.stringify(r.body)})`);
+  }
+  for (const [what, headers] of [["a caller's key alone", { "x-brain-key": "write-raw" }], ["a caller's key beside a sound forwarder", { "x-brain-key": "write-raw", "x-brain-forwarder": "fwd-raw" }], ["a caller's key in x-access-key beside one", { "x-access-key": "write-raw", "x-brain-forwarder": "fwd-raw" }], ["a forwarder's key as a caller's", { authorization: "Bearer fwd-raw" }], ["a bearer that is no key of the list", { authorization: "Bearer not-a-key", "x-brain-forwarder": "fwd-raw" }]] as const) {
+    r = await json(await ask({ callers: asked }, headers));
+    assert(r.status === 403 && r.body.code === "FORBIDDEN" && r.body.needs === "forward" && !("callers" in r.body), `${what} → 403 FORBIDDEN, needs forward: no caller's scope reaches it (${r.status} ${JSON.stringify(r.body)})`);
+  }
+  carrierIdentity = { status: "revoked", agentId: "agent-f", revokedAt: "2026-11-25T00:00:00Z", reason: null };
+  r = await json(await ask({ callers: asked }));
+  assert(r.status === 401 && r.body.code === "REVOKED" && r.body.credential === "forwarder", `a revoked forwarder → 401 REVOKED, credential forwarder (${JSON.stringify(r.body)})`);
+  carrierIdentity = { status: "busy" } as AgentOutcome;
+  res = await ask({ callers: asked });
+  r = await json(res);
+  assert(r.status === 503 && r.body.code === "BUSY" && r.body.credential === "forwarder" && res.headers.get("retry-after") === "2", `the registry busy on the forwarder's own lookup → 503 BUSY, credential forwarder, Retry-After (${JSON.stringify(r.body)})`);
+  assert(revokedAsked.length === 0, `…and none of these refusals reached the registry's read (${revokedAsked.length})`);
+  carrierIdentity = { status: "ok", agentId: "agent-f" };
+  // No answer: a registry that cannot be read answers for no caller.
+  revokedThrows = true;
+  res = await ask({ callers: asked });
+  r = await json(res);
+  assert(r.status === 503 && r.body.code === "STORE_UNAVAILABLE" && r.body.retryable === true && res.headers.get("retry-after") === "2" && !("callers" in r.body), `a registry that cannot be read → 503 STORE_UNAVAILABLE, retryable, and no caller answered for (${JSON.stringify(r.body)})`);
+  revokedThrows = false;
+  const bare = createRestApp({ core, init: () => {}, keys: () => ({ MCP_ACCESS_KEYS: `f:forward:${F}` }), resolve: async () => ({ status: "ok" }), track: (run) => run() });
+  r = await json(await bare.fetch(new Request("http://api/v1/callers/standing", { method: "POST", headers: { "x-brain-forwarder": "fwd-raw" }, body: JSON.stringify({ callers: asked }) })));
+  assert(r.status === 503 && r.body.code === "STORE_UNAVAILABLE", `an app given no read of the registry → the same 503 (${JSON.stringify(r.body)})`);
+  for (const answer of [undefined, null, "none", {}, [{ key_hash: W }], [[W]], [null], [7], [W.toUpperCase()], [`${W} `], [hashKey("a digest that was not asked of")]] as const) {
+    const odd = createRestApp({ core, init: () => {}, keys: () => ({ MCP_ACCESS_KEYS: `f:forward:${F}` }), resolve: async () => ({ status: "ok" }), revoked: async () => answer as never, track: (run) => run() });
+    r = await json(await odd.fetch(new Request("http://api/v1/callers/standing", { method: "POST", headers: { "x-brain-forwarder": "fwd-raw" }, body: JSON.stringify({ callers: asked }) })));
+    assert(r.status === 503 && r.body.code === "STORE_UNAVAILABLE" && !("callers" in r.body), `a read that answers ${(JSON.stringify(answer) ?? "nothing").slice(0, 40)} where a list of digests asked of was due → 503, never "none revoked" (${r.status})`);
+  }
+  // The input: held to its schema, and a refusal names the field and never its value.
+  revokedAsked.length = 0;
+  r = await json(await ask({ callers: [] }));
+  assert(r.status === 200 && same(r.body, { callers: [] }) && revokedAsked.length === 0, `no caller asked of → none answered, and the registry not read (${JSON.stringify(r.body)})`);
+  r = await json(await ask("{not json"));
+  assert(r.status === 400 && r.body.code === "REFUSED_INPUT", `a body that is no JSON → 400 REFUSED_INPUT (${JSON.stringify(r.body)})`);
+  const shouted = R.toUpperCase();
+  r = await json(await ask({ callers: [{ name: "r", digest: R }, { name: "r", digest: shouted }] }));
+  assert(r.status === 400 && r.body.code === "REFUSED_INPUT" && JSON.stringify(r.body).includes("callers.1.digest") && !JSON.stringify(r.body).includes(shouted), `a listed key's digest in upper case → 400 naming callers.1.digest, its value not said: read as it stands it would match no line, and be unknown (${JSON.stringify(r.body)})`);
+  for (const [what, digest] of [["63 hex digits", R.slice(1)], ["65", `${R}0`], ["64 characters that are no hex", "z".repeat(64)], ["a number", 7], ["two digests on two lines", `${R}\n${R}`]] as const) {
+    r = await json(await ask({ callers: [{ name: "r", digest }] }));
+    assert(r.status === 400 && r.body.code === "REFUSED_INPUT", `a digest of ${what} → 400 REFUSED_INPUT (${r.status})`);
+  }
+  for (const [what, body] of [["a pair with a field more", { callers: [{ name: "r", digest: R, scope: "write" }] }], ["a body with a field more", { callers: [], holder: "x" }], ["a name of no characters", { callers: [{ name: "", digest: R }] }], ["257 pairs", { callers: Array.from({ length: 257 }, (_, i) => ({ name: `k${i}`, digest: R })) }], ["no list", {}]] as const) {
+    r = await json(await ask(body));
+    assert(r.status === 400 && r.body.code === "REFUSED_INPUT", `${what} → 400 REFUSED_INPUT (${r.status} ${JSON.stringify(r.body).slice(0, 120)})`);
+  }
+  r = await json(await ask({ callers: Array.from({ length: 256 }, (_, i) => ({ name: `k${i}`, digest: R })) }));
+  assert(r.status === 200 && standings(r.body).length === 256 && revokedAsked[revokedAsked.length - 1]?.length === 1, `256 pairs are answered, the one digest among them read once (${r.status})`);
+  // A key's name has no bound in the key list, so none here: one long name must not refuse the question for every caller.
+  r = await json(await ask({ callers: [{ name: "n".repeat(50_000), digest: R }, { name: "r", digest: GONE }] }));
+  assert(r.status === 200 && same(standings(r.body).map((c) => c.standing), ["stands", "unknown"]) && standings(r.body)[0].name.length === 50_000, `a name of 50,000 characters is answered like any other, given back whole, and the caller beside it too (${r.status})`);
+  // The bound, at its byte: a question of exactly 1 MiB is answered, and one byte more is refused.
+  const sized = (bytes: number) => JSON.stringify({ callers: [{ name: "n".repeat(bytes - JSON.stringify({ callers: [{ name: "", digest: R }] }).length), digest: R }] });
+  r = await json(await ask(sized(1024 * 1024)));
+  assert(r.status === 200 && same(standings(r.body).map((c) => c.standing), ["stands"]), `a body of exactly 1 MiB is answered (${r.status})`);
+  r = await json(await ask(sized(1024 * 1024 + 1)));
+  assert(r.status === 413 && r.body.code === "REFUSED_INPUT" && r.body.retryable === false, `…and one of a byte more → 413 REFUSED_INPUT, not retryable (${r.status} ${JSON.stringify(r.body)})`);
+  r = await json(await ask({ callers: Array.from({ length: 256 }, (_, i) => ({ name: `${i}-${"n".repeat(1000)}`, digest: R })) }));
+  assert(r.status === 200 && standings(r.body).every((c) => c.standing === "stands"), `256 pairs with names of a thousand characters fit the body's bound (${r.status})`);
+  r = await json(await ask(JSON.stringify({ callers: [], pad: "x".repeat(2 * 1024 * 1024) })));
+  assert(r.status === 413 && r.body.code === "REFUSED_INPUT", `a body past 1 MiB → 413, unread (${r.status} ${JSON.stringify(r.body)})`);
+  res = await ask(null, { "x-brain-forwarder": "fwd-raw" }, "GET");
+  assert(res.status === 405 && res.headers.get("allow") === "POST", `a GET → 405, Allow: POST (${res.status} ${res.headers.get("allow")})`);
+  await res.body?.cancel();
+  // whoami gives the digest the question is asked by.
+  let who = await json(await hit("/v1/whoami", { key: "read-raw" }));
+  assert(who.status === 200 && who.body.digest === R, `whoami gives the caller's digest (${String(who.body.digest).slice(0, 12)}…)`);
+  who = await json(await app.fetch(new Request("http://api/v1/whoami", { headers: { "x-brain-key": "write-raw", "x-brain-forwarder": "fwd-raw" } })));
+  assert(who.status === 200 && who.body.digest === W && who.body.digest !== F, "…forwarded, the caller's and not the forwarder's");
+  const doc = await (await app.fetch(new Request("http://api/openapi.json"))).json() as { paths: Record<string, Record<string, { operationId: string; security: unknown }>> };
+  assert(doc.paths["/v1/callers/standing"]?.post?.operationId === "callers_standing" && same(doc.paths["/v1/callers/standing"].post.security, [{ forwarder: [] }]), `the document has the route, under the forwarder's slot alone (${JSON.stringify(doc.paths["/v1/callers/standing"]?.post?.security)})`);
+  // The answer's words in the document: `ordersRead`, said as what it is, and each pair's `order`; and the route's own, on what the MCP server does with an order.
+  const answered = (doc.paths["/v1/callers/standing"]?.post as unknown as { responses?: Record<string, { content?: Record<string, { schema?: { properties?: Record<string, { type?: string; description?: string; items?: { properties?: Record<string, { required?: string[] }> } }> } }> }> })?.responses?.["200"]?.content?.["application/json"]?.schema?.properties;
+  assert(answered?.ordersRead?.type === "boolean" && /every order on a name asked of is in this answer/.test(answered.ordersRead.description ?? "") && /says nothing of whether they can be/.test(answered.ordersRead.description ?? "")
+      && same(answered?.callers?.items?.properties?.order?.required, ["id", "at", "ageSeconds"])
+      && ((doc.paths["/v1/callers/standing"]?.post as { description?: string } | undefined)?.description ?? "").includes("which the MCP server applies once by its `id`, to the streams that name opened before it; `ordersRead`")
+      // …nor anywhere else in the document, in the old sentences' own words (review pass 1: the old sentence in
+      // another description passed). Which words has gone back and forth (review passes 2 to 4): wider ones refused
+      // true sentences, "where the operator turns them on" among them; these refuse a true sentence that happens to
+      // hold them (both "holds a stream yet to be acknowledged" and "SMD-4347 turns them on by one constant" are
+      // refused, by name); narrower ones let the old sentence by with one word changed; and no list finds a new
+      // sentence of the same sense. These are the old sentences' own, the ticket's phrase among them; a sentence they
+      // refuse is named in the row, and they are to be changed then.
+      && /[Nn]o (MCP )?servers? holds? [a-z ]{0,20}yet|holds a (listen )?stream yet|SMD-4347 turns them on|until one does, an order is recorded and has nothing to end/.exec(JSON.stringify(doc)) === null,
+    `the document's answer has ordersRead, said as every order on a name asked of being in the answer and no more, and each pair's order by its id, its time and its age; and the route's own words say what the MCP server does with an order, and nowhere in the document are the words of the old sentences that said no server holds a stream, which one does since SMD-4347's last pull request (${JSON.stringify(/[Nn]o (MCP )?servers? holds? [a-z ]{0,20}yet|holds a (listen )?stream yet|SMD-4347 turns them on|until one does, an order is recorded and has nothing to end/.exec(JSON.stringify(doc))?.[0] ?? "none found")}; ${String(answered?.ordersRead?.type)})`);
+  revokedNow.clear();
 }
 
 console.log("\n[5c] A keyed /health answers the brain's record on the health surface to a key that may read it, cleared in time; liveness to any other (SMD-2287)");
@@ -341,7 +663,7 @@ console.log("\n[5c] A keyed /health answers the brain's record on the health sur
     r = await health(key);
     assert(r.status === 200 && same(r.body, record) && calls[0]?.name === "brainInfo" && calls[0]?.principal === ("health" as never), `${key}: the brain's record, read on the health surface (${JSON.stringify(r.body)} via ${calls[0]?.name}(${String(calls[0]?.principal)}))`);
   }
-  for (const [label, key] of [["a capture key", "cap-raw"], ["a wrong key", "nope"], ["a forwarder key alone", "fwd-raw"]] as const) {
+  for (const [label, key] of [["a capture key", "cap-raw"], ["a wrong key", "nope"], ["a forwarder key alone", "fwd-raw"], ["a run key alone", "run-raw"], ["a coordinate key alone", "coord-raw"]] as const) {
     r = await health(key);
     assert(r.status === 200 && same(r.body, live), `${label}: liveness, never a refusal (${JSON.stringify(r.body)})`);
   }
@@ -421,6 +743,7 @@ console.log("\n[5d] The authorization server's tokens (SMD-2286): issuer, audien
   let r = await json(await call("/v1/whoami", await mint()));
   assert(r.status === 200 && r.body.name === "oauth:operator+gui" && r.body.scope === "write" && r.body.agentId === "agent-o" && !("act" in r.body),
     `a write token: the caller is the subject and its client, oauth:operator+gui, write scope, its agent id resolved (${JSON.stringify(r.body).slice(0, 120)})`);
+  assert(r.body.digest === subjectHash(settings.issuer, "operator", "gui"), `…and whoami gives its digest, that of its issuer, subject and client, which another token of theirs keeps (SMD-4493) (${String(r.body.digest).slice(0, 12)}…)`);
   calls.length = 0;
   await call("/v1/stats", await mint());
   const p = calls[0]?.principal;
@@ -880,6 +1203,20 @@ console.log("\n[7c] A 503 says when to retry; capture's fault is the transient t
   const eub = await eu.json() as Record<string, unknown>;
   assert(eu.status === 503 && eu.headers.get("retry-after") === "2" && same(eub, { code: "EMBEDDING_PROVIDER_UNAVAILABLE", retryable: true, reason: "provider_unreachable", matched: "text" }),
     `the compat search's outage with nothing found: 503, Retry-After, the code, the word and what was matched alone (${eu.status} ${JSON.stringify(eub)})`);
+  // The embedding provider refusing the brain's key (SMD-2892): 503 with no Retry-After, as a refusal waiting on an
+  // operator; its facts the code, final, the word, the status, the setting and `check` — the endpoint and the provider's
+  // words ride the MCP text, as EMBEDDING_PROVIDER_UNAVAILABLE's endpoint does.
+  answer = async () => refuse({ code: "EMBEDDING_PROVIDER_ERROR", retryable: false, reason: "provider_401", detail: "it answered 401 (its credential was refused)", status: 401, setting: "OB1_LLM_BASE_URL", check: ["OB1_LLM_API_KEY", "OPENROUTER_API_KEY"], base: "https://api.example/v1", provider: "{\"error\":\"bad key\"}" });
+  const pe = await hit("/v1/search", { key: "read-raw", method: "POST", body: JSON.stringify({ query: "plain words" }) });
+  const peb = await pe.json() as Record<string, unknown>;
+  assert(pe.status === 503 && pe.headers.get("retry-after") === null && same(peb, { code: "EMBEDDING_PROVIDER_ERROR", retryable: false, reason: "provider_401", status: 401, setting: "OB1_LLM_BASE_URL", check: ["OB1_LLM_API_KEY", "OPENROUTER_API_KEY"] }),
+    `a search whose provider refused its key: 503 without Retry-After, the code, final, the word, the status, the setting and the key's settings to check, not the endpoint or the provider's words (${pe.status} ${pe.headers.get("retry-after")} ${JSON.stringify(peb)})`);
+  // An edit whose provider is away: retryable, so Retry-After; no endpoint where the operation gave none.
+  answer = async () => refuse({ code: "EMBEDDING_PROVIDER_ERROR", retryable: true, reason: "provider_unreachable", detail: "the connection was refused", setting: "OB1_LLM_BASE_URL", check: [] });
+  const pd = await hit("/v1/thoughts/00000000-0000-4000-8000-000000000001", { key: "write-raw", method: "PATCH", body: JSON.stringify({ content: "z" }) });
+  const pdb = await pd.json() as Record<string, unknown>;
+  assert(pd.status === 503 && pd.headers.get("retry-after") === "2" && same(pdb, { code: "EMBEDDING_PROVIDER_ERROR", retryable: true, reason: "provider_unreachable", setting: "OB1_LLM_BASE_URL", check: [] }),
+    `an edit whose provider is away: 503 with Retry-After, retryable, the word and the setting (${pd.status} ${JSON.stringify(pdb)})`);
   answer = async () => { throw new Error("connection refused"); };
   r = await hit("/v1/thoughts", { key: "cap-raw", method: "POST", body: JSON.stringify({ content: "y" }) });
   const cb = await r.json() as Record<string, unknown>;
@@ -1261,7 +1598,7 @@ console.log("\n[10] The Chrome capture extension's client speaks this server: th
   // Metadata: the brain's own keys are dropped, every one the server refuses
   // (RESERVED_META, and a capture key's ticket keys); a manual capture's mode
   // is kept; a platform's own keys fill the room left; a cut never splits a
-  // surrogate pair; the eight-key bound holds.
+  // surrogate pair; the extension's own eight-key bound holds, under the server's wider one (SMD-4769).
   const reservedAll = [...RESERVED_META, ...TICKET_META_KEYS];
   const dropped = client.toCapture({ text: "x", source_metadata: Object.fromEntries(reservedAll.map((k) => [k, "v"])) }).metadata;
   assert(reservedAll.every((k) => !(k in dropped)), `none of the server's ${reservedAll.length} reserved keys is sent (${JSON.stringify(Object.keys(dropped))})`);
@@ -1271,7 +1608,7 @@ console.log("\n[10] The Chrome capture extension's client speaks this server: th
   const title = String(gemini.page_title);
   assert(title.length === 199 && !/[\uD800-\uDBFF]$/.test(title), `a value cut at the bound never ends in half a surrogate pair (${title.length})`);
   const many = client.toCapture({ text: "x", source_metadata: Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`extra_${i}`, i])) }).metadata;
-  assert(Object.keys(many).length === META_KEYS_MAX, `at most ${META_KEYS_MAX} keys (${Object.keys(many).length})`);
+  assert(Object.keys(many).length === 8 && META_KEYS_MAX >= 8, `at most eight keys, within the server's ${META_KEYS_MAX} (${Object.keys(many).length})`);
 
   // A refusal is told with the facts that say why.
   const told = async (run: () => Promise<unknown>) => { try { await run(); return ""; } catch (e) { return (e as Error).message; } };
@@ -1450,6 +1787,16 @@ console.log("\n[12] The REST core's spans (SMD-1849 PR 2b): the request's, named
     assert(missing?.status.code === SpanStatusCode.UNSET && attrs(missing)["ob1.code"] === "NOT_FOUND" && attrs(missing)["ob1.outcome"] === "refused" && attrs(missing)["http.response.status_code"] === 404
       && attrs(missingOp)["ob1.outcome"] === "refused" && attrs(missingOp)["ob1.code"] === "NOT_FOUND" && missingOp?.status.code === SpanStatusCode.UNSET,
       `a refusal: its code on both spans, not an ERROR (${JSON.stringify([attrs(missing), attrs(missingOp)])})`);
+    // The brain's own embedding provider failing (SMD-2892): a refusal by its shape, a fault on both spans — the request's
+    // and the operation's — as the request line and the MCP server count it (review pass 2: the operation's said refused).
+    exporter.reset();
+    answer = async () => refuse({ code: "EMBEDDING_PROVIDER_ERROR", retryable: false, reason: "provider_401", detail: "it answered 401", status: 401, setting: "OB1_LLM_BASE_URL", check: [] });
+    await (await app.fetch(new Request("http://api/v1/search", { method: "POST", headers: { "x-brain-key": "read-raw", "content-type": "application/json" }, body: JSON.stringify({ query: "q" }) }))).text();
+    spans = exporter.getFinishedSpans();
+    const keylessReq = spans.find((sp) => sp.kind === SpanKind.SERVER);
+    const keylessOp = spans.find((sp) => sp.name.startsWith("execute_tool "));
+    assert(attrs(keylessReq)["ob1.outcome"] === "error" && attrs(keylessOp)["ob1.outcome"] === "error" && attrs(keylessOp)["ob1.code"] === "EMBEDDING_PROVIDER_ERROR",
+      `an EMBEDDING_PROVIDER_ERROR: \`error\` on both spans (${JSON.stringify([attrs(keylessReq)["ob1.outcome"], attrs(keylessOp)])})`);
     // On the histogram: the operation's own refusal is the tool's, and keeps it; a refusal of the key is the key's, and
     // labels no tool, so a keyless caller raises no tool's refusal rate (PR 2c review pass 4).
     await send("/v1/stats", { "x-brain-key": "not-a-key" });

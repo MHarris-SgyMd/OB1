@@ -84,7 +84,7 @@ COMMENT ON TABLE chatgpt_conversations IS 'ChatGPT conversation summaries with p
 -- Removed; user_id stays a plain nullable uuid the importer fills (USER_ID).
 -- Grant the role your server connects as instead — from db/:
 --   bun migrate.ts --url postgres://… --grant <role>
--- issues db/config.mjs ROLE_GRANTS' `recipes` group, which covers this table
+-- issues db/grants.mjs ROLE_GRANTS' `recipes` group, which covers this table
 -- (SELECT, INSERT, UPDATE, DELETE); a role that owns the tables needs
 -- nothing. Row-level security in Daemonic Brain: SMD-1716.
 

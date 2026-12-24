@@ -50,6 +50,10 @@
       "scope": "read"
     },
     {
+      "name": "list_settled_parts",
+      "scope": "read"
+    },
+    {
       "name": "thought_stats",
       "scope": "read"
     },
@@ -66,7 +70,15 @@
       "scope": "read"
     },
     {
+      "name": "claimed_neighbours",
+      "scope": "read"
+    },
+    {
       "name": "priority_history",
+      "scope": "read"
+    },
+    {
+      "name": "list_priority_findings",
       "scope": "read"
     },
     {
@@ -79,6 +91,34 @@
     },
     {
       "name": "deliverable_history",
+      "scope": "read"
+    },
+    {
+      "name": "ticket_approvals",
+      "scope": "read"
+    },
+    {
+      "name": "ticket_text_provenance",
+      "scope": "read"
+    },
+    {
+      "name": "validity",
+      "scope": "read"
+    },
+    {
+      "name": "revalidate",
+      "scope": "read"
+    },
+    {
+      "name": "thought_support",
+      "scope": "read"
+    },
+    {
+      "name": "thought_dependents",
+      "scope": "read"
+    },
+    {
+      "name": "thought_impact",
       "scope": "read"
     },
     {
@@ -95,6 +135,26 @@
     },
     {
       "name": "relations",
+      "scope": "read"
+    },
+    {
+      "name": "thought_entities",
+      "scope": "read"
+    },
+    {
+      "name": "entity",
+      "scope": "read"
+    },
+    {
+      "name": "list_entities",
+      "scope": "read"
+    },
+    {
+      "name": "entity_counts",
+      "scope": "read"
+    },
+    {
+      "name": "entity_path",
       "scope": "read"
     },
     {
@@ -138,6 +198,10 @@
       "scope": "write"
     },
     {
+      "name": "forget_thought",
+      "scope": "write"
+    },
+    {
       "name": "reset_capture_stamp",
       "scope": "write"
     },
@@ -146,7 +210,31 @@
       "scope": "write"
     },
     {
+      "name": "record_thought_mentions",
+      "scope": "write"
+    },
+    {
       "name": "set_priority_weights",
+      "scope": "write"
+    },
+    {
+      "name": "set_work_claim_cap",
+      "scope": "write"
+    },
+    {
+      "name": "release_holder_claims",
+      "scope": "write"
+    },
+    {
+      "name": "end_listen_streams",
+      "scope": "write"
+    },
+    {
+      "name": "set_subject_repo",
+      "scope": "write"
+    },
+    {
+      "name": "review_priority_finding",
       "scope": "write"
     },
     {
@@ -158,7 +246,27 @@
       "scope": "write"
     },
     {
+      "name": "approve_ticket",
+      "scope": "write"
+    },
+    {
+      "name": "withdraw_ticket_approval",
+      "scope": "write"
+    },
+    {
+      "name": "record_ticket_text",
+      "scope": "write"
+    },
+    {
+      "name": "withdraw_ticket_text",
+      "scope": "write"
+    },
+    {
       "name": "review_supersession_proposal",
+      "scope": "write"
+    },
+    {
+      "name": "review_settled_part",
       "scope": "write"
     },
     {
@@ -184,6 +292,14 @@
     {
       "name": "release_claim",
       "scope": "write"
+    },
+    {
+      "name": "set_claim_waiting",
+      "scope": "write"
+    },
+    {
+      "name": "review_list",
+      "scope": "read"
     }
   ]
 }

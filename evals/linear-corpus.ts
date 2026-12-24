@@ -28,6 +28,11 @@ import type { LinearIssue } from "../db/ingest-linear.ts";
  * as before.
  */
 export type LinearDoc = { id: string; title: string; text: string; labels?: string[]; createdAt?: string; issue?: LinearIssue; fetchedAt?: string };
+/**
+ * A document as the harnesses that score by its labels read it: LinearDoc's id, title, text and labels, the labels
+ * required, since build-linear-corpus.ts writes them on every document (SMD-5391).
+ */
+export type CorpusItem = Required<Pick<LinearDoc, "id" | "title" | "text" | "labels">>;
 
 export const DEFAULT_CORPUS = "/tmp/linear-corpus-full.json";
 

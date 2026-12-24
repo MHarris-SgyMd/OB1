@@ -16,12 +16,12 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { blankProblem, commandLine, flagList, readNumber, scanArgs, type Args, type FlagSpec } from "./cli.ts";
 import { parseArgs as graphArgs } from "./graph-centrality.ts";
+import { createAssert, type BooleanAssert } from "./test-support.ts";
+import { PROPOSAL_STATUS_WORDS } from "../server-portable/store.ts";
+import { PART_SELECTION_WORDS } from "../server-portable/core/list-cursor.ts";
 
-let pass = 0;
-let fail = 0;
-function ok(cond: boolean, msg: string): void {
-  if (cond) { pass++; } else { fail++; console.error(`  ✗ ${msg}`); }
-}
+const { assert, report } = createAssert();
+const ok: BooleanAssert = assert;
 
 const SPEC = { url: "one", compare: "two", follow: "optional", ids: "many", query: "repeated", "dry-run": "none" } as const satisfies FlagSpec;
 type Name = keyof typeof SPEC;
@@ -184,7 +184,7 @@ const entries = sources.filter((f) => {
 });
 {
   ok(entries.length >= 20, `the entry-point census finds the scripts (${entries.length}: ${entries.join(", ")})`);
-  for (const must of ["extract-entities.ts", "consolidate.ts", "reembed.ts", "migrate.ts", "tier.ts", "sync-linear.ts", "graph-centrality.ts", "bench-hnsw.ts"])
+  for (const must of ["extract-entities.ts", "consolidate.ts", "reembed.ts", "retag.ts", "migrate.ts", "tier.ts", "sync-linear.ts", "graph-centrality.ts", "bench-hnsw.ts"])
     ok(entries.includes(must), `the census counts ${must} as an entry point`);
   for (const lib of ["cli.ts", "lease.ts", "env.ts", "brain-compare.ts", "ingest-contract.ts", "bench-oracle.ts", "worker-bootstrap.ts", "subject-sweep.ts"])
     ok(!entries.includes(lib), `the census does not count the library ${lib}`);
@@ -246,6 +246,10 @@ const entries = sources.filter((f) => {
   // --help anywhere, and a script's note with the list.
   const helpLate = run("consolidate.ts", "--dry-run", "--help");
   ok(helpLate.code === 0 && /usage: bun db\/consolidate\.ts/.test(helpLate.out), `--help after another flag still prints the list and exits 0 (exit ${helpLate.code})`);
+  // SMD-4446 PR 3a-2, review pass 5: the two listing flags' hints name every word their refusals take, from the
+  // same lists (the hint typed again without a status passed every suite).
+  ok(helpLate.out.includes(`--list [${[...PROPOSAL_STATUS_WORDS, "lineage", "all", "relations"].join("|")}]`) && helpLate.out.includes(`--parts [${PART_SELECTION_WORDS.join("|")}]`),
+    `consolidate.ts's help names every word --list and --parts take (${/--list \[[^\]]*\]/.exec(helpLate.out)?.[0]}; ${/--parts \[[^\]]*\]/.exec(helpLate.out)?.[0]})`);
   const benchHelp = run("bench-keyword.ts", "--help");
   ok(benchHelp.code === 0 && /flags: none/.test(benchHelp.out) && /OB1_BENCH_\* environment variables/.test(benchHelp.out), `a script's note prints with --help (exit ${benchHelp.code})`);
   const idsHint = run("reembed.ts", "--bogus");
@@ -254,7 +258,41 @@ const entries = sources.filter((f) => {
   const tableAlone = run("hnsw-graph.ts", "--url", DEAD, "--table", "thought_chunks");
   ok(tableAlone.code === 2 && /--table goes with --index/.test(tableAlone.err), `hnsw-graph.ts refuses --table without --index (exit ${tableAlone.code})`);
   const noteAlone = run("consolidate.ts", "--url", DEAD, "--list", "--note", "why");
-  ok(noteAlone.code === 2 && /--note goes with --accept or --reject/.test(noteAlone.err), `consolidate.ts refuses --note without a decision (exit ${noteAlone.code})`);
+  // (A part's decision takes a note too since SMD-4446 PR 3b-3: the sentence names all four.)
+  ok(noteAlone.code === 2 && /--note goes with --accept, --reject, --accept-part or --reject-part: it is recorded with the decision\./.test(noteAlone.err), `consolidate.ts refuses --note without a decision (exit ${noteAlone.code})`);
+  // SMD-4446 PR 3b-3: the read a part's decision is made on is refused alone, and a part's decision without it, before connecting.
+  const wasAlone = run("consolidate.ts", "--url", DEAD, "--was", "pending");
+  const partNoWas = run("consolidate.ts", "--url", DEAD, "--accept-part", "00000000-0000-4000-8000-000000000001");
+  ok(wasAlone.code === 2 && /--was goes with --accept-part or --reject-part/.test(wasAlone.err) && partNoWas.code === 2 && /--accept-part takes --was <status>/.test(partNoWas.err),
+     `consolidate.ts refuses --was without a part's decision, and a part's decision without --was (exit ${wasAlone.code}, ${partNoWas.code})`);
+  // SMD-4446 PR 3b-3, review pass 1: each of the pass's own flags beside a part's decision is refused at the
+  // terminal, by the flag's name, before anything connects. The rules are test-engines'; this is that a run from
+  // the terminal meets them.
+  const besidePart = ([["--limit", "5"], ["--follow"], ["--retry-failed"], ["--dump", "/tmp/ob1-test-cli-no-such-dump.jsonl"]] as const)
+    .map((f) => ({ flag: f[0], r: run("consolidate.ts", "--url", DEAD, "--accept-part", "00000000-0000-4000-8000-000000000001", "--was", "pending", ...f) }));
+  ok(besidePart.every(({ flag, r }) => r.code === 2 && r.err.includes(`${flag} goes with a run of the pass, and --accept-part takes the pass's place, so ${flag} would be dropped without a word; pass one.`)),
+     `consolidate.ts refuses --limit, --follow, --retry-failed and --dump beside a part's decision, each by its name (exit ${besidePart.map(({ r }) => r.code).join(", ")})`);
+  // SMD-4446 PR 4: --rejudge at the terminal meets its rules before anything connects: an id that is none or no
+  // value, a decision or --dry-run beside it, and each of the pass's own flags, by the flag's name. The rules are
+  // test-engines'.
+  const RJ = "00000000-0000-4000-8000-00000000abcd";
+  const rejudgeNoId = run("consolidate.ts", "--url", DEAD, "--rejudge", "not-a-uuid"), rejudgeBare = run("consolidate.ts", "--url", DEAD, "--rejudge");
+  const rejudgeDecides = run("consolidate.ts", "--url", DEAD, "--rejudge", RJ, "--reject", RJ), rejudgeDry = run("consolidate.ts", "--url", DEAD, "--rejudge", RJ, "--dry-run");
+  ok(rejudgeNoId.code === 2 && /--rejudge needs a proposal id \(a UUID from --list or the list_supersession_proposals tool\)\./.test(rejudgeNoId.err) && rejudgeBare.code === 2 && /--rejudge/.test(rejudgeBare.err)
+      && rejudgeDecides.code === 2 && /--rejudge asks the pass to judge a pending proposal's pair again, and --reject writes a decision; pass one\./.test(rejudgeDecides.err)
+      && rejudgeDry.code === 2 && /--dry-run writes nothing, and --rejudge sets a proposal stale; pass one/.test(rejudgeDry.err),
+     `consolidate.ts refuses --rejudge with an id that is none or no value, beside a decision, and beside --dry-run, before connecting (exit ${rejudgeNoId.code}, ${rejudgeBare.code}, ${rejudgeDecides.code}, ${rejudgeDry.code})`);
+  const besideRejudge = ([["--limit", "5"], ["--follow"], ["--retry-failed"], ["--dump", "/tmp/ob1-test-cli-no-such-dump.jsonl"]] as const)
+    .map((f) => ({ flag: f[0], r: run("consolidate.ts", "--url", DEAD, "--rejudge", RJ, ...f) }));
+  ok(besideRejudge.every(({ flag, r }) => r.code === 2 && r.err.includes(`${flag} goes with a run of the pass, and --rejudge takes the pass's place, so ${flag} would be dropped without a word; pass one (the next run judges the pair).`)),
+     `consolidate.ts refuses --limit, --follow, --retry-failed and --dump beside --rejudge, each by its name (exit ${besideRejudge.map(({ r }) => r.code).join(", ")})`);
+  // PR 3b-3's review pass 2: one command, one refusal. The script asks the rules before it connects, and run() asks
+  // them again with every option: the script's call lacked three of the pass's flags, so beside a later rule's
+  // problem (--force on a part's reject) it named that one, where the rules, asked whole, name the flag first.
+  const twoProblems = ([["--limit", "5"], ["--follow"], ["--retry-failed"], ["--dump", "/tmp/ob1-test-cli-no-such-dump.jsonl"]] as const)
+    .map((f) => ({ flag: f[0], r: run("consolidate.ts", "--url", DEAD, "--reject-part", "00000000-0000-4000-8000-000000000001", "--was", "pending", "--force", ...f) }));
+  ok(twoProblems.every(({ flag, r }) => r.code === 2 && r.err.includes(`${flag} goes with a run of the pass, and --reject-part takes the pass's place`) && !r.err.includes("--force goes with")),
+     `consolidate.ts names the same refusal the rules name whole where a command has two problems: the pass's flag beside a part's reject, before --force (${twoProblems.map(({ flag, r }) => `${flag} ${r.code}`).join(", ")})`);
   const limitList = run("consolidate.ts", "--url", DEAD, "--list", "--limit", "5");
   ok(limitList.code === 2 && /--limit is the pass's thought cap and goes with a run; --list prints up to 50 of a status \(--status counts each status, and the pending by pass\)\./.test(limitList.err), `consolidate.ts refuses --limit beside --list rather than dropping it (exit ${limitList.code})`);
   const listWord = run("consolidate.ts", "--url", DEAD, "--list", "postgres://u:s3cret@h/db");
@@ -273,14 +311,14 @@ const entries = sources.filter((f) => {
   // The sweep's own flags pass --subjects' check and reach the sweep, which says what it will do before it dials
   // (review pass 1: without a URL the case stopped at databaseUrl, before the check it named).
   const subjectsReached = run("extract-entities.ts", "--url", DEAD, "--subjects", "rules", "--dry-run", "--limit", "5", "--timeout", "9", "--retry-failed", "--switch-key");
-  ok(subjectsReached.code !== 2 && subjectsReached.out.includes("  subjects: the rules (subject:metadata@r1, subject:first_line@r2), no model (--subjects rules)") && !/--subjects takes/.test(subjectsReached.err),
+  ok(subjectsReached.code !== 2 && subjectsReached.out.includes("  subjects: the rules (subject:metadata@r1, subject:first_line@r4), no model (--subjects rules)") && !/--subjects takes/.test(subjectsReached.err),
     `--subjects rules with --dry-run, --limit, --timeout, --retry-failed and --switch-key passes --subjects' check to the sweep (exit ${subjectsReached.code}: ${subjectsReached.out.split("\n")[0].slice(0, 100)})`);
   // The model sweep's limit a call (SMD-3306 PR 4, review pass 2): --timeout reaches it, and without the flag the CLI
   // leaves it the sweep's own default, which follows the question's reasoning; the sweep says both before it dials.
   const sweepEnv = { OB1_LLM_BASE_URL: "http://127.0.0.1:1/v1", OB1_LLM_LOCAL: "1", OB1_CHAT_BASE_URL: "", OB1_JUDGE_MODEL: "j", OB1_SUBJECT_REASONING: "" };
   const timedSweep = runWith(sweepEnv, "extract-entities.ts", "--url", DEAD, "--subjects", "--dry-run", "--timeout", "9");
   const offSweep = runWith({ ...sweepEnv, OB1_SUBJECT_REASONING: "off" }, "extract-entities.ts", "--url", DEAD, "--subjects", "--dry-run");
-  ok(timedSweep.code !== 2 && /, reasoning on, at most 9 s a call \(subject:j@p2r\)$/m.test(timedSweep.out) && offSweep.code !== 2 && /, reasoning off, at most 300 s a call \(subject:j@p2\)$/m.test(offSweep.out),
+  ok(timedSweep.code !== 2 && /, reasoning on, at most 9 s a call \(subject:j@p4r\)$/m.test(timedSweep.out) && offSweep.code !== 2 && /, reasoning off, at most 300 s a call \(subject:j@p4\)$/m.test(offSweep.out),
     `--subjects passes --timeout to the sweep, and without it the sweep's own default, 300 s with reasoning off (exits ${timedSweep.code}, ${offSweep.code}: ${offSweep.out.split("\n")[0].slice(-60)})`);
   // --judge-checked, the sweep's alarm off (SMD-3306 PR 5b, review pass 3): it reaches the sweep, which says so before it
   // dials, and without --subjects the pass, which would drop it, refuses it.
@@ -290,7 +328,7 @@ const entries = sources.filter((f) => {
   const checkedRules = run("extract-entities.ts", "--url", DEAD, "--subjects", "rules", "--judge-checked");
   ok(checkedRules.code === 2 && /^--judge-checked turns off the judge model's garbage-judge alarm, and --subjects rules asks no judge model: drop one of them\.$/m.test(checkedRules.err),
     `--subjects rules --judge-checked is refused, not taken in silence (exit ${checkedRules.code}: ${checkedRules.err.split("\n")[0].slice(0, 120)})`);
-  ok(checkedSweep.code !== 2 && /\(subject:j@p2r\); the garbage-judge alarm off \(--judge-checked\)$/m.test(checkedSweep.out)
+  ok(checkedSweep.code !== 2 && /\(subject:j@p4r\); the garbage-judge alarm off \(--judge-checked\)$/m.test(checkedSweep.out)
       && checkedPass.code === 2 && /^extract-entities\.ts: --judge-checked goes with --subjects alone/m.test(checkedPass.err),
     `--judge-checked reaches the sweep, said, and the pass refuses it without --subjects (exits ${checkedSweep.code}, ${checkedPass.code}: ${checkedSweep.out.split("\n")[0].slice(-60)})`);
   // The documented bare forms: --follow [SECONDS] and --stale [DAYS] take their value optionally.
@@ -365,5 +403,4 @@ const entries = sources.filter((f) => {
   ok(reached.code === 2 && /No database URL/.test(reached.err), `a command the scanner accepts reaches the script's own first check (exit ${reached.code}: ${reached.err.split("\n")[0]})`);
 }
 
-console.log(`\ntest-cli: ${pass} passed, ${fail} failed`);
-if (fail > 0) process.exit(1);
+report();

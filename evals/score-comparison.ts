@@ -8,13 +8,12 @@ const rd = (f: string) => JSON.parse(readFileSync(f[0] === "/" ? f : `${HERE}/${
 
 // gold, derived the same way finalize-grades did
 const a = rd("grader-a.json") as Record<string, [number, string]>;
-const b = rd("grader-b.json") as Record<string, [number, string]>;
 const dec = rd("adjudication-decisions.json") as Record<string, [number, string]>;
 const key = rd("grading-key.json").key as Record<string, { extractor_type: string }>;
 const gold: Record<string, [number, string]> = {};
 for (const id of Object.keys(key)) {
   if (dec[id]) gold[id] = dec[id];
-  else { const av = a[id] ?? [0, "none"], bv = b[id] ?? [0, "none"]; gold[id] = [av[0], av[0] ? av[1] : "none"]; }
+  else { const av = a[id] ?? [0, "none"]; gold[id] = [av[0], av[0] ? av[1] : "none"]; }
 }
 const ids = Object.keys(gold);
 

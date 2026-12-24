@@ -17,9 +17,13 @@ import { createRestClient, DEFAULT_REST_URL } from "../rest-client/index.ts";
 import { loadPlugins, type LoadedPlugin } from "../server-portable/core/plugins.ts";
 import { listenHostFrom, routable } from "../server-portable/auth.ts";
 import { createCallCount, drainBoundFrom, drainOnSignal, isStoppable, type Stoppable } from "../server-portable/shutdown.ts";
-import { cutOpenRequests, cutTelemetry, flushTelemetry, knowTools, markTelemetry, outgoingTraceparent, startTelemetry } from "../server-portable/telemetry.ts";
+import { cutOpenRequests, cutTelemetry, flushTelemetry, knowTools, markTelemetry, outgoingTraceparent, sayListenPass, startTelemetry } from "../server-portable/telemetry.ts";
+import { observeListenGranted, observeListenGrants, observeListenPass, observeListenStreams } from "../server-portable/tracing.ts";
 import { createMcpApp, edgeFrom, REST_TIMEOUT_MS } from "./app.ts";
+import { createListenStreams } from "./listen-streams.ts";
+import { createListenPass } from "./listen-pass.ts";
 import { createExchanger, exchangeSettings } from "./exchange.ts";
+import { createGrantsAsker } from "./ended-grants.ts";
 import { originProblem } from "../server-portable/oauth-edge.ts";
 
 /**
@@ -72,8 +76,12 @@ const plugins = enabledPlugins();
 knowTools(plugins.flatMap((p) => p.operations.map((op) => op.tool)));
 /** The tool calls running, counted for the stop (SMD-2250), as server-portable's index.ts counted its own: a call whose client left still runs to its end. */
 const toolCalls = createCallCount();
-/** The stop's word: set when it cuts what is still in flight, so a request it ends then is `cut`, not `abandoned`. */
-const stop = { cut: false };
+/**
+ * The stop's word. `cut`: set when it cuts what is still in flight, so a request it ends then is `cut`, not
+ * `abandoned`. `drainEnded`: set when its drain has ended, by a stop that closes listen streams itself (SMD-4347):
+ * the app then serves nothing that arrives.
+ */
+const stop = { cut: false, drainEnded: false };
 const edge = edgeFrom({ COMPOSE_PROFILES: env.COMPOSE_PROFILES, OB1_PUBLIC_ORIGIN: env.OB1_PUBLIC_ORIGIN });
 // The token exchange (SMD-2286): on a configured stack with the `mcp` client's secret; without the secret a token is
 // no caller (refused as before), said once at the start rather than on every OAuth client's request.
@@ -85,12 +93,52 @@ if (import.meta.main && !edge.origin && env.OB1_AUTH_SECRET_MCP?.trim()) {
   console.warn(`OB1_AUTH_SECRET_MCP is set, but no OAuth token is traded: ${edge.configured ? originProblem(env.OB1_PUBLIC_ORIGIN) : "COMPOSE_PROFILES does not name auth"} (set COMPOSE_PROFILES and OB1_PUBLIC_ORIGIN as the REST core has them).`);
 }
 const exchanger = exchange ? createExchanger(exchange) : null;
-const app = createMcpApp({ rest, plugins: () => plugins, toolCalls, stop, restUrl: baseUrl.replace(/\/\/[^/@]*@/, "//…@"), edge: () => edge, exchanger: () => exchanger });
+/** The listen streams this server holds open, where it holds any (listen-streams.ts, SMD-4347): they keep their own record, the app holds them, and the stop closes them. */
+const listenStreams = createListenStreams();
+/**
+ * The pass (listen-pass.ts, SMD-4493): once a minute, while a stream is held, the REST core is asked whether each
+ * caller that holds one still stands, and the streams of those that do not are ended; the same answer gives each
+ * name's latest order of an operator's, and the streams that name opened before it are ended, once for each order;
+ * left without an answer, it asks on until it has one, a stream held or not. Made only where the server holds
+ * streams; its timer keeps no process alive, and is stopped as the stop's drain ends. Each of its lines goes to
+ * stderr, and as a log record where log records are sent.
+ *
+ * Where this server trades OAuth tokens the pass has a second question, of the authorization server (decision 5):
+ * which of the grants that held streams name are on its list of ended grants. It asks as the client it trades as,
+ * ends a listed grant's streams, and has the app refuse a listen under one. And it ends a stream opened under a
+ * token that named no grant once that token has lapsed, where the exchanger has since traded one that names a grant.
+ */
+const listenPass = listenStreams.hold
+  ? createListenPass({
+      streams: listenStreams, rest, stopped: () => stop.drainEnded, warn: (line, said) => { console.warn(line); sayListenPass(line, said); },
+      ...(exchange && exchanger ? { grants: createGrantsAsker(exchange), grantedAt: () => exchanger.granted() } : {}),
+    })
+  : null;
+const app = createMcpApp({ rest, plugins: () => plugins, toolCalls, stop, restUrl: baseUrl.replace(/\/\/[^/@]*@/, "//…@"), edge: () => edge, exchanger: () => exchanger, listen: listenStreams });
 
 let bunServer: Stoppable | undefined;
 if (import.meta.main) {
   // Spans to a collector, where one is named (OTEL_EXPORTER_OTLP_ENDPOINT), as server-portable's index.ts's were (PR 4c).
-  void startTelemetry(SERVICE_NAME);
+  // …and, on a server that holds listen streams, a count of how many are open (SMD-4458), asked for once the SDK is
+  // set up: before that the API's meter provider is its no-op, and a count made on it is never sent. A server that
+  // holds none sends no such series.
+  // Once the stop's drain has ended it reads 0. The stop is then about to close every stream, after its flush where
+  // the drain finished, and the flush reads the count a last time: left at the streams still open, that would be the
+  // last point of a series that never reports again, and a panel that sums the servers would count those streams
+  // beside the next server's until the old series went stale (review pass 1).
+  void startTelemetry(SERVICE_NAME).then((set) => {
+    if (set && listenStreams.hold && !observeListenStreams(() => (stop.drainEnded ? 0 : listenStreams.count))) console.warn("telemetry: the count of open listen streams (ob1.mcp.listen_streams) could not be made, and is not sent (SMD-4458)");
+    // …and how long its pass has had no answer (SMD-4493), which keyed /health cannot show while the REST core is away.
+    // From the end of the stop's drain it reads 0, as the count does: no pass is made after it.
+    if (set && listenPass && !observeListenPass(() => (stop.drainEnded ? 0 : listenPass.unansweredS()))) console.warn("telemetry: how long the listen pass has had no answer (ob1.mcp.listen_pass.unanswered) could not be made, and is not sent (SMD-4493)");
+    // …and how long its second question, to the authorization server, has had no answer (SMD-5037): on a server
+    // whose pass has that question, and 0 from the end of the stop's drain as the two above are.
+    if (set && listenPass?.asksGrants && !observeListenGrants(() => (stop.drainEnded ? 0 : listenPass.grantsUnansweredS()))) console.warn("telemetry: how long the listen pass's second question has had no answer (ob1.mcp.listen_pass.grants_unanswered) could not be made, and is not sent (SMD-5037)");
+    // …and, beside it, how many held streams name a grant (SMD-5037): the ones kept while that question has no
+    // answer. On the same servers, and 0 from the end of the stop's drain as the count of all the streams is.
+    if (set && listenPass?.asksGrants && !observeListenGranted(() => (stop.drainEnded ? 0 : listenStreams.granted()))) console.warn("telemetry: the count of open listen streams that name a grant (ob1.mcp.listen_streams.granted) could not be made, and is not sent (SMD-5037)");
+  });
+  listenPass?.start();
   const grace = drainBoundFrom(env.OB1_STOP_GRACE);
   if (grace.problem) console.warn(grace.problem);
   // As server-portable's index.ts stopped, and the REST core stops (SMD-2250): the server's own requests in flight, and the tool calls a request no longer counts
@@ -101,6 +149,11 @@ if (import.meta.main) {
     server: () => bunServer,
     calls: toolCalls,
     close: async () => false,
+    // The listen streams are not waited on: the stop closes them itself, each with its closing frame, after the
+    // flush, or at its cut. Given only where the server holds any, so a server that holds none stops as it always has.
+    // As the drain ends, each stream still open has its end recorded, as the stop's (SMD-4459): then, and not at its
+    // close, so that the flush sends it.
+    ...(listenStreams.hold ? { heldCount: () => listenStreams.count, closeHeld: () => listenStreams.close(), onDrainEnd: () => { stop.drainEnded = true; listenPass?.stop(); listenStreams.stopped(); } } : {}),
     // The telemetry still batched goes under a bound of its own, said on its own; cut short, what each signal still
     // held is said by count (as the REST core's, SMD-2902).
     mark: markTelemetry,

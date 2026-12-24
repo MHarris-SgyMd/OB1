@@ -24,12 +24,10 @@ import {
   commentBody, DEFAULT_CAP, findingGate, findingLine, findingLines, FINDING_UNITS, findingSubject, groupFindings, groupWords,
   boardOf, emptyReport, findingsWanted, reportLine, withoutFindingTerms, markerLine, markerWords, onlyWords, outcomes, passCode, readCap, summaryLine, type Finding, type FindingsReport,
 } from "./board-findings.ts";
+import { createAssert, type BooleanAssert } from "./test-support.ts";
 
-let pass = 0;
-let fail = 0;
-function ok(cond: boolean, msg: string): void {
-  if (cond) { pass++; } else { fail++; console.error(`  ✗ ${msg}`); }
-}
+const { assert, report } = createAssert();
+const ok: BooleanAssert = assert;
 
 const f = (o: Partial<Finding> & Pick<Finding, "id" | "older" | "newer">): Finding => {
   const [a, b] = o.older < o.newer ? [o.older, o.newer] : [o.newer, o.older];
@@ -255,6 +253,10 @@ const f = (o: Partial<Finding> & Pick<Finding, "id" | "older" | "newer">): Findi
   const readText = String((await FINDING_OUTCOMES_SQL(((parts: TemplateStringsArray) => Promise.resolve([parts.join("?")])) as never))[0]);
   const marked = readText.split(`'${PASS_SETTLED_PREFIX}%'`);
   ok(marked.length === 2 && !/settled by/.test(marked.join("")), "the read's settle marker is PASS_SETTLED_PREFIX, once, and no other spelling of it");
+  // SMD-5218: a link the board made since is an answer whichever row holds it, the parent's parent_of (169) as the
+  // child's child_of.
+  ok(/f\.payload->>'relation' IN \('child_of', 'parent_of', 'blocks', 'blocked_by', 'relates_to', 'duplicate_of'\)/.test(readText),
+    "the read counts a link made since in 079's set, parent_of among it since 169, or duplicate_of");
   // --report's line: the pair, the word, where and when, and what became of it.
   const lines = [
     reportLine(row({ linkedS: 3 * D, ageS: 12 * D, a: "SMD-12", b: "SMD-40", postedOn: "SMD-40" })),
@@ -290,6 +292,4 @@ const f = (o: Partial<Finding> & Pick<Finding, "id" | "older" | "newer">): Findi
   ].join("\n"), `--report's lines say each outcome (${lines.join(" / ")})`);
 }
 
-console.log(`test-board-findings: ${pass} passed, ${fail} failed`);
-if (fail) { console.error("FAIL"); process.exit(1); }
-console.log("PASS");
+report();

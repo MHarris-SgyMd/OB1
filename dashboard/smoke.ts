@@ -40,7 +40,21 @@
  *     start it cannot read in words; the workers, proposals and query-log
  *     pages render, the query log holding the smoke's own search where
  *     query_log is on; each list's data its shown fields alone;
- *   - the read key signs in as a read key, browses, searches and reads the four
+ *   - the settled parts page (SMD-4446 PR 3d-1) lists the parts, each alone
+ *     with one thought holding its statement and one showing it and each
+ *     quote in its thought's text, holds no form but its filter and, for the
+ *     write key, each part's own decision form, which names its part and the
+ *     status its row shows (SMD-4446 PR 3d-2), says before
+ *     its quote, and before the part's reason, that the ingested thought CI
+ *     pairs them on is outside text, says why the part CI set stale waits,
+ *     and no other, and once what the pass does with such a part, names the
+ *     whole-thought proposal CI recorded on their pair and links to its row
+ *     under its own status, says an empty status is empty, walks to a second
+ *     page by Next at a page of one, whose First page link is the first
+ *     page's address (the link is read, not followed), answers a cursor the
+ *     core refuses in words with the same list's first page a link away, and
+ *     sends the page's, each part's, each side's and each quote's fields alone;
+ *   - the read key signs in as a read key, browses, searches and reads the five
  *     operator views, and a thought the brain does not hold is a 404;
  *   - the example plugin's Notes page (PR 3): with `--notes on`, the write and
  *     read keys' navs name it, it lists the newest thoughts and a thought's
@@ -72,20 +86,35 @@
  *     write key rejects the proposal CI plants, accepts it — refused as edited since
  *     judged, which CI marks it, then through "Accept anyway" — and rejects it again, so no pointer stays,
  *     each by its row's own form, the page saying what each did and who decided;
- *     a read key is offered no form and refused. Each run leaves seven changes in the
+ *     a read key is offered no form and refused. On the settled parts page (SMD-4446
+ *     PR 3d-2) the write key decides the two parts CI plants, known by their judge's
+ *     key, and no part of a brain's own: it rejects the pending one; posts the form
+ *     that reject was made from again, as an accept, refused as no longer what the
+ *     page showed, beside the row and, from the pending list the part has left, at
+ *     the top with the status it is in now a link away; edits the older thought of the stale one on that thought's edit
+ *     page, so its accept is refused as judged at a text that has changed, then
+ *     accepts it through "Accept anyway", the row's own form's button, under a note
+ *     changed after the refusal, and rejects it again, so no accepted part
+ *     stays; each by its row's own form, the page saying what each did, in its
+ *     library's own sentences, and who decided; a read key is offered no form and
+ *     refused. A part's decision writes no thought. Each run leaves eight changes in the
  *     feed (its thoughts' captures, the edit, the deletes, the accept's pointer and
- *     the reject's clearing of it), so a second run
+ *     the reject's clearing of it, and the edit of the stale part's older thought), so a second run
  *     on one brain pushes the driven thought's capture further down: run it on
  *     a fresh brain, as CI does.
  *
  * Exit 0 when every assertion holds, 1 otherwise. Read-only against the
  * brain, but for the click-through each thought page's `fetch` logs, with
  * `--notes on` alone the notes the arm pins to the example plugin's table, and
- * with `--writes` alone the one thought that arm captures, edits and deletes.
+ * with `--writes` alone the one thought that arm captures, edits and deletes,
+ * the proposal and the two settled parts CI plants, which it decides, and one
+ * sentence added to the older thought of the planted stale part.
  */
 
 import { pageLinks, readBrowse, TRAIL_MAX } from "./src/lib/browse.ts";
 import { firstLine } from "./src/lib/format.ts";
+import { partDone, partRefusal, partReread } from "./src/lib/part-decision.ts";
+import { PART_INGESTED, PART_VERDICT_WORDS, PART_WAITS, PART_WAITS_KEY, partsIntro, partsPage, readParts, reasonSaid } from "./src/lib/parts.ts";
 
 const args = process.argv.slice(2);
 const flag = (n: string) => { const i = args.indexOf(`--${n}`); return i >= 0 ? args[i + 1] : undefined; };
@@ -100,7 +129,13 @@ const REQUIRE_THOUGHT = args.includes("--require-thought");
 const REQUIRE_INGESTED = args.includes("--require-ingested");
 /** Fail, not skip, when the brain holds fewer than three thoughts: CI captures three, so browse walks three pages and search pages past its first. */
 const REQUIRE_PAGES = args.includes("--require-pages");
-/** Fail unless the proposals and workers pages render rows, not their empty words: CI plants one proposal and one pool. */
+/**
+ * CI's flag. Fail unless the proposals, settled parts and workers pages render rows, not their empty words; and of the
+ * settled parts, hold exactly what CI plants: two parts and no other, every quote in place, their newer thought the
+ * ingested capture, one set stale, one whole-thought proposal on their pair, and none rejected. A brain that holds
+ * settled parts of its own fails it (review pass 3 of SMD-4446 PR 3d-1: this said the first half alone). CI plants
+ * two proposals, the second on the parts' pair, and one pool.
+ */
 const REQUIRE_ROWS = args.includes("--require-rows");
 /** The example plugin's Notes page (PR 3): `on` requires it in the nav and drives it, `off` requires it absent and its route a 404; unset, the nav decides which. */
 const NOTES = flag("notes");
@@ -186,9 +221,33 @@ function listKeys(json: string, field: string): string {
     return `unreadable: ${err instanceof Error ? err.message : String(err)}`;
   }
 }
+/**
+ * The shape of a page's own data, read from its __data.json as listKeys reads it: the keys of the node whose root
+ * holds the list `field`; of each object in the list `inner` of each item of `field`; and of the object `deeper` of
+ * each of those. Each as one sorted, joined set of keys, or what differs.
+ */
+function shapeOf(json: string, field: string, inner: string, deeper: string): { root: string; inner: string; deeper: string } {
+  const none = (why: string) => ({ root: why, inner: why, deeper: why });
+  try {
+    const doc = JSON.parse(json) as { nodes?: ({ data?: unknown[] } | null)[] };
+    for (const node of doc.nodes ?? []) {
+      const data = node?.data;
+      const root = data?.[0] as Record<string, number> | undefined;
+      if (!data || !root || typeof root !== "object" || !(field in root)) continue;
+      const keys = (o: unknown) => (o !== null && typeof o === "object" ? Object.keys(o).sort().join(",") : `not an object: ${String(o)}`);
+      const one = (kinds: string[]) => { const u = [...new Set(kinds)]; return kinds.length === 0 ? "no items listed" : u.length === 1 ? u[0] : `items differ: ${u.join(" | ")}`; };
+      const items = (data[root[field]] as number[]).map((i) => data[i] as Record<string, number>);
+      const inners = items.flatMap((item) => (data[item[inner]] as number[]).map((i) => data[i] as Record<string, number>));
+      return { root: keys(root), inner: one(inners.map(keys)), deeper: one(inners.map((o) => keys(data[o[deeper]]))) };
+    }
+    return none(`no ${field} in the data`);
+  } catch (err) {
+    return none(`unreadable: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
 const toSignin = (r: { status: number; location: string }) => r.status === 303 && r.location === "/dashboard/signin";
 /** Every page the GUI renders, by its path under the base. */
-const PAGES = ["/", "/status", "/thoughts", "/search", "/changes", "/proposals", "/workers", "/query-log", "/thoughts/00000000-0000-0000-0000-000000000000"];
+const PAGES = ["/", "/status", "/thoughts", "/search", "/changes", "/proposals", "/parts", "/workers", "/query-log", "/thoughts/00000000-0000-0000-0000-000000000000"];
 
 /** The thought ids a list page links to, in its order, within the element marked `testid`. */
 const listedIds = (html: string, testid: string) => {
@@ -621,11 +680,145 @@ let searchWord = "";
   assert(workers.status === 200 && (pools || (!REQUIRE_ROWS && workers.html.includes('data-testid="empty"'))), `the worker queue renders its pools${REQUIRE_ROWS ? " (--require-rows: CI queued one)" : " or says none is queued"} (${workers.status}, ${pools ? "rows" : "empty"})`);
   const proposals = await get("/proposals?status=all&limit=5");
   const proposed = proposals.html.includes('data-testid="proposals"');
-  assert(proposals.status === 200 && (proposed || (!REQUIRE_ROWS && proposals.html.includes('data-testid="empty"'))), `the proposals render${REQUIRE_ROWS ? " (--require-rows: CI recorded one)" : ", or say there are none"} (${proposals.status}, ${proposed ? "rows" : "empty"})`);
+  assert(proposals.status === 200 && (proposed || (!REQUIRE_ROWS && proposals.html.includes('data-testid="empty"'))), `the proposals render${REQUIRE_ROWS ? " (--require-rows: CI recorded two, one of them on the settled parts' pair)" : ", or say there are none"} (${proposals.status}, ${proposed ? "rows" : "empty"})`);
   assert(/data-testid="proposals"[^>]*data-sveltekit-preload-data="off"/.test(proposals.html) || proposals.html.includes('data-testid="empty"'), "…their thought links not preloaded on hover");
+  // The settled parts (SMD-4446 PR 3d-1): the listing's rows, or its empty words. A row shows each thought of its pair
+  // with the quote the part takes from it in that thought's text and, for this key, a write key, the part's own
+  // decision form (PR 3d-2: until then the page listed and offered no decision). Each part is
+  // read alone (review pass 1: the page as a whole held "one holds, one shows" for markup that said one word twice).
+  // What the markup prints for each state a part can be in is dashboard/test-parts-page.ts's to hold, offline; here
+  // the page is driven on a real stack, for the two parts CI plants.
+  const parts = await get("/parts?status=all&limit=5");
+  // An element is read by its tag, with its test id. A thought's text, a judge's reason or a reviewer's note can say
+  // this page's labels or quote its marks, and none of them can hold a "<", which the page escapes (review pass 2:
+  // labels and marks counted over a part's whole item failed a correct page whose reason said "shows it").
+  // Review pass 7: so is every mark of this page. Three reads asked whether a mark stands anywhere in the document:
+  // the empty words', the list's with its preload attribute, and the count's. A reason that quotes one satisfied
+  // each, on a page with no such element.
+  const marked = (html: string, id: string) => [...html.matchAll(new RegExp(`<[a-z]+ [^<>]*data-testid="${id}"[^<>]*>`, "g"))].length;
+  /** What the element with this test id says: its text, without the tags inside it. */
+  const saidBy = (html: string, id: string) => (new RegExp(`<[a-z]+ [^<>]*data-testid="${id}"[^<>]*>([\\s\\S]*?)</(?:div|p)>`).exec(html)?.[1] ?? "").replace(/<[^<>]+>/g, "").replace(/\s+/g, " ").trim();
+  /** Each part's own markup, by its id: from its item's start to the next part's, or the list's end, without the comments Svelte leaves between a text and a value. */
+  const partBlocks = (html: string) => {
+    const at = [...html.matchAll(/<li[^>]*id="part-([0-9a-f-]{36})"/g)];
+    return at.map((m, i) => ({ id: m[1], html: html.slice(m.index ?? 0, i + 1 < at.length ? (at[i + 1].index ?? html.length) : html.indexOf("</ol>", m.index ?? 0)).replace(/<!--[\s\S]*?-->/g, "") }));
+  };
+  const partIds = (html: string) => partBlocks(html).map((b) => b.id);
+  const listed = partBlocks(parts.html);
+  const partsListed = marked(parts.html, "parts") === 1;
+  const quotesIn = [...parts.html.matchAll(/<div data-testid="quote" data-state="in">/g)].length;
+  assert(parts.status === 200 && (partsListed || (!REQUIRE_ROWS && marked(parts.html, "empty") === 1)) && navOf(home.html).includes('href="/dashboard/parts"'),
+    `the settled parts render${REQUIRE_ROWS ? " (--require-rows: CI recorded two)" : ", or say there are none"}, and the nav names their page (${parts.status}, ${partsListed ? `${listed.length} rows` : "empty"})`);
+  assert(partsListed ? /<ol [^<>]*data-testid="parts"[^<>]*data-sveltekit-preload-data="off"/.test(parts.html) : marked(parts.html, "empty") === 1, "…their thought links not preloaded on hover");
+  // Each side by its own first line: its label, and whether it holds the statement or shows it, which its tag says too.
+  const sidesIn = (html: string) => [...html.matchAll(/<div [^<>]*data-testid="side" data-holds="(true|false)"[^<>]*>\s*<div [^<>]*>([^<]*)<\/div>/g)].map((m) => ({ holds: m[1] === "true", head: m[2] }));
+  const eachPart = listed.every((b) => { const sides = sidesIn(b.html); return sides.length === 2 && marked(b.html, "side") === 2 && sides.filter((x) => x.holds).length === 1
+    && sides[0].head.startsWith("older · ") && sides[1].head.startsWith("newer · ") && sides.every((x) => x.head.endsWith(x.holds ? " · holds the statement" : " · shows it")) && marked(b.html, "quote") === 2; });
+  // The page's own forms: what stands in the layout's <main>, where a page is rendered (the header's sign-out form is
+  // the layout's). Review pass 7: "no decision's form" asked for no POST form that holds a field named `id`, so a
+  // decision posted by a field of another name, or by a button's formaction inside the filter's own form, passed
+  // it. The page held one form, the filter's, a GET, and no element of it named an action of its own.
+  // SMD-4446 PR 3d-2: the page decides a part, and this key is a write key. The page's forms are the filter's and
+  // one POST for each part the key may decide, inside that part's own item. The form names its part and the status
+  // the row shows, a decided part's with the time of that decision, and each of its buttons names an action of the
+  // page's own, accept or reject, with the page's place in it. No other form, and no action named outside those
+  // buttons. And the page says above its list what a decision does, in its library's sentence for such a session.
+  const mainOf = (html: string) => /<main\b[^<>]*>([\s\S]*)<\/main>/.exec(html)?.[1] ?? "";
+  const formsOf = (html: string) => [...mainOf(html).matchAll(/<form\b[^<>]*>/g)].map((m) => m[0]);
+  const reviewOf = (block: string) => /<form method="POST" [^<>]*data-testid="review"[^<>]*>[\s\S]*?<\/form>/.exec(block)?.[0] ?? "";
+  const actionsOf = (form: string) => [...form.matchAll(/<button type="submit" formaction="([^"]*)"/g)].map((m) => m[1].replaceAll("&amp;", "&"));
+  const reviews = listed.map((b) => ({ id: b.id, form: reviewOf(b.html) })).filter((r) => r.form !== "");
+  const DECIDED_WAS = ["accepted", "rejected"];
+  const formsHold = formsOf(parts.html).length === 1 + reviews.length && /^<form method="GET" [^<>]*data-testid="filters"/.test(formsOf(parts.html)[0])
+    && [...mainOf(parts.html).matchAll(/<[a-z]+ [^<>]*\bformaction=/gi)].length === reviews.reduce((n, r) => n + actionsOf(r.form).length, 0)
+    && reviews.every((r) => hidden(r.form, "id") === r.id && ["pending", "stale", ...DECIDED_WAS].includes(hidden(r.form, "was") ?? "") && (hidden(r.form, "was_at") !== undefined) === DECIDED_WAS.includes(hidden(r.form, "was") ?? "")
+      && actionsOf(r.form).length >= 1 && actionsOf(r.form).every((a) => a === "?/accept&status=all&limit=5" || a === "?/reject&status=all&limit=5"))
+    && saidBy(parts.html.replace(/<!--[\s\S]*?-->/g, ""), "intro") === partsIntro(true);
+  assert(formsHold && (!partsListed || (listed.length > 0 && eachPart && (!REQUIRE_ROWS || (listed.length === 2 && quotesIn === 4 && reviews.length === 2)))),
+    `…each part with the two thoughts of its pair, the older first, one holding the statement and one showing it, each said on its own side's first line, each with its quote${REQUIRE_ROWS ? ", every quote of the two planted parts found in its thought's text" : ""}; and no form on the page but its filter, a GET, and each part's own decision form, a POST that names its part and the status its row shows, its buttons posting to the page's own actions at the page's place; the page saying above its list what a decision does (${listed.length} parts, ${quotesIn} quotes in place, ${formsOf(parts.html).length} form(s), ${reviews.length} of them a part's)`);
+  if (REQUIRE_ROWS) {
+    // What CI plants beside the two parts (review pass 1: one state of the page was ever rendered): the second part
+    // set stale, so its row alone says why it waits; and a whole-thought proposal on their pair, which each row names
+    // by its id, with a link to the proposals page, where that proposal's row is.
+    const waiting = listed.filter((b) => marked(b.html, "waits") === 1);
+    const wholeIds = listed.map((b) => /<span [^<>]*data-testid="whole-id">([0-9a-f-]{36})</.exec(b.html)?.[1] ?? "");
+    const wholeLinks = listed.map((b) => linkOf(b.html, "whole-link"));
+    const target = wholeLinks[0] ? await get(wholeLinks[0].replace(/#.*$/, "")) : null;
+    // What the pass does with a part that waits is said once, above the list, and the part says why it waits and no
+    // more (review pass 2: the sentence stood under every waiting part, as the listing's reply printed it until its
+    // own second review).
+    // Review pass 4: the sentences are the page's library's own, read from it and held whole. This row typed the key's
+    // first and last words, a third copy: the listing reworded the sentence (PR 3a-1's fourth pass), the page
+    // followed, and the row failed in CI's stack job with every offline suite green. test-server [40] holds the
+    // library's sentences to the listing's, and the page's own test what the markup prints. So too why a part waits,
+    // here, and the notice for outside text, below.
+    const asText = (s: string) => s.replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&quot;", '"').replaceAll("&#39;", "'").replaceAll("&amp;", "&");
+    const waitsKey = asText(saidBy(parts.html.replace(/<!--[\s\S]*?-->/g, ""), "waits-key"));
+    // Review pass 7: and which part carries the wait. The row asked that one of the two does, so with the wait
+    // printed under the pending part it passed. CI sets stale the part its newer thought holds (the workflow's
+    // `holder = 'newer'`), and each side says in its tag whether it holds the statement.
+    const newerHolds = (b: { html: string }) => sidesIn(b.html)[1]?.holds === true;
+    assert(waiting.length === 1 && newerHolds(waiting[0]) && listed.filter(newerHolds).length === 1 && asText(saidBy(waiting[0].html, "waits")) === `Waits: ${PART_WAITS.stale}.` && marked(parts.html, "moved") === 0 && marked(parts.html, "decided-by") === 0
+        && marked(parts.html, "waits-key") === 1 && waitsKey === PART_WAITS_KEY
+        && parts.html.search(/<p [^<>]*data-testid="waits-key"/) < parts.html.search(/<ol [^<>]*data-testid="parts"/),
+      `…the part CI set stale, the one its newer thought holds, says why it waits, the pending one does not, and neither is said decided or moved; what the pass does with a part that waits is said once, above the list (${waiting.length} waiting, ${marked(parts.html, "waits-key")} key)`);
+    // PR 3d-2: each planted part's form carries the status its row shows, the stale one's stale and the other's
+    // pending, neither a time, since neither is decided; and each offers both decisions.
+    const wasOf = (b: { html: string }) => `${hidden(reviewOf(b.html), "was")}${hidden(reviewOf(b.html), "was_at") === undefined ? "" : " at a time"}: ${actionsOf(reviewOf(b.html)).map((a) => a.slice(2, 8)).join("+")}`;
+    assert(waiting.length === 1 && wasOf(waiting[0]) === "stale: accept+reject" && listed.filter((b) => b !== waiting[0]).map(wasOf).join() === "pending: accept+reject",
+      `…and each planted part's form says what the page showed of it, the stale one stale and the other pending, with no time of a decision, and offers an accept and a reject (${listed.map(wasOf).join(" | ")})`);
+    // The link asks for the proposal's own status (review pass 2: for every status, whose 200 most confident hold it
+    // less often). Review pass 7: the verdict's words are the library's own, read from it, as the three sentences
+    // above are since pass 4 (this row typed the first of the three verdicts', and the empty page's row its words).
+    const WHOLE_SAID = `pending (${PART_VERDICT_WORDS.newer_supersedes_older})`;
+    assert(wholeIds[0] !== "" && wholeIds.every((w) => w === wholeIds[0]) && wholeLinks.every((l) => l === `/proposals?status=pending&limit=200#proposal-${wholeIds[0]}`)
+        && target !== null && target.status === 200 && target.html.includes(`id="proposal-${wholeIds[0]}"`)
+        && listed.every((b) => saidBy(b.html, "whole") === `This pair also holds a whole-thought proposal, ${WHOLE_SAID}: proposal ${wholeIds[0]}. The proposals page lists the 200 most confident pending proposals, and has this one if it is among them.`),
+      `…each names the whole-thought proposal on its pair by its id, with its status and verdict, and its link opens the proposals page at that status, where that proposal's row is (${wholeIds[0] || "no id"}, ${target?.status ?? "no link"})`);
+    // The newer thought of the planted pair is CI's ingested capture: each part says so on that side, before its
+    // quote, in the notice every listing gives outside text, marked as a note, and not on the older side. No thought
+    // supersedes either.
+    // Review pass 7: and its reason's line says so before the reason, above both sides, in the library's words for a
+    // pair whose newer thought is outside text. The reason is printed before the sides and may repeat that
+    // thought's words, so it stood above the side's own notice.
+    const sidesOf = (html: string) => html.split(/<div [^<>]*data-testid="side"/).slice(1);
+    const REASON_SAID = reasonSaid([{ label: "older", ingested: false }, { label: "newer", ingested: true }]);
+    assert(listed.every((b) => { const [older, newer] = sidesOf(b.html); return older !== undefined && newer !== undefined && marked(older, "ingested") === 0 && marked(newer, "ingested") === 1
+        && asText(saidBy(newer, "ingested")) === PART_INGESTED && /<div [^<>]*role="note"[^<>]*data-testid="ingested"/.test(newer)
+        && newer.search(/<div [^<>]*data-testid="ingested"/) < newer.search(/<div data-testid="quote"/)
+        && marked(b.html, "reason") === 1 && asText(saidBy(b.html, "reason")).startsWith(`${REASON_SAID}: `) && b.html.search(/<div [^<>]*data-testid="reason"/) < b.html.search(/<div [^<>]*data-testid="side"/); })
+        && marked(parts.html, "superseded-by") === 0,
+      `…each says its newer thought, CI's ingested capture, is outside text before it shows that thought's quote and, on its reason's line, before the reason; says it of no older one; and names no superseding thought where none supersedes (${marked(parts.html, "ingested")} notices)`);
+    // No rejected part is planted: the empty page's words, the library's own.
+    const none = await get("/parts?status=rejected");
+    const EMPTY = partsPage({ status: "rejected", parts: [], cursor: null, remaining: 0, pastCursor: false }, readParts(new URLSearchParams("status=rejected")), "/dashboard/parts").empty;
+    assert(none.status === 200 && marked(none.html, "empty") === 1 && EMPTY !== null && asText(saidBy(none.html, "empty")) === EMPTY && marked(none.html, "parts") === 0, `…and a status that lists none says so (${none.status}: ${EMPTY})`);
+  }
+  // A page of one, then Next: another part, by the core's cursor; the first page offers no First page, the second does
+  // and it is the first page's address.
+  const partOne = await get("/parts?status=all&limit=1");
+  const partNext = linkOf(partOne.html, "next");
+  if (REQUIRE_ROWS && !partNext) bad("the settled parts page of one offers Next (--require-rows: CI recorded two parts)");
+  if (partNext) {
+    const partTwo = await get(partNext);
+    assert(partTwo.status === 200 && partIds(partOne.html).length === 1 && partIds(partTwo.html).length === 1 && partIds(partTwo.html)[0] !== partIds(partOne.html)[0]
+        && /[?&]after=[A-Za-z0-9_-]+/.test(partNext) && marked(partOne.html, "remaining") === 1 && linkOf(partOne.html, "first") === "" && linkOf(partTwo.html, "first") === "/parts?status=all&limit=1"
+        && (!REQUIRE_ROWS || (linkOf(partTwo.html, "next") === "" && marked(partTwo.html, "remaining") === 0)),
+      `…a page of one, then Next: another part, by the core's cursor, the first page saying how many follow and offering no First page; the second offers it, at the first page's address${REQUIRE_ROWS ? ", and no Next past the two, nor a count" : ""} (${partTwo.status}, ${partNext.replace(/after=[^&]+/, "after=…")})`);
+  }
+  // A cursor of another shape starts the list again; one of the core's shape that is none of its cursors is the core's
+  // refusal: a 400 in words, the same list's first page a link away, its status and size kept (review pass 1: the words
+  // named a way back the page did not offer; review pass 2: the link was the bare path, the pending list at 25).
+  const strayCursor = await get("/parts?status=all&limit=1&after=not%20a%20cursor");
+  const madeUpCursor = await get("/parts?status=all&limit=1&after=bm90LWEtY3Vyc29y");
+  assert(strayCursor.status === 200 && partIds(strayCursor.html).join() === partIds(partOne.html).join()
+      && madeUpCursor.status === 400 && madeUpCursor.html.includes("not one the brain reads") && /href="\/dashboard\/parts\?status=all&amp;limit=1" data-testid="restart"/.test(madeUpCursor.html),
+    `…an address whose cursor is of another shape lists from the start, and one the core does not read as its own is a 400 in words, offering the first page of the list that was asked for (${strayCursor.status}, ${madeUpCursor.status})`);
   const queryLog = await get("/query-log");
   const logged = searchWord !== "" && queryLog.html.includes(`“${searchWord}”`);
   assert(queryLog.status === 200 && (!REQUIRE_PAGES || logged), `the query log renders${REQUIRE_PAGES ? ", the smoke's own exact-text search in it (CI's stack logs searches)" : ""} (${queryLog.status}${logged ? ", logged" : ""})`);
+  // Whose searches the page shows (SMD-5056): the key's own, or every key's to the operator's.
+  assert(/data-testid="whose">(Only this key's own searches show here|Every key's searches show here)/.test(queryLog.html), "…saying whose searches it shows: the key's own, or every key's to the operator's");
 
   // A wrong key posted from a tab still signed in is refused in words, and the session it came from stands (review pass 2).
   const held = cookie;
@@ -639,7 +832,7 @@ let searchWord = "";
   // and none of the data a client-side navigation fetches (__data.json).
   const pages = [home, status, await get("/__data.json"), await get("/status/__data.json"), await get("/thoughts/__data.json"), browse,
     await get(searchWord ? `/search/__data.json?q=${encodeURIComponent(searchWord)}&mode=text` : "/search/__data.json"), search,
-    await get("/changes/__data.json"), changes, workers, proposals, queryLog];
+    await get("/changes/__data.json"), changes, workers, proposals, queryLog, await get("/parts/__data.json?status=all&limit=5"), parts];
   const { leaked, scripts } = await keyIn(pages, WRITE_KEY);
   assert([2, 3, 4, 6, 8].every((i) => pages[i].status === 200), `the pages' navigation data answers for the session (${[2, 3, 4, 6, 8].map((i) => pages[i].status).join(", ")})`);
   // The overview sends each thought's first line, not its content: ten large thoughts made it 18.8 MB (review pass 4).
@@ -651,6 +844,18 @@ let searchWord = "";
   // The change feed's the same way (PR 2b): the core's fields for each change, its text one line.
   assert(listKeys(pages[8].html, "changes") === "action,at,changed,derivation,id,metadataKeys,metadataMore,present,supersedesAfter,supersedesBefore,text,thoughtId,who", `the change feed's data lists each change by its shown fields alone (${listKeys(pages[8].html, "changes")})`);
   assert(searchWord === "" || listKeys(pages[6].html, "hits") === "created_at,exact,id,line,moved,occurrences,score,superseded,trust", `search's data lists each hit by its fields alone (${searchWord === "" ? "no word to search" : listKeys(pages[6].html, "hits")})`);
+  // The settled parts' the same way (SMD-4446 PR 3d-1): the page's own fields, each part's, each side's and each
+  // quote's, and no other (review pass 1: the sides were never opened). Of a thought's text they hold what the page
+  // prints: the part's quote with the context the listing gives, and the thought's first words, a hundred characters
+  // at most, so a thought that short rides whole there (review pass 6: this said no thought's text rides whole in
+  // any of them).
+  const partsShape = shapeOf(pages[13].html, "parts", "sides", "quote");
+  assert(pages[13].status === 200 && partsShape.root === "canReview,done,empty,first,here,next,parts,q,remaining"
+      && (!partsListed
+        ? listKeys(pages[13].html, "parts") === "no items listed"
+        : listKeys(pages[13].html, "parts") === "decidedBy,group,id,judgeKey,judgedAt,movedSince,reason,reviewNote,reviewedAt,sides,status,waits,whole,word"
+          && partsShape.inner === "begins,created_at,edited,holds,id,ingested,label,quote,supersededBy,supersededByOther" && partsShape.deeper === "lead,said,state,trail,words"),
+    `the settled parts' data is the page's nine fields (its six, and whether the session may decide, what its decision did and the page's own place), each part's shown fields, each side's and each quote's alone (${pages[13].status}; ${partsShape.root}; ${listKeys(pages[13].html, "parts")}; ${partsShape.inner}; ${partsShape.deeper})`);
   assert(!leaked && scripts.size > 2, `no page, header, navigation data or script (${scripts.size} modules) holds the key`);
 
   const out = await signOut();
@@ -703,8 +908,8 @@ if (READ_KEY) {
   assert(home.status === 200 && home.html.includes("read key"), `the overview renders for the read key and names its scope (${home.status})`);
   const [browse, search] = [await get("/thoughts"), await get(`/search?q=${encodeURIComponent(searchWord || "e")}&mode=text`)];
   assert(browse.status === 200 && search.status === 200, `…browses and searches by exact text (${browse.status}, ${search.status})`);
-  const views = await Promise.all(["/changes", "/workers", "/proposals", "/query-log"].map(async (v) => (await get(v)).status));
-  assert(views.every((st) => st === 200), `…and reads the change feed, the workers, the proposals and the query log (${views.join(", ")})`);
+  const views = await Promise.all(["/changes", "/workers", "/proposals", "/parts", "/query-log"].map(async (v) => (await get(v)).status));
+  assert(views.every((st) => st === 200), `…and reads the change feed, the workers, the proposals, the settled parts and the query log (${views.join(", ")})`);
   const missing = await get("/thoughts/00000000-0000-0000-0000-000000000000");
   assert(missing.status === 404, `a thought the brain does not hold is a 404 (${missing.status})`);
   const out = await signOut();
@@ -830,6 +1035,8 @@ async function writesArm() {
   assert(empty.status === 400 && /data-testid="edit-error"[^>]*>[^<]*cannot be left empty/.test(empty.html), `an empty text is refused in words (${empty.status})`);
   const altered = await post(`/thoughts/${id}/edit?/save`, { content: "never saved", if_unchanged_since: "notatime" }, true);
   assert(altered.status === 400 && /data-testid="edit-error"[^>]*>[^<]*lost the time its thought was read/.test(altered.html), `…and so is a form whose time was altered to none, before the core sees it (${altered.status})`);
+  const zoneless = await post(`/thoughts/${id}/edit?/save`, { content: "never saved", if_unchanged_since: since.replace(/(?:Z|[+-]\d{2}(?::?\d{2})?)$/i, "") }, true);
+  assert(zoneless.status === 400 && /data-testid="edit-error"[^>]*>[^<]*lost the time its thought was read/.test(zoneless.html), `…and a time with its zone cut off, which the core refuses too (SMD-2534), in the page's words (${zoneless.status})`);
 
   // Past the 64 kB the GUI took before (review pass 1): 160 kB of text, two bytes a character, posted as the form posts it.
   const wide = "é".repeat(80_000);
@@ -867,6 +1074,19 @@ async function writesArm() {
     const readReject = await post("/proposals?/reject", { id: listedId });
     assert(readProposals.status === 200 && readProposals.html.includes('data-testid="proposals"') && proposalsIn(readProposals.html, "review").length === 0 && readReject.status === 403,
       `…its proposals page lists them but offers no decision, and its reject is refused (${readProposals.status}, ${readReject.status})`);
+    // The settled parts page (SMD-4446 PR 3d-2): read, its parts listed, the page saying this session decides none
+    // and who may; no form in the page but its filter, a GET, and no action named; and a reject a form would post
+    // refused. PR 3d-2's review pass 1: the row asked for no form marked as a decision's, which a POST form under
+    // another mark passed; it asks what the read rows asked of this page before any session was offered a decision.
+    const readPartsPage = await get("/parts?status=all&limit=200");
+    const listedPart = /<li[^<>]*id="part-([0-9a-f-]{36})"/.exec(readPartsPage.html)?.[1] ?? "00000000-0000-4000-8000-000000000000";
+    const readPartReject = await post("/parts?/reject&status=all&limit=200", { id: listedPart, was: "pending" });
+    const readIntro = (/<p [^<>]*data-testid="intro"[^<>]*>([\s\S]*?)<\/p>/.exec(readPartsPage.html)?.[1] ?? "").replace(/<!--[\s\S]*?-->/g, "").replace(/\s+/g, " ").trim();
+    const readMain = /<main\b[^<>]*>([\s\S]*)<\/main>/.exec(readPartsPage.html)?.[1] ?? "";
+    const readForms = [...readMain.matchAll(/<form\b[^<>]*>/g)].map((m) => m[0]);
+    assert(readPartsPage.status === 200 && readForms.length === 1 && /^<form method="GET" [^<>]*data-testid="filters"/.test(readForms[0]) && !/<[a-z]+ [^<>]*\bformaction=/i.test(readMain)
+        && /<li[^<>]*id="part-[0-9a-f-]{36}"/.test(readMain) && readIntro === partsIntro(false) && readPartReject.status === 403,
+      `…its settled parts page lists them, says this session decides none and who may, holds no form but its filter, a GET, and names no action, and its reject is refused (${readPartsPage.status}, ${readForms.length} form(s), ${readPartReject.status})`);
     const [editPage, deletePage] = [await get(`/thoughts/${id}/edit`), await get(`/thoughts/${id}/delete`)];
     assert(editPage.status === 403 && deletePage.status === 403, `…and its edit and delete pages are 403s (${editPage.status}, ${deletePage.status})`);
     // Refused either way: the actions' own gates spare the core a call it would refuse, and the load that runs after a
@@ -926,6 +1146,9 @@ async function writesArm() {
   // The proposal decisions (PR 4), on the proposal CI plants: rejected, accepted — through "Accept anyway" when the core's
   // checks refuse it — and rejected again, so the pointer the accept wrote does not outlive the arm. Each by its row's
   // own form, under the page's filters, answered by a redirect back to them and a flash cookie, as the workers' are.
+  // That proposal is the first the page offers a decision on: the listing orders by confidence, and CI records it at
+  // 0.9, above the 0.5 of the proposal on the settled parts' pair, which is pending beside it for the whole smoke
+  // (review pass 3 of SMD-4446 PR 3d-1: nothing said what keeps it first).
   const ALL = "/proposals?status=all&limit=200";
   const [planted] = proposalsIn((await get(ALL)).html, "review");
   if (!planted) bad("the proposals page offers the write key a decision: --writes needs a proposal, which CI plants");
@@ -977,6 +1200,122 @@ async function writesArm() {
     const undone = await landed(await decide(actionIn(accepted.row, "reject")));
     assert(undone.redirected && new RegExp(`data-testid="review-done"[^>]*>(?:\\s|<!--[^>]*-->)*Rejected proposal ${planted}, which was accepted: the pointer its accept wrote is cleared\\. A capture-only pointer that accept may have cleared stays cleared`).test(undone.html),
       `…and rejects it again: the page says the accept's pointer is cleared (${undone.status})`);
+  }
+
+  // The settled parts' decisions (SMD-4446 PR 3d-2), on the two parts CI plants, known by their judge's key on each
+  // part's line, so the arm decides no part of a brain's own. The pending one is rejected. The form that reject was
+  // made from is posted again, as an accept: refused, the part no longer what the page showed. The arm then edits the
+  // older thought of the stale one on that thought's own edit page, as a visitor would, so the part was judged at a
+  // text that has changed (a part's recorded fingerprints cannot be planted as moved: 151's trigger keeps them): its
+  // accept is refused, said beside it with "Accept anyway", a button of the row's own form, made through it under a
+  // note changed in the row's field after the refusal, and rejected again, so no accepted part outlives the arm. Each
+  // by its row's own form, posted as a browser posts it, its hidden fields and the action it names, answered by a
+  // redirect to the page's own place and a flash cookie, as the proposals' are. What the page says of each is its
+  // library's own sentence, read from it (part-decision.ts), as the read rows above read theirs.
+  const PARTS_AT = "/parts?status=all&limit=200";
+  const PLANTED_JUDGE = "consolidate:ci-gui-smoke@p4d6";
+  const unhtml = (v: string) => v.replaceAll("&quot;", '"').replaceAll("&#39;", "'").replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&");
+  /** Each part's own markup on a page, by its id, without the comments Svelte leaves between a text and a value. */
+  const partRows = (html: string) => {
+    const at = [...html.matchAll(/<li[^<>]*id="part-([0-9a-f-]{36})"/g)];
+    return at.map((m, i) => ({ id: m[1], html: html.slice(m.index ?? 0, i + 1 < at.length ? (at[i + 1].index ?? html.length) : html.indexOf("</ol>", m.index ?? 0)).replace(/<!--[\s\S]*?-->/g, "") }));
+  };
+  const partForm = (row: string, testid: "review" | "force") => new RegExp(`<form[^<>]*data-testid="${testid}"[^<>]*>[\\s\\S]*?<\\/form>`).exec(row)?.[0] ?? "";
+  /** A form's hidden fields, as a browser posts them. */
+  const fieldsOf = (form: string): Record<string, string> => Object.fromEntries([...form.matchAll(/<input type="hidden" name="([a-z_]+)" value="([^"]*)"/g)].map((m) => [m[1], unhtml(m[2])]));
+  /** The action a form names for a decision: a row's button's, or the force form's own. Empty where it names none. */
+  const partAction = (form: string, name: "accept" | "reject") => unhtml(new RegExp(`(?:formaction|action)="(\\?\\/${name}[^"]*)"`).exec(form)?.[1] ?? "");
+  const plantedParts = partRows((await get(PARTS_AT)).html).filter((r) => r.html.includes(`judged by ${PLANTED_JUDGE} `));
+  const pendingPart = plantedParts.find((r) => fieldsOf(partForm(r.html, "review")).was === "pending");
+  const stalePart = plantedParts.find((r) => fieldsOf(partForm(r.html, "review")).was === "stale");
+  if (!pendingPart || !stalePart) bad(`the settled parts page offers the write key a decision on the pending and on the stale part CI plants under ${PLANTED_JUDGE}: --writes needs both (${plantedParts.length} of that judge's parts listed)`);
+  else {
+    const rowOf = (html: string, part: string) => partRows(html).find((r) => r.id === part)?.html ?? "";
+    /** What the first element with this mark says, in the markup given: a refusal's words, or what a decision did. */
+    const saidIn = (html: string, testid: string) => unhtml((new RegExp(`<p [^<>]*data-testid="${testid}"[^<>]*>([\\s\\S]*?)</p>`).exec(html.replace(/<!--[\s\S]*?-->/g, ""))?.[1] ?? "").replace(/<[^<>]+>/g, "").replace(/\s+/g, " ").trim());
+    const errors = (html: string) => [...html.matchAll(/<p [^<>]*data-testid="review-error"/g)].length;
+    /** The row the top of a page points to after a refusal beside a row, by its anchor (PR 3d-2's review pass 1): the answer to a refused post opens at its top. */
+    const pointsTo = (html: string) => /<p [^<>]*data-testid="review-refused"[^<>]*>[^<]*<a href="#part-([0-9a-f-]{36})"/.exec(html.replace(/<!--[\s\S]*?-->/g, ""))?.[1] ?? "";
+    const partDecidedBy = (row: string) => /data-testid="decided-by"[^<>]*>Decided by ([^<]+)</.exec(row)?.[1] ?? "";
+    // The signed-in key's name, as the nav shows it: a decided part's line must name it.
+    const signedIn = /data-testid="who"[^>]*>([^<·]+?)\s*·/.exec((await get(PARTS_AT)).html)?.[1]?.trim() ?? "";
+    // A form the page cannot read is refused by the page, in words: one that names no part, and one that does not say
+    // what the page showed of it. And a part that is gone is said at the top, with nowhere to look.
+    const unnamed = await post("/parts?/reject", { id: "not-a-part", was: "pending" });
+    const unread = await post("/parts?/reject&status=all&limit=200", { id: pendingPart.id });
+    const ghost = await post("/parts?/reject&status=all&limit=200", { id: "00000000-0000-4000-8000-0000000033ff", was: "pending" });
+    assert(unnamed.status === 400 && saidIn(unnamed.html, "review-error") === "Name the part to decide: its form carries it."
+        && unread.status === 400 && saidIn(rowOf(unread.html, pendingPart.id), "review-error").startsWith("The form does not say what this page showed of the part")
+        && ghost.status === 404 && saidIn(ghost.html, "review-error") === partRefusal("NOT_FOUND", {}, "reject", "pending") && errors(ghost.html) === 1,
+      `a decision that names no part, and one that does not say what the page showed of its part, are each refused by the page in words, the second beside its part's row; and one on a part the brain does not hold is said at the top, with nowhere to look (${unnamed.status}, ${unread.status}, ${ghost.status})`);
+    const firstForm = partForm(pendingPart.html, "review");
+    assert(/^<form[^<>]*>\s*<button[^<>]*\bdisabled\b/.test(firstForm), "…and a row's form has a disabled default button first, so Enter in its note decides nothing");
+    const landedAt = async (posted: { status: number; location: string; setCookies: string[] }) => {
+      const flash = posted.setCookies.find((c) => c.startsWith(`${COOKIE}_parts=`)) ?? "";
+      const r = await fetch(`${BASE}${PARTS_AT}`, { redirect: "manual", headers: { cookie: `${cookie}; ${flash}` } });
+      const cleared = (r.headers.getSetCookie?.() ?? []).some((c) => c.startsWith(`${COOKIE}_parts=;`) && /Max-Age=0/i.test(c) && attributesHold(c));
+      return { redirected: posted.status === 303 && posted.location === `/dashboard${PARTS_AT}` && flash !== "", status: r.status, html: await r.text(), cleared };
+    };
+    const rejected = await landedAt(await post(`/parts${partAction(firstForm, "reject")}`, { ...fieldsOf(firstForm), note: "the GUI smoke's reject" }));
+    const rejectedRow = rowOf(rejected.html, pendingPart.id);
+    const rejectedForm = partForm(rejectedRow, "review");
+    assert(rejected.redirected && rejected.cleared && saidIn(rejected.html, "review-done") === partDone(`reject.${pendingPart.id}.pending`)
+        && /· rejected /.test(rejectedRow) && unhtml(rejectedRow).includes(": the GUI smoke's reject") && signedIn !== "" && partDecidedBy(rejectedRow).startsWith(`${signedIn} (`)
+        && fieldsOf(rejectedForm).was === "rejected" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/.test(fieldsOf(rejectedForm).was_at ?? "") && partAction(rejectedForm, "reject") === "" && partAction(rejectedForm, "accept") !== "",
+      `the write key rejects the planted pending part: 303 back to the page's own place, which says so in the library's sentence, clears its cookie, and shows the row rejected, its note and who decided, its form now carrying that decision's time and offering the accept alone (${rejected.status}, ${partDecidedBy(rejectedRow) || "no decider"})`);
+    // The form that reject was made from, posted again as an accept: a second tab's, or a page left open. The part is
+    // no longer what that page showed, so the core refuses it, and the page says so beside the row as it is now.
+    const twice = await post(`/parts${partAction(firstForm, "accept")}`, fieldsOf(firstForm));
+    const twiceRow = rowOf(twice.html, pendingPart.id);
+    const STALE_NOW = { status: "rejected", sameStatus: false };
+    const STALE_SAID = partRefusal("REFUSED_PART_STALE_READ", STALE_NOW, "accept", "pending") ?? "no words";
+    assert(twice.status === 409 && saidIn(twiceRow, "review-error") === `${STALE_SAID} ${partReread("REFUSED_PART_STALE_READ", STALE_NOW)}` && errors(twice.html) === 1
+        && partForm(twice.html, "force") === "" && !/name="force"/.test(twiceRow) && /· rejected /.test(twiceRow) && fieldsOf(partForm(twiceRow, "review")).was === "rejected"
+        && pointsTo(twice.html) === pendingPart.id && twice.html.search(/<p [^<>]*data-testid="review-refused"/) < twice.html.search(/<form [^<>]*data-testid="filters"/) && pointsTo(rejected.html) === "",
+      `an accept posted from the form the page showed before that reject is refused, the part no longer as that page showed it: said beside the row, which is rejected and carries that read now, with no force offered, and the top of the page points to that row, as it does after no decision that landed (${twice.status})`);
+    // PR 3d-2's review pass 2: the same post from the pending list, which the part has left. That is where a
+    // reviewer's second tab stands by default. The refusal has no row to stand beside: it is said at the top, with
+    // the status the part is in now and that status's list a link away, and no word of a row (its last words sent
+    // the reader to "its row" on a page that held none).
+    const twiceGone = await post("/parts?/accept&status=pending&limit=200", fieldsOf(firstForm));
+    const goneSaid = saidIn(twiceGone.html, "review-error");
+    const whereNow = unhtml(/<a href="([^"]*)"[^<>]*data-testid="review-where"/.exec(twiceGone.html)?.[1] ?? "");
+    assert(twiceGone.status === 409 && errors(twiceGone.html) === 1 && rowOf(twiceGone.html, pendingPart.id) === "" && goneSaid.startsWith(`${STALE_SAID} (part ${pendingPart.id} is not on this page: it is under Status “rejected” now`)
+        && !goneSaid.includes("Its row") && whereNow === "/dashboard/parts?status=rejected&limit=200" && pointsTo(twiceGone.html) === ""
+        && twiceGone.html.search(/<p [^<>]*data-testid="review-error"/) < twiceGone.html.search(/<form [^<>]*data-testid="filters"/),
+      `…and posted from the pending list, which the part has left, it is refused at the top of the page with the status the part is in now and that status's list a link away, and no word of a row (${twiceGone.status}, ${whereNow || "no link"})`);
+    // The stale part's older thought, edited on its own edit page: the part was judged at a text that has changed.
+    const olderOfStale = /href="\/dashboard\/thoughts\/([0-9a-f-]{36})"/.exec(stalePart.html)?.[1] ?? "";
+    const editOlder = await get(`/thoughts/${olderOfStale}/edit`);
+    const olderText = unhtml(/<textarea[^<>]*>\n?([\s\S]*?)<\/textarea>/.exec(editOlder.html)?.[1] ?? "");
+    const movedText = olderText === "" ? { status: 0 } : await post(`/thoughts/${olderOfStale}/edit?/save`, { content: `${olderText} The operator GUI smoke's write arm added this sentence, so a part judged at this text has moved (SMD-4446).`, if_unchanged_since: hidden(editOlder.html, "if_unchanged_since") ?? "" }, true);
+    assert(olderOfStale !== "" && movedText.status === 303, `the arm edits the older thought of the planted stale part on that thought's edit page (${editOlder.status}, ${movedText.status})`);
+    // An accept the core refuses for a moved text is said beside its part with "Accept anyway", nothing written.
+    // PR 3d-2's review pass 1: that is a button of the row's own form, whose field holds the note the accept posted,
+    // so the forced accept carries the note as the field holds it when the button is clicked (it was a form of its
+    // own with the refused post's note hidden in it, and a note changed in the row's field after the refusal was
+    // dropped). The arm changes the note before it clicks, as a reviewer who then read both thoughts would.
+    const staleRow = rowOf((await get(PARTS_AT)).html, stalePart.id);
+    const staleForm = partForm(staleRow, "review");
+    const refusedAccept = await post(`/parts${partAction(staleForm, "accept")}`, { ...fieldsOf(staleForm), note: "the GUI smoke read both" });
+    const refusedRow = rowOf(refusedAccept.html, stalePart.id);
+    const refusedForm = partForm(refusedRow, "review");
+    const anyway = /<button type="submit" formaction="([^"]*)" name="force" value="1"[^<>]*>Accept anyway<\/button>/.exec(refusedForm);
+    const noteHeld = unhtml(/<input name="note"[^<>]*value="([^"]*)"/.exec(refusedForm)?.[1] ?? "");
+    assert(fieldsOf(staleForm).was === "stale" && refusedAccept.status === 409 && saidIn(refusedRow, "review-error") === partRefusal("REFUSED_EDITED_SINCE", { olderEdited: true, newerEdited: false }, "accept", "stale")
+        && anyway !== null && noteHeld === "the GUI smoke read both" && JSON.stringify(fieldsOf(refusedForm)) === JSON.stringify({ id: stalePart.id, was: "stale" }) && partForm(refusedAccept.html, "force") === ""
+        && pointsTo(refusedAccept.html) === stalePart.id && /· stale/.test(refusedRow) && /· edited since judged ·/.test(refusedRow) && partDecidedBy(refusedRow) === "",
+      `an accept of the stale part, its older thought edited since it was judged, is refused, said beside it in the library's sentence with "Accept anyway", a button of the row's own form, whose field holds the note the accept posted; the top of the page points to the row, which stays stale and undecided (${refusedAccept.status})`);
+    const accepted = await landedAt(await post(`/parts${unhtml(anyway?.[1] ?? "?/accept")}`, { ...fieldsOf(refusedForm), note: "the GUI smoke read both, and it still holds", force: "1" }));
+    const acceptedRow = rowOf(accepted.html, stalePart.id);
+    const acceptedForm = partForm(acceptedRow, "review");
+    assert(accepted.redirected && accepted.cleared && saidIn(accepted.html, "review-done") === partDone(`accept.${stalePart.id}.stale.1.-.00`)
+        && /· accepted /.test(acceptedRow) && unhtml(acceptedRow).includes(": the GUI smoke read both, and it still holds") && partDecidedBy(acceptedRow).startsWith(`${signedIn} (`)
+        && fieldsOf(acceptedForm).was === "accepted" && partAction(acceptedForm, "accept") === "" && />Reject \(take it off its thought\)</.test(acceptedForm),
+      `the write key accepts it through "Accept anyway", under a note changed in the row's field after the refusal: 303 back, the page saying so, that the accept was forced over an edited text and that no thought was written, the row accepted under the note as it was when the button was clicked and its decider, offering the reject that takes it off its thought (${accepted.status})`);
+    const undone = await landedAt(await post(`/parts${partAction(acceptedForm, "reject")}`, fieldsOf(acceptedForm)));
+    assert(undone.redirected && saidIn(undone.html, "review-done") === partDone(`reject.${stalePart.id}.accepted`) && /· rejected /.test(rowOf(undone.html, stalePart.id)),
+      `…and rejects it again, on the read of that accept: the page says it is no longer shown on its thought, and the row is rejected (${undone.status})`);
   }
 
   const confirm = await get(`/thoughts/${id}/delete`);

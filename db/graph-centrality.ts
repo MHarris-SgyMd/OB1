@@ -205,7 +205,7 @@
  *     many thoughts db/extract-entities.ts has reached.
  *
  * Pure reads, one connection, no writes. The SQL is built by exported functions
- * over a `Runner` so db/test-schema.ts [44] runs the same text under PGlite.
+ * over a `Runner` so db/test-schema.ts [44] runs the same text on its brain.
  */
 import { ENTITY_TYPES, NUMERIC_NAME_RE, type EntityType } from "../server-portable/entities.ts";
 import { isoTimestampOrNull, UUID_RE } from "../server-portable/store.ts";
@@ -214,7 +214,7 @@ import { RESERVED_SYSTEMS } from "./ingest-items.ts";
 import { readNumber, scanArgs, scriptArgv } from "./cli.ts";
 import { closeThenExit, databaseUrl, openSql } from "./connect.ts";
 
-/** `(text, params) → rows` — Bun's `sql.unsafe` or PGlite's `query(...).rows`. */
+/** `(text, params) → rows` — Bun's `sql.unsafe` or the schema suite's brain's `query(...).rows`. */
 export type Runner = (text: string, params: unknown[]) => Promise<Record<string, unknown>[]>;
 
 /**
@@ -896,7 +896,8 @@ const NAME_WIDTH = 60;
 
 function table(rows: Record<string, unknown>[], cols: Col[]): string {
   // Names and excerpts are model output: control characters out, whitespace
-  // to one space, as db/consolidate.ts renders the same columns (sixth review pass).
+  // to one space, as db/consolidate-review.ts renders the same columns
+  // (sixth review pass).
   const cell = (r: Record<string, unknown>, k: string) =>
     r[k] === null || r[k] === undefined ? ""
     : typeof r[k] === "number" ? count(r[k])

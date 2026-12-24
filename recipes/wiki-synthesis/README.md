@@ -1,6 +1,6 @@
 # Wiki Synthesis
 
-> **In Daemonic Brain (SMD-2126).** `scripts/synthesize-wiki.mjs` (reads only) and `scripts/backfill-gmail-wikis.mjs` reach the brain as PostgREST clients — `${OPEN_BRAIN_URL}/rest/v1/…` with a service-role key — and Daemonic Brain's stack runs no PostgREST (SETUP.md), so it fails at its first request, `--dry-run` included (it reads the brain first). The port onto `compat/supabase-sql` under `bun` (`OPEN_BRAIN_URL` a `postgres://` string; the `node` commands below become `bun`) — its page deletes through `delete_thought` — is SMD-2143; the decision for the class is in `docs/vendored-disposition.md`.
+> **In Daemonic Brain (SMD-2126).** `scripts/synthesize-wiki.mjs` (reads only) and `scripts/backfill-gmail-wikis.mjs` reach the brain as PostgREST clients — `${OPEN_BRAIN_URL}/rest/v1/…` with a service-role key — and Daemonic Brain's stack runs no PostgREST (SETUP.md), so it fails at its first request, `--dry-run` included (it reads the brain first). The port to a REST-core client through `rest-client/` — its pages written through SMD-3321's page operations — is SMD-2143 (decided 2026-10-26; it was to go onto the SQL shim, retired with SMD-3216); the decision for the class is in `docs/vendored-disposition.md`.
 
 > Synthesize topic-scoped wiki articles and per-thread email wikis from atomic thoughts, using any OpenAI-compatible LLM.
 

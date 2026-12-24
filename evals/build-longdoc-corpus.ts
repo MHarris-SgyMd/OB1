@@ -16,8 +16,11 @@
  * OB1_LONGDOC_OUT (default /repo/evals/longdoc-corpus.json — *-corpus.json is
  * gitignored; the grades fixture that references it stays ids-only). Only the
  * corpus's ids + numbers ever enter the repo, via the later grades fixture.
+ * The container is on the brain's data network, <project>_data
+ * (open-brain_data for the default project):
  *
- *   podman run --rm --network open-brain_data --env-file deploy/.env \
+ *   podman run --rm --network <project>_data --env-file deploy/.env \
+ *     -e BUN_OPTIONS=--no-install \
  *     -v <worktree>:/repo -w /repo oven/bun:1.4.3-alpine \
  *     sh -c 'export DATABASE_URL="postgres://postgres:${POSTGRES_PASSWORD}@postgres:5432/openbrain"; bun evals/build-longdoc-corpus.ts'
  */
@@ -28,8 +31,9 @@ const URL = process.env.DATABASE_URL;
 if (!URL) { console.error("DATABASE_URL required (built inside the container from $POSTGRES_PASSWORD)"); process.exit(2); }
 
 const N = Number(process.env.OB1_LONGDOC_N ?? 30);
-// ~4,800 chars ≈ one 1,200-token extraction window (db/config.mjs EXTRACT_MAX_WINDOWS
-// doc: 24 windows ≈ 115,000 chars). MIN ≈ 3 windows, so every doc actually windows.
+// ~4,800 chars ≈ one 1,200-token extraction window (db/extract-config.mjs's
+// EXTRACT_MAX_WINDOWS doc: 24 windows ≈ 115,000 chars). MIN ≈ 3 windows, so
+// every doc actually windows.
 const CHARS_PER_WINDOW = 4800;
 const MIN = Number(process.env.OB1_LONGDOC_MIN_CHARS ?? CHARS_PER_WINDOW * 3);
 const OUT = process.env.OB1_LONGDOC_OUT ?? "/repo/evals/longdoc-corpus.json";

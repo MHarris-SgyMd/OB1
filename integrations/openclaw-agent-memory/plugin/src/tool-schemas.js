@@ -96,12 +96,12 @@ export const writebackParameters = Type.Object({
     timestamp: optionalNullableString(),
   }))),
   memory_payload: memoryPayloadSchema,
+  // A model writes what it observed, inferred or generated: user_confirmed and imported say a person stands behind a
+  // memory, which only a person's approval says (SMD-3982), so the tool does not offer them.
   provenance: Type.Optional(Type.Object({
     default_status: Type.Optional(Type.Union([
       Type.Literal("observed"),
       Type.Literal("inferred"),
-      Type.Literal("user_confirmed"),
-      Type.Literal("imported"),
       Type.Literal("generated"),
     ])),
     confidence: Type.Optional(Type.Number({ minimum: 0, maximum: 1 })),

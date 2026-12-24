@@ -14,14 +14,14 @@ const [BASE, MODEL, OUT] = process.argv.slice(2);
 if (!BASE || !MODEL) { console.error("usage: jev-compare.ts <base-url> <model-name> [out.json]"); process.exit(2); }
 
 const G = process.env.OB1_JEV_GOLD_DIR;
-if (!G) { console.error("set OB1_JEV_GOLD_DIR to the SMD-1961 evals dir holding grader-a.json, grader-b.json, adjudication-decisions.json, grading-key.json and grading-sheet.jsonl"); process.exit(2); }
+if (!G) { console.error("set OB1_JEV_GOLD_DIR to the SMD-1961 evals dir holding grader-a.json, adjudication-decisions.json, grading-key.json and grading-sheet.jsonl"); process.exit(2); }
 const rd = (f: string) => JSON.parse(readFileSync(`${G}/${f}`, "utf8"));
-const a = rd("grader-a.json"), b = rd("grader-b.json"), dec = rd("adjudication-decisions.json");
+const a = rd("grader-a.json"), dec = rd("adjudication-decisions.json");
 const key = rd("grading-key.json").key as Record<string, unknown>;
 const gold: Record<string, [number, string]> = {};
 for (const id of Object.keys(key)) {
   if (dec[id]) gold[id] = dec[id];
-  else { const av = a[id] ?? [0, "none"], bv = b[id] ?? [0, "none"]; gold[id] = [av[0], av[0] ? av[1] : "none"]; }
+  else { const av = a[id] ?? [0, "none"]; gold[id] = [av[0], av[0] ? av[1] : "none"]; }
 }
 const sheet = readFileSync(`${G}/grading-sheet.jsonl`, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
 

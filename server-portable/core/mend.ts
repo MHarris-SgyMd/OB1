@@ -57,6 +57,7 @@ import { hostOf, mayLeaveBox, refusesEverything, type EgressRecord, type EgressS
 import { chunkRecipe } from "../lineage.ts";
 import type { VectorlessRow } from "../store.ts";
 import type { Ctx } from "./context.ts";
+import { sqlState } from "../sqlstate.ts";
 
 /** Rows a tick may embed (a long row is several calls): a few beside live traffic, never a burst. Also the page it reads. */
 export const MEND_BATCH = 8;
@@ -230,8 +231,8 @@ const egressRecord = (record: EgressRecord | undefined, windows: boolean): Egres
  * 58 the system) — review pass 3.
  */
 const databaseAnswered = (e: unknown): boolean => {
-  const errno = typeof e === "object" && e !== null ? (e as { errno?: unknown }).errno : undefined;
-  return typeof errno === "string" && /^[0-9A-Z]{5}$/.test(errno) && !/^(08|53|57|58)/.test(errno);
+  const state = sqlState(e);
+  return state !== "" && !/^(08|53|57|58)/.test(state);
 };
 
 /** A provider fault in words that carry nothing of the text: its status or kind, never its body (review pass 4: a provider echoing its input put the text in the log). */
@@ -239,7 +240,7 @@ const faultWords = (e: unknown): string => {
   if (e instanceof ProviderError) {
     if (e.kind === "http") return `the provider answered ${e.status}`;
     if (e.kind === "timeout") return "the request timed out (OB1_LLM_TIMEOUT)";
-    if (e.kind === "body") return "the provider's answer was not JSON";
+    if (e.kind === "body") return "the provider's answer was not JSON, or held no embedding";
     return e.message; // egress: the gate's words, its rule and host
   }
   const code = typeof e === "object" && e !== null ? (e as { code?: unknown }).code : undefined;
@@ -410,7 +411,7 @@ export async function mendOnce(ctx: Ctx, state: MendState, stopped: () => boolea
       // A broken body is an outage for the mender's holds (a proxy's page), an
       // answered call with a fault for the provider's state, as on every
       // other path (heardFrom; review pass 4).
-      if (lastOutage?.reason === "provider_body") ctx.providerHealth.noteUp({ by: "call", fault: "its answer was not JSON" });
+      if (lastOutage?.reason === "provider_body") ctx.providerHealth.noteUp({ by: "call", fault: "its answer was not JSON, or held no embedding" });
       else if (lastOutage) ctx.providerHealth.noteDown(lastOutage, { by: "call", startedAt: lastOutageStarted });
       if (freshOutages > 0 && ++state.unanswered >= OUTAGE_TICKS) state.down = true;
     }

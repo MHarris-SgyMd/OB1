@@ -260,7 +260,10 @@ chat endpoint that is down is named on its own row while the embeddings row
 still passes (SMD-1875); a local one whose name resolves with nothing answering
 yet warns and the server starts all the same — degraded until it answers, for
 the embeddings endpoint; captures untagged until it answers, for the chat one
-(SMD-2890). Note what leaves the host under this
+(SMD-2890). Local there is local by name (loopback, a private address, a host
+alias, `ollama`) or declared local under any name, so a second Ollama container
+or a LAN host with `OB1_LLM_LOCAL=1` — or, for a chat endpoint of its own,
+`OB1_CHAT_LOCAL=1` — needs no key and is probed too (SMD-2893). Note what leaves the host under this
 shape: a capture's full text, for tagging — and only the captures the gate
 lets through. Under the default policy the hosted chat endpoint is refused for
 every thought until an `OB1_EGRESS_ALLOW` term names what may go (above); the
@@ -423,16 +426,77 @@ a leak of it can add a thought, state how much its own thoughts matter and keep
 its own to-dos, and cannot read one
 ([`recipes/session-capture-hook`](recipes/session-capture-hook/)).
 
-A fourth, `--scope forward`, grants nothing at all: every server refuses it as a
+A fourth, `--scope forward`, calls no tool: every server refuses it as a
 caller. It is for the MCP server's own use when it forwards a client's key to the
 REST core, which reads it in a header of its own (`x-brain-forwarder`) and
 records it as who carried the request (SMD-2284), continuing that request's
-`traceparent` (SMD-2287). Give it to no client.
+`traceparent` (SMD-2287). Alone in that header it asks one thing, whether
+callers still stand (`POST /v1/callers/standing`, SMD-4493): whoever holds it
+can learn of any key's digest whether that key is revoked or still listed, and
+so test a guess at a key; and of any caller's name, whether an operator has
+ordered that name's listen streams ended (`end_listen_streams`), and when.
+Nothing more. Give it to no client.
+
+Two more, `--scope run` and `--scope coordinate`, are no caller's either: they
+are for the run path the coordinator's record draws
+([`docs/brain-coordinator.md`](docs/brain-coordinator.md), SMD-3477). n8n will
+hold a run key per plugin. Alone, it will grant nothing; with an open run's
+id, it will act as that run's caller, held to the run's bound. The coordinator
+will hold the coordinate key: it will open the runs of declared tasks and report
+a run's end. Nothing reads either yet (SMD-5499): every server refuses each as
+it refuses an unknown key, so a stack needs neither until runs are built. Add
+neither line to `MCP_ACCESS_KEYS` before then. A release from before these
+scopes fails its preflight on either line, and its `api` does not start. So a
+rollback to one, or a brain still on one, would be down. Take the lines out
+before rolling back.
 
 That matters because the key can travel in the URL (`?key=…`). Claude Desktop's
 custom connectors are URL-only, so Daemonic Brain keeps that form — but query
 strings reach access logs, browser history and shell history. A read-only key limits what
 a leak is worth. See [issue #216](https://github.com/NateBJones-Projects/OB1/issues/216).
+
+#### Giving someone else access
+
+Someone you share the brain with gets a key of their own, never a copy of
+yours:
+
+```bash
+cd server-portable
+bun keygen.ts --name household --scope read   # reads, changes nothing
+```
+
+Its line joins the others in `MCP_ACCESS_KEYS` in `deploy/.env` ("Configure"
+below), and the `up` of "Bring it up" runs again so the servers read it: a
+`restart` keeps the environment they started with. Their client connects to
+`/mcp` with their key. Unless they use this machine, that is through a TLS
+proxy or tunnel, as "Connect a client" says, since by default nothing outside
+your machine can reach the stack. A key of their own records their writes as
+theirs in the audit, and you can revoke it alone (`revoke_agent_key`, as
+"Configure" says) without touching your own clients.
+
+Classify it `agent` (`SELECT set_agent_kind('household', 'agent');`, as
+"Configure" says), never `operator`. The operator kind is yours. Its writes
+carry the highest trust, and it alone does the owner's acts, among them
+force-releasing a claim, setting the priority weights or the work-claim cap,
+resetting a capture stamp, and listing every key's logged searches.
+
+Pick the scope knowing it is the whole of what they get:
+- **`read`** reads everything the brain keeps but other keys' searches, and
+  changes none of it: every thought and to-do, the claims and priorities, the
+  records of every plugin named in `OB1_PLUGINS` (the meal plan, the calendar,
+  the contacts), and, with `OB1_QUERY_LOG` on, the searches it made itself.
+- **`capture`** adds thoughts, keeps its own to-dos and calls the plugins'
+  capture operations, and cannot search or read what the brain holds.
+- **`write`** does what your own write key does, update and delete included,
+  but at its own kind's trust and without the operator's powers.
+
+There is no narrower key: no scope for one plugin, one table or one person's
+thoughts. Every key that may read sees every row, the logged searches aside
+(SMD-5056), since a brain is one operator's (SMD-1716), and a plugin's
+operations take these same scopes. That
+is why meal-planning's household server, whose key could read the list and
+tick items off and do nothing else, was not ported (SMD-2920). Someone who
+should see only part of what you keep needs a brain of their own.
 
 ## Prerequisites
 
@@ -474,6 +538,32 @@ with that kind and with a trust ceiling the content cannot claim above
 key is classified its rows say unknown, and preflight's `audit events` counts
 them; `SELECT backfill_thought_audit_events();` fills the rows written before
 the classification. A key can be classified before its first request.
+
+An approval for the agent runner counts only from an operator-kind key
+(SMD-5000). On a stack that is already running, one command makes such a key
+(SMD-5658). It mints the key, adds its line to `MCP_ACCESS_KEYS` after a 0600
+backup of the env file, recreates the api, checks `/v1/whoami` from inside the
+api's container and classifies the key `operator`. If a step before the
+classification fails or is interrupted, it puts the env file back (unless
+another hand changed it meanwhile, which it says), recreates the api on it and
+removes the key file; if whoami already reached the REST core, the name stays
+registered, and it says to take another `--name` next time. A classification
+that isn't read back is said, with the psql call to make. It writes the raw key
+to `~/.config/open-brain/operator.key` (0600) and never prints it.
+`scripts/agent-runner/approve.ts` reads the key from that file.
+
+```bash
+bun --no-env-file deploy/operator-key.ts --env-file deploy/.env --name maintainer \
+  -- podman compose -f deploy/compose.yaml
+```
+
+Give it the stack's compose command after `--`, the one its `up` runs, with
+the same files, profiles and project. It refuses a command whose `up` of the
+api would recreate or create the api or any service the api depends on, as the
+stack stands (compose's `--dry-run`, Docker Compose 2.17 or later), so the
+recreate it makes changes the api's keys and nothing else. A file that changes
+only other services (the proxy's `/api` route, say) passes, and that `up`
+leaves those services as they are.
 
 The shipped defaults are **local**: `qwen3-embedding:4b` at 1024 dimensions for
 embeddings and `qwen2.5:7b` for metadata, both via Ollama, with no credential
@@ -559,6 +649,22 @@ needs a TLS proxy or a tunnel in front. One on this host (caddy, cloudflared,
 `deploy/.env` — it opens the stack's one published port, in front of the proxy, to the
 network, with the key in clear on every request until the proxy.
 
+Whatever stands in front must carry an event stream without buffering it or
+cutting it. The MCP server answers in event streams, and holds one open for
+each connected client that asks for one, as Claude Code does, with a comment
+written on it every 15 seconds (SMD-4347): the stream's end, when the MCP
+server is stopped or replaced, is what has a client list its tools again.
+Cloudflare's documentation says its quick tunnel does not carry event streams.
+What was measured through one, with a probe client and not a real one: four
+streams carried and read for under a minute each (SMD-4493); and one held 50
+minutes and then ended, not by the server and for a cause not shown, where two
+beside it, straight through the published port, lasted the hour (SMD-5202,
+once). A named tunnel, Tailscale Funnel and a TLS proxy were not measured. A
+client whose stream is cut opens it again and lists again, and Claude Code's
+documentation has a client that reopens five times in an hour wait about six
+hours for a new list, its calls going on meanwhile (`deploy/README.md`,
+"What the servers log").
+
 A write key sees every tool; a read key sees all but the ones that write. `capture_thought`,
 `update_thought` and `delete_thought` are never registered for a read key, so
 they do not appear in `tools/list` at all rather than failing when called.
@@ -574,8 +680,8 @@ http://127.0.0.1:8000/dashboard
 
 Sign in with a read or write key: the brain's counts and newest thoughts, every
 thought a page at a time by its filters, search by meaning or by exact text,
-what changed and who changed it, supersession proposals, the worker queue, the
-query log, its status (version, migrations, sizes, the workers' heartbeats),
+what changed and who changed it, supersession proposals, settled parts, the
+worker queue, the query log, its status (version, migrations, sizes, the workers' heartbeats),
 any thought, and the pages of the plugins `OB1_PLUGINS` turns on.
 A capture-only key is refused there, since it reads nothing. Behind a TLS proxy
 or tunnel, set `OB1_PUBLIC_ORIGIN` in `deploy/.env` to the https origin first,
@@ -689,7 +795,6 @@ or patient-adjacent data, wherever you host it.
 - `server-portable/README.md` — the server and the REST core, and their data layer
 - `mcp-server/README.md` — the MCP server at `/mcp`, a client of the REST core
 - `dashboard/README.md` — the operator GUI at `/dashboard`, a client of the REST core
-- `compat/supabase-sql/README.md` — running recipes and integrations without PostgREST
 - `evals/README.md` — how the local models were chosen, and how to re-run it
 - `deploy/README.md` — the compose stack in detail
 - `MAINTAINING.md` — the version scheme, cutting a release, CI and its checks

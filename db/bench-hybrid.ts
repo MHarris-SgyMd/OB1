@@ -68,6 +68,7 @@ import { readFileSync } from "node:fs";
 import { applyMigrations, migrationFiles, requireDatabaseUrl, resetSchema, seededRandom } from "./test-support.ts";
 import { commandLine } from "./cli.ts";
 import { openSql } from "./connect.ts";
+import { fmtMs, indexScans, median } from "./bench-common.ts";
 
 commandLine("bench-hybrid.ts", {}, { note: "its knobs are OB1_BENCH_* environment variables" });
 const URL_ = requireDatabaseUrl("bench-hybrid.ts");
@@ -89,8 +90,6 @@ const WORDS = (
 ).split(" ");
 
 const lit = (v: number[]) => `[${v.join(",")}]`;
-const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];
-const fmt = (ms: number) => (ms < 10 ? `${ms.toFixed(2)} ms` : `${ms.toFixed(1)} ms`);
 
 async function load(sql: SQL, n: number): Promise<number[]> {
   const { rnd, unitVector } = seededRandom(20260907 + n);
@@ -109,13 +108,6 @@ async function load(sql: SQL, n: number): Promise<number[]> {
   }
   await sql.unsafe("VACUUM ANALYZE thoughts");
   return unitVector(DIM); // the query vector: drawn after every row, so it coincides with none
-}
-
-async function indexScans(sql: SQL, index: string): Promise<number> {
-  await sql`SELECT pg_stat_force_next_flush()`;
-  await sql`SELECT pg_stat_clear_snapshot()`;
-  const r = await sql`SELECT coalesce(sum(idx_scan), 0)::bigint AS n FROM pg_stat_user_indexes WHERE indexrelname = ${index}`;
-  return Number(r[0].n);
 }
 
 async function time(fn: () => Promise<unknown>): Promise<number> {
@@ -187,15 +179,15 @@ for (const n of SCALES) {
   const tHybridCommon = await time(() => sql`SELECT id FROM search_thoughts_hybrid(${q}::vector, ${commonQ}, 0.0, 10, '{}'::jsonb)`);
   const tKeywordCommon = await time(() => sql`SELECT id FROM search_thoughts_keyword(${COMMON}, 100, 0, '{}'::jsonb)`);
   console.log(`\n  median of ${REPEATS}, wall clock with the round trip:\n`);
-  console.log(`    fused, one needle                       ${fmt(tHybrid).padStart(9)}`);
-  console.log(`      match_thoughts(-1, 10) on its own     ${fmt(tVector).padStart(9)}`);
-  console.log(`      search_thoughts_keyword(needle, 100)  ${fmt(tKeyword).padStart(9)}`);
-  console.log(`      fusion overhead over the two arms     ${fmt(tHybrid - tVector - tKeyword).padStart(9)}`);
-  console.log(`    fused, no needle (every ordinary query) ${fmt(tHybridPlain).padStart(9)}`);
-  console.log(`      match_thoughts(0.5, 10) on its own    ${fmt(tVectorPlain).padStart(9)}`);
-  console.log(`      wrapper overhead                      ${fmt(tHybridPlain - tVectorPlain).padStart(9)}`);
-  console.log(`    fused, one needle in 10% of rows        ${fmt(tHybridCommon).padStart(9)}   (probed as common, not paged)`);
-  console.log(`      the keyword page it did not fetch     ${fmt(tKeywordCommon).padStart(9)}`);
+  console.log(`    fused, one needle                       ${fmtMs(tHybrid).padStart(9)}`);
+  console.log(`      match_thoughts(-1, 10) on its own     ${fmtMs(tVector).padStart(9)}`);
+  console.log(`      search_thoughts_keyword(needle, 100)  ${fmtMs(tKeyword).padStart(9)}`);
+  console.log(`      fusion overhead over the two arms     ${fmtMs(tHybrid - tVector - tKeyword).padStart(9)}`);
+  console.log(`    fused, no needle (every ordinary query) ${fmtMs(tHybridPlain).padStart(9)}`);
+  console.log(`      match_thoughts(0.5, 10) on its own    ${fmtMs(tVectorPlain).padStart(9)}`);
+  console.log(`      wrapper overhead                      ${fmtMs(tHybridPlain - tVectorPlain).padStart(9)}`);
+  console.log(`    fused, one needle in 10% of rows        ${fmtMs(tHybridCommon).padStart(9)}   (probed as common, not paged)`);
+  console.log(`      the keyword page it did not fetch     ${fmtMs(tKeywordCommon).padStart(9)}`);
 
   // ── prefer_current (059, SMD-2255; stored, 068 / SMD-2256) ─────────────────
   // search_thoughts_current reads the hybrid at min(100, 4N) and node_state for
@@ -241,15 +233,15 @@ for (const n of SCALES) {
   // the planner drops every join (first review pass).
   const tState = await time(() => sql`SELECT count(open) + count(superseded_by) FROM node_state()`);
   const tStateAll = await time(() => sql`SELECT count(blockers) + count(open) + count(superseded_by) FROM node_state()`);
-  const verdict = (p: { off: number; added: number }) => (n === 10000 ? `; budget ${fmt(p.off)}: ${p.added <= p.off ? "within" : "OVER"}` : "");
+  const verdict = (p: { off: number; added: number }) => (n === 10000 ? `; budget ${fmtMs(p.off)}: ${p.added <= p.off ? "within" : "OVER"}` : "");
   console.log(`\n  prefer_current (059, stored since 068), ${st.settled.toLocaleString()} settled and ${st.superseded.toLocaleString()} superseded rows, ${ROUNDS} interleaved rounds:\n`);
-  console.log(`    hybrid, no needle                       ${fmt(plainP.off).padStart(9)}`);
-  console.log(`    search_thoughts_current, no needle      ${fmt(plainP.on).padStart(9)}   (+${fmt(plainP.added)}; paired +${fmt(plainP.pairedAdded)}${verdict(plainP)})`);
-  console.log(`      the hybrid asked for 40, its window     ${fmt(windowP.on).padStart(9)}   (+${fmt(windowP.added)} over asked for 10, no needle; paired +${fmt(windowP.pairedAdded)})`);
-  console.log(`    hybrid, one needle                      ${fmt(needleP.off).padStart(9)}`);
-  console.log(`    search_thoughts_current, one needle     ${fmt(needleP.on).padStart(9)}   (+${fmt(needleP.added)}; paired +${fmt(needleP.pairedAdded)}${verdict(needleP)})`);
-  console.log(`      node_state()'s lifecycle and superseded_by, every thought ${fmt(tState)}`);
-  console.log(`      node_state(), every column (the dependency read too)      ${fmt(tStateAll)}`);
+  console.log(`    hybrid, no needle                       ${fmtMs(plainP.off).padStart(9)}`);
+  console.log(`    search_thoughts_current, no needle      ${fmtMs(plainP.on).padStart(9)}   (+${fmtMs(plainP.added)}; paired +${fmtMs(plainP.pairedAdded)}${verdict(plainP)})`);
+  console.log(`      the hybrid asked for 40, its window     ${fmtMs(windowP.on).padStart(9)}   (+${fmtMs(windowP.added)} over asked for 10, no needle; paired +${fmtMs(windowP.pairedAdded)})`);
+  console.log(`    hybrid, one needle                      ${fmtMs(needleP.off).padStart(9)}`);
+  console.log(`    search_thoughts_current, one needle     ${fmtMs(needleP.on).padStart(9)}   (+${fmtMs(needleP.added)}; paired +${fmtMs(needleP.pairedAdded)}${verdict(needleP)})`);
+  console.log(`      node_state()'s lifecycle and superseded_by, every thought ${fmtMs(tState)}`);
+  console.log(`      node_state(), every column (the dependency read too)      ${fmtMs(tStateAll)}`);
 
   // What 068's triggers cost a writer, pre-registered: a plain capture at most
   // +0.1 ms, a ticket's status update at most +0.5 ms, a bulk stamp of 40% of
@@ -299,9 +291,9 @@ for (const n of SCALES) {
   const stampOn = median(stampsOn), tStampOff = median(stampsOff);
   const within = (ok: boolean) => (ok ? "within" : "OVER");
   console.log(`\n  068's triggers on a writer, against them dropped (medians; the bulk stamp three times each way):\n`);
-  console.log(`    a plain upsert_thought                  ${fmt(capture.on).padStart(9)} vs ${fmt(capture.off)}   (+${fmt(capture.on - capture.off)}; budget 0.10 ms: ${within(capture.on - capture.off <= 0.1)})`);
-  console.log(`    a ticket's status update                ${fmt(statusUpdate.on).padStart(9)} vs ${fmt(statusUpdate.off)}   (+${fmt(statusUpdate.on - statusUpdate.off)}; budget 0.50 ms: ${within(statusUpdate.on - statusUpdate.off <= 0.5)})`);
-  console.log(`    stamping 40% of the rows                ${fmt(stampOn).padStart(9)} vs ${fmt(tStampOff)}   (${stampOn >= tStampOff ? "+" : ""}${((stampOn / tStampOff - 1) * 100).toFixed(0)}%; budget +20%: ${within(stampOn <= tStampOff * 1.2)})`);
+  console.log(`    a plain upsert_thought                  ${fmtMs(capture.on).padStart(9)} vs ${fmtMs(capture.off)}   (+${fmtMs(capture.on - capture.off)}; budget 0.10 ms: ${within(capture.on - capture.off <= 0.1)})`);
+  console.log(`    a ticket's status update                ${fmtMs(statusUpdate.on).padStart(9)} vs ${fmtMs(statusUpdate.off)}   (+${fmtMs(statusUpdate.on - statusUpdate.off)}; budget 0.50 ms: ${within(statusUpdate.on - statusUpdate.off <= 0.5)})`);
+  console.log(`    stamping 40% of the rows                ${fmtMs(stampOn).padStart(9)} vs ${fmtMs(tStampOff)}   (${stampOn >= tStampOff ? "+" : ""}${((stampOn / tStampOff - 1) * 100).toFixed(0)}%; budget +20%: ${within(stampOn <= tStampOff * 1.2)})`);
   console.log(`    drift() after the last triggered stamp  ${String(drift).padStart(9)}${drift === 0 ? "" : "  ← the triggers left the projection behind"}`);
 
   // ── The dependency read (071, SMD-2267) ────────────────────────────────────
@@ -352,7 +344,7 @@ for (const n of SCALES) {
       deps: await timer(() => sql`SELECT count(*) FILTER (WHERE gates) FROM node_dependencies()`),
     };
   };
-  const cut = (ms: number) => (Number.isFinite(ms) ? fmt(ms) : `>${CUT_MS / 1000} s`);
+  const cut = (ms: number) => (Number.isFinite(ms) ? fmtMs(ms) : `>${CUT_MS / 1000} s`);
   const keyedNow = await depReads(time);
   await applyMigrations(URL_, { dim: DIM, model: "stub-embed", trgm: true, only: (f) => f.startsWith("058_") || f.startsWith("068_") });
   // 053's resolver alone: its file redefines much that later files redefine again.
@@ -364,12 +356,12 @@ for (const n of SCALES) {
   const [{ blockedRows }] = await sql`SELECT count(*) FILTER (WHERE blockers IS NOT NULL)::int AS "blockedRows" FROM node_state(${ids40}::uuid[])`;
   keyedBudget.set(n, keyedNow.keyed);
   const keyedVerdict = n === 10000 ? `budget 2.00 ms: ${within(keyedNow.keyed <= 2)}`
-    : keyedBudget.has(10000) ? `budget 1.5 × ${fmt(keyedBudget.get(10000)!)}: ${within(keyedNow.keyed <= 1.5 * keyedBudget.get(10000)!)}` : "no 10,000-row run to compare";
+    : keyedBudget.has(10000) ? `budget 1.5 × ${fmtMs(keyedBudget.get(10000)!)}: ${within(keyedNow.keyed <= 1.5 * keyedBudget.get(10000)!)}` : "no 10,000-row run to compare";
   console.log(`\n  node_state's dependency read (071), ${dep.sources.toLocaleString()} source rows and ${dep.links.toLocaleString()} links; 071 (median) vs the reads as 068 left them (once):\n`);
   const rowsVerdict = keyedBefore.rows === "" ? "rows not compared (cut)" : `rows ${keyedNow.rows === keyedBefore.rows ? "identical" : "DIFFER"}`;
-  console.log(`    node_state(<40 ids>), every column      ${fmt(keyedNow.keyed).padStart(9)} vs ${cut(keyedBefore.keyed)}   (${blockedRows} of 40 blocked; ${keyedVerdict}; ${rowsVerdict})`);
-  console.log(`    node_state(), the dependency columns    ${fmt(keyedNow.whole).padStart(9)} vs ${cut(keyedBefore.whole)}`);
-  console.log(`    node_dependencies()                     ${fmt(keyedNow.deps).padStart(9)} vs ${cut(keyedBefore.deps)}`);
+  console.log(`    node_state(<40 ids>), every column      ${fmtMs(keyedNow.keyed).padStart(9)} vs ${cut(keyedBefore.keyed)}   (${blockedRows} of 40 blocked; ${keyedVerdict}; ${rowsVerdict})`);
+  console.log(`    node_state(), the dependency columns    ${fmtMs(keyedNow.whole).padStart(9)} vs ${cut(keyedBefore.whole)}`);
+  console.log(`    node_dependencies()                     ${fmtMs(keyedNow.deps).padStart(9)} vs ${cut(keyedBefore.deps)}`);
 
   // What 071's triggers cost a writer, pre-registered: a plain capture at most
   // +0.03 ms, a status move on a sourced row between known and unknown at most
@@ -424,10 +416,10 @@ for (const n of SCALES) {
   const [{ gateDrift }] = await sql`SELECT count(*)::int AS "gateDrift" FROM ob1_node_projection_drift()`;
   const flipOn = median(flipsOn), flipOff = median(flipsOff);
   console.log(`\n  071's triggers on a writer, against them dropped (medians; the bulk stamp three times each way):\n`);
-  console.log(`    a plain upsert_thought                  ${fmt(gateCapture.on).padStart(9)} vs ${fmt(gateCapture.off)}   (+${fmt(gateCapture.on - gateCapture.off)}; budget 0.03 ms: ${within(gateCapture.on - gateCapture.off <= 0.03)})`);
-  console.log(`    a sourced row's status, known↔unknown   ${fmt(gateStatus.on).padStart(9)} vs ${fmt(gateStatus.off)}   (+${fmt(gateStatus.on - gateStatus.off)}; budget 0.20 ms: ${within(gateStatus.on - gateStatus.off <= 0.2)})`);
-  console.log(`    record_thought_source, a new row        ${fmt(gateSource.on).padStart(9)} vs ${fmt(gateSource.off)}   (+${fmt(gateSource.on - gateSource.off)}; budget 0.20 ms: ${within(gateSource.on - gateSource.off <= 0.2)})`);
-  console.log(`    40% of the rows, known↔unknown          ${fmt(flipOn).padStart(9)} vs ${fmt(flipOff)}   (${flipOn >= flipOff ? "+" : ""}${((flipOn / flipOff - 1) * 100).toFixed(0)}%; against +20%: ${within(flipOn <= flipOff * 1.2)})`);
+  console.log(`    a plain upsert_thought                  ${fmtMs(gateCapture.on).padStart(9)} vs ${fmtMs(gateCapture.off)}   (+${fmtMs(gateCapture.on - gateCapture.off)}; budget 0.03 ms: ${within(gateCapture.on - gateCapture.off <= 0.03)})`);
+  console.log(`    a sourced row's status, known↔unknown   ${fmtMs(gateStatus.on).padStart(9)} vs ${fmtMs(gateStatus.off)}   (+${fmtMs(gateStatus.on - gateStatus.off)}; budget 0.20 ms: ${within(gateStatus.on - gateStatus.off <= 0.2)})`);
+  console.log(`    record_thought_source, a new row        ${fmtMs(gateSource.on).padStart(9)} vs ${fmtMs(gateSource.off)}   (+${fmtMs(gateSource.on - gateSource.off)}; budget 0.20 ms: ${within(gateSource.on - gateSource.off <= 0.2)})`);
+  console.log(`    40% of the rows, known↔unknown          ${fmtMs(flipOn).padStart(9)} vs ${fmtMs(flipOff)}   (${flipOn >= flipOff ? "+" : ""}${((flipOn / flipOff - 1) * 100).toFixed(0)}%; against +20%: ${within(flipOn <= flipOff * 1.2)})`);
   console.log(`    drift() after a rebuild and a stamp     ${String(gateDrift).padStart(9)}${gateDrift === 0 ? "" : "  ← the triggers left the gate behind"}`);
   await sql.close();
 }

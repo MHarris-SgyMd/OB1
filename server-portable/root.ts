@@ -12,12 +12,15 @@ import { enabledHooks, hookSecrets, loadPlugins, type LoadedHook, type LoadedPlu
 import { knowTools } from "./telemetry.ts";
 
 /**
- * Runtime-portable env access.
- *
- * Workers has no module scope for secrets — bindings arrive on the request
- * context, so nothing can be read at import time. Deno, Bun and Node all expose
- * globals instead. Reading through this shim (seeded by the first middleware)
- * lets one file run on all four.
+ * What env() returns: process.env, trimmed, as initEnv read it the first time
+ * it succeeded (serveHere at start-up, or a request's seeding), and not read
+ * again. Some knobs listed here are also or only read from process.env where
+ * they are used, and see what it holds then: api.ts's start-up reads
+ * (OB1_STOP_GRACE and DATABASE_URL among them), OB1_PG_POOL as store-sql.ts
+ * opens its pool, OB1_OTEL_TRUST_TRACEPARENT per request. The brain runs on
+ * Bun alone (SMD-3152 retired the Workers target, whose secrets arrived on
+ * each request), so nothing is read from a request; the seam stays because
+ * the REST core seeds through it on every request and the suites stub it.
  */
 export type Env = {
   OPENROUTER_API_KEY: string;
@@ -27,11 +30,12 @@ export type Env = {
   MCP_ACCESS_KEY?: string;
   /** The data layer: "sql", the only one, or unset; "postgrest" is refused (SMD-3152). */
   OB1_STORE?: string;
-  /** Holding a postgres:// URL, the SQL store's connection string (store.ts:databaseUrl). */
-  SUPABASE_URL?: string;
-  /** The SQL store's connection string — required unless SUPABASE_URL holds one. */
+  /** The SQL store's connection string — required. */
   DATABASE_URL?: string;
-  /** The SQL store's connection pool size (store-sql.ts); default 10. */
+  /**
+   * The SQL store's connection pool size; default 10. Read from the process's
+   * environment by store-sql.ts as the pool opens.
+   */
   OB1_PG_POOL?: string;
   /**
    * The platform's grace period for a stop, in seconds; the server drains for
@@ -52,11 +56,12 @@ export type Env = {
   OB1_LISTEN_HOST?: string;
   /**
    * Seconds between the vector mender's ticks (core/mend.ts, SMD-2889): the
-   * servers give the thoughts saved without a vector theirs once the provider
-   * answers and the egress gate allows. Whole seconds from 1 to 86400, `0` or
-   * `off` for none; 60 unless set, and a value that does not read is the
-   * default, said. Read once, at start-up, from the process's environment, by
-   * index.ts and api.ts, whose menders take turns under the store's leader lock.
+   * REST core gives the thoughts saved without a vector theirs once the
+   * provider answers and the egress gate allows. Whole seconds from 1 to
+   * 86400, `0` or `off` for none; 60 unless set, and a value that does not
+   * read is the default, said. Read once, at start-up, from the process's
+   * environment, by api.ts, whose menders (one a process) take turns under
+   * the store's leader lock.
    */
   OB1_VECTOR_MEND_INTERVAL?: string;
   /**
@@ -71,6 +76,30 @@ export type Env = {
    */
   OB1_BACKGROUND_SLOTS?: string;
   /**
+   * Set by the coordinator alone, to `ipc`, in the environment of each pass it
+   * starts with a channel to its slot relay (SMD-3379 PR 3b-1): the pass's
+   * model calls then ask the host's slot broker through it, their own shares
+   * (OB1_BACKGROUND_SLOTS) where it says so. Never set by hand, and not
+   * forwarded by compose: the api has no channel.
+   */
+  OB1_SLOT_RELAY?: string;
+  /**
+   * The api's key to the coordinator's slot relay (SMD-3379 PR 3b-2): set, the
+   * api asks the host's slot broker for each model call through the
+   * coordinator, over a WebSocket on the brain's network, proved with this
+   * key; the coordinator, which reads the same, listens for it once its broker
+   * is named (OB1_SLOT_BROKER_URL and _KEY) and hands it to no pass. 16
+   * printable ASCII characters at least. Unset, the api's calls keep their
+   * own shares.
+   */
+  OB1_SLOT_RELAY_KEY?: string;
+  /**
+   * Where the api dials the coordinator's slot relay:
+   * ws://coordinator:8096/v1/relay unless set — a checkout's api, or a test's,
+   * sets it. Not forwarded by compose.
+   */
+  OB1_SLOT_RELAY_URL?: string;
+  /**
    * A local model server's parallel calls per model (SMD-3379 PR 2b-2b), 1 to
    * 16: compose hands the bundled Ollama the same as OLLAMA_NUM_PARALLEL, and
    * the background slots' defaults leave one of them for live calls (a server
@@ -82,8 +111,9 @@ export type Env = {
   /**
    * Seconds between re-probes of a local embedding provider that does not
    * answer (provider-health.ts, SMD-2890): whole seconds from 1 to 3600, `0`
-   * or `off` for the start's probe alone; 15 unless set, and a value that does not read is the
-   * default, said. Read once, at start-up, by index.ts and api.ts.
+   * or `off` for the start's probe alone; 15 unless set, and a value that
+   * does not read is the default, said. Read once, at start-up, from the
+   * process's environment, by api.ts.
    */
   OB1_PROVIDER_REPROBE_INTERVAL?: string;
   /**
@@ -95,10 +125,10 @@ export type Env = {
   OB1_OTEL_TRUST_TRACEPARENT?: string;
   /**
    * The opt-in trigram index. The migrator builds it; in the server's process
-   * db/config.mjs reads it (TRGM_INDEX), which preflight.ts imports to tell the
-   * setting and the database apart. Declared here because this block is the
-   * one list of what the container's process reads — check 14 holds
-   * deploy/compose.yaml to it (SMD-1843).
+   * db/config.mjs reads it (TRGM_INDEX), which preflight/schema/plan.ts imports
+   * to tell the setting and the database apart. Declared here because this
+   * block is the one list of what the container's process reads — check 14
+   * holds deploy/compose.yaml to it (SMD-1843).
    */
   OB1_TRGM_INDEX?: string;
   /** Must match the width of thoughts.embedding — see db/config.mjs. */
@@ -126,16 +156,17 @@ export type Env = {
   /**
    * Estimated tokens of thought text per entity-extraction call
    * (db/extract-entities.ts; SMD-1879). Unset, derived from the METADATA
-   * model's served context (db/config.mjs, KNOWN_CHAT_MODEL_WINDOW) and never
-   * above entities.ts's measured default. The server never extracts; preflight,
-   * which runs in this container, prints the rule and where it came from.
+   * model's served context (db/extract-config.mjs, KNOWN_CHAT_MODEL_WINDOW) and
+   * never above entities.ts's measured default. The server never extracts;
+   * preflight, which runs in this container, prints the rule and where it came
+   * from.
    */
   OB1_EXTRACT_CHUNK_TOKENS?: string;
   /**
    * The most windows one thought is extracted in (SMD-2240); a longer one is
    * extracted over its first this many and recorded with a caveat. Unset:
-   * db/config.mjs's EXTRACT_MAX_WINDOWS, 24. Read here only by preflight,
-   * for the same reason as the window above.
+   * db/extract-config.mjs's EXTRACT_MAX_WINDOWS, 24. Read here only by
+   * preflight, for the same reason as the window above.
    */
   OB1_EXTRACT_MAX_WINDOWS?: string;
   /**
@@ -216,6 +247,12 @@ export type Env = {
    * it on asks again about every subject a model found with it off.
    */
   OB1_SUBJECT_REASONING?: string;
+  /**
+   * `off` keeps re-tag out of the sleep scheduler (SMD-2298 PR 4b-3): the coordinator hands it to sleep.ts as --retag;
+   * the server reads it for preflight's sleep, workers and retag pass rows, which say what a scheduler started under it
+   * does (PR 4b-4). Unset, re-tag runs in the periods.
+   */
+  OB1_SLEEP_RETAG?: string;
   /**
    * 1/on/true/yes: a capture asks the metadata model for the priority and due
    * time its text states, in one more call beside the tags', and states them
@@ -299,18 +336,19 @@ export type Env = {
 
 let ENV: Env | null = null;
 
-export function initEnv(bindings?: Record<string, unknown>): void {
+export function initEnv(): void {
   if (ENV) return;
-  const globals = (globalThis as { process?: { env?: Record<string, string> } }).process?.env ?? {};
   // Trimmed once here, for every knob: a quoted `"sk-abc "` in deploy/.env
   // reaches the provider as the key, not the key and a space (SMD-1843).
-  const candidate = trimmedEnv({ ...globals, ...(bindings ?? {}) }) as Env;
-  // A wrong OB1_TIER (e.g. "Stable", "prod") fails migration 045's query_log.tier
-  // CHECK, and the best-effort log write swallows the error — silently dropping
-  // every query_log row and emptying SMD-1806's canary replay. Refuse it here,
-  // at the one place the env is frozen, rather than lean on the DB CHECK. The
-  // container also gates it earlier (preflight, the entrypoint's first command);
-  // this covers any direct `bun index.ts` (SMD-1953).
+  // trimmedEnv copies, so process.env itself is left as it was.
+  const candidate = trimmedEnv(process.env) as Env;
+  // A wrong OB1_TIER (e.g. "Stable", "prod") fails migration 045's
+  // query_log.tier CHECK, and the best-effort log write swallows the error —
+  // silently dropping every query_log row and emptying SMD-1806's canary
+  // replay. Refuse it here, at the one place the env is frozen, rather than
+  // lean on the DB CHECK. The container also gates it earlier (preflight, the
+  // entrypoint's first command); this covers any direct `bun api.ts`
+  // (SMD-1953).
   //
   // Validate BEFORE assigning ENV: the `if (ENV) return` above means a value
   // assigned here sticks, so throwing after assignment would fire on the first

@@ -97,6 +97,7 @@ export default definePlugin({
   description: "The house's maintenance tasks, one-time or recurring every so many days, and the log of work done on them, so an agent can say what is due or overdue and what was done when.",
   operations: {
     add_maintenance_task: operation({
+      calls: ["open_item", "set_item_status", "update_item", "set_priority", "clear_priority"],
       title: "Add a maintenance task",
       description: "Adds a maintenance task and answers it with its id, which log_maintenance names it by. A recurring one gives frequency_days (90 for quarterly, 365 for yearly); without next_due it falls due frequency_days from today. If it was last done on a known day, log_maintenance that day after adding it, and its next_due follows from that day. A one-time one gives no frequency_days, and next_due if it has a date. list_maintenance_tasks lists every task, so check it first rather than adding one twice. The task is an open item in the brain too, answered as item: proposed, due at next_due, until a write key confirms it (set_item_status); its priority is stated on that item at your key's tier, a priority not given reading as unknown there (the task's own is medium).",
       scope: "write",
@@ -163,6 +164,7 @@ export default definePlugin({
       },
     }),
     log_maintenance: operation({
+      calls: ["open_item", "set_item_status", "update_item"],
       title: "Log maintenance done",
       description: "Logs work done on a task (task_id, from list_maintenance_tasks or get_upcoming_maintenance) on completed_on, the day it was done in the user's own calendar, and moves the task on: its last_completed is the latest day logged, a recurring task falls due frequency_days after it, and a one-time task is done. A log of older work is kept without moving the task back. Answers the log, the task as it now is, and its open item (item): a recurring task's moved to its new next_due, reopened if a key had settled it done; a one-time task's settled done. Refused: a task that is not there (NO_SUCH_TASK), and a completed_on more than a day past today in UTC (FUTURE_DATE), which would hold the task's dates in the future for good.",
       scope: "write",
@@ -284,6 +286,7 @@ export default definePlugin({
       },
     }),
     sync_open_items: operation({
+      calls: ["list_items", "open_item", "set_item_status", "update_item", "set_priority", "clear_priority"],
       title: "Keep the tasks' open items",
       description: "Keeps every task's open item in the brain as add_maintenance_task and log_maintenance do: opens the item of a task that has none (proposed), moves an item's text or due day to its task's, settles done the item of a one-time task whose work is logged, and reopens a recurring task's item a key settled done, since the task comes round again. A done task with no live item opens none, and an item a key dropped is left so. Safe to run again; run it once after turning on items (SMD-3665), and after an add or a log whose item came back null. States each live item's priority as add_maintenance_task does, at your key's tier: priorities_stated counts those written or cleared, the same again writing nothing. Answers how many items it opened, updated, settled, reopened and left unchanged, and each task whose item or priority the brain refused with its code. items_truncated: the brain held more than 1000 live items of this plugin's, so a done one-time task's item past them may be left live.",
       scope: "write",

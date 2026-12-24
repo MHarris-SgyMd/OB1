@@ -24,9 +24,13 @@ It is built to answer as `server-portable/index.ts` did, from the same pieces; s
 |---|---|
 | `app.ts` | `createMcpApp`: the MCP endpoint, `/health`, the keyed worker mirrors, the job routes, the method guard and discovery |
 | `index.ts` | The entry, `bun index.ts`: OB1_REST_URL, OB1_FORWARDER_KEY, OB1_PLUGINS, PORT, OB1_LISTEN_HOST (one IP address to listen on, as the REST core's: unset, every address; never forwarded by compose; a value that is no IP address, a link-local IPv6 one, or one this host does not have, exits 2), OB1_STOP_GRACE, and for OAuth COMPOSE_PROFILES (naming `auth`), OB1_PUBLIC_ORIGIN and OB1_AUTH_SECRET_MCP |
-| `exchange.ts` | The token exchange at the hop (SMD-2286): an OAuth token traded for the REST core's, cached by its digest |
+| `exchange.ts` | The token exchange at the hop (SMD-2286): an OAuth token traded for the REST core's, cached by its digest; with a trade, the grant the token names and when the token lapses, and when a token that names a grant was last traded (SMD-4493) |
+| `ended-grants.ts` | The pass's second question (SMD-4493): asks the authorization server's admin listener, as the client this server trades tokens as, which of some grants are on its list of ended grants; what counts as an answer, and how no answer is said |
+| `listen-streams.ts` | The 2026-07-28 listen streams (SMD-4347): whether this server holds them, one constant, `true` since that ticket's last pull request (PR 2b-2) and `false` until it; the two bounds; what the entry's stop is given to close them; and, since SMD-4493, the callers whose streams are held and what ends one caller's, or one name's under an operator's order; the grants held streams name, what ends one grant's streams, whether a grant is known as ended, and what ends the streams opened under a token that named no grant. Since SMD-4729 it keeps the streams' whole record: their count, each caller's share, the streams held and the ends not yet said. The app's route takes a place there and holds the stream; the app gives it the handler's close, the stop's word and the closing frame; and the pass gives it what keyed `/health` says of the pass and, where the pass asks the authorization server, which grants are listed |
+| `listen-pass.ts` | The pass (SMD-4493): once a minute, while a listen stream is held, the REST core is asked whether each caller that holds one still stands, and the streams of those that do not are ended; the same answer gives each name's latest order of an operator's (`end_listen_streams`), and the streams that name opened before it are ended, once for each order; left without an answer, it asks on until it has one, a stream held or not. Where this server trades OAuth tokens it asks a second question beside the first, of the authorization server (`ended-grants.ts`): a grant listed as ended has its streams ended and is remembered eleven minutes, so that a listen under it is refused; and a stream opened under a token that named no grant is ended once that token has lapsed, where a token that names a grant has been traded since. For each grant it is told is listed it writes a line that names the grant by its digest, the one place this server names one. Its lines go to stderr and, where log records are sent, as `ob1.listen_pass` records |
 | `stack.ts` | This server with the REST core behind it in one process, for server-portable's suites |
 | `test-mcp.ts` | The suite |
+| `test-listen-on.ts` | The suite's preload: starts its spawned entry with the suite's times, and, at the suite's word (`OB1_TEST_LISTEN_OFF`), holding no listen stream, by loading `listen-streams.ts` with its one word changed (until SMD-4347's last pull request it turned the streams on, which its name is from), and with one statement added that stops the entry where the module does not say what the preload read of it; and, where the suite names them, `listen-pass.ts` with its minute and its deadline changed, either file with a reading of the suite's in place of its own (the seconds the second question has had no answer, and the count of streams that name a grant; SMD-5037), and `server-portable/otel-setup.ts` with the metric reader's floor of a second lowered (SMD-4715). Kept out of the image by its name |
 
 ## How a request is answered
 
@@ -42,6 +46,31 @@ It is built to answer as `server-portable/index.ts` did, from the same pieces; s
   A refused notification gets a bare 202, or 503 when busy, as server-portable answers
   (SMD-2106). If the REST core refuses this server's own forwarder key, the server is
   misconfigured: the request is a 500, never the caller's refusal.
+- **The revision** (SMD-4345). Once the caller is known, the request is told apart by
+  the SDK's own rule (`isLegacyRequest`). One carrying the 2026-07-28 envelope in
+  `params._meta` is answered by the SDK's `createMcpHandler`: `server/discover`,
+  `tools/list` and `tools/call` with no `initialize` before them. A well-formed
+  2025-era request is answered by the 2025-era transport, as every request was. A
+  request the rule cannot place (one that mixes the two revisions' header and body, or
+  a JSON body that is no JSON-RPC message) goes to the handler too, which refuses it in
+  its own words. Both get the caller's own server,
+  the same tools and replies, an event stream with this server's keepalive, and one
+  line. What differs for a 2026-07-28 client:
+  - its server declares `tools.listChanged: true`, and a `subscriptions/listen` is
+    acknowledged and its stream held open (SMD-4347, `docs/mcp-listen-streams.md`:
+    decided in that ticket's PR 1, built in its PR 2a, and turned on in its last,
+    PR 2b-2). No notification is sent on it: a stream's end, when this server is
+    stopped or replaced, is what has its client list again. At most 256 streams in all
+    and 32 for one caller's name; a listen past either is refused, as is one under a
+    grant that has ended;
+  - list results carry the revision's cache fields, `ttlMs: 0` and
+    `cacheScope: "private"` (SMD-4346 chooses a real `ttlMs`);
+  - the SDK's handler refuses in its own words a request whose `Mcp-Method` header
+    disagrees with its body (400, `-32020`), a revision it does not serve (400,
+    `-32022`) and a body not sent as JSON (415).
+
+  A body past the SDK's 4 MiB bound is refused 413 whichever revision it speaks. The
+  key's refusals come before any of this, so they are the same for both.
 - **An OAuth client** (SMD-2286): a bearer of a JWT's shape is never sent to the REST
   core as a key, a key form beside it or not (a dotted value in a key form stays a
   key, since a raw `MCP_ACCESS_KEY` may have dots; on a stack with no public origin
@@ -55,8 +84,12 @@ It is built to answer as `server-portable/index.ts` did, from the same pieces; s
   (`oauth:operator+<client>`, SMD-3064) with this server as `act`
   (`oauth:mcp`). The keyed routes at the origin's `Host` (a scan's job links, the
   worker mirrors) trade it too; `/health`'s record stays a key's.
-  - The claims are read first, only to refuse: another issuer, any audience but
+  - The claims are read first, to refuse: another issuer, any audience but
     exactly `<origin>/mcp`, or an expired or exp-less token is refused with no trade.
+    One claim is read to be kept, and believed only once the trade has succeeded
+    (SMD-4493): `ob1_grant`, a digest that names the grant the token was issued
+    under. A listen stream opened under the token keeps it, so that the grant's
+    end can end the stream; it decides nothing of a call.
   - A trade is cached by the incoming token's digest, never by its subject, until 5 s
     before the exchanged token expires: one operator's read and write connectors each
     keep their own scope. The authorization server's exchange checks the token, not
@@ -114,7 +147,27 @@ It is built to answer as `server-portable/index.ts` did, from the same pieces; s
   knows decides, as `index.ts` authenticated the first, and the route shows the REST
   core's keyed `/health`: the brain's record on the health surface, for a key that may
   read it and that the registry clears within the deadline, with this server's view of
-  the public origin beside it as `oauth`. Any other key gets `ok`.
+  the public origin beside it as `oauth`. Any other key gets `ok`. A server that
+  holds listen streams, as the entry does (SMD-4347), adds `listen` too
+  (SMD-4458): how many are `open`, the two bounds (`max`, `perCaller`) and
+  `callers`, one `{ name, open }` for each caller that holds a stream, the most
+  first; and `pass` (SMD-4493), when the REST core last answered the pass that
+  asks which callers stand, and since when it has not, with the same of the
+  pass's question to the authorization server under `grants`, where this
+  server trades OAuth tokens (SMD-5037). Any key that may read
+  the record sees every caller's name. The same total is a metric,
+  `ob1.mcp.listen_streams`, where the server sends metrics, and so is how long
+  the pass has had no answer, `ob1.mcp.listen_pass.unanswered`, and how long
+  its question to the authorization server has had none,
+  `ob1.mcp.listen_pass.grants_unanswered`, with how many held streams name a
+  grant, `ob1.mcp.listen_streams.granted`, those two only where the server
+  trades OAuth tokens;
+  `deploy/README.md` says what each reads and when. A stream's end writes a
+  line of its own, `listen_end` (SMD-4459): whose it was, how it ended
+  (`client`, `stop`, `server` or, since SMD-4493, `revoked`, `ordered`,
+  `grant_ended` or `ungranted`) and how
+  long it was held; with a log record and a point on `ob1.mcp.listen_stream.duration`
+  where telemetry is sent.
 - **The keyed mirrors.** `/worker-status`, `/worker-retry-failed`,
   `/worker-release-leases`, `/worker-run`, `/jobs/<id>` and `/jobs/<id>/stream` are the
   REST core's operations, with the same gates, inputs and words as server-portable's
@@ -182,8 +235,11 @@ It is built to answer as `server-portable/index.ts` did, from the same pieces; s
   budget as `index.ts`'s was: point a monitor at `/health`.
 
 **Every request's line** is this server's own, `door: "mcp"`, as `index.ts` wrote it
-(SMD-1849): the route as a template, the JSON-RPC method and tool, the key's name once
-known, how it ended — a batch its worst call, a call that never ran `unrun`, a client
+(SMD-1849): the route as a template, the JSON-RPC method and tool, the MCP revision
+the request named (`rev`, SMD-4363: `2026-07-28`, a 2025-era revision, `unnamed` for
+a request that named none, `other` for any other string; `deploy/README.md`'s table
+says where it is read and what a count of it means), the key's
+name once known, how it ended — a batch its worst call, a call that never ran `unrun`, a client
 gone `abandoned`, a stall `stalled` — and the bytes a stream wrote. The REST core's
 lines are its own process's.
 
@@ -204,9 +260,14 @@ stop sends what is batched.
 **The entry** serves with Bun's longest idle timeout, 255 s (`IDLE_TIMEOUT_S`): its job
 polls and mirrors are GETs that wait on the REST core, and Bun's 10 s default cuts such
 a GET (the REST core's own reason, `server-portable/api.ts`). Its stop (SIGTERM) waits
-for Bun's requests in flight and for the tool calls running past their client, within
+for its requests in flight and for the tool calls running past their client, within
 OB1_STOP_GRACE, then cuts what is left, each line `cut`; with no store, it says no pool
-was opened. A base it cannot serve exits 2 in words.
+was opened. A listen stream it holds is not waited on: the stop closes each itself,
+with its closing frame, after its flush where the drain finished and at the bound
+where it cut, and its two lines count the streams it found open and say what became
+of them (SMD-4347; `server-portable/shutdown.ts` has the stop in its own words, and
+`docs/mcp-listen-streams.md`, "As built in PR 2a", what was measured of it). Nothing
+that arrives after the drain's end is served. A base it cannot serve exits 2 in words.
 
 ## Run
 
@@ -248,7 +309,7 @@ assertion total, as main's last run counted it, is on the wiki's
 [Test-counts](https://github.com/MHarris-SgyMd/OB1/wiki/Test-counts) page (SMD-3614).
 
 ```bash
-bun test-mcp.ts                                                  # the tool list from whoami; each reply what render.ts makes of the core's outcome (a success, a refusal carried whole, a fault, capture's STORE_UNAVAILABLE, the REST core away); a scan's links under the endpoint; the key refusals' envelopes and a notification's bare answer; /health; the mirrors and the job routes; a capture key's capture, a reply that cannot be said, the tools' order, /health's first key, the mirrors' deadline, a job poll's fault; /health's one deadline, a job stream's answers, a misconfigured forwarder said once; the forwarder's busy key, the registry busy mid-call, one line for a route's throw, the entry's idle timeout and its refusal of a base; a route's throw named with the REST core's address, a client gone unsaid, a base's credentials unprinted, the entry imported throwing; a plugin's operation a tool where whoami names it, its value, refusal and fault as renderPlugin says them, the entry's OB1_PLUGINS, an input's steps run once, a call with no arguments, a batch's shared id refused, a body behind byte-order marks; the entry's stop, a tool call waited on and cut; a fault's line `error` FAILED, the keyed HEADs at once, `/health`'s record beside the key's check, a key turned mid-call; the entry's spans sent at its stop as open-brain-mcp, the REST core's span the child of its tool call's across two processes, a plugin tool named on its line; the method guard; the token exchange: a token traded once and cached by its digest, the REST core sent the exchanged token alone, a read and a write connector of one subject each their own scope, one trade at a time, the cache's margin and bound, refusals on the claims, the authorization server's answers (invalid_grant, invalid_scope, away, busy, 429, a cut-short 200, its client refused) and the REST core's (403, keyless), a revoked subject, job links and mirrors by token, refused ones answered (503 with the authorization server away), /health not, a token beside a key form never sent as one, a dotted raw key in each form and as a bearer with no OAuth, a REST core that checks no token or another origin's, a trade past a job link's deadline, unavailable trades said in the log, a stalled refusal, echoing error codes (a bare 64-hex value too) and a hex key as a bearer, another Host and no secret, a key client with the authorization server away, a token too brief to keep
+bun test-mcp.ts                                                  # [9b]: the 2026-07-28 revision beside the 2025-era ones, each answer held to the other's; the tool list from whoami; each reply what render.ts makes of the core's outcome (a success, a refusal carried whole, a fault, capture's STORE_UNAVAILABLE, the REST core away); a scan's links under the endpoint; the key refusals' envelopes and a notification's bare answer; /health; the mirrors and the job routes; a capture key's capture, a reply that cannot be said, the tools' order, /health's first key, the mirrors' deadline, a job poll's fault; /health's one deadline, a job stream's answers, a misconfigured forwarder said once; the forwarder's busy key, the registry busy mid-call, one line for a route's throw, the entry's idle timeout and its refusal of a base; a route's throw named with the REST core's address, a client gone unsaid, a base's credentials unprinted, the entry imported throwing; a plugin's operation a tool where whoami names it, its value, refusal and fault as renderPlugin says them, the entry's OB1_PLUGINS, an input's steps run once, a call with no arguments, a batch's shared id refused, a body behind byte-order marks; the entry's stop, a tool call waited on and cut; the entry's stop with listen streams held, the entry as it ships and under the suite's preload ([8h]: the entry with no preload holding a stream and closing it at its stop, a stream closed with its closing frame, a call waited on and one cut beside it, a collector that never answers, the streams closed at the bound on a cut and after the flush on a finished drain, a signal before the first request, a request made whole after the drain not served, the count of open streams in its metrics, 0 at each stop's flush, each stream's end a line, a log record and a point of its own, the stop's sent by its flush, and an entry made to hold none, by the preload's word, as every entry was before, with no such series and no end said of a listen it answers); a fault's line `error` FAILED, the keyed HEADs at once, `/health`'s record beside the key's check, a key turned mid-call; the entry's spans sent at its stop as open-brain-mcp, the REST core's span the child of its tool call's across two processes, a plugin tool named on its line; the method guard; a listen stream held by an app given streams to hold ([9c]: its line at its open, no stall and no abandonment, the two bounds, places given back, keyed /health's count of them in all and by caller, a line at each stream's end by how it ended, the stop's as its drain ends, a tool call's answer after the stop's cut, nothing served after the drain's end, and one caller's streams ended alone, by name and digest, each with a closing frame that is the SDK's own byte for byte, and the pass that asks which callers stand: each kind of caller ended, each case where nothing is, its lines for an outage, its deadline and its timer, and the entry's own pass over real connections); the token exchange: a token traded once and cached by its digest, the REST core sent the exchanged token alone, a read and a write connector of one subject each their own scope, one trade at a time, the cache's margin and bound, refusals on the claims, the authorization server's answers (invalid_grant, invalid_scope, away, busy, 429, a cut-short 200, its client refused) and the REST core's (403, keyless), a revoked subject, job links and mirrors by token, refused ones answered (503 with the authorization server away), /health not, a token beside a key form never sent as one, a dotted raw key in each form and as a bearer with no OAuth, a REST core that checks no token or another origin's, a trade past a job link's deadline, unavailable trades said in the log, a stalled refusal, echoing error codes (a bare 64-hex value too) and a hex key as a bearer, another Host and no secret, a key client with the authorization server away, a token too brief to keep
 cd ../server-portable && bun test-auth.ts   # test-auth's assertions, held to this server with the REST core behind it
 cd ../server-portable && ../db/with-postgres.sh bun test-e2e-sql.ts   # the whole server over MCP on real Postgres, held to this server the same way
 cd ../server-portable && bun test-server.ts   # the real server's suite whole: its request lines, its spans, one trace per tool call, the entry's telemetry, a keyed HEAD outside the budget, and its stop, a tool call past its client waited on

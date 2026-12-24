@@ -27,24 +27,21 @@
  */
 
 import { SQL } from "bun";
-import { childPort, createAssert, resetSchema } from "../db/test-support.ts";
-import { mcpUnderTest, quietPort, servedByMcpServer } from "./test-support.ts";
+import { childPort, createAssert, requireDatabaseUrl } from "../db/test-support.ts";
+import { bootBrain, mcpClient, quietPort, replyOf, stubAnswer } from "./test-support.ts";
 import { hashKey } from "./auth.ts";
 import {
   DEFAULT_EGRESS_MODE, decideCalls, describeEgress, flagOn, localKnob, mayLeaveBox, parseEgressTerms, refusesEverything, resolveEgressPolicy, termMatches,
   type EgressSubject,
 } from "./egress.ts";
-import { createEmbedder, providerCall, ProviderError, resolveEmbedConfig } from "./embed.ts";
+import { createEmbedder, providerCall, providerCallPrepared, ProviderError, resolveEmbedConfig } from "./embed.ts";
+import { setModelCallHook } from "./model-call.ts";
 import { judgePair } from "./consolidate.ts";
 import { extractEntities } from "./entities.ts";
 
 const { assert, report } = createAssert();
 
-const URL_ = process.env.DATABASE_URL;
-if (!URL_) {
-  console.error("DATABASE_URL is not set. Try: ../db/with-postgres.sh bun test-egress.ts");
-  process.exit(2);
-}
+const URL_ = requireDatabaseUrl("test-egress.ts");
 
 const DIM = 768;
 const EMB_MODEL = "nomic-embed-text";
@@ -55,21 +52,15 @@ type Seen = { path: string; model: string; input?: string };
 const seen: Seen[] = [];
 // A named handler, so [9] can stop the stub and bring it back on its port.
 const stubOpts = {
-  async fetch(req: Request) {
-    const url = new URL(req.url);
+  fetch: stubAnswer({
+    dim: DIM,
+    metadata: { topics: ["stubbed"], type: "idea", people: [], verdict: "unrelated", supersedes: "unknown", confidence: 0.9, reason: "", entities: [], relations: [] },
     // A server's re-probe (SMD-2890) asks GET /models: an answer, not counted among the calls.
-    if (req.method === "GET") return Response.json({ object: "list", data: [] });
-    const body = (await req.json()) as { model: string; input?: string };
-    seen.push({ path: url.pathname, model: body.model, input: body.input });
-    if (url.pathname.endsWith("/embeddings")) {
-      const v = new Array(DIM).fill(0);
-      v[String(body.input ?? "").length % DIM] = 1;
-      return Response.json({ data: [{ embedding: v }], model: body.model });
-    }
-    return Response.json({
-      choices: [{ message: { content: JSON.stringify({ topics: ["stubbed"], type: "idea", people: [], verdict: "unrelated", supersedes: "unknown", confidence: 0.9, reason: "", entities: [], relations: [] }) } }],
-    });
-  },
+    answer: ({ path, body, request }) => {
+      if (request.method !== "GET") seen.push({ path, model: body.model, input: body.input });
+      return undefined;
+    },
+  }),
 };
 let stub = Bun.serve({ port: 0, ...stubOpts, hostname: "127.0.0.1" });
 const STUB = `http://127.0.0.1:${stub.port}/v1`;
@@ -269,6 +260,33 @@ console.log("\n[5] The diallers refuse BEFORE the request: the stub sees nothing
          "judgePair: one side allowed and one not is refused — the more restricted row decides for the pair");
   assert(await kindOf(judgePair({ content: "a", createdAt: null, metadata: { type: "reference" } }, { content: "b", createdAt: null, metadata: { type: "reference" } }, byType)) === "ok" && requests() === before + 1,
          "…and both allowed is one request");
+  // A call carrying several rows (lint-sweep's Tier 3, SMD-3318 PR 2b) names each: one refused refuses the call, every
+  // one allowed is one request, and a list naming none is refused before the request too.
+  const rows = (...types: string[]): EgressSubject[] => types.map((type) => ({ kind: "lint", metadata: { type }, content: `a ${type}` }));
+  const chat = { model: META_MODEL, messages: [] };
+  const r0 = requests();
+  const mixed = await kindOf(providerCall(byType, "/chat/completions", chat, rows("reference", "person_note", "reference")));
+  const none = await kindOf(providerCall(byType, "/chat/completions", chat, []));
+  assert(mixed === "egress" && /no subject for the egress gate to judge/.test(none) && requests() === r0,
+         `providerCall with several subjects: one refused of three refuses the call, an empty list is refused, neither dialled (${mixed}; ${none.slice(0, 60)}; ${requests() - r0})`);
+  assert(await kindOf(providerCall(byType, "/chat/completions", chat, rows("reference", "reference"))) === "ok" && requests() === r0 + 1,
+         "…and every one allowed is one request");
+  // providerCallPrepared (SMD-3318 PR 2b, review pass 5): `prepare` runs once the hook lets the call run, so rows read
+  // there are read after any wait for a slot; its subjects are gated then; null dials nothing; none at all is refused.
+  const order: string[] = [];
+  const priorHook = setModelCallHook(async (_call, run) => { order.push("hook"); return run(); });
+  const r1 = requests();
+  let prepared: unknown, nulled: unknown, refusedPrepared = "", emptyPrepared = "";
+  try {
+    prepared = await providerCallPrepared(byType, "/chat/completions", META_MODEL, "lint", async () => { order.push("prepare"); return { body: chat, subjects: rows("reference") }; });
+    nulled = await providerCallPrepared(byType, "/chat/completions", META_MODEL, "lint", async () => null);
+    refusedPrepared = await kindOf(providerCallPrepared(byType, "/chat/completions", META_MODEL, "lint", async () => ({ body: chat, subjects: rows("reference", "person_note") })));
+    emptyPrepared = await kindOf(providerCallPrepared(byType, "/chat/completions", META_MODEL, "lint", async () => ({ body: chat, subjects: [] })));
+  } finally {
+    setModelCallHook(priorHook);
+  }
+  assert(order.join(",") === "hook,prepare,hook,hook,hook" && prepared !== null && nulled === null && refusedPrepared === "egress" && /no subject for the egress gate to judge/.test(emptyPrepared) && requests() === r1 + 1,
+         `providerCallPrepared: prepare runs inside the hook, its rows gated then; null dials nothing, one refused subject or none refuses (${order.join(",")}; ${refusedPrepared}; ${emptyPrepared.slice(0, 50)}; ${requests() - r1} request(s))`);
 
   // Declared local: every dialler dials.
   const declared = resolveEmbedConfig({ OB1_LLM_BASE_URL: STUB, OB1_LLM_LOCAL: "1", OB1_EMBEDDING_MODEL: EMB_MODEL, OB1_EMBEDDING_DIM: String(DIM), OB1_METADATA_MODEL: META_MODEL });
@@ -286,16 +304,8 @@ console.log("\n[5] The diallers refuse BEFORE the request: the stub sees nothing
 }
 
 // ── The server, under the default, with the stub NOT declared local ─────────
-await resetSchema(URL_, { dim: DIM, model: EMB_MODEL });
 const GATED_KEY = "g".repeat(64);
 const OPEN_KEY = "o".repeat(64);
-process.env.OB1_STORE = "sql";
-process.env.DATABASE_URL = URL_;
-process.env.OB1_LLM_BASE_URL = STUB;
-process.env.OB1_EMBEDDING_MODEL = EMB_MODEL;
-process.env.OB1_EMBEDDING_DIM = String(DIM);
-process.env.OB1_METADATA_MODEL = META_MODEL;
-process.env.MCP_ACCESS_KEYS = `gated:write:${hashKey(GATED_KEY)},open:write:${hashKey(OPEN_KEY)}`;
 // The frozen policy (deny mode) names three allow terms, each for a reason:
 // actor:open lets the open key's capture leave; type:idea — a type only a row
 // already tagged can carry — reaches an EDIT of such a row and never a first
@@ -305,26 +315,17 @@ process.env.MCP_ACCESS_KEYS = `gated:write:${hashKey(GATED_KEY)},open:write:${ha
 // omits the claim and the term matches nothing. The policy is set HERE, at
 // module load: env() snapshots process.env once at the first request (initEnv's
 // `if (ENV) return`), so a write after that first request is dead.
-process.env.OB1_EGRESS_ALLOW = "actor:open,type:idea,source:claude-code";
-for (const k of ["OB1_LLM_LOCAL", "OB1_CHAT_LOCAL", "OB1_EGRESS_POLICY", "OB1_EGRESS_DENY", "OPENROUTER_API_KEY", "OB1_LLM_API_KEY", "OB1_CHAT_BASE_URL", "OB1_CHAT_API_KEY", "MCP_ACCESS_KEY", "SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY", "OB1_EMBEDDING_DIMENSIONS", "OB1_CHUNK_CONTEXT"]) delete process.env[k];
-
-const worker = await mcpUnderTest();
-assert(servedByMcpServer(), "the server under test is the MCP server, the REST core behind it");
-const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: worker.fetch });
-const BASE = `http://127.0.0.1:${server.port ?? 0}`;
-let rpcId = 1;
-async function call(key: string, name: string, args: Record<string, unknown> = {}): Promise<{ text: string; isError: boolean; sc?: Record<string, unknown> }> {
-  const r = await fetch(BASE, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream", "x-brain-key": key },
-    body: JSON.stringify({ jsonrpc: "2.0", id: rpcId++, method: "tools/call", params: { name, arguments: args } }),
-  });
-  const t = await r.text();
-  const line = t.startsWith("{") ? t : (t.split("\n").find((l) => l.startsWith("data: ")) ?? "").slice(6);
-  const b = JSON.parse(line);
-  if (b.error) throw new Error(JSON.stringify(b.error));
-  return { text: (b.result?.content ?? []).map((c: { text?: string }) => c.text ?? "").join("\n"), isError: b.result?.isError === true, sc: b.result?.structuredContent };
-}
+const { server, client: clientOf } = await bootBrain(assert, {
+  url: URL_, dim: DIM, model: EMB_MODEL, provider: STUB,
+  env: {
+    OB1_METADATA_MODEL: META_MODEL,
+    MCP_ACCESS_KEYS: `gated:write:${hashKey(GATED_KEY)},open:write:${hashKey(OPEN_KEY)}`,
+    OB1_EGRESS_ALLOW: "actor:open,type:idea,source:claude-code",
+    ...Object.fromEntries(["OB1_LLM_LOCAL", "OB1_CHAT_LOCAL", "OB1_EGRESS_POLICY", "OB1_EGRESS_DENY", "OB1_LLM_API_KEY", "OB1_CHAT_BASE_URL", "OB1_CHAT_API_KEY", "MCP_ACCESS_KEY", "OB1_EMBEDDING_DIMENSIONS", "OB1_CHUNK_CONTEXT"].map((k) => [k, undefined])),
+  },
+});
+const client = clientOf("");
+const call = (key: string, name: string, args: Record<string, unknown> = {}) => client.result(name, args, { key });
 const sql = new SQL({ url: URL_, max: 1 });
 
 console.log("\n[6] The server under deny: a refused capture lands without a vector and says why, at zero requests; the allowed key's reaches the stub");
@@ -521,17 +522,25 @@ console.log("\n[10] The ticket's Verify, through the servers' own processes (SMD
   });
   // The second REST core: a mender of its own, the two taking turns under the leader lock.
   const child = Bun.spawn(["bun", "--no-env-file", "api.ts"], { cwd: import.meta.dir, env: childEnv(), stdout: "pipe", stderr: "pipe" });
-  const api = Bun.spawn(["bun", "--no-env-file", "api.ts"], { cwd: import.meta.dir, env: childEnv(), stdout: "pipe", stderr: "pipe" });
+  // The first, with the key to its coordinator's slot relay (SMD-3379 PR 3b-2): a stand-in coordinator that answers each
+  // ask `own` and records what the api's own process sends — api.ts asks for the socket (`relaySocket`), no other process.
+  const relayKey = "relay-key-of-this-brain-0123";
+  const relayed: { key: string | null; frames: { slot?: string; cls?: string }[] } = { key: null, frames: [] };
+  const relayStub = Bun.serve({
+    port: 0, hostname: "127.0.0.1",
+    fetch: (req, srv) => { relayed.key = req.headers.get("x-brain-key"); return srv.upgrade(req) ? undefined : new Response("no", { status: 400 }); },
+    websocket: { message(ws, m) { const f = JSON.parse(String(m)); relayed.frames.push(f); if (f.slot === "ask" && f.cls === "background") ws.send(JSON.stringify({ slot: "own", id: f.id })); } },
+  });
+  const api = Bun.spawn(["bun", "--no-env-file", "api.ts"], { cwd: import.meta.dir, env: { ...childEnv(), OB1_SLOT_RELAY_KEY: relayKey, OB1_SLOT_RELAY_URL: `ws://127.0.0.1:${relayStub.port}/v1/relay` }, stdout: "pipe", stderr: "pipe" });
   const [childServed, apiServed] = await Promise.all([childPort(child, 20_000), childPort(api, 20_000)]);
   const serverPort = childServed.port, apiPort = apiServed.port;
   const mcp = mcpEntry(apiPort);
   const mcpPort = (await childPort(mcp, 20_000)).port;
   const at = `http://127.0.0.1:${mcpPort}`;
+  const atMcp = mcpClient(`${at}/mcp`, OPEN_KEY);
   const rpc = async (name: string, args: Record<string, unknown>) => {
-    const r = await fetch(`${at}/mcp`, { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream", "x-brain-key": OPEN_KEY }, body: JSON.stringify({ jsonrpc: "2.0", id: rpcId++, method: "tools/call", params: { name, arguments: args } }) });
-    const t = await r.text();
-    const b = JSON.parse(t.startsWith("{") ? t : (t.split("\n").find((l) => l.startsWith("data: ")) ?? "").slice(6));
-    return { text: (b.result?.content ?? []).map((c: { text?: string }) => c.text ?? "").join("\n") as string, isError: b.result?.isError === true };
+    const { text, isError } = replyOf(await atMcp.rpc("tools/call", { name, arguments: args }));
+    return { text, isError };
   };
   let provider: ReturnType<typeof Bun.serve> | undefined;
   let mended = false;
@@ -595,6 +604,9 @@ console.log("\n[10] The ticket's Verify, through the servers' own processes (SMD
     assert(apiProvider?.reprobeS === 15 && ["unreachable", "answering"].includes(apiProvider.status ?? ""), `the REST core re-probes its provider, at the default 15 s, and its keyed /health says so (${JSON.stringify(apiProvider)})`);
     const restFound = await (await fetch(`${apiAt}/v1/search`, { method: "POST", headers: { "Content-Type": "application/json", "x-brain-key": OPEN_KEY }, body: JSON.stringify({ query: restContent, limit: 5 }) })).text();
     assert(restMended && restFound.includes(madeBody.id!), "the second REST core gone, the first's own mender gives it its vector, and REST search finds it");
+    const slots = relayed.frames.map((f) => `${f.slot}${f.cls ? `:${f.cls}` : ""}`);
+    assert(relayed.key === relayKey && slots.includes("ask:background") && slots.includes("running:background") && slots.includes("done"),
+      `with OB1_SLOT_RELAY_KEY, the REST core's own process asks its coordinator's relay for its model calls, with the key: a background ask, its own share reported running, and done (${[...new Set(slots)].join(", ")})`);
   } finally {
     child.kill();
     api.kill();
@@ -603,6 +615,8 @@ console.log("\n[10] The ticket's Verify, through the servers' own processes (SMD
     const codes = await Promise.all([child.exited, api.exited, mcp.exited]);
     clearTimeout(hung);
     provider?.stop(true);
+    void relayStub.stop(true);
+    assert(relayed.frames.some((f) => f.slot === "bye"), "and says bye to it as it stops, so the coordinator keeps none of its calls (SMD-3379 PR 3b-2, review pass 2)");
     const said = (await childServed.stdout.rest()) + (await new Response(child.stderr).text()) + (await apiServed.stdout.rest()) + (await new Response(api.stderr).text());
     const menderLines = said.split("\n").filter((l) => /vector mender/.test(l));
     // Down for 11 s at a 1 s interval, about six ticks, and two menders: the outage said once by each at most, not per tick.
@@ -637,11 +651,10 @@ console.log("\n[11] The ticket's Verify, through the server's own process (SMD-2
   const mcp = mcpEntry(serverPort);
   const mcpPort = (await childPort(mcp, 20_000)).port;
   const at = `http://127.0.0.1:${mcpPort}`;
+  const atMcp = mcpClient(`${at}/mcp`, OPEN_KEY);
   const rpc = async (name: string, args: Record<string, unknown>) => {
-    const r = await fetch(`${at}/mcp`, { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream", "x-brain-key": OPEN_KEY }, body: JSON.stringify({ jsonrpc: "2.0", id: rpcId++, method: "tools/call", params: { name, arguments: args } }) });
-    const t = await r.text();
-    const b = JSON.parse(t.startsWith("{") ? t : (t.split("\n").find((l) => l.startsWith("data: ")) ?? "").slice(6));
-    return { text: (b.result?.content ?? []).map((c: { text?: string }) => c.text ?? "").join("\n") as string, isError: b.result?.isError === true };
+    const { text, isError } = replyOf(await atMcp.rpc("tools/call", { name, arguments: args }));
+    return { text, isError };
   };
   type Provider = { status: string; since?: string; reason?: string; clears?: string; by?: string; reprobeS?: number | null; reprobeByCall?: boolean };
   // A keyed /health that misses its deadline answers plain `ok`: no record, said as such rather than thrown (review pass 1).

@@ -85,7 +85,9 @@ import type { SQL } from "bun";
 import { resolveEmbedConfig, type EmbedEnv } from "../server-portable/embed.ts";
 import { extractionKey } from "../server-portable/entities.ts";
 import { consolidatePassKey } from "../server-portable/consolidate-decide.ts";
-import { embeddingContract, MIGRATION_EXIT, reembedKey } from "./config.mjs";
+import { embeddingContract, MIGRATION_EXIT } from "./config.mjs";
+import { reembedKey, retagKey } from "./pass-keys.mjs";
+import { METADATA_PROMPT_VERSION } from "../server-portable/metadata.ts";
 import { sleepUnless } from "./lease.ts";
 import { MIN_STAMP_EVERY_S, stampKey, TRIGGER_SIGNAL, type StampingWorker } from "./pass-stamp.ts";
 import { andList, commandLine, consoleWriter, type Writer } from "./cli.ts";
@@ -156,6 +158,8 @@ export function followerKey(worker: StampingWorker, env: Record<string, string |
   try {
     const cfg = resolveEmbedConfig(env as EmbedEnv);
     if (worker === "extract") return stampKey("extract", extractionKey(cfg.metadataModel));
+    // The tags' model and this tree's prompt version, as a re-tag follower without --job pools under (SMD-2298 PR 4a-2).
+    if (worker === "retag") return stampKey("retag", retagKey(cfg.metadataModel, METADATA_PROMPT_VERSION));
     // The model's own key, as a re-embed follower without --job pools under (SMD-2679).
     if (worker === "reembed") {
       const { model, dim } = embeddingContract(env);
@@ -174,7 +178,8 @@ function jobOf(worker: StampingWorker, key: string): string | undefined {
 
 /**
  * End the follower's row with `restart`: its own last word kept when it wrote
- * one since `since`, else a row of its own here. The waits, the pause and
+ * one since `since`, else a row of its own here. The waits (re-embed's left wait, `reembedWait`, SMD-4254, among them), the pause,
+ * re-embed's back-off (`reembedBackoff`, which lasts the scheduler's life, SMD-4254) and
  * board-sync's rate-limit hold go — an ended row waits on nothing, and is
  * paused or held by nothing (SMD-3379 PR 1c, SMD-4133) — its held passes stay as its last word, and a follower that did not exit
  * 0 failed. One statement, the row read and written under its own lock.
@@ -188,7 +193,7 @@ export async function endRow(sql: SQL, opts: { worker: StampingWorker; key: stri
   await sql`
     INSERT INTO ob1_config (key, value)
     SELECT ${opts.key}, ((CASE WHEN c.updated_at >= ${opts.since} AND c.value IS JSON OBJECT THEN c.value::jsonb ELSE ${fresh}::jsonb END
-                         - 'waiting' - 'waitingMidPass' - 'resting' - 'paused' - 'limited') || ${set}::jsonb)::text
+                         - 'waiting' - 'waitingMidPass' - 'reembedWait' - 'reembedBackoff' - 'resting' - 'paused' - 'limited') || ${set}::jsonb)::text
       FROM (SELECT 1) one LEFT JOIN ob1_config c ON c.key = ${opts.key}
     ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`;
 }
@@ -222,6 +227,12 @@ export type SuperviseOptions = {
   writer?: Writer;
   /** Told each change of the follower's state; a throw from it is said, never the follower's end. */
   onState?: (state: FollowerState) => void;
+  /**
+   * An IPC channel to each start of the follower (SMD-3379 PR 3b-1: the coordinator's slot relay): its messages to
+   * `onMessage`, `attach` handed the sender at each start, `detach` told at each end. Unset, it has none.
+   */
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- the channel carries whatever its user sends
+  ipc?: { onMessage(m: unknown): void; attach(send: (m: any) => void): void; detach(): void };
 };
 
 export type Supervisor = {
@@ -295,7 +306,12 @@ export function supervise(opts: SuperviseOptions): Supervisor {
           ...(opts.gid === undefined ? {} : { gid: opts.gid }),
           stdio: ["ignore", piped ? "pipe" : "inherit", piped ? "pipe" : "inherit"],
           detached: true,
+          ...(opts.ipc ? { ipc: (m: unknown) => opts.ipc!.onMessage(m), serialization: "json" as const } : {}),
         });
+        if (opts.ipc) {
+          const sub = child;
+          opts.ipc.attach((m) => { if (sub.exitCode === null && sub.signalCode === null) sub.send(m); });
+        }
         tell({ state: "running", since: began.getTime() });
         const drained = piped
           ? Promise.all([labelled(child.stdout as ReadableStream<Uint8Array>, opts.label!, out), labelled(child.stderr as ReadableStream<Uint8Array>, opts.label!, err)])
@@ -319,6 +335,7 @@ export function supervise(opts: SuperviseOptions): Supervisor {
           code = await child.exited;
         } finally {
           clearInterval(tick);
+          opts.ipc?.detach();
         }
         // The pumps never reject (labelled), so a drain cut short by the timer leaves nothing unhandled.
         await Promise.race([drained, Bun.sleep(DRAIN_MS)]);

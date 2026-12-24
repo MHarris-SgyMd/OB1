@@ -243,7 +243,7 @@ $$;
 -- first GRANT stops the file (`role "service_role" does not exist`).
 -- Grant the role your server connects as instead — from db/:
 --   bun migrate.ts --url postgres://… --grant <role>
--- issues db/config.mjs ROLE_GRANTS' `community` group, which covers this file's
+-- issues db/grants.mjs ROLE_GRANTS' `community` group, which covers this file's
 -- two tables (SELECT, INSERT, UPDATE, DELETE). crm_person_tiers needs no grant:
 -- EXECUTE is PUBLIC's by default, and it is SECURITY INVOKER — the caller's own
 -- privileges on `thoughts` and the two tables govern what it returns.

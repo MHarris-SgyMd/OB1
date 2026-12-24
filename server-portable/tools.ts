@@ -5,10 +5,10 @@
 // tools.json from this for deploy/smoke.sh (bash, no bun in the deploy job), and
 // check-consistency.ts round-trips the two so they cannot drift.
 
-import type { Scope } from "./auth.ts";
+import type { ClientScope, Scope } from "./auth.ts";
 
-/** A tool's scope is a key's scope: one literal union, so a fourth scope is added once (tenth review pass). */
-export type ToolScope = Scope;
+/** A tool's scope is a caller's key scope (auth.ts ClientScope): one literal union, so a new caller's scope is added once (tenth review pass); a service's scope names no tool (SMD-5499). */
+export type ToolScope = ClientScope;
 
 export interface ToolEntry {
   readonly name: string;
@@ -42,15 +42,34 @@ export const TOOLS = [
   { name: "job_status", scope: "read" },
   { name: "scan_thoughts", scope: "read" },
   { name: "list_supersession_proposals", scope: "read" },
+  // The settled parts' listing (SMD-4446 PR 3a, migration 163): any key that reads lists them, as it lists the proposals.
+  { name: "list_settled_parts", scope: "read" },
   { name: "thought_stats", scope: "read" },
   { name: "thought_changes", scope: "read" },
   { name: "brain_info", scope: "read" },
   { name: "list_claims", scope: "read" },
+  // The agenda's claimed-neighbour note for one ticket (SMD-5137), for the agent runner and a session about to claim.
+  { name: "claimed_neighbours", scope: "read" },
   { name: "priority_history", scope: "read" },
+  // The priority review's findings (SMD-3671 PR 2, migration 142): any key that reads lists them.
+  { name: "list_priority_findings", scope: "read" },
   { name: "item_history", scope: "read" },
   { name: "list_items", scope: "read" },
   // Deliverables (SMD-1715 PR 2, migration 134): the read is any key's; the writers below a write key's alone, as 134 refuses any other.
   { name: "deliverable_history", scope: "read" },
+  // Ticket approvals (SMD-5000 PR 1b, migration 174): the read is any key's; the writers below a write key's alone, as 174 refuses any other.
+  { name: "ticket_approvals", scope: "read" },
+  // Ticket text provenance (SMD-5001 PR 2, migration 176): the read is any key's; the writers below a write key's alone, as 176 refuses any other.
+  { name: "ticket_text_provenance", scope: "read" },
+  // The validity read (SMD-3887 PR 2b, migration 149): a thought's state on three axes, labels only.
+  { name: "validity", scope: "read" },
+  // The revalidation read (SMD-3900 PR 1): ids at the versions a client read them, moved or not, fit to act on or why not.
+  { name: "revalidate", scope: "read" },
+  // Support records (SMD-3896 PR 2, migration 173): a thought's support and its dependents, one level deep.
+  { name: "thought_support", scope: "read" },
+  { name: "thought_dependents", scope: "read" },
+  // What correcting a thought touches (SMD-3897 PR 2, migration 177): every recorded dependency, walked down and paged.
+  { name: "thought_impact", scope: "read" },
   // The agenda (SMD-3669, migration 123): a read over every kind of open item, ranked by effective priority.
   { name: "agenda", scope: "read" },
   // plan_context (SMD-2684): what the brain holds for a request, in one read — knowledge, board, tools and gaps.
@@ -59,6 +78,14 @@ export const TOOLS = [
   { name: "thread", scope: "read" },
   // Judged relations (SMD-2726; SMD-3306 PR 7a-2b).
   { name: "relations", scope: "read" },
+  // SMD-2993 PR 1: the entity graph, read — a thought's entities, and an entity with its thoughts and neighbours.
+  { name: "thought_entities", scope: "read" },
+  { name: "entity", scope: "read" },
+  // SMD-2993 PR 2: the entity listing (by type, by name, the most recently seen or the most mentioned) and its counts.
+  { name: "list_entities", scope: "read" },
+  { name: "entity_counts", scope: "read" },
+  // SMD-2993 PR 3: the bounded path between two entities.
+  { name: "entity_path", scope: "read" },
   { name: "capture_thought", scope: "capture" },
   // A capture-only key states a priority on a thought it captured (decision 10, migration 116), and 116 refuses it any other.
   { name: "set_priority", scope: "capture" },
@@ -72,19 +99,42 @@ export const TOOLS = [
   { name: "decide_item_close", scope: "capture" },
   { name: "update_thought", scope: "write" },
   { name: "delete_thought", scope: "write" },
+  // SMD-1723 PR 2 (migrations 139 and 144): forgetting, which the audit trail cannot undo; the id is echoed in `confirm`.
+  { name: "forget_thought", scope: "write" },
   { name: "reset_capture_stamp", scope: "write" },
   { name: "append_thought_evidence", scope: "write" },
+  // SMD-3339 PR 2 (migration 162): a caller's statement of a thought's entity mentions.
+  { name: "record_thought_mentions", scope: "write" },
   // SMD-4193 PR 2 (migration 132): the operator's weights; past the scope, the database admits an operator key alone.
   { name: "set_priority_weights", scope: "write" },
+  // SMD-3606 PR 1b (migration 140): the operator's per-holder claim cap; past the scope, the database admits an operator key alone.
+  { name: "set_work_claim_cap", scope: "write" },
+  { name: "release_holder_claims", scope: "write" },
+  // SMD-4493 PR 3a (migration 160): an operator's order that ends one caller's listen streams; past the scope, the database admits an operator key alone.
+  { name: "end_listen_streams", scope: "write" },
+  // SMD-3887 PR 3b-2 (migrations 153, 155): the operator's repository for subject keys; past the scope, the database admits an operator key alone.
+  { name: "set_subject_repo", scope: "write" },
+  // SMD-3671 PR 2 (migration 142): an operator's decision on a priority finding; past the scope, the database admits an operator key alone.
+  { name: "review_priority_finding", scope: "write" },
   { name: "capture_deliverable", scope: "write" },
   { name: "verify_deliverable", scope: "write" },
+  { name: "approve_ticket", scope: "write" },
+  { name: "withdraw_ticket_approval", scope: "write" },
+  { name: "record_ticket_text", scope: "write" },
+  { name: "withdraw_ticket_text", scope: "write" },
   { name: "review_supersession_proposal", scope: "write" },
+  // SMD-4446 PR 3b-2 (migration 171): a reviewer's decision on a settled part, open to any write key as a proposal's is.
+  { name: "review_settled_part", scope: "write" },
   { name: "retry_failed", scope: "write" },
   { name: "release_stale_leases", scope: "write" },
   { name: "run_worker", scope: "write" },
   { name: "claim_work", scope: "write" },
   { name: "renew_claim", scope: "write" },
   { name: "release_claim", scope: "write" },
+  // SMD-4596 (migration 158): whose move a claim is. The holder stamps with its token; past the scope, the database admits an operator key alone to park.
+  { name: "set_claim_waiting", scope: "write" },
+  // SMD-4596 PR 3 (migration 159): the review list, a read over the claims that wait on the maintainer.
+  { name: "review_list", scope: "read" },
 ] as const satisfies readonly ToolEntry[];
 
 /** Every tool name as a literal union — the type a tool name is checked against. */
@@ -97,8 +147,11 @@ export const UNLOCKS: Readonly<Record<Scope, readonly ToolScope[]>> = {
   read: ["read"],
   capture: ["capture"],
   write: ["read", "capture", "write"],
-  // A forwarder's key grants nothing (SMD-2284); no server admits it as a caller.
+  // A service's key reaches no tool: a forwarder's (SMD-2284), n8n's run key and the coordinator's (SMD-5499); no
+  // server admits one as a caller.
   forward: [],
+  run: [],
+  coordinate: [],
 };
 
 const SCOPE_OF: ReadonlyMap<ToolName, ToolScope> = new Map(TOOLS.map((t) => [t.name, t.scope]));

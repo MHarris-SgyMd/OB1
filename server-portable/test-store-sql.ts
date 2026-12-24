@@ -14,18 +14,15 @@
  */
 
 import { SqlStore } from "./store-sql.ts";
+import { PARTS_UNREAD_WHY, partsUnreadNow } from "./parts-on.ts";
 import { createHash } from "node:crypto";
-import { applyMigrations, createAssert, ISO_RE, plantLegacyRow, resetSchema } from "../db/test-support.ts";
-import { HUNG_MARK, MATCH_THOUGHTS_SIGNATURE } from "../db/config.mjs";
-import { createStore, ListCursorRefused, normaliseTicketStatusInputs, PriorityRefused } from "./store.ts";
+import { applyMigrations, createAssert, ISO_RE, plantLegacyRow, requireDatabaseUrl, resetSchema } from "../db/test-support.ts";
+import { MATCH_THOUGHTS_SIGNATURE } from "../db/plan-config.mjs";
+import { HUNG_MARK } from "../db/pass-keys.mjs";
+import { ClaimRefused, createStore, ListCursorRefused, normaliseTicketStatusInputs, PriorityRefused, THREAD_HEAD_CHARS } from "./store.ts";
 import { SQL } from "bun";
 
-const URL_ = process.env.DATABASE_URL;
-
-if (!URL_) {
-  console.error("DATABASE_URL is not set. Try: ../db/with-postgres.sh bun test-store-sql.ts");
-  process.exit(2);
-}
+const URL_ = requireDatabaseUrl("test-store-sql.ts");
 
 /** The schema's shape for this suite; resetSchema substitutes them into the migration templates. */
 const EMBEDDING_DIM = Number(process.env.OB1_EMBEDDING_DIM ?? 1536);
@@ -85,7 +82,7 @@ console.log("[1] The factory selects and validates");
 
   threw = "";
   try {
-    await createStore({ OB1_STORE: "postgrest", SUPABASE_URL: "https://x.invalid" });
+    await createStore({ OB1_STORE: "postgrest" });
   } catch (e) {
     threw = (e as Error).message;
   }
@@ -484,28 +481,51 @@ console.log("\n[5c] listThoughtIds — the id set, its digest and keyset paging 
   assert(zero.ids.length === 0 && zero.cursor === null, "limit 0 yields no ids and a null cursor (not undefined)");
 }
 
-console.log("\n[5d] listLoggedSearches — the search rows of query_log, windowed and bounded (SMD-2245)");
+console.log("\n[5d] listLoggedSearches — the search rows of query_log, windowed and bounded (SMD-2245); an operator's key reads every key's, any other only its own (SMD-5056)");
 {
   const raw = new SQL({ url: URL_, max: 1 });
   try {
     await raw`DELETE FROM query_log`; // isolate this section
-    await raw`INSERT INTO query_log (kind, tool, query, arm, match_count, threshold, recency_weight, filter, tier, logged_at) VALUES
-      ('search','search_thoughts_keyword','older query','keyword',25,NULL,NULL,'{}'::jsonb,'stable', now() - interval '2 hours'),
-      ('search','search_thoughts','newer query','hybrid',10,0.5,0.25,'{"type":"note"}'::jsonb,NULL, now() - interval '1 hour')`;
-    await raw`INSERT INTO query_log (kind, tool, target_id) VALUES ('action','fetch', gen_random_uuid())`; // an action row — excluded by kind='search'
-    const all = await store.listLoggedSearches({ since: null, limit: 100 });
-    assert(all.searches.length === 2 && !all.truncated, `two search rows — the action row is excluded (${all.searches.length})`);
+    // Three keys by their agent ids: one the registry classifies operator, two agents.
+    const idOf = async (label: string, kind: string) => String((await raw`SELECT (set_agent_kind(${label}, ${kind}))->>'agent_id' AS id`)[0].id);
+    const op = await idOf("op-5d", "operator");
+    const mine = await idOf("agent-5d-a", "agent");
+    const theirs = await idOf("agent-5d-b", "agent");
+    await raw`INSERT INTO query_log (kind, tool, agent_id, query, arm, match_count, threshold, recency_weight, filter, tier, logged_at) VALUES
+      ('search','search_thoughts_keyword',${mine}::uuid,'older query','keyword',25,NULL,NULL,'{}'::jsonb,'stable', now() - interval '2 hours'),
+      ('search','search_thoughts',${mine}::uuid,'newer query','hybrid',10,0.5,0.25,'{"type":"note"}'::jsonb,NULL, now() - interval '1 hour'),
+      ('search','search',${theirs}::uuid,'their query','hybrid',10,NULL,NULL,'{}'::jsonb,NULL, now() - interval '30 minutes'),
+      ('search','search',${op}::uuid,'the operator query','hybrid',10,NULL,NULL,'{}'::jsonb,NULL, now() - interval '20 minutes'),
+      ('search','search',NULL,'an unattributed query','hybrid',10,NULL,NULL,'{}'::jsonb,NULL, now() - interval '10 minutes')`;
+    await raw`INSERT INTO query_log (kind, tool, agent_id, target_id) VALUES ('action','fetch', ${mine}::uuid, gen_random_uuid())`; // an action row — excluded by kind='search'
+    const all = await store.listLoggedSearches({ since: null, limit: 100, caller: mine });
+    assert(all.searches.length === 2 && !all.truncated && all.keys === "own", `an agent's key reads its own two search rows, keys own — the action row and the other keys' searches excluded (${all.searches.length}, ${all.keys})`);
     assert(all.searches[0].query === "newer query" && all.searches[0].arm === "hybrid", "most recent first");
     assert(all.searches[0].matchCount === 10 && all.searches[0].threshold === 0.5 && all.searches[0].recencyWeight === 0.25, "the search's arguments come back");
     assert(JSON.stringify(all.searches[0].filter) === JSON.stringify({ type: "note" }), "the filter is an object, not a string");
     assert(all.searches[1].query === "older query" && all.searches[1].tier === "stable", "the older row, with its tier");
     assert(all.searches.every((s) => s.loggedAt !== null && ISO_RE.test(s.loggedAt)), "loggedAt is ISO on each");
-    const one = await store.listLoggedSearches({ since: null, limit: 1 });
+    const one = await store.listLoggedSearches({ since: null, limit: 1, caller: mine });
     assert(one.searches.length === 1 && one.truncated === true && one.searches[0].query === "newer query", "limit 1 returns the newest and flags truncated");
-    const recent = await store.listLoggedSearches({ since: new Date(Date.now() - 90 * 60 * 1000).toISOString(), limit: 100 });
+    const recent = await store.listLoggedSearches({ since: new Date(Date.now() - 90 * 60 * 1000).toISOString(), limit: 100, caller: mine });
     assert(recent.searches.length === 1 && recent.searches[0].query === "newer query", "since excludes the two-hour-old row");
-    const emptySince = await store.listLoggedSearches({ since: "", limit: 100 });
+    const emptySince = await store.listLoggedSearches({ since: "", limit: 100, caller: mine });
     assert(emptySince.searches.length === 2, "an empty since is no window, not a ''::timestamptz cast error (review pass 2)");
+    // Whose (SMD-5056): the operator's key every key's, the unattributed row among them; the other agent its own; an
+    // agent id the registry does not hold and a null caller read none of the others'.
+    const every = await store.listLoggedSearches({ since: null, limit: 100, caller: op });
+    assert(every.keys === "every" && every.searches.map((s) => s.query).join("|") === "an unattributed query|the operator query|their query|newer query|older query",
+      `an operator's key reads every key's searches, the unattributed one included, keys every (${every.keys}: ${every.searches.map((s) => s.query).join("|")})`);
+    const other = await store.listLoggedSearches({ since: null, limit: 100, caller: theirs });
+    assert(other.keys === "own" && other.searches.map((s) => s.query).join("|") === "their query", `the other agent's key reads its one search (${other.searches.map((s) => s.query).join("|")})`);
+    const stranger = await store.listLoggedSearches({ since: null, limit: 100, caller: "00000000-0000-4000-8000-0000000005d0" });
+    const nobody = await store.listLoggedSearches({ since: null, limit: 100, caller: null });
+    assert(stranger.keys === "own" && stranger.searches.length === 0 && nobody.keys === "own" && nobody.searches.length === 0,
+      `an agent id the registry does not hold, and no caller, read none (${stranger.searches.length}, ${nobody.searches.length})`);
+    // The kind is read at the call: the operator's key reclassified agent reads only its own.
+    await raw`SELECT set_agent_kind('op-5d', 'agent')`;
+    const demoted = await store.listLoggedSearches({ since: null, limit: 100, caller: op });
+    assert(demoted.keys === "own" && demoted.searches.map((s) => s.query).join("|") === "the operator query", `a key reclassified agent reads only its own (${demoted.keys}: ${demoted.searches.length})`);
     await raw`DELETE FROM query_log`;
   } finally {
     await raw.close();
@@ -1500,6 +1520,380 @@ console.log("\n[10] listSupersessionProposals reads migration 029's queue throug
   await admin5.close();
 }
 
+console.log("\n[10b] listSettledParts reads migration 163's listing through the one read the CLI makes (SMD-4446 PR 3a)");
+{
+  // The pass writes the rows (its call, made directly here); the store reads them back as the tool prints them.
+  const older = await store.captureThought({ content: "parts: we bill monthly; the cap is 40 seats", payload: { metadata: {} }, embedding: unit(7) });
+  const newer = await store.captureThought({ content: "parts: we bill annually now; the cap is 60 seats", payload: { metadata: {} }, embedding: unit(7) });
+  const admin6 = new SQL({ url: URL_, max: 1 });
+  await admin6`UPDATE thoughts SET created_at = now() - interval '10 days' WHERE id = ${older.id}`;
+  const KEY = "consolidate:stub+writer@p4d6";
+  const part = async (statement: string, shown: string, word: string) =>
+    String(((await admin6`SELECT record_settled_part(${older.id}::uuid, ${newer.id}::uuid, 'older', ${statement}, ${shown}, ${word}, 'a store row', ${KEY},
+        (SELECT content_fingerprint_of(content) FROM thoughts WHERE id = ${older.id}::uuid), (SELECT content_fingerprint_of(content) FROM thoughts WHERE id = ${newer.id}::uuid), '{"deterministic": false, "model": "stub"}'::jsonb) AS r`)[0].r as { id: string }).id);
+  const a = await part("we bill monthly", "we bill annually now", "revises");
+  const b = await part("the cap is 40 seats", "the cap is 60 seats", "updates");
+  const c = await part("parts: we bill monthly; the cap", "parts: we bill annually now; the cap", "corrects");
+  const all = await store.listSettledParts({});
+  const row = all.parts[0];
+  assert(all.parts.map((x) => x.id).join() === [a, b, c].join() && all.next === null && all.remaining === 0,
+    `the default lists the pending parts, oldest judged first, with none to follow (${all.parts.length})`);
+  // A page with no part fails this row, where reading its first part threw and ended the suite (review pass 2).
+  assert(row !== undefined && row.status === "pending" && row.holder === "older" && row.word === "revises" && row.group === "no_longer_holds" && row.reason === "a store row" && row.judgeKey === KEY && row.reviewer === null && row.whole === null
+         && row.statement.text === "we bill monthly" && row.statement.inText && row.statement.before === "parts: " && row.statement.after === "; the cap is 40 seats"
+         && row.shownBy.text === "we bill annually now" && row.shownBy.before === "parts: " && row.older.id === older.id && row.older.head === "parts: we bill monthly; the cap is 40 seats" && !row.older.edited
+         && row.newer.id === newer.id && row.older.created_at != null && row.newer.created_at != null && row.older.created_at < row.newer.created_at && /^\d{4}-\d{2}-\d{2}T/.test(row.judgedAt),
+    `…mapped: status, holder, word and group, the reason and the key, each quote with its context, both thoughts with their heads and times (${JSON.stringify({ ...row, older: undefined, newer: undefined }).slice(0, 160)})`);
+  // The cursor is the page's LAST row's place; past the last part there is none; a status and a key select; a time
+  // Postgres cannot read is the caller's.
+  const w1 = await store.listSettledParts({ limit: 2 });
+  const w2 = await store.listSettledParts({ limit: 2, after: w1.next! });
+  const past = await store.listSettledParts({ after: { judgedAt: "9999-01-01 00:00:00+00", id: "ffffffff-ffff-4fff-8fff-ffffffffffff" } });
+  let refusedTime = "";
+  try { await store.listSettledParts({ after: { judgedAt: "0000-01-01 00:00:00+00", id: a } }); } catch (e) { refusedTime = (e as Error).name; }
+  assert(w1.parts.map((x) => x.id).join() === [a, b].join() && w1.remaining === 1 && w1.next?.id === b && w2.parts.map((x) => x.id).join() === c && w2.next === null && w2.remaining === 0
+         && past.parts.length === 0 && past.next === null && refusedTime === "ListCursorRefused",
+    `pages of two over three: the first two with the second's place as next and one to follow, then the third alone; past the last, none; a cursor time Postgres cannot read, ListCursorRefused (${refusedTime})`);
+  await admin6`SELECT review_settled_part(${b}::uuid, 'reject', 'not so', ${{ name: "store-reviewer", via: "test" }}::jsonb)`;
+  const rejected = await store.listSettledParts({ status: "rejected" }), everything = await store.listSettledParts({ status: null }), keyed = await store.listSettledParts({ judgeKey: KEY }), nobody = await store.listSettledParts({ judgeKey: "consolidate:nobody+writer@p4d6" });
+  assert(rejected.parts.length === 1 && rejected.parts[0].id === b && rejected.parts[0].status === "rejected" && rejected.parts[0].reviewNote === "not so" && rejected.parts[0].reviewedAt != null
+         && rejected.parts[0].reviewer?.name === "store-reviewer" && rejected.parts[0].reviewer.agentRecorded === false && !("agentId" in rejected.parts[0].reviewer)
+         && everything.parts.length === 3 && keyed.parts.map((x) => x.id).join() === [a, c].join() && nobody.parts.length === 0,
+    `a status selects, null lists every status, and a key one pass's alone; a decided part names its reviewer without the agent's id (${rejected.parts.length}/${everything.parts.length}/${keyed.parts.length}/${nobody.parts.length})`);
+  // SMD-4446 PR 3b-2: the store's decision, migration 171's function through part-review.ts. An accept on the read the
+  // listing gave, under an actor: the answer by the store's names, its time the one the listing then gives, and the
+  // reviewer as the row records it. A reject on a read of another time is the function's refusal with the row's
+  // read; on the listing's it is made, at a later time. An actor that names nobody, and a part that is not there,
+  // are the function's refusals as values, and nothing throws.
+  const decider = { name: "store-decider", via: "test" };
+  const acceptedA = await store.reviewSettledPart({ id: a, decision: "accept", was: "pending", note: "so", actor: decider });
+  const listedA = (await store.listSettledParts({ status: "accepted" })).parts.find((x) => x.id === a);
+  const onOldRead = await store.reviewSettledPart({ id: a, decision: "reject", was: "accepted", wasAt: "2000-01-01T00:00:00.000Z", actor: decider });
+  const undoneA = await store.reviewSettledPart({ id: a, decision: "reject", was: "accepted", wasAt: listedA?.reviewedAt ?? undefined, actor: decider });
+  const noActor = await store.reviewSettledPart({ id: c, decision: "reject", was: "pending" });
+  const noPart = await store.reviewSettledPart({ id: "00000000-0000-4000-8000-00000000010b", decision: "reject", was: "pending", actor: decider });
+  const cStill = (await store.listSettledParts({})).parts.some((x) => x.id === c);
+  assert(acceptedA.ok && acceptedA.status === "accepted" && acceptedA.was === "pending" && acceptedA.wasAt === null && acceptedA.forced === false && acceptedA.reviewer?.name === "store-decider" && acceptedA.reviewer.agentId === null
+         && listedA?.reviewedAt === acceptedA.reviewedAt && listedA.reviewNote === "so"
+         && !onOldRead.ok && onOldRead.error === "STALE_READ" && onOldRead.status === "accepted" && onOldRead.reviewedAt === acceptedA.reviewedAt
+         && undoneA.ok && undoneA.status === "rejected" && undoneA.was === "accepted" && undoneA.wasAt === acceptedA.reviewedAt && undoneA.reviewedAt > acceptedA.reviewedAt
+         && !noActor.ok && noActor.error === "ACTOR_REQUIRED" && cStill && !noPart.ok && noPart.error === "NOT_FOUND",
+    `the store decides a part through 171's function: an accept on the listing's read answers the statuses, the times and the reviewer, its time the one the listing then gives; a reject on a read of another time is STALE_READ with the row's; on the listing's it is made, later; no actor and no such part are the function's refusals as values (${JSON.stringify(onOldRead)}; ${noActor.ok ? "made" : noActor.error}; ${noPart.ok ? "made" : noPart.error})`);
+  // Review pass 1: the decision's transaction is READ COMMITTED by name, which the function requires. On a database
+  // whose default is above it, a store's decision is made, where it was refused as a fault (0A000) and a proposal's
+  // decision went through. The default is the database's for this row alone, and a store opened under it.
+  const [{ q: setIso }] = (await admin6`SELECT format('ALTER DATABASE %I SET default_transaction_isolation = %L', current_database(), 'repeatable read') AS q`) as { q: string }[];
+  const [{ q: resetIso }] = (await admin6`SELECT format('ALTER DATABASE %I RESET default_transaction_isolation', current_database()) AS q`) as { q: string }[];
+  let underRepeatable = "not asked", sessionIso = "not read";
+  await admin6.unsafe(setIso);
+  const strict = new SqlStore(URL_, { max: 1 });
+  try {
+    sessionIso = String((await (strict as unknown as { sql: SQL }).sql`SHOW default_transaction_isolation`)[0].default_transaction_isolation);
+    const said = await strict.reviewSettledPart({ id: c, decision: "reject", was: "pending", note: "under a stricter default", actor: decider });
+    underRepeatable = said.ok ? `made: ${said.status}` : `refused: ${said.error}`;
+  } catch (e) { underRepeatable = `threw: ${(e as Error).message.slice(0, 120)}`; } finally {
+    await admin6.unsafe(resetIso);
+    await strict.close();
+  }
+  assert(sessionIso === "repeatable read" && underRepeatable === "made: rejected",
+    `under a database whose default isolation is REPEATABLE READ the store's decision of a part is made: its transaction is READ COMMITTED by name (${sessionIso}; ${underRepeatable})`);
+  await admin6`DELETE FROM thoughts WHERE id IN (${older.id}::uuid, ${newer.id}::uuid)`;
+  await admin6.close();
+}
+
+console.log("\n[10c] settledPartsAmong reads migration 164's read through the one read every surface makes (SMD-4446 PR 3c)");
+// Review pass 3: the section is a try, so a read that throws where none is expected is a failed row and not the
+// suite's end with no tally (three reads were awaited bare). Its body is the block it was.
+try {
+  // The pass writes the rows and a reviewer accepts them (both calls made directly here); the store reads back, for
+  // the thoughts asked for, the parts that stand on each.
+  const older = await store.captureThought({ content: "on: we bill monthly; the cap is 40 seats; the pilot is open", payload: { metadata: {} }, embedding: unit(8) });
+  const newer = await store.captureThought({ content: "on: we bill annually now; the cap is 60 seats; the pilot closed", payload: { metadata: {} }, embedding: unit(8) });
+  const bare = await store.captureThought({ content: "on: a thought no part names", payload: { metadata: {} }, embedding: unit(9) });
+  const admin6 = new SQL({ url: URL_, max: 1 });
+  await admin6`UPDATE thoughts SET created_at = now() - interval '10 days' WHERE id = ${older.id}`;
+  // Review pass 2: the newer moved back too, so neither thought's time is when a part was judged or accepted.
+  await admin6`UPDATE thoughts SET created_at = now() - interval '5 days' WHERE id = ${newer.id}`;
+  const KEY = "consolidate:stub+writer@p4d6";
+  const part = async (holder: string, statement: string, shown: string, word: string) =>
+    String(((await admin6`SELECT record_settled_part(${older.id}::uuid, ${newer.id}::uuid, ${holder}, ${statement}, ${shown}, ${word}, 'a store row', ${KEY},
+        (SELECT content_fingerprint_of(content) FROM thoughts WHERE id = ${older.id}::uuid), (SELECT content_fingerprint_of(content) FROM thoughts WHERE id = ${newer.id}::uuid), '{"deterministic": false, "model": "stub"}'::jsonb) AS r`)[0].r as { id: string }).id);
+  const accept = (id: string) => admin6`SELECT review_settled_part(${id}::uuid, 'accept', 'so', ${{ name: "store-reviewer", via: "test" }}::jsonb)`;
+  // Recorded out of the order the older text says them.
+  const cap = await part("older", "the cap is 40 seats", "the cap is 60 seats", "updates");
+  const bill = await part("older", "we bill monthly", "we bill annually now", "revises");
+  const pilot = await part("older", "the pilot is open", "the pilot closed", "resolves");
+  const back = await part("newer", "the pilot closed", "the pilot is open", "corrects");
+  // PR 3c-1's review pass 5: the store answers the parts, or why its catalog rules the read out, as a value. A row that
+  // wants the parts reads them through this, and fails where the answer is "not read".
+  const partsOf = async (s: SqlStore, ids: string[], per: number, words = true) => {
+    const answer = await s.settledPartsAmong(ids, per, words);
+    if (answer.unread !== null) throw new Error(`the parts were not read: ${answer.unread}`);
+    return answer.parts;
+  };
+  const none = await partsOf(store, [older.id, newer.id, bare.id], 5);
+  await accept(cap); await accept(bill); await accept(back);
+  const got = await partsOf(store, [older.id, newer.id, bare.id], 5);
+  const mine = got[older.id], row = mine?.parts[0];
+  assert(Object.keys(none).length === 0 && Object.keys(got).sort().join() === [older.id, newer.id].sort().join() && mine !== undefined && mine.total === 2 && mine.parts.map((p) => p.id).join() === [bill, cap].join()
+         && !mine.parts.some((p) => p.id === pilot) && got[newer.id]?.total === 1 && got[newer.id]?.parts[0]?.id === back && got[newer.id]?.parts[0]?.otherIs === "older" && got[newer.id]?.parts[0]?.other.id === older.id,
+    `none while none is accepted; then each thought that holds an accepted part, its parts in its text's order and counted, a pending one left out and a thought with none absent; a newer holder's part names the older thought (${Object.keys(none).length} → ${mine?.parts.length} of ${mine?.total})`);
+  assert(row !== undefined && row.statement === "we bill monthly" && row.shownBy === "we bill annually now" && row.word === "revises" && row.group === "no_longer_holds" && row.otherIs === "newer" && row.other.id === newer.id
+         && row.other.head === "on: we bill annually now; the cap is 60 seats; the pilot closed" && /^\d{4}-\d{2}-\d{2}T/.test(row.acceptedAt ?? "")
+         && row.holderEdited === false && row.shownByInText === true && !("place" in row) && !("holder_id" in row) && !("judgedAt" in row),
+    `…mapped: the statement and the words that show it, the word and its group, the other thought with its first words, when the part was accepted as an ISO instant, and the two flags; no place, no holder and no time of judging (${JSON.stringify({ ...row, other: undefined })?.slice(0, 170)})`);
+  // Review pass 2: the other thought's time is the OTHER thought's, exactly. The two were moved back by ten days and
+  // by five, so a read that gave the holder's own time, or the part's, in that column fails here: it passed every suite.
+  const capturedAt = Object.fromEntries((await admin6<{ id: string; at: Date }[]>`SELECT id::text AS id, created_at AS at FROM thoughts WHERE id IN (${older.id}::uuid, ${newer.id}::uuid)`).map((r) => [r.id, new Date(r.at).toISOString()]));
+  assert(row?.other.created_at === capturedAt[newer.id] && got[newer.id]?.parts[0]?.other.created_at === capturedAt[older.id] && capturedAt[older.id] !== capturedAt[newer.id]
+         && row?.other.created_at !== row?.acceptedAt,
+    `…the other thought's time is that thought's own capture time: the older's part gives the newer's, and the newer's the older's (${row?.other.created_at} / ${got[newer.id]?.parts[0]?.other.created_at})`);
+  // Review pass 1: asked for no words, as a page asks, the read gives the same parts in the same order and count, and
+  // neither the other thought's words nor its head: the statement gives NULL for both, so that text stays in Postgres.
+  // A read that throws here is the row's failure, not the suite's end (review pass 2).
+  const lean = await partsOf(store, [older.id, newer.id, bare.id], 5, false).catch(() => ({}) as typeof got);
+  const strip = (r: typeof got) => JSON.stringify(Object.fromEntries(Object.entries(r).map(([id, v]) => [id, { total: v.total, parts: v.parts.map((part) => ({ ...part, shownBy: null, other: { ...part.other, head: null } })) }])));
+  assert(JSON.stringify(lean) === strip(got) && strip(got) !== JSON.stringify(got) && lean[older.id]?.parts.every((part) => part.shownBy === null && part.other.head === null && part.statement !== "") === true
+         && !JSON.stringify(lean).includes("annually") && JSON.stringify(got).includes("annually"),
+    `asked for no words, the read gives each part as it gives it with them, less the other thought's words and its first words, which no row carries (${lean[older.id]?.parts.length} of ${lean[older.id]?.total})`);
+  // As many of each thought as asked, the total whatever is shown; an id that is no uuid is passed over, and
+  // nothing asked reads nothing.
+  // A read that throws here is the row's failure, not the suite's end: the id that is no uuid must not reach Postgres.
+  const read = (ids: string[], per: number) => partsOf(store, ids, per).catch((e: Error) => ({ threw: { total: -1, parts: [] as { id: string }[], message: e.message } }) as Record<string, { total: number; parts: { id: string }[] }>);
+  const one = await read(["not-a-uuid", older.id], 1);
+  assert(one[older.id]?.parts.length === 1 && one[older.id]?.parts[0].id === bill && one[older.id]?.total === 2 && Object.keys(one).length === 1
+         && Object.keys(await read([], 5)).length === 0 && Object.keys(await read(["not-a-uuid"], 5)).length === 0,
+    `one part of a thought when one is asked, the total still two; an id that is no uuid is passed over, and an empty list reads nothing (${one[older.id]?.parts.length} of ${one[older.id]?.total}; ${String((one.threw as { message?: string } | undefined)?.message ?? "no read threw").slice(0, 120)})`);
+  // A brain without the read. Review pass 4: the store asks the catalog before it reads, and remembers "readable" a
+  // minute. With the function gone, a store that read a moment ago sends the statement once more and gets Postgres's
+  // own refusal, which drops what it remembered. Every read after that, and another store's first, is ruled out
+  // from the catalog, with no statement sent to fail (fetch sent one at every call). The label's reader takes
+  // either as not read (core/settled.ts). The function back, each store reads at its next read.
+  // Review pass 5: a read the catalog rules out is the store's answer, and only a statement that failed is thrown.
+  const tried = async (s: SqlStore) => {
+    try {
+      const answer = await s.settledPartsAmong([older.id], 5, false);
+      return answer.unread !== null ? `ruled out ${answer.unread}: ${PARTS_UNREAD_WHY[answer.unread]}` : `read ${answer.parts[older.id]?.total ?? 0}`;
+    } catch (e) { return `failed ${String((e as { errno?: unknown }).errno ?? "no code")}: ${(e as Error).message}`; }
+  };
+  const late = new SqlStore(URL_, { max: 1 });
+  let gone: string[] = [], lateGone = "";
+  await admin6`ALTER FUNCTION settled_parts_on(uuid[], int) RENAME TO settled_parts_on_away`;
+  try {
+    gone = [await tried(store), await tried(store), await tried(store)];
+    lateGone = await tried(late);
+  } finally { await admin6`ALTER FUNCTION settled_parts_on_away(uuid[], int) RENAME TO settled_parts_on`; }
+  const backBoth = [await tried(store), await tried(late)];
+  assert(/^failed 42883: .*settled_parts_on\(.*\) does not exist/.test(gone[0] ?? "") && gone[1] === gone[2] && gone[1] === lateGone
+         && /^ruled out no_function: no settled_parts_on is on this brain: /.test(lateGone) && backBoth.join() === "read 2,read 2",
+    `on a brain without the read, a store that had just read gets Postgres's refusal once, naming the function; after that, and for a store that asks first, the catalog rules the read out and no statement is sent; the function back, both read at their next read (${gone.map((g) => g.slice(0, 28)).join(" | ")} | ${lateGone.slice(0, 28)} | ${backBoth.join()})`);
+  // A role without the parts' table, as a server's role granted before the group held it: the same two steps.
+  const { grantStatements } = await import("../db/grants.mjs");
+  await admin6.unsafe(`DROP ROLE IF EXISTS smd4446_no_parts`);
+  await admin6.unsafe(`CREATE ROLE smd4446_no_parts LOGIN PASSWORD 'none'`);
+  await admin6.unsafe(`GRANT USAGE ON SCHEMA public TO smd4446_no_parts`);
+  for (const st of grantStatements("smd4446_no_parts", { groups: ["capture", "server"] })) await admin6.unsafe(st);
+  const roleUrl = URL_.replace(/\/\/[^@]*@/, "//smd4446_no_parts:none@");
+  const granted = new SqlStore(roleUrl, { max: 1 }), grantedLate = new SqlStore(roleUrl, { max: 1 });
+  try {
+    const stood = await tried(granted);
+    await admin6.unsafe(`REVOKE ALL ON settled_parts FROM smd4446_no_parts`);
+    const revoked = [await tried(granted), await tried(granted)], lateRevoked = await tried(grantedLate);
+    await admin6.unsafe(`GRANT SELECT ON settled_parts TO smd4446_no_parts`);
+    const again = [await tried(granted), await tried(grantedLate)];
+    assert(stood === "read 2" && revoked[0] === "failed 42501: permission denied for table settled_parts" && revoked[1] === lateRevoked
+           && lateRevoked === "ruled out ungranted: this server's role holds no SELECT on the settled_parts table (a grant of its columns alone is not counted): preflight's settled parts row has the grant" && again.join() === "read 2,read 2",
+      `a role whose grant on the parts' table is gone gets Postgres's refusal once, from a store that had just read, and is ruled out from the catalog after that and at another store's first read; the grant given again, both read at their next read (${stood} | ${revoked.map((g) => g.slice(0, 30)).join(" | ")} | ${lateRevoked.slice(0, 30)} | ${again.join()})`);
+    // Review pass 6. A failure the catalog does not name asks the catalog once, not at every read. EXECUTE on the
+    // read's function is taken from the role: the catalog's question, which asks after the function's name and the
+    // table's grant, still answers "readable", and the statement fails 42501. The store that had just read asks the
+    // catalog again at its next read, as for a grant revoked; told "readable" again and refused in the same words,
+    // it keeps what it remembers. (It forgot at each such failure, so it sent the catalog's question and the failing
+    // statement at every read: the sixth review ran four such states on PostgreSQL 16.) What it remembers is shown
+    // by its third read, made once the table's grant is gone too: it sends the statement and gets the function's
+    // refusal, where a store that had forgotten is ruled out by the catalog, as one that asks first is.
+    // A failure is told from the next by its code and its words. EXECUTE given back, the same store is refused the
+    // table, the same code in other words: that is another failure, so it asks again, and is ruled out.
+    const SIG = "settled_parts_on(uuid[], int)";
+    let sameFailure: string[] = [], asksFirstNow = "", afterBoth = "", otherWords: string[] = [];
+    await admin6.unsafe(`REVOKE EXECUTE ON FUNCTION ${SIG} FROM PUBLIC, smd4446_no_parts`);
+    try {
+      sameFailure = [await tried(granted), await tried(granted)];
+      await admin6.unsafe(`REVOKE ALL ON settled_parts FROM smd4446_no_parts`);
+      const first = new SqlStore(roleUrl, { max: 1 });
+      try { sameFailure.push(await tried(granted)); asksFirstNow = await tried(first); } finally { await first.close(); }
+      await admin6.unsafe(`GRANT EXECUTE ON FUNCTION ${SIG} TO PUBLIC`);
+      otherWords = [await tried(granted), await tried(granted)];
+    } finally {
+      await admin6.unsafe(`GRANT SELECT ON settled_parts TO smd4446_no_parts`);
+      await admin6.unsafe(`GRANT EXECUTE ON FUNCTION ${SIG} TO PUBLIC`);
+    }
+    afterBoth = await tried(granted);
+    const REFUSED_FN = "failed 42501: permission denied for function settled_parts_on";
+    assert(sameFailure.length === 3 && sameFailure.every((g) => g === REFUSED_FN) && asksFirstNow.startsWith("ruled out ungranted: ")
+           && otherWords[0] === "failed 42501: permission denied for table settled_parts" && otherWords[1] === asksFirstNow && afterBoth === "read 2",
+      `a failure the catalog does not name asks the catalog once: with EXECUTE on the read's function taken from the role, a store that had just read is refused, asks again and is refused in the same words, and then keeps what it remembers, so its third read sends the statement though the table's grant has gone too, where a store that asks first is ruled out; EXECUTE given back, it is refused the table, the same code in other words, asks again and is ruled out too; both given back, it reads (${sameFailure.map((g) => g.slice(0, 44)).join(" | ")} | ${asksFirstNow.slice(0, 30)} | ${otherWords.map((g) => g.slice(0, 44)).join(" | ")} | ${afterBoth})`);
+  } finally {
+    await granted.close(); await grantedLate.close();
+    await admin6.unsafe(`DROP OWNED BY smd4446_no_parts`);
+    await admin6.unsafe(`DROP ROLE smd4446_no_parts`);
+  }
+  // Review pass 4: the read waits 200 ms for a lock and no longer, the function's own setting (098's bound). With
+  // ACCESS EXCLUSIVE held on the parts' table by another session, a read is refused with 55P03 and does not wait out
+  // the hold; so is a store's first read, whose catalog questions do not wait on the lock. Each read is raced with
+  // 3 s, so a read with no bound fails this row and cannot hang the suite, and the holder's own wait is capped.
+  await late.close();
+  const holderPool = new SQL({ url: URL_, max: 1 });
+  const held = await holderPool.reserve();
+  const asksFirst = new SqlStore(URL_, { max: 1 });  // it has read nothing: its first read asks the catalog, under the lock
+  let locked: string[] = [], lockedMs = 0;
+  try {
+    await held`BEGIN`;
+    await held`SET LOCAL lock_timeout = '15s'`;
+    await held`LOCK TABLE settled_parts IN ACCESS EXCLUSIVE MODE`;
+    const t0 = performance.now();
+    const pending = [tried(store), tried(asksFirst)];
+    locked = await Promise.all(pending.map((p) => Promise.race([p, Bun.sleep(3000).then(() => "still waiting after 3 s")])));
+    lockedMs = Math.round(performance.now() - t0);
+    await held`ROLLBACK`;
+    await Promise.all(pending);
+  } finally { await held`ROLLBACK`.catch(() => {}); held.release(); await holderPool.close(); }
+  const unlocked = [await tried(store), await tried(asksFirst)];
+  await asksFirst.close();
+  assert(locked.length === 2 && locked.every((l) => l === "failed 55P03: canceling statement due to lock timeout") && lockedMs < 3000 && unlocked.join() === "read 2,read 2",
+    `with ACCESS EXCLUSIVE held on the parts' table a read is refused at the function's lock bound and does not wait out the hold, from a store that had just read and from one whose catalog questions were asked under the lock; the lock gone, both read (${locked.map((l) => l.slice(0, 40)).join(" | ")}; ${lockedMs} ms; ${unlocked.join()})`);
+  // Review pass 5, three rows.
+  // The function is asked for by its name. A later file that widens it the house way, the short form dropped for
+  // one with one more argument and a default, leaves the store's statement answering, so a store that asks first
+  // reads. (Asked for by its exact signature, it was "not on this brain" at every fetch.)
+  const widenedFirst = new SqlStore(URL_, { max: 1 });
+  const rowType = String((await admin6`SELECT pg_get_function_result('settled_parts_on(uuid[], int)'::regprocedure) AS r`)[0].r);
+  let widened = "the widened form was not made";
+  await admin6.unsafe(`ALTER FUNCTION settled_parts_on(uuid[], int) RENAME TO settled_parts_on_short`);
+  try {
+    await admin6.unsafe(`CREATE FUNCTION settled_parts_on(p_ids uuid[], p_per int DEFAULT 3, p_after uuid DEFAULT NULL) RETURNS ${rowType} LANGUAGE sql STABLE AS $f$ SELECT * FROM settled_parts_on_short(p_ids, p_per) $f$`);
+    try { widened = await tried(widenedFirst); } finally { await admin6.unsafe(`DROP FUNCTION settled_parts_on(uuid[], int, uuid)`); }
+  } finally { await admin6.unsafe(`ALTER FUNCTION settled_parts_on_short(uuid[], int) RENAME TO settled_parts_on`); }
+  await widenedFirst.close();
+  assert(/^TABLE\(holder_id uuid, /.test(rowType) && widened === "read 2",
+    `a brain whose later file widened the read, the two-argument form dropped for one with a third, defaulted argument: a store that asks the catalog first reads, the function asked for by its name (${widened.slice(0, 90)})`);
+  // …and by a name the search path reaches. A function of the name in a schema off the path is not this read: with
+  // the brain's own taken away, a store that asks first is ruled out, and sends no statement to fail.
+  const offPathFirst = new SqlStore(URL_, { max: 1 });
+  let offPath = "the namesake was not made";
+  await admin6.unsafe(`CREATE SCHEMA IF NOT EXISTS off_path_10c`);
+  await admin6.unsafe(`CREATE FUNCTION off_path_10c.settled_parts_on() RETURNS int LANGUAGE sql AS 'SELECT 1'`);
+  try {
+    await admin6.unsafe(`ALTER FUNCTION settled_parts_on(uuid[], int) RENAME TO settled_parts_on_short`);
+    try { offPath = await tried(offPathFirst); } finally { await admin6.unsafe(`ALTER FUNCTION settled_parts_on_short(uuid[], int) RENAME TO settled_parts_on`); }
+  } finally {
+    await admin6.unsafe(`DROP FUNCTION off_path_10c.settled_parts_on()`);
+    await admin6.unsafe(`DROP SCHEMA off_path_10c`);
+  }
+  await offPathFirst.close();
+  assert(offPath.startsWith("ruled out no_function: no settled_parts_on is on this brain: "),
+    `a function of the read's name in a schema the search path does not reach is not the read: with the brain's own gone, a store that asks first is ruled out by the catalog (${offPath.slice(0, 70)})`);
+  // A table gone from under the function is no missing grant: the catalog's question answers that the read can be
+  // made, and the statement's own failure says what is wrong, as any other fault's. (No row held that sentence: with
+  // a missing table read as a missing grant, every row passed.)
+  const tableFirst = new SqlStore(URL_, { max: 1 });
+  let askedOfCatalog: string | null = "not asked", tableGone = "";
+  await admin6.unsafe(`ALTER TABLE settled_parts RENAME TO settled_parts_away_10c`);
+  try { askedOfCatalog = await partsUnreadNow(admin6); tableGone = await tried(tableFirst); } finally { await admin6.unsafe(`ALTER TABLE settled_parts_away_10c RENAME TO settled_parts`); }
+  await tableFirst.close();
+  assert(askedOfCatalog === null && /^failed 42P01: relation "settled_parts" does not exist/.test(tableGone),
+    `with the parts' table gone from under the function the catalog's question does not call it a missing grant, and a store that asks first sends its statement, whose failure names the table (${String(askedOfCatalog)} | ${tableGone.slice(0, 70)})`);
+  // What a store remembered outlasts a failure that is not one of the catalog's two. A store that had just read is
+  // refused under a lock (55P03); the function is then taken away, still under the lock. Its next read sends the
+  // statement, with no catalog question before it, and gets Postgres's own refusal for the function: it still held
+  // "readable". (It forgot at every failure, so that read asked the catalog first and was ruled out there.) That
+  // refusal is one of the two, so the read after it asks again.
+  const kept = new SqlStore(URL_, { max: 1 });
+  const keptRead = await tried(kept);
+  const keptPool = new SQL({ url: URL_, max: 1 });
+  const keptHeld = await keptPool.reserve();
+  let underLock = "", afterLock = "";
+  try {
+    await keptHeld`BEGIN`;
+    await keptHeld`SET LOCAL lock_timeout = '15s'`;
+    await keptHeld`LOCK TABLE settled_parts IN ACCESS EXCLUSIVE MODE`;
+    underLock = await Promise.race([tried(kept), Bun.sleep(3000).then(() => "still waiting after 3 s")]);
+    await admin6.unsafe(`ALTER FUNCTION settled_parts_on(uuid[], int) RENAME TO settled_parts_on_away`);
+    try { afterLock = await Promise.race([tried(kept), Bun.sleep(3000).then(() => "still waiting after 3 s")]); }
+    finally { await admin6.unsafe(`ALTER FUNCTION settled_parts_on_away(uuid[], int) RENAME TO settled_parts_on`); }
+    await keptHeld`ROLLBACK`;
+  } finally { await keptHeld`ROLLBACK`.catch(() => {}); keptHeld.release(); await keptPool.close(); }
+  const keptAgain = await tried(kept);
+  await kept.close();
+  assert(keptRead === "read 2" && underLock === "failed 55P03: canceling statement due to lock timeout" && /^failed 42883: .*settled_parts_on\(.*\) does not exist/.test(afterLock) && keptAgain === "read 2",
+    `a lock's refusal leaves what a store remembered: its next read sends the statement and gets Postgres's refusal for a function taken away meanwhile, where a store that had forgotten would have been ruled out by the catalog; after that refusal it asks again, and reads (${keptRead} | ${underLock.slice(0, 22)} | ${afterLock.slice(0, 22)} | ${keptAgain})`);
+  // Review pass 7, two rows. What a kept failure costs, and its bound. Since pass 6 the same failure does not ask
+  // the catalog again, so where the cause changes under the same code and words the statement is still sent, though
+  // the catalog could name the cause by now. The review made that state with no race: the read's function taken
+  // away beside a function of its name with other arguments, where the catalog's question finds the name and
+  // answers "readable" and the statement fails 42883 as for no function at all; then the namesake dropped too.
+  // First, a failure is kept only until a read answers. Refused twice beside the namesake, the store keeps what it
+  // remembers; the read's function back, it reads; both gone, it is refused in the words it had kept, and that is a
+  // new failure now: its next read asks the catalog and is ruled out, with no minute to wait. (With the kept
+  // failure left standing through the read that answered, the read after that refusal sent the statement instead
+  // of asking, and the three sections asked passed: the review's mutant.)
+  // Then the bound. Refused twice beside the namesake again, the store goes on sending the statement once the
+  // namesake is dropped, where a store that asks first is ruled out. A minute after the catalog's last answer it
+  // asks, and is ruled out too: the clock is moved under the store, not waited on. (A memory that never ran out
+  // passed the sections asked of it, in round 6 and in this one.)
+  const minuteStore = new SqlStore(URL_, { max: 1 });
+  const minuteRead = await tried(minuteStore);
+  let readAway = false;
+  const takeAway = async () => { await admin6.unsafe(`ALTER FUNCTION settled_parts_on(uuid[], int) RENAME TO settled_parts_on_away`); readAway = true; };
+  const putBack = async () => { await admin6.unsafe(`ALTER FUNCTION settled_parts_on_away(uuid[], int) RENAME TO settled_parts_on`); readAway = false; };
+  const makeNamesake = () => admin6.unsafe(`CREATE FUNCTION settled_parts_on(p_ids uuid[], p_per int, p_after uuid) RETURNS int LANGUAGE sql AS 'SELECT 1'`);
+  const dropNamesake = () => admin6.unsafe(`DROP FUNCTION IF EXISTS settled_parts_on(uuid[], int, uuid)`);
+  let beside: string[] = [], mended = "", returned: string[] = [], besideAgain: string[] = [], within = "", asksFirstThere = "", minuteOn = "";
+  const realNow = Date.now;
+  try {
+    await takeAway(); await makeNamesake();
+    beside = [await tried(minuteStore), await tried(minuteStore)];
+    await putBack();
+    mended = await tried(minuteStore);
+    await takeAway(); await dropNamesake();
+    returned = [await tried(minuteStore), await tried(minuteStore)];
+    await makeNamesake();
+    besideAgain = [await tried(minuteStore), await tried(minuteStore)];
+    await dropNamesake();
+    const asker = new SqlStore(URL_, { max: 1 });
+    try { within = await tried(minuteStore); asksFirstThere = await tried(asker); } finally { await asker.close(); }
+    Date.now = () => realNow() + 61_000;
+    try { minuteOn = await tried(minuteStore); } finally { Date.now = realNow; }
+  } finally {
+    Date.now = realNow;
+    await dropNamesake();
+    if (readAway) await putBack();
+  }
+  const minuteBack = await tried(minuteStore);
+  await minuteStore.close();
+  const NOT_THERE = /^failed 42883: .*settled_parts_on\(.*\) does not exist/, RULED_OUT = "ruled out no_function: ";
+  assert(minuteRead === "read 2" && NOT_THERE.test(beside[0] ?? "") && beside[1] === beside[0] && mended === "read 2" && returned[0] === beside[0] && (returned[1] ?? "").startsWith(RULED_OUT),
+    `a failure is kept only until a read answers: beside a function of the read's name with other arguments a store that had read is refused twice in the same words and keeps what it remembers; the read's own function back, it reads; that and the namesake both gone, it is refused in those words once more, a new failure now, so its next read asks the catalog and is ruled out (${minuteRead} | ${beside.map((g) => g.slice(0, 22)).join(" | ")} | ${mended} | ${returned.map((g) => g.slice(0, 22)).join(" | ")})`);
+  assert(NOT_THERE.test(besideAgain[0] ?? "") && besideAgain[1] === besideAgain[0] && within === besideAgain[0] && asksFirstThere.startsWith(RULED_OUT) && minuteOn.startsWith(RULED_OUT) && minuteBack === "read 2",
+    `the minute bounds what a kept failure costs: refused twice beside the namesake, a store goes on sending the statement once the namesake is dropped too, where a store that asks first is ruled out by the catalog; a minute on by the clock it reads it asks, and is ruled out; the function back, it reads (${besideAgain.map((g) => g.slice(0, 22)).join(" | ")} | ${within.slice(0, 22)} | ${asksFirstThere.slice(0, 22)} | ${minuteOn.slice(0, 22)} | ${minuteBack})`);
+  // Review pass 2: the other thought's first words are cut at the length the reads title a thought from, the store's
+  // THREAD_HEAD_CHARS. The function's cut is its own literal, which nothing tied to the constant: this row holds the
+  // two together, on a thought longer than the cut.
+  const LONG = `on: a long other thought. ${"word ".repeat(140)}end`;
+  const gate = await store.captureThought({ content: "on: the gate is shut", payload: { metadata: {} }, embedding: unit(10) });
+  const long = await store.captureThought({ content: LONG, payload: { metadata: {} }, embedding: unit(11) });
+  const gatePart = String(((await admin6`SELECT record_settled_part(${gate.id}::uuid, ${long.id}::uuid, 'older', 'the gate is shut', 'a long other thought', 'updates', 'a store row', ${KEY},
+      (SELECT content_fingerprint_of(content) FROM thoughts WHERE id = ${gate.id}::uuid), (SELECT content_fingerprint_of(content) FROM thoughts WHERE id = ${long.id}::uuid), '{"deterministic": false, "model": "stub"}'::jsonb) AS r`)[0].r as { id: string }).id);
+  await accept(gatePart);
+  const head = (await partsOf(store, [gate.id], 5))[gate.id]?.parts[0]?.other.head;
+  assert(LONG.length > THREAD_HEAD_CHARS && head === LONG.slice(0, THREAD_HEAD_CHARS),
+    `the other thought's first words are cut at THREAD_HEAD_CHARS, the length the relation and thread reads title a thought from (${head?.length} of ${LONG.length}; ${THREAD_HEAD_CHARS})`);
+  await admin6`DELETE FROM thoughts WHERE id IN (${older.id}::uuid, ${newer.id}::uuid, ${bare.id}::uuid, ${gate.id}::uuid, ${long.id}::uuid)`;
+  await admin6.close();
+} catch (e) {
+  assert(false, `[10c] ran to its end (it threw: ${String((e as Error)?.message ?? e).slice(0, 200)})`);
+}
+
 console.log("\n[11] logActions: the one writer of action rows — a batch in one statement, an absent agent as SQL NULL, a malformed agent or target refused loudly by column (migration 034, SMD-1719)");
 {
   const admin6 = new SQL({ url: URL_, max: 1 });
@@ -1936,6 +2330,369 @@ console.log("\n[20b] unreleasedClaimsOn reads one page's tickets at once (SMD-35
   for (const m of made.slice(0, 3)) await store.releaseClaim({ id: String(m.claim?.id), token: String(m.token), reason: "done", actor });
 }
 
+console.log("\n[20c] A claim's waiting state through the store (SMD-4596 PR 2, migration 158): setClaimWaiting calls 158's writer with the token bound, its three outcomes and its raise read; listClaims and unreleasedClaimsOn carry each claim's state, read in their one statement; on a brain before 158, or under a role without SELECT on work_claim_waits, both still answer, every state null, and the listing says why, from a store that had just read the state and from one that asks the catalog first, on an empty page too; fixed, the state is read again at the next read; a schema named for the login role hides no reader");
+{
+  const actor = { name: "smd-4596-store", via: "test" } as never;
+  const week = await store.claimWork({ issue: "SMD-9341", piece: "PR 2", leaseSeconds: 604800, actor });
+  const short = await store.claimWork({ issue: "SMD-9341", piece: "PR 1", actor });
+  const [weekId, weekToken, shortId] = [String(week.claim?.id), String(week.token), String(short.claim?.id)];
+  const list = () => store.listClaims({ issue: "SMD-9341" });
+  const fresh = await list();
+  const of = (page: Awaited<ReturnType<typeof list>>, id: string) => page.claims.find((c) => c.id === id)?.waiting;
+  assert(week.outcome === "claimed" && short.outcome === "claimed" && !("waiting" in (week.claim ?? {})) && fresh.waitingUnread === null && fresh.claims.length === 2
+      && JSON.stringify(of(fresh, weekId)) === JSON.stringify({ state: "maintainer", source: "lease", since: null, by: null, byKind: null, note: null, behind: null, under: null })
+      && of(fresh, shortId)?.source === "unknown" && of(fresh, shortId)?.state === null,
+    `with no stamp, the listing reads a week's lease as waiting on the maintainer, from the lease, and a four-hour one as unknown; claim_work's own answer carries no waiting (${JSON.stringify([of(fresh, weekId), of(fresh, shortId)])})`);
+
+  const note = 'please review: "ready"';
+  const stamped = await store.setClaimWaiting({ id: weekId, state: "maintainer", token: weekToken, behindPiece: "pr  1", note, actor });
+  const again = await store.setClaimWaiting({ id: weekId, state: "maintainer", token: weekToken, behindPiece: "pr 1", note, actor });
+  const wrong = await store.setClaimWaiting({ id: weekId, state: "work", token: "wc_" + "0".repeat(64), actor });
+  const noOp = await store.setClaimWaiting({ id: weekId, state: "parked", actor });
+  const none = await store.setClaimWaiting({ id: "00000000-0000-4000-8000-000000009341", state: "work", token: weekToken, actor });
+  const w = stamped.claim?.waiting;
+  assert(stamped.outcome === "stamped" && w?.state === "maintainer" && w.source === "stamp" && w.by === "smd-4596-store" && w.note === note && JSON.stringify(w.behind) === '{"ticket":"SMD-9341","piece":"pr 1"}'
+      && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(String(w.since)) && again.outcome === "unchanged" && again.claim?.waiting?.since === w.since
+      && wrong.outcome === "refused" && wrong.code === "CLAIM_NOT_YOURS" && wrong.claim?.id === weekId
+      && noOp.outcome === "refused" && noOp.code === "NOT_OPERATOR" && noOp.kind === null && none.outcome === "refused" && none.code === "CLAIM_NOT_FOUND" && none.claim === null
+      && !JSON.stringify([stamped, again, wrong, noOp, none]).includes("wc_"),
+    `setClaimWaiting: stamped with the note and the piece it waits behind as 158 cleaned it, unchanged the second time; a wrong token CLAIM_NOT_YOURS, a park by a key named by its name alone NOT_OPERATOR, no claim CLAIM_NOT_FOUND; no token in any answer (${JSON.stringify(w)})`);
+  // Migration 161 (SMD-4716): the kind is the database's answer's own field. An agent key named by its agent id reads
+  // "agent"; the same stamp with its piece in another case is unchanged, the row keeping the first spelling.
+  const kindSql = new SQL({ url: URL_, max: 1 });
+  try {
+    const resolved = await store.resolveAgent({ keyHash: "c7".repeat(32), label: "smd-4716-agent", scope: "write" });
+    await kindSql`SELECT set_agent_kind('smd-4716-agent', 'agent')`;
+    const byAgent = await store.setClaimWaiting({ id: weekId, state: "parked", actor: { name: "smd-4716-agent", agentId: resolved.ok ? resolved.agentId : "", via: "test" } as never });
+    const cased = await store.setClaimWaiting({ id: weekId, state: "maintainer", token: weekToken, behindPiece: "PR 1", note, actor });
+    const rows = (await kindSql`SELECT behind_piece FROM work_claim_waits WHERE claim_id = ${weekId}::uuid`) as { behind_piece: string | null }[];
+    assert(resolved.ok && byAgent.outcome === "refused" && byAgent.code === "NOT_OPERATOR" && byAgent.kind === "agent",
+      `a park by an agent key named by its agent id is NOT_OPERATOR with kind "agent", read from the database's answer (${JSON.stringify([byAgent.code, byAgent.kind])})`);
+    assert(cased.outcome === "unchanged" && cased.claim?.waiting?.behind?.piece === "pr 1" && rows.length === 1 && rows[0].behind_piece === "pr 1",
+      `the same stamp with its piece as "PR 1" after "pr 1" is unchanged, one stamp, the first spelling kept (${cased.outcome}; ${JSON.stringify(rows)})`);
+  } finally { await kindSql.close(); }
+  const raises: string[] = [];
+  for (const o of [{ state: "work" as const, behindPiece: "PR 1" }, { state: "maintainer" as const, behindPiece: "PR 2" }, { state: "maintainer" as const, behindIssue: "not a key" }, { state: "maintainer" as const, note: "n".repeat(501) }, { state: "maintainer" as const, behindPiece: " " }]) {
+    try { await store.setClaimWaiting({ id: weekId, token: weekToken, actor, ...o }); raises.push("answered"); } catch (e) { raises.push(e instanceof ClaimRefused ? `${e.kind}:${e.problem}` : `fault: ${(e as Error).message}`); }
+  }
+  assert(JSON.stringify(raises) === '["argument:behind","argument:behind","argument:ticket","argument:note","argument:behind"]',
+    `158's raises (22023) as ClaimRefused, each by its rule: something to wait behind on a work stamp, its own work, a ticket that is no key, a note past 500, a blank piece (${JSON.stringify(raises)})`);
+
+  const after = await list();
+  const label = await store.unreleasedClaimsOn(["SMD-9341"], 100);
+  assert(of(after, weekId)?.source === "stamp" && of(after, weekId)?.note === note && after.claims.find((c) => c.id === weekId)?.renewals === 0 && after.claims.find((c) => c.id === weekId)?.expiresAt === week.claim?.expiresAt
+      && label.length === 2 && label.find((c) => c.id === weekId)?.waiting?.source === "stamp" && label.find((c) => c.id === shortId)?.waiting?.source === "unknown",
+    `the listing and the label's read carry the stamp; a stamp is no renewal: the count and the lease are as claimed (${JSON.stringify([of(after, weekId)?.source, after.claims.find((c) => c.id === weekId)?.renewals, label.map((c) => c.waiting?.source)])})`);
+
+  const admin = new SQL({ url: URL_, max: 1 });
+  try {
+    // A server newer than its brain: 158's reader is renamed away, then back. Two stores of this section's own:
+    // `mine` read the state while the reader stood, and so remembers that it can; `late` first asks with the reader gone.
+    const mine = new SqlStore(URL_, { max: 1 }), late = new SqlStore(URL_, { max: 1 });
+    const tried = async <T>(f: () => Promise<T>): Promise<T | string> => { try { return await f(); } catch (e) { return `threw: ${String((e as { errno?: unknown }).errno ?? "")} ${(e as Error).message.slice(0, 80)}`; } };
+    try {
+      const stood = await mine.listClaims({ issue: "SMD-9341" });
+      await admin`ALTER FUNCTION ob1_work_claim_waiting(work_claims, timestamptz) RENAME TO ob1_work_claim_waiting_away`;
+      let behind: Awaited<ReturnType<typeof list>> | string, behindLabel: Awaited<ReturnType<typeof store.unreleasedClaimsOn>> | string, empty: Awaited<ReturnType<typeof list>> | string, first: Awaited<ReturnType<typeof list>> | string;
+      try {
+        behind = await tried(() => mine.listClaims({ issue: "SMD-9341" })); behindLabel = await tried(() => mine.unreleasedClaimsOn(["SMD-9341"], 100));
+        empty = await tried(() => late.listClaims({ issue: "SMD-9342" })); first = await tried(() => late.listClaims({ issue: "SMD-9341" }));
+      } finally { await admin`ALTER FUNCTION ob1_work_claim_waiting_away(work_claims, timestamptz) RENAME TO ob1_work_claim_waiting`; }
+      assert(stood.waitingUnread === null && typeof behind !== "string" && behind.waitingUnread === "before_158" && behind.claims.length === 2 && behind.claims.every((c) => "waiting" in c && c.waiting === null) && behind.claims.find((c) => c.id === weekId)?.renewals === 0
+          && typeof behindLabel !== "string" && behindLabel.length === 2 && behindLabel.every((c) => c.waiting === null),
+        `on a brain before 158 the listing and the label's read still answer, every state null and the listing saying before_158, from a store that had read the state a moment before (${typeof behind === "string" ? behind : JSON.stringify([behind.waitingUnread, behind.claims.map((c) => c.waiting)])} | ${typeof behindLabel === "string" ? behindLabel : behindLabel.length})`);
+      assert(typeof first !== "string" && first.waitingUnread === "before_158" && first.claims.length === 2 && typeof empty !== "string" && empty.waitingUnread === "before_158" && empty.claims.length === 0,
+        `…and from a store that asks the catalog first, on a page with no claim too (${typeof first === "string" ? first : first.waitingUnread} | ${typeof empty === "string" ? empty : empty.waitingUnread})`);
+      // With the reader back, both stores read the state at their next read: "unreadable" is never remembered.
+      const back = await mine.listClaims({ issue: "SMD-9341" }), backLate = await late.listClaims({ issue: "SMD-9341" });
+      assert(back.waitingUnread === null && of(back, weekId)?.source === "stamp" && backLate.waitingUnread === null && of(backLate, weekId)?.source === "stamp",
+        `…and with the reader back the same stores read the state again at once (${JSON.stringify([back.waitingUnread, of(back, weekId)?.source, backLate.waitingUnread])})`);
+    } finally {
+      await mine.close(); await late.close();
+    }
+
+    // A schema named for the login role stands first on the default search path ("$user", public), and current_schema()
+    // is then it, not public. The reader is found as the statement finds it, along the path: the state is read.
+    const me = String((await admin`SELECT current_user AS u`)[0].u);
+    await admin.unsafe(`CREATE SCHEMA IF NOT EXISTS "${me}"`);
+    const pathed = new SqlStore(URL_, { max: 1 });
+    try {
+      const first = String((await admin`SELECT current_schema() AS s`)[0].s);
+      const page = await pathed.listClaims({ issue: "SMD-9341" });
+      assert(first === me && page.waitingUnread === null && of(page, weekId)?.source === "stamp",
+        `with a schema named for the login role first on the path, the reader in public is still found and the state read (current_schema ${first}; ${JSON.stringify([page.waitingUnread, of(page, weekId)?.source])})`);
+    } finally {
+      await pathed.close();
+      await admin.unsafe(`DROP SCHEMA "${me}"`);
+    }
+
+    // A role holding the claims group's older grants alone (158's header, WHO READS): work_claims, not work_claim_waits.
+    const { grantStatements } = await import("../db/grants.mjs");
+    await admin.unsafe(`DROP ROLE IF EXISTS smd4596_older_grants`);
+    await admin.unsafe(`CREATE ROLE smd4596_older_grants LOGIN PASSWORD 'older'`);
+    await admin.unsafe(`GRANT USAGE ON SCHEMA public TO smd4596_older_grants`);
+    for (const st of grantStatements("smd4596_older_grants", { groups: ["capture", "server", "claims"] })) await admin.unsafe(st);
+    const olderUrl = URL_.replace(/\/\/[^@]*@/, "//smd4596_older_grants:older@");
+    const older = new SqlStore(olderUrl, { max: 1 }), olderLate = new SqlStore(olderUrl, { max: 1 });
+    try {
+      // Granted at first: `older` reads the state, and remembers that it can. Then the grant goes.
+      const granted = await older.listClaims({ issue: "SMD-9341" });
+      await admin.unsafe(`REVOKE ALL ON work_claim_waits FROM smd4596_older_grants`);
+      const page = await tried(() => older.listClaims({ issue: "SMD-9341" }));
+      const labelled = await tried(() => older.unreleasedClaimsOn(["SMD-9341"], 100));
+      const empty = await tried(() => olderLate.listClaims({ issue: "SMD-9342" })), first = await tried(() => olderLate.listClaims({ issue: "SMD-9341" }));
+      let stampErr = "";
+      try { await older.setClaimWaiting({ id: weekId, state: "work", token: weekToken, actor }); } catch (e) { stampErr = `${String((e as { errno?: unknown }).errno)} ${(e as Error).message}`; }
+      const { setClaimWaitingHint } = await import("./render.ts");
+      assert(granted.waitingUnread === null && typeof page !== "string" && page.waitingUnread === "ungranted" && page.claims.length === 2 && page.claims.every((c) => c.waiting === null)
+          && typeof labelled !== "string" && labelled.length === 2 && labelled.every((c) => c.waiting === null)
+          && /^42501 permission denied for table work_claim_waits/.test(stampErr) && /migrate\.ts --grant/.test(setClaimWaitingHint(stampErr)),
+        `a role whose grant on work_claim_waits is gone lists and labels the claims, every state null and the listing saying ungranted, from a store that had read the state a moment before; its stamp is a fault naming the table, which the hint answers with migrate.ts --grant (${typeof page === "string" ? page : JSON.stringify([page.waitingUnread, page.claims.length])} | ${typeof labelled === "string" ? labelled : labelled.length} | ${stampErr.slice(0, 60)})`);
+      assert(typeof first !== "string" && first.waitingUnread === "ungranted" && first.claims.length === 2 && typeof empty !== "string" && empty.waitingUnread === "ungranted" && empty.claims.length === 0,
+        `…and from a store that asks the catalog first, and on a page with no claim, where no row would have met the table (${typeof first === "string" ? first : first.waitingUnread} | ${typeof empty === "string" ? empty : empty.waitingUnread})`);
+      // The grant given again, as migrate.ts --grant gives it: read at the next read, with no restart.
+      await admin.unsafe(`GRANT SELECT, INSERT ON work_claim_waits TO smd4596_older_grants`);
+      const back = await older.listClaims({ issue: "SMD-9341" }), backLate = await olderLate.listClaims({ issue: "SMD-9341" });
+      assert(back.waitingUnread === null && of(back, weekId)?.source === "stamp" && backLate.waitingUnread === null && of(backLate, weekId)?.source === "stamp",
+        `with the grant given again, the same stores read the state at their next read (${JSON.stringify([back.waitingUnread, of(back, weekId)?.source, backLate.waitingUnread])})`);
+    } finally {
+      await older.close(); await olderLate.close();
+      await admin.unsafe(`DROP OWNED BY smd4596_older_grants`);
+      await admin.unsafe(`DROP ROLE smd4596_older_grants`);
+    }
+  } finally {
+    await admin.close();
+  }
+  // Released after, so no later section meets them.
+  await store.releaseClaim({ id: weekId, token: weekToken, reason: "done", actor });
+  await store.releaseClaim({ id: shortId, token: String(short.token), reason: "done", actor });
+}
+
+console.log("\n[20d] The review list through the store (SMD-4596 PR 3, migration 159): reviewList calls 159's read by name, the rise age left to the database when the call gives none and 0 passed as 0; a claim stamped waiting ranked before one read from its week's lease, which carries no wait and never rises; one of unknown state unranked; one in work counted; the call's weights read and a bad one raised as 122 raises it; a brain before 159 and a role without the claims each a fault that says which");
+{
+  const { SQL } = await import("bun");
+  const { reviewListHint } = await import("./render.ts");
+  const actor = { name: "smd-4596-list", via: "test" } as never;
+  const MINE = ["SMD-9351", "SMD-9352", "SMD-9353", "SMD-9354"];
+  const before = await store.reviewList({ limit: 100 });
+  const stampedC = await store.claimWork({ issue: "SMD-9351", piece: "PR 3", leaseSeconds: 604800, actor, place: { worktree: "wt-9351", branch: "me/smd-9351-pr3", session: "s-9351" } });
+  const leaseC = await store.claimWork({ issue: "SMD-9352", leaseSeconds: 604800, actor });
+  const unknownC = await store.claimWork({ issue: "SMD-9353", actor });
+  const workC = await store.claimWork({ issue: "SMD-9354", actor });
+  const note = 'the word to merge: "ready"';
+  await store.setClaimWaiting({ id: String(stampedC.claim?.id), state: "maintainer", token: String(stampedC.token), note, actor });
+  await store.setClaimWaiting({ id: String(workC.claim?.id), state: "work", token: String(workC.token), actor });
+  type L = Awaited<ReturnType<typeof store.reviewList>>;
+  const mine = (l: L) => l.items.filter((i) => MINE.includes(i.issue));
+  const said = (l: L) => mine(l).map((i) => `${i.rank === null ? "-" : "#"}${i.issue}:${i.waiting.source}${i.risen ? "^" : ""}`).join(" ");
+  // A throw read as an answer named for it.
+  const tried = async <T>(f: () => Promise<T>): Promise<T | string> => { try { return await f(); } catch (e) { return `threw: ${String((e as { errno?: unknown }).errno ?? "")} ${(e as Error).message.slice(0, 160)}`; } };
+  try {
+    const l = await store.reviewList({ limit: 100 });
+    const [s, le, u] = [mine(l).find((i) => i.issue === "SMD-9351"), mine(l).find((i) => i.issue === "SMD-9352"), mine(l).find((i) => i.issue === "SMD-9353")];
+    assert(said(l) === "#SMD-9351:stamp #SMD-9352:lease -SMD-9353:unknown" && l.ranked === before.ranked + 2 && l.unknown === before.unknown + 1 && l.total === before.total + 3
+        && l.leftOut.inWork === before.leftOut.inWork + 1 && l.leftOut.parked === before.leftOut.parked && (s?.rank ?? 0) < (le?.rank ?? 0) && l.riseHours === 24,
+      `the store lists the claim stamped waiting before the one read from its week's lease, the one of unknown state unranked after them, and counts the one in work; no rise age given, the database's 24 hours stand (${said(l)}; ranked +${l.ranked - before.ranked}, unknown +${l.unknown - before.unknown}, in work +${l.leftOut.inWork - before.leftOut.inWork}; ${l.riseHours})`);
+    assert(s?.id === stampedC.claim?.id && s?.piece === "PR 3" && s?.holder === "smd-4596-list" && s?.waiting.note === note && s?.waiting.state === "maintainer" && typeof s?.waitedSeconds === "number" && s.waitedSeconds >= 0 && s.waitedSeconds < 600
+        && s.level === 2 && s.levelTerm.term === "unknown" && s.effective === 2 && s.gates === null && s.behind === null && s.queued === 0 && s.size === null && /^\d{4}-\d\d-\d\dT/.test(s.claimedAt) && Date.parse(s.expiresAt) > Date.parse(s.claimedAt),
+      `a row is read into the contract's names: the claim, its state with the note as data, its wait in seconds, its ticket's level and the term that gave it (${JSON.stringify(s).slice(0, 220)})`);
+    assert(le?.waiting.source === "lease" && le.waiting.since === null && le.waitedSeconds === null && le.risen === false && u?.rank === null && u.waiting.state === null && u.waitedSeconds === null,
+      `the claim read from its lease is never a stamp: it carries no wait and is not risen; the one of unknown state has no rank (${JSON.stringify([le?.waiting.source, le?.waitedSeconds, le?.risen, u?.rank])})`);
+    // Each row's place (SMD-5193 PR 3): read beside 159's rows by claim id, null for a claim that recorded none.
+    assert(s?.worktree === "wt-9351" && s?.branch === "me/smd-9351-pr3" && s?.session === "s-9351" && le?.worktree === null && le?.branch === null && le?.session === null && u?.worktree === null,
+      `a row carries its claim's place as the claim recorded it, and null where it recorded none (${JSON.stringify([s?.worktree, s?.branch, s?.session, le?.worktree, u?.worktree])})`);
+    // The rise age: 0 reaches the database as 0 and rises the stamped row alone; a clock a day on rises it under the default.
+    const zero = await store.reviewList({ limit: 100, riseHours: 0 }), later = await store.reviewList({ limit: 100, now: new Date(Date.now() + 25 * 3_600_000).toISOString() });
+    const far = await store.reviewList({ limit: 100, riseHours: 8760, now: new Date(Date.now() + 25 * 3_600_000).toISOString() });
+    assert(said(zero) === "#SMD-9351:stamp^ #SMD-9352:lease -SMD-9353:unknown" && zero.riseHours === 0 && /^#SMD-9351:stamp\^ #SMD-9352:lease/.test(said(later)) && later.riseHours === 24
+        && /^#SMD-9351:stamp #SMD-9352:lease/.test(said(far)) && far.riseHours === 8760,
+      `a rise age of 0 rises the stamped row and never the lease-read one; under the default a clock 25 hours on rises it, and a rise age of a year does not (0: ${said(zero)}; +25 h: ${said(later)}; a year: ${said(far)})`);
+    // The limit, applied after the order: the counts are the whole list's.
+    const one = await store.reviewList({ limit: 1 });
+    assert(one.items.length === 1 && one.total === l.total && one.ranked === l.ranked && one.items[0].id === l.items[0].id, `a limit of 1 shows the first row of the same order, the counts unchanged (${one.items.length} of ${one.total})`);
+    // The weights: read as the agenda's, and 122's raise passed on for the core to answer.
+    const weighed = await store.reviewList({ limit: 100, weights: { unknown: 4 } });
+    const badWeight = await tried(() => store.reviewList({ limit: 100, weights: { nope: 1 } as never }));
+    assert(mine(weighed).every((i) => i.level === 4 && i.levelTerm.value === 4) && typeof badWeight === "string" && /^threw: 22023 not a weight: nope/.test(badWeight),
+      `the call's weights reach 122: unknown at 4 counts each unheld ticket 4, and a name that is no weight is raised 22023 in its words (${mine(weighed).map((i) => i.level).join(",")}; ${String(badWeight).slice(0, 50)})`);
+
+    const admin = new SQL({ url: URL_, max: 1 });
+    try {
+      // A brain before 159: the function is not there. A fault, 42883, and the hint names the migration.
+      await admin`ALTER FUNCTION review_list(int, numeric, jsonb, timestamptz) RENAME TO review_list_away`;
+      let gone: L | string;
+      try { gone = await tried(() => store.reviewList({ limit: 20 })); }
+      finally { await admin`ALTER FUNCTION review_list_away(int, numeric, jsonb, timestamptz) RENAME TO review_list`; }
+      assert(typeof gone === "string" && /^threw: 42883 /.test(gone) && reviewListHint(gone) === " — migration 159 (db/migrations/159_review_list.sql) is not applied" && (await store.reviewList({ limit: 1 })).total === l.total,
+        `on a brain before 159 the read is a fault, 42883, which the hint answers with the migration; put back, it reads again (${String(gone).slice(0, 90)})`);
+
+      // The server's groups with the claims group: the list answers. Without SELECT on work_claim_waits, then on work_claims: a fault naming the table and the fix.
+      const { grantStatements } = await import("../db/grants.mjs");
+      await admin.unsafe(`DROP ROLE IF EXISTS smd4596_list_role`);
+      await admin.unsafe(`CREATE ROLE smd4596_list_role LOGIN PASSWORD 'lister'`);
+      await admin.unsafe(`GRANT USAGE ON SCHEMA public TO smd4596_list_role`);
+      for (const st of grantStatements("smd4596_list_role", { groups: ["capture", "server", "claims", "priority"] })) await admin.unsafe(st);
+      const { SqlStore } = await import("./store-sql.ts");
+      const role = new SqlStore(URL_!.replace(/\/\/[^@]*@/, "//smd4596_list_role:lister@"), { max: 1 });
+      try {
+        const granted = await tried(() => role.reviewList({ limit: 100 }));
+        await admin.unsafe(`REVOKE ALL ON work_claim_waits FROM smd4596_list_role`);
+        const noWaits = await tried(() => role.reviewList({ limit: 100 }));
+        await admin.unsafe(`REVOKE ALL ON work_claims FROM smd4596_list_role`);
+        const noClaims = await tried(() => role.reviewList({ limit: 100 }));
+        assert(typeof granted !== "string" && said(granted) === said(l) && granted.total === l.total,
+          `a role holding the capture, server, claims and priority groups reads the list as the owner does (${typeof granted === "string" ? granted : said(granted)})`);
+        assert(noWaits === "threw: 42501 review_list reads work_claim_waits, which this role may not: it needs the claims group (migrate.ts --grant gives it)"
+            && noClaims === "threw: 42501 review_list reads work_claims and work_claim_waits, which this role may not: it needs the claims group (migrate.ts --grant gives it)",
+          `a role that may not read the claims is a fault, 42501, naming each table and the fix, never an empty list (${String(noWaits).slice(0, 80)} | ${String(noClaims).slice(0, 80)})`);
+      } finally {
+        await role.close();
+        await admin.unsafe(`DROP OWNED BY smd4596_list_role`);
+        await admin.unsafe(`DROP ROLE smd4596_list_role`);
+      }
+    } finally {
+      await admin.close();
+    }
+  } catch (e) {
+    assert(false, `the section ran to its end (it threw: ${(e as Error).message.slice(0, 200)})`);
+  } finally {
+    // Released after, so no later section meets them.
+    for (const c of [stampedC, leaseC, unknownC, workC]) await store.releaseClaim({ id: String(c.claim?.id), token: String(c.token), reason: "done", actor }).catch(() => {});
+  }
+}
+
+console.log("\n[20e] A claim's place through the store (SMD-5193, migration 167): claimWork and renewClaim call 152's functions, then 167's fill where a place is given and the call landed; a new claim records it, and each field a renewal by either path passes replaces the claim's own (the latest wins), a session alone included; a field the fill does not record named with why, the others recorded; a NUL or a lone surrogate made safe, not losing the place; a fill refused between the calls said as the claim changed; no place, no fill; a refusal fills nothing; listClaims carries it; on a brain before 167 the claim stands and the answer says before_167; a fill that fails leaves the claim and its token standing and says not_filled");
+{
+  const actor = { name: "smd-5193-store", via: "test" } as never;
+  const other = { name: "smd-5193-other", via: "test" } as never;
+  const admin = new SQL({ url: URL_, max: 1 });
+  const made: { id: string; token: string }[] = [];
+  const keep = (a: Awaited<ReturnType<typeof store.claimWork>>) => { if (a.claim && a.token) made.push({ id: a.claim.id, token: a.token }); return a; };
+  const place = (c: { worktree: string | null; branch: string | null; session: string | null } | null | undefined) => c ? [c.worktree, c.branch, c.session].join("|") : "no claim";
+  try {
+    const plain = keep(await store.claimWork({ issue: "SMD-9361", actor }));
+    const given = keep(await store.claimWork({ issue: "SMD-9362", actor, place: { worktree: "calm-fox", branch: "smd-9362-x" } }));
+    assert(plain.outcome === "claimed" && place(plain.claim) === "||" && !("placeUnrecorded" in plain)
+        && given.outcome === "claimed" && place(given.claim) === "calm-fox|smd-9362-x|" && !("placeUnrecorded" in given) && typeof given.token === "string",
+      `no place, no fill; a new claim given one records it and keeps its token (${place(plain.claim)} | ${place(given.claim)})`);
+
+    // The latest wins (review pass 3), by renewClaim and by claimWork with the holder's token: each field passed replaces
+    // the claim's own, one left out is kept. A blank field is none given: no fill, nothing said unrecorded.
+    const r1 = await store.renewClaim({ id: given.claim!.id, token: given.token!, actor, place: { worktree: "other-tree", session: "sess-1" } });
+    const r2 = await store.claimWork({ issue: "SMD-9361", token: plain.token!, actor, place: { branch: "smd-9361" } });
+    const moved = await store.claimWork({ issue: "SMD-9362", token: given.token!, actor, place: { worktree: "moved-tree" } });
+    const hook = await store.renewClaim({ id: given.claim!.id, token: given.token!, actor, place: { worktree: "hook-tree", branch: "hook-branch" } });
+    const blank = await store.renewClaim({ id: plain.claim!.id, token: plain.token!, actor, place: { worktree: "", session: "  " } });
+    assert(r1.outcome === "renewed" && place(r1.claim) === "other-tree|smd-9362-x|sess-1" && r2.outcome === "renewed" && place(r2.claim) === "|smd-9361|"
+        && moved.outcome === "renewed" && place(moved.claim) === "moved-tree|smd-9362-x|sess-1" && hook.outcome === "renewed" && place(hook.claim) === "hook-tree|hook-branch|sess-1"
+        && blank.outcome === "renewed" && !("placeUnrecorded" in blank) && place(blank.claim) === "|smd-9361|",
+      `each field a renewal passes replaces the claim's own by either call, one left out kept, and a blank field is none given (${[r1, r2, moved, hook, blank].map((x) => place(x.claim)).join(" | ")})`);
+    // A field the fill does not record is named with why, the others recorded (review pass 3: one past its bound lost all
+    // three, and one of invisible marks alone was inferred from the claim): invisible marks or control characters alone,
+    // and a session past its 100 characters.
+    const unseen = await store.renewClaim({ id: plain.claim!.id, token: plain.token!, actor, place: { worktree: "\u200b\u2060", session: "\u0001" } });
+    const long = await store.renewClaim({ id: plain.claim!.id, token: plain.token!, actor, place: { worktree: "ok-tree", session: "s".repeat(101) } });
+    // A session alone, the worktree passed as it stands (review pass 4: a resumed session in its own worktree).
+    const resumed = await store.renewClaim({ id: given.claim!.id, token: given.token!, actor, place: { worktree: "hook-tree", session: "sess-9" } });
+    // A NUL and a lone surrogate (review pass 4: jsonb refused them, and all three fields were lost at every retry).
+    const odd = await store.renewClaim({ id: plain.claim!.id, token: plain.token!, actor, place: { branch: "a\u0000b", session: "x\uD800y" } });
+    assert(unseen.outcome === "renewed" && unseen.placeUnrecorded === "not_filled" && JSON.stringify(unseen.placeFields) === JSON.stringify({ worktree: "empty", session: "empty" }) && place(unseen.claim) === "|smd-9361|"
+        && long.outcome === "renewed" && long.placeUnrecorded === "not_filled" && JSON.stringify(long.placeFields) === JSON.stringify({ session: "past_bound" }) && place(long.claim) === "ok-tree|smd-9361|",
+      `a field cleaned to nothing or past its bound is named with why, the others recorded, and the claim renewed (${JSON.stringify([unseen.placeFields, long.placeFields, place(long.claim)])})`);
+    assert(resumed.outcome === "renewed" && !("placeUnrecorded" in resumed) && place(resumed.claim) === "hook-tree|hook-branch|sess-9"
+        && odd.outcome === "renewed" && !("placeUnrecorded" in odd) && place(odd.claim) === "ok-tree|a b|x\uFFFDy",
+      `a session alone replaces the claim's, and a NUL or a lone surrogate is made safe and recorded, not losing the place (${place(resumed.claim)} | ${JSON.stringify(place(odd.claim))})`);
+    await store.renewClaim({ id: given.claim!.id, token: given.token!, actor, place: { session: "sess-1" } });
+
+    // Review pass 5's survivors. A lone low surrogate becomes U+FFFD and a whole pair (an emoji) is kept byte for byte:
+    // dropping either half of the rule lost the place at every retry. claim_work with a token for other work makes a new
+    // claim, filled with its own new token, not the old one. A renewal refused (the caller's own lapsed claim, another
+    // claim now covering its work) fills nothing: the fill runs only after a claim or renewal that landed.
+    const pairs = await store.renewClaim({ id: plain.claim!.id, token: plain.token!, actor, place: { worktree: "x\uDC00y", branch: "feat-\uD83E\uDD8A" } });
+    const otherWork = keep(await store.claimWork({ issue: "SMD-9368", token: given.token!, actor, place: { worktree: "other-work" } }));
+    const piece = keep(await store.claimWork({ issue: "SMD-9367", piece: "PR 1", actor }));
+    await admin`UPDATE work_claims SET claimed_at = now() - interval '2 minutes', expires_at = now() - interval '1 minute' WHERE id = ${piece.claim!.id}::uuid`;
+    const whole = await store.claimWork({ issue: "SMD-9367", actor: other });
+    const refusedRenewal = await store.renewClaim({ id: piece.claim!.id, token: piece.token!, actor, place: { worktree: "late-tree" } });
+    const pieceRow = (await admin`SELECT concat_ws('|', worktree, branch, session) AS p FROM work_claims WHERE id = ${piece.claim!.id}::uuid`)[0] as { p: string };
+    if (whole.claim && whole.token) await store.releaseClaim({ id: whole.claim.id, token: whole.token, reason: "done", actor: other }).catch(() => {});
+    assert(pairs.outcome === "renewed" && !("placeUnrecorded" in pairs) && place(pairs.claim).startsWith("x\uFFFDy|feat-\uD83E\uDD8A|")
+        && otherWork.outcome === "claimed" && otherWork.token !== given.token && place(otherWork.claim) === "other-work||" && !("placeUnrecorded" in otherWork)
+        && whole.outcome === "claimed" && refusedRenewal.outcome === "refused" && refusedRenewal.code === "WORK_CLAIMED" && !("placeUnrecorded" in refusedRenewal) && pieceRow.p === "",
+      `a lone low surrogate made U+FFFD and an emoji kept; claim_work for other work fills its new claim with its own token; a renewal refused WORK_CLAIMED fills nothing (${JSON.stringify(place(pairs.claim))} | ${place(otherWork.claim)} ${otherWork.placeUnrecorded ?? ""} | ${refusedRenewal.code}, "${pieceRow.p}")`);
+
+    // A refusal fills nothing: another key on claimed work.
+    const refused = await store.claimWork({ issue: "SMD-9362", actor: other, place: { session: "theirs" } });
+    const listed = await store.listClaims({ issue: "SMD-9362" });
+    assert(refused.outcome === "refused" && refused.code === "WORK_CLAIMED" && !("placeUnrecorded" in refused) && listed.claims.length === 1 && place(listed.claims[0]) === "hook-tree|hook-branch|sess-1",
+      `a refusal fills nothing, and the listing carries the place (${refused.code} | ${listed.claims.map((c) => place(c)).join(",")})`);
+
+    // A brain before 167: neither the fill nor its columns are there. The claim stands, its token answered, and the answer
+    // says so. The fill alone away (167's columns there) is no brain before 167: its fill is what failed (review pass 1).
+    // A brain before 167 is made for real: 152 re-applied puts back its ob1_work_claim_json, which reads no place, and
+    // the column goes; after, the column and the fill come back and 167 is applied again.
+    const SHAPE = { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL };
+    await admin`ALTER FUNCTION fill_work_claim_place(uuid, text, jsonb, jsonb) RENAME TO fill_work_claim_place_away`;
+    let before: Awaited<ReturnType<typeof store.claimWork>>, fillGone: Awaited<ReturnType<typeof store.claimWork>>;
+    try {
+      fillGone = keep(await store.claimWork({ issue: "SMD-9365", actor, place: { worktree: "w" } }));
+      await applyMigrations(URL_, { ...SHAPE, only: (f) => /^\d{3}_claim_renewals\.sql$/.test(f) });
+      await admin`ALTER TABLE work_claims RENAME COLUMN worktree TO worktree_away`;
+      try { before = keep(await store.claimWork({ issue: "SMD-9363", actor, place: { worktree: "w" } })); }
+      finally { await admin`ALTER TABLE work_claims RENAME COLUMN worktree_away TO worktree`; }
+    } finally {
+      await admin`ALTER FUNCTION fill_work_claim_place_away(uuid, text, jsonb, jsonb) RENAME TO fill_work_claim_place`;
+      await applyMigrations(URL_, { ...SHAPE, only: (f) => /^\d{3}_claim_place\.sql$/.test(f) });
+    }
+    assert(before.outcome === "claimed" && typeof before.token === "string" && before.placeUnrecorded === "before_167"
+        && fillGone.outcome === "claimed" && typeof fillGone.token === "string" && fillGone.placeUnrecorded === "fill_missing" && !("placeFields" in fillGone),
+      `on a brain before 167 the claim stands with its token, and the answer says before_167; with 167's columns and no fill, fill_missing (${before.outcome}, ${before.placeUnrecorded}; ${fillGone.placeUnrecorded})`);
+
+    // Under 152's ob1_work_claim_json (applied again over 167 by hand) the answer's claim carries no place; the fill's
+    // own place does, and the answer reads it (review pass 4: the place read as null though the row held it).
+    let olderJson: Awaited<ReturnType<typeof store.renewClaim>>;
+    try {
+      await applyMigrations(URL_, { ...SHAPE, only: (f) => /^\d{3}_claim_renewals\.sql$/.test(f) });
+      olderJson = await store.renewClaim({ id: given.claim!.id, token: given.token!, actor, place: { session: "sess-older" } });
+    } finally {
+      await applyMigrations(URL_, { ...SHAPE, only: (f) => /^\d{3}_claim_place\.sql$/.test(f) });
+      await store.renewClaim({ id: given.claim!.id, token: given.token!, actor, place: { session: "sess-1" } });
+    }
+    assert(olderJson.outcome === "renewed" && !("placeUnrecorded" in olderJson) && place(olderJson.claim) === "hook-tree|hook-branch|sess-older",
+      `under an older ob1_work_claim_json the answer carries the place the fill wrote (${place(olderJson.claim)})`);
+
+    // A fill refused (the claim ended or changed hands between the two calls, review pass 4): a stub fill that answers
+    // CLAIM_RELEASED with the claim marked released, as 167's does with the claim it found. The answer keeps the token,
+    // says claim_changed, and carries the fill's claim, released, not the claim call's live one (review pass 5).
+    await admin`ALTER FUNCTION fill_work_claim_place(uuid, text, jsonb, jsonb) RENAME TO fill_work_claim_place_away`;
+    let changed: Awaited<ReturnType<typeof store.claimWork>>;
+    try {
+      await admin.unsafe(`CREATE FUNCTION fill_work_claim_place(p_claim uuid, p_token text, p_place jsonb, p_actor jsonb DEFAULT NULL) RETURNS jsonb LANGUAGE sql
+        AS $f$ SELECT jsonb_build_object('outcome', 'refused', 'code', 'CLAIM_RELEASED', 'unrecorded', '{}'::jsonb,
+                 'claim', (SELECT jsonb_set(ob1_work_claim_json(w, now()), '{state}', '"released"') FROM work_claims w WHERE w.id = p_claim)) $f$`);
+      changed = keep(await store.claimWork({ issue: "SMD-9366", actor, place: { worktree: "w" } }));
+    } finally {
+      await admin`DROP FUNCTION IF EXISTS fill_work_claim_place(uuid, text, jsonb, jsonb)`;
+      await admin`ALTER FUNCTION fill_work_claim_place_away(uuid, text, jsonb, jsonb) RENAME TO fill_work_claim_place`;
+    }
+    assert(changed.outcome === "claimed" && typeof changed.token === "string" && changed.placeUnrecorded === "claim_changed" && !("placeFields" in changed)
+        && changed.claim?.state === "released",
+      `a fill refused between the two calls keeps the claim's token, says claim_changed, and answers the fill's claim, released (${changed.outcome}, ${changed.placeUnrecorded}, ${changed.claim?.state})`);
+
+    // A fill that fails (its reader gone): the claim and its token stand, and the answer says not_filled.
+    await admin`ALTER FUNCTION ob1_work_claim_place(jsonb, text) RENAME TO ob1_work_claim_place_away`;
+    let failed: Awaited<ReturnType<typeof store.claimWork>>;
+    try { failed = keep(await store.claimWork({ issue: "SMD-9364", actor, place: { worktree: "w" } })); }
+    finally { await admin`ALTER FUNCTION ob1_work_claim_place_away(jsonb, text) RENAME TO ob1_work_claim_place`; }
+    const stands = await store.listClaims({ issue: "SMD-9364" });
+    assert(failed.outcome === "claimed" && typeof failed.token === "string" && failed.placeUnrecorded === "not_filled" && stands.claims.length === 1 && place(stands.claims[0]) === "||",
+      `a fill that fails leaves the claim and its token standing, and says not_filled (${failed.outcome}, ${failed.placeUnrecorded}, ${stands.claims.length})`);
+  } finally {
+    for (const m of made) await store.releaseClaim({ id: m.id, token: m.token, reason: "done", actor }).catch(() => {});
+    await admin.close();
+  }
+}
+
 console.log("\n[21] claimLease reads the lease a renewal starts from by its token, and renew_claim's form by the claim's id too: another claim's id with the token is no lease (SMD-3654)");
 {
   const actor = { name: "smd-3654-store", via: "test" } as never;
@@ -2078,7 +2835,221 @@ console.log("\n[24] plan_context's store calls (migration 126, SMD-2684): logPla
     for (let i = 0; i < 12; i++) shown.add(String((await pool`SHOW statement_timeout`)[0].statement_timeout));
     assert(code === "57014" && later === 12 && !shown.has("54321ms"),
       `a 1 ms deadline cancels the agenda's statement (57014); the twelve calls after, with none, all answer; a committed call's deadline stays in its transaction (${code || "no error"}, ${later}, ${[...shown]})`);
+
+    // SMD-5392 review passes 2 and 3: the agenda's deadline counts from the call, so the wait for a pool connection is
+    // taken off it. On a
+    // pool of one held 700 ms, a call given 300 ms is cancelled when its turn comes, not given 300 ms then; and the
+    // same call on the free pool answers. Before, the two plan_context calls each took one whole deadline, end to end.
+    const one = new SqlStore(URL_, { max: 1 });
+    try {
+      const ask = { scope: { keys: ["SMD-9961"] }, limit: 100, includeBlocked: true, includeClaimed: true, includeProposed: false, includeStarted: true, timeoutMs: 300 };
+      // The pool's one connection opened first, then held: on a fresh pool the two would race for it as it opens. A
+      // tagged query starts only when asked to.
+      await (one as unknown as { sql: SQL }).sql`SELECT 1`;
+      const held = (one as unknown as { sql: SQL }).sql`SELECT pg_sleep(0.7)`.execute();
+      await Bun.sleep(20);
+      let queued = "";
+      const t0 = performance.now();
+      try { await one.agenda(ask); queued = "answered"; } catch (e) { queued = String((e as { errno?: unknown }).errno ?? (e as Error).message); }
+      const queuedMs = Math.round(performance.now() - t0);
+      await held;
+      const free = await one.agenda(ask);
+      // Review pass 3: the agenda's deadline alone counts the wait; another read under a ceiling bounds its statement, as
+      // the neighbours' ceiling says (NEIGHBOURS_CEILING_MS): queued the same way, the claimed neighbours' read answers.
+      // Its catalog question asked first, unheld: a first read asks it under the read's own deadline, which counts the
+      // time from the call by design (SMD-4517 PR 2), so a queued first read would test that and not the ceiling.
+      await one.claimedNeighbours(["SMD-9961"], { timeoutMs: 5000 });
+      const held2 = (one as unknown as { sql: SQL }).sql`SELECT pg_sleep(0.7)`.execute();
+      await Bun.sleep(20);
+      let neighbours = "";
+      try { await one.claimedNeighbours(["SMD-9961"], { timeoutMs: 300 }); neighbours = "answered"; } catch (e) { neighbours = String((e as { errno?: unknown }).errno ?? (e as Error).message); }
+      await held2;
+      assert(queued === "57014" && queuedMs >= 600 && free.items[0]?.key === "SMD-9961" && neighbours === "answered",
+        `the agenda's deadline counts the wait for a pool connection: queued behind a 700 ms statement on a pool of one, a 300 ms call is cancelled at its turn (57014), and on the free pool the same call answers; the claimed neighbours' read, queued the same way, answers, its ceiling bounding the statement (${queued} after ${queuedMs} ms; neighbours ${neighbours})`);
+    } finally {
+      await one.close();
+    }
   } finally {
+    await admin.close();
+  }
+}
+
+console.log("\n[25] claimedNeighbours reads the claimed tickets near a page's tickets (SMD-4517): a ticket holding an unreleased claim at one hop, each as it stands to the page's ticket, read from either end; at two only through a settled ticket of at most 20 linked keys over relates_to or blocks; never an open middle, a hub of 21, siblings through a parent, a removed link, a released claim or the ticket itself; a lapsed claim counts; duplicates from both ends; the claims those tickets hold; a deadline");
+{
+  const admin = new SQL({ url: URL_, max: 1 });
+  const actor = { name: "smd-4517-store", via: "test" } as never;
+  const made: Awaited<ReturnType<typeof store.claimWork>>[] = [];
+  try {
+    /** A board ticket's row as board-sync writes one, its links recorded as 053 records them. */
+    const ticket = async (issue: string, statusType: string, links: [string, string][] = []) => {
+      const content = `${issue} — [25] ${issue}`;
+      const [{ id }] = await admin`INSERT INTO thoughts (content, metadata) VALUES (${content}, (${JSON.stringify({ source: "linear", issue, status: statusType, status_type: statusType })}::text)::jsonb) RETURNING id`;
+      await admin`SELECT record_thought_source(${id}::uuid, 'linear', ${issue}, ${content}, 'text/markdown')`;
+      if (links.length) await admin`SELECT record_source_links(${id}::uuid, 'linear', (${JSON.stringify(links.map(([relation, target]) => ({ relation, target })))}::text)::jsonb)`;
+      return String(id);
+    };
+    const claim = async (issue: string) => { const c = await store.claimWork({ issue, actor }); made.push(c); return c; };
+    // The measured case: A relates to B, Done; C, claimed, relates to B too.
+    await ticket("SMD-9971", "backlog", [["relates_to", "SMD-9972"]]);
+    await ticket("SMD-9972", "completed");
+    await ticket("SMD-9973", "started", [["relates_to", "SMD-9972"]]);
+    // One hop, read from the page ticket's own row: it blocks the claimed one.
+    await ticket("SMD-9982", "backlog", [["blocks", "SMD-9983"]]);
+    await ticket("SMD-9983", "started");
+    // An open middle joins nothing at two hops; at one hop the claimed ticket is its neighbour.
+    await ticket("SMD-9974", "backlog", [["relates_to", "SMD-9975"]]);
+    await ticket("SMD-9975", "backlog");
+    await ticket("SMD-9976", "started", [["relates_to", "SMD-9975"]]);
+    // A settled hub of 21 linked tickets joins nothing; one of exactly 20 does.
+    await ticket("SMD-9990", "completed");
+    await ticket("SMD-9991", "backlog", [["relates_to", "SMD-9990"]]);
+    await ticket("SMD-9992", "started", [["relates_to", "SMD-9990"]]);
+    for (let i = 0; i < 19; i++) await ticket(`SMD-99${100 + i}`, "backlog", [["relates_to", "SMD-9990"]]);
+    await ticket("SMD-9995", "completed");
+    await ticket("SMD-9996", "backlog", [["relates_to", "SMD-9995"]]);
+    await ticket("SMD-9997", "started", [["relates_to", "SMD-9995"]]);
+    for (let i = 0; i < 18; i++) await ticket(`SMD-99${200 + i}`, "backlog", [["relates_to", "SMD-9995"]]);
+    // Siblings under a settled parent: a parent link is no path to two hops.
+    await ticket("SMD-9977", "completed");
+    await ticket("SMD-9978", "backlog", [["child_of", "SMD-9977"]]);
+    await ticket("SMD-9979", "started", [["child_of", "SMD-9977"]]);
+    // Each hop must be relates_to or blocks: a parent link at the page's hop, or at the claimed ticket's, joins nothing.
+    await ticket("SMD-99300", "completed");
+    await ticket("SMD-99301", "started", [["relates_to", "SMD-99300"]]);
+    await ticket("SMD-99302", "backlog", [["child_of", "SMD-99300"]]);
+    await ticket("SMD-99303", "completed");
+    await ticket("SMD-99304", "started", [["child_of", "SMD-99303"]]);
+    await ticket("SMD-99305", "backlog", [["relates_to", "SMD-99303"]]);
+    // One settled ticket reached by two claimed ones, by relates_to and by a parent link: only the first is a path.
+    await ticket("SMD-99306", "completed");
+    await ticket("SMD-99307", "started", [["relates_to", "SMD-99306"]]);
+    await ticket("SMD-99308", "started", [["child_of", "SMD-99306"]]);
+    await ticket("SMD-99309", "backlog", [["relates_to", "SMD-99306"]]);
+    // A page ticket linked to the ticket between twice, as its child and by relates_to: the path is the relates_to
+    // link's, and says so, never the parent link's (review pass 2).
+    await ticket("SMD-99311", "completed");
+    await ticket("SMD-99310", "backlog", [["child_of", "SMD-99311"], ["relates_to", "SMD-99311"]]);
+    await ticket("SMD-99312", "started", [["relates_to", "SMD-99311"]]);
+    // A duplicate, from both ends; a removed link; a released claim; a lapsed one never released.
+    await ticket("SMD-9984", "backlog", [["duplicate_of", "SMD-9985"]]);
+    await ticket("SMD-9985", "backlog");
+    const removed = await ticket("SMD-9980", "backlog", [["relates_to", "SMD-9981"]]);
+    await ticket("SMD-9981", "started");
+    await admin`SELECT record_source_links(${removed}::uuid, 'linear', '[]'::jsonb)`;
+    await ticket("SMD-9986", "backlog", [["relates_to", "SMD-9987"]]);
+    await ticket("SMD-9987", "started");
+    await ticket("SMD-9988", "backlog", [["relates_to", "SMD-9989"]]);
+    await ticket("SMD-9989", "started");
+    // SMD-5218: a parent's row names its children (parent_of, 169). A claimed sub-issue board-sync never took in (no
+    // project) is its parent's child; one whose own row says child_of too is still one neighbour; and a parent's
+    // claim reaches a page ticket its row names, which has no row of its own, as that ticket's parent.
+    await ticket("SMD-99320", "backlog", [["parent_of", "SMD-99321"]]);
+    await ticket("SMD-99322", "backlog", [["parent_of", "SMD-99323"]]);
+    await ticket("SMD-99323", "started", [["child_of", "SMD-99322"]]);
+    await ticket("SMD-99324", "started", [["parent_of", "SMD-99325"]]);
+    for (const k of ["SMD-9973", "SMD-9983", "SMD-9976", "SMD-9992", "SMD-9979", "SMD-9984", "SMD-9985", "SMD-9981", "SMD-9987", "SMD-9989", "SMD-99301", "SMD-99304", "SMD-99307", "SMD-99308", "SMD-99312", "SMD-99321", "SMD-99323", "SMD-99324"]) await claim(k);
+    // A ticket claimed in two pieces, one released: only the live piece is listed.
+    const pieceLive = await store.claimWork({ issue: "SMD-9997", piece: "PR 1", actor });
+    const pieceDone = await store.claimWork({ issue: "SMD-9997", piece: "PR 2", actor });
+    made.push(pieceLive, pieceDone);
+    await store.releaseClaim({ id: String(pieceDone.claim?.id), token: String(pieceDone.token), reason: "done", actor });
+    const done = made.find((m) => m.claim?.issue === "SMD-9987");
+    await store.releaseClaim({ id: String(done?.claim?.id), token: String(done?.token), reason: "done", actor });
+    const lapsed = made.find((m) => m.claim?.issue === "SMD-9989");
+    await admin`UPDATE work_claims SET claimed_at = now() - interval '2 hours', expires_at = now() - interval '1 hour' WHERE id = ${String(lapsed?.claim?.id)}::uuid`;
+
+    const page = ["SMD-9971", "SMD-9982", "SMD-9974", "SMD-9975", "SMD-9991", "SMD-9996", "SMD-9978", "SMD-9984", "SMD-9985", "SMD-9980", "SMD-9986", "SMD-9988", "SMD-9973", "SMD-99302", "SMD-99305", "SMD-99309", "SMD-99310", "SMD-99320", "SMD-99322", "SMD-99325", "not a key"];
+    const got = await store.claimedNeighbours(page);
+    const of = (k: string) => got.neighbours.filter((n) => n.of === k).map((n) => `${n.key}:${n.relation}${n.via ? `@${n.via.key}:${n.via.relation}` : ""}`).join(" ");
+    assert(of("SMD-9971") === "SMD-9973:relates_to@SMD-9972:relates_to", `the measured case: the claimed ticket through the Done one between (${of("SMD-9971")})`);
+    assert(of("SMD-9982") === "SMD-9983:blocked_by", `one hop, as the claimed ticket stands to this one: blocked by it (${of("SMD-9982")})`);
+    assert(of("SMD-9974") === "" && of("SMD-9975") === "SMD-9976:relates_to", `an open middle joins nothing at two hops; its own claimed neighbour at one (${of("SMD-9974")} | ${of("SMD-9975")})`);
+    assert(of("SMD-9991") === "" && of("SMD-9996") === "SMD-9997:relates_to@SMD-9995:relates_to", `a settled hub of 21 linked tickets joins nothing; one of exactly 20 does (${of("SMD-9991")} | ${of("SMD-9996")})`);
+    assert(of("SMD-9978") === "", `a sibling under a settled parent is no neighbour (${of("SMD-9978")})`);
+    assert(of("SMD-99302") === "" && of("SMD-99305") === "", `a parent link at either hop joins nothing at two (${of("SMD-99302")} | ${of("SMD-99305")})`);
+    assert(of("SMD-99310") === "SMD-99312:relates_to@SMD-99311:relates_to",
+      `a page ticket linked to the ticket between as its child and by relates_to: the path, and its label, are the relates_to link's (${of("SMD-99310")})`);
+    assert(of("SMD-99309") === "SMD-99307:relates_to@SMD-99306:relates_to", `a settled ticket reached by relates_to and by a parent link joins only the first (${of("SMD-99309")})`);
+    assert(of("SMD-9984") === "SMD-9985:original" && of("SMD-9985") === "SMD-9984:duplicate", `a duplicate from both ends, each as the other stands to it (${of("SMD-9984")} | ${of("SMD-9985")})`);
+    assert(of("SMD-9980") === "" && of("SMD-9986") === "", `a removed link and a released claim give nothing (${of("SMD-9980")} | ${of("SMD-9986")})`);
+    assert(of("SMD-9988") === "SMD-9989:relates_to", `a lapsed claim never released counts (${of("SMD-9988")})`);
+    assert(of("SMD-99320") === "SMD-99321:child", `SMD-5218: a claimed sub-issue with no row of its own is its parent's child, read off the parent's parent_of (${of("SMD-99320")})`);
+    assert(of("SMD-99322") === "SMD-99323:child", `SMD-5218: a child whose own row says child_of and whose parent's says parent_of is one neighbour, not two (${of("SMD-99322")})`);
+    assert(of("SMD-99325") === "SMD-99324:parent", `SMD-5218: a parent_of read from its target's end makes the claimed holder the parent (${of("SMD-99325")})`);
+    assert(of("SMD-9973") === "" && !got.neighbours.some((n) => n.of === n.key || n.of === "not a key"), "never the ticket itself, and a key not a ticket's is not asked");
+    const claimIssues = [...new Set(got.claims.map((c) => c.issue))].sort().join(" ");
+    const lapsedClaim = got.claims.find((c) => c.issue === "SMD-9989");
+    const pieces = got.claims.filter((c) => c.issue === "SMD-9997").map((c) => `${c.piece}:${c.state}`).join(" ");
+    assert(claimIssues === "SMD-99307 SMD-99312 SMD-99321 SMD-99323 SMD-99324 SMD-9973 SMD-9976 SMD-9983 SMD-9984 SMD-9985 SMD-9989 SMD-9997" && got.claims.every((c) => c.waiting != null) && got.waitingUnread === null && lapsedClaim?.state === "lapsed" && pieces === "PR 1:live" && !JSON.stringify(got.claims).includes("wc_"),
+      `the unreleased claims named neighbours hold, a lapsed one said as lapsed, a released piece not listed, no token (${claimIssues} | ${lapsedClaim?.state} | ${pieces})`);
+
+    const under = await store.claimedNeighbours(page, { timeoutMs: 5000 });
+    const none = await store.claimedNeighbours([]);
+    // A deadline the read cannot meet cancels its one statement (review pass 2: nothing showed the ceiling held).
+    let code = "";
+    try { await store.claimedNeighbours(page, { timeoutMs: 1 }); } catch (e) { code = String((e as { errno?: unknown }).errno ?? ""); }
+    assert(JSON.stringify(under.neighbours) === JSON.stringify(got.neighbours) && none.neighbours.length === 0 && none.claims.length === 0,
+      "under a loose deadline the same answer; no keys, nothing read");
+    // Its own assertion (review pass 3): were a runner ever fast enough to beat 1 ms, this alone would fail.
+    assert(code === "57014", `a 1 ms deadline cancels the statement (57014) (${code || "no error"})`);
+    // SMD-5137 PR 2: the page's tickets the brain holds its own Linear row for (a source row whose thought still carries
+    // the key as metadata.issue). A ticket board-sync wrote is known; one
+    // never written is not; nor one whose thought carries metadata.issue with no source row (a write key can patch that:
+    // SMD-5123), nor a section's identity (`KEY#slug`).
+    const [{ id: patched }] = await admin`INSERT INTO thoughts (content, metadata) VALUES ('[25] SMD-99998 patched', '{"source":"linear","issue":"SMD-99998"}'::jsonb) RETURNING id`;
+    const [{ id: sectioned }] = await admin`INSERT INTO thoughts (content, metadata) VALUES ('[25] SMD-99997 section', '{}'::jsonb) RETURNING id`;
+    const [{ r: sectionWrite }] = await admin`SELECT record_thought_source(${sectioned}::uuid, 'linear', 'SMD-99997#notes', 'notes', 'text/markdown') AS r`;
+    // Review pass 1: another system's row for the key is not the board's; and a board-sync row whose thought's
+    // metadata.issue was patched to another key no longer holds its own key, nor the key it was patched to.
+    const [{ id: otherSystem }] = await admin`INSERT INTO thoughts (content, metadata) VALUES ('[25] SMD-99996 markdown', '{"issue":"SMD-99996"}'::jsonb) RETURNING id`;
+    const [{ r: otherWrite }] = await admin`SELECT record_thought_source(${otherSystem}::uuid, 'markdown', 'SMD-99996', 'notes', 'text/markdown') AS r`;
+    const repointed = await ticket("SMD-99995", "backlog");
+    await admin`UPDATE thoughts SET metadata = metadata || '{"issue":"SMD-99994"}'::jsonb WHERE id = ${repointed}::uuid`;
+    const [{ n: repointedSources }] = await admin`SELECT count(*)::int AS n FROM thought_sources WHERE thought_id = ${repointed}::uuid AND system = 'linear' AND identity = 'SMD-99995'`;
+    // Review pass 4: a held key that extends an asked one is not the asked one; a row whose metadata.issue was
+    // lower-cased is not its key's; and another row carrying the patched-away key, with no source row, makes it known
+    // no more than its own row did.
+    await ticket("SMD-999930", "backlog");
+    const lowered = await ticket("SMD-99991", "backlog");
+    await admin`UPDATE thoughts SET metadata = metadata || '{"issue":"smd-99991"}'::jsonb WHERE id = ${lowered}::uuid`;
+    await admin`INSERT INTO thoughts (content, metadata) VALUES ('[25] SMD-99995 again', '{"source":"linear","issue":"SMD-99995"}'::jsonb)`;
+    const knownRead = await store.claimedNeighbours(["SMD-9971", "SMD-99999", "SMD-99998", "SMD-99997", "SMD-99996", "SMD-99995", "SMD-99994", "SMD-99993", "SMD-99991"], { known: true });
+    const knownAsked = await store.claimedNeighbours(page, { known: true });
+    assert((sectionWrite as { ok?: unknown }).ok === true && (otherWrite as { ok?: unknown }).ok === true && repointedSources === 1,
+      `the fixture's source rows were written, the patched row's own among them (${JSON.stringify(sectionWrite)} | ${JSON.stringify(otherWrite)} | ${repointedSources})`);
+    assert(JSON.stringify(knownRead.known) === '["SMD-9971"]' && got.known.length === 0 && knownAsked.known.includes("SMD-9971") && !knownAsked.known.includes("not a key"),
+      `known: a ticket board-sync wrote is held; one never written, one with metadata.issue and no source row (${String(patched).slice(0, 8)}), a section's identity, another system's row, a row whose metadata.issue was patched away (nor the key it was patched to, nor another row carrying the old key), a key a held one extends, and a row whose key was lower-cased are not; not asked, not read: the agenda's read answers none known (${JSON.stringify(knownRead.known)} | ${JSON.stringify(got.known)})`);
+
+    // PR 2 review pass 1: the waiting state gone from under a store that remembered it readable (a grant revoked). The
+    // read under a deadline runs again without it, in what is left of that one deadline, and answers the same notes,
+    // each claim's state null and the answer saying why; no real-Postgres row met this path before.
+    const { grantStatements } = await import("../db/grants.mjs");
+    await admin.unsafe(`DROP ROLE IF EXISTS smd4517_neighbour_reader`);
+    await admin.unsafe(`CREATE ROLE smd4517_neighbour_reader LOGIN PASSWORD 'neighbour'`);
+    // The cleanup opens as the role is made (PR 2 review pass 4): a grant that fails still drops it.
+    let reader: SqlStore | null = null;
+    try {
+      await admin.unsafe(`GRANT USAGE ON SCHEMA public TO smd4517_neighbour_reader`);
+      for (const st of grantStatements("smd4517_neighbour_reader", { groups: ["capture", "server", "claims"] })) await admin.unsafe(st);
+      reader = new SqlStore(URL_!.replace(/\/\/[^@]*@/, "//smd4517_neighbour_reader:neighbour@"), { max: 1 });
+      const readable = await reader.claimedNeighbours(page, { timeoutMs: 5000, known: true });
+      await admin.unsafe(`REVOKE ALL ON work_claim_waits FROM smd4517_neighbour_reader`);
+      let gone: Awaited<ReturnType<SqlStore["claimedNeighbours"]>> | string;
+      try { gone = await reader.claimedNeighbours(page, { timeoutMs: 5000, known: true }); } catch (e) { gone = `threw: ${String((e as { errno?: unknown }).errno ?? "")} ${(e as Error).message.slice(0, 120)}`; }
+      assert(readable.waitingUnread === null && readable.claims.every((c) => c.waiting != null) && typeof gone !== "string"
+          && gone.waitingUnread === "ungranted" && gone.claims.length === readable.claims.length && gone.claims.every((c) => c.waiting === null)
+          && JSON.stringify(gone.neighbours) === JSON.stringify(readable.neighbours)
+          && readable.known.includes("SMD-9971") && JSON.stringify(gone.known) === JSON.stringify(readable.known),
+        `the waiting state's grant gone under a store that had read it: the read under its deadline runs again without it and answers the same notes and the same known tickets, each state null, saying ungranted (${typeof gone === "string" ? gone : gone.waitingUnread})`);
+    } finally {
+      await reader?.close();
+      await admin.unsafe(`DROP OWNED BY smd4517_neighbour_reader`);
+      await admin.unsafe(`DROP ROLE smd4517_neighbour_reader`);
+    }
+  } finally {
+    for (const m of made) {
+      try { await store.releaseClaim({ id: String(m.claim?.id), token: String(m.token), reason: "[25] done", actor }); } catch { /* released already */ }
+    }
     await admin.close();
   }
 }

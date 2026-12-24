@@ -24,15 +24,16 @@
  *   --ingest-endpoint               Use INGEST_URL/INGEST_KEY instead of Supabase direct
  */
 
+import {
+  authorize, cleanMessageBody, getHeader, getMessage, listLabels, listMessages,
+} from "../_shared/gmail.mjs";
+
 // ─── Configuration ───────────────────────────────────────────────────────────
 
 const SCRIPT_DIR = new URL(".", import.meta.url).pathname;
 const CREDENTIALS_PATH = `${SCRIPT_DIR}credentials.json`;
 const TOKEN_PATH = `${SCRIPT_DIR}token.json`;
 const SYNC_LOG_PATH = `${SCRIPT_DIR}sync-log.json`;
-
-const GMAIL_API = "https://gmail.googleapis.com/gmail/v1/users/me";
-const SCOPES = ["https://www.googleapis.com/auth/gmail.readonly"];
 
 // Supabase direct insert (default mode)
 const SUPABASE_URL = process.env.SUPABASE_URL || "";
@@ -115,27 +116,23 @@ function parseArgs(): CliArgs {
   return args;
 }
 
-// ─── OAuth2 Flow ─────────────────────────────────────────────────────────────
+// ─── OAuth2 client ───────────────────────────────────────────────────────────
+//
+// The token, its refresh, the consent flow and the Gmail API calls are
+// recipes/_shared/gmail.mjs, shared with gmail-smart-pull (SMD-4730). This
+// recipe's own part is where the client comes from: a credentials.json in this
+// folder, as Google Cloud Console's Desktop-app download writes it (the client
+// under `installed`), or the client's fields at its top level.
 
-interface OAuthCredentials {
-  installed: {
-    client_id: string;
-    client_secret: string;
-    redirect_uris: string[];
-  };
+interface OAuthClient {
+  client_id: string;
+  client_secret: string;
 }
 
-interface TokenData {
-  access_token: string;
-  refresh_token: string;
-  token_type: string;
-  expiry_date: number;
-}
-
-async function loadCredentials(): Promise<OAuthCredentials> {
+async function loadCredentials(): Promise<OAuthClient> {
+  let json: { installed?: OAuthClient } & Partial<OAuthClient>;
   try {
-    const text = await Bun.file(CREDENTIALS_PATH).text();
-    return JSON.parse(text);
+    json = JSON.parse(await Bun.file(CREDENTIALS_PATH).text());
   } catch {
     console.error(`\nNo credentials.json found at: ${CREDENTIALS_PATH}`);
     console.error("\nTo set up Gmail API access:");
@@ -145,143 +142,13 @@ async function loadCredentials(): Promise<OAuthCredentials> {
     console.error("  4. Enable the Gmail API at https://console.cloud.google.com/apis/library/gmail.googleapis.com");
     process.exit(1);
   }
-}
-
-async function loadToken(): Promise<TokenData | null> {
-  try {
-    const text = await Bun.file(TOKEN_PATH).text();
-    return JSON.parse(text);
-  } catch {
-    return null;
+  const client = json?.installed ?? json ?? {};
+  if (!client.client_id || !client.client_secret) {
+    console.error(`\n${CREDENTIALS_PATH} has no client_id and client_secret, at its top level or under "installed".`);
+    console.error("Download it again as a Desktop app client.");
+    process.exit(1);
   }
-}
-
-async function saveToken(token: TokenData): Promise<void> {
-  await Bun.write(TOKEN_PATH, JSON.stringify(token, null, 2));
-}
-
-async function refreshAccessToken(
-  creds: OAuthCredentials,
-  token: TokenData,
-): Promise<TokenData> {
-  const res = await fetch("https://oauth2.googleapis.com/token", {
-    method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({
-      client_id: creds.installed.client_id,
-      client_secret: creds.installed.client_secret,
-      refresh_token: token.refresh_token,
-      grant_type: "refresh_token",
-    }),
-  });
-
-  const data = await res.json();
-  if (data.error) {
-    throw new Error(`Token refresh failed: ${data.error_description || data.error}`);
-  }
-
-  const updated: TokenData = {
-    access_token: data.access_token,
-    refresh_token: token.refresh_token,
-    token_type: data.token_type,
-    expiry_date: Date.now() + data.expires_in * 1000,
-  };
-  await saveToken(updated);
-  return updated;
-}
-
-async function authorize(creds: OAuthCredentials): Promise<string> {
-  let token = await loadToken();
-
-  if (token) {
-    if (Date.now() < token.expiry_date - 60_000) {
-      return token.access_token;
-    }
-    console.log("Access token expired, refreshing...");
-    token = await refreshAccessToken(creds, token);
-    return token.access_token;
-  }
-
-  // First-time auth: open browser for consent
-  const authUrl = new URL("https://accounts.google.com/o/oauth2/v2/auth");
-  authUrl.searchParams.set("client_id", creds.installed.client_id);
-  authUrl.searchParams.set("redirect_uri", "http://localhost:3847/callback");
-  authUrl.searchParams.set("response_type", "code");
-  authUrl.searchParams.set("scope", SCOPES.join(" "));
-  authUrl.searchParams.set("access_type", "offline");
-  authUrl.searchParams.set("prompt", "consent");
-
-  console.log("\nOpen this URL in your browser to authorize:\n");
-  console.log(authUrl.toString());
-  console.log("\nWaiting for authorization...");
-
-  const code = await new Promise<string>((resolve) => {
-    const server = Bun.serve({ port: 3847, fetch: (req) => {
-      const url = new URL(req.url);
-      const authCode = url.searchParams.get("code");
-      if (authCode) {
-        resolve(authCode);
-        setTimeout(() => server.stop(), 100);
-        return new Response(
-          "<html><body><h2>Authorization complete!</h2><p>You can close this tab and return to your terminal.</p></body></html>",
-          { headers: { "Content-Type": "text/html" } },
-        );
-      }
-      return new Response("Waiting for auth...", { status: 400 });
-    } });
-  });
-
-  const tokenRes = await fetch("https://oauth2.googleapis.com/token", {
-    method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({
-      code,
-      client_id: creds.installed.client_id,
-      client_secret: creds.installed.client_secret,
-      redirect_uri: "http://localhost:3847/callback",
-      grant_type: "authorization_code",
-    }),
-  });
-
-  const tokenData = await tokenRes.json();
-  if (tokenData.error) {
-    throw new Error(`Token exchange failed: ${tokenData.error_description || tokenData.error}`);
-  }
-
-  const newToken: TokenData = {
-    access_token: tokenData.access_token,
-    refresh_token: tokenData.refresh_token,
-    token_type: tokenData.token_type,
-    expiry_date: Date.now() + tokenData.expires_in * 1000,
-  };
-  await saveToken(newToken);
-  console.log("\nAuthorization successful! Token saved.\n");
-  return newToken.access_token;
-}
-
-// ─── Gmail API Helpers ───────────────────────────────────────────────────────
-
-async function gmailFetch(accessToken: string, path: string): Promise<unknown> {
-  const res = await fetch(`${GMAIL_API}${path}`, {
-    headers: { Authorization: `Bearer ${accessToken}` },
-  });
-  if (!res.ok) {
-    const body = await res.text();
-    throw new Error(`Gmail API error ${res.status}: ${body}`);
-  }
-  return res.json();
-}
-
-interface GmailLabel {
-  id: string;
-  name: string;
-  type: string;
-  messagesTotal?: number;
-}
-
-async function listLabels(accessToken: string): Promise<GmailLabel[]> {
-  const data = (await gmailFetch(accessToken, "/labels")) as { labels: GmailLabel[] };
-  return data.labels;
+  return { client_id: client.client_id, client_secret: client.client_secret };
 }
 
 function windowToQuery(window: string): string {
@@ -317,195 +184,14 @@ function windowToQuery(window: string): string {
   return `after:${y}/${m}/${d}`;
 }
 
-interface GmailMessageRef {
-  id: string;
-  threadId: string;
-}
-
-async function listMessagesForLabel(
-  accessToken: string,
-  label: string,
-  query: string,
-  limit: number,
-): Promise<GmailMessageRef[]> {
-  const messages: GmailMessageRef[] = [];
-  let pageToken: string | undefined;
-
-  while (messages.length < limit) {
-    const maxResults = Math.min(100, limit - messages.length);
-    let path = `/messages?labelIds=${label}&maxResults=${maxResults}`;
-    if (query) path += `&q=${encodeURIComponent(query)}`;
-    if (pageToken) path += `&pageToken=${pageToken}`;
-
-    const data = (await gmailFetch(accessToken, path)) as {
-      messages?: GmailMessageRef[];
-      nextPageToken?: string;
-    };
-
-    if (!data.messages) break;
-    messages.push(...data.messages);
-    pageToken = data.nextPageToken;
-    if (!pageToken) break;
-  }
-
-  return messages.slice(0, limit);
-}
-
-async function listMessages(
-  accessToken: string,
-  labels: string[],
-  query: string,
-  limit: number,
-): Promise<GmailMessageRef[]> {
-  const seen = new Set<string>();
-  const allMessages: GmailMessageRef[] = [];
-
-  for (const label of labels) {
-    const messages = await listMessagesForLabel(accessToken, label, query, limit);
-    for (const msg of messages) {
-      if (!seen.has(msg.id)) {
-        seen.add(msg.id);
-        allMessages.push(msg);
-      }
-    }
-  }
-
-  return allMessages.slice(0, limit);
-}
-
-interface GmailHeader {
-  name: string;
-  value: string;
-}
-
-interface GmailMessagePart {
-  mimeType: string;
-  body: { data?: string; size: number };
-  parts?: GmailMessagePart[];
-  headers?: GmailHeader[];
-}
+// ─── Email Processing ────────────────────────────────────────────────────────
 
 interface GmailMessage {
   id: string;
   threadId: string;
   labelIds: string[];
-  payload: GmailMessagePart;
+  payload: unknown;
   internalDate: string;
-}
-
-async function getMessage(accessToken: string, id: string): Promise<GmailMessage> {
-  return (await gmailFetch(accessToken, `/messages/${id}?format=full`)) as GmailMessage;
-}
-
-function getHeader(msg: GmailMessage, name: string): string {
-  const headers = msg.payload.headers || [];
-  const h = headers.find((h) => h.name.toLowerCase() === name.toLowerCase());
-  return h?.value || "";
-}
-
-// ─── Email Body Extraction ───────────────────────────────────────────────────
-
-function decodeBase64Url(data: string): string {
-  const base64 = data.replace(/-/g, "+").replace(/_/g, "/");
-  const pad = base64.length % 4;
-  const padded = pad ? base64 + "=".repeat(4 - pad) : base64;
-  return new TextDecoder().decode(Uint8Array.from(atob(padded), (c) => c.charCodeAt(0)));
-}
-
-function extractTextFromParts(part: GmailMessagePart): { plain: string; html: string } {
-  let plain = "";
-  let html = "";
-
-  if (part.mimeType === "text/plain" && part.body.data) {
-    plain += decodeBase64Url(part.body.data);
-  } else if (part.mimeType === "text/html" && part.body.data) {
-    html += decodeBase64Url(part.body.data);
-  }
-
-  if (part.parts) {
-    for (const sub of part.parts) {
-      const extracted = extractTextFromParts(sub);
-      plain += extracted.plain;
-      html += extracted.html;
-    }
-  }
-
-  return { plain, html };
-}
-
-function htmlToText(html: string): string {
-  return html
-    .replace(/<br\s*\/?>/gi, "\n")
-    .replace(/<\/p>/gi, "\n\n")
-    .replace(/<\/div>/gi, "\n")
-    .replace(/<\/li>/gi, "\n")
-    .replace(/<\/h[1-6]>/gi, "\n\n")
-    .replace(/<\/tr>/gi, "\n")
-    .replace(/<li[^>]*>/gi, "- ")
-    .replace(/<[^>]+>/g, "")
-    .replace(/&nbsp;/g, " ")
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&#x27;/g, "'")
-    .replace(/[ \t]+/g, " ")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
-}
-
-function stripQuotedReplies(text: string): string {
-  const lines = text.split("\n");
-  const cleaned: string[] = [];
-
-  for (let i = 0; i < lines.length; i++) {
-    const trimmed = lines[i].trim();
-    if (/^On .+ wrote:$/i.test(trimmed)) break;
-    if (/^On .+/i.test(trimmed) && !trimmed.endsWith("wrote:")) {
-      const lookahead = lines.slice(i, i + 4).join(" ");
-      if (/^On .+ wrote:$/im.test(lookahead)) break;
-    }
-    if (/^-{3,}\s*Original Message\s*-{3,}$/i.test(trimmed)) break;
-    if (/^_{3,}$/.test(trimmed)) break;
-    if (/^From:.*@/.test(trimmed) && cleaned.length > 0) break;
-    if (/^-{5,}\s*Forwarded message/i.test(trimmed)) break;
-    if (/^>/.test(trimmed) && cleaned.length > 0) break;
-
-    cleaned.push(lines[i]);
-  }
-
-  return cleaned.join("\n").trim();
-}
-
-function stripSignature(text: string): string {
-  const lines = text.split("\n");
-  const cleaned: string[] = [];
-
-  for (let i = 0; i < lines.length; i++) {
-    if (lines[i].trim() === "--" || lines[i].trim() === "-- ") break;
-
-    if (i > lines.length - 8) {
-      const remaining = lines.slice(i).join("\n").toLowerCase();
-      if (/^(regards|best|thanks|cheers|sincerely|sent from)/i.test(lines[i].trim())) {
-        cleaned.push(lines[i]);
-        break;
-      }
-      if (remaining.includes("sent from my iphone") || remaining.includes("sent from my ipad")) {
-        break;
-      }
-    }
-
-    cleaned.push(lines[i]);
-  }
-
-  return cleaned.join("\n").trim();
-}
-
-// ─── Email Processing ────────────────────────────────────────────────────────
-
-function wordCount(text: string): number {
-  return text.split(/\s+/).filter((w) => w.length > 0).length;
 }
 
 interface ProcessedEmail {
@@ -520,52 +206,13 @@ interface ProcessedEmail {
   wordCount: number;
 }
 
-function isAutoGenerated(msg: GmailMessage, body: string): boolean {
-  const subject = getHeader(msg, "Subject").toLowerCase();
-  const from = getHeader(msg, "From").toLowerCase();
-  const autoHeader = getHeader(msg, "Auto-Submitted").toLowerCase();
-  if (autoHeader && autoHeader !== "no") return true;
-  if (subject === "unsubscribe") return true;
-  if (/reacted via gmail/i.test(body)) return true;
-  if (/this message was automatically generated/i.test(body)) return true;
-
-  const noiseFromPatterns = [
-    "no-reply", "noreply", "no.reply", "automated@", "donotreply",
-    "notifications@", "mailer-daemon", "postmaster@",
-  ];
-  if (noiseFromPatterns.some((p) => from.includes(p))) return true;
-
-  const noiseSubjectPatterns = [
-    /\b(receipt|invoice|payment|autopay|billing)\b/i,
-    /\byour (order|booking|reservation|subscription)\b/i,
-    /\bconfirmation #/i,
-    /\bbooking #/i,
-    /\bpassword reset\b/i,
-    /\bverify your (email|account)\b/i,
-    /\bpayment (is )?due\b/i,
-    /\bpayment failed\b/i,
-    /\brequests? \$[\d,.]+/i,
-  ];
-  if (noiseSubjectPatterns.some((p) => p.test(subject))) return true;
-
-  const cssRatio = (body.match(/{[^}]*}/g) || []).length;
-  if (cssRatio > 10) return true;
-
-  return false;
-}
-
-function processEmail(msg: GmailMessage): ProcessedEmail | null {
-  const { plain, html } = extractTextFromParts(msg.payload);
-
-  let body = plain || htmlToText(html);
-  if (!body.trim()) return null;
-
-  if (isAutoGenerated(msg, body)) return null;
-
-  body = stripQuotedReplies(body);
-  body = stripSignature(body);
-
-  if (!body.trim() || wordCount(body) < 10) return null;
+/**
+ * The message as this recipe ingests it, or null when the shared cleaner skips
+ * it. Exported for recipes/_shared/test-gmail.mjs.
+ */
+export function processEmail(msg: GmailMessage): ProcessedEmail | null {
+  const cleaned = cleanMessageBody(msg);
+  if (!cleaned.ok) return null;
 
   return {
     gmailId: msg.id,
@@ -575,8 +222,8 @@ function processEmail(msg: GmailMessage): ProcessedEmail | null {
     subject: getHeader(msg, "Subject"),
     date: new Date(parseInt(msg.internalDate)).toISOString(),
     labels: msg.labelIds || [],
-    body,
-    wordCount: wordCount(body),
+    body: cleaned.body,
+    wordCount: cleaned.wordCount,
   };
 }
 
@@ -791,7 +438,7 @@ function buildEmailContent(
 async function main() {
   const args = parseArgs();
   const creds = await loadCredentials();
-  const accessToken = await authorize(creds);
+  const accessToken = await authorize(creds, { tokenPath: TOKEN_PATH });
 
   // --list-labels mode
   if (args.listLabels) {
@@ -944,7 +591,10 @@ async function main() {
   console.log(`  Est. API cost:    $${estimatedCost.toFixed(4)}`);
 }
 
-main().catch((err) => {
-  console.error("Fatal error:", err);
-  process.exit(1);
-});
+// Run only as the entry script: recipes/_shared/test-gmail.mjs imports processEmail.
+if (import.meta.main) {
+  main().catch((err) => {
+    console.error("Fatal error:", err);
+    process.exit(1);
+  });
+}

@@ -65,18 +65,12 @@
  */
 
 import { SQL } from "bun";
-import { createHash } from "node:crypto";
-import { resolve, dirname } from "node:path";
-import { fileURLToPath } from "node:url";
-import { chunkContent, DEFAULT_MAX_TOKENS } from "../server-portable/chunk.ts";
-import { BOUNDS_IN_FORCE_SQL, DEFAULT_EMBEDDING_MODEL } from "../db/config.mjs";
+import { BOUNDS_IN_FORCE_SQL } from "../db/plan-config.mjs";
 import { applyMigrations, assertThrowawayDatabase, requireDatabaseUrl, resetSchema, seededRandom } from "../db/test-support.ts";
-import { embed, cosine, parseSpec } from "./lib.ts";
+import { cosine, parseSpec, toVector } from "./lib.ts";
+import { corpusPaths, embedRealCorpus, sample, REAL_LABELS, REAL_TIERS, type EmbeddedItem } from "./eval-corpus.ts";
+import { tiersAt } from "./synth-corpus.ts";
 
-const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const CORPUS = process.env.OB1_EVAL_CORPUS ?? "/tmp/linear-corpus-full.json";
-const EMBED_MODEL = process.env.OB1_EVAL_EMBED ?? `${DEFAULT_EMBEDDING_MODEL}@1024`;
-const CACHE = process.env.OB1_EVAL_EMBED_CACHE ?? "/tmp/ob1-filtered-embed-cache.json";
 /** Queries per filter in the other-label arm. 0 means every eligible document. */
 const PER_FILTER = Number(process.env.OB1_EVAL_PER_FILTER ?? 60);
 // Validated as the bench validates its knob: a typo would become NaN, which the
@@ -89,88 +83,22 @@ if (!Number.isInteger(PER_FILTER) || PER_FILTER < 0) {
 }
 const K = 10;
 
-for (const [what, p] of [["corpus", CORPUS], ["embedding cache", CACHE]] as const) {
-  if (resolve(p).startsWith(REPO_ROOT + "/")) {
-    console.error(`Refusing to use a ${what} inside the repository: ${p}. Keep it in /tmp.`);
-    process.exit(2);
-  }
-}
+const PATHS = corpusPaths();
 const DB_URL = requireDatabaseUrl("evals/eval-filtered.ts");
 // dropSchema enforces this too; checking here fails before the embedding work.
 await assertThrowawayDatabase(DB_URL);
 
-/**
- * Read and parse a JSON file, telling a missing file apart from a broken one.
- * "Cannot read the corpus, build it" is the wrong advice for a corpus that
- * exists and was truncated by a build that died mid-write; that needs the parse
- * error, not a hint to run the builder again.
- */
-async function readJson<T>(path: string): Promise<{ ok: true; value: T } | { ok: false; missing: boolean; error: string }> {
-  const file = Bun.file(path);
-  if (!(await file.exists())) return { ok: false, missing: true, error: "no such file" };
-  try {
-    return { ok: true, value: JSON.parse(await file.text()) as T };
-  } catch (e) {
-    return { ok: false, missing: false, error: (e as Error).message };
-  }
-}
+// ── Documents, embedded through the cache, with seeded synthetic tiers ──────
 
-type Item = { id: string; title: string; text: string; labels: string[] };
-const corpus = await readJson<Item[]>(CORPUS);
-if (!corpus.ok) {
-  if (corpus.missing) console.error(`No corpus at ${CORPUS}. Build it with \`bun build-linear-corpus.ts\` (output stays in /tmp).`);
-  else console.error(`The corpus at ${CORPUS} exists but does not parse: ${corpus.error}\nRebuild it rather than trusting a partial file.`);
-  process.exit(2);
-}
-const ITEMS = corpus.value;
+const spec = parseSpec(PATHS.model);
+const { docs: EMBEDDED, dim: DIM } = await embedRealCorpus(PATHS);
 
-// ── Embeddings, cached ──────────────────────────────────────────────────────
-//
-// One write, at the end. A periodic rewrite of the whole cache on the embedding
-// path costs O(n^2) bytes and, being non-atomic, can leave a truncated file
-// that the next run would mistake for an empty one.
+type Doc = EmbeddedItem & { tiers: string[] };
 
-const spec = parseSpec(EMBED_MODEL);
-const DIM = spec.dims ?? Number(process.env.OB1_EMBEDDING_DIM ?? 1024);
-const cached = await readJson<Record<string, number[]>>(CACHE);
-if (!cached.ok && !cached.missing) {
-  console.error(`The embedding cache at ${CACHE} exists but does not parse: ${cached.error}`);
-  console.error("Refusing to overwrite it. Move it aside (or delete it) and run again.");
-  process.exit(2);
-}
-const cache: Record<string, number[]> = cached.ok ? cached.value : {};
-let cacheDirty = false;
-async function vec(text: string, isQuery = false): Promise<number[]> {
-  const key = `${EMBED_MODEL}|${isQuery ? "q" : "d"}|${createHash("sha256").update(text).digest("hex")}`;
-  if (cache[key]) return cache[key];
-  const v = await embed(EMBED_MODEL, text, isQuery);
-  cache[key] = v;
-  cacheDirty = true;
-  return v;
-}
-
-// ── Documents, with seeded synthetic tiers ──────────────────────────────────
-
+// Two tiers here, 10% and 2%, each scored in FILTERS below; the store harnesses add a third.
+const TIERS = REAL_TIERS.filter((t) => t.key === "t10" || t.key === "t2");
 const { rnd } = seededRandom(968);
-type Doc = Item & { tiers: string[]; whole: number[]; windowText: string[]; windows: number[][]; query: number[] };
-
-process.stdout.write(`  embedding ${ITEMS.length} documents with ${EMBED_MODEL}`);
-const DOCS: Doc[] = [];
-for (const it of ITEMS) {
-  const r = rnd();
-  const tiers = [r < 0.1 ? "t10" : null, r < 0.02 ? "t2" : null].filter((x): x is string => !!x);
-  const windowText = chunkContent(it.text, { maxTokens: DEFAULT_MAX_TOKENS }).map((c) => c.content);
-  DOCS.push({
-    ...it,
-    tiers,
-    whole: await vec(it.text),
-    windowText,
-    windows: await Promise.all(windowText.map((w) => vec(w))),
-    query: await vec(it.title, true),
-  });
-  if (DOCS.length % 50 === 0) process.stdout.write(".");
-}
-if (cacheDirty) await Bun.write(CACHE, JSON.stringify(cache));
+const DOCS: Doc[] = EMBEDDED.map((it) => ({ ...it, tiers: tiersAt(rnd(), TIERS) }));
 console.log(` done (${DOCS.filter((d) => d.windows.length).length} chunk)`);
 
 /** The function's scoring rule, exactly: MAX over the whole vector and every window. */
@@ -181,18 +109,17 @@ const score = (q: number[], d: Doc) => Math.max(cosine(q, d.whole), ...d.windows
 type Filter = { name: string; json: Record<string, unknown>; member: (d: Doc) => boolean };
 const labelFilter = (l: string): Filter => ({ name: l, json: { labels: [l] }, member: (d) => d.labels.includes(l) });
 const tierFilter = (t: string): Filter => ({ name: t, json: { tiers: [t] }, member: (d) => d.tiers.includes(t) });
-const FILTERS: Filter[] = ["api", "web", "portal", "design"].map(labelFilter).concat(["t10", "t2"].map(tierFilter));
+const FILTERS: Filter[] = REAL_LABELS.map(labelFilter).concat(TIERS.map((t) => t.key).map(tierFilter));
 
 // ── Load Postgres the way the server would ──────────────────────────────────
 
-const lit = (v: number[]) => `[${v.join(",")}]`;
 console.log(`  loading Postgres via upsert_thought (whole vector + ${DOCS.reduce((n, d) => n + d.windows.length, 0)} windows)`);
 await resetSchema(DB_URL, { dim: DIM, model: spec.name, only: (f) => f < "014" });
 let sql = new SQL({ url: DB_URL, max: 1 });
 for (const d of DOCS) {
   const payload = { metadata: { ref: d.id, labels: d.labels, tiers: d.tiers } };
-  const chunks = d.windows.map((w, i) => ({ content: d.windowText[i], embedding: lit(w) }));
-  await sql`SELECT upsert_thought(${d.text}, ${payload}::jsonb, ${lit(d.whole)}::vector, ${chunks}::jsonb)`;
+  const chunks = d.windows.map((w, i) => ({ content: d.windowText[i], embedding: toVector(w) }));
+  await sql`SELECT upsert_thought(${d.text}, ${payload}::jsonb, ${toVector(d.whole)}::vector, ${chunks}::jsonb)`;
 }
 await sql.unsafe("VACUUM ANALYZE thoughts");
 await sql.unsafe("VACUUM ANALYZE thought_chunks");
@@ -212,12 +139,6 @@ if (EVAL.length < DOCS.length) console.log(`  ${DOCS.length - EVAL.length} docum
 // Both arms answer the same questions against the same exact answers. The
 // answers depend only on the corpus, so they are computed here, not per arm.
 
-/** Pick a deterministic, evenly spaced sample of the eligible queries. */
-function sample<T>(xs: T[], n: number): T[] {
-  if (!n || xs.length <= n) return xs;
-  const step = xs.length / n;
-  return Array.from({ length: n }, (_, i) => xs[Math.floor(i * step)]);
-}
 const exactTop = (q: number[], members: Doc[]) =>
   new Set(members.map((m) => ({ id: m.id, s: score(q, m) })).sort((a, b) => b.s - a.s).slice(0, K).map((x) => x.id));
 
@@ -251,7 +172,7 @@ if (!EVAL.length || !OTHER.length || !OWN.length) {
 // ── The arms ────────────────────────────────────────────────────────────────
 
 async function search(q: number[], filter: Record<string, unknown>): Promise<string[]> {
-  const rows = await sql`SELECT metadata->>'ref' AS ref FROM match_thoughts(${lit(q)}::vector, -1.0, ${K}, ${filter}::jsonb)`;
+  const rows = await sql`SELECT metadata->>'ref' AS ref FROM match_thoughts(${toVector(q)}::vector, -1.0, ${K}, ${filter}::jsonb)`;
   return rows.map((r: { ref: string }) => String(r.ref));
 }
 

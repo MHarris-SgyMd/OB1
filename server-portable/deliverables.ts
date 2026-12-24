@@ -11,6 +11,7 @@
 // different things (review pass 4 of PR 1).
 
 import { isoTimestamp } from "./store.ts";
+import { isRecord } from "./is-record.ts";
 
 export const DELIVERABLE_STATUSES = ["unverified", "verified", "corrected"] as const;
 export type DeliverableStatus = (typeof DELIVERABLE_STATUSES)[number];
@@ -71,7 +72,7 @@ export type DeliverableRecord = { deliverable: Deliverable | null; events: Deliv
 const OUTCOMES = new Set(["captured", "unchanged", "changed", "refused"]);
 const CODES = new Set<string>(DELIVERABLE_REFUSAL_CODES);
 const STATUSES = new Set<string>(DELIVERABLE_STATUSES);
-const obj = (v: unknown): Record<string, unknown> | undefined => (v !== null && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined);
+const obj = (v: unknown): Record<string, unknown> | undefined => (isRecord(v) ? v : undefined);
 const text = (v: unknown): string | null => (typeof v === "string" ? v : null);
 const time = (v: unknown): string | null => (v === null || v === undefined ? null : isoTimestamp(v as string | Date));
 const status = (v: unknown): DeliverableStatus | null => (typeof v === "string" && STATUSES.has(v) ? (v as DeliverableStatus) : null);

@@ -23,6 +23,7 @@ import { providerCall, providerDown, ProviderError, type EmbedConfig } from "./e
 import type { EgressSubject } from "./egress.ts";
 import { normaliseType } from "./thoughts.ts";
 import { gatePeople } from "./entity-gate.ts";
+import { isRecord } from "./is-record.ts";
 
 /**
  * What a capture records when the egress gate did not let its text reach the
@@ -84,16 +85,21 @@ Only extract what's explicitly there.`;
  * (the tag set dressed as an extraction the marker exists to prevent); a full
  * answer nulls a stale marker, or fresh tags would stand under one. A merge
  * cannot remove a key; null is the nearest, and a patch compare that treats
- * null and absent as one writes nothing when there was none. One definition
- * for every writer that edits a tagged row (db/sync-linear.ts, SMD-1954; the
- * retag worker SMD-1975 will be the next).
+ * null and absent as one writes nothing when there was none. The writer that
+ * edits a tagged row with a fresh answer over it, board-sync (db/sync-linear.ts,
+ * SMD-1954), uses it; the re-tag worker (db/retag.ts, SMD-2298) builds its own
+ * patch, key by key, since its answer is the thought's whole tag set.
  */
 export function tagsOverExisting(answer: Record<string, unknown>): Record<string, unknown> {
   if (!("metadata_extraction_failed" in answer)) return { metadata_extraction_failed: null, ...answer };
   return { ...Object.fromEntries(TAG_KEYS.filter((k) => !(k in answer)).map((k) => [k, null])), ...answer };
 }
 
-export async function extractMetadata(text: string, subject: EgressSubject, cfg: EmbedConfig): Promise<Record<string, unknown>> {
+/**
+ * The tags' call. `signal`, a caller's (db/retag.ts's call in hand, SMD-2298 PR 4a-1): aborted, the call is, and its
+ * error is thrown, never read as tags — it is no ProviderError, which the catch below reads.
+ */
+export async function extractMetadata(text: string, subject: EgressSubject, cfg: EmbedConfig, signal?: AbortSignal): Promise<Record<string, unknown>> {
   // The original swallowed every failure into the fallback below: an auth error,
   // a rate limit, or a 500 from OpenRouter all produced a thought tagged
   // "uncategorized" and a success message to the user, with no way to tell a
@@ -130,7 +136,7 @@ export async function extractMetadata(text: string, subject: EgressSubject, cfg:
         { role: "system", content: METADATA_PROMPT },
         { role: "user", content: text },
       ],
-    }, subject);
+    }, subject, signal);
   } catch (e) {
     if (e instanceof ProviderError) {
       console.error(`extractMetadata: ${e.message}`);
@@ -156,7 +162,7 @@ export async function extractMetadata(text: string, subject: EgressSubject, cfg:
 
   try {
     const parsed = JSON.parse(content);
-    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+    if (!isRecord(parsed)) {
       console.error("extractMetadata: model returned JSON that is not an object");
       return fallback("unexpected_json_shape");
     }

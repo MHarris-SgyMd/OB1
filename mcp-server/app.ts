@@ -10,28 +10,31 @@
 // below is that file, the MCP server this one replaced, retired in SMD-2287
 // PR 6b (`git show 52f77d4f:server-portable/index.ts`), never this directory's.
 
-import { McpServer, WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/server";
+import { createMcpHandler, isLegacyRequest, McpServer, SERVER_INFO_META_KEY, SUBSCRIPTION_ID_META_KEY, WebStandardStreamableHTTPServerTransport, type AuthInfo } from "@modelcontextprotocol/server";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { Hono, type Context } from "hono";
-import { presentedKeys, queryOf } from "../server-portable/auth.ts";
+import { bearerOf, KEY_HEADERS, presentedKeys, queryOf } from "../server-portable/auth.ts";
 import { BRAIN_VERSION } from "../server-portable/version.ts";
 import { SPECS, type Input } from "../server-portable/core/schemas.ts";
 import type { ToolName } from "../server-portable/tools.ts";
 import { HEALTH_DEADLINE_MS } from "../server-portable/deadlines.ts";
-import type { Refusal } from "../server-portable/core/refusal.ts";
+import { isRecord } from "../server-portable/is-record.ts";
+import { RETRY_AFTER_SECONDS, type Refusal } from "../server-portable/core/refusal.ts";
 import type { LoadedOp, LoadedPlugin } from "../server-portable/core/plugins.ts";
 import * as say from "../server-portable/render.ts";
 import { abandonedRequestLine, labelPart, requestLabel, SSE_KEEPALIVE_MAX_MS, SSE_KEEPALIVE_MS, withSseKeepalive } from "../server-portable/sse.ts";
-import { beginRequest, endsWithStream, outcomeOf as outcomeOfStatus, traceOf, withToolSpan, type RequestOutcome, type ToolSpan } from "../server-portable/telemetry.ts";
+import { beginRequest, endsWithStream, outcomeOf as outcomeOfStatus, toolOutcome, traceOf, withToolSpan, type RequestOutcome, type ToolSpan } from "../server-portable/telemetry.ts";
 import type { CallCount } from "../server-portable/shutdown.ts";
 import { atOriginHost, authReachability, edgeSettings, edgeView, forPublicDocument, forPublicResource, JWT_SHAPE, PRM_PATH, presentedKind, protectedResourceDocument, refusalAt, type EdgeSettings } from "../server-portable/oauth-edge.ts";
 import { codeWord, ExchangeMisconfigured, type Exchanger } from "./exchange.ts";
 import {
   BUSY_MESSAGE, challengeResponse, corsHeaders, cutByStopLine, edgeRefusal, HEALTH_METHOD_NOT_ALLOWED_HEADERS, HEALTH_PATH, JSON_RPC_BUSY_CODE, JSON_RPC_UNAUTHORIZED_CODE, MCP_METHODS,
   METHOD_NOT_ALLOWED_HEADERS, MIRROR_INPUT, MIRROR_WORDS, nameRoute, notCleared, notificationRefusedResponse, parsedBody,
-  partsOf, rawPath, readBodyText, recordCall, REFUSAL_BODY_LIMIT, refusalTarget, RETRY_AFTER_SECONDS, REVOKED_MESSAGE, shownNothing,
+  partsOf, rawPath, readBodyText, recordCall, REFUSAL_BODY_LIMIT, refusalTarget, REVOKED_MESSAGE, revisionOf, shownNothing,
   unauthorizedResponse, unavailableResponse, worseOutcome, type CallRecord, type MirrorTool, type RefusalTarget, type RequestParts,
 } from "../server-portable/mcp-edge.ts";
 import type { Answer, RestClient } from "../rest-client/index.ts";
+import type { ListenStreams } from "./listen-streams.ts";
 
 /**
  * This server's name: what MCP clients see in `initialize`, as server-portable's
@@ -67,14 +70,26 @@ export interface McpDeps {
   plugins?: () => readonly LoadedPlugin[];
   /** The tool calls running, counted for the stop (SMD-2250), as index.ts counts its own: a call whose client left still runs to its end. */
   toolCalls?: CallCount & { track<T>(run: () => T | Promise<T>): Promise<T> };
-  /** Set by the entry's stop when it cuts what is still in flight: a request it ends then is `cut`, said by the stop's line, not `abandoned`. */
-  stop?: { cut: boolean };
+  /**
+   * Set by the entry's stop. `cut`: when it cuts what is still in flight, so a request it ends then is `cut`, said
+   * by the stop's line, not `abandoned`. `drainEnded`: when its drain has ended, finished or cut, on a server that
+   * holds listen streams (SMD-4347). Where the drain finished, such a server keeps its connections open through
+   * the flush, to close its streams after it; a request that arrives from then is not served.
+   */
+  stop?: { cut: boolean; drainEnded?: boolean };
   /**
    * The token exchange (exchange.ts, SMD-2286): read at the first request that
    * needs it; null or absent where this server trades no token (a stack not
    * configured, or no `mcp` client secret), and a token is then no caller.
    */
   exchanger?: () => Exchanger | null;
+  /**
+   * The listen streams (listen-streams.ts, SMD-4347): whether this server holds a 2026-07-28 `subscriptions/listen`
+   * stream open, how many, and how many under one caller's name. They keep their own record. The route takes a
+   * place there for each stream, and holds the stream there.
+   * Absent, or `hold` false: none is held, and a listen is acknowledged and ended as before.
+   */
+  listen?: ListenStreams;
 }
 
 /**
@@ -91,6 +106,9 @@ export class ForwarderRefused extends Error {
   }
 }
 
+/** The caller's digest as whoami gave it, where it is one: 64 lower-case hex digits, as the REST core takes it back. */
+const digestOf = (body: { digest?: unknown }): { digest?: string } => (typeof body.digest === "string" && /^[0-9a-f]{64}$/.test(body.digest) ? { digest: body.digest } : {});
+
 /**
  * Who a request's key is, as the REST core's whoami says: its name, its scope
  * and the operations it may call — or why not. A caller `via` a token carries
@@ -99,7 +117,14 @@ export class ForwarderRefused extends Error {
  * them as OAuth answers.
  */
 export type Standing =
-  | { kind: "caller"; via: "key" | "token"; key: string; name: string; scope: string; operations: ReadonlySet<string> }
+  // `digest` is what the REST core's agent registry knows the caller by (its whoami gives it since SMD-4493; an older
+  // core gives none): no credential, kept with a listen stream to ask whether its caller still stands.
+  // `grant` is the grant a token caller's token names, by a digest (exchange.ts's grantOf; SMD-4493, decision 5): no
+  // credential either, kept with a listen stream so that the grant's end ends the stream. A key caller has none, and
+  // neither has a token that names none. `lapses` is when a token caller's token lapses, in milliseconds, as the
+  // token says (the trade's `exp`): kept with a stream opened under a token that names no grant, which is ended
+  // once that token has lapsed.
+  | { kind: "caller"; via: "key" | "token"; key: string; name: string; scope: string; operations: ReadonlySet<string>; digest?: string; grant?: string; lapses?: number }
   | { kind: "none" } // no key, or none the core knows
   | { kind: "revoked"; name?: string }
   | { kind: "busy"; name?: string }
@@ -165,9 +190,6 @@ export async function tokenRefusal(kind: "token-invalid" | "token-scope" | "toke
   return { response: tokenRefusedResponse(origin, target), code: "UNAUTHORIZED" };
 }
 
-/** The `Authorization: Bearer` value, read as auth.ts presentedKeys reads it. */
-const bearerOf = (req: Request): string | undefined => req.headers.get("authorization")?.match(/^Bearer\s+(\S+)\s*$/i)?.[1];
-
 /**
  * The keys a request presents to send on as keys (auth.ts presentedKeys),
  * less, on a stack with OAuth (`tokens`), a bearer of a JWT's shape that no
@@ -182,7 +204,7 @@ export function keysToSend(req: Request, tokens: boolean): string[] {
   if (!tokens) return keys;
   const bearer = bearerOf(req);
   if (!bearer || !JWT_SHAPE.test(bearer)) return keys;
-  const inForm = [req.headers.get("x-brain-key"), req.headers.get("x-access-key"), queryOf(req.url).get("key")].includes(bearer);
+  const inForm = [...KEY_HEADERS.map((h) => req.headers.get(h)), queryOf(req.url).get("key")].includes(bearer);
   return inForm ? keys : keys.filter((key) => key !== bearer);
 }
 
@@ -209,11 +231,11 @@ export async function standingOf(rest: RestClient, req: Request, signal?: AbortS
     if (traded.status === "scope") return { kind: "token-scope" };
     if (traded.status === "unavailable") return { kind: "token-unavailable", why: `the authorization server did not trade it: ${traded.why}` };
     const a = await rest.call("whoami" as never, {} as never, { token: traded.token, signal });
-    const body = (a.body ?? {}) as { code?: string; credential?: string; name?: string; scope?: string; operations?: string[] };
+    const body = (a.body ?? {}) as { code?: string; credential?: string; name?: string; scope?: string; operations?: string[]; digest?: unknown };
     const named = typeof body.name === "string" ? { name: body.name } : {};
     if (body.credential === "forwarder" && a.status === 503) return { kind: "busy", ...named };
     if (body.credential === "forwarder") throw new ForwarderRefused(a.status, body.code);
-    if (a.status === 200) return { kind: "caller", via: "token", key: traded.token, name: String(body.name), scope: String(body.scope), operations: new Set(body.operations ?? []) };
+    if (a.status === 200) return { kind: "caller", via: "token", key: traded.token, name: String(body.name), scope: String(body.scope), operations: new Set(body.operations ?? []), ...digestOf(body), ...(traded.grant !== undefined ? { grant: traded.grant } : {}), lapses: traded.exp * 1000 };
     // A subject the registry revoked: refused as a revoked key is, a JSON-RPC refusal, not a 401 that would send the client to a sign-in no token escapes.
     if (a.status === 401 && body.code === "REVOKED") return { kind: "revoked", ...named };
     // A token the authorization server minted for this REST core a moment ago (or kept, until 5 s before it lapses),
@@ -228,14 +250,14 @@ export async function standingOf(rest: RestClient, req: Request, signal?: AbortS
   }
   for (const key of keysToSend(req, token != null)) {
     const a = await rest.call("whoami" as never, {} as never, { key, signal });
-    const body = (a.body ?? {}) as { code?: string; credential?: string; name?: string; scope?: string; operations?: string[] };
+    const body = (a.body ?? {}) as { code?: string; credential?: string; name?: string; scope?: string; operations?: string[]; digest?: unknown };
     // This server's own key in the forwarder slot: busy is the registry's, as for a caller's key (review pass 3: it read
     // as a misconfiguration); refused, the server is misconfigured.
     // A caller's key the registry revoked or is busy on is named, as the REST core names it to a forwarder, for the line.
     const named = typeof body.name === "string" ? { name: body.name } : {};
     if (body.credential === "forwarder" && a.status === 503) return { kind: "busy", ...named };
     if (body.credential === "forwarder") throw new ForwarderRefused(a.status, body.code);
-    if (a.status === 200) return { kind: "caller", via: "key", key, name: String(body.name), scope: String(body.scope), operations: new Set(body.operations ?? []) };
+    if (a.status === 200) return { kind: "caller", via: "key", key, name: String(body.name), scope: String(body.scope), operations: new Set(body.operations ?? []), ...digestOf(body) };
     if (a.status === 401 && body.code === "REVOKED") return { kind: "revoked", ...named };
     if (a.status === 503) return { kind: "busy", ...named };
     if (a.status !== 401) throw new Error(`the REST core answered whoami ${a.status} ${codeWord(body.code)}`.trim());
@@ -317,7 +339,15 @@ const WORDS: Record<ToolName, Words> = {
   thread: { render: (o) => say.renderThread(o), fault: readFault() },
   // Judged relations (SMD-2726; SMD-3306 PR 7a-2b).
   relations: { render: (o) => say.renderRelations(o), fault: readFault() },
+  // The entity graph, read (SMD-2993 PR 1).
+  thought_entities: { render: (o) => say.renderThoughtEntities(o), fault: readFault() },
+  entity: { render: (o) => say.renderEntity(o), fault: readFault() },
+  list_entities: { render: (o) => say.renderListEntities(o), fault: readFault() },
+  entity_counts: { render: (o) => say.renderEntityCounts(o), fault: readFault() },
+  entity_path: { render: (o) => say.renderEntityPath(o), fault: readFault() },
   list_supersession_proposals: { render: (o) => say.renderSupersessionProposals(o), fault: readFault(() => say.proposalsHint) },
+  // The settled parts' listing (SMD-4446 PR 3a).
+  list_settled_parts: { render: (o) => say.renderSettledParts(o), fault: readFault(() => say.partsHint) },
   thought_stats: { render: (o) => say.renderThoughtStats(o), fault: readFault() },
   thought_changes: { render: (o) => say.renderThoughtChanges(o), fault: readFault(() => say.changesHint) },
   list_thought_ids: { render: (o) => say.renderThoughtIds(o), fault: readFault() },
@@ -330,9 +360,15 @@ const WORDS: Record<ToolName, Words> = {
   capture_thought: { render: (o) => say.renderCapture(o), fault: (err) => say.storeUnavailable(err) },
   update_thought: { render: (o) => say.renderUpdate(o), fault: writeFault("update_thought failed: ") },
   delete_thought: { render: (o) => say.renderDelete(o), fault: writeFault("delete_thought failed: ") },
+  // Forgetting (SMD-1723 PR 2, migrations 139 and 144).
+  forget_thought: { render: (o) => say.renderForget(o), fault: writeFault("forget_thought failed: ", say.forgetHint) },
   reset_capture_stamp: { render: (o) => say.renderResetCaptureStamp(o), fault: writeFault("reset_capture_stamp failed: ", say.resetHint) },
   append_thought_evidence: { render: (o) => say.renderAppendThoughtEvidence(o), fault: writeFault("append_thought_evidence failed: ") },
+  // A caller's statement of a thought's entity mentions (SMD-3339 PR 2, migration 162).
+  record_thought_mentions: { render: (o) => say.renderRecordThoughtMentions(o), fault: writeFault("record_thought_mentions failed: ", say.recordMentionsHint) },
   review_supersession_proposal: { render: (o) => say.renderReviewProposal(o), fault: writeFault("review_supersession_proposal failed: ", say.reviewHint) },
+  // A reviewer's decision on a settled part (SMD-4446 PR 3b-2, migration 171).
+  review_settled_part: { render: (o) => say.renderReviewPart(o), fault: writeFault("review_settled_part failed: ", say.partReviewHint) },
   retry_failed: { render: (o) => say.renderRetryFailed(o), fault: writeFault("retry_failed failed: ") },
   release_stale_leases: { render: (o) => say.renderReleaseStaleLeases(o), fault: writeFault("release_stale_leases failed: ") },
   run_worker: { render: (o) => say.renderRunWorker(o), fault: writeFault("run_worker failed: ") },
@@ -341,11 +377,27 @@ const WORDS: Record<ToolName, Words> = {
   renew_claim: { render: (o) => say.renderRenewClaim(o), fault: writeFault("renew_claim failed: ") },
   release_claim: { render: (o) => say.renderReleaseClaim(o), fault: writeFault("release_claim failed: ") },
   list_claims: { render: (o) => say.renderListClaims(o), fault: readFault() },
+  // One ticket's claimed neighbours (SMD-5137).
+  claimed_neighbours: { render: (o) => say.renderClaimedNeighbours(o), fault: readFault() },
+  // Whose move a claim is (SMD-4596, migration 158).
+  set_claim_waiting: { render: (o) => say.renderSetClaimWaiting(o), fault: writeFault("set_claim_waiting failed: ", say.setClaimWaitingHint) },
+  // The review list (SMD-4596 PR 3, migration 159).
+  review_list: { render: (o) => say.renderReviewList(o), fault: readFault(() => say.reviewListHint) },
+  // The per-holder claim cap (SMD-3606 PR 1b, migration 140).
+  set_work_claim_cap: { render: (o) => say.renderSetWorkClaimCap(o), fault: writeFault("set_work_claim_cap failed: ", say.setCapHint) },
+  release_holder_claims: { render: (o) => say.renderReleaseHolderClaims(o), fault: writeFault("release_holder_claims failed: ", say.releaseHolderHint) },
+  // An operator's order that ends one caller's listen streams (SMD-4493 PR 3a, migration 160).
+  end_listen_streams: { render: (o) => say.renderEndListenStreams(o), fault: writeFault("end_listen_streams failed: ", say.endListenStreamsHint) },
+  // The operator's subject-key repository (SMD-3887 PR 3b-2, migrations 153 and 155).
+  set_subject_repo: { render: (o) => say.renderSetSubjectRepo(o), fault: writeFault("set_subject_repo failed: ", say.setSubjectRepoHint) },
   // Priority assertions (SMD-3664).
   set_priority: { render: (o) => say.renderSetPriority(o), fault: writeFault("set_priority failed: ") },
   clear_priority: { render: (o) => say.renderClearPriority(o), fault: writeFault("clear_priority failed: ") },
   set_priority_weights: { render: (o) => say.renderSetPriorityWeights(o), fault: writeFault("set_priority_weights failed: ", say.setWeightsHint) },
   priority_history: { render: (o) => say.renderPriorityHistory(o), fault: readFault() },
+  // The priority review's findings (SMD-3671 PR 2): a brain before 142 faults, its hint naming the migration.
+  list_priority_findings: { render: (o) => say.renderPriorityFindings(o), fault: readFault(() => say.findingsHint) },
+  review_priority_finding: { render: (o) => say.renderReviewPriorityFinding(o), fault: writeFault("review_priority_finding failed: ", say.findingsHint) },
   // Open items (SMD-3665 PR 2).
   open_item: { render: (o) => say.renderOpenItem(o), fault: writeFault("open_item failed: ") },
   update_item: { render: (o) => say.renderUpdateItem(o), fault: writeFault("update_item failed: ") },
@@ -358,6 +410,23 @@ const WORDS: Record<ToolName, Words> = {
   capture_deliverable: { render: (o) => say.renderCaptureDeliverable(o), fault: writeFault("capture_deliverable failed: ") },
   verify_deliverable: { render: (o) => say.renderVerifyDeliverable(o), fault: writeFault("verify_deliverable failed: ") },
   deliverable_history: { render: (o) => say.renderDeliverableHistory(o), fault: readFault() },
+  // Ticket approvals (SMD-5000 PR 1b, migration 174).
+  approve_ticket: { render: (o) => say.renderApproveTicket(o), fault: writeFault("approve_ticket failed: ") },
+  withdraw_ticket_approval: { render: (o) => say.renderWithdrawTicketApproval(o), fault: writeFault("withdraw_ticket_approval failed: ") },
+  ticket_approvals: { render: (o) => say.renderTicketApprovals(o), fault: readFault() },
+  // Ticket text provenance (SMD-5001 PR 2, migration 176).
+  record_ticket_text: { render: (o) => say.renderRecordTicketText(o), fault: writeFault("record_ticket_text failed: ") },
+  withdraw_ticket_text: { render: (o) => say.renderWithdrawTicketText(o), fault: writeFault("withdraw_ticket_text failed: ") },
+  ticket_text_provenance: { render: (o) => say.renderTicketTextProvenance(o), fault: readFault() },
+  // The validity read (SMD-3887 PR 2b).
+  validity: { render: (o) => say.renderValidity(o), fault: readFault() },
+  // The revalidation read (SMD-3900 PR 1).
+  revalidate: { render: (o) => say.renderRevalidate(o), fault: readFault() },
+  // Support records (SMD-3896 PR 2): the id asked for, which an id that is no thought answers without.
+  thought_support: { render: (o, input: Input<"thought_support">) => say.renderThoughtSupport(o, input.id), fault: readFault() },
+  thought_dependents: { render: (o, input: Input<"thought_dependents">) => say.renderThoughtDependents(o, input.id), fault: readFault() },
+  // What correcting a thought touches (SMD-3897 PR 2): the id asked for, which an id that is no thought answers without.
+  thought_impact: { render: (o, input: Input<"thought_impact">) => say.renderThoughtImpact(o, input.id), fault: readFault() },
   // The agenda (SMD-3669).
   agenda: { render: (o) => say.renderAgenda(o), fault: readFault(() => say.weightSettingHint) },
   // plan_context (SMD-2684).
@@ -366,6 +435,51 @@ const WORDS: Record<ToolName, Words> = {
   scan_thoughts: { render: (o) => say.renderJobHandle(o), fault: readFault() },
 };
 
+/** The revision family a request speaks, as the SDK names the two: `legacy` the 2025-era revisions, `modern` 2026-07-28 and later. */
+type Era = "legacy" | "modern";
+
+/**
+ * A listen stream refused at one of this server's two bounds (SMD-4347): the answer the SDK gives one past its own,
+ * a 200 carrying -32603, and which bound, in words that hold nothing of the caller's.
+ */
+function listenLimitResponse(id: RefusalTarget["id"], full: "server" | "caller"): Response {
+  const message = full === "server" ? "Subscription limit reached: this server holds no more listen streams" : "Subscription limit reached: this caller holds as many listen streams as one caller may";
+  return Response.json({ jsonrpc: "2.0", id: id ?? null, error: { code: -32603, message } }, { status: 200, headers: corsHeaders });
+}
+
+/** What a listen under a grant that has ended is told (SMD-4493, decision 5): nothing of the caller's, and what mends it. */
+export const LISTEN_GRANT_ENDED_MESSAGE = "Unauthorized: the sign-in this token was issued under has ended, so no listen stream is opened for it. Sign in again.";
+
+/**
+ * A listen refused because the grant its token names is listed as ended (SMD-4493, decision 5): a 200 carrying a
+ * JSON-RPC error, as a listen at a bound is refused and as a revoked caller is, the shape decision 3's gate
+ * measured a client against. Its code is the one this server refuses a credential with. It is a listen's answer
+ * alone: the same token's calls are served until it lapses.
+ */
+function listenGrantEndedResponse(id: RefusalTarget["id"]): Response {
+  return Response.json({ jsonrpc: "2.0", id: id ?? null, error: { code: JSON_RPC_UNAUTHORIZED_CODE, message: LISTEN_GRANT_ENDED_MESSAGE } }, { status: 200, headers: corsHeaders });
+}
+
+/** Who this server says it is: to the SDK, which puts it in each stream's closing frame, and in the frame this server writes by hand. */
+const SERVER_INFO = { name: SERVER_NAME, version: BRAIN_VERSION };
+
+/**
+ * A listen stream's closing frame, as the SDK's listen router writes its own, written by hand (SMD-4493) for a
+ * stream this server ends alone: why the SDK writes none then is said at `heldStreams`, in listen-streams.ts. `id`
+ * is the listen request's own, as the SDK reads it (listenTargetOf). A row of the suite holds the frame to the SDK's,
+ * byte for byte, its closing blank line with it: a client reads no event without that line.
+ */
+const closingFrame = (id: string | number | null): Uint8Array =>
+  new TextEncoder().encode(`event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", id, result: { resultType: "complete", _meta: { [SUBSCRIPTION_ID_META_KEY]: id, [SERVER_INFO_META_KEY]: SERVER_INFO } } })}\n\n`);
+
+/**
+ * What a listen request is owed, as the SDK's handler reads its body: leading byte-order marks dropped first, as
+ * argumentsById drops them. Read plainly, a body under two marks, which the handler reads and holds a stream for,
+ * would give its closing frame no id (SMD-4493); and its refusal no id either, or a body where it was a
+ * notification and owed none.
+ */
+const listenTargetOf = (body: string | null): RefusalTarget => refusalTarget(body ? body.replace(/^\uFEFF+/, "") : body);
+
 /**
  * The MCP server for one request: the tools the caller's operations name,
  * each validated by the SDK against the tool's own schema (core/schemas.ts,
@@ -373,10 +487,18 @@ const WORDS: Record<ToolName, Words> = {
  * its answer said by render.ts. `endpoint`: the path the request came to, no
  * trailing slash — a scan's job links go under it, as server-portable's do.
  * `ops`: the enabled plugins' operations. `raw`: each call's arguments as its
- * client sent them (argumentsById), which a plugin tool sends on.
+ * client sent them (argumentsById), which a plugin tool sends on. `era`: the
+ * revision family the request speaks (SMD-4345). `holdsListen`: whether this
+ * server holds a `subscriptions/listen` stream open (SMD-4347), which is what a
+ * 2026-07-28 server's `tools.listChanged` says here. The entry holds them, so
+ * its clients are told `true` (SMD-4347's last pull request); an app given no
+ * streams to hold says `false`. This server sends no notification either way:
+ * told `false`, a client opens no stream (Claude Code, measured); told `true`,
+ * it opens one, and lists again when a restart ends it. The
+ * 2025-era server declares what the SDK declares for it, as it always has.
  */
-function buildServer(rest: RestClient, caller: Extract<Standing, { kind: "caller" }>, endpoint: string, ops: readonly LoadedOp[], raw: RawArguments, record: CallRecord, track: <T>(run: () => Promise<T>) => Promise<T>, tell: (err: unknown) => void): McpServer {
-  const server = new McpServer({ name: SERVER_NAME, version: BRAIN_VERSION });
+function buildServer(rest: RestClient, caller: Extract<Standing, { kind: "caller" }>, endpoint: string, ops: readonly LoadedOp[], raw: RawArguments, record: CallRecord, track: <T>(run: () => Promise<T>) => Promise<T>, tell: (err: unknown) => void, era: Era, holdsListen: boolean): McpServer {
+  const server = new McpServer(SERVER_INFO, era === "modern" ? { capabilities: { tools: { listChanged: holdsListen } } } : undefined);
   const registerTool = server.registerTool.bind(server) as unknown as (name: string, spec: unknown, handler: (input: never, ctx: { mcpReq?: { id?: unknown } }) => Promise<say.Reply>) => unknown;
   // Each call counted while it runs, past its client leaving, for the stop (index.ts's registerTool, SMD-2250), and
   // under its own span, the request's child (index.ts's registerOp, PR 4c): what it sends the REST core carries that
@@ -386,8 +508,11 @@ function buildServer(rest: RestClient, caller: Extract<Standing, { kind: "caller
   // One call's end on the request's record, for its line, and on its span: how it ended, and the code an error reply carries (index.ts's ended).
   const ended = (reply: say.Reply, outcome: "ok" | "refused" | "error", span: ToolSpan): say.Reply => {
     const code = reply.isError && typeof reply.structuredContent.code === "string" ? reply.structuredContent.code : undefined;
-    recordCall(record, outcome, code);
-    span.end(outcome, code);
+    // A refusal whose code is a fault's — the brain's own embedding provider failing (SMD-2892) — ends as an error,
+    // as the REST core's outcomeOf counts it, so a refused key stays on the fault panels (review pass 1).
+    const said = outcome === "refused" ? toolOutcome(false, code) : outcome;
+    recordCall(record, said, code);
+    span.end(said, code);
     return reply;
   };
   /**
@@ -480,6 +605,57 @@ export function createMcpApp(deps: McpDeps): Hono {
     }
   };
 
+  // The listen streams this server holds open (SMD-4347), where it holds any. listen-streams.ts keeps their record
+  // (SMD-4729). The route takes a place for each before the handler is asked, under the server's bound and the
+  // caller's share, and gives it back when the stream ends, however it ends.
+  const listen = deps.listen?.hold ? deps.listen : null;
+  /**
+   * Whether the stop has cut what is in flight, on a server that holds listen streams. Such a stop closes the
+   * streams before the connections, through the SDK's handler, so for a moment (milliseconds as a rule, 200 ms
+   * at most) the handler is closed and the connections are not: a tool call's answer must not end in it, and
+   * no request at `/mcp` is begun in it. The connections' close, which follows, is the cut for everything else, as
+   * ever: another route's answer that is ready in that moment still leaves.
+   */
+  const cutNow = () => listen !== null && deps.stop?.cut === true;
+  /**
+   * Whether the stop's drain has ended, on such a server: what arrives from then is not served. An app that holds
+   * no stream has neither this gate nor the one above: for it `cut` only names a request the stop cut, as it did.
+   */
+  const drainEndedNow = () => listen !== null && deps.stop?.drainEnded === true;
+
+  // The SDK's handler for the 2026-07-28 revision (SMD-4345), one for the app. It builds a server for each request
+  // by the function the request's route hands it (forRequest), so that server is the caller's, as a 2025-era
+  // request's is. 2025-era traffic never reaches it (`legacy: "reject"`): the route sends that to the transport it
+  // always had. What it serves it answers as an event stream, as that transport does: a JSON body would arrive
+  // only when the tool ends, with nothing for withSseKeepalive to keep open (SMD-1864). What it refuses before
+  // serving (a header that disagrees with the body, a revision it does not serve, a body not sent as JSON, one
+  // past its bound) is a JSON answer. Its own 15 s keepalive stays on, as the transport's does, so sse.ts's account
+  // of a stream past its bound holds for both.
+  //
+  // `onerror` is told of each request it refused and of each fault it caught, a throw building the server among
+  // them, which it answers 500 and says nowhere else. The route cannot tell the two apart there, so the error is
+  // kept for the request that is running (handlerSaid) and the route reads it once it has the answer's status.
+  const handlerSaid = new AsyncLocalStorage<{ err?: Error }>();
+  // The handler's own bound (`maxSubscriptions`), set to the server's: the route's count is the bound, and this one
+  // is what a stream that count has lost runs into, at 256 and not the handler's 1,024.
+  const modern = createMcpHandler((ctx) => {
+    const build = (ctx.authInfo?.extra as { build?: () => McpServer } | undefined)?.build;
+    if (!build) throw new Error("a 2026-07-28 request reached the SDK's handler with no caller");
+    return build();
+  }, { legacy: "reject", responseMode: "sse", onerror: (err) => { const said = handlerSaid.getStore(); if (said) said.err ??= err; }, ...(listen ? { maxSubscriptions: listen.max } : {}) });
+  // What the streams need of the app (listen-streams.ts's `attach`): the handler's close, through which the entry's
+  // stop ends the streams after its flush or at its cut, each with its closing frame; whether the stop's drain has
+  // ended, after which no stream is ended alone; and the frame written to a stream ended alone.
+  listen?.attach({ close: () => modern.close(), drainEnded: drainEndedNow, closingFrame });
+  /** A stream's answer read through a stream this server can write to and end, with what does so. Made here and not in the route, for holdStream's reason (listen-streams.ts). */
+  const tapped = (response: Response): { response: Response; out: TransformStreamDefaultController<Uint8Array> } => {
+    let out!: TransformStreamDefaultController<Uint8Array>;
+    const through = new TransformStream<Uint8Array, Uint8Array>({ start(controller) { out = controller; } });
+    return { response: new Response(response.body!.pipeThrough(through), { status: response.status, statusText: response.statusText, headers: response.headers }), out };
+  };
+  /** What the handler is given for one request: no token and no identity of the SDK's, only the function that builds the caller's server. */
+  const forRequest = (build: () => McpServer): AuthInfo => ({ token: "", clientId: "", scopes: [], extra: { build } });
+
   // Every request's record (SMD-1849, telemetry.ts's RequestTrace), made first
   // and ended here, as index.ts's first middleware makes and ends it — the MCP
   // endpoint and a job stream mark it deferred and end it themselves — save
@@ -488,6 +664,15 @@ export function createMcpApp(deps: McpDeps): Hono {
   app.use("*", async (c, next) => {
     const probe = (c.req.method === "GET" || c.req.method === "HEAD") && HEALTH_PATH.test(c.req.path)
       && !c.req.path.startsWith("/.well-known/") && presentedKeys(c.req.raw).length === 0;
+    // Arrived after the stop's drain ended: on a connection the runtime kept through its stop with no whole
+    // request on it (its headers half sent at the signal; on macOS, one never used), or on any connection to an
+    // entry signalled before its first request, whose listener stays open. The stop waits on nothing more, and its
+    // handler is about to be closed. Not served and not answered: its line `cut`, and its connection goes with the
+    // process, as one that arrived a moment later would find it.
+    if (drainEndedNow()) {
+      if (!probe) beginRequest("mcp", c.req.raw).end({ outcome: "cut" });
+      return new Promise<Response>(() => {});
+    }
     if (probe) return next();
     const trace = beginRequest("mcp", c.req.raw);
     try {
@@ -712,8 +897,11 @@ export function createMcpApp(deps: McpDeps): Hono {
     // Liveness where the record was asked: the registry did not clear the key in time (index.ts's notCleared).
     if (!body || (Object.keys(body).length === 1 && body.status === "ok")) return notCleared(c, traceOf(c.req.raw), null);
     // An answer that is no object is no record (review pass 3: a string's characters were served as its fields).
-    if (typeof body !== "object" || Array.isArray(body)) return recordFault(new Error("the REST core answered /health with no record"));
-    return c.json({ ...body, oauth: await oauth }, 200, corsHeaders);
+    if (!isRecord(body)) return recordFault(new Error("the REST core answered /health with no record"));
+    // Beside the REST core's record, what this server alone knows: its view of the public origin, and, where it holds
+    // listen streams, how many are open as it answers (SMD-4458). A server that holds none says nothing of them.
+    const edgeSeen = await oauth;
+    return c.json({ ...body, oauth: edgeSeen, ...(listen ? { listen: listen.view() } : {}) }, 200, corsHeaders);
   });
 
   // The worker-queue status as a keyed GET (SMD-2131), the worker_status tool's REST mirror.
@@ -749,7 +937,7 @@ export function createMcpApp(deps: McpDeps): Hono {
     const caller = await keyedCaller(c, route, tool);
     if (caller instanceof Response) return caller;
     const body = await c.req.json().catch(() => null);
-    const args: Record<string, unknown> = body !== null && typeof body === "object" && !Array.isArray(body) ? body as Record<string, unknown> : {};
+    const args: Record<string, unknown> = isRecord(body) ? body : {};
     try {
       const answered = await deps.rest.call(tool, MIRROR_INPUT[tool](args) as never, credOf(caller));
       const word = turned(answered);
@@ -826,9 +1014,11 @@ export function createMcpApp(deps: McpDeps): Hono {
     trace.deferred = true;
     let parts: RequestParts = { toolCalls: 0 };
     const read = (bodyText: string | null) => {
-      parts = partsOf(parsedBody(bodyText));
+      const body = parsedBody(bodyText);
+      parts = partsOf(body);
       trace.rpc = parts.rpc;
       trace.tool = parts.tool;
+      trace.rev = revisionOf(c.req.raw.headers, body);
     };
     const call: CallRecord = {};
     const finish = (end?: RequestOutcome, code?: string, bytes?: number) => {
@@ -914,10 +1104,77 @@ export function createMcpApp(deps: McpDeps): Hono {
       label = requestLabel(rawBody);
       read(rawBody);
       const track = deps.toolCalls ? <T>(run: () => Promise<T>) => deps.toolCalls!.track(run) : <T>(run: () => Promise<T>) => run();
-      const server = buildServer(deps.rest, standing, rawPath(c.req.raw).replace(/\/{2,}/g, "/").replace(/\/+$/, ""), opsHere(), argumentsById(rawBody), call, track, (err) => sayOnce(err));
-      const transport = new WebStandardStreamableHTTPServerTransport();
-      await server.connect(transport);
-      const response = await transport.handleRequest(new Request(c.req.raw.url, { method: c.req.raw.method, headers: c.req.raw.headers, body: rawBody ?? undefined }));
+      const build = (era: Era) => buildServer(deps.rest, standing, rawPath(c.req.raw).replace(/\/{2,}/g, "/").replace(/\/+$/, ""), opsHere(), argumentsById(rawBody), call, track, (err) => sayOnce(err), era, listen !== null);
+      const request = new Request(c.req.raw.url, { method: c.req.raw.method, headers: c.req.raw.headers, body: rawBody ?? undefined });
+      // Cut by the stop before it reached a transport (its key still being looked up at the bound): not begun in
+      // the moment before its connection goes, where the handler is closed already and would answer it 500.
+      if (cutNow()) {
+        abandoned();
+        return new Promise<Response>(() => {});
+      }
+      let response: Response | undefined;
+      let place: { release: () => void } | null = null;
+      /** A listen refused in this route's own words, its line `refused` with the code that says why. */
+      const refuseListen = (answer: (id: RefusalTarget["id"]) => Response, code: string): Response => {
+        const target = listenTargetOf(rawBody);
+        settled = true;
+        trace.rpc ??= "subscriptions/listen";
+        // A notification by that name opens no stream and is owed no answer: refused bare, as this route's other refusals are.
+        const refusal = target.expectsReply ? answer(target.id) : notificationRefusedResponse();
+        trace.status = refusal.status;
+        finish("refused", code);
+        return refusal;
+      };
+      // Which revision family the request speaks, by the SDK's own rule (SMD-4345). A well-formed 2025-era
+      // request (no envelope, no 2026-07-28 header) stays on the 2025-era transport, as every request did. One
+      // carrying the 2026-07-28 envelope goes to the SDK's handler. So does whatever the rule cannot place: a
+      // request that mixes the two (a 2026-07-28 header on a 2025-era body, or the reverse), a body that is JSON
+      // and no JSON-RPC message, and a body past the SDK's 4 MiB bound. The handler refuses each in its own
+      // words, where the transport's differed or it served the request; the SDK asks that its rule's `false` go
+      // to the handler and never to a 2025-era one. Each path reads the body itself, so the bound is one: handing
+      // either the body already parsed would lift it for one revision and not the other.
+      if (await isLegacyRequest(request)) {
+        const transport = new WebStandardStreamableHTTPServerTransport();
+        await build("legacy").connect(transport);
+        response = await transport.handleRequest(request);
+      } else {
+        // A listen stream this server would hold needs a place first: past the server's bound or the caller's own
+        // it is refused here, as the SDK refuses one past its bound (a 200, -32603), its line `refused` with a
+        // code, where the SDK's refusal is a 200 whose line reads `ok`.
+        //
+        // Which request is one: its `Mcp-Method` header says so. The handler holds a stream only for a request
+        // whose header names the method (one whose header and body disagree it refuses, 400: a row of the suite
+        // holds it to that), and it reads the body with a decoder of its own: a body that begins with two
+        // byte-order marks it reads, and this route's parse does not. Asked by the body as this route reads it,
+        // such a listen would be held with no place, under neither bound, and would hold the stop to its bound
+        // (found in review). A place taken for a request the handler then refuses is given straight back.
+        if (listen && request.headers.get("mcp-method") === "subscriptions/listen") {
+          // A token whose grant this server knows as listed, ended at the authorization server (SMD-4493, decision
+          // 5): refused before a place is taken, so that a refused client's further asks hold none of its
+          // name's places. What knows a grant as listed is the pass's (`listen.listed`); until one says so, none is.
+          // It is asked once more where the stream would be held (below): the handler's answer is awaited between the two.
+          if (standing.grant !== undefined && listen.listed(standing.grant)) return refuseListen(listenGrantEndedResponse, "LISTEN_GRANT_ENDED");
+          const asked = listen.place(standing.name);
+          // Which bound, on the line: one caller's sessions, or the whole server full, are mended differently.
+          if ("full" in asked) return refuseListen((id) => listenLimitResponse(id, asked.full), asked.full === "server" ? "LISTEN_SERVER_FULL" : "LISTEN_CALLER_FULL");
+          place = asked;
+        }
+        const said: { err?: Error } = {};
+        try {
+          response = await handlerSaid.run(said, () => modern.fetch(request, { authInfo: forRequest(() => build("modern")) }));
+        } catch (err) {
+          place?.release();
+          throw err;
+        }
+        // A fault the handler caught and answered 500: thrown here, so it is said and recorded as a 2025-era
+        // request's is (the catch above: this server's 500, its line `error`, one line in the log). A request the
+        // handler refused is a 4xx, and its error is let go: the request's line says it by its status.
+        if (response.status >= 500 && said.err) {
+          place?.release();
+          void response.body?.cancel().catch(() => {});
+          throw said.err;
+        }
+      }
       if (!response) {
         settled = true;
         trace.status = 500;
@@ -927,9 +1184,66 @@ export function createMcpApp(deps: McpDeps): Hono {
       response.headers.delete("mcp-session-id");
       for (const [k, v] of Object.entries(corsHeaders)) response.headers.set(k, v);
       trace.status = response.status;
+      if (place) {
+        const release = place.release;
+        // What the handler answered in one piece is no stream to hold: it refused the listen in its own words.
+        if (!/^text\/event-stream\b/i.test(response.headers.get("content-type") ?? "")) release();
+        else {
+          // A listen stream, held open from here, unless its grant is by now known as listed (the first lines below).
+          // Its request is answered once the stream is: the line is written now, `ok`, its `ms` the time to open it,
+          // so the log shows the stream as it opens and the request's duration is a request's. Its end is no
+          // request's end: a client that closes it has not abandoned a call, and one open after ten minutes has not
+          // stalled. It writes a record of its own (holdStream; SMD-4459). The SDK keeps the stream alive, a comment
+          // every 15 s.
+          let ends: ReturnType<ListenStreams["holdStream"]> | undefined;
+          let tap: ReturnType<typeof tapped> | undefined;
+          try {
+            // Its grant learned as listed while the handler was answering, after the first asking: what ended
+            // that grant's streams found none of this one. Asked again here, in the turn the stream would be held,
+            // nothing awaited between this and the holding, and refused as the first asking refuses: the place given
+            // back, the handler's stream cancelled, which tears down its side as a client's leaving does, and no
+            // stream held. So no stream is held under a grant this server knows as listed (SMD-4493, review
+            // passes 1 and 2: the first held the stream and ended it at once, which sent its client a closing frame
+            // with no acknowledgement before it). It is asked of a stream alone: what the handler answered in one
+            // piece is the handler's own refusal, and stands. And it refuses once the stop's drain has ended too,
+            // where `endGrants` ends nothing: a refusal ends no stream, and such a listen is not left to the stop.
+            if (standing.grant !== undefined && listen?.listed(standing.grant)) {
+              release();
+              void response.body?.cancel().catch(() => {});
+              return refuseListen(listenGrantEndedResponse, "LISTEN_GRANT_ENDED");
+            }
+            trace.rpc ??= "subscriptions/listen";
+            finish("ok");
+            // The request's own listener is taken off: left on, it kept this request alive, its body with it, for
+            // as long as the stream was held (measured: 30 streams opened with 3 MiB bodies, 90 MiB kept).
+            signal.removeEventListener("abort", abandoned);
+            tap = tapped(response);
+            // A place is taken only where the app holds streams, so `listen` is there.
+            ends = listen!.holdStream(release, standing.name, trace.traceId, { digest: standing.digest, grant: standing.grant, lapses: standing.lapses, id: listenTargetOf(rawBody).id, out: tap.out });
+            signal.addEventListener("abort", ends.client, { once: true });
+            // Its client gone while it was being opened: the listener above will never fire.
+            if (signal.aborted) ends.client();
+            // This app's own interval and bound are given like any answer's: `held` is what sets them aside.
+            return withSseKeepalive(tap.response, { held: true, signal, label, ...keepalive, onEnd: ends.server, onCancel: ends.client });
+          } catch (err) {
+            // A throw with the stream open and handed to no one (a log sink that throws): the place given back, and
+            // the stream ended; by the server, where it had been held at all.
+            if (ends) ends.server();
+            else release();
+            // Cancelled through the tap where one was made: the handler's own body is locked to it by then.
+            void (tap?.response ?? response).body?.cancel().catch(() => {});
+            throw err;
+          }
+        }
+      }
       // The line is written at the stream's end, with the bytes the transport wrote; a stall settles the request too.
       return withSseKeepalive(response, {
         signal, label, startedAt: trace.started, ...keepalive,
+        // After the stop's cut nothing more of this answer goes out, and it does not end: its connection's close
+        // is its end, as a cut call's always was. A server that holds listen streams closes them through the SDK's
+        // handler before it closes the connections, and that ends each call in flight with them, as an answer of
+        // nothing that ends whole (measured without this: a 200, an empty stream, no warning).
+        isCut: cutNow,
         onEnd: (bytes) => { settled = true; finish(undefined, undefined, bytes); },
         onStall: () => { settled = true; finish("stalled"); },
         onCancel: abandoned,

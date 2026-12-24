@@ -1,5 +1,6 @@
 // What the GUI's write pages share (SMD-3322).
 
+import { createHash } from 'node:crypto';
 import { base } from '$app/paths';
 
 /**
@@ -75,6 +76,26 @@ export const workersCookie = (sessionCookie: string) => `${sessionCookie}_worker
  */
 export const proposalsCookie = (sessionCookie: string) => `${sessionCookie}_proposals`;
 
+/**
+ * The flash cookie the settled parts page's actions set for the page to say what a decision did, after their
+ * redirect (SMD-4446 PR 3d-2): part-decision.ts's partFlash, read and cleared by the page, as the proposals' is.
+ */
+export const partsCookie = (sessionCookie: string) => `${sessionCookie}_parts`;
+
+/**
+ * Whose flash it is: a tag of the session that set it, the first 16 hex digits of its id's SHA-256, never the id.
+ * The settled parts page's flash carries it (SMD-4446 PR 3d-2, review pass 2), so a flash that outlives its session
+ * is said to no other; the older pages' flashes do not yet.
+ */
+const flashTag = (sessionId: string) => createHash('sha256').update(sessionId).digest('hex').slice(0, 16);
+/** A flash value as this session's: `<tag>.<value>`. */
+export const flashAs = (sessionId: string, value: string) => `${flashTag(sessionId)}.${value}`;
+/** A flash cookie's value where it is this session's, without its tag; null for another session's, or one with no tag. */
+export const flashOf = (sessionId: string, cookie: string): string | null => {
+	const at = cookie.indexOf('.');
+	return at > 0 && cookie.slice(0, at) === flashTag(sessionId) ? cookie.slice(at + 1) : null;
+};
+
 /** Each write's words for one that may have been made, and for one that was not (notAnswered). */
 const UNANSWERED = {
 	edit: { maybe: 'the edit may still have been saved. Open the thought to see before editing again', not: 'the edit was not saved' },
@@ -84,6 +105,8 @@ const UNANSWERED = {
 	release: { maybe: 'the stale leases may already be released. The pool’s counts below say', not: 'nothing was released' },
 	accept: { maybe: 'the proposal may already be accepted. Its status below says, under All', not: 'the proposal was not accepted' },
 	reject: { maybe: 'the proposal may already be rejected. Its status below says, under All', not: 'the proposal was not rejected' },
+	acceptPart: { maybe: 'the part may already be accepted. Its row says, under the status “all”', not: 'the part was not accepted' },
+	rejectPart: { maybe: 'the part may already be rejected. Its row says, under the status “all”', not: 'the part was not rejected' },
 } as const;
 
 /**
@@ -108,6 +131,8 @@ const VERBS = {
 	release: 'release a pool’s stale leases: releasing them',
 	accept: 'decide a proposal: deciding',
 	reject: 'decide a proposal: deciding',
+	acceptPart: 'decide a settled part: deciding',
+	rejectPart: 'decide a settled part: deciding',
 } as const;
 
 /** What a session that may not write is told: by key or by the operator's sign-in, it is the session that may not. */

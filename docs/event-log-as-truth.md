@@ -20,7 +20,10 @@ key's move, the rules are functions, and the backfill filled every capture
 row on the dogfood log — the option of seeding a replay from the row store
 is declined on that measurement. Amended 2026-10-13 (SMD-2928): the default
 read over valid time labels a closed window rather than hiding the row, and
-a valid-now read is opt-in ("Time").
+a valid-now read is opt-in ("Time"). Amended 2026-12-11 (SMD-3339): a
+caller's statement of a thought's entity mentions is a fourth action on the
+log, `mentions`, which the fold does not project ("The three verbs, as a
+read").
 
 The thesis the ticket filed under is **understanding is a fold, not a
 column**: what the brain believes is the projection of every event to date,
@@ -188,7 +191,7 @@ did not apply it; SMD-1697's bench decides when, and SMD-1947 benches
 | --- | --- | --- |
 | **Ingested** | an external observation handed in through an adapter (SMD-1867's contract; `db/ingest-records.ts`, `db/sync-linear.ts`) — source-faithful, with its observed-at and its trust | first in precedence: `trust = 'ingested'` (an operator's key handing in a page is `actor_kind = 'operator'`, `trust = 'ingested'` — the case that settled two columns in 046). The trust comes from the key's registered kind or a declared lowering, never from the door: the ingester and the board sync declare none, so their rows read as Ingested only once the operator has classified their keys (`set_agent_kind`), which 046 makes the operator's act |
 | **Comprehended, on the row** | the brain's own cognition landing on the thought row: a supersession or derivation pointer (025, 029's accept), a kind label (SMD-1951); a re-embed's vector flip is one until step 2 and a projection refresh with no event after it | second: `action = 'update'` from a worker's door — `origin` names it and the sub-type is the door. Not executable today: no column says which door is a worker's, and each writer passes its own string — `consolidate`, `db/reembed.ts`, `db/sync-linear.ts`, `ingest-records`, the servers' names, and `backfill_thought_actors`, a SQL function's own name set as its `via` by 050 — while the labelling pass left none. A normalised door vocabulary is the gap this read needs closed (below, "Not decided here") |
-| **Expressed** | a direct capture or edit by a person or an agent: "I assert this" | otherwise: `action in ('capture', 'update')` from a server's door, `trust in ('operator', 'agent')`; the `stance`, when declared, says how it was asserted (`stated`, `retrieved`, `inferred`) and moves the verb not at all |
+| **Expressed** | a direct capture or edit by a person or an agent: "I assert this" | otherwise: `action in ('capture', 'update')` — and since 162 `mentions`, a caller's statement of a thought's entity mentions — from a server's door, `trust in ('operator', 'agent')`; the `stance`, when declared, says how it was asserted (`stated`, `retrieved`, `inferred`) and moves the verb not at all |
 | **Comprehended, off the row** | extraction (entities, edges), chunking, proposals, calibration, a page's generated sections (064), the judge's relations (084) | not rows of this log — projections with their own lineage row in `derivations` (migration 061, SMD-1731: `input_ids` and `input_fingerprints`, `recipe` with its `deterministic` flag, `artifact_kind`, `produced_by`), written in the transaction that writes the artifact; `rebuild_derived` (migration 063, SMD-1732) walks them forward from an input — re-deriving what the database can, handing the rest to the leased workers with the reason marked on the row, deleting a row whose artifact is gone, and listing the derived prose it cannot reproduce |
 
 A tombstone carries no verb of its own: the delete is the end of the
@@ -203,6 +206,29 @@ needs is the lineage row that names its input's fingerprint and its recipe,
 so that a rebuild is a walk from the changed input, not a fold of a second
 log. `thought_sources` (053) is the ingested payload itself with its
 `canonical_hash` beside it — the shape every projection's key should copy.
+
+**Amended 2026-12-11 (SMD-3339, migration 162): one off-the-row write is
+named on the log.** A caller who states a thought's entity mentions through
+`record_thought_mentions` (the REST core's operation of the same name, over
+REST and MCP, came with SMD-3339's second pull request; the vendored repair
+and authorship scripts' ports onto it
+are SMD-2140 and SMD-2141) appends one event, action `mentions`, under
+its key, when the set it states moved: the entities added, removed and
+re-stated with another role or confidence, by id, type, name, role and
+confidence. The maintainer chose the log over the lineage row alone, which
+still records the pass (`derivations`, produced_by `source:api:<source>`).
+The rule above stands for everything a worker derives — an extraction, a
+chunking, a proposal stays off the log — and the log stays the log of the
+thought: a `mentions` event moves nothing on the row, the fold leaves it out
+(`ob1_thought_events_in_order`), the projector would refuse it as an action
+it does not know, and a forget redacts its entity names and nulls their ids
+(`ob1_audit_redacted_diff`): an entity another thought still mentions
+outlives the forget, and its id would name it again. What it changes is
+every reader of "the newest event of any kind": a thought's version seq
+(claim-validity row 7 already reads it so), the sleep passes' newest live
+write, and the priority review's activity on a thought all count it, as a
+caller's statement about that thought. The verb is Expressed: a key stated
+it, at the trust its kind gives.
 
 ## The write path
 
@@ -384,7 +410,20 @@ leaving the log to fight it:
   `thought_id`, and writes a row saying it did. With content in the capture
   row from step 1, a thought's text lives in its capture, in every content
   update's before/after and in its tombstone; the redaction is by thought, not
-  by row.
+  by row. **Landed in migration 139 (SMD-1723 PR 1)** as the gate's third
+  named amendment, `redact` (055's `payload` took the second slot): under
+  `ob1.audit_amend = 'redact'` and the forget's own setting, and only once
+  the thought is deleted, each event's `diff` becomes
+  `ob1_audit_redacted_diff` — every text the marker `[forgotten]`, every
+  metadata object `{"forgotten": true}`, ids, fingerprints and times kept —
+  the `source` copied from the metadata blanked, with `redacted_at` stamped
+  once. The saying-so row is the ledger,
+  `thought_forgotten`, beside the log as the next bullet asks. `forget_thought`
+  redacts after the row's delete, not before it, so the tombstone the delete
+  writes, which carries the text in full, is redacted with the rest. Since
+  migration 144 (SMD-1723 PR 2) it runs as its owner, a SECURITY DEFINER
+  wrapper over 139's body: a server role needs `EXECUTE` on `forget_thought` alone,
+  and no `UPDATE` on the log, so a forget by hand around it stays the owner's.
 - **A redacted thought projects to nothing.** The projector refuses a capture
   event with no content (SQLSTATE `OB003`), so a redaction that blanked the
   text would otherwise stop every fold at that thought. The rule: the
@@ -393,7 +432,9 @@ leaving the log to fight it:
   redacted thought has no row, as a deleted one has none. The marker the
   fold reads is keyed by `thought_id` and lives beside the log, not in it — a
   small table SMD-1723 owns — because 008's CHECK admits three actions on a
-  core append-only table and a fourth would alter it.
+  core append-only table and a fourth would alter it. (Migration 162 has
+  since altered it for `mentions`, SMD-3339; the forget's marker stays
+  beside the log.)
 - **Forgetting exists before the log is the truth.** The log holds text today
   in every content-moving update's before/after and every tombstone (217 of
   440 live thoughts at gate 1's census) with no path to remove it; step 1
@@ -412,11 +453,20 @@ leaving the log to fight it:
   deletes the snapshot rows at a leaving thought's fingerprints — its current
   one, the ones its own lineage rows recorded, and the earlier texts' the
   caller reads from the log — where no standing thought holds them. The order moves one step: the redaction lands no
-  later than step 3, SMD-2117's fold, which is where a copied log first
-  carries text to a server that cannot remove it, and SMD-2117 is blocked by
-  SMD-1723 as SMD-2116 was. SMD-1723 itself stands behind SMD-1793 (the raw
-  deletes), SMD-1731 and SMD-1732.
-- **Forgetting reaches the projections through the rebuild.** After the
+  later than step 3, SMD-2117's fold, and SMD-2117 is blocked by SMD-1723 as
+  SMD-2116 was. (Amended 2026-11-13: the fold is not where a copied log
+  first carries text to another server — a tier refresh already copies the
+  whole database, the log included (`db/tier.ts`), between the operator's own
+  brains. The maintainer kept the block for another reason, at the
+  2026-10-25 board review: a captured secret had no removal path at all, and
+  step 3 makes the log the input every rebuild folds from. SMD-1793 was
+  canceled, its raw deletes gone with their servers, and SMD-1731 and
+  SMD-1732 landed; SMD-1723's PR 1 built the redaction, migration 139.)
+- **Forgetting reaches the projections through the rebuild.** (As built,
+  139: the rebuild runs before the row's delete and the amendment after it,
+  so the tombstone the delete writes is redacted with the rest; a thought
+  deleted before is forgotten without the rebuild, its snapshot rows taken
+  directly.) After the
   amendment and BEFORE the row delete (061's drop trigger leaves nothing to
   walk after it), `rebuild_derived(id, 'forget', input_gone => true,
   fingerprints)` (migration 063, SMD-1732) walks the lineage forward and
@@ -546,8 +596,9 @@ bounded fold into a tier that writes on (SMD-2118, Low, blocked by step 3).
   did not apply it; SMD-1697's bench decides when. (SMD-1947 benches 055's
   census and backfill at a million rows — a question of its own.)
 - **The redaction amendment's exact shape** (which keys of `diff` blank, what
-  the saying-so row carries) — SMD-1723, on the gate 046 built; what the
-  projector does with a redacted thought is decided above.
+  the saying-so row carries) — decided by SMD-1723 in migration 139 (above);
+  what the projector does with a redacted thought is decided above, and is
+  SMD-2117's to build.
 - **The graph's fingerprint and every recipe** — decided and landed after this
   record by SMD-1731 (migration 061): `derivations`, the table the projections
   table above depends on; the rebuild that walks it landed as migration 063

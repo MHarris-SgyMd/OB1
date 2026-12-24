@@ -1,6 +1,6 @@
 # Fingerprint Dedup Backfill
 
-> **In Daemonic Brain (SMD-2126).** `delete-duplicates.mjs` and `backfill-fingerprints.mjs` reach the brain as PostgREST clients — `${SUPABASE_URL}/rest/v1/…` with a service-role key — and Daemonic Brain's stack runs no PostgREST (SETUP.md), so both fail at their first request. The first moves onto `compat/supabase-sql` under `bun` (the `node` commands below become `bun`) with its deletes through `delete_thought`; the second is removed — migration 023 backfills the fingerprint server-side and 003's function writes it at capture — in SMD-2145. The decision for the class is in `docs/vendored-disposition.md`.
+> **In Daemonic Brain (SMD-2126).** `delete-duplicates.mjs` and `backfill-fingerprints.mjs` reach the brain as PostgREST clients — `${SUPABASE_URL}/rest/v1/…` with a service-role key — and Daemonic Brain's stack runs no PostgREST (SETUP.md), so both fail at their first request. The first becomes a `db/` script on Bun SQL (decided 2026-10-25; it was to go onto the SQL shim, retired with SMD-3216) with its deletes through `delete_thought`; the second is removed — migration 023 backfills the fingerprint server-side and 003's function writes it at capture — in SMD-2145. The decision for the class is in `docs/vendored-disposition.md`.
 
 <div align="center">
 

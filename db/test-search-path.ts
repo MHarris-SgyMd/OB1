@@ -43,7 +43,8 @@ import { SQL } from "bun";
 import { readdirSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { EMBEDDING_DIM, EMBEDDING_MODEL, setPathWithoutTemp } from "./config.mjs";
+import { EMBEDDING_DIM, EMBEDDING_MODEL } from "./config.mjs";
+import { setPathWithoutTemp } from "./plan-config.mjs";
 import {
   applyMigrations,
   createAssert,
@@ -80,7 +81,6 @@ function preflight(extraEnv: Record<string, string | undefined> = {}) {
     OB1_LLM_BASE_URL: "https://provider.invalid/v1",
     OB1_STORE: "sql",
     DATABASE_URL: URL_,
-    SUPABASE_URL: undefined,
     SUPABASE_SERVICE_ROLE_KEY: undefined,
     ...extraEnv,
   };

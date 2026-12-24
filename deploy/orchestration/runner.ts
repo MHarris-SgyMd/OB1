@@ -421,8 +421,9 @@ const redactAll = (xs: string[]) => xs.map(redact);
 
 /** The emitter's environment: enough to run, nothing the runner holds; and a networked pipeline's, its proxy (SMD-2289). */
 // No HOME: su-exec sets `/` for an emitter's uid. No Python user site either, so nothing another uid could plant under a HOME is ever imported (review pass 3).
+// BUN_OPTIONS, which Bun reads as arguments ahead of its own: an emitter that Bun runs fetches no package from npm for an import that does not resolve. The image's ENV says the same to every process that gets the runner's environment, which an emitter does not (SMD-4872).
 const EMITTER_ENV = (env: Record<string, string | undefined>, proxy?: Proxy) => ({
-  PATH: env.PATH ?? "/usr/local/bin:/usr/bin:/bin", LANG: "C.UTF-8", PYTHONDONTWRITEBYTECODE: "1", PYTHONNOUSERSITE: "1",
+  PATH: env.PATH ?? "/usr/local/bin:/usr/bin:/bin", LANG: "C.UTF-8", PYTHONDONTWRITEBYTECODE: "1", PYTHONNOUSERSITE: "1", BUN_OPTIONS: "--no-install",
   // Both spellings: Python's urllib and requests read the lower case first, Bun's fetch either.
   ...(proxy ? { HTTPS_PROXY: proxy.url, https_proxy: proxy.url } : {}),
 });
@@ -1217,7 +1218,7 @@ async function selfCheck(): Promise<number> {
     { ...good, name: "stray", emitter: emit(`console.log(${JSON.stringify(item("fixture"))}); console.log(${JSON.stringify(item("gmail"))})`) },
     { ...good, name: "fails", emitter: emit(`console.error("cannot read the export"); process.exit(3)`) },
     { ...good, name: "snoops", emitter: emit(`console.log(JSON.stringify({ identity: { system: "fixture", key: "k" }, scope: "fixture:export", text: String(process.env.DATABASE_URL ?? "") + "|" + String(process.env.OB1_RUNNER_KEY ?? "") }))`) },
-    { ...good, name: "envcheck", emitter: emit(`if (process.env.HOME !== undefined || process.env.PYTHONNOUSERSITE !== "1" || process.env.HTTPS_PROXY !== undefined || process.env.https_proxy !== undefined) process.exit(5); console.log(${JSON.stringify(item("fixture"))})`) },
+    { ...good, name: "envcheck", emitter: emit(`if (process.env.HOME !== undefined || process.env.PYTHONNOUSERSITE !== "1" || process.env.BUN_OPTIONS !== "--no-install" || process.env.HTTPS_PROXY !== undefined || process.env.https_proxy !== undefined) process.exit(5); console.log(${JSON.stringify(item("fixture"))})`) },
     { ...good, name: "longpad", emitter: emit(`console.error("https://u:" + "P".repeat(2100) + "TAILSECRET@host/v1"); process.exit(3)`) },
     { ...good, name: "huge", emitter: emit(`console.log(JSON.stringify({ identity: { system: "s".repeat(100000), key: "k" }, scope: "fixture:export", text: "t" }))`) },
   ]);
@@ -1264,7 +1265,7 @@ async function selfCheck(): Promise<number> {
     const fr = await f.json() as Report;
     expect("an emitter that fails is 422 with its reason and exit code", f.status === 422 && fr.stage === "emitter" && fr.exit === 3 && fr.notes?.[0] === "cannot read the export");
     const ev = await post("/run/envcheck");
-    expect(`the emitter's environment has no HOME, no Python user site, and no proxy when its pipeline names no host (${ev.status})`, ev.status === 200);
+    expect(`the emitter's environment has no HOME, no Python user site, Bun's auto-install off, and no proxy when its pipeline names no host (${ev.status})`, ev.status === 200);
     const lp = await post("/run/longpad");
     const lpr = await lp.json() as Report;
     expect(`a password the 2000-character cut lands inside is masked, not left as a tail (${(lpr.notes ?? []).join(" ").slice(-40)})`, lp.status === 422 && !(lpr.notes ?? []).some((l) => /TAILSECRET|PPPP/.test(l)));

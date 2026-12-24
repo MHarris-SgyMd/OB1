@@ -32,6 +32,7 @@ import { SQL } from "bun";
 import { applyMigrations, requireDatabaseUrl, resetSchema, seededRandom } from "./test-support.ts";
 import { commandLine } from "./cli.ts";
 import { openSql } from "./connect.ts";
+import { fmtMs, median } from "./bench-common.ts";
 import { EMBEDDING_DIM } from "./config.mjs";
 
 const cli = commandLine("bench-stats.ts", { plans: "none" }, { note: "the rest of its knobs are OB1_BENCH_* environment variables" });
@@ -48,9 +49,6 @@ if (SCALES.length === 0) {
 }
 const REPEATS = Number(process.env.OB1_BENCH_REPEATS ?? 5);
 const PAGE = 1000; // the walk's page size, as the store uses
-
-const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];
-const fmtMs = (ms: number) => (ms < 10 ? `${ms.toFixed(2)} ms` : `${ms.toFixed(1)} ms`);
 
 // A small, realistic metadata distribution: a handful of types, a long-ish tail
 // of topics and people, and one row in ten with no arrays at all — enough for

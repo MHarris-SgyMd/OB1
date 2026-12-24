@@ -303,7 +303,6 @@
       "recipes/wiki-synthesis": "tagged email: synthesises email-thread wikis from thoughts already captured; the mail came in through gmail-smart-pull",
       "recipes/atomizer": "tagged gmail: it re-atomizes Gmail thoughts gmail-smart-pull already captured and backfills their correspondents; no Gmail client",
       "recipes/infographic-generator": "tagged gemini: the Gemini image-generation API is a model provider here, not the Gemini chat product the Chrome extension captures",
-      "recipes/schema-aware-routing": "tagged slack: a metadata-routing pattern in its own project that keeps a slack_ts column for thoughts a Slack capture wrote; the recipe has no Slack client of its own",
       "schemas/readwise-books": "tagged readwise: the source-document cache table readwise-import writes (the readwise plugin keeps the book id alone, SMD-2690); a table is not a fetcher",
       "primitives/remote-mcp": "tagged chatgpt: a guide to connecting AI clients (ChatGPT among them) to the brain's own MCP surface"
     }

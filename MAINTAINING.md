@@ -56,7 +56,8 @@ remembered:
   and a cut removes it no sooner than two weeks after that release (SMD-3057).
 - **MINOR** — an additive migration (a new function; a new column with
   `IF NOT EXISTS`; an index swapped under the same names), a new tool, a new
-  worker, a new preflight check, or a surface marked deprecated (SemVer §7;
+  REST route (SMD-4493), a new worker, a new preflight check, or a surface
+  marked deprecated (SemVer §7;
   the root URL's `Deprecation` header, SMD-2306). A shipped function changed
   only additively is a MINOR too — a trailing parameter with a default, a
   trailing output column, or an older form dropped and created anew — when
@@ -90,8 +91,10 @@ MINOR, with an upgrade line. Two things sit outside it:
 - **Maintainer tooling**, which a release neither attaches nor builds into an
   image: `deploy/compose.host-ports.yaml`, the edge (`deploy/edge/`), the
   federated coordinator (`deploy/federated/`), the scripts under `deploy/`
-  (`canary.sh`, `tier.sh`, `instance.ts`, `smoke.sh`) and the `db/` scripts
-  the migrator does not carry.
+  (`canary.sh` and its `canary-env.py` and `forwarding.sh`,
+  `canary-upgrade.sh`, `tier.sh`, the `lib.sh` those three source,
+  `instance.ts`, `smoke.sh`) and the `db/` scripts the migrator does not
+  carry.
 - **Vendored code**: `integrations/`, `extensions/` and the `recipes/` servers,
   which no image carries.
 
@@ -128,13 +131,19 @@ by check-consistency's 17e (SMD-2041).
 inside a released range are **frozen** — the ledger's sha check already refuses
 drift at apply time; `check-consistency` adds the rule that a renumber or
 edit of a released migration fails at review time (a released migration is
-append-only; add a new file).
+append-only; add a new file). A migration on `main` that no release has frozen
+yet is held too, since a brain that runs `main` has applied it, and so is a
+plugin's migration (`plugins/<name>/migrations/`): a step of the
+`Repo consistency` job runs `scripts/check-migration-edits.ts`, which refuses a
+change that modifies, deletes or renames one, read against `main` (SMD-5347).
 
 **The change counter is retired.** Numbered `### N.` sections were assigned by
 hand at PR time, so every merge of `main` while a PR was in review renumbered a
 section and its cross-references. A PR ships a fragment, `changes/smd-NNNN.md`
 (front matter — `type`, `bump`, `tickets`, `migrations` — and a `## Changelog`
-and a `## Record` body, `## FORK` before SMD-3765), with no change number; the
+and a `## Record` body, `## FORK` before SMD-3765), with no change number; one
+pull request of a ticket that lands as several may ship its own,
+`changes/smd-NNNN-<piece>.md` (SMD-4630); the
 release step assigns the numbers once, at assembly, writing each fragment as the next
 `changes/NNN-<slug>.md` in merge order and regenerating the index in
 [`changes/README.md`](changes/README.md) (SMD-1804, SMD-1917). A fragment needs no
@@ -169,12 +178,16 @@ ship at any time for an urgent fix, but carries no migration.
    upserting `ob1_config.schema_version`, the highest migration on disk, so the
    range the cut freezes ends on the migration that names the release (check 17d
    holds the two equal). Its comment names `BRAIN_VERSION` and `check-consistency`;
-   the frozen stamps' say `FORK_VERSION` and `check-fork-consistency`, their
-   names before SMD-3765. Move `db/README.md`'s migration map and the suites'
-   migration counts with it, and run `bun scripts/gen-version.ts` to regenerate
-   `server-portable/version.ts` (17e). The stamp takes the next migration number,
-   so a branch adding a migration renumbers past it when it merges `main` after
-   the cut.
+   the older stamps say `FORK_VERSION` and `check-fork-consistency`, their
+   names before SMD-3765. With it, move `db/README.md`'s migration count, its map
+   and its sentence naming what each stamp writes, and in `db/version.mjs` the
+   doc comment's release list and its "(NNN today)", and the two lines of its
+   self-check that name the version; then run `bun scripts/gen-version.ts` to
+   regenerate `server-portable/version.ts` (17e).
+   The stamp takes the next migration number, so a branch adding a migration
+   renumbers past it when it merges `main` after the cut; a stamp the cut's
+   branch wrote with the wrong value, not yet on `main`, is changed in place
+   (the dry run says which, against `main` as last fetched: fetch first).
 2. **The release.** `bun scripts/assemble-release.ts --write`, which refuses a
    tree whose `BRAIN_VERSION` or highest migration does not say the version it is
    about to record, or one that is not clean. It writes each fragment as the next
@@ -201,7 +214,9 @@ whose images aren't on GHCR. The tag stays where it is.
 in-place writer fed stable's inputs (`deploy/canary.sh up`, which keeps its
 database since SMD-3155), not a refreshed copy of stable's data (decided
 2026-10-25; SMD-2541, SMD-1806). The cutover release, which changes how
-clients reach the brain, soaks at least 24 hours.
+clients reach the brain, soaks at least 24 hours. Moving the canary to a newer
+commit of main is `deploy/canary-upgrade.sh <commit>` (SMD-4605;
+`deploy/README.md`, "Upgrading the canary to a newer commit of main").
 
 ## Deploying
 
@@ -264,11 +279,60 @@ dimension mismatch. Every suite now drops `thought_chunks` first, and
 ```
 
 runs them in CI's order on one shared database, test-live's shards and
-test-upgrade/preflight on their own. Use it before pushing. Beside them it runs
-the suites and self-checks of CI's jobs with no database (`DATABASE_URL` unset,
-as in CI) and every typecheck (SMD-3638). Check 35 holds it to the workflow,
-both ways: a script a step runs, from the same directory, with the same flags
-and environment, or an excuse with its reason (SMD-2903).
+test-upgrade/preflight on their own, as CI's jobs run them (SMD-4717).
+Beside them it runs the suites and self-checks of CI's jobs
+with no database (`DATABASE_URL` unset, as in CI) and every typecheck
+(SMD-3638), shared between two workers (`OB1_PARITY_FREE_WORKERS` sets 1 to 9,
+SMD-4440). Check 35 holds it to the workflow, both ways: a script a step
+runs, from the same directory, with the same flags and environment, or an
+excuse with its reason (SMD-2903).
+
+**Let a draft pull request's Brain Checks run the suites; run ci-parity to
+reproduce a failure, not before every push (SMD-5058).** A push with no pull
+request runs no CI: `brain-checks.yml` runs on a push to `main`, on a pull
+request and by hand. On a pull request, Brain Checks runs each row of
+ci-parity's unless the change cannot affect it (SMD-2435, below). Each job has
+a runner of its own with no other load, and the repo is public, so its minutes
+cost nothing. A local run holds a load average of about 14 on the
+maintainer's 18 cores, and under that load other sessions' timing rows can
+fail (SMD-4712). So:
+
+- **Before a work-in-progress push,** run the suites for the folders the change
+  touches, or nothing.
+- **Before asking for review or a merge,** push, open the pull request as a
+  draft, and read Brain Checks for the commit you pushed.
+- **Run `./db/ci-parity.sh` locally** to reproduce or debug a CI failure,
+  where a failing row can be rerun without a CI round trip, or before review
+  instead of a draft pull request, when you would rather not open one yet.
+- **Before a local run,** read the load (`uptime`) and wait until it is low:
+  other load slows the timing rows too. A run from a tree that has SMD-4712's
+  lock waits for another such run by itself (below), but one from a tree
+  older than the lock takes no lock and is waited for by nothing: look for it
+  with `pgrep -fl ci-parity.sh` (a waiting run shows there too, and a run as
+  many processes).
+
+**One run at a time on a machine (SMD-4712).** A run takes a lock, one per
+user, `~/.cache/ob1-ci-parity/lock`, before it starts anything, and gives it
+back when it ends, however it ends: a run under another account, or another
+`HOME`, has a lock of its own. `OB1_PARITY_LOCK_DIR` puts it elsewhere, as on
+a file system with no `flock` (a network home), where the run refuses rather
+than wait. A second session's run waits, naming the run
+it waits on (its pid, worktree and start), and says so again once a minute;
+waiting counts toward no row's limit, and a Ctrl-C while waiting leaves no
+lock behind. A holder killed with `kill -9` leaves no lock either (it is the
+kernel's), but its run goes on: the next run waits for that run to end, then
+says it took the lock over (bar an instant at the run's start, before the
+holder has written its run's pid). To stop such a run, `kill` its main pid,
+which the waiting line names. A TERM, INT, QUIT or HUP sent to the holder
+alone is passed on as a TERM to its run's main process, which stops its lanes
+as a Ctrl-C does. `OB1_PARITY_LOCK=off` runs at once, as before,
+and its summary says it ran unlocked. A lane run by hand
+(`db/with-postgres.sh db/ci-parity.sh --pair`, `--preflight-rest`,
+`--schema` or `--live`) takes no lock: run one on a quiet machine. The
+summary gives the load average at the start and the end: quote it in a flake
+report.
+Overlapping runs had pushed the load past 25 on 18 cores, and every such run
+failed a timing row that then passed alone.
 
 **Two linters run on every PR (SMD-1808).** `commit-lint` holds each commit to the
 house grammar (`[core] … (SMD-NNNN)`, and `(caught: …)` on a review pass's finding
@@ -281,6 +345,75 @@ masked `cmd | grep` failure is surfaced rather than swallowed. Both are opt-in
 locally (`bun scripts/install-hooks.ts` for the commit hook), and both are
 *required* on `main` (SMD-1856), through "Brain Checks passed" since SMD-3168
 (below).
+
+**Unused code fails the build (SMD-5379).** `repo-consistency` runs
+`bun scripts/check-unused.ts`: oxlint, pinned in `scripts/package.json`, with
+`no-unused-vars` on and every other rule off, over every TS and JS file git
+tracks, the vendored ones too. Its config is a constant in the script, and no
+file beside it can change it. A leading `_` marks a variable, a parameter or a
+caught error as meant; a parameter before one that is used passes as it is
+(`args: after-used`); and a rest sibling may drop a key
+(`({ d, ...pub }) => pub`). A disable comment marks nothing: oxlint reads a
+copy of each file in which every `eslint-disable` and `oxlint-disable` is
+defused, so a comment of any form hides no unused name. A file oxlint does not
+read is a finding (it skips a name it takes for minified, such as `x.min.js`,
+without a word), and so is a file it cannot open or parse. The script first
+runs a probe, read the same way as the tree, that must make each finding at its
+line, so an upgrade or a pin that reads otherwise fails there, not by passing
+the tree. Not checked: a declaration file (`.d.ts`, `.d.mts`; oxlint reads it
+and checks nothing in it) and a `.svelte` component (oxlint 1.98.0 reads no
+component's script for this rule). Only this rule runs, not a whole linter: on
+2026-12-15, oxlint's default rules gave 1,185 warnings over the 596 TS and JS
+files (82 of them this rule's) and Biome's recommended set 3,270, and none of
+the bug-shaped ones read was a bug.
+Dependabot does not move the pin: bump it in `scripts/package.json`, run
+`bun install` there, and run the check.
+
+**Copied code changes only on the record (SMD-5386).** `repo-consistency`
+runs `bun scripts/check-copies.ts`: jscpd, pinned in `scripts/package.json`,
+finds the copies of 70 tokens and 5 lines or more in our own code without
+tests, exact but for white space and comments. That is every TS and JS file
+git tracks, but not a declaration file, `integrations/`, `extensions/` or
+`recipes/`, or a test: `test-*`, `smoke*`, `*.test.*`, the agent runner's
+`scripts/agent-runner/*-check.ts` suites and `db/test-schema/` (the script's
+`NOT_A_TEST` keeps `.github/ci/test-counts-page.ts` in).
+`scripts/copied-code.json` holds, for each file, how many of its code lines
+a copy touches and a print of each (its text, white space folded, hashed;
+blank and comment lines are not held), and the tree must match it. A file
+with code lines the record does not hold fails, naming them and every copy
+over them, both places. Each such line is in a new copy (move its code to
+one place both import), in a copy edited in one place (does the change
+belong in its other places too?), in a copy edited alike in its places or
+reformatted, or at a copy's edge that moved. A file that only lost lines
+fails too, so freed slack cannot be spent on a later copy. For a meant
+change, run `bun scripts/check-copies.ts --write`. It prints the same
+comparison against the record it replaces: paste that into the pull
+request, since the record's own diff is hashes, and commit the record with
+it. So copied code grows only through a record change review reads. The
+record is per file, not per pair of files, because jscpd pairs a copy with
+whichever earlier place it saw, so pairs move when unrelated code does. A
+rename that moves a file ahead of its partners in path order can still move
+copies' edges in other files, and moving a function within its file can
+make jscpd stop reporting a copy of it. After merging main, run the check:
+two PRs can each remove one of a block's last two copies, which leaves it no
+partner only in the merge (lines gone: `--write`), or each add one place of
+what becomes a copy only there (lines new: read them as any new copy). When
+git leaves the record conflicted, the check refuses it rather than let
+`--write` record the merge's copies unread: take main's record
+(`git checkout <main> -- scripts/copied-code.json`), run the check, read
+what it names, then `--write`. jscpd reads copies of the files in which
+every `jscpd:ignore` marker is defused and a lone CR reads LF, with a size
+limit above the largest file (its default, 1 MB, skips
+`check-consistency.ts`). A file in which jscpd would lose copies without
+a word is a finding: one oxc does not parse (oxlint, pinned beside it,
+parses each), one jscpd does not read at all (not UTF-8), and one holding a
+raw U+2028 or U+2029 (write the `\u2028` escape). Before the tree is read, a
+probe, read by the same code, must find each copy it plants. Not held: a copy
+between a TS and a JS file, `.ts` and `.tsx`, or `.js` and `.jsx`, and a
+copy squeezed onto fewer than 5 lines. Dependabot does not move the jscpd
+or oxlint pin: bump it in `scripts/package.json`, run `bun install` there,
+and run the check; a new version can find copies differently, so record it
+with `--write` and read the comparison it prints.
 
 **The runner image and every action are pinned (SMD-2093).** Every job runs on
 `ubuntu-24.04`, not `ubuntu-latest`, which GitHub moves to Ubuntu 26 from
@@ -321,6 +454,19 @@ job to every other job in the workflow, so a job left out of its `needs:` fails
 CI by name. A push straight to `main` is refused, green checks or not: GitHub
 answers with one `remote: -` line per rule it applied.
 
+**Two more rulesets fence the agent runner's GitHub App (SMD-4087 decision 13).**
+`.github/rulesets/main-merge.json` restricts updating and deleting `main` to
+the Repository admin role, which is exempt from it, so the App can't merge
+whatever approvals it holds; `.github/rulesets/tags.json` restricts creating,
+moving and deleting `v*` tags the same way, so the App can't start
+`release.yml`. They stack with `main.json`, which still binds every merge, the
+maintainer's included, to its one required check. Each is applied once with
+`gh api -X POST repos/MHarris-SgyMd/OB1/rulesets --input <file>` (the runner's
+README, "The GitHub App", has the steps and the fallback if a plain merge is
+refused). Check 20 reads `main.json` alone, and
+`scripts/agent-runner/setup.ts check-github-app` reads the live rulesets and
+checks that the two fence the App.
+
 Renaming the aggregate job changes the one context the ruleset requires, so the
 file and the ruleset move together: apply the new `main.json` with the command
 above just before the PR that renames the job merges, then merge it at once. A
@@ -331,20 +477,145 @@ Checks passed", until SMD-3765; `scripts/ci-step-times.ts` reads main's runs
 under either name, so a CI shift's window spans the rename.
 
 **"Schema migrations" runs `test-schema.ts` twice at once (SMD-2092).** One
-step runs the suite at the default width and at 768 in the background, each to
-its own log, and waits on both; nothing prints until both have exited. A
-passing run's log is folded under its width; a failing one is printed open
-under an error annotation naming the width. The two lines at the end of the
-step, each run's `N assertions: …` line, are the first thing to read. "No
-summary line" means the run died before its report, and its log says where;
-exit 124 means it hung past its 15-minute limit (137, that it ignored the stop
-and was killed, or ran out of memory). The self-checks after it run whether it
-passes or fails. `db/ci-parity.sh` runs both widths, one after the other; to
-reproduce a 768-only failure on its own:
+step runs the suite in the background at two widths, the default and 768, each
+on a PostgreSQL 16 server of its own the job starts (SMD-5549; PGlite until
+then). Each run is a leg with its own log, and the step waits on both. Nothing prints until
+both have exited. A passing run's log is folded under its leg's name
+(`test-schema-default`, `test-schema-768`). A failing run's log is printed
+open, under an error annotation that names the leg. Read the two lines at the
+end of the step first: each run's `N assertions: …` line. "No summary line"
+means the run died before its report, and its log says where. Exit 124 means it
+hung past its 480-second limit. With 137, it ignored the stop and was killed,
+or ran out of memory. The self-checks after the schema step run whether
+it passes or fails. Portable-server and data-layer start and print their
+background suites the same way, through `.github/ci/legs.sh` (SMD-4722). That
+script's header says how a leg runs and what it refuses. `db/ci-parity.sh` runs
+both widths, one after the other. To reproduce a 768-only failure on its own:
 
 ```bash
-cd db && OB1_EMBEDDING_DIM=768 OB1_EMBEDDING_MODEL=nomic-embed-text bun test-schema.ts
+cd db && OB1_EMBEDDING_DIM=768 OB1_EMBEDDING_MODEL=nomic-embed-text ./with-postgres.sh bun test-schema.ts
 ```
+
+Every section is in a part (SMD-4732), and a failure in one reproduces on that
+part alone, on a database of its own: `cd db && ./with-postgres.sh bun test-schema/part-N.ts`,
+for the part the log names above the section: each part prints its file as
+it starts.
+
+**Why a job ran that might have skipped (SMD-2435).** The `changes` job,
+shown as "What the change can affect", judges some jobs by the list of what
+each read on main. Where it does, its log says `changes.sh: <job> runs:
+<reason>` for each of them that runs, and its line on the run's summary page
+says `no list to go by for: <jobs>` when some lists could be used and theirs
+could not. A reason that begins `its list` is about main's list, or its
+fetch, and not about the pull request: the job runs to be safe, which costs
+time and risks nothing. Unless the list is not here or is cut short, the
+reason gives its header as main's run wrote it: `commit=` is the run to
+open, and `status=`, `sight=` and, for a job that watches what its containers
+open, `watch=` say what stood wrong there. For a `sight=` or a `watch=` that
+is not `ok`, a `reads.sh` warning among that run's annotations names the job
+by the same id and says why. Main's next green run writes new lists. A watch
+lost run after run is a fault to mend, and nothing counts the runs for you.
+
+**A watching job's list that holds every folder (SMD-4627).** Three jobs watch
+what their containers open, the ones `changes.sh`'s `WATCHED` names:
+deploy-stack-auth, deploy-stack-observability and auth-poc. A folder in a
+job's list runs the job on a pull request that is judged by the lists and
+adds a path to that folder, deletes one from it or changes one's mode there.
+When the list of one of the three holds every tracked folder, `reads.sh` warns
+among the run's annotations, `<job>'s list holds every tracked folder (N)`:
+such a path anywhere then runs the job. That costs time and risks nothing, and
+nothing else says it: the job passes, and its list is used as before. (Beside
+a warning that the watch was lost or never began, it says only what the list
+holds: no pull request is judged by that list.) A job makes its list whenever
+it runs, so the warning shows first on the run of the pull request that caused
+it, where the cause is in its diff; once that merges, each run of the job says
+it again. With no such change, look at the runner image and its buildx. What
+has listed every folder, or could:
+
+- a pattern character in an exception of the root `.dockerignore`, which
+  check 57 refuses, or an ignore file named for a Dockerfile
+  (`<Dockerfile>.dockerignore`), which BuildKit reads in place of the root's
+  and no check reads (check 63 refuses one beside the import runner's
+  Dockerfile, and beside no other): a build that copies by wildcard then
+  enters every folder of its context. Auth-poc's build names each file it copies, and
+  neither reaches its list while it does;
+- `BUILDX_GIT_CHECK_DIRTY` set true for a build: buildx then runs
+  `git status` over the checkout;
+- a step of the job that walks the tree: a `find`, a recursive `grep` or a
+  `git status` each lists every folder;
+- a runner image whose buildx walks a context by another rule.
+
+It is mended when the job's next run gives no warning, and its list step's
+log line says `listed D of N tracked folders` with D short of N. No warning
+is not no growth: a list a few folders short of all draws none, nor does one
+of a job that does not watch, nor one with every file and few folders.
+Compare that line, and `opened F of N tracked files` in it, with an earlier
+run's.
+
+**A workflow started by hand: the n8n round trip (SMD-5545).**
+`.github/workflows/n8n-round-trip.yml`, "n8n round trip", is a measurement and
+not a check. It brings up the compose stack as the full-stack jobs do, starts
+the `orchestration` profile's n8n beside it, and times four shapes on the
+stack's own network: one and two brain calls through n8n, the caller straight
+to the REST core, and the same through a hop (`evals/n8n-round-trip.ts` has
+them, `.github/ci/n8n-round-trip.sh` the steps, and `evals/README.md` how to
+read a figure). Start it from the Actions page or with
+`gh workflow run n8n-round-trip.yml`; `--ref <branch>` times a branch's copy
+of the kit. No pull request's checks run it, and "Brain Checks passed" does
+not wait on it.
+
+- **What it times is a stand-in for part of the bar's path.** No run is opened
+  or closed and nothing is admitted. The built path has more to do, so a
+  figure over the 100 ms bar here is taken as over it there; a figure under
+  it here does not show that path under it.
+- **A red run** is one with a failed call, a warming one too: its summary
+  opens by saying how many, and it is counted for neither shape. The job
+  fails for that or for a failed step, never for a slow figure. It also
+  fails, after the report is written, when n8n's event log could not be
+  read for a batch (SMD-5639): that run is not red, though Actions shows
+  its job failed, its whole-call figures stand, and the report says which
+  batch and why (or, if the kit itself stopped or left no whole answer,
+  only that the log was not read: the job's log may say why, just above
+  the report). A run of many more calls
+  than the defaults ends that way too, n8n keeping only so much of its log
+  (`evals/README.md`, "How much of it n8n keeps"). A step that
+  failed before the timing leaves no summary: read its log. If n8n's image is
+  slow to pull or is refused, say so on SMD-5545, or on a new ticket once it
+  is closed, and leave the image as it is.
+- **A figure** is on the run's summary page and in its `n8n-round-trip`
+  artifact, which keeps every timed call's milliseconds. Each one-at-a-time
+  p95 has an interval beside it, which allows only for which 300 calls one
+  turn drew. It says nothing of another turn, run or runner, and the two
+  turns of a shape in one run have differed by far more than it allows for.
+  Read a run by its turns side by side; no figure pools them.
+  `bun evals/n8n-round-trip.ts --report` given several runs' `timings.json`
+  lays the runs side by side (SMD-5639).
+- **Two clocks** (SMD-5639). The caller times the whole call. n8n's event
+  log, read after the timing, gives n8n's own time for each workflow run,
+  from its start to its end in whole milliseconds, and the report has it
+  beside the whole call for each n8n turn. The log is piped to the kit and
+  nothing of it is kept but those milliseconds and three counts: its lines,
+  the lines not read, and the two workflows' runs (and, in the reason for a
+  count that does not match, the stamps of its earliest and latest lines).
+  It is n8n's own file and no published contract: after n8n's pin moves,
+  read a run's report before trusting the workflow runs' times in it.
+- **What a run says of itself:** its address, what started it and on which
+  ref, the machine's CPUs and image,
+  how long n8n's image took to pull and n8n to be healthy from its start, how
+  long after n8n's start and after its being healthy the timing began, and
+  the load before each turn. The row that reaches no n8n and no hop is a
+  control one way only: when it is slow the machine was, and when it is level
+  the machine is not thereby cleared.
+- **Before a figure goes into the record,** `evals/README.md` asks for at
+  least two runs at the defaults, each a dispatch of its own, and one with
+  `settle_seconds` at 1800 only if those disagree with each other. The
+  maintainer agreed that on 2026-12-21, for that day's runs. The timing
+  step's limit leaves room for that wait. `docs/brain-coordinator.md` has
+  the bar, which is read against the one-at-a-time p95, and since
+  2026-12-21 its form for SMD-5507's step (answers 7 and 11): the step fails on n8n's own
+  run of the one-step workflow, from its start to its end, and reports the
+  whole round trip against 100 ms. The figure it fails on is the
+  maintainer's to set.
 
 ---
 
@@ -512,19 +783,21 @@ Deliberate. Recorded so nobody assumes they were missed.
   machine (measured in change 99's fourth review pass; `OLLAMA_HOST=0.0.0.0`,
   which this bullet used to prescribe, put an unauthenticated model API on the
   LAN for nothing).
-- **The codemod-migrated files are not individually tested.** Most need live
-  credentials (Gmail, Slack). The shim itself is tested against
-  real Postgres, and CI checks every banner-carrying file still parses and that
-  the codemod round-trips byte-for-byte — but exercise the ones you actually run
-  before trusting them. The hand ports (`recipes/brain-backup` and
-  `recipes/lint-sweep`, SMD-2144; `recipes/thought-enrichment`'s three scripts,
-  SMD-2139) carry no banner and are driven instead, as deployed, by
-  `db/test-live.ts` [26] and [29].
+- **No vendored file runs on the SQL shim any more.** The shim, its codemod
+  and its CI job retired with SMD-3216, once the last file it served, the
+  editorial-policy auditor, became a REST client (SMD-3320). The hand ports —
+  `recipes/thought-enrichment`'s three scripts (SMD-2139),
+  `recipes/brain-backup`'s and `recipes/lint-sweep`'s (SMD-2144) — were driven
+  as deployed by `db/test-live.ts`, until they moved to `db/`: `db/backup.ts`,
+  `db/lint-sweep.ts` and `db/backfill-metadata.ts` (SMD-3318, [50], [26] and
+  [51]), and the enrichment retired for the core's re-tag worker,
+  `db/retag.ts` (SMD-2298, [29]).
 - **No file imports supabase-js at runtime any more.** The six servers that
   used resource embedding and nested `.or()` moved with SMD-1798; the
   dashboard's type-only import went with its Supabase sign-in (SMD-1801). Check
-  22 holds the tree there; `bun scripts/migrate-to-sql-shim.ts` triages a
-  file that imports it again.
+  22 holds the tree there. A file that imports it again becomes a client of
+  the brain's REST core through `rest-client/`, or a plugin (SMD-2310); the
+  SQL shim and its codemod retired with SMD-3216.
 - **`CLAUDE.md` and `AGENTS.md` disagree** — a duplicated worktrees block, then
   divergent content, and `AGENTS.md` mandates updating a private tracker.
   [PR #274](https://github.com/NateBJones-Projects/OB1/pull/274) proposed the
@@ -534,15 +807,15 @@ Deliberate. Recorded so nobody assumes they were missed.
   test suite's orthogonal unit axes (every pair at cosine distance 1.0)
   pgvector's neighbour-selection heuristic keeps few edges and the graph is not
   connected, so a search walking from the entry point misses a live row its own
-  vector matches — the flake behind `test-live.ts` [7], reproduced with no
-  vacuum. `db/hnsw-graph.ts` reads it from the index and [17] drives it; [4],
-  [7], [11] and [15]'s reads take `match_thoughts`' exact branch, which does not
-  walk. A **random, production-shaped corpus is fully reachable**, so this is
-  the test corpus's problem (and quantised or binary vectors', SMD-1501) rather
-  than a live brain's; no production check or capture-path verification is built
-  for it, and `REINDEX` is not a remedy (a rebuild of an equidistant graph is no
-  more connected). See change 85 (SMD-1632) for the measurements and the
-  decision.
+  vector matches — the flake behind `test-live.ts` [7] (a section SMD-5600
+  removed), reproduced with no vacuum. `db/hnsw-graph.ts` reads it from the
+  index and [17] drives it; [4], [11] and [15]'s reads take `match_thoughts`'
+  exact branch, which does not walk. A **random, production-shaped corpus is
+  fully reachable**, so this is the test corpus's problem (and quantised or
+  binary vectors', SMD-1501) rather than a live brain's; no production check or
+  capture-path verification is built for it, and `REINDEX` is not a remedy (a
+  rebuild of an equidistant graph is no more connected). See change 85
+  (SMD-1632) for the measurements and the decision.
 
 ## Before this touches anything sensitive
 

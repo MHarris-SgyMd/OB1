@@ -48,7 +48,7 @@
 
 import { createHash } from "node:crypto";
 import { createLocalJWKSet, decodeJwt, errors as jose, jwtVerify, type JSONWebKeySet, type JWTVerifyGetKey } from "jose";
-import type { Principal, Scope } from "./auth.ts";
+import type { ClientScope, Principal } from "./auth.ts";
 import { edgeSettings, OAUTH_SCOPES } from "./oauth-edge.ts";
 
 /** The authorization server's key set by its mesh name, rooted as AUTH_HEALTH_URL is (oauth-edge.ts): oidc-provider's `/jwks` under the issuer's `/auth`. */
@@ -56,7 +56,7 @@ export const AUTH_JWKS_URL = "http://auth.ob1.internal.:3000/auth/jwks";
 /**
  * How long a read key set is used before it is read again, and how long the
  * keys read last go on serving once it is stale and reads fail: the authorization server's
- * access-token lifetime (deploy/auth/server.ts ACCESS_TTL), so a token issued
+ * access-token lifetime (deploy/auth/layout.ts ACCESS_TTL_S), so a token issued
  * before an outage is served to its end.
  */
 export const JWKS_CACHE_MAX_AGE_MS = 600_000;
@@ -98,7 +98,7 @@ export function tokenSettings(env: { COMPOSE_PROFILES?: string; OB1_PUBLIC_ORIGI
  * (deploy/auth/layout.ts keyScopeOf) where a request names scopes afresh; a
  * token it narrowed to such a set still arrives here, and is refused.
  */
-export function keyScopeOf(scope: unknown): Exclude<Scope, "forward"> | null {
+export function keyScopeOf(scope: unknown): ClientScope | null {
   const held = new Set(typeof scope === "string" ? scope.split(" ").filter((s) => (OAUTH_SCOPES as readonly string[]).includes(s)) : []);
   if (held.has("brain:write")) return "write";
   if (held.size !== 1) return null;

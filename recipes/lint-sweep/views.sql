@@ -8,7 +8,7 @@
 -- Safety: VIEWS ONLY. No destructive DDL, no data modification. Run it as
 -- the role that owns `thoughts` — psql "$DATABASE_URL" -f recipes/lint-sweep/views.sql
 -- — and grant any other role the views with `bun db/migrate.ts --grant <role>`
--- (db/config.mjs ROLE_GRANTS' `recipes` group lists the seven; SMD-1810). To
+-- (db/grants.mjs ROLE_GRANTS' `recipes` group lists the seven; SMD-1810). To
 -- remove a view later, DROP VIEW IF EXISTS <view_name> CASCADE.
 
 -- 1. Orphans by tag — thoughts with no topics, tags, or people in metadata

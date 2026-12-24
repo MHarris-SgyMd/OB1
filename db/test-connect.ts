@@ -3,7 +3,7 @@
  * test-connect.ts — how every db/ script reaches its database (db/connect.ts,
  * SMD-2302), hermetic.
  *
- * No Postgres, no model, no network. Four parts: the one loopback rule as a
+ * No Postgres, no model, no network. Five parts: the one loopback rule as a
  * truth table (tier.ts's --refresh and the test scaffolding answered it
  * differently until SMD-2302), with the refusals that print it, tier.ts's run
  * for real; the URL resolver and the client, neither printing a URL; the
@@ -11,24 +11,24 @@
  * the tree's shape — no script outside connect.ts resolves DATABASE_URL, builds
  * a client or spells a loopback host of its own, and no body on the door exits
  * or closes (hnsw-graph.ts and tier.ts's --replay/--diff called process.exit
- * inside the `try` whose `finally` closed the pool). Runs beside test-cli.ts.
+ * inside the `try` whose `finally` closed the pool); and errorReason, the one
+ * way a script names a failure in a line (SMD-4749). Runs beside test-cli.ts.
  * Every child runs with `--no-env-file`: a checkout's db/.env is not the test's.
  */
 
-import { readdirSync, readFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { networkInterfaces } from "node:os";
+import { networkInterfaces, tmpdir } from "node:os";
+import { SQL } from "bun";
 import {
   LOOPBACK_HOSTS, NO_DATABASE_URL, REMOTE_DB_FLAG, RETIRED_REMOTE_DB_FLAG, UNPARSEABLE_DATABASE_URL, URL_QUERY_KEYS,
-  connectedResetRefusal, databaseOf, databaseUrl, databaseUrlProblem, hostOf, identityRefusal, mayReset, notThrowaway, openSql,
+  connectedResetRefusal, databaseOf, databaseUrl, databaseUrlProblem, errorReason, hostOf, identityRefusal, mayReset, notThrowaway, openSql,
   reachedDatabaseRefusal, remoteDbAllowed, resetRefusal, socketRefusal, TOOL_PG_KEEP, conninfoValue, toolTarget,
 } from "./connect.ts";
+import { createAssert, type BooleanAssert } from "./test-support.ts";
 
-let pass = 0;
-let fail = 0;
-function ok(cond: boolean, msg: string): void {
-  if (cond) { pass++; } else { fail++; console.error(`  ✗ ${msg}`); }
-}
+const { assert, report } = createAssert();
+const ok: BooleanAssert = assert;
 
 const HERE = import.meta.dir;
 const MARK = "SECRET-2302";
@@ -725,7 +725,61 @@ function callText(text: string, from: number): string {
   for (const s of ["sql.close()", "sql.close({ timeout: 1 })", "sql.end()"]) ok(CLOSES.test(s), `the door census sees ${s}`);
   const planted = callText(`await closeThenExit(sql, async () => { console.log("a ) b"); // c ) d\n /* e ) f */ if (x) { process.exit(2); } return (a(b)) ? 1 : 0; }); after();`, 6);
   ok(EXITS.test(planted) && /\}\)$/.test(planted) && !planted.includes("after"), `the call reader skips parentheses in strings and comments, finds the planted exit, and stops at the call's own parenthesis (${JSON.stringify(planted.slice(-20))})`);
+
+  // A claim pass's door is db/lease.ts's passDoor (SMD-5387): its own closeThenExit is read above, but the body a
+  // script hands it is what ran inside the script's closeThenExit before, so it is held to the same three rules
+  // here: it exits nothing, closes nothing, and uses the door's client alone, as doorPools holds a closeThenExit
+  // body to the pools it is handed. It opens no pool of its own and uses none the script opened outside it, which
+  // passDoor would never close. (So a body's own parameter may not share a name with a pool its file opens.)
+  // PASS_DOOR skips passDoor's definition, which is not a call.
+  const PASS_DOOR = /(?<!\bfunction\s+)\bpassDoor\(/g;
+  const outsidePools = (text: string, call: string) => [...text.matchAll(/(?:const|let)\s+(\w+)\s*=\s*openSql\(/g)].map((m) => m[1]).filter((b) => new RegExp(`\\b${b}\\b`).test(call));
+  const handsPassDoor = sources.filter((f) => [...read(f).matchAll(PASS_DOOR)].length > 0);
+  for (const must of ["consolidate.ts", "extract-entities.ts", "retag.ts"]) ok(handsPassDoor.includes(must), `${must} exits through passDoor`);
+  for (const f of handsPassDoor) {
+    const text = read(f);
+    for (const m of text.matchAll(PASS_DOOR)) {
+      const call = callText(text, m.index);
+      ok(call.includes("=>") && /\)$/.test(call), `${f}: passDoor's call reads to its own close (${call.length} chars)`);
+      ok(!EXITS.test(call), `${f}: nothing in the body handed to passDoor exits — it returns its code, and the door closes then exits`);
+      ok(!CLOSES.test(call), `${f}: the body handed to passDoor closes nothing itself`);
+      const outside = outsidePools(text, call);
+      ok(!/\bopenSql\s*\(/.test(call) && outside.length === 0, `${f}: the body handed to passDoor uses the door's client alone — it opens none, and uses none opened outside it (${outside.join(", ") || "none"})`);
+    }
+  }
+  // …with teeth: an exit or a close appended to the body is seen, the call is read to its own close, the
+  // definition is not taken for a call, and a pool opened outside the body and used in it is seen.
+  const plantedPass = `await passDoor(url, 2, (sql, onPass) => run({ sql, onPass }).then((c) => { process.exit(c); return c; })); after();`;
+  const passCall = callText(plantedPass, [...plantedPass.matchAll(PASS_DOOR)][0]?.index ?? 0);
+  ok(EXITS.test(passCall) && !passCall.includes("after"), `the passDoor census sees an exit appended to the body, and stops at the call's own parenthesis (${JSON.stringify(passCall.slice(-24))})`);
+  ok(CLOSES.test(callText("passDoor(url, 2, (sql, onPass) => run({ sql, onPass }).finally(() => sql.close()))", 0)), "…and a close appended to it");
+  ok([..."export function passDoor(url: string) {}".matchAll(PASS_DOOR)].length === 0 && [..."await passDoor(url, 1, f)".matchAll(PASS_DOOR)].length === 1, "…and reads a definition as no call, and a call as one");
+  const spareText = `const spare = openSql(url, { max: 1 });\nawait passDoor(url, 2, (sql, onPass) => run({ sql: spare, onPass }));`;
+  const spareCall = callText(spareText, spareText.indexOf("passDoor("));
+  ok(outsidePools(spareText, spareCall).join() === "spare" && outsidePools(spareText, callText("passDoor(url, 2, (sql, onPass) => run({ sql, onPass }))", 0)).length === 0, "…and a pool opened outside the body and used in it, which the door would never close, and not the door's own");
 }
 
-console.log(`\n${pass} passed, ${fail} failed`);
-if (fail > 0) process.exit(1);
+// ---------------------------------------------------------------------------
+// A failure in a line: errorReason, which replaces the copies backup.ts,
+// lint-sweep.ts and backfill-metadata.ts each kept (SMD-4749).
+// ---------------------------------------------------------------------------
+{
+  const server = new SQL.PostgresError('relation "nope" does not exist\nLINE 1: SELECT * FROM nope', { errno: "42P01", code: "ERR_POSTGRES_SERVER_ERROR", detail: "", hint: "", severity: "ERROR" });
+  ok(errorReason(server) === '42P01 relation "nope" does not exist', `a server's error is named by its SQLSTATE, not the client's code, and its first line (${JSON.stringify(errorReason(server))})`);
+  // Bun's client throws its own failures as a PostgresError with a code and no
+  // errno (measured on a refused connection).
+  const client = new SQL.PostgresError("Connection closed\nat the socket", { code: "ERR_POSTGRES_CONNECTION_CLOSED" } as ConstructorParameters<typeof SQL.PostgresError>[1]);
+  ok(errorReason(client) === "ERR_POSTGRES_CONNECTION_CLOSED Connection closed", `a client's error with no SQLSTATE is named by its ERR_ code: backup's copy had lost it (${JSON.stringify(errorReason(client))})`);
+  const scram = new SQL.PostgresError("SCRAM failed", { code: "ERR_POSTGRES_AUTHENTICATION_FAILED_PBKDF2" } as ConstructorParameters<typeof SQL.PostgresError>[1]);
+  ok(errorReason(scram) === "ERR_POSTGRES_AUTHENTICATION_FAILED_PBKDF2 SCRAM failed", `a client code with a digit in it is named too: every copy dropped Bun's PBKDF2 one (${JSON.stringify(errorReason(scram))})`);
+  const scratch = mkdtempSync(join(tmpdir(), "ob1-error-reason-"));
+  let fsError: unknown = null;
+  try { renameSync(join(scratch, "absent"), join(scratch, "there")); } catch (e) { fsError = e; } finally { rmSync(scratch, { recursive: true, force: true }); }
+  const fsCode = (fsError as { code?: string } | null)?.code;
+  ok(fsCode === "ENOENT" && errorReason(fsError) === String((fsError as Error).message).split("\n")[0], `a rename that fails, as backup's can, carries ENOENT, not an ERR_ code, and is named by its message alone (${JSON.stringify(errorReason(fsError))})`);
+  ok(errorReason("boom\nmore") === "boom" && errorReason(null) === "null" && errorReason(undefined) === "undefined" && errorReason(42) === "42", "a thrown string is its first line; null, undefined and a number read through String()");
+  ok(errorReason({ errno: "4201", message: "short errno" }) === "short errno" && errorReason({ errno: "42P01X", message: "long errno" }) === "long errno" && errorReason({ errno: "42p01", message: "lower case" }) === "lower case" && errorReason({ errno: 42601, message: "a number" }) === "a number" && errorReason({ errno: ["42P01"], message: "an array" }) === "an array" && errorReason({ errno: "42_01", message: "an underscore" }) === "an underscore", "an errno that is not a string of five capitals or digits names nothing: four or six, lower case, an underscore, a number or an array of one");
+  ok(errorReason({ code: "EEXIST", message: "file exists" }) === "file exists" && errorReason({ code: "ERR_lower", message: "x" }) === "x" && errorReason({ code: "ERR_", message: "bare" }) === "bare" && errorReason({ code: "XERR_Y", message: "before" }) === "before" && errorReason({ code: "ERR_X y", message: "after" }) === "after" && errorReason({ code: ["ERR_X"], message: "an array" }) === "an array" && errorReason({ code: "ERR_X.Y", message: "a dot" }) === "a dot" && errorReason({ code: "ERR_X-Y", message: "a dash" }) === "a dash", "a code that is not a string of ERR_ and capitals, digits and underscores alone names nothing");
+}
+
+report();

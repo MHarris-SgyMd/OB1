@@ -10,12 +10,14 @@
 // refusal, error message or log line carries it.
 
 import type { Principal } from "../auth.ts";
-import { ClaimRefused, UUID_RE, type ClaimLease, type ClaimLeaseWork, type ClosedTicket, type WorkClaim } from "../store.ts";
-import { asked, unattributedAs } from "./caller.ts";
+import { ClaimRefused, ListCursorRefused, UUID_RE, type ClaimLease, type ClaimLeaseWork, type ClaimPlace, type PlaceFields, type PlaceUnrecorded, type ClosedTicket, type ReleasedClaim, type WaitingUnread, type WorkClaim } from "../store.ts";
+import { asked, unattributedAs, notOperator, operatorGate } from "./caller.ts";
 import type { Ctx } from "./context.ts";
+import { claimCursor, parseClaimCursor, sameClaimSelection, type ClaimSelection } from "./list-cursor.ts";
 import { ok, refuse, type HeldClaim, type Outcome } from "./refusal.ts";
 import type { Input } from "./schemas.ts";
 import { actorOf } from "./writes.ts";
+import { readFailedLine } from "../sqlstate.ts";
 
 /**
  * A renewal that revived a lapsed claim (SMD-3654): when its lease had run out,
@@ -32,14 +34,25 @@ export type ClaimLapse = { at: string | null; claimedSince: (HeldClaim & { renew
 /** How many of the claims made since a lapse a reply names (review pass 1: a long lapse could list without end). */
 const SINCE_MAX = 10;
 /** claim_work's value: the claim, and on `claimed` the token that proves it — shown this once. `ticketClosed` when the brain records its ticket as closed: board-sync releases the claim at its next pass (SMD-3600). */
-export type ClaimWorkResult = { outcome: "claimed" | "renewed"; claim: WorkClaim; token?: string; lapsed?: ClaimLapse; ticketClosed?: ClosedTicket };
-export type ClaimWorkCode = "WORK_CLAIMED" | "REFUSED_CLAIM_INPUT" | "REFUSED_CLAIM_KEY" | "CLAIM_RELEASED" | "CLAIM_UNATTRIBUTED";
-export type RenewClaimResult = { claim: WorkClaim; lapsed?: ClaimLapse; ticketClosed?: ClosedTicket };
+/**
+ * `placeUnrecorded`: a place was given and not all of it recorded (SMD-5193; store.ts's ClaimAnswer says each cause);
+ * `placeFields` names the fields the fill did not record, and why.
+ */
+export type ClaimWorkResult = { outcome: "claimed" | "renewed"; claim: WorkClaim; token?: string; lapsed?: ClaimLapse; ticketClosed?: ClosedTicket; placeUnrecorded?: PlaceUnrecorded; placeFields?: PlaceFields };
+export type ClaimWorkCode = "WORK_CLAIMED" | "CLAIM_LIMIT" | "REFUSED_CLAIM_INPUT" | "REFUSED_CLAIM_KEY" | "CLAIM_RELEASED" | "CLAIM_UNATTRIBUTED";
+export type RenewClaimResult = { claim: WorkClaim; lapsed?: ClaimLapse; ticketClosed?: ClosedTicket; placeUnrecorded?: PlaceUnrecorded; placeFields?: PlaceFields };
 export type RenewClaimCode = "CLAIM_NOT_FOUND" | "CLAIM_NOT_YOURS" | "CLAIM_RELEASED" | "WORK_CLAIMED" | "REFUSED_CLAIM_INPUT" | "CLAIM_UNATTRIBUTED";
 export type ReleaseClaimResult = { outcome: "released" | "already_released"; claim: WorkClaim };
 export type ReleaseClaimCode = "CLAIM_NOT_FOUND" | "CLAIM_NOT_YOURS" | "REFUSED_CLAIM_INPUT" | "CLAIM_UNATTRIBUTED";
-/** list_claims' value: the claims, and whether the limit cut the list (narrow by ticket or holder to see the rest). */
-export type ListClaimsResult = { claims: WorkClaim[]; truncated: boolean };
+/** A page of work claims (SMD-3606 PR 2): `cursor` the next page's `after` while more follow, else null; `remaining` how many follow this page; `truncated` whether any do (remaining > 0); `pastCursor` whether this page followed a cursor, so an empty one reads as the walk's end, not an empty board. */
+export type ListClaimsResult = { claims: WorkClaim[]; truncated: boolean; cursor: string | null; remaining: number; pastCursor: boolean; waitingRead: boolean; waitingUnread?: WaitingUnread };
+/**
+ * set_claim_waiting's value (SMD-4596, migration 158): whether a stamp was written (`stamped`) or the caller's kind of
+ * stamp said it already (`unchanged`), and the claim with its `waiting` as it reads now. Under a park a holder's stamp
+ * is written and the claim still reads parked, the stamp beneath (`waiting.under`). Never a token.
+ */
+export type SetClaimWaitingResult = { outcome: "stamped" | "unchanged"; claim: WorkClaim };
+export type SetClaimWaitingCode = "CLAIM_NOT_FOUND" | "CLAIM_NOT_YOURS" | "CLAIM_RELEASED" | "REFUSED_NOT_OPERATOR" | "REFUSED_CLAIM_INPUT" | "CLAIM_UNATTRIBUTED";
 
 /** 115's own release reason for a claim taken over after it lapsed (its claim_work writes it). */
 export const TAKEN_OVER = "lapsed; taken over";
@@ -54,8 +67,6 @@ export const closedBySync = (issue: string | null | undefined, reason: string | 
   const head = `${issue} closed: `;
   return reason.startsWith(head) && /^.+ \((?:completed|canceled|duplicate)\); .+$/.test(reason.slice(head.length));
 };
-/** 115's clamp on list_work_claims' limit. */
-const LIST_MAX = 1000;
 
 /** The claim's holder is the caller's own key — another session of it, or this one without its token — so the words say so rather than name the caller's key as someone else's. */
 const ownKey = (principal: Principal, c: WorkClaim | null) => !!c && c.holder === principal.name;
@@ -132,11 +143,22 @@ async function lapseOf(ctx: Ctx, principal: Principal, before: LeaseBefore | und
 /** Whether the claim's ticket is one board-sync will release it from (SMD-3600): best-effort, as the claimed label is — a failed read says nothing, and the claim stands. */
 async function closedOf(ctx: Ctx, issue: string): Promise<ClosedTicket | null> {
   try { return await (await ctx.store()).closedTicket(issue); } catch (e) {
-    const err = e as { errno?: unknown; code?: unknown; message?: unknown };
-    console.error(`claims: whether ${issue} is closed could not be read (${String(err.errno ?? err.code ?? "no code")}): ${String(err.message ?? e).slice(0, 200)}; the reply says nothing of it`);
+    console.error(`${readFailedLine(`claims: whether ${issue} is closed could not be read`, e)}; the reply says nothing of it`);
     return null;
   }
 }
+
+/** What the answer says of a place not recorded, for the result: nothing where it was recorded. */
+const placeOutcome = (a: { placeUnrecorded?: PlaceUnrecorded; placeFields?: PlaceFields }) =>
+  a.placeUnrecorded ? { placeUnrecorded: a.placeUnrecorded, ...(a.placeFields ? { placeFields: a.placeFields } : {}) } : {};
+/**
+ * Where the caller works, from its input (SMD-5193): the fields given, or none; 167 cleans and bounds each. A field
+ * given as null is none given (review pass 2: a null refused the whole call).
+ */
+const placeOf = (input: { worktree?: string | null; branch?: string | null; session?: string | null }): ClaimPlace | undefined =>
+  input.worktree == null && input.branch == null && input.session == null
+    ? undefined
+    : { worktree: input.worktree ?? undefined, branch: input.branch ?? undefined, session: input.session ?? undefined };
 
 /** An outcome 115 does not give for this call — said without the answer, which may carry the token. */
 const unread = (what: string): never => {
@@ -162,23 +184,35 @@ export async function claimWork(ctx: Ctx, principal: Principal, input: Input<"cl
   }
   const a = await asked(ClaimRefused, async () => (await ctx.store()).claimWork({
     issue: input.ticket, piece: input.piece, label: input.label, leaseSeconds: input.lease_seconds, token: tokenOf(input.token), actor: actorOf(ctx, principal),
+    place: placeOf(input),
   }));
   if (a instanceof ClaimRefused) {
     return a.kind === "ingested" ? refuse({ code: "REFUSED_CLAIM_KEY", retryable: false, key: principal.name }) : argumentRefused(a, { token: input.token, ticket: input.ticket });
   }
   if (a.outcome === "refused" && a.code === "WORK_CLAIMED") {
+    // SMD-5097: a token that proves the caller's own unreleased claim on exactly this work makes the call a renewal, as
+    // 115 counts it (its writer leaves that claim out of the claims in the way), and the claim rule's reference counts
+    // it so too: so the refusal is a renewal's, renew_claim's WORK_CLAIMED — that claim lapsed, and another covers its
+    // work. Where the lease read failed, said as unread. A token for other work, a token no claim has, or none: a new
+    // claim's refusal.
+    const renewal = before === "unread" ? { renewal: "unread" as const } : before?.ownOnThisWork === true && before.releasedAt === null ? { renewal: true as const } : {};
     // The ticket as 115 keyed it (cleaned, upper-cased), read off the claims in the way; the piece is the caller's own.
-    return refuse({ code: "WORK_CLAIMED", retryable: false, ticket: a.heldBy[0]?.issue ?? input.ticket.trim().toUpperCase(), piece: input.piece ?? null, heldBy: a.heldBy.map(held(principal)) });
+    return refuse({ code: "WORK_CLAIMED", retryable: false, ticket: a.heldBy[0]?.issue ?? input.ticket.trim().toUpperCase(), piece: input.piece ?? null, heldBy: a.heldBy.map(held(principal)), ...renewal });
+  }
+  // The holder already holds its cap of live claims (SMD-3606, migration 140): a new claim is refused until one ends or
+  // the operator raises the cap. 140 answers with no claim and no held_by, the cap and the count beside the code.
+  if (a.outcome === "refused" && a.code === "CLAIM_LIMIT") {
+    return refuse({ code: "CLAIM_LIMIT", retryable: false, ticket: input.ticket.trim().toUpperCase(), piece: input.piece ?? null, cap: a.cap ?? 0, held: a.held ?? 0 });
   }
   // A claim is answered with the token that proves it; a `claimed` without one would leave a claim nobody can prove.
   if (a.outcome === "claimed" && a.claim && a.token) {
     const closed = await closedOf(ctx, a.claim.issue);
-    return ok({ outcome: "claimed", claim: a.claim, token: a.token, ...(closed ? { ticketClosed: closed } : {}) });
+    return ok({ outcome: "claimed", claim: a.claim, token: a.token, ...(closed ? { ticketClosed: closed } : {}), ...placeOutcome(a) });
   }
   if (a.outcome === "renewed" && a.claim) {
     const lapsed = await lapseOf(ctx, principal, before, a.claim);
     const closed = await closedOf(ctx, a.claim.issue);
-    return ok({ outcome: "renewed", claim: a.claim, ...(lapsed ? { lapsed } : {}), ...(closed ? { ticketClosed: closed } : {}) });
+    return ok({ outcome: "renewed", claim: a.claim, ...(lapsed ? { lapsed } : {}), ...(closed ? { ticketClosed: closed } : {}), ...placeOutcome(a) });
   }
   return unread("claim_work");
 }
@@ -188,13 +222,13 @@ export async function renewClaim(ctx: Ctx, principal: Principal, input: Input<"r
   if (!UUID_RE.test(input.id)) return refuse({ code: "CLAIM_NOT_FOUND", retryable: false, id: input.id });
   const token = tokenOf(input.token)!;
   const before = await leaseBefore(ctx, token, input.id);
-  const a = await asked(ClaimRefused, async () => (await ctx.store()).renewClaim({ id: input.id, token, leaseSeconds: input.lease_seconds, actor: actorOf(ctx, principal) }));
+  const a = await asked(ClaimRefused, async () => (await ctx.store()).renewClaim({ id: input.id, token, leaseSeconds: input.lease_seconds, actor: actorOf(ctx, principal), place: placeOf(input) }));
   if (a instanceof ClaimRefused) return argumentRefused(a, { token: input.token });
   if (a.outcome === "renewed" && a.claim) {
     const lapsed = await lapseOf(ctx, principal, before, a.claim);
     // The rule and the hook renew here: a closed ticket said on this door too (review pass 2).
     const closed = await closedOf(ctx, a.claim.issue);
-    return ok({ claim: a.claim, ...(lapsed ? { lapsed } : {}), ...(closed ? { ticketClosed: closed } : {}) });
+    return ok({ claim: a.claim, ...(lapsed ? { lapsed } : {}), ...(closed ? { ticketClosed: closed } : {}), ...placeOutcome(a) });
   }
   switch (a.outcome === "refused" ? a.code : null) {
     case "CLAIM_NOT_FOUND": return refuse({ code: "CLAIM_NOT_FOUND", retryable: false, id: input.id });
@@ -228,8 +262,117 @@ export async function releaseClaim(ctx: Ctx, principal: Principal, input: Input<
   return unread("release_work_claim");
 }
 
-export async function listClaims(ctx: Ctx, _principal: Principal, input: Input<"list_claims">): Promise<Outcome<ListClaimsResult>> {
-  // One more than asked says whether the limit cut the list; at 115's clamp a full page is said cut, as it may be.
-  const rows = await (await ctx.store()).listClaims({ issue: input.ticket, holder: input.holder, includeEnded: input.include_ended, limit: Math.min(input.limit + 1, LIST_MAX) });
-  return ok({ claims: rows.slice(0, input.limit), truncated: rows.length > input.limit || (input.limit === LIST_MAX && rows.length === LIST_MAX) });
+export async function listClaims(ctx: Ctx, _principal: Principal, input: Input<"list_claims">): Promise<Outcome<ListClaimsResult, "REFUSED_CURSOR">> {
+  // SMD-3606 PR 2: `after` is a cursor a page ended with — one of this listing's, read before the store sees it;
+  // list_thoughts' and list_supersession_proposals' shape and refusal (143). It carries the selection it was made
+  // under, and one passed with other filters is refused rather than starting the listing at a place in another.
+  // The ticket is the one filter the SQL normalizes (upper + ob1_work_claim_text), so the cursor's identity must normalize
+  // it too (case and surrounding space, the common variations) — else paging the same listing with the ticket written
+  // differently is wrongly refused. The holder the SQL compares exactly, so it stays as given.
+  const selection: ClaimSelection = { ticket: input.ticket ? input.ticket.trim().toUpperCase() : null, holder: input.holder ?? null, includeEnded: input.include_ended === true };
+  const position = input.after === undefined ? undefined : parseClaimCursor(input.after);
+  if (position === null) return refuse({ code: "REFUSED_CURSOR", retryable: false, value: input.after!, reason: "shape" });
+  if (position && !sameClaimSelection(position.selection, selection)) return refuse({ code: "REFUSED_CURSOR", retryable: false, value: input.after!, reason: "filters" });
+  let page;
+  try {
+    page = await (await ctx.store()).listClaims({ issue: input.ticket, holder: input.holder, includeEnded: input.include_ended, limit: input.limit, ...(position ? { after: { issue: position.issue, pieceKey: position.pieceKey, claimedAt: position.claimedAt, id: position.id } } : {}) });
+  } catch (e) {
+    // A cursor time Postgres cannot read is the caller's (the store refuses it ListCursorRefused); anything else is the store's fault.
+    if (e instanceof ListCursorRefused && input.after !== undefined) return refuse({ code: "REFUSED_CURSOR", retryable: false, value: input.after, reason: "shape" });
+    throw e;
+  }
+  const cursor = page.next ? claimCursor(selection, page.next.issue, page.next.pieceKey, page.next.claimedAt, page.next.id) : null;
+  // SMD-4596: each claim's `waiting`, and whether it was read at all, as the agenda's claimsRead says a read not made.
+  // Not read (a brain before migration 158, or a role without the grant): every `waiting` is null, and `waitingUnread`
+  // says which, so a null is never taken for "no state".
+  return ok({ claims: page.claims, truncated: page.remaining > 0, cursor, remaining: page.remaining, pastCursor: position !== undefined,
+              waitingRead: page.waitingUnread === null, ...(page.waitingUnread ? { waitingUnread: page.waitingUnread } : {}) });
+}
+
+/**
+ * Stamp whose move a claim is (SMD-4596, migration 158's set_work_claim_waiting). `work` and `maintainer` are the
+ * holder's, proved as a renewal is, by its key and the claim's token; `parked` and `lifted` are an operator key's,
+ * known by its agent id, and take no token. The database decides every rule; this turns its answers into the codes
+ * renew_claim and the operator-only claim tools already answer. A stamp is no renewal: no lease moves.
+ */
+export async function setClaimWaiting(ctx: Ctx, principal: Principal, input: Input<"set_claim_waiting">): Promise<Outcome<SetClaimWaitingResult, SetClaimWaitingCode>> {
+  // A string that is no uuid names no claim; the function's cast would raise it as a fault.
+  if (!UUID_RE.test(input.id)) return refuse({ code: "CLAIM_NOT_FOUND", retryable: false, id: input.id });
+  const operators = input.state === "parked" || input.state === "lifted";
+  // An operator's state needs no token, so none is sent: a stray one is not the database's to read.
+  const token = operators ? undefined : tokenOf(input.token);
+  if (operators && principal.agentId === undefined) {
+    // 158 tells an operator by its agent id alone. Without one the database would answer NOT_OPERATOR to the
+    // operator's own key: while the registry may still give it, said as release_claim says a force (forced: true);
+    // a principal with none by design is named so, as the operator-only tools name it (operatorGate).
+    return unattributedAs("CLAIM_UNATTRIBUTED", principal, { id: input.id, forced: true })
+      ?? refuse({ code: "REFUSED_NOT_OPERATOR", retryable: false, key: principal.name, kind: null, unidentified: true });
+  }
+  // The holder's states need the claim's token, as a renewal does: said before the database is asked, which would
+  // answer a call without one CLAIM_NOT_YOURS, as if the token were wrong.
+  if (!operators && token === undefined) {
+    return refuse({ code: "REFUSED_CLAIM_INPUT", retryable: false, problem: "token", message: `a ${input.state} stamp needs the claim's token: pass the token claim_work returned (only an operator's parked or lifted takes none)` });
+  }
+  const a = await asked(ClaimRefused, async () => (await ctx.store()).setClaimWaiting({
+    id: input.id, state: input.state, token, behindIssue: input.behind_ticket, behindPiece: input.behind_piece, note: input.note, actor: actorOf(ctx, principal),
+  }));
+  if (a instanceof ClaimRefused) return argumentRefused(a, { token: input.token, ticket: input.behind_ticket });
+  if ((a.outcome === "stamped" || a.outcome === "unchanged") && a.claim) return ok({ outcome: a.outcome, claim: a.claim });
+  switch (a.outcome === "refused" ? a.code : null) {
+    case "CLAIM_NOT_FOUND": return refuse({ code: "CLAIM_NOT_FOUND", retryable: false, id: input.id });
+    // 158 reads the end before the holder: an ended claim takes no stamp, whoever asks.
+    case "CLAIM_RELEASED": return releasedRefusal(input.id, a.claim);
+    case "CLAIM_NOT_YOURS":
+      // Its own claim, made under its agent id while that id is not to hand: said as renew_claim says it, never as a wrong token.
+      if (await ownWhileAway(ctx, principal, a.claim, token)) return unattributedRefusal(principal, input.id, false, a.claim?.expiresAt);
+      return notYoursRefusal(principal, input.id, a.claim, false);
+    case "NOT_OPERATOR": return notOperator(principal, a.kind ?? null);
+  }
+  return unread("set_work_claim_waiting");
+}
+
+/**
+ * What the operator's cap setting did (SMD-3606 PR 1b, migration 140): the per-holder cap every new claim now reads
+ * (null: none, the built-in cap stands), the one it replaced, when and by which key the standing one was set, and
+ * whether anything was written.
+ */
+export type CapSet = { changed: boolean; cap: number | null; previous: number | null; setAt: string | null; setBy: string | null; caller: string };
+export type CapSetCode = "REFUSED_NOT_OPERATOR" | "CLAIM_CAP_UNATTRIBUTED";
+
+export async function setWorkClaimCap(ctx: Ctx, principal: Principal, { cap }: Input<"set_work_claim_cap">): Promise<Outcome<CapSet, CapSetCode>> {
+  // Who may is the database's to say (migration 140; operatorGate). The cap is checked there again, in 140's words; null
+  // clears.
+  const gate = operatorGate("CLAIM_CAP_UNATTRIBUTED", principal);
+  if (gate) return gate;
+  const result = await (await ctx.store()).setWorkClaimCap({ cap, actor: actorOf(ctx, principal) });
+  if (!result.ok) {
+    if (result.error === "NOT_OPERATOR") return notOperator(principal, result.kind);
+    // BAD_CAP is unreachable: the schema admits a cap only in 140's range (1..100000) or null, exactly what 140 accepts;
+    // a database refusing one the schema admits means the two have diverged — a fault, not the caller's.
+    throw new Error(`set_work_claim_cap: the database refused a cap the schema admits (${result.message})`);
+  }
+  // No action-log row, as set_priority_weights: a setting is no search.
+  return ok({ changed: result.changed, cap: result.cap, previous: result.previous, setAt: result.setAt, setBy: result.setBy, caller: principal.name });
+}
+
+/**
+ * What release_holder_claims ended (SMD-3606 PR 3, migration 145): the holder whose live claims an operator released,
+ * how many, and which (id, ticket, piece), ordered as list_work_claims lists them.
+ */
+export type HolderRelease = { holder: string; released: number; claims: ReleasedClaim[] };
+export type HolderReleaseCode = "REFUSED_NOT_OPERATOR" | "RELEASE_HOLDER_UNATTRIBUTED";
+
+export async function releaseHolderClaims(ctx: Ctx, principal: Principal, { holder, reason }: Input<"release_holder_claims">): Promise<Outcome<HolderRelease, HolderReleaseCode>> {
+  // Who may is the database's to say (migration 145; operatorGate).
+  const gate = operatorGate("RELEASE_HOLDER_UNATTRIBUTED", principal);
+  if (gate) return gate;
+  const result = await (await ctx.store()).releaseHolderClaims({ holder, reason, actor: actorOf(ctx, principal) });
+  if (!result.ok) {
+    if (result.error === "NOT_OPERATOR") return notOperator(principal, result.kind);
+    // NO_HOLDER / NO_REASON are unreachable: the schema requires a non-empty holder and reason, exactly what 145 checks;
+    // a database refusing one the schema requires means the two have diverged — a fault, not the caller's.
+    throw new Error(`release_holder_claims: the database refused an argument the schema requires (${result.message})`);
+  }
+  // No action-log row, as the other claim writes: a release is no search.
+  return ok({ holder: result.holder, released: result.released, claims: result.claims });
 }

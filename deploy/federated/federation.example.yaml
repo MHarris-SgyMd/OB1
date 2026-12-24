@@ -4,14 +4,18 @@
 #   bun --no-env-file deploy/federated/federated.ts up
 #
 # broker        the slot broker's settings, each optional:
-#   port        its port on the host's loopback (default 8095); a brain's
-#               container reaches it at host.containers.internal:<port>;
+#   port        its port (default 8095), on the host's loopback under podman
+#               machine, where a brain's container reaches it at
+#               host.containers.internal:<port>, and on the default bridge's
+#               gateway under Docker Engine on Linux, at host.docker.internal;
 #   lease_s     a grant held longer than this is taken back (default 900):
 #               longer than the longest model call a brain makes;
 #   warm_s      after a start, background calls wait this long while the
 #               brains re-register the slots they hold (default 10);
-#   idle_s      a brain's connection silent this long is closed, and its
-#               slots given back (default 30, at least 8).
+#   idle_s      a brain's connection silent this long is closed, its asks
+#               withdrawn and its slots kept 5 s for its return (default
+#               10, at least 8): a brain cut off holds its slots no longer
+#               than this and those 5 s.
 # servers       each model server the brains share, by a name of your own:
 #   bases       every base URL a brain reaches it by (its OB1_LLM_BASE_URL,
 #               OB1_CHAT_BASE_URL…), each one server's;
@@ -22,7 +26,18 @@
 #               (default 1; background keeps at least one);
 #   per_model   true (the default): each model has `slots` of its own, as
 #               Ollama's; false: the server's `slots` whatever the model, as
-#               a decide tier answering one call at a time.
+#               a decide tier answering one call at a time;
+#   ps          optional: where the server lists the models it has loaded
+#               now (Ollama's /api/ps), as the broker's container reaches
+#               it. With it, a background call for a model that is not
+#               loaded waits its turn, and the server's other background
+#               calls pause while that model loads, so no load waits behind
+#               a model background keeps busy (deploy/README.md). Without
+#               it, or while it can't be read, no such rule;
+#   stay_s      optional, with ps: how long a model that background loaded
+#               stays, busy or idle, before background loads another
+#               (default 60), so one brain's asks can't cut another
+#               brain's turn short.
 # brains        each brain by name, with the sha256 of its broker key:
 #               `bun deploy/federated/federated.ts key --brain <name>` prints
 #               a new key once, for that brain's deploy/.env, and this line.
@@ -36,8 +51,12 @@ servers:
   ollama:
     bases:
       - http://host.containers.internal:11434/v1
+      # - http://host.docker.internal:11434/v1   # under Docker Engine on Linux
     slots: 3
     reserve: 1
+    ps: http://host.containers.internal:11434/api/ps
+    # ps: http://host.docker.internal:11434/api/ps   # under Docker Engine on Linux
+    # stay_s: 60
   # The decide tier both brains reach (jev/h2o/README.md), one call at a time:
   # h2o:
   #   bases:

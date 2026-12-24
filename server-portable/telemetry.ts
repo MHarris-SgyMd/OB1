@@ -10,6 +10,10 @@
 // checked against its own rule as the line is written, so a caller's string
 // that reaches a field by mistake is `?`, not the string.
 //
+// One line is no request's: the end of a listen stream the MCP server held open
+// (endListenStream, SMD-4459). It is built here too and held to the same
+// rules, and its point and its log record are its own, not a request's.
+//
 // Lines go to stdout, which compose's log rotation bounds (deploy/compose.yaml,
 // x-logging). Each request is also an OpenTelemetry span (PR 2b), whose
 // attributes are the line's checked values and nothing else, a point on the
@@ -24,6 +28,7 @@
 
 import * as otel from "@opentelemetry/api";
 import type { FlushResult } from "./shutdown.ts";
+import type { AdvisoryRow } from "./brain-info.ts";
 import { TOOLS } from "./tools.ts";
 import { labelPart } from "./sse.ts";
 import { useTracing, type HistogramSpec } from "./spans.ts";
@@ -55,7 +60,9 @@ export type Door = "mcp" | "api";
  *   job stream) or before any other answer was handed over — the call
  *   itself runs on to its end, which this line does not say;
  * - `cut`: the server's stop closed it while its client was still there, on
- *   either server (one already gone is `abandoned`);
+ *   either server (one already gone is `abandoned`); on the MCP server, which
+ *   holds listen streams (SMD-4347), also a request that arrived after the
+ *   stop's drain had ended and was never served;
  * - `stalled`: a stream still running at the keepalive's ceiling (sse.ts);
  *   the line is written then, and its own end writes none.
  * A batch's line says its worst call's: error, then refused, unrun, ok. Any
@@ -69,8 +76,19 @@ export type Door = "mcp" | "api";
  */
 export type RequestOutcome = "ok" | "refused" | "error" | "unrun" | "abandoned" | "cut" | "stalled";
 
-/** The codes a fault is answered with — `failure()`'s, and capture's retryable one — as against a refusal's. */
-const FAULT_CODES: ReadonlySet<string> = new Set(["FAILED", "STORE_UNAVAILABLE"]);
+/**
+ * The codes a fault is answered with — `failure()`'s, and capture's retryable one — as against a refusal's; and the
+ * brain's own embedding provider failing (EMBEDDING_PROVIDER_ERROR, SMD-2892), a refusal by its shape but the brain's
+ * fault, not the caller's: a key or a model refused stays on the fault panels and logs at ERROR, as it did when it
+ * was thrown (review pass 1).
+ */
+const FAULT_CODES: ReadonlySet<string> = new Set(["FAILED", "STORE_UNAVAILABLE", "EMBEDDING_PROVIDER_ERROR"]);
+
+/** Whether an answer's code is a fault's (FAULT_CODES): a tool reply carrying one ends as an error, not a refusal. */
+const isFaultCode = (code: string | undefined): boolean => code !== undefined && FAULT_CODES.has(code);
+
+/** How a tool call that answered ended: `ok`, else `refused` — or `error` when the refusal's code is a fault's (SMD-2892), on either door. */
+export const toolOutcome = (ok: boolean, code: string | undefined): "ok" | "refused" | "error" => (ok ? "ok" : isFaultCode(code) ? "error" : "refused");
 
 /**
  * A request's outcome from its status and its answer's code, for one that
@@ -92,6 +110,8 @@ export interface RequestRecord {
   route?: string;
   /** The MCP server's JSON-RPC method (`tools/call`), or `batch` for a body of several messages. */
   rpc?: string;
+  /** The MCP revision the request named (`2026-07-28`), or `unnamed` for one that named none, as mcp-edge.ts's revisionOf reads it (SMD-4363). The MCP endpoint's alone. */
+  rev?: string;
   /** The tool: an MCP tool call's, the operation a REST route runs, or the tool a mirror mirrors. */
   tool?: string;
   /** The configured name of the key that authenticated — never the key. */
@@ -100,7 +120,7 @@ export interface RequestRecord {
   outcome?: RequestOutcome;
   /** A refusal's or a fault's code (`NOT_FOUND`, `FAILED`), the MCP server's from the tool's reply or the key, the REST core's from its error answer. */
   code?: string;
-  /** Milliseconds from the request's arrival to its end: a stream's end (an MCP answer, a job stream); any other answer's handing over. */
+  /** Milliseconds from the request's arrival to its end: a stream's end (an MCP answer, a job stream); any other answer's handing over; a listen stream held open, its opening, where its record ends (SMD-4347). */
   ms: number;
   /** The bytes of the answer's body, where the server counted them: a stream's (an MCP answer, either job stream). */
   bytes?: number;
@@ -111,14 +131,26 @@ export interface RequestRecord {
 const METHODS = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE", "CONNECT"]);
 /**
  * The JSON-RPC methods an MCP client sends this server (the 2025-06-18
- * schema's, client to server), and `batch`, which the MCP server writes for a
- * body of several messages; any other is `other`.
+ * schema's, client to server, and the two the 2026-07-28 revision adds,
+ * `server/discover` and `subscriptions/listen`: a client that offers that
+ * revision probes with the first before it initializes, SMD-4345), and
+ * `batch`, which the MCP server writes for a body of several messages; any
+ * other is `other`.
  */
 const RPC_METHODS = new Set([
   "batch", "initialize", "ping", "tools/list", "tools/call", "resources/list", "resources/templates/list", "resources/read",
   "resources/subscribe", "resources/unsubscribe", "prompts/list", "prompts/get", "completion/complete", "logging/setLevel",
   "notifications/initialized", "notifications/cancelled", "notifications/progress", "notifications/roots/list_changed",
+  "server/discover", "subscriptions/listen",
 ]);
+/**
+ * What a line may say of the MCP revision a request named (SMD-4363): the
+ * revisions the SDK's two paths serve (2026-07-28, and the 2025-era ones its
+ * transport negotiates; test-mcp.ts holds this list to the installed SDK's),
+ * and `unnamed`, the route's word for a request that named none. Any other
+ * string is `other`: a revision not served, or no revision at all.
+ */
+export const MCP_REVISIONS: ReadonlySet<string> = new Set(["2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05", "2024-10-07", "unnamed"]);
 const TOOL_NAMES: ReadonlySet<string> = new Set(TOOLS.map((t) => t.name));
 /** The enabled plugins' tool names (SMD-2310), known beside the core's once a server loads them (knowTools). */
 const PLUGIN_TOOLS = new Set<string>();
@@ -147,7 +179,7 @@ type CheckedRecord = ReturnType<typeof checked>;
 
 /**
  * A record's fields in RequestRecord's order, each held to its rule — a
- * method, an RPC method, a tool and an outcome to their known sets, a route,
+ * method, an RPC method, an MCP revision, a tool and an outcome to their known sets, a route,
  * a code and a trace id to their spellings, the agent's name to printable
  * ASCII of at most 64 characters, numbers to non-negative integers; what
  * fails its rule is `?` (a trace id that fails is left out), and an absent
@@ -161,6 +193,7 @@ function checked(r: RequestRecord) {
     method: known(r.method, METHODS),
     route: spelled(r.route, ROUTE),
     rpc: known(r.rpc, RPC_METHODS, "other"),
+    rev: known(r.rev, MCP_REVISIONS, "other"),
     tool: toolName(r.tool),
     agent: r.agent === undefined ? undefined : labelPart(r.agent),
     status: count(r.status) ?? 0,
@@ -292,6 +325,9 @@ function spanOf(c: CheckedRecord, refusedAtKey: boolean): { name: string; error:
   // not a code: a plugin may refuse with UNAUTHORIZED or BUSY of its own, and its call ran (review pass 7).
   const named = mcpMethod === "tools/call" && tool !== undefined;
   const toolCall = named && c.outcome !== "unrun" && !refusedAtKey;
+  // Nor does a request refused at its key say a revision here (SMD-4363): the conventions' attribute is the version
+  // used, it used none, and a caller with no key would count under whichever it named. Its line keeps the word, beside its `refused`.
+  const rev = refusedAtKey ? undefined : c.rev;
   const name = mcpMethod !== undefined ? (named ? `${mcpMethod} ${tool}` : mcpMethod)
     : `${method === "_OTHER" ? "HTTP" : method}${route !== undefined ? ` ${route}` : ""}`;
   return {
@@ -303,6 +339,11 @@ function spanOf(c: CheckedRecord, refusedAtKey: boolean): { name: string; error:
       "http.response.status_code": answered ? c.status : undefined,
       "http.response.body.size": c.bytes,
       "mcp.method.name": mcpMethod,
+      // The revision under the MCP conventions' name where it is one; the line's other two words under ob1.rev, as
+      // ob1.rpc holds what mcp.method.name cannot say. Not a label of the duration histogram: the line counts
+      // requests by revision, and a label would multiply every series by the revisions served.
+      "mcp.protocol.version": rev === "unnamed" || rev === "other" ? undefined : rev,
+      "ob1.rev": rev === "unnamed" || rev === "other" ? rev : undefined,
       // A tool call's, under the MCP conventions' names too: the operation's
       // name here alone, not on the call's own span, so a backend counting
       // tool executions counts a single MCP call once (review pass 2); a REST
@@ -310,7 +351,7 @@ function spanOf(c: CheckedRecord, refusedAtKey: boolean): { name: string; error:
       "gen_ai.operation.name": toolCall ? "execute_tool" : undefined,
       "gen_ai.tool.name": toolCall ? tool : undefined,
       "ob1.door": c.door,
-      // Only what mcp.method.name cannot say: a batch, or a method outside the schema's.
+      // Only what mcp.method.name cannot say: a batch, or a method the line's rpc writes `other`.
       "ob1.rpc": mcpMethod === undefined ? c.rpc : undefined,
       "ob1.tool": tool,
       "ob1.agent": c.agent,
@@ -327,13 +368,13 @@ const METRIC_KEYS = ["http.request.method", "http.route", "http.response.status_
 /**
  * The request-duration histogram's labels, from the span's attributes, each
  * from a set the server's own words bound (review pass 3): `error.type` a
- * fault's code (`FAILED`, `STORE_UNAVAILABLE`), else what the span would say
- * without a code (its outcome, or its status) — never a refusal's code, which
- * a plugin's webhook may take from its sender, minting a series per delivery
- * until the SDK's limit swallows every new one — and no `ob1.tool` for a
- * request refused at its key, on either door: that refusal is the key's, not
- * the tool's, and counted under the tool any caller could raise any tool's
- * refusal rate. The span keeps both.
+ * fault's code (`FAILED`, `STORE_UNAVAILABLE`, `EMBEDDING_PROVIDER_ERROR`),
+ * else what the span would say without a code (its outcome, or its status) —
+ * never a refusal's code, which a plugin's webhook may take from its sender,
+ * minting a series per delivery until the SDK's limit swallows every new one
+ * — and no `ob1.tool` for a request refused at its key, on either door: that
+ * refusal is the key's, not the tool's, and counted under the tool any
+ * caller could raise any tool's refusal rate. The span keeps both.
  */
 function labelsOf(attributes: otel.Attributes, fields: CheckedRecord, refusedAtKey: boolean): otel.Attributes {
   const labels: otel.Attributes = {};
@@ -354,7 +395,7 @@ function labelsOf(attributes: otel.Attributes, fields: CheckedRecord, refusedAtK
  */
 const REQUEST_DURATION: HistogramSpec = {
   unit: "s",
-  description: "How long each request took, to its answer or its stream's end (SMD-1849)",
+  description: "How long each request took, to its answer or its stream's end; a listen stream held open, to its opening (SMD-1849, SMD-4347)",
   bounds: [0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1, 2.5, 5, 7.5, 10, 30, 60, 300, 600],
 };
 
@@ -380,6 +421,7 @@ export class RequestTrace {
   readonly started = performance.now();
   route?: string;
   rpc?: string;
+  rev?: string;
   tool?: string;
   agent?: string;
   /** The answer's status, once there is one (0 before). */
@@ -488,8 +530,8 @@ export class RequestTrace {
     if (this.done) return;
     this.done = true;
     OPEN.delete(this);
-    const { route, rpc, tool, agent, status, outcome, code } = this;
-    const record: RequestRecord = { door: this.door, method: this.method, route, rpc, tool, agent, status, outcome, code, ...fields, ms: at - this.started, trace: this.traceId };
+    const { route, rpc, rev, tool, agent, status, outcome, code } = this;
+    const record: RequestRecord = { door: this.door, method: this.method, route, rpc, rev, tool, agent, status, outcome, code, ...fields, ms: at - this.started, trace: this.traceId };
     try {
       this.write(record);
     } finally {
@@ -734,7 +776,7 @@ export function startTelemetry(
  * among them), or no probe ran. A line that says where a signal goes, what is
  * not read, or what is off is no problem. Each line once, in a row's words.
  */
-export function telemetryRow(state: { started: boolean; said: readonly Said[]; urls: TelemetryPlan["urls"]; probes: number; sent?: FlushResult; boundMs: number }): { status: "ok" | "warn" | "skip"; detail: string; fix?: string } {
+export function telemetryRow(state: { started: boolean; said: readonly Said[]; urls: TelemetryPlan["urls"]; probes: number; sent?: FlushResult; boundMs: number }): AdvisoryRow {
   // Judged by each line's kind, never its words (SMD-2909); the skips below come from what goes, not from a kind.
   const wrong = state.said.some(({ kind }) => kind !== "goes" && kind !== "unread" && kind !== "off");
   // The detail: no `telemetry:` before, no ticket after; one of each: the flush and the shutdown each send the metrics' reading, so a refused one is said twice.
@@ -878,6 +920,148 @@ export function endsWithStream(trace: RequestTrace, signal: AbortSignal): Stream
     onStall: () => trace.end({ outcome: "stalled" }),
     onCancel: gone,
   };
+}
+
+/**
+ * How a listen stream the MCP server held open ended (SMD-4459), on the record its end writes:
+ * - `client`: its client's side went. Its client closed it, or its connection dropped: the server is told one thing
+ *   for both (measured on Bun 1.4.3: a fetch aborted, its reader cancelled, the client's exit, its kill, a socket
+ *   half-closed, destroyed and reset each reach the request as "The connection was closed"), so the record has one
+ *   word for them. Whether the proxy's access log tells the two apart was not measured;
+ * - `stop`: the server's stop closed it. Written as the stop's drain ends, before its flush, so the record is sent;
+ * - `server`: the server ended it itself: a listen that asks for nothing this server sends is acknowledged and
+ *   closed at once;
+ * - `revoked`: the server ended it because its caller no longer stands (SMD-4493). Written first; the stream is
+ *   then sent a closing frame and ended;
+ * - `ordered`: the server ended it because an operator ordered its caller's streams ended (SMD-4493,
+ *   `end_listen_streams`). Written first, and the stream then ended, as a `revoked` one is. It is the one record
+ *   that an order was applied;
+ * - `grant_ended`: the server ended it because the grant its caller's token named has ended at the authorization
+ *   server (SMD-4493, decision 5). Written first, and the stream then ended, as a `revoked` one is. Its caller
+ *   stands, and a sign-in again is a new grant;
+ * - `ungranted`: the server ended it because the token it was opened under named no grant and has lapsed, while
+ *   the authorization server now issues tokens that name one (SMD-4493, the maintainer's answer of 2026-12-08).
+ *   Written first, and the stream then ended, as a `revoked` one is. Its caller stands, and the stream its
+ *   client opens next names its grant, where the authorization server still issues the claim.
+ * None is a failure, and none is a request's outcome: a stream's request ended `ok` when the stream opened.
+ */
+export type ListenEnd = "client" | "stop" | "server" | "revoked" | "ordered" | "grant_ended" | "ungranted";
+const LISTEN_ENDS: ReadonlySet<string> = new Set<ListenEnd>(["client", "stop", "server", "revoked", "ordered", "grant_ended", "ungranted"]);
+
+/** A listen stream's end, as the route knows it: whose stream, how it ended, how long it was held, and its opening request's trace id. */
+export interface ListenEndRecord {
+  /** The configured name of the key that opened it, as its request's line has it. */
+  agent?: string;
+  end: ListenEnd;
+  /** Milliseconds from the stream's opening, where its request's line was written, to its end. */
+  heldMs: number;
+  /** The trace id on its opening request's line, so the two lines are one stream's. */
+  trace?: string;
+}
+
+/**
+ * How long a listen stream was held, in seconds: from a second, under which a stream was opened and dropped, to a
+ * day. A stream is held until its client goes or the server restarts, so most of a healthy brain's are hours.
+ */
+const LISTEN_HELD: HistogramSpec = {
+  unit: "s",
+  description: "How long each listen stream was held open, to its end (SMD-4459)",
+  bounds: [1, 5, 15, 60, 300, 900, 3600, 14400, 43200, 86400],
+};
+
+/** An end's fields, each held to its rule as a request's are (checked): these keys and no other, in this order. */
+function checkedEnd(r: ListenEndRecord) {
+  return {
+    door: "mcp" as const,
+    event: "listen_end" as const,
+    // A name that is no string is `?`.
+    agent: r.agent === undefined ? undefined : typeof r.agent === "string" ? labelPart(r.agent) : "?",
+    end: known(r.end, LISTEN_ENDS) as ListenEnd | "?",
+    held_ms: count(r.heldMs) ?? 0,
+    trace: r.trace !== undefined && TRACE_ID.test(r.trace) ? r.trace : undefined,
+  };
+}
+
+/** The line for a listen stream's end: JSON with `ts` first, then its checked fields (an absent one left out). */
+export function listenEndLine(r: ListenEndRecord, now: Date = new Date()): string {
+  return JSON.stringify({ ts: now.toISOString(), ...checkedEnd(r) });
+}
+
+/**
+ * Records a listen stream's end (SMD-4459), at once and whole: its line, where request lines go; one point on
+ * `ob1.mcp.listen_stream.duration`, labelled with how it ended; and, where log records are sent, a record named
+ * `ob1.listen_end` whose body is the line's fields. Nothing of it is a request's: the line has an `event` and no
+ * `outcome`, `method` or `status`, so what reads a line's `outcome` where it has one reads none of these (the
+ * dashboard's panel of records not `ok` asks for one, and so does deploy/README.md's filter); no point
+ * goes on the request-duration histogram, which the dashboard's percentiles and the failure alert read; and there is
+ * no span, the stream's request having ended its own when the stream opened. Nothing is held open for it either: a
+ * stream has no record between its opening's and this one.
+ * It throws nothing: it is called from a stream's end and from the stop, and a sink or an SDK that throws loses what
+ * it was writing and nothing else. A name that is no string is `?`, as an `end` it does not know is; a time held that is
+ * no count is 0, and a trace id that fails its rule is left out. A record that is null or undefined is left unsaid;
+ * any other value is read as a record, which the route's are.
+ */
+export function endListenStream(r: ListenEndRecord): void {
+  let fields: ReturnType<typeof checkedEnd>;
+  try {
+    fields = checkedEnd(r);
+  } catch {
+    return;
+  }
+  try {
+    sink(listenEndLine(r));
+  } catch {}
+  try {
+    histogram("ob1.mcp.listen_stream.duration", LISTEN_HELD).record(fields.held_ms / 1000, { "ob1.end": fields.end });
+  } catch {}
+  try {
+    if (!sdk) return;
+    const body: Record<string, string | number> = {};
+    for (const [key, value] of Object.entries(fields)) if (value !== undefined) body[key] = value;
+    sdk.emit({ name: "ob1.listen_end", body, severity: "INFO", context: otel.ROOT_CONTEXT, at: performance.now() });
+  } catch {}
+}
+
+/**
+ * What a line of the MCP server's pass says (mcp-server/listen-pass.ts, SMD-4493), as fields: an outage as it
+ * begins, with its cause in the line's own words and how many of the pass's requests had no answer; a pass answered
+ * again, with the seconds since the pass that first was not; streams held for callers that cannot be asked of;
+ * a pass that threw, by its error's name; and, of an operator's orders to end a caller's streams, that an answer
+ * did not give them, with its cause and how many of the pass's answers gave none, and that they are read again.
+ * And of the pass's second question, of the authorization server (decision 5): that it has no answer, with its
+ * cause and how many of its requests had none; that it is answered again; streams held under a token that
+ * names no grant; and a grant told as listed, by its digest, with how many streams were ended for it (the
+ * maintainer's answer of 2026-12-10).
+ */
+export type ListenPassSaid =
+  | { state: "unanswered"; cause: string; requests: number; unanswered: number }
+  | { state: "answered"; after_s: number }
+  | { state: "unasked"; streams: number }
+  | { state: "failed"; error: string }
+  | { state: "orders_unread"; cause: string; requests: number; unread: number }
+  | { state: "orders_read"; after_s: number }
+  | { state: "grants_unanswered"; cause: string; requests: number; unanswered: number }
+  | { state: "grants_answered"; after_s: number }
+  | { state: "ungranted"; streams: number }
+  | { state: "grant_listed"; grant: string; streams: number };
+
+/**
+ * A line of the pass as a log record, where log records are sent (SMD-4493; the maintainer's word of 2026-11-29
+ * for the four kinds of line there were then; the author's for the two of orders unread and for three of the
+ * second question's four; its fourth, for a grant told as listed, is of the line the maintainer picked on
+ * 2026-12-10, the record and its `INFO` being the author's): named `ob1.listen_pass`, at WARN, or at INFO for the lines
+ * that say a pass was answered again, that the orders are read again, that the authorization server answers again and
+ * that a grant is listed; its body the line itself as `message` and what it says as fields; under no span.
+ * The line goes to the
+ * server's stderr all the same, which the entry writes: this adds the record and nothing else, and throws nothing.
+ * A line carries no caller's name and no caller's digest, and neither does a record. One carries a grant's digest:
+ * the line for a grant told as listed, which is there to be joined to the authorization server's line by it.
+ */
+export function sayListenPass(line: string, said: ListenPassSaid): void {
+  try {
+    if (!sdk) return;
+    sdk.emit({ name: "ob1.listen_pass", body: { door: "mcp", event: "listen_pass", ...said, message: line }, severity: said.state === "answered" || said.state === "orders_read" || said.state === "grants_answered" || said.state === "grant_listed" ? "INFO" : "WARN", context: otel.ROOT_CONTEXT, at: performance.now() });
+  } catch {}
 }
 
 /**

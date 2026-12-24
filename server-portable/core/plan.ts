@@ -4,16 +4,20 @@
 //   board       the tickets those hits name, in one agenda call (migration 126's keys scope: the maintainer's choice,
 //               2026-11-09, so one ranking serves both reads), and the named ones it does not list — settled or of an
 //               unknown status type, not yet startable, or unknown to the brain — so each named ticket is said once;
+//               and beside them, whatever the request, the agenda's first AGENDA_TOP rows (SMD-5392), in a second
+//               call: what the agenda tool answers by default, so a "what next" request is not answered by the
+//               tickets old conversations named alone;
 //   specs       not available: SMD-2683 (a spec record) has not landed; deliverables (SMD-1715) are recorded, and read
 //               through deliverable_history, not here;
 //   procedures  not available: SMD-1721 has not landed;
 //   tools       what this key's scope may call here, core and plugin, and that other servers' tools are unknown to it;
 //   gaps        what it could not find, as values: no hit at all, every hit superseded or ingested, a named ticket the
 //               brain does not hold, tickets past the board's reach, semantic search unavailable, a board not read.
-// Bounded: one deadline, held by the two calls that wait on something else — the query's embedding (the provider),
-// stopped early enough to leave the board its reserve, and the board's agenda call (its statement timeout, what is
-// left). An embedding past its stop answers by exact matches alone, as a provider that did not answer does; a board
-// past the deadline, or failing, is a gap. The search's own SQL and the labels run under the database's statement
+// Bounded: one deadline, held by the calls that wait on something else — the query's embedding (the provider),
+// stopped early enough to leave the board its reserve, and the board's two agenda calls, side by side (each under what
+// is left, the wait for a pool connection counted). An embedding past its stop answers by exact matches alone, as a
+// provider that did not answer does; a board past the deadline, or failing, is a gap, and the agenda's first rows say
+// they were not read. The search's own SQL and the labels run under the database's statement
 // timeout, as every read does.
 // Logged as one query_log row of its own kind (126): the request, the hits' ids, the board's tickets, why it was not read.
 
@@ -22,11 +26,16 @@ import type { AgendaItem, AgendaOther, AgendaWaiting, ThoughtHybridMatch } from 
 import { TOOLS, unlocks, visibleToolNames, type ToolScope } from "../tools.ts";
 import type { Ctx } from "./context.ts";
 import { loadPlugins } from "./plugins.ts";
-import { labelHits, runSearch, ticketsNamedBy, type QueryVectorFailed, type SearchHit } from "./reads.ts";
+import { knownMarks, labelHitsRead, markItems, runSearch, ticketsNamedBy, type MarkOpts, type QueryVectorFailed, type SearchHit } from "./reads.ts";
+import { snipText } from "../consolidate.ts";
+import { faultCode, faultMessage, readFailedLine } from "../sqlstate.ts";
+import { itemKey, marksOn, showsFailure } from "./marks.ts";
+import type { ItemMarks, WaitingUnread } from "../store.ts";
+import { claimsUnread, holdsLapsed, namesLiveClaim, neighboursOf, ticketKeys, withNeighbours } from "./neighbours.ts";
 import { ok, refuse, type Outcome, type Refusal } from "./refusal.ts";
 import type { Input } from "./schemas.ts";
 
-/** The read's deadline, in ms: the query's embedding and the board's agenda call. */
+/** The read's deadline, in ms: the query's embedding and the board's two agenda calls (SMD-5392: the agenda's first rows beside the named tickets). */
 export const PLAN_DEADLINE_MS = 10_000;
 /**
  * What the embedding leaves the board: it is stopped this long before the deadline, or at half of it, whichever is
@@ -40,19 +49,43 @@ export const BOARD_KEYS = 500;
 export const BOARD_LIMIT = 100;
 
 /**
- * The reply's budget (SMD-4191: one canary answer ran to 63,108 characters for 8 hits): about 15,500 characters for that
- * answer's shape at the default 8 hits, 17,200 with claims and every hit's topics; every list capped by count and every
- * item by length, so a reply is bounded — the largest shape tested, 20 hits and every list full of items at their
- * longest, comes to about 55,500. Every cap here is applied in
- * the core, so REST and MCP still give one record, and each cut is counted in the `trimmed` gap.
+ * The reply's budget (SMD-4191: one canary answer ran to 63,108 characters for 8 hits): about 16,400 characters for that
+ * answer's shape at the default 8 hits, 18,100 with claims and every hit's topics; every list capped by count and every
+ * item by length, so a reply is bounded — 20 hits and every list full of items at their longest come to about
+ * 62,600 (55,700 before SMD-4517 PR 2 gave each shown board line a claimed neighbour), and the largest shape
+ * tested, that one with three long settled parts on every hit, to about 70,700 (HIT_STATEMENT, below, has both
+ * measures; review pass 7: this named the first as the largest tested). SMD-5392's agenda rows, at their longest
+ * (three, ids for keys, titles cut to TOP_TITLE), add about 740 characters to each shape: 15,626 became 16,367,
+ * 17,339 18,080, 18,990 19,731, 61,813 62,554 and 69,953 70,694 (measured 2026-12-17), and the maintainer chose that
+ * day to move test-server's ceilings by that, SMD-5233's size for the whole reply being still to choose. SMD-4446 PR
+ * 3c-2's review pass 3 measured the figures without parts again: they were from before each hit's lean value
+ * carried its count of settled parts, twelve characters a hit (`,"settled":0`). Every cap here is applied in
+ * the core, so REST and MCP still give one record. What is left out is counted in the `trimmed` gap, and so is a
+ * text or a title cut short; a metadata item or a settled statement cut short ends in an ellipsis and is counted
+ * nowhere (SMD-4446 PR 3c-2's review pass 2: this said each cut is counted). A hit's `moved`, `demoted` and
+ * `matchedNeedles` are not among the lists capped, so "every list" above is every list named below: SMD-4647.
  * - HIT_TEXT_BUDGET: the knowledge's text, shared across the hits, each at least HIT_TEXT_MIN, cut to its head;
- * - HIT_LABELS: a hit's labels, past which the rest are counted in its `…More`, as search_thoughts counts its own;
+ * - HIT_LABELS: a hit's labels, past which the rest are counted in its `…More`, as search_thoughts counts its own,
+ *   its settled parts among them, each statement to HIT_STATEMENT;
  * - BOARD_SHOWN: the open tickets listed, the rest counted; BOARD_TITLE: a title's characters;
  * - OTHERS_TITLED: the settled and unknown-type tickets listed with their titles, the rest by key and status.
  */
 export const HIT_TEXT_BUDGET = 1_200;
 export const HIT_TEXT_MIN = 100;
-export const HIT_LABELS = { claimed: 2, relations: 2, priority: 3 } as const;
+export const HIT_LABELS = { claimed: 2, relations: 2, priority: 3, settled: 1 } as const;
+/**
+ * A settled part's statement on a knowledge hit, in characters (SMD-4446 PR 3c-2, review pass 1). A hit's parts rode
+ * the budget uncut and uncounted: three a hit, each statement up to 2,000 characters in REST's value and 160 on the
+ * text's line. One part a hit now, the rest counted in `settledMore` and in the `trimmed` gap's labels, its
+ * statement to this many characters. Measured on the shapes test-server holds, each part with every mark a part
+ * prints (review pass 2: the first figures were of parts that print none): three long parts on each of the default
+ * 8 hits add about 3,400 characters to the reply (18,990 against 15,630), and on each of 20, in the largest shape
+ * tested, about 8,100 (69,950 against 61,810, each 6,090 more since main's claimed neighbours came under this
+ * cut: 63,860 against 55,720 before). (Review pass 3: measured again with the statement cut as its line
+ * reads it, which keeps this many characters before the ellipsis where it kept one fewer. Review pass 7: and with
+ * each mark beside its own thought, one character a line more.)
+ */
+export const HIT_STATEMENT = 80;
 /**
  * The lists a thought's metadata and a board line carry (review pass 2: an importer's 30 topics on every hit made a
  * reply of 220,703 characters, and 12 blockers on every open ticket 59,058): a hit's topics, people and action items,
@@ -61,12 +94,37 @@ export const HIT_LABELS = { claimed: 2, relations: 2, priority: 3 } as const;
 export const HIT_META = { topics: 3, people: 3, action_items: 2 } as const;
 /** A metadata item's characters, past which it is cut (the block's own one-line caps are 80 and 200). */
 export const HIT_META_ITEM = 60;
-/** A board line's blockers and holders. Each is kept whole (review pass 3: a cut identity could not be followed); the text quotes it to 80. */
-export const TICKET_LABELS = { blockers: 3, claimed: 1, lapsedClaim: 1 } as const;
-/** How many of an open ticket's blockers and holders the budget left out, so its line and the value still count them (review pass 3). */
-export type TicketMore = { blockers: number; claimed: number; lapsedClaim: number };
+/**
+ * A board line's blockers, holders and claimed neighbours, and a neighbour's claims (SMD-4517 PR 2: two neighbours of
+ * two claims each on every shown line, pieces then quoted to 100, took the largest reply from 55,500 characters to
+ * 76,300; one of one, to 61,500). Each is kept whole (review pass 3: a cut identity could not be followed); the text
+ * quotes a blocker and a holder to 80, a piece to 40, and says a neighbour's key, a ticket key, as it is.
+ */
+export const TICKET_LABELS = { blockers: 3, claimed: 1, lapsedClaim: 1, neighbours: 1, neighbourClaims: 1 } as const;
+/**
+ * How many of an open ticket's blockers, holders and claimed neighbours the budget left out, so its line and the value
+ * still count them (review pass 3).
+ */
+export type TicketMore = {
+  blockers: number; claimed: number; lapsedClaim: number; neighbours: number;
+  /**
+   * Of the claimed neighbours left out, how many hold a lapsed claim (review pass 3), so the line still says one is
+   * there; present only when any do.
+   */
+  neighboursLapsed?: number;
+};
 export const BOARD_SHOWN = 15;
 export const BOARD_TITLE = 72;
+/**
+ * The agenda's first rows on the board (SMD-5392): open, startable, unclaimed and unstarted work in the agenda's
+ * order, as the agenda tool answers with no argument, read whatever the request and marked as such. On 2026-12-15
+ * both brains answered "what is the highest value unstarted open issue?" with old "what next" session summaries,
+ * whose board ranked only the tickets those named, and the agenda's own first two were on neither. Each row is its
+ * place, key, title to TOP_TITLE and score; one the board lists too says so.
+ */
+export const AGENDA_TOP = 3;
+/** A top row's title, in characters: shorter than a board line's, the rows being pointers to the agenda's own lines. */
+export const TOP_TITLE = 40;
 export const OTHERS_TITLED = 5;
 /**
  * The lists that grew with the board's reach of 500 keys (review pass 1: 400 settled and 100 waiting tickets made a
@@ -85,8 +143,21 @@ export function headOf(s: string, n: number): string {
   return last >= 0xd800 && last <= 0xdbff ? head.slice(0, -1) : head;
 }
 
-const shortTitle = (t: string): { title: string; cut: boolean } =>
-  t.length <= BOARD_TITLE ? { title: t, cut: false } : { title: `${headOf(t, BOARD_TITLE - 1)}…`, cut: true };
+const shortTitle = (t: string, n = BOARD_TITLE): { title: string; cut: boolean } =>
+  t.length <= n ? { title: t, cut: false } : { title: `${headOf(t, n - 1)}…`, cut: true };
+/**
+ * A kept part with its statement as its line reads it, held to HIT_STATEMENT characters: the line's own function
+ * (consolidate.ts's snipText: one line, then a cut by code point), the cut shown by the ellipsis after HIT_STATEMENT
+ * characters. Review pass 2 folded before it cut, where the cut was of the raw characters and a statement wrapped
+ * over indented lines lost words its line had room for. Review pass 3: that fold was `\s+` and the cut in UTF-16
+ * units, so it held for spaces alone. A statement wrapped by a next-line mark or a control, which a line reads as a
+ * space, was still cut where the line shows it whole, and one of 45 emoji, under the bound in characters, was cut
+ * to 39. Review pass 4: one of HIT_STATEMENT characters or fewer was given as stored, line breaks and all, so REST's
+ * value had three forms and said which of none. Every kept statement is one line now, cut or whole.
+ * Review pass 5: it is the line's function that cuts it (snipText, in consolidate.ts since that pass). The three
+ * steps were written out here, a copy that passes 2, 3 and 4 each brought back to the line's.
+ */
+const shortStatement = <P extends { statement: string }>(part: P): P => ({ ...part, statement: snipText(part.statement, HIT_STATEMENT) });
 
 /** A list cut to its first `n`, the rest added to its count of more. */
 function capped<T>(list: T[] | null, more: number, n: number): { list: T[] | null; more: number; cut: number } {
@@ -97,7 +168,9 @@ function capped<T>(list: T[] | null, more: number, n: number): { list: T[] | nul
 /**
  * The reply held to its budget (SMD-4191): each hit's text cut to its share of HIT_TEXT_BUDGET, each hit's labels to
  * HIT_LABELS, the board's open tickets to BOARD_SHOWN and every title to BOARD_TITLE, the settled ones past
- * OTHERS_TITLED by key and status alone; what was cut said in one `trimmed` gap. Nothing else changes.
+ * OTHERS_TITLED by key and status alone; what was left out said in one `trimmed` gap. A metadata item or a settled
+ * statement cut short ends in an ellipsis and is counted in no gap, and a kept statement is read as one line (the
+ * header above; review pass 4: this still said every cut is in the gap and nothing else changes). Nothing else changes.
  */
 export function budgetPlan(v: Omit<PlanContextResult, "knowledge"> & { knowledge: Omit<PlanContextResult["knowledge"], "hits"> & { hits: SearchHit[] } }): PlanContextResult {
   const trimmed: PlanTrimmed = { gap: "trimmed", hitText: 0, labels: 0, boardLabels: 0, tickets: 0, titles: 0, unlisted: 0 };
@@ -108,7 +181,8 @@ export function budgetPlan(v: Omit<PlanContextResult, "knowledge"> & { knowledge
     const claimed = capped(h.claimed, h.claimedMore ?? 0, HIT_LABELS.claimed);
     const relations = capped(h.relations, h.relationsMore ?? 0, HIT_LABELS.relations);
     const priority = capped(h.priority, h.priorityMore ?? 0, HIT_LABELS.priority);
-    trimmed.labels += claimed.cut + relations.cut + priority.cut;
+    const settled = capped(h.settled, h.settledMore ?? 0, HIT_LABELS.settled);
+    trimmed.labels += claimed.cut + relations.cut + priority.cut + settled.cut;
     // The metadata lists the block prints, each to its first few (a copy: the thought's own metadata is untouched).
     const metadata: Record<string, unknown> = { ...(h.metadata ?? {}) };
     for (const [k, n] of Object.entries(HIT_META)) {
@@ -119,12 +193,24 @@ export function budgetPlan(v: Omit<PlanContextResult, "knowledge"> & { knowledge
       if (printable.length > n) trimmed.labels += printable.length - n;
       metadata[k] = printable.slice(0, n).map((x) => (typeof x === "string" && x.length > HIT_META_ITEM ? `${headOf(x, HIT_META_ITEM - 1)}…` : x));
     }
+    // Marks past the reach kept for the priorities shown (review passes 2 and 3): the items the read did not reach that
+    // a kept priority's marks are about, and no other, so every other null still reads as a failed read.
+    const shown = new Set((priority.list ?? []).flatMap(marksOn).map((m) => itemKey(m.item)));
+    const unchecked = (h.unreviewedUnchecked ?? []).filter((i) => shown.has(itemKey(i)));
+    const { unreviewedUnchecked: _all, ...rest } = h;
     return {
-      ...h, metadata, content: headOf(h.content, share), contentChars,
+      ...rest, metadata, content: headOf(h.content, share), contentChars,
       claimed: claimed.list, claimedMore: claimed.more, relations: relations.list, relationsMore: relations.more, priority: priority.list, priorityMore: priority.more,
+      settled: settled.list === null ? null : settled.list.map(shortStatement), settledMore: settled.more,
+      ...(unchecked.length ? { unreviewedUnchecked: unchecked } : {}),
     };
   });
   let board = v.board;
+  // The agenda's first rows (SMD-5392), on either board: each title to TOP_TITLE, a cut counted as a board title's.
+  if (board.top?.read) {
+    const rows = board.top.rows.map((row) => { const c = shortTitle(row.title, TOP_TITLE); if (c.cut) trimmed.titles++; return { ...row, title: c.title }; });
+    board = { ...board, top: { ...board.top, rows } };
+  }
   if (board.available) {
     const shown = board.tickets.slice(0, BOARD_SHOWN);
     // Past the list, by key (review pass 1: the agenda tool takes no keys, so a cut ticket was out of reach).
@@ -137,11 +223,25 @@ export function budgetPlan(v: Omit<PlanContextResult, "knowledge"> & { knowledge
       // A line's blockers and holders to their first few, kept whole; how many were left out kept per ticket (review
       // passes 2 and 3), so the line says "and N more" and the value counts them all.
       const more: TicketMore = { blockers: Math.max(0, t.blockers.length - TICKET_LABELS.blockers), claimed: Math.max(0, t.claimed.length - TICKET_LABELS.claimed),
-                                 lapsedClaim: Math.max(0, t.lapsedClaim.length - TICKET_LABELS.lapsedClaim) };
-      const n = more.blockers + more.claimed + more.lapsedClaim;
-      if (n) { ticketMore[t.key] = more; trimmed.boardLabels += n; }
+                                 lapsedClaim: Math.max(0, t.lapsedClaim.length - TICKET_LABELS.lapsedClaim),
+                                 neighbours: Math.max(0, (t.claimedNeighbours?.length ?? 0) - TICKET_LABELS.neighbours) };
+      // The read lists a neighbour holding a lapsed claim first, and a lapsed claim first within a neighbour
+      // (neighboursOf, one link away alone since SMD-5415), so the neighbour kept is one holding a lapsed claim if any
+      // does, and its claim kept a lapsed one if it holds any; a neighbour holding a lapsed claim cut behind it is
+      // counted in `neighboursLapsed` (review passes 1 to 3).
+      const lapsedCut = (t.claimedNeighbours ?? []).slice(TICKET_LABELS.neighbours).filter(holdsLapsed).length;
+      if (lapsedCut) more.neighboursLapsed = lapsedCut;
+      // A kept neighbour's claims to their first few too, the rest counted on it (its `claimsMore`) and in the gap.
+      const neighbours = t.claimedNeighbours?.slice(0, TICKET_LABELS.neighbours).map((x) => {
+        const cutClaims = Math.max(0, x.claims.length - TICKET_LABELS.neighbourClaims);
+        return cutClaims ? { ...x, claims: x.claims.slice(0, TICKET_LABELS.neighbourClaims), claimsMore: cutClaims } : x;
+      });
+      const claimsCut = (neighbours ?? []).reduce((sum, x) => sum + (x.claimsMore ?? 0), 0);
+      const n = more.blockers + more.claimed + more.lapsedClaim + more.neighbours;
+      if (n) ticketMore[t.key] = more;
+      trimmed.boardLabels += n + claimsCut;
       return { ...t, blockers: t.blockers.slice(0, TICKET_LABELS.blockers), claimed: t.claimed.slice(0, TICKET_LABELS.claimed),
-               lapsedClaim: t.lapsedClaim.slice(0, TICKET_LABELS.lapsedClaim), title: c.title };
+               lapsedClaim: t.lapsedClaim.slice(0, TICKET_LABELS.lapsedClaim), title: c.title, ...(neighbours ? { claimedNeighbours: neighbours } : {}) };
     });
     const waitingMore = Math.max(0, board.waiting.length - WAITING_LISTED);
     const waiting = board.waiting.slice(0, WAITING_LISTED).map((t) => { const c = shortTitle(t.title); if (c.cut) trimmed.titles++; return { ...t, title: c.title }; });
@@ -159,7 +259,11 @@ export function budgetPlan(v: Omit<PlanContextResult, "knowledge"> & { knowledge
     return { gap: "tickets_missing", keys: g.keys.slice(0, MISSING_LISTED), more: (g.more ?? 0) + g.keys.length - MISSING_LISTED };
   });
   const cut = trimmed.hitText + trimmed.labels + trimmed.boardLabels + trimmed.tickets + trimmed.titles + trimmed.unlisted > 0;
-  return { ...v, knowledge: { ...v.knowledge, hits }, board, gaps: cut ? [...gaps, trimmed] : gaps };
+  // The waiting state's note stands only where a live claim is still said once the board is cut (review pass 3: judged
+  // before the cut, it stood in the value where the text, judged after, said nothing).
+  const liveKept = board.available && namesLiveClaim(board.tickets.flatMap((t) => (t.claimedNeighbours ? [t.claimedNeighbours] : [])));
+  const notes = v.notes?.filter((n) => n.note !== "neighbour_waiting_not_read" || liveKept);
+  return { ...v, knowledge: { ...v.knowledge, hits }, board, gaps: cut ? [...gaps, trimmed] : gaps, ...(notes ? { notes } : {}) };
 }
 /** A ticket key as the agenda takes one (126's `c_key`, 068's form). Kept in step with the SQL: one key it refuses fails the whole call. */
 export const AGENDA_KEY = /^[A-Z][A-Z0-9]{1,15}-[1-9][0-9]{0,9}$/;
@@ -168,9 +272,26 @@ export const AGENDA_KEY = /^[A-Z][A-Z0-9]{1,15}-[1-9][0-9]{0,9}$/;
 export type NotAvailable = { available: false; reason: string; waitsOn: string[] };
 export type BoardNotRead = "deadline" | "failed" | "no_keys_scope";
 
+/**
+ * One of the agenda's first rows (SMD-5392): its place, kind, key, title and score as the agenda gives them, and
+ * `onBoard`, whether the board's read lists it too (review pass 1: from the keys the hits name, it was said of a board
+ * not read, and of a named ticket past the board's list).
+ */
+export type AgendaTopRow = { rank: number; kind: "ticket" | "item"; key: string; title: string; effective: number; onBoard: boolean };
+/**
+ * The agenda's first AGENDA_TOP rows, read whatever the request, and how many it ranks in all (`total`, its count of
+ * startable, unclaimed and unstarted work); `claimsRead`, the agenda's: false where this role may not read claims, so
+ * nothing was left out for a claim and claimed work may be among the rows (review pass 1). Or why they were not read:
+ * out of time (none left, the wait for a pool connection spent it, or the statement cancelled), or a failure the
+ * server's log names. Never a failure of the read.
+ */
+export type AgendaTop = { read: true; rows: AgendaTopRow[]; total: number; claimsRead: boolean } | { read: false; reason: "deadline" | "failed" };
+
 export type PlanBoard =
   | {
       available: true;
+      /** The agenda's first rows, whatever the request (SMD-5392). */
+      top: AgendaTop;
       /** The named tickets the agenda ranks, in its order, blocked, claimed and started ones included (each says so). */
       tickets: AgendaItem[];
       /** The named tickets it does not rank: settled, or a status type this brain does not know. */
@@ -190,7 +311,8 @@ export type PlanBoard =
       /** board-sync's last heartbeat, so a reader knows how fresh the statuses are. */
       boardSync: { at: string; outcome: unknown } | null;
     }
-  | { available: false; reason: BoardNotRead; waitsOn: string[] };
+  /** Read apart (SMD-5392), so a board not read still gives the agenda's first rows. */
+  | { available: false; reason: BoardNotRead; waitsOn: string[]; top: AgendaTop };
 
 /**
  * Where "the brain has little on this" begins (SMD-4212), measured once in its PR 1 (evals/eval-little.ts; the ticket's
@@ -227,11 +349,35 @@ export type PlanGap =
   | PlanTrimmed;
 
 /**
+ * A note, not a gap (SMD-3671 PR 3, review pass 3: it sat among the gaps, which the words filtered): unreviewed marks
+ * not read — the knowledge hits', in the knowledge's share of the deadline, or the board's, in what is left of it — out
+ * of time, or failed. Each such mark is null, and its override mark with it (SMD-5390 PR 2: one read).
+ */
+export type PlanNote =
+  | { note: "unreviewed_not_read"; section: "knowledge" | "board"; reason: "deadline" | "failed" }
+  /**
+   * The board's claimed neighbours (SMD-4517 PR 2) not read (out of what is left of the deadline, failed, or not asked
+   * where claims cannot be read), each shown ticket's `claimedNeighbours` then null. Or read without their claims'
+   * waiting state, 158's reader missing or not granted, kept only where a live claim is still said once the budget has
+   * cut the board (budgetPlan, review pass 3).
+   */
+  | { note: "neighbours_not_read"; section: "board"; reason: "deadline" | "failed" | "claims_unread" }
+  | { note: "neighbour_waiting_not_read"; section: "board"; reason: WaitingUnread };
+
+/**
  * What the reply's budget cut (SMD-4191), so nothing is dropped without a word: hits whose text was cut to its head
  * (`fetch` reads the whole), labels past a hit's caps (`fetch`, `relations` and `list_claims` read them), open tickets
  * past the board's first BOARD_SHOWN (the agenda lists them), and titles shortened or left off.
  */
-export type PlanTrimmed = { gap: "trimmed"; hitText: number; labels: number; boardLabels: number; tickets: number; titles: number; unlisted: number };
+export type PlanTrimmed = {
+  gap: "trimmed"; hitText: number; labels: number;
+  /**
+   * A board line's blockers, holders, claimed neighbours and a neighbour's claims past their first few (the last two
+   * since SMD-4517 PR 2).
+   */
+  boardLabels: number;
+  tickets: number; titles: number; unlisted: number;
+};
 
 export type PlanTools = {
   scope: Principal["scope"];
@@ -254,6 +400,8 @@ export type PlanContextResult = {
   procedures: NotAvailable;
   tools: PlanTools;
   gaps: PlanGap[];
+  /** Notes the reply makes beside its sections (SMD-3671 PR 3 review pass 3): none, usually. */
+  notes: PlanNote[];
   deadlineMs: number;
 };
 
@@ -322,40 +470,81 @@ export function embeddingIdOf(ctx: Partial<Pick<Ctx, "embedConfig">>): string | 
   return `${c.embeddingModel}@${c.embeddingDim}`;
 }
 
-const sqlState = (e: unknown) => String((e as { errno?: unknown; code?: unknown })?.errno ?? (e as { code?: unknown })?.code ?? "");
+/**
+ * The agenda's first AGENDA_TOP rows (SMD-5392): one agenda call as the agenda tool makes it with no argument — every
+ * scope, no flag on, by priority — under what is left of the deadline as its statement timeout. Each row's `onBoard`
+ * is false here; boardOf sets it from the board's read. Out of time (none left, or 57014) or failing, not read and
+ * why; an unexplained failure is logged. It never throws.
+ */
+export async function agendaTopOf(ctx: Pick<Ctx, "store">, leftMs: number): Promise<AgendaTop> {
+  if (leftMs <= 0) return { read: false, reason: "deadline" };
+  try {
+    const store = await ctx.store();
+    const a = await store.agenda({ scope: {}, limit: AGENDA_TOP, includeBlocked: false, includeClaimed: false, includeProposed: false, includeStarted: false, timeoutMs: leftMs });
+    return { read: true, total: a.total, claimsRead: a.claimsRead !== false,
+             rows: a.items.slice(0, AGENDA_TOP).map((i) => ({ rank: i.rank, kind: i.kind, key: i.key, title: i.title, effective: i.effective, onBoard: false })) };
+  } catch (e) {
+    if (faultCode(e) === "57014") return { read: false, reason: "deadline" };
+    console.error(`${readFailedLine("plan_context: the agenda's first rows failed", e)}; they are not read`);
+    return { read: false, reason: "failed" };
+  }
+}
 
 /**
- * The board section: the named tickets in one agenda call (126's keys scope), every flag on so blocked, claimed and
- * started tickets are listed and say so, under what is left of the deadline as its statement timeout. Its gaps: the
+ * The board section: the named tickets in one agenda call (126's keys scope), and beside it, in a second, the agenda's
+ * first rows (agendaTopOf), each marked where this read lists it. The keyed call has every flag on, so blocked, claimed
+ * and started tickets are listed and say so, under what is left of the deadline as its statement timeout. Its gaps: the
  * named keys no thought records, tickets past the reach, and a board not read — out of time (none left, or a statement
  * cancelled, 57014: the deadline, or a stricter timeout the database keeps), an agenda before 126 (which refuses the
  * keys scope by name), or any other failure, which the server's log names. A failure never fails the read.
  */
-export async function boardOf(ctx: Pick<Ctx, "store">, given: { keys: string[]; notRead: number }, leftMs: number): Promise<{ board: PlanBoard; gaps: PlanGap[] }> {
+export async function boardOf(ctx: Pick<Ctx, "store">, given: { keys: string[]; notRead: number }, leftMs: number,
+  known: ReadonlyMap<string, ItemMarks> = new Map(), clock: () => number = () => performance.now()): Promise<{ board: PlanBoard; gaps: PlanGap[]; notes: PlanNote[] }> {
+  const started = clock();
   const gaps: PlanGap[] = [];
+  const notes: PlanNote[] = [];
   let named = given;
-  let board: PlanBoard;
+  // The agenda's first rows (SMD-5392), beside the named tickets' read and under the same time, whatever the hits name.
+  const topRead = agendaTopOf(ctx, leftMs);
+  let board: Omit<Extract<PlanBoard, { available: true }>, "top"> | Omit<Extract<PlanBoard, { available: false }>, "top">;
   if (named.keys.length === 0) {
     board = { available: true, tickets: [], others: [], waiting: [], claimsRead: null, claimsLive: null, boardSync: null };
   } else if (leftMs <= 0) {
     board = { available: false, reason: "deadline", waitsOn: [] };
   } else {
     try {
-      const a = await (await ctx.store()).agenda({
+      const store = await ctx.store();
+      const a = await store.agenda({
         scope: { keys: named.keys }, limit: BOARD_LIMIT, includeBlocked: true, includeClaimed: true, includeProposed: false, includeStarted: true, timeoutMs: leftMs,
       });
       // An agenda before 126 refuses a keys scope (below), so an answer without `keyed` is a fault.
       if (a.keyed === null) throw new Error("agenda answered no keyed tickets for a keys scope");
-      board = { available: true, tickets: a.items, others: a.keyed.others, waiting: a.keyed.waiting, claimsRead: a.claimsRead, claimsLive: a.claimsLive, boardSync: a.boardSync };
+      // The unreviewed mark (SMD-3671 PR 3), as the agenda's, for the first BOARD_SHOWN tickets alone, the ones the
+      // reply's budget shows in its order (review pass 3; the rest go by key, unmarked): the tickets the knowledge hits'
+      // marks already read not asked again (review pass 1), the rest under what is left of the deadline, its statement
+      // timeout as the agenda's; out of time or failed, every mark not read is null, and a note says why. It never throws.
+      // The claimed neighbours' note (SMD-4517 PR 2) beside the marks, for the same shown tickets and in the same time;
+      // out of time or failed, each shown ticket's note is null and `neighbours_not_read` says why. It never throws.
+      const shown = a.items.slice(0, BOARD_SHOWN);
+      const left = leftMs - (clock() - started);
+      // Not asked where the role may not read claims (review pass 1), which the board's claimsRead says.
+      const [marked, near] = await Promise.all([markItems(store, shown, { known, timeoutMs: left }),
+        a.claimsRead === false ? claimsUnread() : neighboursOf(store, ticketKeys(shown), { timeoutMs: left })]);
+      if (marked.failed) notes.push({ note: "unreviewed_not_read", section: "board", reason: marked.failed });
+      if (near.failed) notes.push({ note: "neighbours_not_read", section: "board", reason: near.failed });
+      // Only where a live claim is noted: with none there is no waiting state to miss (review pass 2: a lapsed one says
+      // none). budgetPlan drops it again where the budget left no live claim said (review pass 3).
+      if (near.waitingUnread && namesLiveClaim(near.by.values())) notes.push({ note: "neighbour_waiting_not_read", section: "board", reason: near.waitingUnread });
+      board = { available: true, tickets: [...withNeighbours(marked.items, near), ...a.items.slice(BOARD_SHOWN)], others: a.keyed.others, waiting: a.keyed.waiting, claimsRead: a.claimsRead, claimsLive: a.claimsLive, boardSync: a.boardSync };
       if (a.keyed.missing.length) gaps.push({ gap: "tickets_missing", keys: a.keyed.missing });
       // Open named tickets past the list's 100: in total alone (review pass 2).
       named = { ...named, notRead: named.notRead + Math.max(0, a.total - a.items.length) };
     } catch (e) {
-      const code = sqlState(e);
+      const code = faultCode(e);
       if (code === "57014") board = { available: false, reason: "deadline", waitsOn: [] };
-      else if (code === "22023" && /not an agenda scope: keys/.test(String((e as Error)?.message ?? ""))) board = { available: false, reason: "no_keys_scope", waitsOn: [] };
+      else if (code === "22023" && /not an agenda scope: keys/.test(faultMessage(e))) board = { available: false, reason: "no_keys_scope", waitsOn: [] };
       else {
-        console.error(`plan_context: the board's agenda read failed (${code || "no code"}): ${String((e as Error)?.message ?? e).slice(0, 200)}; the board is a gap`);
+        console.error(`${readFailedLine("plan_context: the board's agenda read failed", e)}; the board is a gap`);
         board = { available: false, reason: "failed", waitsOn: [] };
       }
     }
@@ -363,18 +552,23 @@ export async function boardOf(ctx: Pick<Ctx, "store">, given: { keys: string[]; 
   // How many tickets the hits named, so a board not read still says what it would have read (review pass 2).
   if (!board.available) gaps.push({ gap: "section_unavailable", section: "board", reason: board.reason, named: named.keys.length });
   if (named.notRead > 0) gaps.push({ gap: "tickets_not_read", count: named.notRead });
-  return { board, gaps };
+  // A top row the board's read lists says so (review pass 1): a board not read lists none.
+  const top = await topRead;
+  const listed = new Set(board.available ? board.tickets.map((t) => t.key) : []);
+  const marked: AgendaTop = top.read ? { ...top, rows: top.rows.map((row) => ({ ...row, onBoard: listed.has(row.key) })) } : top;
+  return { board: { ...board, top: marked }, gaps, notes };
 }
 
 /** The knowledge read: the shared search and its labels. A seam, so the whole read is tested with a stub (review pass 1). */
-export type PlanSearch = (ctx: Ctx, principal: Principal, q: { query: string; limit: number; signal: AbortSignal }) =>
-  Promise<{ refusal: Refusal } | { refusal?: undefined; rows: ThoughtHybridMatch[]; hits: SearchHit[]; vectorFailed?: QueryVectorFailed }>;
+export type PlanSearch = (ctx: Ctx, principal: Principal, q: { query: string; limit: number; signal: AbortSignal; marks?: MarkOpts }) =>
+  Promise<{ refusal: Refusal } | { refusal?: undefined; rows: ThoughtHybridMatch[]; hits: SearchHit[]; vectorFailed?: QueryVectorFailed; marksUnread?: "deadline" | "failed" | null }>;
 
 /** The hybrid arm with prefer_current, unlogged (this read logs its own row), its embedding stopped by the signal. */
 export const planSearch: PlanSearch = async (ctx, principal, q) => {
   const r = await runSearch(ctx, principal, { tool: "plan_context", arm: "hybrid", query: q.query, limit: q.limit, threshold: 0, recencyWeight: 0, filter: {}, preferCurrent: true, unlogged: true, signal: q.signal });
   if (r.refusal) return { refusal: r.refusal };
-  return { rows: r.rows, hits: r.rows.length ? await labelHits(ctx, principal, r.rows) : [], ...(r.vectorFailed ? { vectorFailed: r.vectorFailed } : {}) };
+  const labelled = r.rows.length ? await labelHitsRead(ctx, principal, r.rows, undefined, q.marks) : { hits: [], unread: null };
+  return { rows: r.rows, hits: labelled.hits, marksUnread: labelled.unread, ...(r.vectorFailed ? { vectorFailed: r.vectorFailed } : {}) };
 };
 
 export async function planContext(ctx: Ctx, principal: Principal, input: Input<"plan_context">,
@@ -385,23 +579,35 @@ export async function planContext(ctx: Ctx, principal: Principal, input: Input<"
   const request = input.request;
 
   // Knowledge: the embedding stopped before the deadline, leaving the board its reserve; answered then by exact matches.
-  const stop = AbortSignal.timeout(Math.max(deadlineMs - BOARD_RESERVE_MS, Math.floor(deadlineMs / 2)));
-  const r = await (opts.search ?? planSearch)(ctx, principal, { query: request, limit: input.limit, signal: stop });
+  const stopMs = Math.max(deadlineMs - BOARD_RESERVE_MS, Math.floor(deadlineMs / 2));
+  const stop = AbortSignal.timeout(stopMs);
+  // The hits' unreviewed marks are read in the knowledge's share too (review pass 2: a level's sources, read last, ate
+  // the board's reserve): not all read, out of it or failed, a note says which, from what the read returned (pass 3).
+  const marks: MarkOpts = { leftMs: () => stopMs - (clock() - started) };
+  const r = await (opts.search ?? planSearch)(ctx, principal, { query: request, limit: input.limit, signal: stop, marks });
   if (r.refusal) return refuse(r.refusal);
   const { rows, hits } = r;
   const gaps = knowledgeGaps(hits, r.vectorFailed, embeddingIdOf(ctx));
+  const notes: PlanNote[] = [];
 
   // Board: the named tickets, in one agenda call, with what is left of the deadline.
   const named = boardKeysOf(hits);
-  const { board, gaps: boardGaps } = await boardOf(ctx, named, deadlineMs - (clock() - started));
+  // The marks the knowledge's labels read are the board's too, where they name its tickets (SMD-3671 PR 3 review pass 1).
+  const { board, gaps: boardGaps, notes: boardNotes } = await boardOf(ctx, named, deadlineMs - (clock() - started), knownMarks(hits), clock);
   gaps.push(...boardGaps);
+  notes.push(...boardNotes);
 
   // Held to the reply's budget (SMD-4191); the log below names every hit and ticket read, cut or not.
   const value = budgetPlan({
     request,
     knowledge: { hits, preferCurrent: true, ...(r.vectorFailed ? { vectorFailed: r.vectorFailed } : {}) },
-    board, specs: SPECS, procedures: PROCEDURES, tools: toolsFor(ctx, principal), gaps, deadlineMs,
+    board, specs: SPECS, procedures: PROCEDURES, tools: toolsFor(ctx, principal), gaps, notes, deadlineMs,
   });
+  // The knowledge's note only where its failure left a mark a kept hit shows null (review pass 5): on a page whose
+  // hits show no such mark it says nothing, in the value as in the text, which reads the same rule (showsFailure).
+  if (r.marksUnread && value.knowledge.hits.some((h) => showsFailure(h.priority ?? [], h.unreviewedUnchecked))) {
+    value.notes.unshift({ note: "unreviewed_not_read", section: "knowledge", reason: r.marksUnread });
+  }
   // A board not read says why in the row's filter, so its empty items are not read as a board that named nothing.
   await ctx.logPlanContext(principal, {
     query: request, matchCount: input.limit, arm: r.vectorFailed ? "literal" : "current",

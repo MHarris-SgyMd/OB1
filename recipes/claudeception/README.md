@@ -43,8 +43,7 @@ Before creating, it searches Daemonic Brain to check if the knowledge already ex
 ### Credential Tracker
 
 ```
-From your existing Daemonic Brain setup:
-- Project URL: _______________
+From your Daemonic Brain setup (your AI client's brain connector):
 - Daemonic Brain MCP server connected: yes / no
 
 No additional credentials needed for this recipe.

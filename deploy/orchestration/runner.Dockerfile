@@ -1,8 +1,15 @@
 # The orchestration profile's import runner (SMD-2212): deploy/orchestration/runner.ts,
 # with Bun for the pipeline and python3 for the emitters that are Python.
 # Built from the repo root (compose: orchestration-runner), like the server and
-# the migrator; the root .dockerignore lets in only what is copied here.
+# the migrator; the root .dockerignore lets in what is copied here.
 FROM oven/bun:1.4.3-alpine
+# Bun with auto-install off, as the server's image has it and for its reason
+# (SMD-4872; check 60): this image has no `bun install`, so Bun would fetch from
+# npm any package a module here came to import. It reaches the runner, the
+# ingester and reembed, which get the runner's environment; an emitter gets
+# one of its own, where runner.ts sets the same (EMITTER_ENV). The build's
+# steps below run under it too.
+ENV BUN_OPTIONS=--no-install
 # su-exec runs each step as its own user. A pipeline's emitter runs as a uid of
 # its own (runner.ts emitterUid, no passwd entry needed), which owns nothing and
 # cannot read the runner's or the ingester's environment (a process's
@@ -21,12 +28,21 @@ WORKDIR /app
 # The pipeline's import graph, as the checkout has it, so `bun db/ingest-records.ts`
 # and `bun db/reembed.ts` run here exactly as from a checkout. Not bundled: a
 # bundle runs scripts/changes-index.ts's main block, which rewrites changes/README.md.
-COPY db/config.mjs db/config.d.mts db/version.mjs db/version.d.mts db/cli.ts db/connect.ts db/worker-bootstrap.ts db/ingest-*.ts db/reembed.ts db/weekly-digest.ts db/lease.ts db/pass-stamp.ts db/priority-writers.ts /app/db/
+# Each db/ module by its name, not db/ingest-*.ts: a COPY of a wildcard takes
+# what the context holds, and one of a name fails for a file the root
+# .dockerignore keeps out, where each db/*.ts here has its `!` line
+# (SMD-2435 PR 3c-3).
+COPY db/config.mjs db/config.d.mts db/extract-config.mjs db/extract-config.d.mts db/grants.mjs db/grants.d.mts db/pass-keys.mjs db/pass-keys.d.mts db/plan-config.mjs db/plan-config.d.mts db/plugin-logins.mjs db/plugin-logins.d.mts db/version.mjs db/version.d.mts db/cli.ts db/connect.ts db/worker-bootstrap.ts \
+     db/ingest-contract.ts db/ingest-items.ts db/ingest-linear.ts db/ingest-markdown.ts db/ingest-records.ts db/ingest-structure.ts \
+     db/reembed.ts db/reembed-status.ts db/weekly-digest.ts db/sensitivity.ts db/lease.ts db/claim-loop.ts db/pass-stamp.ts db/priority-writers.ts /app/db/
 COPY server-portable/*.ts /app/server-portable/
-# The trust words (core/filter.ts, no imports of its own), which the store's
-# proposal guard ranks WRITER flags by (standing.ts, SMD-3338).
+# The trust words (core/filter.ts; the line above copies its one import,
+# is-record.ts), which the store's proposal guard ranks WRITER flags by
+# (standing.ts, SMD-3338).
 COPY server-portable/core/filter.ts /app/server-portable/core/
-COPY scripts/fragments.ts scripts/changes-index.ts /app/scripts/
+# scripts/commit-grammar.ts (no imports of its own) for the words a record's
+# review table takes under Caught, which fragments.ts reads from it (SMD-5025).
+COPY scripts/fragments.ts scripts/changes-index.ts scripts/commit-grammar.ts /app/scripts/
 COPY evals/linear-corpus.ts /app/evals/
 # The emitters. A pipeline's emitter is copied here, at the path its line in
 # pipelines.json names, and let through the repo root's .dockerignore, which
@@ -49,6 +65,10 @@ COPY deploy/orchestration/runner.ts /app/deploy/orchestration/
 # image installs none), fails the build here, not the first run: every import
 # resolved, then the runner's own rules. No package is named external: the one
 # that was, supabase-js, left with the PostgREST store (SMD-3152).
+# scripts/check-consistency.ts check 63 says the same in a checkout, before a
+# push: it bundles this line's entries and holds each file they reach to the
+# COPY lines above and the root .dockerignore (SMD-5062). It reads a COPY
+# written as those are, files into /app/<their folder>/, and refuses another.
 RUN bun build db/ingest-records.ts db/reembed.ts db/weekly-digest.ts deploy/orchestration/runner.ts --target=bun --outdir=/tmp/resolve \
  && rm -rf /tmp/resolve \
  && bun deploy/orchestration/runner.ts --self-check

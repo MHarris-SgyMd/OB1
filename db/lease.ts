@@ -1,14 +1,18 @@
 /**
  * lease.ts — the heartbeat that keeps a worker's leases alive while it works,
- * the one rule for sizing a lease against it, and the signals that stop a
- * pass (`stopOnSignals`, SMD-2304).
+ * the one rule for sizing a lease against it, the signals that stop a pass
+ * (`stopOnSignals`, SMD-2304), and the CLI's door that installs them
+ * (`passDoor`, SMD-5387).
  *
- * Shared by the three consumers of migration 015's table — reembed.ts,
- * extract-entities.ts and consolidate.ts — so the rule lives once (SMD-1023).
+ * The lease rule is shared by the four claim passes that size a lease by it —
+ * reembed.ts, extract-entities.ts, consolidate.ts and retag.ts — so it lives
+ * once (SMD-1023).
+ *
  * Before migration 031 a lease was stamped per claim and could not be moved,
  * so each worker carried arithmetic of its own to keep a batch inside it:
- * reembed.ts grew its default lease to --batch × the timeout, the other two
- * refused the product above the lease and defaulted to one thought per claim.
+ * reembed.ts grew its default lease to --batch × the timeout, and
+ * extract-entities.ts and consolidate.ts refused the product above the lease
+ * and defaulted to one thought per claim.
  * A heartbeat retires all of it. While a worker holds rows it calls
  * `renew_claims` every --heartbeat seconds, which moves every deadline it holds
  * to now() + --ttl; so the lease has to outlast a MISSED BEAT, not the batch,
@@ -50,6 +54,7 @@
 import type { SQL } from "bun";
 import { cleanForDisplay } from "../server-portable/consolidate.ts";
 import type { CallWaits } from "../server-portable/model-call.ts";
+import { closeThenExit, openSql } from "./connect.ts";
 
 /** The lease when --ttl is not given: 015's default for claim_thoughts. */
 export const DEFAULT_TTL_S = 900;
@@ -147,7 +152,8 @@ async function lostReason(sql: SQL, job: string, workerId: string, id: string): 
 }
 
 /**
- * The lost-at-top step the three loops share: ask the row, print the line, say
+ * The lost-at-top step the claim loops share (claim-loop.ts's, which all four
+ * passes run, and consolidate's own): ask the row, print the line, say
  * which count the row joins — "deleted" for a deleted thought, "lost" for the
  * rest. A read that fails is printed as such, not thrown: the next row's
  * write or the next claim is where a database gone stops the worker. `err`
@@ -503,7 +509,7 @@ export type InHandCall = { abort: AbortController; since: number; waiting: boole
  * an entry a worker, begun as it takes up a thought and ended when it is done
  * with it; abortInHand aborts each entry at least `olderThanMs` old that is
  * not waiting, and does nothing while `inert()` — the pass stopping, the run
- * returned. One place for the three claim workers, so the rule cannot drift
+ * returned. One place for the four claim passes, so the rule cannot drift
  * between them (review pass 3). `abortWaiting`, at the pass's first stop,
  * aborts each call waiting for a slot on the model-call seam's hook, and each
  * that starts waiting after it, so the thought goes back to the pool rather
@@ -748,4 +754,23 @@ export function stopOnSignals(stop: PassStop, exit: (code: number) => void = (co
     process.off("SIGINT", handler);
     process.off("SIGTERM", handler);
   };
+}
+
+/**
+ * A claim pass's CLI door (SMD-5387), once a copy in each of consolidate.ts's,
+ * extract-entities.ts's and retag.ts's CLI blocks. The pool is one connection
+ * per worker and a spare (run()'s rule), opened lazily: a refusal before the
+ * first query opens none, and the first opens them all, Bun's pool connecting
+ * every one it may hold. `run` is handed the client and the onPass hook that
+ * installs stopOnSignals, inside connect.ts's closeThenExit. The signal
+ * handlers go when run() settles: a signal while the door closes the pool and
+ * flushes ends the process, as one before the pass does, rather than reaching
+ * a stop with no pass left.
+ */
+export function passDoor(url: string, workers: number, run: (sql: SQL, onPass: (stop: PassStop) => void) => Promise<number>): Promise<never> {
+  const sql = openSql(url, { max: workers + 1 });
+  let uninstall = () => {};
+  return closeThenExit(sql, async () => {
+    return run(sql, (stop) => { uninstall = stopOnSignals(stop); }).finally(() => uninstall());
+  });
 }

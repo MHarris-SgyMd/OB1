@@ -33,7 +33,7 @@
  */
 
 import { DOCS, QUERIES, SLICES } from "./corpus.ts";
-import { embed, cosine, EVAL_BASE } from "./lib.ts";
+import { embed, cosine } from "./lib.ts";
 
 
 

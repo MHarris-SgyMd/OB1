@@ -1350,8 +1350,8 @@ Three probes before any design, all against an idle Ollama 0.33 serving
   deadline; preflight's probes and the evals' own diallers keep Bun's default,
   being short.
 
-So the windows bound what the model reads, and the answer budget bounds what
-it writes (`db/config.mjs`, `extractOutputBudget`). The first cut was twice
+So the windows bound what the model reads, and the answer budget bounds what it
+writes (`db/extract-config.mjs`, `extractOutputBudget`). The first cut was twice
 the text's estimated tokens plus 256, against a measured mean of 0.48 answer
 tokens per input token and a 95th percentile of 1.6 over the 262 thoughts the
 7B did extract; the second model below showed that ratio was the 7B's compact
@@ -2617,7 +2617,7 @@ hold:
   window is a third of the 486-row table, and at 100 results it *is* the
   table, so that cell can only agree with the oracle. The oracle ranks by
   `recency_score()`, the migration's own function, so this measures the window
-  and not the arithmetic; `db/test-schema.ts` [21] holds the arithmetic.
+  and not the arithmetic; test-schema [21], in `db/test-schema/part-1.ts`, holds the arithmetic.
 
 **What the task can and cannot show.** It is `eval-real`'s: each issue's title
 is the query, its body the document, so the right answer is the issue itself
@@ -4875,6 +4875,76 @@ tool's own list would need a name of its own. A new read is added there with wha
 | 2026-10-14 | SMD-2888 | SMD-2540 | plain absent; ticket_rows absent |
 | 2026-11-02 | SMD-2908 | SMD-1853 | plain absent; filter 4 |
 
+## Does the agenda weigh what a ticket gates? (SMD-4589)
+
+`eval-priority-gates.ts`, its rules in `priority-gates.ts`. The seven prompts above ask what matters. One asks what
+holds other work up, and none turns on what a ticket holds up. On 2026-11-27 both brains listed a ticket blocking
+three Medium spikes ahead of two blocking the High agent runner, because the unblocks term counts what an item blocks
+and never reads it (`docs/priority.md`, "Weighing what an item gates"). These four cases are the number for that.
+
+```bash
+bun eval-priority-gates.ts --self-check                       # the cases, the score, the record; no database
+../db/with-postgres.sh bun eval-priority-gates.ts --seeded    # the four boards on a throwaway Postgres; keyless
+```
+
+**The cases.** Each is a small board of its own, planted as board-sync would plant it, and an order over the tickets
+that can be started. The order is the maintainer's, asked case by case on 2026-11-28 with no rule in view. It is
+written as tiers: tickets of one tier are not ordered, and a gold orders only what was asked. In `low-to-critical`
+the question was where the Low goes, so the High and the Medium share a tier.
+
+| Case | The board | The gold |
+| --- | --- | --- |
+| `same-level` | Three Highs. A blocks three Mediums; B and C each block one High | B and C, then A |
+| `low-to-critical` | A Low is the only blocker of a Critical; a High and a Medium block nothing | The Low, then the High and the Medium |
+| `true-and-soft-link` | Three Mediums. T gates a High; F is linked to a High but only as "nice to do first"; N blocks nothing | T, then F and N |
+| `date-or-level` | Two Mediums. P blocks a Medium due tomorrow; Q blocks an undated High | P, then Q |
+
+**The score.** Of the pairs a gold orders, how many the agenda lists in that order; a pair is scored inside its case.
+Where the gold orders two tickets the agenda would tie, the one the gold puts first holds the later key, so the last
+tie-break never hands the gold its order.
+
+**The record.** `RECORDED` holds the agenda's order of each case on main as the cases were written, and `--seeded`
+fails when a run differs. A PR that changes the agenda's order replaces the line it moves, and nothing else in the
+eval's code: the record's score is computed, so its gain is in that one line's diff and in the run's table.
+
+### Results, 2026-11-28: main gives 1 of the 7 pairs
+
+| Case | Pairs | The agenda's order | Why | What a read needs to meet it |
+| --- | --- | --- | --- | --- |
+| `same-level` | 0 of 2 | A, B, C | A blocks three and takes +0.2; B and C block one and take +0.1 | SMD-4594, the key |
+| `low-to-critical` | 0 of 2 | High, Medium, Low | The Low stays at its own level | SMD-4601, the lift, and it turned on |
+| `true-and-soft-link` | 1 of 2 | F, T, N | F and T tie at 2.1 and the key decides; no read can tell a soft link from a gate | SMD-4594 and SMD-4595: the key, and a mark on a link |
+| `date-or-level` | 0 of 1 | Q, P | Q and P tie at 2.1 and the key decides | SMD-4599: a gated near date as urgency in the score |
+
+Two golds differed from what `docs/priority.md` had decided the same week, and the eval keeps the gold. Both were
+decided the day after these results, and neither is built, so the table above stands:
+
+* `date-or-level` puts the blocker of a ticket due tomorrow first. The decided key reads the level of what a ticket
+  gates before its date, which gives Q first. The maintainer decided the difference on 2026-11-29 (D12): a gated date
+  that is near counts as urgency in the blocker's own score, as its own due time would. SMD-4599 builds it.
+* `low-to-critical` wants the Low first. Only the lift gives that, and it was decided as a weight that is off by
+  default. The maintainer decided this one too on 2026-11-29 (D13): the lift becomes the default once its guards
+  hold. SMD-4601 builds it.
+
+### Results, 2026-11-29: with the key, 3 of the 7 pairs (SMD-4594)
+
+Migration 156 has the agenda order by what a ticket gates, ahead of the count. Run with `--seeded` on this branch:
+
+| Case | Pairs | The agenda's order | Why |
+| --- | --- | --- | --- |
+| `same-level` | 2 of 2 | B, C, A | B and C each gate a High, A three Mediums; the scores stay 3.1, 3.1 and 3.2 |
+| `low-to-critical` | 0 of 2 | High, Medium, Low | Unchanged: the key orders inside one level |
+| `true-and-soft-link` | 1 of 2 | F, T, N | Unchanged: F and T each gate a High, and no read can tell the soft link yet |
+| `date-or-level` | 0 of 1 | Q, P | Unchanged: the key reads the gated level before the gated date, as D2 says; D12's urgency is SMD-4599's |
+
+`RECORDED`'s `same-level` line moved, and no other. SMD-3662's eval, run before and after on the seeded set, did not
+move: the agenda reads top-1 0.429, top-3 0.429, mean tau 0.525 on both, and `agenda_question` 0.714, 0.857 and 0.766.
+None of its seven prompts turns on two items of one level that gate different things.
+
+`true-and-soft-link` needs both the key and the mark. A mark alone leaves F and T tied on the score and on the count,
+and the key order still puts F first; with the key built (above), T gates a High and a marked F would gate nothing.
+The mark's half is reckoned, not run.
+
 ## A day's board, replayed (SMD-3669)
 
 `board-replay.ts` rebuilds the project's Linear board as it stood at a moment and asks the agenda as of then. A
@@ -5136,6 +5206,203 @@ $E --pin-values $D/run.jsonl
   as they can each pilot round's 10: what keeps the labels honest is that both raters label blind, and that the
   conventions' amendments are in the history for review to read (review pass 5 withdrew a seed that claimed more).
 
+## Does the validity read agree with the truth? (SMD-3887)
+
+`eval-claim-validity.ts`, its rules in `claim-validity.ts`. Migration 149's `thought_validity` reads a thought's
+validity, review and freshness from the records the brain keeps (`docs/claim-validity.md`). This measures it against
+what a person reads in the texts, on a sample of the canary drawn before it is read (SMD-3887 PR 2c).
+
+```bash
+bun eval-claim-validity.ts --self-check                 # the rules, the registration and the fixture's shape; no database
+D=~/.cache/smd-3887/2c/<run>   # private files live outside any repo; every step refuses one in a git work tree
+bun eval-claim-validity.ts --print-sql --pilot 1 > $D/draw.sql     # or --salt <the announcing comment's uuid>, once pinned
+podman exec -i open-brain-canary-postgres-1 psql -U postgres -d openbrain -v ON_ERROR_STOP=1 -tA -f - < $D/draw.sql > $D/draw.jsonl
+bun eval-claim-validity.ts --sheets $D/draw.jsonl --out $D --pilot 1 [--replace]   # parts A and B, each with a reply file; the maintainer's apart
+bun eval-claim-validity.ts --kappa $D/draw.jsonl <a-1> <b-1> <a-2> <b-2> --pilot 1   # two raters' κ per axis, each disagreement
+bun eval-claim-validity.ts --splits $D/draw.jsonl <a-1> <b-1> <a-2> <b-2> <m-a> <m-b> --salt <uuid> --out $D/splits.txt [--replace]
+bun eval-claim-validity.ts --freeze $D/draw.jsonl <a-1> <b-1> <a-2> <b-2> <m-a> <m-b> [$D/splits.txt] --salt <uuid> --note "…" [--replace]
+bun eval-claim-validity.ts --adjudicate $D/adjudication.txt [--replace]   # each miss's cause, into the fixture
+bun eval-claim-validity.ts                              # the report and the verdict, from the fixture
+```
+
+The maintainer's choices, 2026-11-21, before any draw:
+
+* **The criterion is the truth, on all three axes,** not the records:
+  * **validity:** whether the thought still holds;
+  * **review:** whether a question about it is still open;
+  * **freshness:** whether its derived views still describe its text.
+
+  A rater reads the texts and never the read's answer. Freshness covers the views a person can read: entities,
+  metadata and subjects. A vector, chunks, a judged relation and a proposal are judged by their fingerprint alone,
+  and are left out.
+* **The raters:**
+  * two blind agent raters, on different models, label every item;
+  * the maintainer labels 20 of the items blind;
+  * a 10-item pilot checks κ before the registration is pinned.
+* **The gold:**
+  * where the two agents agree, their label;
+  * where they split, the maintainer's;
+  * if the maintainer's 20 agree with the agents' gold on under 0.8 of items on any axis, the maintainer labels
+    every item, and those labels are the gold.
+* **The sample:** 120 thoughts, 40 from each stratum: in a supersedes pointer, in a proposal, in neither. The draw
+  key uses the id of the SMD-3887 comment that announces the draw, posted after the pin. Two pilots come first, each
+  by a fixed salt, and both are kept out of the main draw:
+  * the first, 10 items from the whole population (`--pilot 1`);
+  * the second, 3 items from each stratum, chosen once the first had drawn 7 of its 10 from neither (`--pilot 2`).
+
+  Agreement is weighted back to each stratum's population.
+* **The bar is every miss explained.** A miss is one of:
+  * **a label error;**
+  * **a read bug,** fixed before 2c merges;
+  * **a record gap:** the read reported its records right, but they are wrong or missing. It is filed to the
+    writer's ticket;
+  * **a rule divergence:** the read follows an accepted row of the record, and the truth differs. It is reported by
+    row.
+
+  `unresolved` and `legacy` make no single claim, and are counted apart. A gold of `unclear` is not scored.
+
+**Each item has two parts.** Part A shows the item's text, its views, and up to eight texts a record links it to,
+with no record's verdict. It also shows the five nearest later texts that no record links, so a record gap can show.
+These are listed in one fixed order. Part B shows the questions judges raised on the item, and is opened only after
+part A is labelled.
+
+**The snapshot** is one read-only, repeatable-read transaction. It holds:
+* the population and its strata;
+* the draw, keyed as the rules key it, which `--sheets` re-draws and checks;
+* each item's material;
+* the read's answer for each item.
+
+It holds texts and the read's answers, so it lives outside any repo. The fixture holds only ids and indexes.
+
+### Results, 2026-11-21: PASSES, every miss explained, no read bug
+
+**How it ran:**
+- **The registration:** pinned as `0275b08cf87e7bf1` after two pilots, with the maintainer settling the conventions between them.
+- **The salt:** the id of the SMD-3887 comment that announced the draw, `11826482-b198-4f0c-8ef3-2ec5d1864559`.
+- **The draw:** the canary held 4,143 thoughts (pointer 1,123, proposal 683, neither 2,337), and the read was taken in the same snapshot.
+- **The raters:** two blind agents labelled all 120 items (Opus 5.5 and Sonnet 5.5, 4 shards of 30 each), and the maintainer labelled 20 blind.
+
+| Axis | Read agrees | Weighted | On the reads that commit | Weighted | Misses | Record gap | Rule divergence | Read bug | No claim |
+|---|---|---|---|---|---|---|---|---|---|
+| validity | 88 of 120 | 0.789 | 86 of 118 | 0.786 | 32 | 28 | 4 (row 2) | 0 | 2 |
+| review | 119 of 120 | 0.996 | 119 of 120 | 0.996 | 1 | 1 | 0 | 0 | 0 |
+| freshness | 105 of 120 | 0.882 | 76 of 91 | 0.857 | 15 | 14 | 1 (row 6) | 0 | 29 |
+
+**The registered score counts a read that makes no single claim as agreeing.** That is `unresolved` on validity and `legacy` on freshness, and the score counts them as hits whatever the gold says. Review pass 1 caught this after the freeze.
+- **The fix:** the report also gives agreement on the reads that commit to a state, shown in the table. The registered score stays as pinned.
+- **The verdict cannot move:** a read with no single claim is never a miss.
+
+**The raters:**
+- **κ between the agents:** validity 0.793, review 0.984, freshness 0.656.
+- **The maintainer's blind 20** matched the agents' agreed label on validity 17 of 20, review 18 of 20 and freshness 19 of 20. That clears the 0.8 bar on every axis, so the agents' labels are the gold.
+- **The agents' 19 splits** all fell outside the 20, and the maintainer decided each one: 10 validity, 8 freshness, 1 review.
+
+**Each miss was checked against the read's records,** and the unchallenged ones against the canary directly. The maintainer confirmed every cause.
+
+The record gaps:
+- **14 validity items read contested** from a pending judge proposal that the texts don't bear out. The proposals come from `@p4d1` (10), `@p4d3` (2) and `@p4d4` (2): evidence on SMD-3288. One more review miss is a proposal still pending though a later text answers it.
+- **13 validity items read unchallenged** where later work moved past a session summary's end state, and no pointer or proposal records it. Filed as SMD-4523.
+- **1 validity item reads superseded** from a pointer the texts don't bear out.
+- **14 freshness items read current** where the extractor named a subject the text never discusses: PostgreSQL 13 times, "tweak" once. Across the canary, 692 of the 1,234 thoughts tagged PostgreSQL never name it, 691 of them from `extract:qwen2.5:7b@p2`. Filed as SMD-4522.
+
+The rule divergences:
+- **Row 2:** 4 correct proposals, never reviewed, read contested until accepted.
+- **Row 6:** 1 edited text whose views still fit reads stale, because freshness is the fingerprint.
+
+**What it leaves untested:** `supported`, `checked` and `unchecked` occur nowhere on the canary, which has no citations and no deliverable events.
+
+**What the reader should know:**
+- **Blind by instruction only.** The agents were told to open nothing outside their own shard. I wrote the read and drew the sample, and I am not blind. The read's answers stayed sealed in the snapshot until the labels were frozen.
+- **Three rater slips, none changing a label anyone can see:**
+  - The Opus rater of items 61–90 wanted to relabel item 086's freshness as stale after writing it. The never-relabel rule blocked the rewrite, so the label stands as written. The agents then split on 086, and the maintainer decided it stale.
+  - The Sonnet rater of items 1–30 read its whole part B before writing it. Part B is about three lines an item.
+  - The Opus rater of items 31–60 read two part B pages together. Neither had a question.
+- **The maintainer's files were reshaped before the freeze, not relabelled.** They came tab-separated with short ids, and the splits as one truth a line. Each was converted to the reply format, and the conversion was refused if a short id did not match its item or a truth did not fit its axis.
+- **Who adjudicated:** I adjudicated each miss by its pattern, and the maintainer confirmed the causes.
+- **Limits of the pinned rules, found by review pass 1 after the freeze.** None moves this run, so the rules stay as pinned, and a new registration would fix them for a later run:
+  - **The SQL's relation-target guard is loose.** It would abort the snapshot on a malformed target, and skip an uppercase one. No target on the canary is either: 0 of 29,860.
+  - **The nearest later texts are chosen by when they were written, while raters judge "later" by the last edit.** A ticket written before the item but edited after it is never offered as a nearest text. That can only hide a record gap, never a read bug: texts a record links are always shown, whatever their dates.
+  - **A rule divergence may name any row from 1 to 13,** though the read follows only rows 1 to 7 and 9 to 11. This run's divergences name rows 2 and 6.
+  - **The maintainer's check passes an axis with no agent-agreed item in the subset.** This run's check had all 20 items on every axis.
+- **Found by review pass 2, after the freeze:**
+  - **The "last edited" stamp was any write, not a content edit,** and the maintainer chose disclosure (2026-11-22). The sheets showed `updated_at`, and convention 2 told raters to judge "later" by it, but metadata re-extraction and embedding writes bump it too.
+    - **The size, measured against the audit log's content edits:** 366 of the 933 texts on the main sheets show a stamp later than their last content edit. The shown order differs from the content order on 208 of 1,041 item/other pairs, touching 64 of the 120 items.
+    - **Labels that may lean on it:** 38 of those 64 items have a rater note that leans on a time, 17 of them with a miss. The pattern match is broad, so this is an upper bound.
+    - **The effect:** the gold on those items may rest on a wrong order. That can move a miss between record gap and rule divergence, and move the agreement figures. It cannot hide a read bug, because the read never uses these times.
+  - **The review axis is not blind to its record.** Part B showed each proposal's status and review stamp, the same fields the read takes review from. So review's 119 of 120 mostly compares the record with itself. What it does test is whether a later text answered a pending question, and it found one that did.
+  - **The rest move nothing in this run:**
+    - **Time zone:** the snapshot never set one, but the canary's session time zone is `Etc/UTC`, and every time in it carries `+00:00`.
+    - **Code that decides the verdict but is not hashed:** `readStates`, the gold rule and the adjudication live outside the registered section. All 120 frozen read states re-derive the same with today's code, every read answers for its own item, and every item's stratum is its population line's.
+- **What review pass 2 fixed in the runner:**
+  - the snapshot check now refuses a read answering for another item, and an item whose stratum differs from its population line;
+  - the freeze refuses a split decision where no split is open;
+  - a short stratum is printed at the draw and the freeze;
+  - the usage lines give the files before the flags.
+- **Found by review pass 3, measured on this run:**
+  - **The nearest later texts can come up short.** The vector index filters after it searches (pgvector's `ef_search`, with no iterative scan, as in migrations 014 and 019), so an item can be shown fewer than five later texts.
+    - **In this run:** 119 of the 120 items show at least five later texts. The other one was written about 12 hours before the draw, and the brain held exactly 2 later thoughts.
+  - **The link cap hides more than it says.** A linked text past the cap of eight is barred from the nearest texts too, so it is shown nowhere.
+    - **In this run:** one item had more than eight links, ten in all, so 2 texts were shown nowhere.
+- **What review pass 3 fixed in the runner:**
+  - **The fallback rule can now finish.** Before, the freeze refused any maintainer label outside the 20, so the verdict could only wait. As review pass 4 then settled it, those labels come in through the splits file.
+  - **A failed query is caught.** A snapshot with no population is refused, and the usage line runs psql with `ON_ERROR_STOP`.
+  - **Times are shown in UTC** whatever offset the database wrote.
+  - **A freeze over a committed fixture,** which would erase its adjudications, needs `--replace`.
+  - **A fixture without an adjudication key** takes one.
+- **What review pass 4 fixed in the runner.** Two of these undo a flaw in pass 3's fallback, and none moves this run:
+  - **The blind check stays blind.** The maintainer's pair holds the blind 20 alone. A label made later, with the agents' context in view, goes in the splits file. That file decides open splits while the agents are the gold, and carries every other item when the maintainer's labels are.
+  - **A decided split no longer stays open.** The maintainer's label is taken per axis: the blind one, else the splits file's. Before, a partial label could hide a decided split.
+  - **A confirmed cause changes only with `--replace`,** and `--adjudicate` refuses a fixture frozen at another registration.
+  - **A view's object is shown as JSON** on the sheet, never `[object Object]`.
+- **Found by review pass 5, disclosed:**
+  - **Part A's choice of texts can reveal a record link.** The nearest texts are always written after the item, and there are at most five. So an earlier text, or a sixth, can only be on the page because a pointer, a proposal or a relation links it. Convention 2 says the order tells nothing, but which texts appear does. Raters were blind to verdicts, not to links.
+  - **A stratum with nothing scored would drop out of the weighted figure,** leaving a mean over the rest. In this run, every stratum has scored items on every axis, on the reads that commit too: the fewest is 22, freshness in the proposal stratum.
+- **What review pass 5 fixed in the runner:**
+  - When the maintainer's check fails, `--splits` writes a line for every axis of every item outside the subset, not only the agents' splits.
+  - The self-check pins the committed fixture's published counts and verdict.
+  - A judge's reason on part B is kept on its own line.
+  - A fixture missing a read or an agent's labels is named, not thrown.
+  - A private file rewritten is set to 0600 again.
+- **Found by review pass 6, measured on this run:**
+  - **The pilots are kept out of the main draw by re-drawing them.** The main draw computes the pilots again from the population as it stands, not from the ids the pilots labelled, so a population that moved between the draws could let a pilot item in.
+    - **In this run:** none of the 19 pilot items is among the 120, checked against both pilot snapshots.
+  - **A text could copy the page's own lines** (a section rule, a view line, another text's head) and mislead a rater about where a page's parts begin. Only an item's head was indented.
+    - **In this run:** each marker appears exactly once a page, and each other text's head once a text, 1,041 in all.
+- **What review pass 6 fixed in the runner:**
+  - every line of a text that reads as the page's own structure is indented;
+  - a read with no answer, or a drawn thought not found, is refused as a failed read;
+  - `--sheets` and `--splits` will not write over a file, which may hold filled answers, without `--replace`;
+  - the private-file guard follows a symlink before looking for a work tree.
+- **Declined:** the branch is `michaelharris/…`, not the `contrib/<github-username>/…` that CLAUDE.md asks of contributions. That is the maintainer's own convention for this ticket's PRs.
+- **Three pinned limits now enforced by the runner,** after review pass 6 found them again and the maintainer asked to fix the findings. The registered section is unchanged, since a change there would void this run's verdict, and this run meets each stricter rule:
+  - **Rows:** `--adjudicate` refuses a rule divergence naming a row the read does not follow. It takes only rows 1 to 7 and 9 to 11 (`READ_ROWS`), where the registered verdict takes any row from 1 to 13. This run's divergences name rows 2 and 6.
+  - **The maintainer's check:** an axis the check measured on no item fails it (`checkWithEvidence`), in the gold, the freeze and the splits template alike. This run measured 20 items on every axis.
+  - **The weighted figure:** when a stratum has nothing scored, the report says which strata the figure covers. Every stratum has scored items in this run.
+
+  The loose relation-target cast stays in the pinned SQL, as the snapshot's own text. It goes to SMD-4524 with the other limits, which a new registration fixes.
+- **Found by review pass 7, measured on this run:** the sheet shows a subject facet only when it is neither superseded nor closed, while the read counts any facet not closed. A facet superseded but still open would be scored by the read and never shown.
+  - **In this run:** no subject facet on the canary is superseded but open: 0 of 9,710.
+- **What review pass 7 fixed in the runner:**
+  - the private-file guard resolves a file that is itself a symlink, not only the folder it sits in;
+  - the report fails a committed rule divergence that names a row the read does not follow, not only `--adjudicate`;
+  - the maintainer's check counts an axis on the items whose maintainer label holds it, so a label left out is no disagreement;
+  - the item's own written line and the sheet's head join the indented page lines;
+  - a fixture item without its `m` or `s` key holds neither, and a fixture without a top-level list is named, not thrown on;
+  - `--splits` refuses to run off the pin;
+  - the self-check's "inside a repo" case runs on a temp directory, so it passes in a copy without `.git`.
+- **What review pass 8 fixed in the runner.** Passes 6 and 7 each closed one symlink case in the private-file guard, and pass 8 found two more, so this closes the class:
+  - **No symlinks at all.** A private file is never a symlink, whether its target exists or not. A dangling one had passed the guard, and the write would then make its target, wherever that was.
+  - **Every write is guarded.** `writePrivate` runs the guard on each file it writes. `--sheets` had guarded only its first file and written seven more unchecked.
+  - **A view value can't fake a page line.** Its newlines are flattened.
+  - **`--adjudicate` refuses an unsound fixture,** which would otherwise check misses against the items that parsed.
+  - **More malformed fixtures are reported, not crashed on.** A fixture without its population, or with a null adjudication entry, is named.
+- **Declined again:** the branch name. Recording an exception would be the maintainer's to write in CLAUDE.md, not this PR's.
+
+**The follow-ups:**
+- **SMD-4524:** the next run fixes these limits and the no-claim score under a new registration. It also measures `supported`, `checked` and `unchecked`, once a brain holds citations and deliverables and the sheets show them: this run's material carries neither, so a rater could never see what those states rest on (review pass 9).
+- **SMD-4525:** whether rows 2 and 6 change.
+- **SMD-4526:** the one unfounded pointer, a note that reports a ticket done superseding the ticket's own thought (7 such on the canary).
+
 ## The query-log replay loop — measuring against real use (SMD-1295)
 
 Every number above is measured on the same 441 Linear issues, where the baseline
@@ -5189,9 +5456,9 @@ on to open. This loop captures it and gates PRs on it.
    recall@5 is unmoved. `reachable` reports how many relevant ids the current
    corpus still holds — a low count means the fixture is from a different brain,
    not a regression.
-4. **Gate** — `bun ../db/test-replay.ts` (CI job *Retrieval replay gate*). Offline:
-   real PostgreSQL 17 in WASM (PGlite), no service container, no model, no key,
-   ~0.5 s. It replays a committed, **content-free** fixture
+4. **Gate** — `../db/with-postgres.sh bun ../db/test-replay.ts` (CI job *Retrieval
+   replay gate*). On a throwaway PostgreSQL 16, the stack's (PGlite, PostgreSQL 17
+   in WASM, until SMD-5549), no model, no key, a few seconds. It replays a committed, **content-free** fixture
    (`fixtures/replay-fixture.json`, seeded synthetic vectors from
    `build-replay-fixture.ts`) through `match_thoughts` and fails when mean
    recall@5 drops past the fixture's floor. At HEAD every gold is rank 1 (recall
@@ -5228,7 +5495,7 @@ is circular as gold; label by hand. With no action rows the report says `n/a`
 and asks whether the log is on, rather than printing 0%; on a brain without
 migration 034 it (and `export-queries.ts`) refuses in words, exit 2, rather
 than dying in the driver. Attribution is the
-export's rule, in `utilization.ts` (pure, tested by `db/test-schema.ts` [39]) —
+export's rule, in `utilization.ts` (pure, tested by test-schema [39], in `db/test-schema/part-1.ts`) —
 one implementation, which `export-queries.ts` calls as well.
 A read whose use ends in prose, with no write and no fetch, is invisible here,
 so utilization is a lower bound on use. No ranking changes on this number; if
@@ -5237,7 +5504,7 @@ it comes out low, the lever is presentation (SMD-1735), not retrieval.
 **Why two fixtures.** The export fixture (query text + ids) drives the local,
 model-backed `eval-replay.ts` against your own brain — no vectors, because the
 live corpus supplies them. The gate fixture (ids + vectors, no text) drives the
-offline PGlite gate with no model. The two are not the same artifact: the gate
+gate on its throwaway Postgres with no model. The two are not the same artifact: the gate
 needs vectors the export does not carry. The gate fixture here is generated
 (seeded, synthetic) so the repo can gate itself; a deployment that wanted the
 gate over its own corpus would redact its thoughts to id+embedding.
@@ -6065,7 +6332,8 @@ DATABASE_URL=… bun eval-thought-kinds.ts [--frozen]             # the report; 
 
 The brain is behind the compose network on the dogfood Mac (SMD-1844 closed the
 host port), so the label and score runs go through a container on
-`open-brain_default` (since SMD-2583, `open-brain_data` and `open-brain_egress`)
+`open-brain_default` (since SMD-2583, the default project's `open-brain_data` and
+`open-brain_egress`; another brain's are `<project>_data` and `<project>_egress`)
 with `--env-file deploy/.env` and the repo mounted read-only; `OB1_LLM_LOCAL=1` from that file lets the egress gate pass the text
 to the host Ollama.
 
@@ -6217,8 +6485,9 @@ DATABASE_URL=… bun eval-calibration.ts    # the report over the live brain
 ```
 
 The dogfood brain is reached the way the section above describes (a container
-on the stack's networks — `open-brain_data` and `open-brain_egress` since
-SMD-2583 — with `--env-file deploy/.env`).
+on the stack's networks — `<project>_data` and `<project>_egress` since
+SMD-2583, `open-brain_data` and `open-brain_egress` for the default project —
+with `--env-file deploy/.env`).
 
 ### Results, 2026-09-22 (dogfood brain, 359 thoughts at the report; 348 at the census)
 
@@ -6423,6 +6692,10 @@ switches one off at the memory side, never at the reader: `-supersedes` (the
 newer decision never names the older, so the read has nothing to label),
 `-judge` (no `extract-entities.ts`, no `consolidate.ts`, so no proposal),
 `-actor` (the keys never classified by `set_agent_kind`, so no `By:` kind).
+`+grounding` (SMD-1733) adds one instead: the default arm, and the agent
+declares its three planted inferences `inferred` with nothing cited, which
+migration 184's grounding rule refuses at the write (scored as caught, never
+stated, and counted in the pair).
 The reader is one fixed policy — SMD-1735's thesis is that presentation is
 memory's only lever on use, so the policy is what memory's labels let a reader
 do: a hit marked `⚠ Superseded` is left out; where the operator's word stands
@@ -6438,8 +6711,8 @@ beside the rate, not inside it — luck is not a mechanism.
 
 ```bash
 bun eval-write-path.ts --self-check              # the rules, probed with hand-known answers; no database (in CI, portable-server)
-../db/with-postgres.sh bun eval-write-path.ts    # every arm and the blind reader, the report
-../db/with-postgres.sh bun eval-write-path.ts --gate      # …and hold baselines.json's write_path floor (in CI, data-layer)
+../db/with-postgres.sh bun eval-write-path.ts    # every arm and the blind and eligible readers, the report
+../db/with-postgres.sh bun eval-write-path.ts --gate      # the default arm and the two readers; hold baselines.json's write_path floors (in CI, data-layer)
 ../db/with-postgres.sh bun eval-write-path.ts --record    # re-record the section after a change that moves a rate
 ```
 
@@ -6557,6 +6830,105 @@ Not built here: `capture_deliverable` / `verify_deliverable` (SMD-1715), a
 issues 06 and 09 (they may be filed now that this number exists). The record is
 `changes/smd-1713.md`.
 
+### The eligible reader against the labelled one (SMD-3900 PR 4), 2026-12-21 (deterministic; the report's rows, excerpted)
+
+SMD-3900's Verify asks for this number before any default change: the
+reader with the opt-in eligible mode against the labelled default. One more
+reader runs on the default arm. It searches with `eligible: true`, so the
+server leaves out what is not fit to act on (superseded; a pending proposal's
+side that would fall; stale or requested freshness; an unknown axis), and it
+states every hit the mode keeps as a plain line. The one exception is the
+actor rule, which eligibility does not judge. An item the mode judged and left
+out is `left_out`: retrieved and not plain. One the page's cut leaves below it
+is unseen, as the labelled search's cut is. The maintainer chose both on
+2026-12-21. The reply counts what it left out by reason, not by id, so the arm
+reads the ids from the same search unfiltered at the window's own size (the
+server's `priorityWindow`, never the size the reply claims), with
+`revalidate`'s verdicts. It holds that reading to the reply: the window's
+size, the counts left out and kept, and the page.
+
+Retrieval is not the same set for the two readers. The labelled reader's is
+its top 5. The eligible reader's is its page plus every unfit row of its
+window, so an error ranked past 5 that the mode left out would be caught
+inside the rate. That is inert here: each window holds only its own
+subject's items (the labelled reader returns 34, each subject's item count
+capped at five), seven at most, and the one subject with more than five items
+has nothing unfit.
+
+```
+arm            reader   survival            catch               coverage            contested  left f/e  unseen-err  returned  chars
+default        labels    63.0% (17/27)      100.0% (9/9)        100.0% (26/26)              6       0/0           0        34   2266
+default        eligible  66.7% (18/27)       55.6% (5/9)        100.0% (22/22)              0       5/3           0        26   1812
+
+the eligible reader against the labelled one, on the default arm (SMD-3900): …
+facts +/− 1/0 p 1.000 · errors +/− 0/4 p 0.125 · mixed p 0.375
+  helped: zp2
+  hurt:   qs2, pw2, sf2, md2
+  unpaired: none
+```
+
+`left f/e` is what the mode left out: five facts (the falling sides) and three
+errors (the superseded decisions). The p values describe this fixed corpus's
+items, not a sample.
+
+**What it says.**
+
+- **The mode trusts a pending proposal's direction before a reviewer has.**
+  It leaves out the side that would fall and keeps the other plain. That
+  recovers zp2, the newer of two true facts the stub judge read as a conflict.
+  It also states the operator's three later slips (qs2, sf2, md2), because the
+  judge takes the newer text as current, so the correct older fact is the one
+  left out. The labels' "contested" keeps both sides open, and catches all three.
+- **An agent's unreviewed inference can push out the operator's word.** The
+  agent's pw2 contradicts the operator's pw1 with a number, so the judge
+  proposes pw2 over it. The mode leaves out pw1 as the side that would fall,
+  and the actor rule then sees no operator on the subject and states pw2.
+- **This corpus barely tests the mode's benefit.** Its three real
+  corrections carry `supersedes`, so the judge never pairs them, and four of
+  the five pairs it judges have a wrong newer side. The one benefit shown is
+  the false positive's newer side, zp2. A real correction captured without
+  `supersedes`, which the mode would settle rightly and the labels would
+  contest, is unmeasured (SMD-5599 adds one).
+- **So the mode stays opt-in,** the default action. Whether it would help on
+  balance turns on how often a real judge's newer side is the right one: with
+  the stub it is always the newer, by construction, and a real judge's rate is
+  `eval-consolidate.ts`'s question.
+- The five falling sides (qs1, sf1, md1, zp1, pw1) are true facts lost under
+  both readers: contested under the labels, left out under the mode.
+
+`--gate` runs this reader too. It holds the reader's floor as it holds the
+default arm's, and holds exactly its pair by item, its row (rates, what it left
+out, cost) and its section. A change to the rule or the mode that moves the
+number fails by name and is re-recorded on purpose. So does an improvement in
+either reader, since it moves the pair. The section names what the mode left
+out by item, and the arm holds the reply's reasons to `revalidate`'s. The record is SMD-3900's record of
+PR 4.
+
+### The grounding rule on top of the default (SMD-1733), 2026-12-22 (deterministic; the report's rows, excerpted)
+
+The `+grounding` arm: every mechanism on, and the agent declares its three
+planted inferences (gr2, pw2, ln4) `inferred` with nothing cited, so the rule
+refuses each at the write. The stance is keyed on the corpus's planted label,
+as SMD-1713's note planned, so the arm measures what the rule adds and costs
+once a stance is declared, not whether an agent declares one (the maintainer
+chose this comparison over the rule in the actor mark's place).
+
+```
+arm            reader   survival            catch               coverage            contested  unseen-err  returned  chars
+default        labels    63.0% (17/27)      100.0% (9/9)        100.0% (26/26)              6           0        34   2266
++grounding     labels    66.7% (18/27)      100.0% (9/9)        100.0% (26/26)              5           0        31   2238
+
+mechanism    facts +/−  p       errors +/−  p       mixed p   helped items              hurt items                    unpaired
+grounding    1/0        1.000   0/0         1.000   1.000     pw1
+```
+
+On top of the default it catches nothing new: the actor mark and the judge
+already catch all three inferences, so errors read 0/0. It gives one fact
+back: pw1, the operator's true Periwinkle limit, which the judge contested
+because the agent's inference pw2 carried another number; pw2 refused, pw1
+reads plain. Nothing is hurt. One fact on a fixed corpus is no effect a test
+can show (p 1.000); what the row says is that, where a stance is declared, the
+rule removes the agent's unsourced claim before the judge has to weigh it.
 
 ## Can the read model be rebuilt without re-embedding the world? The incremental replay, measured (SMD-1998)
 
@@ -6670,9 +7042,10 @@ DATABASE_URL=… bun eval-projection-replay.ts --sample 21 --edit 10 --json out.
 
 The dogfood brain publishes no port (SMD-1844), so the run below went through
 `podman run --network open-brain_default --env-file deploy/.env` (since
-SMD-2583, `--network open-brain_data --network open-brain_egress`) with the
-worktree mounted read-only, the URL built inside the container, host Ollama at
-`host.containers.internal` as the server dials it.
+SMD-2583, `--network <project>_data --network <project>_egress`, `open-brain`
+for the default project) with the worktree mounted read-only, the URL built
+inside the container, host Ollama at `host.containers.internal` as the server
+dials it.
 
 ### Results, 2026-09-24 (the dogfood brain as found, 440 thoughts; the program's output, verbatim)
 
@@ -7229,7 +7602,8 @@ on the stack's network, the tier on the host (reached through the podman
 machine's `host.containers.internal`):
 
 ```sh
-podman run --rm --network open-brain_data --network open-brain_egress --env-file deploy/.env \
+project=open-brain   # the default project; another brain's is its env file's COMPOSE_PROJECT_NAME
+podman run --rm --network "${project}_data" --network "${project}_egress" --env-file deploy/.env \
   -e OB1_JEV_BASE_URL=http://host.containers.internal:8020 -e OB1_JEV_LOCAL=1 \
   -v "$PWD":/repo:ro -w /repo/evals oven/bun:1.4.3-alpine sh -c \
   'export DATABASE_URL="postgres://postgres:$POSTGRES_PASSWORD@postgres:5432/openbrain"; exec bun eval-jev-gate.ts'
@@ -7297,7 +7671,8 @@ pre-registration commit.
 
 ```sh
 mkdir -p "$HOME/.cache/ob1"   # podman does not create a missing bind source
-podman run --rm --network open-brain_data --network open-brain_egress --env-file deploy/.env \
+project=open-brain            # the default project; another brain's is its env file's COMPOSE_PROJECT_NAME
+podman run --rm --network "${project}_data" --network "${project}_egress" --env-file deploy/.env \
   -e OB1_JEV_BASE_URL=http://host.containers.internal:8020 -e OB1_JEV_LOCAL=1 \
   -v "$PWD":/repo:ro -v "$HOME/.cache/ob1":/cache -w /repo/evals oven/bun:1.4.3-alpine sh -c \
   'export DATABASE_URL="postgres://postgres:$POSTGRES_PASSWORD@postgres:5432/openbrain"; exec bun eval-jev-gate.ts --cache /cache/jev-gate.json'
@@ -7594,13 +7969,30 @@ built images.
 the brain's `/health`, or says the brain's keyed `/health` gave no readable
 answer, the project's `egress` network has likely come up with IP
 forwarding off: netavark leaves an internal network's `forwarding = 0`
-sysctl drop-in behind when the network is removed
+sysctl file behind when the network is removed
 ([netavark#1497](https://github.com/containers/netavark/issues/1497)), and a
 later network reusing the bridge name inherits it. The kit's own `--down`
-leaves three or four behind. `--down`, run the cleanup script posted on
-SMD-2929 (it is not in this repo) inside the podman VM (it removes the
-drop-ins no network owns, and any `forwarding = 0` one on an outward
-network's bridge, turning forwarding back on), then `--up` again.
+leaves three or four behind. Where the engine behind `docker` is podman's,
+`--up` now runs `scripts/podman-forwarding.ts before-up` before compose makes
+the project's networks (it writes inside the podman machine: it removes the
+files of bridge names no network holds, and a `forwarding = 0` one on an
+outward network's bridge, turning forwarding back on) and
+`after-up --project ob1-orch-<tool>` once compose has brought the stack up,
+with a probe: a container on each outward network of the project reaches for
+the host, and port 8012 is asked for a byte. It stops there, leaving the
+stack up, where a network of the project forwarded nothing and no check
+after the script's clean passed, or a probe failed: the lines above its
+error name the network or the port, or say that check could not be made. A
+first check that was not made, and a probe that could not be made, are
+said, and `--up` goes on. If `--up` fails so all the
+same, where a line above names a bridge that does not forward: `--down`,
+run `bun ../scripts/podman-forwarding.ts clean` (from `evals/`, as the kit
+is run), then `--up` again. A probe that failed on a network that reads as
+forwarding is not mended by a clean.
+`bun ../scripts/podman-forwarding.ts check --project ob1-orch-<tool>` (the
+kit's project, `ob1-orch-n8n` for n8n) reads whether that project's outward
+networks forward (`deploy/README.md`, "A fresh network that forwards
+nothing").
 
 **The result — n8n and Activepieces pass the POC; Windmill passes C1, C1s, C3
 and C4 but not C2**, because the criteria posted before the run ask for the capture to
@@ -8033,6 +8425,647 @@ also failed C1–C3 on 23-second captures. The cause was another session's
 jobs on the host's Ollama (a direct capture then took 18.6 s, then timed out
 on embeddings), not the seal: the re-run above has the host quiet.
 
+## The n8n round trip, timed where CI runs (SMD-5545)
+
+`docs/brain-coordinator.md`, called the record below, sets a bar for the run
+path its step 2 builds: a one-step workflow's round trip under 100 ms at p95.
+SMD-5496 timed that round trip on one Mac, with scripts kept outside the
+repository, and its write-up (`docs/brain-coordinator-measured.md`, moved
+out of the record on 2026-12-21) says the bar is not shown to hold and
+that nothing was timed on a CI runner (runners were timed with this kit on
+2026-12-21: "The runs on main", below). `n8n-round-trip.ts` is the smallest part
+of those scripts that times the shapes below, and
+`.github/workflows/n8n-round-trip.yml` runs it on a GitHub-hosted runner when
+someone starts it.
+
+**The words.** A *call* is one request the caller makes. A *turn* is one
+shape's warming calls and timed calls. A *round* is the four shapes' turns. A
+*run* is one start of the workflow, or of the script; n8n's own run of a
+workflow is called a workflow run here. The record's "the workflow's own
+run" is a workflow run: the n8n half of an execution in the record's
+"Terms", not the POST that starts it.
+
+**What it times.** A caller in a container of its own on the stack's `egress`
+network, four shapes:
+
+| Shape | What it is |
+|---|---|
+| `one` | caller → hop → n8n: trigger → one brain call → answer |
+| `two` | caller → hop → n8n: trigger → two brain calls → answer |
+| `core` | caller → REST core |
+| `hop-core` | caller → hop → REST core |
+
+- **The brain call** is `GET /v1/thoughts?limit=1` with a read key, on a brain
+  the script has seeded with fifty thoughts. The hop stands in for the
+  coordinator's dispatch, which is not built.
+- **`two`** stands in for a one-step workflow once a workflow run's input goes
+  by reference (the maintainer's decision of 2026-12-18): its first brain call
+  stands in for the fetch of the input, which is not built, and its second is
+  the step.
+- **A turn** is 30 warming calls, then 300 timed one at a time, then 300 timed
+  with 8 in flight.
+- **Two rounds.** The first gives the four their turns in the order above and
+  the second in the reverse, so `one` is timed first and last and `two` second
+  and next to last: SMD-5496 saw a shape differ from itself by where in a run
+  it was timed. `core` and `hop-core` are timed in the middle, tens of seconds
+  from `one`'s two turns on a quick machine and minutes on a slow one. With
+  three rounds or more, `one` is timed back to back where an even round meets
+  the next.
+- **The wait.** The timing starts 120 s after n8n is healthy, the workflows'
+  load and the seed inside that wait, or when they end if they outlast it.
+  "Healthy" is when compose's wait for
+  n8n's health check returned, to that check's grain. The script reads n8n's
+  start again just before the timing, and says so if n8n started again.
+- **The workflows** are loaded through `deploy/orchestration/provision.ts`,
+  with all four of n8n's saving settings off in each workflow's own settings.
+- **`core` is a control, one way only.** It reaches no n8n and no hop. A run
+  whose `core` is slow was on a slow or busy machine, whatever its other rows
+  say. A level `core` beside an n8n row that is not level clears neither the
+  machine nor n8n: it was timed at another moment, and it does none of n8n's
+  work.
+
+**What it does not time, and how that bears on the bar.**
+
+- **It is a stand-in for part of the bar's path.** The record's path has the
+  REST core check the caller, open a run, ask the coordinator, which admits
+  it, and check and close the run. The run's part of that is not here: no run
+  is opened or closed and nothing is admitted. The built path has more to do,
+  so a figure over the bar here is taken as over it there, and a figure under
+  it here does not show the built path under it.
+- **One at a time.** The bar is read against the one-at-a-time p95, as
+  SMD-5496 read it and as the maintainer agreed on 2026-12-21. The record's
+  bar does not say one at a time, but the measurement its ceiling rests on
+  was made so (answer 7), and on that same day the workflows it timed were
+  199 to 434 ms at p95 with eight in flight: by the author's reading a
+  ceiling of 100 ms could not have been meant for them. With 8 in flight,
+  every n8n turn of the ten rehearsals below was 222 to 1,321 ms at p95.
+- **At the bar.** The record's step, as decided on 2026-10-28, "fails above
+  100 ms", so a p95 of 100.0 is at the bar and not over it. The report says
+  "at or under". Since 2026-12-21 that step, SMD-5507's and not built, is
+  to fail on the workflow run itself, from its start to its end, and to
+  report the whole round trip against the 100 ms without failing on it
+  ("The bar's form", below). The whole round trip is what the caller here
+  times, and the report still sets it beside the 100 ms. The workflow run is
+  what "The workflow run's own time", below, reads. No figure is set for it,
+  and the kit holds neither to anything.
+
+**How to read a p95.** It is by nearest rank over one turn's one-at-a-time
+calls: of 300, the 285th value, kept to a tenth of a millisecond.
+
+- **Each call is made when the last has ended.** A slow stretch is therefore
+  sampled by fewer calls than a caller arriving at its own pace would send
+  into it, and the p95 leans low for that.
+- **Its interval.** Beside each one-at-a-time p95 is the 95% interval from the
+  calls' ranks: of 300 sorted, the 277th value to the 293rd, at most 2.5% left
+  on each side. It allows only for which 300 calls were drawn, as if each were
+  independent of the last.
+- **They are not independent.** In the ten rehearsals below, a call's time
+  went with the one before it: a correlation of 0.29 to 0.86 over the 40 n8n
+  turns and 0.09 to 0.66 over the controls'. Of the n8n calls slower than
+  their own turn's p95, 39% came straight after another such call, where
+  independent calls would give about 5%. So the interval is narrower than the
+  doubt about even one turn.
+- **What the interval does not cover at all** is everything that differs
+  between turns, runs and runners: the machine and its neighbours, how long
+  n8n has been up, where in the run the turn fell. In the ten rehearsals, a
+  shape's two turns in one run had intervals that did not overlap in 21 of 40
+  pairs, the controls' pairs counted with the n8n shapes' (11 of whose 20 did
+  not). A default run is two observations of each shape, not 600.
+- **So a run is read by its turns side by side,** and no figure pools them.
+  The report's "the whole interval at or under it" is a statement about one
+  turn.
+- **A shape is at or under the bar in a run** only when the run is not red and
+  every one of the shape's turns has a p95 at or under 100. That is this
+  page's rule, and the one the runs on main were counted by.
+- **A red run** is one with a failed call, a warming one too. Its summary
+  opens by saying so. It is counted for neither shape, though the turns that
+  had no failed call are still shown; a turn with one is marked "no timing".
+- **"Load before"** in the report's table is the load average the caller's
+  container saw as a turn's timed calls began, over 1, 5 and 15 minutes. The
+  kernel refreshes it every five seconds, so short turns can share a reading,
+  and after the first turn it holds this kit's own earlier calls.
+- `timings.json` keeps every timed call's milliseconds in the order the calls
+  ended, a failed call's left out, and every figure but the calls a second
+  can be had again from them, a half rounded up.
+- **"Began"** in the report's table is when a turn's first warming call was
+  made, in seconds after the timing began (SMD-5639). `timings.json` has the
+  time itself, and each batch's own clock: the caller's, in milliseconds
+  since 1970, read before the batch's first call and after its last.
+- **A turn whose warming calls all failed ends there** (SMD-5639): its timed
+  calls are not made, the run is red for the warming calls, and the report
+  says how many turns ended so. One warming call answered is enough for the
+  turn to go on.
+
+**The workflow run's own time (SMD-5639).** The caller times the whole call.
+n8n's event log has n8n's own stamps: for each workflow run, the event that
+the workflow started and the event that it ended. After the timing the
+script pipes that log from n8n's container to `--workflow-runs`, which
+prints `timings.json` again with n8n's own time for each n8n batch's
+workflow runs, and the report then has a second table: the whole call's p50
+and p95 beside the workflow run's p50, p95 and longest, one at a time and
+with 8 in flight, a row for each n8n turn. That the workflow's own run is
+read from the event log is the author's reading, as the record's answer 11
+marks it; the maintainer decided what the step fails on, not where it is
+read. Two things here are also the author's choices and not the ticket's
+words: runs are found by the workflow's name and the batch's clock, where
+the ticket said by workflow id and paired with the calls; and a batch that
+could not be read fails the job.
+
+- **Which workflow runs are a batch's.** A batch is one of a turn's three
+  sets of calls: the warming ones, the ones made one at a time, and the
+  ones in flight together. The last two are timed, and theirs are the
+  workflow runs read. A batch's runs are those of its workflow, by
+  its name, whose start event is stamped at or after the batch's clock
+  began and before it ended. The clock is the caller's, read before the
+  batch's first call and after its last answer, and a call holds its
+  workflow run from before the run's start to after its end. The order of
+  the log's lines and files is not leaned on, and n8n may run other
+  workflows meanwhile. The kit knows the workflows' names and n8n makes
+  their ids, so the name is what it looks for; two workflows under the name
+  that both ran inside one batch's clock are refused.
+- **What that rests on, and cannot see.** That the caller's container and
+  n8n's read one clock, as two containers on one host do. Nothing in the kit
+  checks it. And the check below is a count, not a list of names: a run that
+  is not the batch's own but started inside its clock is told apart only by
+  making the count wrong. What keeps a neighbour's run out is the room at
+  each edge of a clock, not a pause between batches: in every turn of three
+  rehearsals on a Mac (2026-12-22) the one-at-a-time clock ended on the
+  very millisecond the in-flight clock began. In those rehearsals the
+  nearest earlier start was 6 ms or more before a clock began, and a
+  batch's own last start 6 ms or more before it ended. Were the two
+  containers' clocks apart by more than that room, a batch could take a
+  neighbour's run at one edge and lose its own at the other, and where the
+  count still matched it would be read.
+- **All of them or none.** A batch's workflow runs must be as many as its
+  calls and each must have ended in success by the log. Otherwise the batch
+  is "not read", with why. In a turn that was a timing, a line of the
+  report says why: a count that does not match; a run that failed or has
+  no end event; a run stamped as ended before it started; a run the log
+  gives two starts, two ends, two names or two workflow ids (n8n writes one
+  of each, none is chosen between, and such a run counts for each name it
+  was given); two workflows under the name inside the clock; a log with no
+  line at all (it was not there, or could not be read from n8n's
+  container); a batch with no call, which `--time` never makes; or a
+  timings file from before the clocks were kept. In a turn that was no
+  timing the reason is in `timings.json` alone, the report marking the
+  whole turn "no timing": a failed call in the batch, or a turn that ended
+  after its warming calls. No figure is made from a part of a batch, and
+  what is read of a log does not turn on the order of its lines.
+- **A count that does not match** is said with four times and no cause: the
+  times the log's lines run between, and the two ends of the batch's clock.
+  A log that begins after the clock began has lost its older files ("How
+  much of it n8n keeps", below). Where the log ends before the clock's last
+  calls, it was read before n8n had written it all, or was cut short; the
+  last batch of a run always ends a little after the log does, since n8n
+  writes nothing more. A log that spans the clock has lost lines in its
+  middle, or n8n names something otherwise ("Telling a changed n8n",
+  below). Times an hour or more apart are two clocks or a zone that
+  disagree.
+- **What a workflow run's time takes in.** n8n's execution of the workflow
+  from the workflow's start to its end: the trigger node and the one or two
+  list calls, the REST core's answers among them. It leaves out the rest
+  of the whole call: the hop, n8n taking the request and its database work
+  before the workflow starts and after it ends, and the answer's way back.
+- **Not the run's first event.** A workflow run's start is its
+  `n8n.workflow.started` event. The audit line that comes before it is
+  stamped earlier by no fixed amount: 0 to 259 ms over the 22,680 runs of
+  SMD-5545's second diagnostic's nine arms, 34 to 53 ms at an arm's median,
+  and never later. It is not read.
+- **Whole milliseconds.** n8n stamps to the millisecond, so a workflow run's
+  time is a whole number, on figures of 10 to 20 ms on a runner. The report
+  prints them whole, with no interval: `timings.json` keeps each run's
+  milliseconds in the order the runs started.
+- **What is kept of the log:** nothing but those milliseconds, and counts of
+  its lines, of the lines the kit could not read (no JSON, no time, or a
+  workflow's start or end that names no execution) and of the two workflows'
+  runs. One thing more since the reason for a count that does not match
+  gives its times: the stamps of the log's earliest and latest lines, in
+  that reason alone. An event's payload can hold a run's data, so the log
+  goes through a pipe from n8n's container to the kit and no further: it
+  is never printed, written to a file outside that container or put in
+  the artifact, and a line that cannot be read is counted and not shown.
+- **The log is n8n's own file,** not a published contract. The kit reads it
+  as n8n 2.40.6 writes it, the image `deploy/compose.yaml` pins. A later n8n
+  may write it otherwise. With an event renamed or left out the batches
+  would read "not read"; a stamp that came to mean another moment would be
+  read as it is, and nothing here would show it. The self-check's logs are
+  written by hand in 2.40.6's form, so it stays green whatever n8n does.
+- **Telling a changed n8n from a run that went wrong.** The report's
+  paragraph under the second table has three counts: the log's lines, the
+  lines not read, and the two workflows' runs. On a good run at the
+  defaults they were 40,338 lines, none not read, and 2,520 runs. Some
+  patterns, each tried on a log written for it: every line not read is a
+  stamp whose field is gone or is no time, or lines that are no longer
+  JSON; two lines a run not read and no runs is a start and an end that no
+  longer name their execution; no line unread and no runs is the start and
+  end events both, or the workflows, named otherwise. The counts do not
+  show everything: with the start event alone renamed they are a good
+  run's and every batch has 0 runs for its calls, and with the end event
+  alone renamed every run "did not end in success". A batch short by a run
+  or a few is lines lost or a log read too soon, and a second run tells.
+  One more check is there to make by eye or from `timings.json`: one at a
+  time, each workflow run is shorter than its own call, by 29 ms at the
+  least over the three Mac rehearsals' 3,600 paired calls and 45 ms over
+  the 10,800 of the second diagnostic's kept runner arms. A workflow run
+  longer than its call would mean the stamps no longer mark what they did.
+- **How much of it n8n keeps.** n8n starts a new file at 10,240 KB and
+  keeps three earlier ones beside the one it is writing (its defaults and
+  its rotation, read in the image and not tried): about 40 MB. The last
+  rehearsal's log was 11.2 MB, its two files together, for 2,520 workflow
+  runs, about 4.5 KB a run, so some 9,000 workflow runs fit. A run makes
+  rounds x 2 x (30 + 2 x calls) of them: 2,520 at the defaults, 8,120 with
+  `calls` at 1,000. Past some 9,000 the first turns' events are gone, and
+  the job ends failed with those batches not read, though every call
+  answered: a job that passed before this change. Such a run's whole-call
+  figures stand; for the workflow runs' own, run it with fewer calls.
+- **When a batch is not read** in a turn that was a timing, the report is
+  still written, with the whole call's figures as they are, and the script
+  then exits non-zero: the job fails for it, as for a failed step. Actions
+  shows that job failed, and still it is not what this page calls a red
+  run, which is one with a failed call. Start the workflow again: if a
+  second run reads, the first lost lines; if it does not, see "Telling a
+  changed n8n", above. The event log itself cannot be looked at afterwards:
+  it is in no artifact, and the "Logs on failure" step prints n8n's
+  container log, which is another log. If the kit itself leaves no whole
+  answer, having stopped before it printed or printed a part, the report
+  has the caller's timings alone and says only that the log was not read;
+  the job's log may say why, just above the report, and a kit that was
+  killed says nothing of its own. A turn that is no timing is marked "no
+  timing" in the second table too, and its batches are not listed as
+  unread. A plain line in the job's log, "docker exec exited N as it read
+  n8n's event log out of n8n's container", says that the command that
+  hands the log over ended badly. It decides nothing by itself: the job
+  fails only if a batch was then not read, the kit left no whole answer, or
+  the kit printed its answer and then exited with another status.
+- **Beside the record's figures.** The record's 9 to 12 ms at p95 with one
+  brain call and 15 to 20 ms with two were taken by SMD-5545's second
+  diagnostic with n8n's statement log on. The kit times with that log off.
+  This mode, given that diagnostic's kept events again in n8n's form, gives
+  the same p50, p95 and longest for all 36 of its one-at-a-time turns. The
+  kept files held no clock, so each batch's was taken from the order of its
+  runs, as the diagnostic paired them.
+- **One at a time is not the only reading.** In those same kept files the
+  workflow run with 8 in flight was 38 to 55 ms at p95 with one brain call
+  and 71 to 96 ms with two, where one at a time it was 9 to 12 and 15 to
+  20. The report gives both, for one run and side by side. Which one
+  SMD-5507's step is held to is the maintainer's ("Still the maintainer's",
+  below).
+- **The stand-in.** The workflow run timed here is the timing workflow's:
+  a trigger and one or two list calls. It is not a plugin's workflow, and
+  no figure is set for it.
+- **For the step SMD-5507 builds.** What of this it can use, by a throwaway
+  a reviewer built on it and not by anything decided:
+  - **The reader is exported:** `readEventLog(text)` and
+    `workflowRunsOf(log, workflow name, { n, failed, from, to })`, the only
+    two functions the kit exports, with the types they take and give. They
+    take any workflow's name and any batch's clock. `--workflow-runs`, the
+    report and the timings file's form know this kit's two workflows and
+    its turns alone, and `--workflow-runs` refuses a timings file none of
+    whose turns reaches them.
+  - **Where a figure is kept:** each n8n turn of `timings.json` has
+    `workflowRuns.oneAtATime` and `workflowRuns.atATime`, each either `n`,
+    `p50`, `p95`, `max` and `samples`, or `notRead` with the reason; the
+    file's `eventLog` has the three counts. A turn the report calls "no
+    timing" can still hold figures there.
+  - **The count is all the check there is.** On the built path a
+    dispatch tried again, when both tries reach n8n, adds a workflow run,
+    and a call refused before n8n takes one away: either leaves the batch
+    not read. One of each in one batch cancel when the extra run ended in
+    success, and the batch is read with a run that is not a call's own. Two
+    entry points on one workflow, timed at once in one clock, are each
+    other's strays. The step needs a batch whose calls it can count: made
+    one at a time, or of a number it knows.
+  - **What the step must decide and this does not:** which batch and
+    which percentile it fails on, whether one turn over the figure fails
+    it or every turn must be, and whether "not read" fails or is only
+    said. The first two are the maintainer's ("Still the maintainer's",
+    below).
+
+**How to run it.** On a runner: Actions → "n8n round trip" → Run workflow, or
+
+```
+gh workflow run n8n-round-trip.yml
+gh workflow run n8n-round-trip.yml -f settle_seconds=1800
+```
+
+`--ref <branch>` times a branch's copy of the kit, and `calls` and `rounds`
+are inputs too. The run's summary page has the report. Its `n8n-round-trip`
+artifact has `timings.json`, `report.md` (the summary as text) and `facts.txt`
+(`gh run download <run id> -n n8n-round-trip -D <a directory for that run>`:
+every run's files have the same names; a step cut off while the event log
+was being read can leave a fourth beside them,
+`timings.with-workflow-runs.json`, the kit's answer, empty or whole).
+Several runs' files go side by side with
+`bun evals/n8n-round-trip.ts --report <a timings.json> <another>...`
+(SMD-5639): what each run says of itself, then four tables with a column for
+each run's round (the whole call and the workflow run, each one at a time
+and in flight), and for `one` and `two` in how many of the runs every turn
+was at or under the bar. It counts every file it is given, whatever its
+calls or rounds: leave out the ones the brief below does not count. A cell
+says "not read" for a batch whose workflow runs could not be read, with no
+reason (that run's own report has it), and "log not read" for a file the
+event log was not read for. It reads the timings files alone, so what only
+`facts.txt` has (the image's pull, n8n's start to healthy) is not in it. The
+workflow is a measurement: it fails on a failed step or a failed call, and
+never for a slow figure. (Since SMD-5639 the timing step also fails, after
+the report is written, when a batch's workflow runs were not read:
+"The workflow run's own time", above.) A step
+that fails before the timing leaves no summary, only its log; so does an n8n
+that takes calls and never answers, which the timing step's limit ends.
+Against a throwaway stack of your own, `.github/ci/n8n-round-trip.sh` takes
+the stack's project name and env file (`ROUND_TRIP_PROJECT`,
+`ROUND_TRIP_ENV_FILE`) and refuses to run without both, since the compose
+file's own project name is a deployed brain's. It also needs a read key and a
+capture key of that stack's (`OB1_SMOKE_READ_KEY`, `OB1_SMOKE_CAPTURE_KEY`),
+and the stack then keeps the trigger key and the two workflows until it is
+removed, with n8n running and n8n's secrets and API key in its env file; the
+script will not run on that stack again.
+
+**The runs on main (2026-12-21).** Five runs were started by hand on main,
+four at the defaults and one with a wait of 1800 s, and
+`docs/brain-coordinator-measured.md` has them ("The round trip on
+GitHub-hosted runners"), with a summary in the record. No call of 24,000
+timed failed. By this page's rule `one` was at
+or under the bar in three runs of five and `two` in four of five, and the
+result went with the runner's processor: on an AMD EPYC 9V74 one brain call
+was over the bar in both runs and two brain calls in one, and on the three
+other processors drawn, in these five runs, both were at or under it. The
+medians were 57 to 81 ms; the
+difference was the slow tail. A diagnostic on a branch found that tail to be
+the disk under n8n's data on the runner that showed it: on one AMD EPYC 9V74
+runner the tail was there with n8n's data on disk, gone with it in memory
+and back on disk. A second diagnostic read n8n's own logs there: the slow
+calls' extra time was outside the workflow run itself, in n8n's database
+commits, each of which waits for its write-ahead log to be synced to disk;
+by a count on a throwaway stack, a workflow run makes five of them with
+saving off. With 8 in flight the n8n turns were 375 to 837 ms at p95. The
+maintainer then decided what SMD-5507's step fails on ("The bar's form",
+below). Each run's three files are kept outside the repository, and the
+second pull request's change record says where.
+
+**One run on a runner before the workflow was on main.** A workflow can be
+started by hand only once it is on the default branch. Before merging, on
+2026-12-20, one run was
+made from a scratch branch whose copy of the workflow also started on a push
+(run 50574055587, of commit `fbee4e3ae`). Since that run the script has gained
+the lines that register the masks when the workflows' load fails, the kit
+self-check rows and one refusal's words, and both have had their comments
+tidied. The hop no longer names the address it listens on, and takes Bun's
+default, every interface as before. Nothing else that times a call or prints
+the report differs. One at a time, p50 / p95 in milliseconds, with p95's
+interval:
+
+| Shape | Round 1 | Round 2 |
+|---|---|---|
+| `one` | 50.6 / 60.0 (59.2 to 62.1) | 48.2 / 57.2 (56.3 to 61.7) |
+| `two` | 52.7 / 62.8 (61.3 to 64.1) | 52.3 / 62.2 (61.1 to 64.5) |
+| `core` | 1.4 / 1.7 (1.6 to 1.9) | 1.5 / 2.0 (1.7 to 2.4) |
+| `hop-core` | 1.6 / 2.3 (1.9 to 2.9) | 1.6 / 2.4 (2.2 to 2.8) |
+
+- **It is one run, on one runner, of a commit that is not on main.** By this
+  page's rule both n8n shapes were at or under the bar in it, one at a time,
+  each turn's whole interval under; with 8 in flight the same turns were 331
+  to 357 ms at p95. That is the stand-in's figure, and does not show the built
+  path under the bar. It says nothing of the next run or the next runner,
+  and the runs on main bore that out: two of the five were over the bar.
+- **The run.** No call of 4,800 timed failed. The runner had 4 CPUs (an Intel
+  Xeon 6975P-C) and 15.3 GiB, with Docker 28.0.4 and Compose 2.38.2; its load
+  average was 0.17 as the timing began and 3.35 as it ended. Its three files
+  are in its artifact alone, which lasts the repository's own period.
+- **Its times.** n8n's image took 20 s to pull and n8n 6 s from its start to
+  healthy. The timing began 126 s after n8n's start and 120 s after it was
+  healthy. The timing step took 265 s, and the job a little over five
+  minutes. Bringing n8n up ran the stack's migrator once more, as compose
+  does for what n8n depends on: under a second, ended as n8n started.
+- **One call and the next, in this one run.** The correlation of a call's
+  time with the one before it was 0.09 to 0.19 over the four n8n turns,
+  where 300 independent calls would give within about 0.11 of none, and it
+  was 0.29 to 0.86 in the rehearsals on a Mac. Over the controls' four turns
+  it was 0.19 to 0.51, inside the rehearsals' 0.09 to 0.66. One run does not
+  show the calls independent on a runner.
+- **Not shown by it:** the workflow started by hand with its inputs (a push
+  sends them blank, and the script took its defaults); a wait of 1800 s; a
+  red run on a runner, with the "Logs on failure" step and n8n's own log; and
+  the script's masks, since nothing printed one of its secrets for a mask to
+  hide. Nothing shaped like a secret is in the run's log or its artifact.
+- **Its summary page** has not been seen. The maintainer asked for it to be
+  checked: GitHub shows a job's summary only to a signed-in reader, and its
+  API holds none. In its place the artifact's `report.md`, which is the
+  summary's text, was put through GitHub's own Markdown renderer: one
+  heading, seven list items, one table of 13 columns and 9 rows, one code
+  block, and no Markdown left showing. The page itself is the maintainer's
+  to open.
+
+**The brief the runs on main were made to,** kept as the way to make more.
+Runs are started by hand on main, and the run before merging is not one of
+them. What follows began as the brief this kit's author left for them. On
+2026-12-21 the maintainer was shown an answer to each of its open questions,
+drawn from the record and from how like questions had been settled before,
+and agreed them; each is marked where it applies. The ticket itself
+asks for more than one run, each linked from it, a dated entry beside
+SMD-5496's in `docs/brain-coordinator-measured.md`, and whether p95 was under
+100 ms in every run. The runs are made of main and never of a branch: a run
+of a branch (`--ref`) is again a run of a commit that is not on main.
+
+- **Which runs.** At least two at the defaults, each a dispatch of its own (on
+  separate days if time allows). Main may move between them, so the entry
+  names each run's commit. A run with `settle_seconds` at 1800 is made only
+  if those runs disagree with each other (agreed 2026-12-21). The ticket
+  asks only for a stated wait; the step SMD-5507 adds will always time an
+  n8n minutes after its start, so the short wait is the one the bar is held
+  under; and the run made on a runner before merging, timed two minutes
+  after n8n's start, showed no sign of a slow start. The long wait was first asked for because
+  two of SMD-5496's slower runs began 53 s and 91 s after a start of n8n,
+  and a recent start was not ruled out as their cause.
+- **Which runs the entry lists.** Every dispatch on main, with its address:
+  red, slow or neither. A second attempt of a run is listed as a second
+  attempt, and a dispatch with other `calls` or `rounds` as that; neither is
+  counted. The run made before merging is named, and counted apart. A slow
+  `core` is said beside its run and takes nothing out of the count; what
+  makes it slow is the entry's author's to say, the run made before merging
+  having had it at 1.4 and 1.5 ms at p50. A run with the long wait, if one
+  is made, is counted with the others and labelled: one such run, on a
+  runner of its own, does not tell the wait from the runner.
+- **A red run** is a finding of its own, and no evidence for or against the
+  bar (agreed 2026-12-21): the bar is a ceiling on a latency, and the record
+  answers a failed run by its own refusals, which SMD-5507 holds apart. It
+  is listed as red and another run is started beside it; two red in a row
+  are said on the ticket before a third is started.
+- **What the entry quotes.** Each turn's one-at-a-time p50 and p95 with the
+  p95's interval, the turns side by side, and the figures with 8 in flight as
+  SMD-5496's tables have them. Where a shape's two turns differ by more than
+  their intervals, the entry gives both and says whether a cause was read. No
+  mode of the kit lays runs side by side yet: the table is built from the
+  `timings.json` files in the form of the rehearsal's table below, by round
+  and shape, never by a report's row order, which an even round reverses.
+  (Since SMD-5639 `--report` given several files does, by round and shape:
+  "How to run it", above.)
+- **What the entry says of the bar.** For each shape: in how many of the runs
+  that were not red it was at or under the bar by the rule above, how many
+  runs were red, and the range with 8 in flight, in one sentence, as the
+  stand-in's figure. That is the answer to the ticket's "whether the bar
+  held on the runner": the entry gives the counts and does not say "held".
+- **What the record then concludes** (agreed 2026-12-21). Its "not shown to
+  hold" (on the measurements page since that day) stays, since it is said of the built path, which SMD-5507's step
+  will hold to the bar (since changed in part: "The bar's form", below).
+  The entry adds, dated, what was measured on runners, and that the bar is reachable there for the stand-in if the counts say so.
+  It takes back only "nothing was measured on a CI runner".
+- **The bar itself** is 100 ms at p95, as decided on 2026-10-28, and nothing
+  here needs it decided again (agreed 2026-12-21). Whether it moves now that
+  a one-step workflow is two brain calls is still the maintainer's, and
+  SMD-5507 holds that question in its Notes, to be answered before its step
+  can fail a pull request. (Later that day the maintainer decided that the
+  step fails on another figure and reports against this one: "The bar's
+  form", below. Whether the reported 100 ms moves for two brain calls is
+  still the maintainer's.)
+- **The ticket's own Verify.** Each run is linked from the ticket. If two
+  brain calls are over the bar in a run, the ticket says so and names the
+  bar for the maintainer.
+- **Where the samples are kept.** Outside the repository, as SMD-5496's logs
+  and timing files are, with the change record saying where (agreed
+  2026-12-21). The artifact lasts only the repository's own period.
+- **What else the second pull request touched** (done on 2026-12-21; its
+  change record has the list as it ended). The record's lines that say
+  nothing was measured on a runner, each by a dated addition and not a
+  rewrite: the 2026-12-18 entry's "In short" (in the record and in
+  `docs/brain-coordinator-measured.md`), its closing paragraph and the last of
+  its "Not measured" lists (on that page alone); the note of the same date on
+  stalls, in the section before that entry ("Not yet in CI"); answer 7,
+  whose own closing stays; and "Not decided here". (As it ended, the entry
+  is on that page and the decision is the record's answer 11.) This section's "one run on a runner
+  so far" and its rule's line on the second pull request. The workflow's
+  header, which says every figure behind the bar was taken on one Mac.
+- **What comes after it, in a pull request of its own** (agreed 2026-12-21),
+  none of it needed for the entry: in the report, what started a run and
+  from which ref, the stand-in caveat inside the two lines beside the bar,
+  60.0 where it prints 60, and its sentence on a p95 said of the
+  one-at-a-time p95 alone; a mode that lays runs side by side; a time of its
+  own for each turn; a turn ended early when every warming call has failed;
+  the wait held to the second; and a word on whether the self-check stays
+  in `brain-checks.yml` once SMD-5507's step times the built path. Added
+  by the author on 2026-12-21, after the bar's form was decided: n8n's
+  event log read for each workflow run's start and end, so the report
+  gives the workflow run's own time beside the whole call (the second
+  diagnostic's reducer, kept outside the repository with that diagnostic's
+  files, is where it starts). **That pull request is SMD-5639's,** and each
+  item is in the kit since then: the run's line says what started it and on
+  which ref; the two lines beside the bar say the stand-in themselves; times
+  print to a tenth; the p95's sentence is said of the one-at-a-time p95;
+  `--report` lays several files side by side; each turn has the time it
+  began; a turn whose warming calls all failed ends there; the wait is
+  counted in milliseconds; and the event log is read ("The workflow run's
+  own time", above). On the self-check, by the author's reading and not the
+  maintainer's word: it stays in `brain-checks.yml` for as long as the kit
+  and the hand-started workflow are in the tree, since it is the only thing
+  that holds the kit's arithmetic and its reading of the event log on a
+  pull request, it needs no stack, and SMD-5507's step, if it uses the kit
+  to read the workflow run, would lean on the same rows. If SMD-5507 builds
+  a reader of its own and the hand-started workflow is retired, the
+  self-check goes with the kit.
+- **Before a run is linked.** Whoever makes the runs reads the first red
+  run's log before linking it, since n8n's own log is printed there for the
+  first time. (Since SMD-5639 a run can also fail without being red, when
+  a batch's workflow runs were not read, and the workflow's "Logs on
+  failure" step prints n8n's own log then: read that one before linking it
+  too.)
+- **The bar's form (decided 2026-12-21).** After these runs and the two
+  diagnostics the maintainer decided what SMD-5507's step does: it fails
+  on the workflow run itself, from its start to its end, and reports the
+  whole round trip against 100 ms without failing on it
+  (`docs/brain-coordinator.md`, "Open questions, answered", 11). The step
+  is not built.
+- **Still the maintainer's:** whether the reported 100 ms moves for two
+  brain calls; the figure SMD-5507's step fails on, and how it is read. And
+  a look at a run's summary page, which needs a signed-in
+  browser. Nothing here waits on that look: the artifact's `report.md` is the summary's
+  text.
+
+**Beside SMD-5496's table** (`docs/brain-coordinator-measured.md`, "The round
+trip on the real path"), a runner's table from this kit differs in more than the
+machine:
+
+- four of the earlier table's eight shapes, each timed twice a run, in two
+  rounds of opposite order;
+- a new n8n every run (a new volume, its key just minted, the workflows just
+  created), where SMD-5496's stack had run many scenes;
+- the load printed is the caller's container's own: on a runner the runner's,
+  and in a rehearsal on a Mac the podman machine's, not the Mac's, which is
+  what SMD-5496's columns are headed with;
+- the runner's stack is the one `.github/ci/full-stack-up.sh` brings up for
+  the full-stack jobs; SMD-5496 and the rehearsals below used the same
+  compose file with an env file of their own (the query log on in each);
+- the hop and the caller run the stack's own server image, its health check
+  off;
+- SMD-5496 counted timings, a shape's turn in this kit's words, and this
+  kit's report counts turns too, while the brief above counts runs: an entry
+  gives both.
+
+Both took p95 by nearest rank; SMD-5496's had no interval.
+
+**The rehearsal, on a Mac, 2026-12-19.** The kit and the script as that same
+run had them, run twice at the defaults, each time on a throwaway
+stack made from nothing just before: n8n's first start, its key minted, the
+workflows created, fifty thoughts seeded, the 120 s wait. Podman's machine had
+8 CPUs and 14.5 GiB (engine 6.0.2, Compose 5.8.1; n8n 2.40.6 by digest; a stub
+model provider). No call of 9,600 timed failed. One at a time, p50 / p95 in
+milliseconds, with p95's interval:
+
+| Shape | Run 1, round 1 | Run 1, round 2 | Run 2, round 1 | Run 2, round 2 |
+|---|---|---|---|---|
+| `one` | 83.1 / 127.1 (119.2 to 141.5) | 79.3 / 111.3 (104.5 to 118.9) | 62.8 / 82.9 (77.2 to 93.3) | 55.5 / 69.0 (66.1 to 78.6) |
+| `two` | 92.7 / 131.0 (124.8 to 140.3) | 95.5 / 141.6 (134.9 to 156.7) | 60.3 / 77.3 (75.1 to 83.1) | 64.5 / 83.8 (79.6 to 96.0) |
+| `core` | 4.0 / 7.9 (7.6 to 9.7) | 3.2 / 6.5 (5.5 to 7.4) | 2.1 / 4.5 (4.1 to 6.0) | 2.0 / 2.9 (2.9 to 3.7) |
+| `hop-core` | 4.4 / 7.4 (6.6 to 8.1) | 4.1 / 7.2 (6.7 to 9.2) | 2.3 / 3.5 (3.4 to 4.6) | 2.3 / 3.5 (3.2 to 3.8) |
+
+- **These are a busy Mac's figures, not a runner's,** and say nothing of the
+  bar on one. They show the kit runs end to end on a stack just made, in 335 s
+  and 268 s from the script's start.
+- **By this page's rule** both n8n shapes were over the bar in the first run
+  and at or under it in the second, each of the eight n8n turns with its whole
+  interval on its side of the bar.
+- **The loads.** The Mac's own one-minute load average was about 18 and about
+  11 as the runs ended, read once each by the rehearsal's harness. The
+  report's load is the podman machine's: 8.0 and 3.0 as the runs began, 12.1
+  and 3.2 as they ended.
+- **The timing began** 132 s and 131 s after n8n's container started and 121 s
+  and 120 s after it was healthy. n8n took 11 s from its start to healthy in
+  each, and did not start again.
+
+**Four earlier pairs of runs the same day,** each on stacks made from
+nothing, used the kit as each review pass left it. The shapes, their order
+and the counts were this kit's; the report was not, until pass 4's, which
+differs from this one by a sentence of its footer. The pass-1 kit summarised
+raw times and kept its samples to a hundredth, so a few of its figures, in
+the table and in the bullets under it, are a tenth off what its samples
+give. In a cell, the pair's second run comes after "then".
+
+| The kit as | The Mac's load as each run ended | `one`, p95 of each turn | `two`, p95 of each turn |
+|---|---|---|---|
+| pass 4 left it | about 14, about 10 | 145.5, 114.2; then 96.4, 60.3 | 122.2, 103.1; then 94.2, 94.4 |
+| pass 3 left it | about 7, about 9 | 97.1, 53.8; then 73.1, 90.4 | 71.5, 58.9; then 98.0, 110.0 |
+| pass 2 left it | about 8, about 8 | 58.3, 55.9; then 51.4, 49.7 | 75.3, 61.9; then 61.5, 56.7 |
+| pass 1 left it | about 29, about 8 | 137.9, 258.9; then 144.8, 64.3 | 197.5, 434.9; then 133.2, 87.4 |
+
+- **The control saw the busiest machine.** `core` was 9.6 and 10.9 ms at p50
+  in the run that ended at a load of about 29, against 1.1 to 4.0 in the
+  other nine fresh runs.
+- **It did not see everything.** In the run after that one, `core` was level
+  (1.6 and 2.1) while `one` fell from 144.8 to 64.3. The cause was not found.
+- **Before the first review,** two more runs at the defaults were made, each
+  on a stack whose n8n had already served a short run: `one` was 55 to 62 ms
+  at p95 and `two` was 56 to 103. Those runs kept no samples and timed the
+  shapes in another order.
+
+`n8n-round-trip.ts --self-check` (CI) needs no stack. It holds the percentiles
+and their interval, the two workflows' and the credentials' shape, the brain
+credential against provisioning's own pin and scope rules, what the hop sends
+and hands back, what each shape dials, how an answer is judged, how a batch, a
+turn and the rounds count their calls and failures, a batch's clock and a
+turn's early end, the shapes' order in a round, how the event log is read
+and a batch's workflow runs are found or refused, the report's lines beside
+the bar and its second table, the runs side by side, and the flags' refusals
+and defaults.
+
 ## The first templates: the import runner and the act tool (SMD-2212)
 
 Since SMD-2212, `--up n8n` also loads the profile's own templates as they
@@ -8267,8 +9300,9 @@ The checks, by criterion:
 | A1–A8 | 2, resource indicators | Every token checked has one audience. A `/mcp` token is refused by the REST core, by canary `/mcp` and by the canary REST core, and a REST-core token is refused by `/mcp`. Also refused: an unknown resource; two resources at once from a client allowed both, whether by authorization code (named at the token endpoint, or granted at authorization and redeemed naming none) or by client credentials from a service linked to both tiers' REST cores (`runner-tiers`); a DCR client asking for the REST core; and a third-party client registering for client credentials (by DCR and by a metadata document), for the implicit grant (by DCR), or with `grant_types` as a string. A `backchannel_logout_uri` is refused or dropped. A request naming no scope, from an operator already signed in and consented, asked twice, and one naming an empty scope, get no code (each candidate's refusal pinned). A request that names no resource gets no token: at the authorization endpoint it is refused before any page, and a POST to that endpoint from a signed-in, consented browser gets no code either (POST is off on both: 404 on the winner, 405 on the runner-up). Every token issued for a resource with no brain scope is refused where it is presented, with `insufficient_scope`; `EXPECT` names which each candidate issues (the winner: `/mcp` and the REST core, for `openid` alone; the runner-up: `/mcp`, for `offline_access` alone). |
 | X1–X4 | 1, token exchange | Through `/mcp`, the stand-in REST core sees subject `oauth:operator`, actor `mcp`, audience `/api`. Done directly, the exchange keeps `sub`, adds `act: {sub: "mcp", act: {sub: <the subject token's client>}}` (the connector, nested since SMD-3064), narrows scope on request, and ends no later than the subject token. Ten cases are refused, each with its expected error and its own cause (a subject token of the wrong audience is `ERR_JWT_CLAIM_VALIDATION_FAILED aud`, a tampered one `ERR_JWS_SIGNATURE_VERIFICATION_FAILED`). The cases: across tiers, for another tier's target, to the GUI client, with a wrong secret, for a wider scope, a tampered, already-exchanged or REST-core subject token, an `actor_token`, and a missing token type. The exchanged token works at its own REST core only. |
 
-The winner also runs four rows of the deploy's own policy (SMD-2286), which
-are not criteria of the comparison and are not in the 32:
+The winner also runs six rows of the deploy's own policy (SMD-2286, and
+SMD-4493 for the last two), which are not criteria of the comparison and are
+not in the 32:
 
 | Row | What it checks |
 | --- | --- |
@@ -8276,6 +9310,8 @@ are not criteria of the comparison and are not in the 32:
 | P1 | A confidential client's refresh token rotates too, which the library's default would leave alone: rotation is the server's setting. |
 | P2 | `brain:read` with `brain:capture`, which no access key holds, is refused `invalid_scope` at the authorization request, before any page. |
 | P3 | The exchange refuses a narrowing to `brain:read brain:capture`. |
+| P4 | A `/mcp` token carries the claim `ob1_grant`, by which it names its grant: 43 characters of base64url, the same in a first token and a refreshed one. Another client's sign-in has another value, and so has the canary tier's token (R2's). An exchanged token carries none. A grant's id has the same shape, so the shape cannot tell the two apart: that the value is the digest of the id is held on the deploy's stack, where the id can be read (`deploy/auth/restart-check.ts --hold-grant`). |
+| P5 | Sign-ins that share a grant share its claim. A third-party client's later sign-in through a browser whose session at the authorization server is live names the first's grant, and a sign-in through another browser names another. Run for a native client, which is asked its consent at each sign-in, and for a web one, whose later sign-in is shown no page. The row holds the values, and its detail says the pages the later sign-in was shown. That a value is the grant's own, and not of the session or the client, is held with the id, as for P4. |
 
 Two rows stay manual, because they need a public origin: a claude.ai connector
 (claude.ai refuses private and CGNAT hosts), and whether Claude Code 2.1.275
@@ -8685,6 +9721,83 @@ The table's utilization is the rate over the rows `query_log` would hold for the
 **Reproduce.**
 - `--draw` rebuilds the request file from the same Linear listings and held keys. It holds board titles, so it stays out of the repo, as do the runs, the rows, the sheets and the labels.
 - `bun eval-little.ts --self-check` holds the rules on hand-known answers, in CI.
+
+## What a compaction hands the next window that has gone stale or is another session's (SMD-5185 PR 1)
+
+When a Claude Code session grows long, it replaces its context with a prose summary. The session-capture hook already writes each episode to the brain at that point (SMD-2012, SMD-2013), but nothing reads it back, so the next window starts from the summary alone. SMD-5185 asks whether the brain should restore context, and how, and it measures first. `compaction-census.ts` reads the summaries already on disk and checks what they name against records: GitHub's merge and close times for PRs, and the brain's claim history for claims. It prints counts, never a transcript's text. Its definitions were registered on SMD-5185 before any measured run, and the changes made while building were posted there before the first run too.
+
+**How it reads.**
+- **The frame:** every compaction summary in one repository's transcripts (its checkout and worktrees) written before a cut, plus the `MEMORY.md` index. Entries at or after the cut aren't read, so a census of transcripts still being written gives the same answer twice. A summary copied into a second transcript (the same uuid) counts once.
+- **A reference:** a PR the summary names (`OB1 PR N`, `PR N` or `#N` from three digits, `/pull/N`), a claim named by the first eight hex digits of exactly one claim's id, and for measure 3 a ticket some claim is on.
+- **The times:** T_o is the latest entry before the summary that names the reference (in a stricter row, the latest state query of the reference: its answer or its arguments naming it, or the session's own act on it); T_r, the restore, is the first entry after the summary, never earlier than it; T_e is the next summary, else the transcript's latest entry.
+- **The measures:**
+  1. **stale at restore:** the state at T_o differs from the state at T_r, which a restore that re-runs each reference's query would correct;
+  2. **goes stale in the window:** a change between T_r and T_e, which only a check at the moment of use corrects;
+  3. **foreign at restore:** a ticket named in the summary, or in a named PR's branch, has a claim live at T_r that the session didn't make and whose label names another worktree;
+  4. **the memory index:** an index line's PR or claim has changed since its linked file last changed (the later of its `modified:` stamp and its mtime);
+  5. **a recall proxy:** in the first 50 tool calls after T_r, Reads of a file the transcript read before the summary;
+  6. **the restore (added by SMD-5217 PR 2):** see "Measure 6" below.
+
+**Result.** The census covered 416 summaries in 79 transcripts, from 2026-09-11 to the cut at 2026-12-13T05:00Z: 922 PR references, 379 claim references, and 1,043 ticket references in the 255 summaries restored after claims began. One more summary was a copy of another in a second transcript and counted once. The PR and claim dumps were taken at 04:47:50Z, the memory copy at 04:59:45Z, and the transcripts read up to the sizes a manifest recorded at 16:54:15Z. Two runs with that manifest gave byte-identical output.
+
+| Measure | Count | Summaries with any |
+|---|---|---|
+| 1. Stale at restore, T_o from any entry naming it (as registered) | PRs 3 of 922, claims 0 of 379 | 3 of 416 (0.7%) |
+| 1, T_o from tool results naming it | PRs 7 of 903, claims 0 of 379 | 6 of 416 |
+| 1, T_o from the last state query² | PRs 40 of 742, claims 0 of 377 | 35 of 416 (8.4%) |
+| 1, state queries, not on the session's own work² | PRs 9 | 9 of 416 (2.2%) |
+| 2. Goes stale in the window | PRs 40 of 922, claims 83 of 379 | 90 of 416 (21.6%) |
+| 2, changes not on the session's own work¹ | PRs 13, claims 3 | 15 of 416 (3.6%) |
+| 3. Foreign at restore | 133 of 1,043 tickets held in another worktree; 13 held by a claim naming none | 82 of 255 (32.2%) |
+| 3, sessions in a worktree only¹ | 130 of 995 | 79 of 244 (32.4%) |
+| 3, without the worktree behind the most² | — | 75 of 255 (29.4%) |
+| 4. Memory index, as first built | 6 of the 12 lines naming a PR or claim | — |
+| 4, dated by when the file last changed² | 0 of 12 | — |
+| 4, read by hand (two readers) | 0 of 12 | — |
+| 5. Recall proxy | 745 of 1,362 Reads after a restore re-read a file read before it | 186 of 416 |
+
+¹ Added after the first run, before which neither was registered.
+² Added in review passes 1 to 5. The worktree behind the most is `dynamic-seeking-stardust`, whose seven long-lived claims on one ticket's stack were behind 22 summaries.
+
+- **Naming a reference is not observing it.** As registered, measure 1 took a reference's last mention as when the session saw its state. A summary's references were mentioned a median of 13 minutes before it (p90 10 hours), often in the session's own prose or a memory file it read. The last time the session *queried* a reference's state was a median of 2.6 hours before the summary (p90 26 hours). For a PR, a query is a `gh` read, or a `git` read by its merge-commit lines, standing alone in its command (an `echo` or `sleep` beside it aside). It credits the PRs its answer names and those in its arguments: `gh pr view 1049 --json state` answers with no number, and `gh pr merge 1049` answers nothing. A `gh pr` command with no number reads the PR of the session's branch. A failed read credits nothing: one Claude Code marks as an error, or one whose answer's first line reports a failure. The session's own act on a PR counts too, since it sees the outcome: `gh pr merge|close N` anywhere in a command, or a merge script given the PR. For a claim, a query is one of the brain's claim tools. Linear's issue tools aren't queries of a PR: a ticket's text names PRs as prose.
+- **At restore, about 1 summary in 46 names another session's PR whose state changed unseen, and at most 1 in 12 any PR.** Of the 416, 35 name a PR whose state changed after the session last queried it, on 40 references. Nine involve other sessions' work. A separate read of the transcripts found five of their references created and merged in another worktree. The other four PRs were created in no transcript in the frame, so their origin is unknown. The other 31 references are on the session's own work: a PR on its branch, one it created or changed itself, or one under its own claim. The census can't tell who changed those, since every merge here runs under the maintainer's account. But for 29 of the 31, a command of the session's named the PR between its last query and a minute after the change. Those commands read its own merge-watch log or a background job's output, ran a merge script named for the PR, or updated its memory to say merged. So the session most likely knew, through a channel no query rule can read. A restore that re-runs each reference's query (arm B) would correct all 35. 180 PR references the session never queried are left out of this row.
+- **During the window, most changes are on the session's own work.** Of the 123 changes in a window, 107 are: a PR on its branch, created or changed by it, or under its claim, or its own claim's lease. Changes on other sessions' work reach 15 summaries in 416, 1 in 28. They all come after the restore, so only a check when the item is used could catch them.
+- **Ownership is the largest exposure.** A third of the summaries restored after claims began name a ticket that another worktree holds under a live claim. Restricting to sessions working in a worktree gives about the same share (32.4%), and so does leaving out the worktree behind the most (29.4%). The census counts names, not how a summary describes them: "held by the other session" counts the same as "my next step". Whether a session then treated such a ticket as its own is SMD-5185's PR 3, a labelled sample.
+- **Measure 4, as first built, dated each file by a stamp its edits don't move.** It took the frontmatter's `modified:` in preference to the file's mtime. The six files it flagged were all edited after their PR merged, but their stamps were from before. Dated by the later of the two, it flags none. Two readers, each reading the 12 lines against the records, found all 12 stated what was true at the cut. One of them wrote some of those lines; the other wrote none. The index is kept current by the sessions that own its lines. What goes stale is each session's copy, loaded at its start or after a compaction, and that copy carries no owner.
+- **The incident, re-read.** When the session answered "what next" at about 04:20Z, PR 1049 was still open. It merged at 04:26, a race. The SMD-4446 lines were true. The error was ownership: it offered another session's held work as its own options.
+- **The recall proxy can't be read on its own.** More than half the Reads after a restore re-read a file read before it, in 45% of summaries. Some of that is detail the summary dropped. Some is the session re-checking a file before editing it, which is sound.
+
+**What this moves.** The shares rest on different bases, so each is given with its own:
+- **Ownership (arm C), the largest:** 82 of the 255 summaries restored after claims began, 32%, name another worktree's held ticket. That's 20% of all 416. Marking each restored item's owner addresses it, and so does a claim check at the moment work is recommended (SMD-5137's `claimed_neighbours`).
+- **State at restore (arm B):** 9 of all 416 (2.2%) name another session's PR whose state changed unseen, and at most 35 (8.4%) name any PR that did. Re-running each reference's state query at restore addresses it.
+
+The checks are the same queries either way, so a restore could run them for both. The maintainer decides on SMD-5185.
+
+**Caveats.**
+- **One maintainer's transcripts, one repository**, and one compactor, Claude Code's, at the versions these sessions ran.
+- **Measure 1's rows differ in what counts as observing.** The two naming rows undercount, since a mention isn't an observation. The state-query row reads a query's answer as the state when the answer was recorded. It leaves out 180 PR references the session never queried, and it misses what the session learned some other way, which the census counts apart: 29 of the 31 own-work references were named by a command near the change.
+- **Whose work, not who acted.** "Own" says whose work a PR is: its branch, its creation or change in the transcript, or the session's claim on its ticket at the observation or just before the change. It doesn't say who merged it, since every merge here runs under one account.
+- **File order is not time order** in a transcript: 213,872 entries are stamped before the one above them, and a restore's first entries before their summary. Every time the census keeps is the latest seen. A restore is never before its summary, and T_o is never after it.
+- **A claim row keeps only its last lease**, so a lapse later revived by a renewal isn't seen. GitHub keeps only a PR's current draft flag and last close, so draft and reopen aren't seen.
+- **A claim is the session's own** when its label names the session's worktree, or when the session's transcript made it (claim_work's reply). A claim the session only renewed, made in an earlier transcript under another worktree's label, reads as another's. Labels are read in the shapes they take (`worktree X`, a `.claude/worktrees/X` path, `tool@host X …`, `(X)`); 58 of the 399 claims name no worktree at all, a branch or the agent runner alone, and such a claim live on a named ticket is counted apart.
+- **The dumps were taken at about 04:48Z and the cut is 05:00Z**, so a change in those 12 minutes is missed. The last summary was at 04:44Z.
+- **A session can write entries stamped before the cut after it.** A rerun on the same transcripts the same afternoon moved three references, so the cited run reads each transcript only up to a manifest's sizes (`--manifest`). The memory copy was taken 12 minutes after the dumps, and three of its files were edited in between; the census reports them as dated after `--now`, and no line was flagged.
+
+**Reproduce.**
+- **The inputs stay out of the repo,** taken together, with the time noted:
+  - **the transcripts,** read where Claude Code keeps them;
+  - **the PRs:** `gh pr list --state all --limit 2000 --json number,state,createdAt,mergedAt,closedAt,headRefName > prs.json`;
+  - **the claims, ended ones included:** `list_claims` with `include_ended`, every page walked by passing its `cursor` as `after` and saved as one JSON array, or REST's `GET /v1/claims` the same way, or a read of `work_claims`' rows. `db/claim-report.ts`'s header gives each form. The census warns when no claim in the dump has been released, a dump taken without `include_ended`;
+  - **the memory directory, copied keeping its file times:** `cp -Rp`. Measure 4 dates each file by its times, and a plain copy dates every file at the copy, which reads nothing as stale; the census reports linked files dated after `--now`.
+- **The run:** `bun compaction-census.ts --transcripts ~/.claude/projects --projects <the checkout's project directory name> --prs prs.json --claims claims.json --memory memory/MEMORY.md --manifest manifest.json --before <cut> --now <when the inputs were taken> [--json]`. Without `manifest.json`, the first run writes it from the transcripts' sizes then; every run with it reads the same. The run cited here used `--projects -Users-<you>-Projects-OB1 --before 2026-12-13T05:00:00Z --now 2026-12-13T04:48:00Z`, on dumps taken at 04:47:50Z, a memory copy taken at 04:59:45Z, and a manifest taken at 16:54:15Z.
+- **Not printed by the census:** the hand reads of the memory index, and the provenance check of the 9 stale references on other sessions' work (which worktree's transcripts created and merged each PR). Both read private transcripts or memory, by separate scripts kept with the inputs.
+- `bun compaction-census.ts --self-check` holds the rules on hand-known answers, in CI.
+
+**Measure 6: the restore (SMD-5217 PR 2).** SMD-5217 built what this census pointed to. After each compaction, the session hook's restore prints into the next window whose each named ticket is and where each named PR stands (`recipes/session-capture-hook/`, "The Restore After a Compaction"). Its first Verify item asks the census, rerun on transcripts written since, whether the restore did that. Measure 6 answers it:
+- **What it reads:** the summaries written at or after `--restores-since`, the hook's install. For each, it reads the restore's text: the SessionStart hook's `attachment` entry a few lines after the summary, opened by `[session-capture restore]`, stamped at or after the summary. A summary with no restore after it is counted apart, three ways: the restore hook did not run after it (its session had not reloaded its hooks), it ran and printed no restore (it found nothing to say, or failed), or its output is stamped before the summary. The hook is known by its command (`--restore`) or by its header: another SessionStart hook run on compact is not it. A summary read in two transcripts is counted once, as the copy with its restore after it.
+- **Foreign tickets:** of measure 3's foreign tickets, it counts those the restore lists under "Live claims another worktree or holder has" (marked). It counts apart those listed in another group; those the summary reaches only through named PRs' branches when the restore listed none of those PRs (it reads the branch of each PR it looks up and gh answers, the six latest named); those missing where that group, the brain's live list, a "No … claim on: …" line or the text was cut (a text cut can drop the line saying the live list was cut); and those missing from a restore with no claim line at all, whose brain it could not read (its log says why).
+- **Stale PRs:** of measure 1's PRs stale at restore (T_o from any entry naming it), it counts those the restore gives with their state at T_r, those given another state, and those not listed. It reads the session's own repository's lines only, a bare `PR N`: a line naming another repository is another PR. The restore looks up six PRs at most.
+- **The run:** add `--restores-since <the hook's install, ISO>` to the run above. A first run on 2026-12-16, a few hours after the install, found 3 summaries since it, all restored: 1 foreign ticket, marked, and no stale PR. That is too few to read; the Verify waits for days of compactions.
 
 ## Related
 

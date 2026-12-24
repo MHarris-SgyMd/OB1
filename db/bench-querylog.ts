@@ -34,6 +34,7 @@
 
 import { SQL } from "bun";
 import { requireDatabaseUrl, resetSchema } from "./test-support.ts";
+import { change, fmtMs, median } from "./bench-common.ts";
 import { commandLine } from "./cli.ts";
 import { openSql } from "./connect.ts";
 
@@ -77,8 +78,8 @@ const SPREAD_DAYS = KEEP_DAYS / (1 - DELETE_FRACTION);
 
 // The numeric knobs guard their own edges, as DELETE_FRACTION does: an unset value
 // takes the default, but a supplied 0, negative, fractional or non-numeric one would
-// otherwise slip through to a divide-by-zero (perRowUs, awaitedMs), an undefined
-// median (REPEATS=0 leaves the sample array empty), a generate_series(1, NaN) SQL
+// otherwise slip through to a divide-by-zero (perRowUs, awaitedMs), a median of
+// no samples (REPEATS=0 leaves the sample array empty), a generate_series(1, NaN) SQL
 // error, or an empty SCALES that prints a "flips at every scale" conclusion drawn
 // from zero rows. Fail fast instead.
 for (const [name, val] of [
@@ -191,8 +192,7 @@ async function timePrune(c: SQL, cutoff: Date): Promise<Timing> {
       await c`ROLLBACK`;
     }
   }
-  runs.sort((a, b) => a - b);
-  return { ms: runs[Math.floor(runs.length / 2)], plan, rows };
+  return { ms: median(runs), plan, rows };
 }
 
 /**
@@ -214,8 +214,7 @@ async function medianBatchMs(c: SQL, n: number): Promise<number> {
               FROM generate_series(1, ${n}) AS g`;
     if (i > 0) runs.push(performance.now() - t);
   }
-  runs.sort((a, b) => a - b);
-  return runs[Math.floor(runs.length / 2)];
+  return median(runs);
 }
 
 /**
@@ -234,12 +233,7 @@ async function medianAwaitedMs(c: SQL, n: number): Promise<number> {
             VALUES ('search', 'search_thoughts', ${"q" + i}, gen_random_uuid(), 'canary', 'hybrid')`;
     if (i > 0) runs.push(performance.now() - t);
   }
-  runs.sort((a, b) => a - b);
-  return runs[Math.floor(runs.length / 2)];
-}
-
-function fmtMs(ms: number): string {
-  return ms < 10 ? `${ms.toFixed(2)} ms` : `${ms.toFixed(0)} ms`;
+  return median(runs);
 }
 
 /**
@@ -255,15 +249,6 @@ function perRowUs(withMs: number, withoutMs: number, n: number): string {
   const us = ((withMs - withoutMs) * 1000) / n;
   if (us < 0.5) return "negligible (< 0.5 µs, at/below measurement noise)";
   return `+${us.toFixed(2)} µs`;
-}
-
-/** before/after as a ratio, with a ±5% dead band (noise at these durations). */
-function change(before: number, after: number): string {
-  if (!Number.isFinite(before) || !Number.isFinite(after) || after <= 0 || before <= 0) return "n/a";
-  const r = before / after;
-  if (r >= 1.05) return `${r.toFixed(1)}x faster`;
-  if (r <= 0.95) return `${(1 / r).toFixed(1)}x slower`;
-  return "no change";
 }
 
 // ── Run ────────────────────────────────────────────────────────────────────────

@@ -57,8 +57,9 @@
  * 010, rather than a server that refuses to start.
  */
 
-import type { Principal } from "./auth.ts";
+import { isClientScope, type Principal } from "./auth.ts";
 import type { AgentResolution, ThoughtStore } from "./store.ts";
+import { sqlState } from "./sqlstate.ts";
 
 /**
  * How long a successful resolution is reused, in milliseconds.
@@ -168,7 +169,8 @@ function cacheKey(keyHash: string, label: string): string {
 
 /**
  * The scope resolve_agent records for a key: the one it presents, except a
- * forwarder's (SMD-2284), which is sent as none and recorded NULL. 049's CHECK
+ * service's — a forwarder's (SMD-2284), a run key's or a coordinate key's
+ * (SMD-5499) — which is sent as none and recorded NULL. 049's CHECK
  * names read, write and capture, and a migration widening it cannot help:
  * `migrate.ts --reapply` runs 049 again, whose ADD CONSTRAINT would then fail
  * on a `forward` row. NULL passes the CHECK, so a forwarder — resolved by the
@@ -183,7 +185,7 @@ export function recordedScope(principal: Principal): string | undefined {
   // its tokens holds, so recording each token's would rewrite the row on every change of scope, a write per request
   // between two sign-ins of one client, and the column would show churn, not a privilege change. Recorded NULL, as a
   // forwarder's is.
-  return principal.scope === "forward" || principal.name.startsWith("oauth:") ? undefined : principal.scope;
+  return !isClientScope(principal.scope) || principal.name.startsWith("oauth:") ? undefined : principal.scope;
 }
 
 export class AgentResolver {
@@ -330,6 +332,26 @@ export class AgentResolver {
   }
 
   /**
+   * Which of these digests the registry has revoked, read fresh and past the
+   * cache (SMD-4493): the answer for callers who are not calling, which
+   * `resolve` cannot be asked of, since its lookup registers and stamps whom
+   * it is asked of. A digest read as revoked loses what the cache holds for
+   * it, so its key's next request is looked up and refused then, not when the
+   * cached answer runs out; but a lookup of it already in flight caches its
+   * earlier answer again, and the read records no revocation, so a registry
+   * gone by that next request serves the key by name as it serves any. Throws
+   * where the registry cannot be read: that is no answer, and nothing here
+   * turns it into one.
+   */
+  async revoked(store: Promise<ThoughtStore>, keyHashes: readonly string[]): Promise<string[]> {
+    const revoked = await (await store).revokedKeys(keyHashes);
+    for (const keyHash of revoked) {
+      for (const key of this.cache.keys()) if (key.startsWith(`${keyHash} `)) this.cache.delete(key);
+    }
+    return revoked;
+  }
+
+  /**
    * The revocations the registry has answered, by digest — a rename keeps the
    * digest, and the revocation with it. Kept apart from the cache and whatever
    * its TTL (0 included), read only when a lookup fails, and cleared by the
@@ -372,11 +394,6 @@ export class AgentResolver {
 function retryable(e: unknown): boolean {
   const state = sqlState(e);
   return state === "55P03" || state === "57014" || state === "40P01" || state === "40001";
-}
-
-/** A failed lookup's SQLSTATE, from `errno` (Bun's SQL), or "". */
-function sqlState(e: unknown): string {
-  return String((e as { errno?: unknown })?.errno ?? "");
 }
 
 /**

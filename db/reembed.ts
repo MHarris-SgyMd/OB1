@@ -146,7 +146,7 @@
  * for), a raw INSERT, a capture from an older server — and counts as not at any
  * model; so does a row with no vector, whatever its label says. Under the
  * model's own key (`reembed:<model>@<dim>`, the default; poolModelFor in
- * config.mjs is the rule, shared with preflight) the pool is built from that
+ * pass-keys.mjs is the rule, shared with preflight) the pool is built from that
  * fact rather than from every thought: enqueue_thoughts is given the ids
  * not at the target, so a thought already at it with no row under the key is
  * finished and is never re-embedded "harmlessly" (one provider call each), and
@@ -216,8 +216,8 @@
  *
  * ── What preflight sees ─────────────────────────────────────────────────────
  * A pass is UNFINISHED while any row under its key is pending, still leased or
- * failed — the rule is passUnfinished() in config.mjs, shared with
- * server-portable/preflight.ts, which reads the claim table on every start and
+ * failed — the rule is passUnfinished() in pass-keys.mjs, shared with
+ * preflight/schema/passes.ts, which reads the claim table on every start and
  * warns, in the counts printed here (formatPassCounts, the other shared
  * definition), for every unfinished key that starts with `reembed:`. The
  * record of the pass is the claim table and nothing else: no marker to clear,
@@ -329,7 +329,7 @@
  * until the second signal. The lease has nothing to do with that bound since
  * migration 031 (SMD-1023): while a worker holds rows it renews every lease it
  * holds on a heartbeat — `renew_claims`, every --heartbeat seconds; db/lease.ts
- * is the one implementation the three consumers share — so the lease has to
+ * is the one implementation the four claim passes share — so the lease has to
  * outlast a missed beat, not the batch, and --ttl means one thing: how long a
  * dead worker's rows stay out of the pool. A --ttl under two heartbeats is
  * refused (a run or --dry-run; --status never claims and answers regardless)
@@ -353,7 +353,7 @@
  * claim row by hand. --accept-failed <thought-id…> is the operator's way to
  * say "I know": the row becomes succeeded with the caveat
  * `kept the vector it had; accepted by the operator: <the failure>`
- * (ACCEPTED_CAVEAT_PREFIX in config.mjs, the one spelling both tools read) —
+ * (ACCEPTED_CAVEAT_PREFIX in pass-keys.mjs, the one spelling both tools read) —
  * SMD-1021's rule unchanged: a succeeded row's last_error is what the worker
  * could not do, here what the operator has accepted it will not do. The row's
  * timestamps are left as the FAILURE's, and the bound below is measured from
@@ -417,7 +417,7 @@
  * the row returns to the pool as any moved row does (a metadata-only edit
  * reopens it too: one evidence rule, not two). Preflight counts an acceptance
  * only under the OWN key of the model it judges against, the recorded one
- * (config.mjs's ACCEPTED_BY_MODEL_SQL says why not a backfill key of that
+ * (pass-keys.mjs's ACCEPTED_BY_MODEL_SQL says why not a backfill key of that
  * model): an acceptance under B's key says "stays where it is while the
  * corpus moves to B", and after a move to C it says nothing — C's own pass has
  * no row for the thought, pools it, and it is accepted under C's key or not.
@@ -465,44 +465,64 @@
  * do. --accept-failed is refused from a shell whose model is not the recorded
  * one: the failed rows under this shell's key are a pass that has not recorded
  * itself — run it with --switch-model, and accept what it leaves.
+ *
+ * ── Where the code is (SMD-4313) ────────────────────────────────────────────
+ * db/reembed-status.ts holds the pool's rules, the counts and lists the run
+ * shares with --status, and the operator's verbs (--retire, --accept-failed,
+ * --status and --dry-run). They are top-level functions. Each one that reads
+ * the run takes its StatusContext, which reembedWith builds once the key's
+ * target and the record are read; the pool's rules take only a connection, a
+ * target and whether the key is a backfill. This file keeps the options, the
+ * backlog the sleep scheduler reads, the start, the run and the CLI.
  */
 
 import type { SQL } from "bun";
-import { hostname } from "node:os";
-import { randomUUID } from "node:crypto";
+import { embeddingConfigWarnings, embeddingContract, validateEmbeddingConfig } from "./config.mjs";
 import {
-  ACCEPTED_BY_MODEL_SQL,
   REAPPLY_COMMAND,
-  REQUEUE_SET_SQL,
-  ACCEPTED_CAVEAT_PREFIX,
-  CORPUS_BY_MODEL_SQL,
-  embeddingConfigWarnings,
-  embeddingContract,
-  formatPassCounts,
-  parseReembedKey,
-  type PassCounts,
-  passUnfinished,
-  poolModelFor,
-  REEMBED_KEY_PREFIX,
-  reembedKey,
-  summariseCorpusByModel,
   UPDATE_THOUGHT_SIGNATURE,
   UPDATE_THOUGHT_SIGNATURE_9,
   UPDATE_THOUGHT_SIGNATURE_10,
-  validateEmbeddingConfig,
-} from "./config.mjs";
+} from "./plan-config.mjs";
+import {
+  parseReembedKey,
+  poolModelFor,
+  REEMBED_KEY_PREFIX,
+  reembedKey,
+} from "./pass-keys.mjs";
 import { createEmbedder, isRedirect, PROVIDER_ERROR_CHARS, ProviderError, providerDown, resolveEmbedConfig, shownBase, type EmbedEnv } from "../server-portable/embed.ts";
 import { installBackgroundSlots } from "../server-portable/slots.ts";
 import { localKnob, mayLeaveBox, ROW_UNITS, type EgressSubject } from "../server-portable/egress.ts";
 import { ALONE_OUTAGES, blanketGate, databaseUnavailable, egressDescription, egressRefusal, fault, followClassify, isOut, modelMissing, probedFault, ProviderOutage, throughOutage, Unreturned, waitAtStart, waitForDatabase, waitOutProvider, type Probe, type StartRefusal, type StartResult } from "./worker-bootstrap.ts";
-import { endOnRefusal, passStamper, stampKey, type PassStamper } from "./pass-stamp.ts";
+import { passStamper, stampKey, type PassStamper } from "./pass-stamp.ts";
 import { heartbeatKeyCarried, shellWord } from "../server-portable/brain-info.ts";
-import { actorPayload, UUID_RE } from "../server-portable/store.ts";
+import { actorPayload } from "../server-portable/store.ts";
 import { chunkRecipe } from "../server-portable/lineage.ts";
 import { asPass, withCallWaits } from "../server-portable/model-call.ts";
-import { DEFAULT_TTL_S, describeHolder, heartbeatFor, leaseHolders, leaseRefusal, MAX_BATCH, MAX_WORKERS, reportLost, sleepUnless, startHeartbeat, stopOnSignals, STOPPED_EARLY, admitted, AbortedInHand, inHandCalls, callWaitsFor, setBack, setFront, type Admit, type InHandAbort, type PassStop } from "./lease.ts";
-import { blankProblem, commandLine, consoleWriter, flagList, numberIn, numberProblem, type Writer } from "./cli.ts";
-import { closeThenExit, databaseUrl, databaseUrlProblem, NO_DATABASE_URL, openSql, type SessionSettings } from "./connect.ts";
+import { DEFAULT_TTL_S, heartbeatFor, leaseRefusal, MAX_BATCH, MAX_WORKERS, sleepUnless, stopOnSignals, STOPPED_EARLY, admitted, inHandCalls, callWaitsFor, type Admit, type InHandAbort, type PassStop } from "./lease.ts";
+import { commandLine, numberIn, optionReader, type Writer } from "./cli.ts";
+import { claimWorker, passRun, setBackAborted, type ReleaseHost } from "./claim-loop.ts";
+import { closeThenExit, databaseUrl, openSql, type SessionSettings } from "./connect.ts";
+import {
+  acceptFailed,
+  counts,
+  failuresAndHint,
+  judgedAsPreflight,
+  poolRules,
+  printCorpusByModel,
+  printCounts,
+  printDuplicateGroups,
+  printFallbacks,
+  printPreflightNote,
+  printStatus,
+  requeue,
+  retire,
+  staleUnderThisJob,
+  stoppedBefore,
+  unlabelledPooled,
+  withCaveat,
+  type StatusContext,
+} from "./reembed-status.ts";
 
 /**
  * Every argument accounted for (db/cli.ts): an id after another flag, a flag
@@ -599,6 +619,14 @@ export interface ReembedOptions {
    */
   stamper?: PassStamper | null;
   /**
+   * The sleep scheduler's alone (SMD-4254): a follower's wait on an outage that made a thought a suspect
+   * (ProviderOutage's byThought) probes the provider every this many ms from the wait's start, no doubling and nothing
+   * carried from the last wait (waitOutProvider's fixedProbeMs) — the scheduler leaves such a wait running within a
+   * bound a wait and a cap a period, which the doubling schedule carried across an isolation's waits passed. A positive
+   * number of ms, which db/sleep.ts checks; left out — a follower run by hand — every outage keeps its schedule.
+   */
+  thoughtProbeMs?: number;
+  /**
    * A follower's start alone, as extract-entities.ts's (SMD-2752): the
    * banner, the egress gate, the tables, the recorded model and the
    * provider's probe — then 0, before the pass's first write (the record, a
@@ -626,93 +654,6 @@ export interface ReembedOptions {
    * gated. Unused by --status and --dry-run.
    */
   admit?: Admit;
-}
-
-/**
- * The pool's rules over the thoughts and one job's claim rows — what is not at
- * the key's target, what a pool is built from, the data rule and the
- * operator's standing acceptances — run()'s, and reembedBacklog's for the
- * sleep scheduler (SMD-2679 PR 4b), so the two read one definition. `target`
- * is the key's model; `backfill`, a key that names none.
- */
-function poolRules(sql: SQL, target: string, backfill: boolean) {
-  /**
-   * "Not at the target": the row has no vector, or its label differs from the
-   * target, NULL (unknown) included — see "The row says which model it is at"
-   * in the header. One definition for the pool, the data rule and the counts.
-   */
-  const notAtTarget = () => sql`(embedding IS NULL OR embedding_model IS DISTINCT FROM ${target})`;
-  /** What the pool is built from: every thought for a backfill, the rows not at the target otherwise. */
-  const poolable = () => (backfill ? sql`true` : notAtTarget());
-
-  /**
-   * The data rule — a succeeded row under this job whose thought is not at the
-   * target. Returned to the pool on every run: the row says done, the thought
-   * says otherwise. Failed rows are left to --retry-failed. A row succeeded with
-   * a caveat is at the target unless its thought has since moved, in which case
-   * this rule takes it and --retry-fallbacks has nothing left to return — the
-   * run requeues in that order, and --dry-run counts the caveats it would still
-   * find (caveatsAtTarget) rather than every caveat.
-   */
-  /**
-   * Under a backfill key an UNLABELLED thought is left to its finished row: 021
-   * could label nothing from a key naming no model, so after upgrading every
-   * such row is NULL, and treating NULL as "moved" there would return the whole
-   * corpus on the first run (third review pass). A backfill's reason is not the
-   * model; only a label that names another model, or no vector, says its
-   * finished row is wrong. Under the model's own key NULL is not at the target —
-   * 021 labelled what it had evidence for, and what is left has none.
-   */
-  const doneButNotAtTarget = () =>
-    // An ACCEPTED row is left, under either key shape, by the same bound: the
-    // operator's word holds while nothing has written the thought since the
-    // failed attempt read it (updated_at <= claimed_at; finished_at for a row
-    // never claimed); an edit is a new question — "Saying I know".
-    sql`status = 'succeeded' AND EXISTS (
-          SELECT 1 FROM thoughts x WHERE x.id = thought_id
-            AND NOT ((${accepted()}) AND ${standingBound()})
-            AND ${backfill
-              ? // The trust is bounded by 021's own evidence rule: a finished row
-                // vouches for an unlabelled thought only while nothing has written
-                // the row since — a NULL beside a row written since is a later
-                // foreign write, not a pre-021 pass (fifth review pass).
-                sql`(x.embedding IS NULL
-                     OR (x.embedding_model IS NOT NULL AND x.embedding_model <> ${target})
-                     OR (x.embedding_model IS NULL AND x.updated_at > finished_at))`
-              : // notAtTarget()'s columns are unqualified, and name x's here: the
-                // claim row has none of them.
-                notAtTarget()})`;
-  /**
-   * An accepted row — see "Saying I know": a succeeded row whose caveat is the
-   * operator's. Recognised by the prefix config.mjs spells once for both tools.
-   */
-  const accepted = () => sql`status = 'succeeded' AND last_error IS NOT NULL AND starts_with(last_error, ${ACCEPTED_CAVEAT_PREFIX})`;
-  /**
-   * The bound an acceptance stands within: the thought `x` written no later than
-   * the claim row's attempt read it. Named for a thought aliased x beside an
-   * unaliased claim row, which is how every reader here joins the two; config.mjs
-   * spells it once more for preflight and the corpus query, where the aliases
-   * differ. See "Saying I know".
-   */
-  const standingBound = () => sql`COALESCE(x.updated_at, x.created_at) <= COALESCE(claimed_at, finished_at, '-infinity'::timestamptz)`;
-  /**
-   * …and STANDING: nothing has written the thought since the failed attempt
-   * read it — claimed_at, not the release's finished_at, which an edit during a
-   * slow refusal would have hidden behind (second review pass); a hand-written
-   * row with neither timestamp is never standing rather than NULL, which no
-   * reader would have counted and the data rule would never have returned
-   * (third review pass). The counts use
-   * this form, so they cannot call a row accepted that the data rule and
-   * preflight no longer treat as such (first review pass).
-   * `last_error IS NOT NULL` above is not decoration: starts_with(NULL, …) is
-   * NULL, and a NOT around it inside the data rule turned every ordinary
-   * succeeded row's predicate NULL — false — for a row whose thought moved
-   * before its claim was released (first review pass).
-   */
-  const standingAcceptance = () =>
-    sql`${accepted()} AND EXISTS (SELECT 1 FROM thoughts x WHERE x.id = thought_id AND ${standingBound()})`;
-
-  return { notAtTarget, poolable, doneButNotAtTarget, accepted, standingBound, standingAcceptance };
 }
 
 /**
@@ -749,18 +690,9 @@ export async function reembedBacklog(sql: SQL, job: string, mine?: { prefix: str
   return { pending: Number(counts.pending), claimed: Number(counts.claimed), unpooled: Number(counts.unpooled) + Number(counts.moved), failed: Number(counts.failed), unlabelled: Number(counts.unlabelled) };
 }
 
-/** What run() says when a caller's signal stopped --retire or --accept-failed before its write: neither has a pass. */
-const stoppedBefore = (flag: string): string => `\n  stopped before ${flag} wrote anything: the caller's signal was aborted`;
-
-/** An option held to its flag's rule, in the scanner's words and with its flag list, or the CLI's default when absent. */
-function readOption(flag: string, v: number | null | undefined, absent: number, rule: { min: number; max?: number } = { min: 1 }): number | string {
-  if (v == null) return absent;
-  const problem = numberProblem(flag, v, rule);
-  return problem === null ? v : `${problem}\n${flagList(FLAGS, HINTS)}`;
-}
-
 /** The run's numbers read first, or the refusal of the first that breaks its flag's rule, in the CLI's order. */
 function numbers(opts: ReembedOptions): { workers: number; batch: number; follow: number } | string {
+  const readOption = optionReader(FLAGS, HINTS);
   const workers = readOption("--workers", opts.workers, 2, { min: 1, max: MAX_WORKERS });
   if (typeof workers === "string") return workers;
   // One thought a claim under the admit gate (SMD-3379 PR 1b), else the CLI's eight.
@@ -779,6 +711,7 @@ function numbers(opts: ReembedOptions): { workers: number; batch: number; follow
  * ints.
  */
 function leaseNumbers(opts: ReembedOptions): { ttl: number; heartbeat: number } | string {
+  const readOption = optionReader(FLAGS, HINTS);
   const ttl = readOption("--ttl", opts.ttl, DEFAULT_TTL_S);
   if (typeof ttl === "string") return ttl;
   const heartbeat = readOption("--heartbeat", opts.heartbeat, heartbeatFor(ttl));
@@ -825,80 +758,32 @@ export async function run(opts: ReembedOptions): Promise<number> {
   return asPass("reembed", () => runPass(opts));
 }
 
-/** run's body, inside its pass's label. */
+/** run's body, inside its pass's label: the start every claim pass makes (claim-loop.ts's passRun), then the pass. */
 async function runPass(opts: ReembedOptions): Promise<number> {
-  const { out, err } = opts.writer ?? consoleWriter;
-  /** A refusal of the options themselves: said, reported as the start's `usage`, 2 (extract-entities.ts's). */
-  const usage = (line: string): number => {
-    err(line);
-    opts.onStart?.({ ok: false, refused: "usage" });
-    return 2;
-  };
-  // A blank value where the CLI's scanner refuses one — `--job ""` reaches no
-  // run — first, in its words and with its flag list (review pass 1: run()
-  // pooled under the key ''; db/cli.ts's blankProblem since SMD-2425).
-  const blank = blankProblem(FLAGS, { job: opts.job, retire: opts.retire, "accept-failed": opts.acceptFailed });
-  if (blank !== null) return usage(`${blank}\n${flagList(FLAGS, HINTS)}`);
-  // databaseUrl's two refusals without its exit, then the numbers and the
-  // modes' rule. A URL beside a caller's client is held to the rule too.
-  const noUrl = opts.url == null || opts.url.trim() === "";
-  const urlProblem = noUrl ? (opts.sql == null ? NO_DATABASE_URL : null) : databaseUrlProblem(opts.url as string);
-  if (urlProblem !== null) return usage(urlProblem);
-  const settled = numbers(opts);
-  if (typeof settled === "string") return usage(settled);
-  const mode = modeProblem(opts);
-  if (mode !== null) return usage(mode);
-  // The check is a follower's start, its probe included; beside --status or
-  // --dry-run the probe is skipped, and a start reported through would be none.
-  if (opts.check && (!settled.follow || opts.status === true || opts.dryRun === true)) return usage("reembed.ts: check is a follower's start — pass follow beside it, and no --status or --dry-run.");
-  if (opts.sql != null && opts.session != null) return usage("reembed.ts applies session settings to a client of its own: pass url without sql, or no session.");
-  if (opts.sql != null) {
-    // A reserved connection or a transaction's handle reports its pool's max
-    // but is one connection, and a transaction keeps the run's claims from the
-    // other workers — and a rollback from the database.
-    const handle = opts.sql as { release?: unknown; savepoint?: unknown };
-    if (typeof handle.release === "function" || typeof handle.savepoint === "function") {
-      return usage("reembed.ts needs a pool, not a reserved connection or a transaction's handle: either is one connection whatever max it reports, and a transaction's claims are no other worker's until it commits. Pass the client itself, or a URL.");
-    }
-    // One connection per worker and one spare: the heartbeat (db/lease.ts)
-    // beats through the pool, and a worker parked on a lock or a long statement
-    // holds its own connection, so the spare is what keeps every worker's
-    // leases alive then. Tightening this to the workers would recreate the
-    // lapse 031 removed. Bun's default pool is ten.
-    const max = Number((opts.sql as { options?: { max?: number } }).options?.max ?? 10);
-    if (max < settled.workers + 1) {
-      return usage(`reembed.ts needs a client of at least ${settled.workers + 1} connections for ${settled.workers} worker(s): one each and a spare the heartbeat beats through (db/lease.ts). Pass a client opened with a larger max option, or a URL.`);
-    }
-  }
-  // A signal aborted before the call: nothing opened, nothing written.
-  // --status and --dry-run only read, and read on; --retire and
-  // --accept-failed write, and stop as a run does.
-  if (opts.signal?.aborted && opts.status !== true && opts.dryRun !== true) {
-    err(opts.retire != null ? stoppedBefore("--retire") : opts.acceptFailed != null ? stoppedBefore("--accept-failed") : STOPPED_EARLY);
-    return 130;
-  }
-  const sql = opts.sql ?? openSql(opts.url as string, { max: settled.workers + 1, session: opts.session ?? undefined });
-  // Aborted when the run returns, taking its listener off the caller's signal.
-  const detach = new AbortController();
-  // The start's refusal, as onStart hears it: a follower of its own ends its
-  // row on it, the kind named, so preflight gives the remedy and the compose
-  // service's supervisor holds it (extract-entities.ts's, SMD-3214). Not the
-  // check, nor a pass the sleep scheduler drives, whose row is the scheduler's.
-  let refusedAt: StartRefusal | null = null;
-  const heard: ReembedOptions = { ...opts, onStart: (r) => { if (!r.ok) refusedAt = r.refused; opts.onStart?.(r); } };
-  try {
-    const code = await reembedWith(sql, heard, settled, out, err, detach.signal);
-    if (code === 2 && refusedAt !== null && settled.follow && opts.stamper === undefined && !opts.check && !opts.status && !opts.dryRun) {
+  return passRun(opts, {
+    script: "reembed.ts",
+    worker: "reembed",
+    flags: FLAGS,
+    hints: HINTS,
+    // A blank --job, --retire or --accept-failed is refused (review pass 1: run() pooled under the key '').
+    blank: { job: opts.job, retire: opts.retire, "accept-failed": opts.acceptFailed },
+    numbers: () => numbers(opts),
+    // The modes' rule, then check's: a follower's start, its probe included;
+    // beside --status or --dry-run the probe is skipped, and a start reported
+    // through would be none.
+    refusal: (settled) => modeProblem(opts) ?? (opts.check && (!settled.follow || opts.status === true || opts.dryRun === true) ? "reembed.ts: check is a follower's start — pass follow beside it, and no --status or --dry-run." : null),
+    // --status and --dry-run only read, and read on; --retire and
+    // --accept-failed write, and stop as a run does.
+    writes: () => opts.status !== true && opts.dryRun !== true,
+    // Re-embed resolves no worker key: a client alone is enough.
+    workerKey: false,
+    stopped: () => (opts.retire != null ? stoppedBefore("--retire") : opts.acceptFailed != null ? stoppedBefore("--accept-failed") : STOPPED_EARLY),
+    refusedJob: () => {
       const { model, dim } = embeddingContract(opts.env ?? process.env);
-      const job = opts.job ?? reembedKey(model, dim);
-      await endOnRefusal({ sql, worker: "reembed", job, intervalS: settled.follow, kind: refusedAt, onError: (e) => err(`  heartbeat ${stampKey("reembed", job)} not ended on the refusal: ${e.message.split("\n")[0]}`) });
-    }
-    return code;
-  } finally {
-    detach.abort();
-    // A failing close must not mask the run's own error.
-    if (opts.sql == null) await sql.close().catch(() => {});
-  }
+      return opts.job ?? reembedKey(model, dim);
+    },
+    body: (sql, heard, settled, out, err, signal) => reembedWith(sql, heard, settled, out, err, signal),
+  });
 }
 
 /** The run once its options are settled: the script's body as it was, printing through the Writer and returning where it exited. */
@@ -1033,7 +918,7 @@ async function reembedWith(sql: SQL, opts: ReembedOptions, settled: { workers: n
 
   // The lease is renewed on a heartbeat while the worker holds rows — see the
   // header — so it has to outlast a missed beat, not the batch; db/lease.ts
-  // holds the rule the three consumers share (leaseNumbers, above).
+  // holds the rule the four claim passes share (leaseNumbers, above).
   const lease = leaseNumbers(opts);
   if (typeof lease === "string") return refused("usage", lease);
   const { ttl: TTL, heartbeat: HEARTBEAT } = lease;
@@ -1202,27 +1087,10 @@ async function reembedWith(sql: SQL, opts: ReembedOptions, settled: { workers: n
   // ── Where the pass stands ───────────────────────────────────────────────────
 
   /**
-   * The caveat rule as a predicate — see "The head window, recorded" in the
-   * header. One definition for the count, the list and --retry-fallbacks, so the
-   * three cannot disagree about which rows carry a caveat.
-   */
-  const withCaveat = () => sql`status = 'succeeded' AND last_error IS NOT NULL`;
-
-  /**
-   * The rows a model change returns to the pool — see "Changing model" in the
-   * header: every terminal row, and every lease expired with no live holder,
-   * under this job. One definition for --dry-run's count and the run's UPDATE.
-   */
-  const staleUnderThisJob = () =>
-    BACKFILL
-      ? sql`status IN ('succeeded', 'failed') OR (status = 'claimed' AND ttl_expires_at < now())`
-      : sql`status = 'failed' OR (status = 'claimed' AND ttl_expires_at < now())`;
-
-  /**
    * How this key pools — see "The row says which model it is at" in the header.
-   * poolModelFor (config.mjs, shared with preflight) names the model a model's
-   * own key pools against and null for a backfill key, which pools every
-   * thought. The target the rows are judged against is the KEY's model where it
+   * poolModelFor (pass-keys.mjs, shared with preflight) names the model a
+   * model's own key pools against and null for a backfill key, which pools
+   * every thought. The target the rows are judged against is the KEY's model where it
    * names one — for a run that is the configured model, since a --job naming
    * another model is refused; --status answers for any key, and counts as
    * preflight does for it — and this shell's model otherwise.
@@ -1235,518 +1103,33 @@ async function reembedWith(sql: SQL, opts: ReembedOptions, settled: { workers: n
   // otherwise. A run under a foreign key is refused above.
   const TARGET = parseReembedKey(JOB)?.model ?? embedConfig.embeddingModel;
 
-  /** The pool's rules over the thoughts and this job's claim rows (poolRules, above run()). */
-  const { notAtTarget, poolable, doneButNotAtTarget, accepted, standingBound, standingAcceptance } = poolRules(sql, TARGET, BACKFILL);
-  const caveatsAtTarget = () => sql`${withCaveat()} AND NOT (${doneButNotAtTarget()})`;
+  /** The pool's rules over the thoughts and this job's claim rows (poolRules, db/reembed-status.ts). */
+  const rules = poolRules(sql, TARGET, BACKFILL);
+  const { notAtTarget, doneButNotAtTarget } = rules;
 
   /**
-   * Return this job's rows a predicate selects to the pool as if never tried:
-   * pending, nothing known about them, attempt count reset, no lease — the next
-   * worker writes what it finds. A terminal row's error or caveat goes with its
-   * status; the last holder's name stays for diagnosis. An expired lease whose
-   * holder is in fact still alive releases into a row that is no longer its own,
-   * hears false, and says so — the path an expired lease always had. Returns how
-   * many, for the caller to print once the transaction it ran in has committed.
-   * `behind`: dated now, not where it was first pooled — behind the suspects an
-   * isolated drain retries at the pool's front (SMD-2641 PR 2, review pass 1:
-   * a succeeded row moved back kept its old date, stood ahead of them, and its
-   * claim ended the isolation before they were retried).
+   * What the status half (db/reembed-status.ts) reads of this run, built once
+   * the key's target and the record are read. The verbs below act through it.
+   * The run passes it to requeue rows at each pool, to read the counts at its
+   * start and end, to read the corpus by model and the unlabelled rows at its
+   * start, and to print its summary. When it finds nothing to do, the run
+   * passes it to print the failed rows and preflight's note.
    */
-  async function requeue(tx: SQL, where: ReturnType<typeof withCaveat>, behind = false): Promise<number> {
-    const [{ n }] = await tx`
-      WITH retried AS (
-        UPDATE thought_work_claims
-           SET ${tx.unsafe(REQUEUE_SET_SQL)}${behind ? tx`, enqueued_at = GREATEST(enqueued_at, now())` : tx``}
-         WHERE work_type = ${JOB} AND (${where}) RETURNING 1)
-      SELECT count(*)::int AS n FROM retried`;
-    return Number(n);
-  }
-
-  async function counts(): Promise<PassCounts> {
-    // One statement, so the caveat count is a subset of the succeeded count it
-    // qualifies — --status is asked while workers release rows.
-    const rows = (await sql`
-      SELECT status, count(*)::int AS c, count(*) FILTER (WHERE last_error IS NOT NULL)::int AS noted,
-             count(*) FILTER (WHERE ${standingAcceptance()})::int AS accepted
-      FROM thought_work_claims WHERE work_type = ${JOB} GROUP BY status`) as { status: string; c: number; noted: number; accepted: number }[];
-    const by = Object.fromEntries(rows.map((r) => [r.status, Number(r.c)]));
-    const done = rows.find((r) => r.status === "succeeded");
-    const fellBack = Number(done?.noted ?? 0);
-    // "Not yet in the pool" is what a run would add: with 021's column and the
-    // model's own key, the thoughts not at the target with no row under the key;
-    // under a backfill key, or before 021, every thought with no row.
-    const [{ unpooled, thoughts }] = await sql`
-      SELECT count(*)::int AS thoughts,
-             count(*) FILTER (WHERE ${HAS_LABEL ? poolable() : sql`true`} AND NOT EXISTS (
-               SELECT 1 FROM thought_work_claims c WHERE c.thought_id = t.id AND c.work_type = ${JOB}))::int AS unpooled
-      FROM thoughts t`;
-    return {
-      pending: by.pending ?? 0,
-      claimed: by.claimed ?? 0,
-      succeeded: by.succeeded ?? 0,
-      fellBack: Number(fellBack),
-      accepted: Number(done?.accepted ?? 0),
-      failed: by.failed ?? 0,
-      unpooled: Number(unpooled),
-      thoughts: Number(thoughts),
-    };
-  }
-
-  function printCounts(c: PassCounts, label: string): void {
-    out(`  ${label}: ${formatPassCounts(c)}`);
-  }
-
-  /**
-   * The corpus by the model its vectors carry (021) — the fact preflight's
-   * `vector models` check reads, printed where the claim counts are so an
-   * operator sees the rows and the record of the pass side by side. Rows with no
-   * vector are counted apart: they are not at any model and the pass gives them
-   * one. A vector at another model whose thought the operator accepted, and has
-   * not written since, is detail — "Saying I know" — and `unaccepted` is what a
-   * warning counts. Before 021 there is nothing to read, and the line says so.
-   */
-  async function printCorpusByModel(against: string = TARGET): Promise<{ unaccepted: number; noneAt: boolean }> {
-    if (!HAS_LABEL) {
-      out("  corpus:    the rows carry no model (migration 021 not applied)");
-      return { unaccepted: 0, noneAt: false };
-    }
-    // The queries and the arithmetic are config.mjs's, shared with preflight.
-    // Against the target the counts are judged against — the key's model where
-    // it names one (--status for a foreign key), this shell's otherwise.
-    const rows = (await sql.unsafe(CORPUS_BY_MODEL_SQL)) as { model: string | null; c: number }[];
-    // Acceptances under the target's OWN key, asked only when there is a vector
-    // at another model to explain — the scan joins the corpus to the claims.
-    const acceptedRows = rows.some((r) => r.model !== null && r.model !== against)
-      ? (await sql.unsafe(ACCEPTED_BY_MODEL_SQL, [reembedKey(against, embedConfig.embeddingDim), ACCEPTED_CAVEAT_PREFIX])) as { model: string | null; accepted: number }[]
-      : [];
-    const { at, unlabelled, others, otherCount, acceptedCount, unaccepted } = summariseCorpusByModel(rows, against, acceptedRows);
-    const [{ n: noVector }] = await sql`SELECT count(*)::int AS n FROM thoughts WHERE embedding IS NULL`;
-    out(
-      `  corpus:    ${at} at ${against}` +
-        (others.length
-          ? `, ${otherCount} at another model (${others.map((r) => `${r.model}: ${r.c}`).join(", ")})` +
-            (acceptedCount ? `, ${acceptedCount} of them accepted by the operator` : "")
-          : "") +
-        (unlabelled ? `, ${unlabelled} unlabelled (model unknown)` : "") +
-        (Number(noVector) ? `, ${noVector} without a vector` : "")
-    );
-    // Preflight's other warning: NO vector known to be at the model — every
-    // vector unlabelled, or accepted at another model (second review pass).
-    return { unaccepted, noneAt: unaccepted === 0 && at === 0 && unlabelled + otherCount > 0 };
-  }
-
-  /**
-   * The unlabelled rows this run pools — no evidence of their model, so the
-   * pass is what labels them, and on a brain that never ran a pass through 015
-   * that is the whole corpus. Said before the workers start so the cost is not a
-   * surprise. Once the start transaction has built the pool the count is read
-   * from it (the pending rows); before it (--dry-run) it is what the start would
-   * pool, by the start's own predicates — a thought with no row that the pool
-   * takes, or a row one of the requeue rules returns (second and fourth review
-   * passes: two hand-inverted copies of those rules each counted rows the run
-   * never touched).
-   */
-  async function unlabelledPooled(pooled: boolean): Promise<number> {
-    if (!HAS_LABEL) return 0;
-    const [{ n }] = await sql`
-      SELECT count(*)::int AS n FROM thoughts t
-      WHERE t.embedding IS NOT NULL AND t.embedding_model IS NULL
-        AND ${pooled
-          ? sql`EXISTS (SELECT 1 FROM thought_work_claims c WHERE c.thought_id = t.id AND c.work_type = ${JOB} AND c.status = 'pending')`
-          : sql`((${poolable()} AND NOT EXISTS (SELECT 1 FROM thought_work_claims c WHERE c.thought_id = t.id AND c.work_type = ${JOB}))
-                 OR EXISTS (SELECT 1 FROM thought_work_claims c WHERE c.thought_id = t.id AND c.work_type = ${JOB}
-                            AND (c.status = 'pending'
-                                 OR (${doneButNotAtTarget()})
-                                 OR (${recordModel} AND (${staleUnderThisJob()}))
-                                 OR (${retryFailed} AND c.status = 'failed')
-                                 OR (${retryFallbacks} AND (${withCaveat()})))))`}`;
-    return Number(n);
-  }
-
-  /**
-   * What preflight will say until the pass finishes — the same rule and the same
-   * phrase (config.mjs) for the claim counts, so an operator reading either sees
-   * one account — and, since 021, what its `vector models` line will say about
-   * the rows: vectors at another model are a warning there whether or not any
-   * claim row remembers them — except those the operator accepted, which are
-   * detail there as here — and a corpus with NO vector known to be at the model,
-   * accepted or unlabelled as its vectors may be, is a warning there too
-   * (second review pass: the first note alone missed it). Preflight judges the rows against the RECORDED
-   * model, this tool against its own, so the second note is given only when the
-   * two agree AS THEY STAND — after a run that recorded the model they do,
-   * whatever they did before it (second review pass); when they do not,
-   * preflight's embedding-contract line already says so. Printed under --status
-   * and at the end of a run; a --dry-run describes a run, not the state, and
-   * says nothing here.
-   */
-  /** Whether the rows here are judged against the model preflight judges by — the record, as it stands (after this run recorded it, or as found). */
-  const judgedAsPreflight = (afterRecord: boolean) => TARGET === (afterRecord ? embedConfig.embeddingModel : recorded.embedding_model);
-  function printPreflightNote(c: PassCounts, corpus: { unaccepted: number; noneAt: boolean }, recordAgrees: boolean): void {
-    if (passUnfinished(c)) {
-      if (PREFLIGHT_SEES) err(`  preflight will warn until this finishes: ${JOB} — ${formatPassCounts(c)}`);
-      else err(`  unfinished, and preflight cannot see this key: ${JOB} — ${formatPassCounts(c)}`);
-    }
-    if (corpus.unaccepted > 0 && recordAgrees) err(`  preflight will warn until they are re-embedded: ${corpus.unaccepted} vector(s) at another model (its vector models check)`);
-    if (corpus.noneAt && recordAgrees) err(`  preflight will warn: no vector is known to be at ${TARGET} — accepted or unlabelled rows are all it has (its vector models check)`);
-  }
-
-  /**
-   * The succeeded rows that carry a caveat. Listed from the record, not from a
-   * counter, so --status and the end of a run agree whichever process did the
-   * work. The wording is the rule's, not one caveat's: two are written today —
-   * the head window, and a failure the operator accepted — and the count and
-   * the list are true of any caveat a later worker records; each row's text
-   * says which it is.
-   */
-  async function printFallbacks(total: number, limit = 10): Promise<void> {
-    const rows = (await sql`
-      SELECT thought_id, last_error FROM thought_work_claims
-      WHERE work_type = ${JOB} AND ${withCaveat()}
-      ORDER BY finished_at DESC LIMIT ${limit}`) as { thought_id: string; last_error: string }[];
-    err(
-      `\n  ${total} succeeded row(s) carry a caveat (${Math.min(total, limit)} of ${total} listed): the write stands, and the caveat is what the\n` +
-        `  worker could not do — a long thought the provider refused to embed whole, stored with its head window's vector as a capture\n` +
-        `  would have stored it; or a failure the operator accepted with --accept-failed, the row keeping the vector it had. --retry-fallbacks\n` +
-        `  returns them to the pool once the cause — the provider, its input limit, or the refusal — has changed.`
-    );
-    for (const r of rows) err(`    ${r.thought_id}  ${r.last_error}`);
-  }
-
-  /**
-   * Groups of thoughts that normalise to one text: pairs from before migration
-   * 003's fingerprint, or a load that bypassed upsert_thought. One query over
-   * the corpus that hashes only the rows whose fingerprint column is NULL and
-   * groups them with the fingerprinted rows through the column — so it finds
-   * NULL/NULL pairs before a pass and NULL/fingerprinted pairs after, and costs
-   * little once a pass has fingerprinted the corpus. It runs under --status,
-   * which is asked repeatedly during a pass, so it must stay cheap: hashing
-   * every row's text would catch a row whose column carries a STALE key as well,
-   * but that row is reported by the pass itself (fingerprint_held_by) when it
-   * blocks another row, and nothing here needs to find it twice. Prints nothing
-   * when there are none. Needs 016's content_fingerprint_of; on an older schema
-   * it says so and returns.
-   */
-  async function printDuplicateGroups(limit = 10): Promise<number> {
-    const [{ present }] = await sql`SELECT to_regprocedure('content_fingerprint_of(text)') IS NOT NULL AS present`;
-    if (!present) {
-      err("  (the duplicate report needs migration 016's content_fingerprint_of — not applied here)");
-      return 0;
-    }
-    // The groups first, hashing only the NULL rows; then the mark, hashing only
-    // the rows IN a group — a holder whose own text does not hash to its key
-    // holds it under OTHER text (018's fingerprint_held_by), and is grouped
-    // here with the NULL row it blocks, not with a twin.
-    const rows = (await sql`
-      WITH g AS (
-        SELECT count(*) OVER ()::int AS total, array_agg(id ORDER BY created_at, id) AS ids, min(created_at) AS first
-        FROM thoughts
-        GROUP BY COALESCE(content_fingerprint, content_fingerprint_of(content))
-        HAVING count(*) > 1
-        ORDER BY min(created_at)
-        LIMIT ${limit})
-      SELECT g.total,
-             array_agg(t.id::text || CASE WHEN t.content_fingerprint IS NULL THEN ''
-                                          WHEN t.content_fingerprint = content_fingerprint_of(t.content) THEN ' (holds the key)'
-                                          ELSE ' (holds the key under OTHER text — stale)' END ORDER BY u.ord) AS ids
-      FROM g CROSS JOIN LATERAL unnest(g.ids) WITH ORDINALITY AS u(id, ord)
-      JOIN thoughts t ON t.id = u.id
-      GROUP BY g.total, g.first, g.ids
-      ORDER BY g.first`) as { total: number; ids: string[] }[];
-    if (!rows.length) return 0;
-    const total = Number(rows[0].total);
-    err(
-      `\n  ${total} group(s) of thoughts share one normalised text — pairs from before migration 003's fingerprint, or a load that\n` +
-        `  bypassed upsert_thought. Every row in a group is re-embedded; the one marked holds the key, so a later capture of that\n` +
-        `  text merges into it and not into the others (none marked: backfill_content_fingerprints() gives it to the oldest; a pass\n` +
-        `  gives it to whichever row it re-embeds first). Whether twins should be one thought is the operator's call — delete_thought\n` +
-        `  on an unmarked twin keeps its text in the audit row. A holder marked STALE is not a twin: its key describes text it no\n` +
-        `  longer holds, and the unmarked row(s) beside it carry that text — re-save the holder's own text through update_thought\n` +
-        `  to free the key, then backfill_content_fingerprints() gives it to the oldest of them; whether several of them are twins\n` +
-        `  of each other is the operator's call, as above. ${total > limit ? `First ${limit}:` : ""}`
-    );
-    for (const r of rows) err(`    ${r.ids.join("  =  ")}`);
-    return total;
-  }
-
-  async function printFailures(limit = 10): Promise<void> {
-    const rows = (await sql`
-      SELECT thought_id, attempt_count, worker_id, last_error FROM thought_work_claims
-      WHERE work_type = ${JOB} AND status = 'failed' ORDER BY finished_at DESC LIMIT ${limit}`) as
-      { thought_id: string; attempt_count: number; worker_id: string | null; last_error: string | null }[];
-    for (const r of rows) {
-      err(`    ${r.thought_id}  attempt ${r.attempt_count}  ${r.last_error ?? "(no error recorded)"}`);
-    }
-    // The hint names what THIS shell can do: acceptance is refused under a
-    // model change and under a key naming another model (third review pass).
-    if (rows.length) {
-      if (refusalJob) err(`    a pass to another model: once the revert stands, --retire ${JOB} removes its record; its failed rows are not this shell's to accept`);
-      else if (modelChange) err(`    a row the provider refuses permanently: --accept-failed <thought-id…> once the switch is recorded (--switch-model) — it keeps its vector, and the row says so`);
-      else err(`    a row the provider refuses permanently, that no retry will change: --accept-failed <thought-id…> — it keeps its vector, and the row says so`);
-    }
-  }
+  const ctx: StatusContext = {
+    sql, job: JOB, out, err, embedConfig, target: TARGET, backfill: BACKFILL, hasLabel: HAS_LABEL, preflightSees: PREFLIGHT_SEES,
+    rules, recorded, modelChange, recordModel, refusalJob,
+  };
 
   // ── Saying "I know" — see the header ────────────────────────────────────────
 
-  if (RETIRE) {
-    const key = RETIRE_KEY!;
-    const named = parseReembedKey(key);
-    // Every call is returned: the refusal is run()'s code (test-engines holds that).
-    const refuse = (why: string): number => {
-      err(`\n  Refusing --retire ${key}: ${why} Nothing was written.`);
-      return 2;
-    };
-    if (!key.startsWith(REEMBED_KEY_PREFIX)) return refuse(`its key does not start with ${REEMBED_KEY_PREFIX}, so it is another tool's pass, not this one's.`);
-    // The current model at the current width — a suffix or not — is a pass that
-    // can be finished, or whose failed rows can be accepted: the recorded model,
-    // and this shell's when nothing is recorded (a record deleted by hand around
-    // a running pass must not make that pass retireable — first review pass);
-    // the recorded width, and the column's when none is recorded (a hand-applied
-    // schema; preflight resolves the width the same way, so the two agree on
-    // which keys are superseded — first review pass).
-    const currentModel = recorded.embedding_model ?? embedConfig.embeddingModel;
-    // The column is the width authority — see the header (third review pass).
-    const currentDim = Number(col.width);
-    const isCurrent = (model: string) => named !== null && named.model === model && named.dim === currentDim;
-    const refuseCurrent = (model: string, how: string) =>
-      refuse(
-        `it names the ${how} model (${model} @ ${currentDim}), so its pass can be finished —\n` +
-          `  cd db && OB1_EMBEDDING_MODEL=${shellWord(model)} bun reembed.ts --url … --job ${shellWord(key)} — or its failed rows accepted with --accept-failed.\n` +
-          `  --retire is for a pass the record has moved on from.`
-      );
-    if (isCurrent(currentModel)) return refuseCurrent(currentModel, recorded.embedding_model === undefined ? "configured" : "recorded");
-    // The lease check and the DELETE in one transaction, the key's rows locked:
-    // claim_thoughts skips locked rows, so a claim cannot be taken between the
-    // two and lost under the DELETE. The DELETE takes exactly the rows locked,
-    // and the record's row is read FOR UPDATE here: a --switch-model back to
-    // this key's model — its record and its pool in one transaction — either
-    // committed first and is seen, or waits on the row until this commits (second
-    // review pass read it plainly, and a switch that locked none of the key's
-    // rows could commit unseen in between — third).
-    if (!DRY_RUN && stoppedEarly(stoppedBefore("--retire"))) return 130;
-    const outcome = await sql.begin(async (tx: SQL) => {
-      const rows = (await tx`
-        SELECT thought_id::text AS id, status, (status = 'claimed' AND ttl_expires_at >= now()) AS live
-        FROM thought_work_claims WHERE work_type = ${key} FOR UPDATE`) as { id: string; status: string; live: boolean }[];
-      const [nowRecorded] = (await tx`SELECT value FROM ob1_config WHERE key = 'embedding_model' FOR UPDATE`) as { value: string }[];
-      const byStatus = [...rows.reduce((m, r) => m.set(r.status, (m.get(r.status) ?? 0) + 1), new Map<string, number>())]
-        .sort(([a], [b]) => a.localeCompare(b)).map(([s, c]) => `${c} ${s}`).join(", ");
-      const live = rows.filter((r) => r.live).length;
-      const movedTo = nowRecorded !== undefined && nowRecorded.value !== recorded.embedding_model && isCurrent(nowRecorded.value) ? nowRecorded.value : null;
-      const wrote = rows.some((r) => r.status === "succeeded");
-      if (rows.length === 0 || live > 0 || movedTo !== null || DRY_RUN) return { total: rows.length, live, byStatus, movedTo, wrote };
-      // Qualified by the key and bounded to the rows locked, the one DELETE this
-      // tool makes: the record of a pass the record has moved on from, as 015's
-      // fourth principle allows.
-      const removed = (await tx`DELETE FROM thought_work_claims WHERE work_type = ${key} AND thought_id = ANY(${sql.array(rows.map((r) => r.id), "TEXT")}::uuid[]) RETURNING 1`) as unknown[];
-      return { total: removed.length, live, byStatus, movedTo, wrote };
-    });
-    if (outcome.total === 0) return refuse("no rows are recorded under that key — nothing to retire (a typo in the key is the likelier cause; --status --job <key> shows what a key holds).");
-    if (outcome.live > 0) return refuse(`${outcome.live} row(s) under it are leased right now — a pass under this key is running; stop it first, or wait for the leases to expire.`);
-    if (outcome.movedTo !== null) return refuseCurrent(outcome.movedTo, "recorded — the record moved to it while this ran —");
-    if (DRY_RUN) {
-      out(`\n  would: retire ${key} — remove its ${outcome.total} row(s) (${outcome.byStatus}). Nothing was written.`);
-    } else {
-      out(`\n  retired ${key}: ${outcome.total} row(s) removed (${outcome.byStatus}).`);
-      // Judged against the CURRENT model, not this shell's — the shell that ran
-      // the abandoned switch is still configured for the model it abandoned
-      // (third review pass) — and worded by what the pass did.
-      out(
-        outcome.wrote && named !== null
-          ? `  The vectors that pass wrote are still at ${named.model}; preflight's vector models check reports them until they are re-embedded:`
-          : "  That pass wrote no vector; the record of it is gone and the corpus stands as it was:"
-      );
-      await printCorpusByModel(currentModel);
-    }
-    return 0;
-  }
-
-  if (ACCEPT_FAILED) {
-    const refuse = (why: string): number => {
-      err(`\n  Refusing --accept-failed: ${why} Nothing was written.`);
-      return 2;
-    };
-    if (refusalJob) return refuse(refusalJob.trim());
-    // 021 whole, as a run needs it: acceptance is read against the label, and
-    // 021's evidence backfill — which the remedy for an older body re-runs —
-    // would read an accepted row as proof the thought is AT the key's model; see
-    // "Saying I know" (first and second review passes).
-    if (refusalSchema) {
-      return refuse(
-        `${refusalSchema.trim()}\n` +
-          `  --accept-failed needs the same: acceptance is read against the label, and 021's backfill reads a succeeded row — an accepted\n` +
-          `  one included — as proof the thought is at the key's model.`
-      );
-    }
-    // Ids AFTER --all are the scanner's to refuse (it takes nothing); this is the list before it.
-    if (ACCEPT_ALL && ACCEPT_IDS.length > 0) {
-      return refuse(`--all takes no ids beside it — name the rows, or accept every failed row under ${JOB} with --all alone.`);
-    }
-    if (modelChange) {
-      return refuse(
-        `ob1_config records ${recorded.embedding_model} and this shell is configured for ${embedConfig.embeddingModel}, so the failed rows under\n` +
-          `  ${JOB} belong to a pass that has not recorded itself. Run it — --switch-model — and accept what it leaves; or, if\n` +
-          `  ${embedConfig.embeddingModel} is simply set wrong in this shell, fix it instead.`
-      );
-    }
-    // With whether the thought has a vector to keep: one with none is invisible
-    // to semantic search, and an accepted row would be the last thing to say so
-    // (second review pass) — refused by id, passed over and said under --all.
-    // …and whether the thought was written since the attempt read it while not
-    // at the target — an acceptance every reader would treat as void from the
-    // start, and the next run would spend (third review pass); a thought at the
-    // target needs no reader to leave it, so the worker's own head-window write
-    // does not count against it.
-    const failedRows = (await sql`
-      SELECT thought_id::text AS id, last_error, (x.embedding IS NULL) AS vectorless,
-             (x.embedding IS NOT NULL AND x.embedding_model IS DISTINCT FROM ${TARGET} AND NOT (${standingBound()})) AS edited_since
-      FROM thought_work_claims
-      JOIN thoughts x ON x.id = thought_id
-      WHERE work_type = ${JOB} AND status = 'failed' ORDER BY finished_at DESC`) as { id: string; last_error: string | null; vectorless: boolean; edited_since: boolean }[];
-    const describe = (r: { id: string; last_error: string | null; vectorless?: boolean; edited_since?: boolean }) =>
-      `    ${r.id}  ${r.vectorless ? "(no vector) " : r.edited_since ? "(written since the attempt) " : ""}${r.last_error ?? "(no error recorded)"}`;
-    if (!ACCEPT_ALL && ACCEPT_IDS.length === 0) {
-      return refuse(
-        `it needs the rows to accept, by id — --accept-failed <thought-id…> — or --all for every failed row under ${JOB}, said explicitly\n` +
-          `  since a provider outage accepted that way hides itself. ${failedRows.length} failed row(s) under ${JOB}${failedRows.length ? ":\n" : "."}` +
-          failedRows.slice(0, 20).map(describe).join("\n")
-      );
-    }
-    // The stores' rule (store.ts), so the CLI refuses exactly the ids they answer null for.
-    const bad = ACCEPT_IDS.filter((id) => !UUID_RE.test(id));
-    // Counted, not repeated: a value --accept-failed takes may be a URL given without --url (cli.ts's rule).
-    if (bad.length) return refuse(`${bad.length} of the ${ACCEPT_IDS.length} value(s) after --accept-failed ${bad.length === 1 ? "is" : "are"} not a thought id (a UUID).`);
-    const failedIds = new Set(failedRows.map((r) => r.id));
-    const asked = [...new Set(ACCEPT_IDS.map((id) => id.toLowerCase()))];
-    const notFailed = asked.filter((id) => !failedIds.has(id));
-    if (notFailed.length) {
-      const states = (await sql`
-        SELECT thought_id::text AS id, status FROM thought_work_claims
-        WHERE work_type = ${JOB} AND thought_id = ANY(${sql.array(notFailed, "TEXT")}::uuid[])`) as { id: string; status: string }[];
-      const stateOf = new Map(states.map((r) => [r.id, r.status]));
-      return refuse(
-        `not a failed row under ${JOB}: ${notFailed.map((id) => `${id} (${stateOf.get(id) ?? "no row"})`).join(", ")}. Only a failed row can be\n` +
-          `  accepted — a pending or leased one has not been tried, a succeeded one needs nothing.`
-      );
-    }
-    const vectorless = failedRows.filter((r) => r.vectorless);
-    const noVector = asked.filter((id) => vectorless.some((r) => r.id === id));
-    if (noVector.length) {
-      return refuse(
-        `no vector to keep: ${noVector.join(", ")}. Acceptance keeps the vector a row has; a thought with none is invisible to semantic\n` +
-          `  search, and an accepted row would be the last thing to say so. Delete the thought, or fix its text and --retry-failed.`
-      );
-    }
-    const editedSince = failedRows.filter((r) => r.edited_since);
-    const edited = asked.filter((id) => editedSince.some((r) => r.id === id));
-    if (edited.length) {
-      return refuse(
-        `written since the attempt read it: ${edited.join(", ")}. The content the provider refused is not the content the row has now, and\n` +
-          `  the acceptance would be void as written — every reader applies that bound, and the next run would return the row with it gone.\n` +
-          `  --retry-failed tries the new content; accept what still fails.`
-      );
-    }
-    const passedOver = ACCEPT_ALL ? failedRows.filter((r) => r.vectorless || r.edited_since) : [];
-    const ids = ACCEPT_ALL ? failedRows.filter((r) => !r.vectorless && !r.edited_since).map((r) => r.id) : asked;
-    if (ids.length === 0) return refuse(`no failed rows under ${JOB}${passedOver.length ? ` to accept as they are (${passedOver.length} passed over, listed by --status)` : ""} — nothing to accept.`);
-    const idSet = new Set(ids);
-    const chosen = failedRows.filter((r) => idSet.has(r.id));
-    const sayPassedOver = () => {
-      if (!passedOver.length) return;
-      err(
-        `  ${passedOver.length} failed row(s) were not accepted — a thought with no vector has nothing to keep, and nothing would say afterwards that it is invisible\n` +
-          `  to search (delete it, or fix its text and --retry-failed); one written since the attempt read it has content the provider never saw (--retry-failed\n` +
-          `  tries it; accept what still fails):`
-      );
-      for (const r of passedOver) err(describe(r));
-    };
-    if (DRY_RUN) {
-      out(`\n  would: accept ${chosen.length} failed row(s) under ${JOB} — each becomes succeeded with the caveat "${ACCEPTED_CAVEAT_PREFIX}<the failure>", keeping the vector it has:`);
-      for (const r of chosen) out(describe(r));
-      sayPassedOver();
-      out("  Nothing was written.");
-      return 0;
-    }
-    // The row's timestamps stay the failure's — the bound is claimed_at (see the
-    // header). 015 stamps finished_at on every failed row, released or reaped;
-    // the COALESCE covers a hand-written one.
-    // What is printed is what was written: a row another process returned to the
-    // pool between the list above and this statement is not accepted, and is not
-    // listed as if it were (first review pass).
-    if (stoppedEarly(stoppedBefore("--accept-failed"))) return 130;
-    const written = (await sql`
-      UPDATE thought_work_claims
-         SET status = 'succeeded', finished_at = COALESCE(finished_at, now()),
-             last_error = ${ACCEPTED_CAVEAT_PREFIX} || COALESCE(last_error, '(no error recorded)')
-       WHERE work_type = ${JOB} AND status = 'failed' AND thought_id = ANY(${sql.array(ids, "TEXT")}::uuid[])
-       RETURNING thought_id::text AS id, last_error`) as { id: string; last_error: string }[];
-    out(
-      `\n  ${written.length} failed row(s) accepted under ${JOB}${ACCEPT_ALL ? " (--all: a provider outage accepted this way hides itself; --status lists the caveats)" : ""}` +
-        ` — each keeps the vector it has, and its row says so:`
-    );
-    for (const r of written) out(`    ${r.id}  ${r.last_error}`);
-    if (written.length < chosen.length) err(`  ${chosen.length - written.length} of the rows named left 'failed' meanwhile — returned to the pool by another process — and were not accepted.`);
-    sayPassedOver();
-    out("  --retry-fallbacks returns them to the pool on the day the cause changes; an edit to the thought reopens it by itself.");
-    const c = await counts();
-    printCounts(c, "status");
-    const corpus = await printCorpusByModel();
-    printPreflightNote(c, corpus, judgedAsPreflight(false));
-    return 0;
-  }
-
+  if (RETIRE) return retire(ctx, { key: RETIRE_KEY, col, dryRun: DRY_RUN, stoppedEarly });
+  if (ACCEPT_FAILED) return acceptFailed(ctx, { ids: ACCEPT_IDS, all: ACCEPT_ALL, refusalSchema, dryRun: DRY_RUN, stoppedEarly });
+  // --status and --dry-run read and print, and write nothing (db/reembed-status.ts).
   if (STATUS_ONLY || DRY_RUN) {
-    const c = await counts();
-    printCounts(c, STATUS_ONLY ? "status" : "before");
-    const corpus = await printCorpusByModel();
-    if (STATUS_ONLY) printPreflightNote(c, corpus, judgedAsPreflight(false));
-    // What a run would refuse on, said here too: --status is the mode the
-    // operator reads first, and the 021 remedy is the migrator's (SMD-1193). The
-    // same three a run judges; not beside --dry-run, whose "would: refuse" line
-    // below is the same text.
-    if (STATUS_ONLY && !DRY_RUN && refusalForRun) err(`\n  a run would refuse:${refusalForRun}`);
-    if (c.claimed > 0) for (const h of await leaseHolders(sql, JOB)) out(describeHolder(h));
-    if (c.failed > 0) {
-      err(`  failed rows (${Math.min(c.failed, 10)} of ${c.failed}):`);
-      await printFailures();
-    }
-    if (c.fellBack > 0) await printFallbacks(c.fellBack);
-    await printDuplicateGroups();
-    if (DRY_RUN) {
-      if (refusalForRun) {
-        err(`\n  would: refuse.${refusalForRun}`);
-        return 2;
-      }
-      // Recording the model starts this pass over (see the header) — the failed
-      // rows and the expired leases count towards the run, and --retry-failed
-      // adds nothing; the data rule's rows count on every run, and the caveats
-      // --retry-fallbacks would return are those the data rule leaves.
-      const countWhere = async (where: ReturnType<typeof withCaveat>) =>
-        Number((await sql`SELECT count(*)::int AS n FROM thought_work_claims WHERE work_type = ${JOB} AND (${where})`)[0].n);
-      const restart = recordModel ? await countWhere(staleUnderThisJob()) : 0;
-      // The rows the start-over takes first are not the data rule's to count
-      // again (under a backfill key the start-over takes every terminal row).
-      const notAt = recordModel
-        ? await countWhere(sql`(${doneButNotAtTarget()}) AND NOT (${staleUnderThisJob()})`)
-        : await countWhere(doneButNotAtTarget());
-      const fallbacks = retryFallbacks
-        ? await countWhere(recordModel ? sql`(${caveatsAtTarget()}) AND NOT (${staleUnderThisJob()})` : caveatsAtTarget())
-        : 0;
-      const unlabelled = await unlabelledPooled(false);
-      // Said as what a run WITH the flag would do when the flag is missing: the
-      // run itself refuses, and this line must not read as its plan.
-      out(
-        `\n  would: ${modelChange && !SWITCH_MODEL ? (FOLLOW ? "refuse — a follower never switches the model (model-switch); a run by hand with --switch-model would: " : "refuse without --switch-model; with it: ") : ""}` +
-          `${recordModel ? `record ${embedConfig.embeddingModel} in ob1_config; ` : ""}` +
-          `${restart ? `start this pass over (${restart} ${BACKFILL ? "terminal" : "failed"} row(s) or expired lease(s) from before the change return to the pool); ` : ""}` +
-          `${notAt ? `return ${notAt} succeeded row(s) whose thought is not at ${embedConfig.embeddingModel} to the pool; ` : ""}` +
-          `${retryFailed ? `return ${c.failed} failed rows to the pool; ` : ""}` +
-          `${retryFallbacks ? `return ${fallbacks} rows succeeded with a caveat to the pool; ` : ""}` +
-          `add ${c.unpooled} thoughts to the pool; run ${WORKERS} worker(s), ${BATCH} per claim, ${TTL} s leases renewed every ${HEARTBEAT} s, ` +
-          `over ${c.pending + c.unpooled + restart + notAt + (retryFailed ? c.failed : 0) + fallbacks} rows` +
-          `${unlabelled ? ` — ${unlabelled} of them unlabelled (nothing vouches for their model; re-embedding is what labels them)` : ""}. Nothing was written.`
-      );
-    }
-    return 0;
+    return printStatus(ctx, {
+      statusOnly: STATUS_ONLY, dryRun: DRY_RUN, refusalForRun, switchModel: SWITCH_MODEL, follow: FOLLOW,
+      retryFailed, retryFallbacks, workers: WORKERS, batch: BATCH, ttl: TTL, heartbeat: HEARTBEAT,
+    });
   }
 
   // ── The run ─────────────────────────────────────────────────────────────────
@@ -1818,8 +1201,10 @@ async function reembedWith(sql: SQL, opts: ReembedOptions, settled: { workers: n
     // it, and that is the account's state, not the row's. A redirect too
     // (SMD-2908): never followed, so the base redirects every row's call.
     if (e instanceof ProviderError) return e.kind === "body" || (e.kind === "http" && ([400, 401, 402, 403, 404].includes(e.status ?? 0) || isRedirect(e.status ?? 0)));
+    // The width alone is read from the words: embed.ts raises it as a plain error. A reply with no embedding is a
+    // ProviderError of kind `body`, returned on above (SMD-4143: its words here never decided).
     const msg = (e as Error).message ?? "";
-    return /Embedding width mismatch|returned no embedding/.test(msg);
+    return /Embedding width mismatch/.test(msg);
   }
   /** `s` cut to `n` characters, a cut marked "…", so a number cut short does not read whole (SMD-2636 PR 3b, review passes 1, 2 and 4). */
   const cutMarked = (s: string, n: number): string => (s.length > n ? `${s.slice(0, n)}…` : s);
@@ -1893,12 +1278,12 @@ async function reembedWith(sql: SQL, opts: ReembedOptions, settled: { workers: n
       // leases, whatever an earlier pass under the key recorded; --retry-failed
       // is subsumed. The succeeded rows are the data rule's, on every run: back
       // to the pool when their thought is not at the target, and only then.
-      const restarted = record ? await requeue(tx, staleUnderThisJob()) : 0;
+      const restarted = record ? await requeue(ctx, tx, staleUnderThisJob(ctx)) : 0;
       // While the last outage's suspects are retried, behind them (SMD-2641 PR 2, review pass 1).
-      const movedSinceDone = await requeue(tx, doneButNotAtTarget(), !!FOLLOW && outage.isolating());
-      const retriedFailed = first && retryFailed ? await requeue(tx, sql`status = 'failed'`) : 0;
+      const movedSinceDone = await requeue(ctx, tx, doneButNotAtTarget(), !!FOLLOW && outage.isolating());
+      const retriedFailed = first && retryFailed ? await requeue(ctx, tx, sql`status = 'failed'`) : 0;
       // After the data rule, so a caveat row whose thought moved is counted once.
-      const retriedFallbacks = first && retryFallbacks ? await requeue(tx, withCaveat()) : 0;
+      const retriedFallbacks = first && retryFallbacks ? await requeue(ctx, tx, withCaveat(ctx)) : 0;
       // The pool (021): under the model's own key the rows not at the target — a
       // thought already at it with no row under the key needs nothing; under a
       // backfill key every thought, through 015's set-based branch, as before.
@@ -1987,23 +1372,23 @@ async function reembedWith(sql: SQL, opts: ReembedOptions, settled: { workers: n
     out(`  ${start.movedSinceDone} succeeded row(s) whose thought is not at ${embedConfig.embeddingModel} returned to the pool — captured or edited since by a server on another model`);
   }
   if (!firstDeferred) sayRetries(start);
-  const beforeRead = await atStart(() => counts());
+  const beforeRead = await atStart(() => counts(ctx));
   if (beforeRead === null) return stoppedWaiting();
   const before = beforeRead;
   // A follower's idle start prints no pool or counts lines, as extract-entities.ts's prints none.
   if (!FOLLOW || start.added > 0 || before.pending + before.claimed > 0) {
     out(`  pool: ${start.added} thought(s) added`);
-    printCounts(before, "before");
+    printCounts(ctx, before, "before");
   }
   // The corpus by model is the summary's: a pass the sleep scheduler drives reads none of it.
   let corpusBefore = null as Awaited<ReturnType<typeof printCorpusByModel>> | null;
   if (SUMMARY) {
-    const corpusRead = await atStart(() => printCorpusByModel());
+    const corpusRead = await atStart(() => printCorpusByModel(ctx));
     if (corpusRead === null) return stoppedWaiting();
     corpusBefore = corpusRead;
   }
   if (opts.banner !== false) {
-    const unlabelled = await atStart(() => unlabelledPooled(true));
+    const unlabelled = await atStart(() => unlabelledPooled(ctx, true, { retryFailed, retryFallbacks }));
     if (unlabelled === null) return stoppedWaiting();
     if (unlabelled > 0) err(`  ${unlabelled} of the rows to re-embed are unlabelled — nothing vouches for their model — and this pass is what labels them`);
   }
@@ -2014,8 +1399,8 @@ async function reembedWith(sql: SQL, opts: ReembedOptions, settled: { workers: n
     out("\n  Nothing to do.");
     if (before.failed > 0) {
       err(`  ${before.failed} failed row(s) remain from an earlier run — pass --retry-failed to try them again:`);
-      await printFailures();
-      if (corpusBefore !== null) printPreflightNote(before, corpusBefore, judgedAsPreflight(recordModel));
+      await failuresAndHint(ctx);
+      if (corpusBefore !== null) printPreflightNote(ctx, before, corpusBefore, judgedAsPreflight(ctx, recordModel));
       return 1;
     }
     return 0;
@@ -2102,7 +1487,8 @@ async function reembedWith(sql: SQL, opts: ReembedOptions, settled: { workers: n
    * an error, or "vanished" when the thought was deleted after it was claimed.
    */
   /** `setBack`: its call in hand aborted by the pass's caller (abortInHand), the worker sets it back in the queue (SMD-3379 PR 1b-2). */
-  type Outcome = { outcome: "succeeded"; caveat?: string } | { outcome: "failed"; error: string } | { outcome: "vanished" } | { outcome: "abandoned" } | { outcome: "setBack" };
+  /** `blamed`: a suspect retried alone, its failure the isolation's finding (blamedFailure), said once its release lands (SMD-4254 review pass 3). */
+  type Outcome = { outcome: "succeeded"; caveat?: string } | { outcome: "failed"; error: string; blamed?: true } | { outcome: "vanished" } | { outcome: "abandoned" } | { outcome: "setBack" };
 
   async function processRow(row: Row, workerId: string): Promise<Outcome> {
     const call = inCall.get(workerId);
@@ -2241,348 +1627,297 @@ async function reembedWith(sql: SQL, opts: ReembedOptions, settled: { workers: n
   };
 
   async function worker(n: number): Promise<void> {
-    // Globally unique: release_claims_for_worker matches on this alone, and a
-    // bare pid collides across containers.
-    const workerId = `reembed-${hostname()}-${process.pid}-${n}-${randomUUID().slice(0, 8)}`;
-    activeWorkers.add(workerId);
-    const hb = startHeartbeat({
-      sql, job: JOB, workerId, ttlS: TTL, everyS: HEARTBEAT,
-      onLost: (ids) => { if (!hardStopped) errAside(`  ${workerId}: ${ids.length} row(s) no longer this worker's at the last beat — reaped, requeued by an edit, or deleted; each is named as the loop reaches it, or at its release if it was the row in hand`); },
-      onError: (e, consecutive) => { if (consecutive === 1) errAside(`  ${workerId}: heartbeat failed (${e.message}); the leases hold ${TTL} s from the last beat that reached the database`); },
-    });
-    /**
-     * A suspect of this follower's outage handed back at the pool's front (SMD-2641 PR 2, lease.ts's setFront), out of
-     * the heartbeat's set first; the database refusing it, the finally returns it with this worker's leases, where it
-     * stood.
-     */
-    const backFirst = async (id: string): Promise<void> => {
-      hb.held.delete(id);
-      if ((await setFront(sql, JOB, workerId, id).catch(() => null)) === null) hb.held.add(id);
+    // The loop is db/claim-loop.ts's (SMD-4308): the gate, the claim, the heartbeat and the leases' return. What an
+    // embedding call's error means, and a finished claim's release, are below: re-embed's own, which has no pauses
+    // and probes with a call its caller can abort.
+    const handBack: ReleaseHost = {
+      sql, job: JOB, follow: !!FOLLOW, err, hardStopped: () => hardStopped, outage, limit: 0, taken: new Set<string>(), progress,
+      count: { failed: () => { failed++; }, lost: () => { lost++; }, vanished: () => { vanished++; } },
     };
-    try {
-      while (!stopping && !haltedByProvider && configError === null && outage.reason === null) {
-        // The last outage's suspects all retried (SMD-2641 PR 2): the isolated drain ends, the next poll at once with every worker.
-        if (isolated && !outage.isolating()) {
-          pollNow = true;
-          return;
-        }
-        // The admit gate before each claim (SMD-3379 PR 1b): a worker waits
-        // here holding no claim, and a stop while it waits ends it.
-        if (ADMIT) {
-          if (!(await admitted(ADMIT, gate))) return;
-          if (stopping || haltedByProvider || configError !== null || outage.reason !== null || switchedTo !== null) return;
-        }
-        let batch: { thought_id: string; attempt: number }[];
-        let byId: Map<string, Row>;
-        try {
-          // A follower reads the record before each batch, not only at its poll: a --switch-model run by hand beside
-          // it had the whole drain — a sleep's backlog — written at the old model after the switch (SMD-2679 PR 4b,
-          // review pass 4). The batches in hand still land; the follower ends, 2, once the drain returns.
-          if (FOLLOW) {
-            const [r] = (await sql`SELECT value FROM ob1_config WHERE key = 'embedding_model'`) as { value: string }[];
-            if (r && r.value !== embedConfig.embeddingModel) {
-              switchedTo = r.value;
-              // A worker waiting at the admit gate wakes to it: the follower ends now (review pass 2).
-              drainEnds.abort();
-              return;
-            }
-          }
-          batch = (await sql`
-            SELECT thought_id, attempt FROM claim_thoughts(${JOB}, ${workerId}, ${isolated ? 1 : BATCH}, ${TTL})`) as { thought_id: string; attempt: number }[];
-          if (batch.length === 0) return;
-          // A thought no suspect, its suspects at the pool's front: none is left there to retry (SMD-2641 PR 2).
-          if (isolated) for (const b of batch) outage.claimed(b.thought_id);
-          const ids = batch.map((b) => b.thought_id);
-          hb.claimed(ids);
-          const rows = (await sql`
-            SELECT id, content, COALESCE(updated_at, created_at) AS updated_at, metadata FROM thoughts WHERE id = ANY(${sql.array(ids, "TEXT")}::uuid[])`) as Row[];
-          byId = new Map(rows.map((r) => [r.id, r]));
-        } catch (e) {
-          // A follower's privilege or function gone, or a statement past its
-          // statement_timeout, ends the run, as the claim workers' do: else every
-          // poll would drain, every worker stop, and the row read healthy (review
-          // pass 2; followClassify's db-end, review pass 4). The finally below
-          // still hands back what this worker holds.
-          if (FOLLOW && followClassify(e) === "db-end") throw e;
-          // A database error here is not about one thought. This worker stops;
-          // the others carry on, and the finally below hands back what it holds.
-          err(`  ${workerId}: ${(e as Error).message} — this worker stops`);
-          return;
-        }
-        for (const b of batch) {
-          if (stopping || haltedByProvider || configError !== null || outage.reason !== null) return;
-          if (hb.lost.has(b.thought_id)) {
-            // A beat found this row no longer ours. Nothing to release, and
-            // repeating the provider's work would only race the holder; the row
-            // says why (db/lease.ts reportLost), and which count it joins.
-            if ((await reportLost(sql, JOB, workerId, b.thought_id, err)) === "deleted") vanished++;
-            else lost++;
-            continue;
-          }
-          const row = byId.get(b.thought_id);
-          if (b.attempt > 1) err(`  ${b.thought_id}: attempt ${b.attempt} — an earlier lease on it expired`);
-          let outcome: Outcome;
-          if (!row) {
-            outcome = { outcome: "vanished" };
-          } else {
-            /**
-             * The call's slot waits, one count for its calls and the probe after them, so a window call still waiting
-             * and the probe do not keep two (SMD-2636 PR 3b, review pass 4), on this thought's own entry: looked up
-             * by the worker's id, a window call left waiting when a sibling failed told the next thought's entry it
-             * ran (review pass 5).
-             */
-            const entry = inCall.begin(workerId);
-            const callWaits = callWaitsFor(() => entry);
-            try {
-              // A wait for a slot on the model-call seam is not the call's time (review pass 3).
-              outcome = await withCallWaits(callWaits, () => processRow(row, workerId));
-              // An aborted call is no answer from the provider (review pass 2).
-              if (outcome.outcome !== "setBack") probed = true;
-            } catch (e) {
-              if (e instanceof WriterThrow) throw e.error;
-              const msg = (e as Error).message.slice(0, PROVIDER_ERROR_CHARS);
-              if (FOLLOW && !hardStopped) {
-                // Under --follow, a database error is read by followClassify (SMD-2679 PR 4a-2b): the database's
-                // state, or the thought's. A provider error is read by worker-bootstrap.ts's `fault`, as extract's and
-                // consolidate's are (SMD-2636 PR 3b). The thought is the error's only when the error names it, or
-                // when the provider answers a probe right after. Otherwise the error is the provider's state and the
-                // thought goes back unrecorded, or the request's and every worker stops.
-                const verdict = followClassify(e);
-                const rowSubject: EgressSubject = { kind: "re-embed", metadata: row.metadata ?? undefined, content: row.content };
-                /**
-                 * The thought back to the pool unrecorded, and the follower waits for the provider: an outage begun or
-                 * joined, the thought a suspect or not, a suspect handed back at the pool's front. A suspect retried
-                 * alone that errs again (SMD-2641 PR 2) is blamed only on a probe made at once, or the one just made
-                 * (`probedOut`), as part of the call in hand: answered, "answered", its own; refused, the request's,
-                 * every worker stopped ("stop"); no answer, an outage it was alone at, and at the ALONE_OUTAGES-th
-                 * "alone", its own, the outage begun with no suspect. The call aborted meanwhile: "setBack".
-                 */
-                const sendBack = async (why: string, suspect: boolean, probedOut = false): Promise<"outage" | "answered" | "alone" | "stop" | "setBack"> => {
-                  let blamed: "outage" | "answered" | "alone" | null = null;
-                  if (suspect && outage.blames(b.thought_id)) {
-                    const p = probedOut ? null : await withCallWaits(callWaits, () => embedProbe(AbortSignal.any([onStop.signal, drainEnds.signal, entry.abort.signal]), probeGate.allowed ? probeSubject : rowSubject));
-                    if (entry.aborted) return "setBack";
-                    if (stopping) return "stop";
-                    if (p?.state === "refused") {
-                      stopRefused(p.why);
-                      return "stop";
-                    }
-                    blamed = outage.blame(b.thought_id, why, p?.state === "up");
-                    if (blamed === "answered") return "answered";
-                    if (blamed === "alone") {
-                      outage.begin(why);
-                      drainEnds.abort();
-                      outageSubject ??= rowSubject;
-                      return "alone";
-                    }
-                  } else {
-                    outage.begin(why, suspect ? b.thought_id : undefined);
+    await claimWorker<Row>({
+      sql, job: JOB, prefix: "reembed", n, ttlS: TTL, heartbeatS: HEARTBEAT, batch: BATCH, follow: !!FOLLOW, admit: ADMIT,
+      gate: () => gate, err, errAside, outage, activeWorkers, unreturned, inCall,
+      // Re-embed has no --limit.
+      limit: 0, taken: handBack.taken, claiming: { n: 0 }, limitReached: () => false,
+      // The provider's first answer halting the run, and a request refused, end a worker as a stop does.
+      stopping: () => stopping || haltedByProvider || configError !== null,
+      hardStopped: () => hardStopped, isolated: () => isolated, pollNow: () => { pollNow = true; },
+      count: { lost: () => { lost++; }, vanished: () => { vanished++; }, beats: (k) => { beats += k; } },
+      // A follower reads the record before each batch, not only at its poll: a --switch-model run by hand beside
+      // it had the whole drain — a sleep's backlog — written at the old model after the switch (SMD-2679 PR 4b,
+      // review pass 4). The batches in hand still land; the follower ends, 2, once the drain returns.
+      beforeClaim: async () => {
+        if (!FOLLOW) return false;
+        // The follower has seen the record move, on another worker's read: this one claims nothing more, though the
+        // record has moved back since and its own read would pass it. With a gate or with none (SMD-4401, SMD-4413:
+        // the loop asked this after the admit gate alone, so an ungated follower's second worker drained the pool).
+        if (switchedTo !== null) return true;
+        const [r] = (await sql`SELECT value FROM ob1_config WHERE key = 'embedding_model'`) as { value: string }[];
+        if (!r || r.value === embedConfig.embeddingModel) return false;
+        switchedTo = r.value;
+        // A worker waiting at the admit gate wakes to it: the follower ends now (review pass 2).
+        drainEnds.abort();
+        return true;
+      },
+      leaseReturn: {
+        // A follower returns them at its next poll, where the database answers (Unreturned).
+        refusedLine: (workerId, message) => `  ${workerId}: could not return its leases (${message}); ${FOLLOW ? "returned at the next poll or as the run ends, or" : "they"} expire within ${TTL} s`,
+        // Unconditionally: a worker that stops for any reason — an empty pool, a signal, a database error — says what it handed back.
+        saysReturned: true,
+        // Whatever the Writer does with the refusal's line (review pass 2).
+        inactiveWhateverTheWriter: true,
+      },
+      readRows: async (ids) => (await sql`
+          SELECT id, content, COALESCE(updated_at, created_at) AS updated_at, metadata FROM thoughts WHERE id = ANY(${sql.array(ids, "TEXT")}::uuid[])`) as Row[],
+      row: async (b, row, { workerId, hb, backFirst }) => {
+        if (b.attempt > 1) err(`  ${b.thought_id}: attempt ${b.attempt} — an earlier lease on it expired`);
+        let outcome: Outcome;
+        if (!row) {
+          outcome = { outcome: "vanished" };
+        } else {
+          /**
+           * The call's slot waits, one count for its calls and the probe after them, so a window call still waiting
+           * and the probe do not keep two (SMD-2636 PR 3b, review pass 4), on this thought's own entry: looked up
+           * by the worker's id, a window call left waiting when a sibling failed told the next thought's entry it
+           * ran (review pass 5).
+           */
+          const entry = inCall.begin(workerId);
+          const callWaits = callWaitsFor(() => entry);
+          try {
+            // A wait for a slot on the model-call seam is not the call's time (review pass 3).
+            outcome = await withCallWaits(callWaits, () => processRow(row, workerId));
+            // An aborted call is no answer from the provider (review pass 2).
+            if (outcome.outcome !== "setBack") probed = true;
+          } catch (e) {
+            if (e instanceof WriterThrow) throw e.error;
+            const msg = (e as Error).message.slice(0, PROVIDER_ERROR_CHARS);
+            if (FOLLOW && !hardStopped) {
+              // Under --follow, a database error is read by followClassify (SMD-2679 PR 4a-2b): the database's
+              // state, or the thought's. A provider error is read by worker-bootstrap.ts's `fault`, as extract's and
+              // consolidate's are (SMD-2636 PR 3b). The thought is the error's only when the error names it, or
+              // when the provider answers a probe right after. Otherwise the error is the provider's state and the
+              // thought goes back unrecorded, or the request's and every worker stops.
+              const verdict = followClassify(e);
+              const rowSubject: EgressSubject = { kind: "re-embed", metadata: row.metadata ?? undefined, content: row.content };
+              /**
+               * The thought back to the pool unrecorded, and the follower waits for the provider: an outage begun or
+               * joined, the thought a suspect or not, a suspect handed back at the pool's front. A suspect retried
+               * alone that errs again (SMD-2641 PR 2) is blamed only on a probe made at once, or the one just made
+               * (`probedOut`), as part of the call in hand: answered, "answered", its own; refused, the request's,
+               * every worker stopped ("stop"); no answer, an outage it was alone at, and at the ALONE_OUTAGES-th
+               * "alone", its own, the outage begun with no suspect. The call aborted meanwhile: "setBack".
+               */
+              const sendBack = async (why: string, suspect: boolean, probedOut = false): Promise<"outage" | "answered" | "alone" | "stop" | "setBack"> => {
+                let blamed: "outage" | "answered" | "alone" | null = null;
+                if (suspect && outage.blames(b.thought_id)) {
+                  const p = probedOut ? null : await withCallWaits(callWaits, () => embedProbe(AbortSignal.any([onStop.signal, drainEnds.signal, entry.abort.signal]), probeGate.allowed ? probeSubject : rowSubject));
+                  if (entry.aborted) return "setBack";
+                  if (stopping) return "stop";
+                  if (p?.state === "refused") {
+                    stopRefused(p.why);
+                    return "stop";
                   }
-                  drainEnds.abort();
-                  outageSubject ??= rowSubject;
-                  const alone = blamed === "outage" && outage.aloneAt(b.thought_id) > 0 ? ` — alone in flight, the probe after it unanswered (${outage.aloneAt(b.thought_id)} of ${ALONE_OUTAGES} before it is recorded failed)` : "";
-                  err(`  ${workerId}: the embedding provider is not answering (${cutMarked(why, 160)}) — ${b.thought_id} goes back to the pool unrecorded${alone}, and the follower waits for the provider`);
-                  if (suspect) await backFirst(b.thought_id);
-                  return "outage";
-                };
-                /** A suspect's blame, recorded as its failure (SMD-2641 PR 2): answered, or at its third outage alone. */
-                const blamedFailure = (sent: "answered" | "alone"): Outcome => ({
-                  outcome: "failed",
-                  error: sent === "answered"
-                    ? `provider error again with this thought alone in flight, and a probe's embedding call right after answered, so this thought's: ${msg} (--retry-failed revisits it)`
-                    : `provider error again with this thought alone in flight at ${ALONE_OUTAGES} outages, the probe after each unanswered, so this thought's: ${msg} (--retry-failed revisits it)`,
-                });
-                /**
-                 * The request refused itself: every row would fail the same way. Stop every worker, mark nothing, and
-                 * say what to fix (extract-entities.ts's configError). A refusal the probe found says the probe's words
-                 * first, as extract's does (SMD-2636 PR 3a, review pass 2): a deadline's own words name no refusal,
-                 * here or in the closing line (review pass 1). Not named `refuse`: test-engines reads every call of
-                 * that name in this file as one of run()'s refusals, which it returns.
-                 */
-                const stopRefused = (probeWhy?: string): void => {
-                  configError = probeWhy === undefined ? msg : `a probe's embedding call was refused (${cutMarked(probeWhy, 160)}), right after ${msg}`;
-                  drainEnds.abort();
-                  // Cut words marked (review pass 1: a 402's "…up to 81" read as a number).
-                  err(`  ${workerId}: the embedding provider refuses the request itself (${cutMarked(configError, 200)}) — stopping every worker; nothing is marked failed`);
-                };
-                if (verdict === "db-end") throw e;
-                // Re-embed has no pauses: a fault to pause for is an outage at once, as before.
-                const read = verdict === "db-wait" || verdict === "db-moment" ? null : fault(e);
-                if (read?.act === "thought") {
-                  outcome = { outcome: "failed", error: msg };
-                } else if (stopping) {
-                  // A stopping pass hands every other thought back to the pool, as a transient's.
-                  return;
-                } else if (read === null) {
-                  if (verdict === "db-wait") err(`  ${workerId}: the database is not answering (${msg}) — this worker stops, recording nothing for ${b.thought_id}`);
-                  else err(`  ${workerId}: the write met the database's moment (${msg.split("\n")[0]}) — ${b.thought_id} goes back to the pool unrecorded`);
-                  return;
-                } else if (read.act === "fatal") {
-                  stopRefused();
-                  return;
-                } else if (read.act === "pause" || read.act === "outage" || outage.reason !== null) {
-                  // Another worker's outage is joined unprobed, as extract's is (SMD-2636 PR 3a, review pass 1). A
-                  // suspect retried alone that errs again is blamed on a probe (SMD-2641 PR 2), so a thought that
-                  // brings the provider down every time does not cycle through the pool for ever.
-                  const sent = await sendBack(msg, read.suspect);
-                  if (sent === "outage" || sent === "stop") return;
+                  blamed = outage.blame(b.thought_id, why, p?.state === "up");
+                  if (blamed === "answered") return "answered";
+                  if (blamed === "alone") {
+                    // No suspect made, but the thought's doing: the sleep scheduler waits it out as one (SMD-4254).
+                    outage.begin(why, undefined, true);
+                    drainEnds.abort();
+                    outageSubject ??= rowSubject;
+                    return "alone";
+                  }
+                } else {
+                  outage.begin(why, suspect ? b.thought_id : undefined);
+                }
+                drainEnds.abort();
+                outageSubject ??= rowSubject;
+                const alone = blamed === "outage" && outage.aloneAt(b.thought_id) > 0 ? ` — alone in flight, the probe after it unanswered (${outage.aloneAt(b.thought_id)} of ${ALONE_OUTAGES} before it is recorded failed)` : "";
+                err(`  ${workerId}: the embedding provider is not answering (${cutMarked(why, 160)}) — ${b.thought_id} goes back to the pool unrecorded${alone}, and the follower waits for the provider`);
+                if (suspect) {
+                  await backFirst(b.thought_id);
+                  // Said to a caller's stamper: the sleep scheduler moves it behind the pool if it sets re-embed down
+                  // at a limit or backed off (SMD-4254 review pass 3).
+                  stamper?.suspectBack?.(b.thought_id);
+                }
+                return "outage";
+              };
+              /**
+               * A suspect's blame, recorded as its failure (SMD-2641 PR 2): answered, or at its third outage alone.
+               * `blamed`: said to a caller's stamper, whose back-off ends on it, once its release lands — said before,
+               * a lost lease would end the back-off with nothing recorded (SMD-4254 review passes 2 and 3).
+               */
+              const blamedFailure = (sent: "answered" | "alone"): Outcome => ({
+                outcome: "failed",
+                blamed: true,
+                error: sent === "answered"
+                  ? `provider error again with this thought alone in flight, and a probe's embedding call right after answered, so this thought's: ${msg} (--retry-failed revisits it)`
+                  : `provider error again with this thought alone in flight at ${ALONE_OUTAGES} outages, the probe after each unanswered, so this thought's: ${msg} (--retry-failed revisits it)`,
+              });
+              /**
+               * The request refused itself: every row would fail the same way. Stop every worker, mark nothing, and
+               * say what to fix (extract-entities.ts's configError). A refusal the probe found says the probe's words
+               * first, as extract's does (SMD-2636 PR 3a, review pass 2): a deadline's own words name no refusal,
+               * here or in the closing line (review pass 1). Not named `refuse`: test-engines reads every call of
+               * that name in this file as one of run()'s refusals, which it returns.
+               */
+              const stopRefused = (probeWhy?: string): void => {
+                configError = probeWhy === undefined ? msg : `a probe's embedding call was refused (${cutMarked(probeWhy, 160)}), right after ${msg}`;
+                drainEnds.abort();
+                // Cut words marked (review pass 1: a 402's "…up to 81" read as a number).
+                err(`  ${workerId}: the embedding provider refuses the request itself (${cutMarked(configError, 200)}) — stopping every worker; nothing is marked failed`);
+              };
+              if (verdict === "db-end") throw e;
+              // Re-embed has no pauses: a fault to pause for is an outage at once, as before.
+              const read = verdict === "db-wait" || verdict === "db-moment" ? null : fault(e);
+              if (read?.act === "thought") {
+                outcome = { outcome: "failed", error: msg };
+              } else if (stopping) {
+                // A stopping pass hands every other thought back to the pool, as a transient's.
+                return "stop";
+              } else if (read === null) {
+                if (verdict === "db-wait") err(`  ${workerId}: the database is not answering (${msg}) — this worker stops, recording nothing for ${b.thought_id}`);
+                else err(`  ${workerId}: the write met the database's moment (${msg.split("\n")[0]}) — ${b.thought_id} goes back to the pool unrecorded`);
+                return "stop";
+              } else if (read.act === "fatal") {
+                stopRefused();
+                return "stop";
+              } else if (read.act === "pause" || read.act === "outage" || outage.reason !== null) {
+                // Another worker's outage is joined unprobed, as extract's is (SMD-2636 PR 3a, review pass 1). A
+                // suspect retried alone that errs again is blamed on a probe (SMD-2641 PR 2), so a thought that
+                // brings the provider down every time does not cycle through the pool for ever.
+                const sent = await sendBack(msg, read.suspect);
+                if (sent === "outage" || sent === "stop") return "stop";
+                outcome = sent === "setBack" ? { outcome: "setBack" } : blamedFailure(sent);
+              } else {
+                // `probe`: a deadline with no answer, a 4xx or redirect no rule reads, an error of no known kind.
+                // The probe's answer decides (probedFault): answered, the thought's (a content filter's); refused,
+                // the request's; no answer, the provider's outage, the thought a suspect. The probe is part of the
+                // call in hand: it counts its slot wait in the call's own count, not as the call's time; the pass's
+                // caller aborting the call (abortInHand) sets the thought back; and the drain's end — another
+                // worker's outage or refusal, the record moved — cuts it short, the outage joined or the thought
+                // handed back. After another worker's refusal it is not made at all (review passes 1, 3 and 4: a
+                // probe deaf to these held the pass, or the exit, up to a call's timeout).
+                if (configError !== null) return "stop";
+                const drainEnd = drainEnds.signal;
+                const probe = await withCallWaits(callWaits, () => embedProbe(AbortSignal.any([onStop.signal, drainEnd, entry.abort.signal]), probeGate.allowed ? probeSubject : rowSubject));
+                const act = probedFault(probe);
+                if (entry.aborted) {
+                  outcome = { outcome: "setBack" };
+                } else if (act === "thought") {
+                  // Said so, and that a retry revisits it, as extract's does (review pass 1).
+                  outcome = { outcome: "failed", error: `${msg} (the provider answered a probe right after, so this thought's; --retry-failed revisits it)` };
+                } else if (stopping || configError !== null || (drainEnd.aborted && outage.reason === null)) {
+                  // Handed back: a stop, another worker's refusal (its words kept, not this probe's), the record moved.
+                  return "stop";
+                } else if (act === "outage") {
+                  // A suspect: an input that brings the provider down, with a code no rule names (review pass 5).
+                  // Another worker's outage cut the probe short: joined, in this call's words. Retried alone, this
+                  // probe is the blame's, unanswered (SMD-2641 PR 2).
+                  const outOwn = isOut(probe) && !drainEnd.aborted;
+                  const sent = await sendBack(outOwn ? probe.why : msg, true, outOwn);
+                  if (sent === "outage" || sent === "stop") return "stop";
                   outcome = sent === "setBack" ? { outcome: "setBack" } : blamedFailure(sent);
                 } else {
-                  // `probe`: a deadline with no answer, a 4xx or redirect no rule reads, an error of no known kind.
-                  // The probe's answer decides (probedFault): answered, the thought's (a content filter's); refused,
-                  // the request's; no answer, the provider's outage, the thought a suspect. The probe is part of the
-                  // call in hand: it counts its slot wait in the call's own count, not as the call's time; the pass's
-                  // caller aborting the call (abortInHand) sets the thought back; and the drain's end — another
-                  // worker's outage or refusal, the record moved — cuts it short, the outage joined or the thought
-                  // handed back. After another worker's refusal it is not made at all (review passes 1, 3 and 4: a
-                  // probe deaf to these held the pass, or the exit, up to a call's timeout).
-                  if (configError !== null) return;
-                  const drainEnd = drainEnds.signal;
-                  const probe = await withCallWaits(callWaits, () => embedProbe(AbortSignal.any([onStop.signal, drainEnd, entry.abort.signal]), probeGate.allowed ? probeSubject : rowSubject));
-                  const act = probedFault(probe);
-                  if (entry.aborted) {
-                    outcome = { outcome: "setBack" };
-                  } else if (act === "thought") {
-                    // Said so, and that a retry revisits it, as extract's does (review pass 1).
-                    outcome = { outcome: "failed", error: `${msg} (the provider answered a probe right after, so this thought's; --retry-failed revisits it)` };
-                  } else if (stopping || configError !== null || (drainEnd.aborted && outage.reason === null)) {
-                    // Handed back: a stop, another worker's refusal (its words kept, not this probe's), the record moved.
-                    return;
-                  } else if (act === "outage") {
-                    // A suspect: an input that brings the provider down, with a code no rule names (review pass 5).
-                    // Another worker's outage cut the probe short: joined, in this call's words. Retried alone, this
-                    // probe is the blame's, unanswered (SMD-2641 PR 2).
-                    const outOwn = isOut(probe) && !drainEnd.aborted;
-                    const sent = await sendBack(outOwn ? probe.why : msg, true, outOwn);
-                    if (sent === "outage" || sent === "stop") return;
-                    outcome = sent === "setBack" ? { outcome: "setBack" } : blamedFailure(sent);
-                  } else {
-                    stopRefused(probe.state === "refused" ? probe.why : undefined);
-                    return;
-                  }
+                  stopRefused(probe.state === "refused" ? probe.why : undefined);
+                  return "stop";
                 }
-              } else {
-                outcome = { outcome: "failed", error: msg };
-                // The skipped probe's stand-in (see `probed`): the provider's
-                // first answer was a failure shaped like the configuration's, so
-                // it is not this row's. This row is recorded; the rest stay
-                // pending rather than fail the same way in turn.
-                if (!probed && configShaped(e)) {
-                  err(`  ${workerId}: the first row failed before any succeeded — ${msg} — read as the provider's answer, not the row's; halting so the pool is not marked failed row by row (this row is recorded failed, --retry-failed revisits it; the rest stay pending for the re-run)`);
-                  haltedByProvider = true;
-                  drainEnds.abort();
-                }
+              }
+            } else {
+              outcome = { outcome: "failed", error: msg };
+              // The skipped probe's stand-in (see `probed`): the provider's
+              // first answer was a failure shaped like the configuration's, so
+              // it is not this row's. This row is recorded; the rest stay
+              // pending rather than fail the same way in turn.
+              if (!probed && configShaped(e)) {
+                err(`  ${workerId}: the first row failed before any succeeded — ${msg} — read as the provider's answer, not the row's; halting so the pool is not marked failed row by row (this row is recorded failed, --retry-failed revisits it; the rest stay pending for the re-run)`);
+                haltedByProvider = true;
+                drainEnds.abort();
               }
             }
           }
-          // The hard stop returned this row's lease while it was in hand: it is
-          // the pool's again, so nothing of it is released or counted here.
-          if (hardStopped || outcome.outcome === "abandoned") return;
-          // Out of the heartbeat's set before the release goes out, so a beat in
-          // flight across the release does not read the released row as lost.
-          hb.held.delete(b.thought_id);
-          inCall.end(workerId);
-          // The pass's caller aborted the call in hand: the thought to the back of
-          // the queue, the worker goes on with its next claim; a set-back the
-          // database refuses leaves the claim for the finally's release (SMD-3379 PR 1b-2).
-          if (outcome.outcome === "setBack") {
-            let back: boolean;
-            try {
-              back = await setBack(sql, JOB, workerId, b.thought_id);
-            } catch (re) {
-              hb.held.add(b.thought_id);
-              err(`  ${workerId}: could not set ${b.thought_id} back in the queue after its embedding call was aborted (${(re as Error).message}) — this worker stops, returning it with its leases`);
-              return;
-            }
-            // Not ours to set back: deleted, or edited or reaped meanwhile, and said so (review pass 1).
-            if (back) abortedInHand++;
-            else if ((await reportLost(sql, JOB, workerId, b.thought_id, err)) === "deleted") vanished++;
-            else lost++;
-            continue;
-          }
-          if (outcome.outcome === "vanished") {
-            // The claim row cascaded away with the thought; there is nothing to
-            // release. Count it so the summary adds up.
-            vanished++;
-            continue;
-          }
-          let ok: boolean;
-          let gone = false;
-          try {
-            // A succeeded row's last_error is its caveat — see the header.
-            [{ ok }] = await sql`
-              SELECT release_thought(${b.thought_id}::uuid, ${JOB}, ${workerId},
-                                     ${outcome.outcome}, ${outcome.outcome === "failed" ? outcome.error : outcome.caveat ?? null}) AS ok`;
-            // False has two causes and only one of them is about the lease: the
-            // thought may have been deleted between the write and this call, its
-            // claim row cascading away with it.
-            if (!ok) {
-              const [{ exists }] = await sql`SELECT EXISTS (SELECT 1 FROM thoughts WHERE id = ${b.thought_id}::uuid) AS exists`;
-              gone = !exists;
-            }
-          } catch (e) {
-            // The write to `thoughts`, if there was one, stands. The claim stays
-            // this worker's until the finally below returns it to the pool, and
-            // the row is then done again — the same vector twice, harmless.
-            err(`  ${b.thought_id}: could not release the claim (${(e as Error).message}) — this worker stops`);
-            return;
-          }
-          if (gone) {
-            vanished++;
-            err(`  ${b.thought_id}: deleted while it was being re-embedded`);
-            progress();
-            continue;
-          }
-          if (!ok) {
-            // The hard stop's release beat this one to the row: not a lapse to
-            // report, the caller's own stop (review pass 3); a release that
-            // went through first is counted below as any is (pass 4).
-            if (hardStopped) return;
-            // The lease expired and the row is not ours to finish; our write to
-            // `thoughts`, if we made one, stands — the same vector twice at
-            // worst, harmless. Counted with the rows this worker lost, not the
-            // ones it finished, so the workers' summaries add up across a pass.
-            err(`  ${b.thought_id}: the claim was no longer this worker's at release — its lease lapsed (no beat reached the database for ${TTL} s), it was returned by hand with release_claims_for_worker, or it failed at its last allowed expiry; the row is the pool's, another worker's, or failed now`);
-            if (outcome.outcome === "failed") err(`  ${b.thought_id}: ${outcome.error} (not recorded — the row was not this worker's)`);
-            else if (outcome.caveat) err(`  ${b.thought_id}: ${outcome.caveat} (not recorded — the row was not this worker's)`);
-            lost++;
-            progress();
-            continue;
-          }
-          // Recorded either way: no longer a suspect of a later outage (ProviderOutage's settled).
-          outage.settled(b.thought_id);
-          if (outcome.outcome === "failed") {
-            failed++;
-            err(`  ${b.thought_id}: ${outcome.error}`);
-          } else {
-            done++;
-            if (outcome.caveat) err(`  ${b.thought_id}: ${outcome.caveat}`);
-          }
-          progress();
         }
-      }
-    } finally {
-      inCall.end(workerId);
-      hb.stop();
-      beats += hb.beats;
-      // Unconditionally: a worker that stops for any reason — an empty pool, a
-      // signal, a database error — must not leave its leases to expire. Normally
-      // there is nothing to return and this is one cheap statement.
-      let freed = 0;
-      try {
-        [{ n: freed }] = await sql`SELECT release_claims_for_worker(${JOB}, ${workerId}) AS n`;
-      } catch (e) {
-        // A follower returns them at its next poll, where the database answers (Unreturned).
-        if (FOLLOW) unreturned.add(workerId);
-        err(`  ${workerId}: could not return its leases (${(e as Error).message}); ${FOLLOW ? "returned at the next poll or as the run ends, or" : "they"} expire within ${TTL} s`);
-      } finally {
-        // Whatever the Writer does with the line above (review pass 2).
-        activeWorkers.delete(workerId);
-      }
-      // Outside the release's try: a Writer's throw here is the Writer's, not a
-      // lease left unreturned.
-      if (freed > 0) err(`  ${workerId}: returned ${freed} unfinished row(s) to the pool`);
-    }
+        // The hard stop returned this row's lease while it was in hand: it is
+        // the pool's again, so nothing of it is released or counted here.
+        if (hardStopped || outcome.outcome === "abandoned") return "stop";
+        // Out of the heartbeat's set before the release goes out, so a beat in
+        // flight across the release does not read the released row as lost.
+        hb.held.delete(b.thought_id);
+        inCall.end(workerId);
+        // The pass's caller aborted the call in hand: the thought to the back of
+        // the queue, the worker goes on with its next claim; a set-back the
+        // database refuses leaves the claim for the finally's release (SMD-3379 PR 1b-2).
+        if (outcome.outcome === "setBack") {
+          const back = await setBackAborted(handBack, { id: b.thought_id, workerId, hb }, "embedding call");
+          if (back === "stop") return "stop";
+          if (back.gone === "deleted") vanished++;
+          else if (back.gone === "lost") lost++;
+          else abortedInHand++;
+          return "next";
+        }
+        if (outcome.outcome === "vanished") {
+          // The claim row cascaded away with the thought; there is nothing to
+          // release. Count it so the summary adds up.
+          vanished++;
+          return "next";
+        }
+        let ok: boolean;
+        let gone = false;
+        try {
+          // A succeeded row's last_error is its caveat — see the header.
+          [{ ok }] = await sql`
+            SELECT release_thought(${b.thought_id}::uuid, ${JOB}, ${workerId},
+                                   ${outcome.outcome}, ${outcome.outcome === "failed" ? outcome.error : outcome.caveat ?? null}) AS ok`;
+          // False has two causes and only one of them is about the lease: the
+          // thought may have been deleted between the write and this call, its
+          // claim row cascading away with it.
+          if (!ok) {
+            const [{ exists }] = await sql`SELECT EXISTS (SELECT 1 FROM thoughts WHERE id = ${b.thought_id}::uuid) AS exists`;
+            gone = !exists;
+          }
+        } catch (e) {
+          // The write to `thoughts`, if there was one, stands. The claim stays
+          // this worker's until the finally below returns it to the pool, and
+          // the row is then done again — the same vector twice, harmless.
+          err(`  ${b.thought_id}: could not release the claim (${(e as Error).message}) — this worker stops`);
+          return "stop";
+        }
+        if (gone) {
+          vanished++;
+          err(`  ${b.thought_id}: deleted while it was being re-embedded`);
+          progress();
+          return "next";
+        }
+        if (!ok) {
+          // The hard stop's release beat this one to the row: not a lapse to
+          // report, the caller's own stop (review pass 3); a release that
+          // went through first is counted below as any is (pass 4).
+          if (hardStopped) return "stop";
+          // The lease expired and the row is not ours to finish; our write to
+          // `thoughts`, if we made one, stands — the same vector twice at
+          // worst, harmless. Counted with the rows this worker lost, not the
+          // ones it finished, so the workers' summaries add up across a pass.
+          err(`  ${b.thought_id}: the claim was no longer this worker's at release — its lease lapsed (no beat reached the database for ${TTL} s), it was returned by hand with release_claims_for_worker, or it failed at its last allowed expiry; the row is the pool's, another worker's, or failed now`);
+          if (outcome.outcome === "failed") err(`  ${b.thought_id}: ${outcome.error} (not recorded — the row was not this worker's)`);
+          else if (outcome.caveat) err(`  ${b.thought_id}: ${outcome.caveat} (not recorded — the row was not this worker's)`);
+          lost++;
+          progress();
+          return "next";
+        }
+        // Recorded either way: no longer a suspect of a later outage (ProviderOutage's settled).
+        outage.settled(b.thought_id);
+        if (outcome.outcome === "failed") {
+          failed++;
+          err(`  ${b.thought_id}: ${outcome.error}`);
+          // A suspect retried alone recorded failed, its own (SMD-4254 review passes 2 and 3).
+          if (outcome.blamed) stamper?.blamedAlone?.();
+        } else {
+          done++;
+          if (outcome.caveat) err(`  ${b.thought_id}: ${outcome.caveat}`);
+        }
+        progress();
+        return "next";
+      },
+    });
   }
 
   // The pass's stop (db/lease.ts's PassStop), handed to the caller here, where
@@ -2639,6 +1974,9 @@ async function reembedWith(sql: SQL, opts: ReembedOptions, settled: { workers: n
     if (ADMIT) gate = AbortSignal.any([onStop.signal, drainEnds.signal]);
     // The last outage's suspects, while any is left to retry (SMD-2641 PR 2): one worker, one thought a claim.
     isolated = !!FOLLOW && outage.isolating();
+    // Said to a caller's stamper: the sleep scheduler reads a drain not isolated as the isolation's end, which its
+    // cap counts (SMD-4254 review pass 2).
+    stamper?.isolating?.(isolated);
     if (isolated) err(`  retrying the last outage's ${outage.suspected} suspect thought(s) one at a time${WORKERS > 1 ? `, one worker, before the drain goes back to ${WORKERS}` : ""}; one that errs again alone is blamed only on a probe made at once`);
     const ends = await Promise.allSettled(Array.from({ length: isolated ? 1 : WORKERS }, (_, i) => worker(i).catch((e: unknown) => {
       stopping = true;
@@ -2691,6 +2029,8 @@ async function reembedWith(sql: SQL, opts: ReembedOptions, settled: { workers: n
       wake: onStop.signal,
       writer: { out, err },
       stamper,
+      // The sleep scheduler's fixed probe on a thought's outage (SMD-4254); a follower by hand keeps the schedule.
+      ...(opts.thoughtProbeMs === undefined ? {} : { fixedProbeMs: opts.thoughtProbeMs }),
     });
     const back = await (stamper ? stamper.during(waited) : waited);
     if (back === "answered") {
@@ -2798,7 +2138,7 @@ async function reembedWith(sql: SQL, opts: ReembedOptions, settled: { workers: n
 
   let after: Awaited<ReturnType<typeof counts>>;
   try {
-    after = await counts();
+    after = await counts(ctx);
   } catch (e) {
     // A follower stopped while the database does not answer: no counts to
     // read, and no failure of the run's (extract-entities.ts's; review pass 1).
@@ -2809,14 +2149,14 @@ async function reembedWith(sql: SQL, opts: ReembedOptions, settled: { workers: n
   const elapsed = ((Date.now() - started) / 1000).toFixed(1);
   out(`\n  ${done} re-embedded, ${failed} failed, ${vanished} deleted mid-pass${lost ? `, ${lost} no longer this worker's when checked (each named above)` : ""}${abortedInHand ? `, ${abortedInHand} set back in the queue, the embedding call in hand aborted by the pass's caller, or by its stop as it waited for a slot` : ""}, in ${elapsed}s, ${beats} heartbeat(s)`);
   if (SUMMARY) {
-    printCounts(after, "after");
-    await printDuplicateGroups();
-    if (after.fellBack > 0) await printFallbacks(after.fellBack);
+    printCounts(ctx, after, "after");
+    await printDuplicateGroups(ctx);
+    if (after.fellBack > 0) await printFallbacks(ctx, after.fellBack);
     if (after.failed > 0) {
       err(`\n  failed rows (${Math.min(after.failed, 10)} of ${after.failed}) — fix the cause and re-run with --retry-failed:`);
-      await printFailures();
+      await failuresAndHint(ctx);
     }
-    const corpusAfter = await printCorpusByModel();
+    const corpusAfter = await printCorpusByModel(ctx);
     if (after.unpooled > 0) {
       // Under the model's own key: captured or edited while the pass ran, by a
       // server on another model — the rows say so (021), and a re-run takes exactly
@@ -2830,7 +2170,7 @@ async function reembedWith(sql: SQL, opts: ReembedOptions, settled: { workers: n
               `  server if that is what it was, then re-run: the pool takes exactly them.`
       );
     }
-    printPreflightNote(after, corpusAfter, judgedAsPreflight(recordModel));
+    printPreflightNote(ctx, after, corpusAfter, judgedAsPreflight(ctx, recordModel));
     if (after.claimed > 0) {
       err(
         `\n  ${after.claimed} row(s) are still leased — by another process running this job, or left by a worker that failed.\n` +

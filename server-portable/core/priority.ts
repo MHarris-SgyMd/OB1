@@ -9,35 +9,36 @@
 // statements, reasons included.
 
 import type { Principal } from "../auth.ts";
-import { PriorityRefused, type PriorityAnswer, type PriorityAssertion, type PriorityItem, type PriorityRecord } from "../store.ts";
+import { closedOf, PriorityRefused, type OverrideFinding, type PriorityAnswer, type PriorityAssertion, type PriorityItem, type PriorityRecord } from "../store.ts";
 import { asked, readOnly, unattributedAs, writerScope } from "./caller.ts";
-import { endOfDay } from "../priority-scale.ts";
+import { dueBy, startOf } from "../priority-scale.ts";
 import type { Ctx } from "./context.ts";
 import { ok, refuse, type Outcome } from "./refusal.ts";
 import type { Input } from "./schemas.ts";
 import { actorOf } from "./writes.ts";
 
 /**
- * set_priority's value: what was stated, the maker's statement it replaced, and the item's winner. `winnerShown` is
- * false for a capture-only key, which 116 never shows the winner (another key's statement): its null says nothing.
+ * set_priority's value: the item named, what was stated, every statement of the maker's it closed (`closed`, newest
+ * first: a ticket and its own rows are one item, so there may be more than one, each on its own item; SMD-4238) and
+ * the newest of them (`replaced`), and the item's winner. `winnerShown` is false for a capture-only key, which 116
+ * never shows the winner (another key's statement): its null says nothing. `overrideFinding` is what the call's override
+ * step did (migration 172, SMD-5390): an agent's level the source's outvotes opens a finding an operator decides at once
+ * (review_priority_finding), one no longer holding goes moot; null for nothing to say, a step skipped, a capture-only key
+ * (never shown it, as the winner) or a brain before 172.
  */
-export type SetPriorityResult = { outcome: "asserted" | "unchanged"; assertion: PriorityAssertion; replaced: PriorityAssertion | null; winner: PriorityAssertion | null; winnerShown: boolean };
+export type SetPriorityResult = { outcome: "asserted" | "unchanged"; item: PriorityItem; assertion: PriorityAssertion; replaced: PriorityAssertion | null; closed: PriorityAssertion[]; winner: PriorityAssertion | null; winnerShown: boolean; overrideFinding: OverrideFinding | null };
 export type SetPriorityCode = "ITEM_NOT_FOUND" | "ITEM_NOT_YOURS" | "REFUSED_PRIORITY_INPUT" | "READ_ONLY_KEY" | "PRIORITY_UNATTRIBUTED";
-/** clear_priority's value: the caller's statement it closed (none: it had none open), and the winner after, as set_priority's. */
-export type ClearPriorityResult = { outcome: "cleared" | "nothing_to_clear"; assertion: PriorityAssertion | null; winner: PriorityAssertion | null; winnerShown: boolean };
+/**
+ * clear_priority's value: the item named, every statement of the caller's it closed (`closed`, newest first; none: it
+ * had none open) and the newest of them (`assertion`), and the winner after and the override step's answer, as
+ * set_priority's (a clear that closed nothing runs no step).
+ */
+export type ClearPriorityResult = { outcome: "cleared" | "nothing_to_clear"; item: PriorityItem; assertion: PriorityAssertion | null; closed: PriorityAssertion[]; winner: PriorityAssertion | null; winnerShown: boolean; overrideFinding: OverrideFinding | null };
 export type ClearPriorityCode = "REFUSED_PRIORITY_INPUT" | "READ_ONLY_KEY" | "PRIORITY_UNATTRIBUTED";
 /** priority_history's value: the item as 116 normalised it, its winner and level (null: unknown, not low), and every statement in the order written. */
 export type PriorityHistoryResult = PriorityRecord;
 export type PriorityHistoryCode = "REFUSED_PRIORITY_INPUT" | "ITEM_NOT_FOUND";
 
-/**
- * A time as 116 takes it, whatever the database's time zone: a time with its offset is that instant. A date alone is
- * a due time's end of that day — the next day's start in UTC (SMD-3778: due on the 1st is due by the end of the 1st) —
- * and a not_before's start of it.
- */
-const BARE_DATE = /^\d{4}-\d{2}-\d{2}$/;
-const dueBy = (t: string | undefined) => (t === undefined ? undefined : BARE_DATE.test(t) ? endOfDay(t) : t);
-const startOf = (t: string | undefined) => (t === undefined ? undefined : BARE_DATE.test(t) ? `${t}T00:00:00Z` : t);
 
 const inputRefused = (e: PriorityRefused) => refuse({ code: "REFUSED_PRIORITY_INPUT", retryable: false, problem: e.problem, message: e.message });
 /** The brain holds no such item, or no such due reference (`which`). */
@@ -111,7 +112,12 @@ export async function setPriority(ctx: Ctx, principal: Principal, input: Input<"
   }));
   if (a instanceof PriorityRefused) return argumentRefused(ctx, a, input);
   if ((a.outcome === "asserted" || a.outcome === "unchanged") && a.assertion) {
-    return ok({ outcome: a.outcome, assertion: a.assertion, replaced: a.replaced, winner: a.winner, winnerShown: scope === "write" });
+    // A brain before 138 names neither: the statement is always written on the item named, and it named the newest
+    // statement it closed alone.
+    return ok({
+      outcome: a.outcome, item: a.item ?? a.assertion.item, assertion: a.assertion, replaced: a.replaced,
+      closed: closedOf(a), winner: a.winner, winnerShown: scope === "write", overrideFinding: a.overrideFinding,
+    });
   }
   if (a.outcome === "refused") return refusedBy(ctx, a, principal, input);
   throw new Error("assert_priority answered an outcome this server does not read");
@@ -127,7 +133,15 @@ export async function clearPriority(ctx: Ctx, principal: Principal, input: Input
   // registry last saw it is found by neither id (review pass 3: "nothing to clear" for a statement still open).
   const away = a.outcome === "nothing_to_clear" ? unattributed(principal) : null;
   if (away) return away;
-  if (a.outcome === "cleared" || a.outcome === "nothing_to_clear") return ok({ outcome: a.outcome, assertion: a.assertion, winner: a.winner, winnerShown: scope === "write" });
+  if (a.outcome === "cleared" || a.outcome === "nothing_to_clear") {
+    // A brain before 138 names neither: the item is keyed by 116's own function, read for it alone, and the newest
+    // statement closed was the only one named. That read follows a clear that has landed, so its failure, the
+    // store's included, is no fault of the clear's (review passes 1 and 3): the item is then the caller's words as
+    // given, the item asked, never the closed statement's, which may stand on the ticket's row.
+    const item = a.item ?? await ctx.store().then((s) => s.priorityItem(input.kind, input.key)).then((r) => r.item,
+      () => ({ kind: input.kind, key: input.key }));
+    return ok({ outcome: a.outcome, item, assertion: a.assertion, closed: closedOf(a), winner: a.winner, winnerShown: scope === "write", overrideFinding: a.overrideFinding });
+  }
   if (a.outcome === "refused" && a.code === "READ_ONLY_KEY") return readOnly(principal);
   throw new Error("clear_priority answered an outcome this server does not read");
 }

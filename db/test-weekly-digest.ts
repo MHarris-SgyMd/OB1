@@ -12,14 +12,16 @@
  * (type:digest, source:weekly-digest) and the worker key is the actor. Under the
  * default deny the send is refused; a matching OB1_EGRESS_ALLOW term lets it
  * through; a local endpoint (the drop-the-gate mutant) always would. The
- * DB-backed behavior (the fail-closed read, the stub that records zero requests)
- * lives in test-live.ts [20b].
+ * DB-backed behavior (the sensitivity filter, the stub that records zero requests)
+ * lives in test-live.ts [36] and [51].
  */
 
 import { resolveEgressPolicy, mayLeaveBox, type EgressSubject } from "../server-portable/egress.ts";
 import {
   pickForDigest,
   buildUserPrompt,
+  judgedText,
+  promptWords,
   chunkForTelegram,
   digestUnits,
   digestSubject,
@@ -32,12 +34,10 @@ import {
 } from "./weekly-digest.ts";
 import type { PriorityTerm } from "../server-portable/store.ts";
 import type { SQL } from "bun";
+import { createAssert, type BooleanAssert } from "./test-support.ts";
 
-let pass = 0;
-let fail = 0;
-function ok(cond: boolean, msg: string): void {
-  if (cond) { pass++; } else { fail++; console.error(`  ✗ ${msg}`); }
-}
+const { assert, report } = createAssert();
+const ok: BooleanAssert = assert;
 
 const thought = (o: Partial<DigestThought>): DigestThought => ({
   id: o.id ?? "t",
@@ -288,10 +288,12 @@ const thought = (o: Partial<DigestThought>): DigestThought => ({
   const window = (n: number) => {
     const asked: string[] = [];
     const fn = Object.assign(
-      (strings: TemplateStringsArray) => (/information_schema/.test(strings.join("$")) ? Promise.resolve([{ has_sensitivity: true }]) : Promise.reject(new Error("unexpected"))),
+      (strings: TemplateStringsArray) => (/pg_attribute|has_column_privilege/.test(strings.join("$")) ? Promise.resolve([{ has_sensitivity: true, readable: true }]) : Promise.reject(new Error("unexpected"))),
       {
-        unsafe: (q: string) => {
+        unsafe: (q: string, params?: unknown[]) => {
           asked.push(q);
+          // The pattern check's second read: each id asked for, its text clean.
+          if (/id = ANY/.test(q)) return Promise.resolve((params?.[0] as string[]).map((id) => ({ id, content: "x" })));
           const limit = Number(/LIMIT (\d+)/.exec(q)?.[1]);
           return Promise.resolve(Array.from({ length: Math.min(n, limit) }, (_, i) => ({ id: `t${i}`, content: "x", created_at: "2026-11-01T00:00:00Z", metadata: null, turn: 1, group: "g" })));
         },
@@ -302,10 +304,13 @@ const thought = (o: Partial<DigestThought>): DigestThought => ({
   const opts = { windowDays: 7, includePersonal: false, noSensitivityFilter: false };
   const full = window(5001);
   const over = await readThoughts(full.sql, opts);
-  ok(!over.failClosed && over.rows.length === 5000 && over.more === true, `a window past 5,000 is read to 5,000 and said to hold more (${over.failClosed ? "" : `${over.rows.length}, ${over.more}`})`);
+  ok(over.rows.length === 5000 && over.more === true, `a window past 5,000 is read to 5,000 and said to hold more (${over.rows.length}, ${over.more})`);
   ok(/left\(content, 280\) AS content/.test(full.asked[0] ?? "") && /LIMIT 5001\b/.test(full.asked[0] ?? ""), "the text is read only as far as the prompt reads it");
-  const under = await readThoughts(window(5000).sql, opts);
-  ok(!under.failClosed && under.rows.length === 5000 && under.more === false, "a window of exactly 5,000 is all read, with nothing more said");
+  const exact = window(5000);
+  const under = await readThoughts(exact.sql, opts);
+  ok(under.rows.length === 5000 && under.more === false, "a window of exactly 5,000 is all read, with nothing more said");
+  // The patterns' second read takes the window 100 ids a statement, so a window of long documents is never held whole.
+  ok(exact.asked.filter((q) => /id = ANY/.test(q)).length === 50, `the second read in batches of 100: 50 statements for 5,000 rows (${exact.asked.filter((q) => /id = ANY/.test(q)).length})`);
 }
 
 // ---------------------------------------------------------------------------
@@ -326,6 +331,24 @@ const thought = (o: Partial<DigestThought>): DigestThought => ({
   const ranked = buildUserPrompt([thought({ id: "r", content: "renew the passport", priority: { effective: 4, settled: false, terms: [{ term: "level", value: 4, detail: { level: 4 } }] } }), ...plain], start, end);
   ok(ranked.includes('"priority":"urgent, stated"') && /a share of each day and writer in the window, what matters most taken first from each, listed what matters most first \(a row's priority says why, and whether it is settled\)/.test(ranked) && (ranked.match(/"priority"/g) ?? []).length === 1,
     "a row with a known priority says why, the source line says the order, and a row with none carries no field");
+
+  // SMD-4769: a capture may hold any JSON under `tags`; the prompt carries the first five, the strings among them, each cut to 60.
+  const long = "t".repeat(10_000);
+  const tagged = buildUserPrompt([thought({ id: "g", content: "a tagged note", metadata: { topics: ["garden", { deep: long }], tags: [long, { secret: "an object's words" }, ["nested"], 7, "ok", "past five"] } })], start, end);
+  const row = (JSON.parse(tagged.split("INPUT:\n")[1].split("\n")[0]) as { topics: unknown[]; tags: unknown[] }[])[0];
+  ok(JSON.stringify(row.tags) === JSON.stringify(["t".repeat(60), "ok"]) && JSON.stringify(row.topics) === JSON.stringify(["garden"]) && !tagged.includes("an object's words") && !tagged.includes("t".repeat(61)),
+    `a row's tags and topics reach the prompt as strings of at most 60 characters, the first five only, no object or list among them (${JSON.stringify(row?.tags).slice(0, 120)})`);
+  // Review pass 1: the patterns judge the tags whole, so a secret crossing the prompt's cut is still seen whole.
+  const card = "billing note for the household account, card on file: 4111 1111 1111 1111";
+  const secretRow = thought({ id: "s", content: "a note", metadata: { tags: [card] } });
+  ok(judgedText(secretRow).includes("4111 1111 1111 1111") && !promptWords(secretRow.metadata, "tags")[0].includes("4111 1111 1111 1111"),
+    "the patterns judge a tag whole, though the prompt carries it cut: a card number that crosses the cut is still the patterns' to see");
+  // Review pass 2: an element that is no string is never sent, so the patterns do not hold a row back for it.
+  const objectTag = thought({ id: "o", content: "a note", metadata: { tags: [{ card: "4111 1111 1111 1111" }, "kept"] } });
+  ok(!judgedText(objectTag).includes("4111") && judgedText(objectTag).includes("kept"), "the patterns judge the string tags the prompt sends, not an object it never sends");
+  const smile = String.fromCodePoint(0x1f600);
+  const edge = promptWords({ tags: [`${"a".repeat(59)}${smile}b`] }, "tags")[0];
+  ok(edge === `${"a".repeat(59)}${smile}`, `a tag is cut between code points, an emoji at the cut kept whole (${edge.length} UTF-16 units)`);
 }
 
 // ---------------------------------------------------------------------------
@@ -397,5 +420,4 @@ const thought = (o: Partial<DigestThought>): DigestThought => ({
     "a user and password in OB1_TELEGRAM_API_BASE leave the base and are sent as Basic, as for every endpoint (SMD-2885)");
 }
 
-console.log(`\ntest-weekly-digest: ${pass} passed, ${fail} failed`);
-if (fail > 0) process.exit(1);
+report();

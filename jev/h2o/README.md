@@ -43,6 +43,8 @@ Knobs:
   conformance run, against 0.69 with float16 and these kernels;
 - `H2O_SHARE` (1): the decisions of one request that share a context read it
   once. 0 reads every prompt whole;
+- `H2O_ATTENTION` (`one-way`) and `H2O_TWO_WAY_MAX_TOKENS` (8000): the reading
+  mode and the two-way length limit, under "Two-way reading" below;
 - `JEV_MAX_QUEUED` (8) and `JEV_MAX_QUEUED_BYTES` (33554432, 32 MiB):
   SMD-2082's admission bound, below. A value that isn't a positive whole number
   stops the start, naming it.
@@ -78,6 +80,10 @@ Knobs:
   released. Otherwise a caller that declared a body and stalled would hold its
   place until its connection closed, and eight such callers would keep the tier
   answering 503.
+- **A lone surrogate is refused: 422.** JSON lets one through and no tokenizer
+  reads it. One in a record, a question or an option is that decision's 422,
+  read off the text itself, in both reading modes (SMD-4369; before it, one in
+  a proposition or an option was a 500 a caller retried without end).
 - **A context over `max_state_tokens` is refused: 422** (decided 2026-11-08).
   H2O's own shim cuts such a record to its head and tail around a `...` line
   and answers. The contract lets an adapter answer a cut it reads faithfully,
@@ -135,6 +141,67 @@ check first: JavaScript counts each as two UTF-16 units, so 19,000 of them pass
 its 20,000-unit cap. Python counts code points, so the adapter would accept
 them.
 
+## Two-way reading (SMD-4369)
+
+From v1.3 H2O's weights answer under two attention patterns. One-way is the
+causal read every earlier release has. Two-way lets the model's eight
+full-attention layers (every fourth of its 32) read the prompt in both
+directions, its Gated DeltaNet layers staying causal, so the answer slot sees
+the record, the question and the options whole. H2O recommends two-way and
+serves it through its own build of vLLM. This adapter reads it in one forward
+pass: `transformers`' Qwen3.5 text model takes `attention_mask` by layer type
+and uses it as given, so the full-attention layers get an all-attend mask.
+
+```bash
+H2O_REVISION=v1.4.2 H2O_ATTENTION=two-way JEV_PORT=8023 \
+  ~/decider-probe/.venv/bin/python jev/h2o/serve.py
+```
+
+- **The default is one-way, at `v1.2.3`.** Nothing changes until
+  `H2O_ATTENTION=two-way` is set (`one-way`, or H2O's `causal` and
+  `bidirectional`, are read too; another word stops the start).
+- **It needs weights trained for it.** A revision whose `serve_config.json`
+  has no `two_way.probe_reference` (any before v1.3) is refused at start, and
+  so is a `two_way` block without temperatures of its own: the two-way `rules`
+  value says a judgement was read at that block's.
+- **It checks itself at start, with H2O's own check.** `serve_config.json`
+  records the release weights' two-way answers to three fixed probes at
+  temperature 1. The adapter reads the same probes both ways and serves only
+  if its two-way answers are within `two_way.probe_tolerance` (0.05) of them
+  and at least 0.05 from its one-way answers on some question. The start line
+  says both numbers; at v1.4.2 on this Mac they are 0.0012 and 0.0967.
+- **It shares no prefix.** A two-way prefix is not reusable, so every question
+  of a request reads its record again, whatever `H2O_SHARE` says. Decide mode
+  asks one question a pair and pays nothing for that; a request asking eight
+  of one pair reads it eight times.
+- **It has a length limit of its own, on the whole prompt.** A two-way read's
+  attention grows with the square of its length, and the question and its
+  options are part of that length. A prompt over `H2O_TWO_WAY_MAX_TOKENS`
+  (8000, the longest read measured here: 7,821 tokens in 6.7 s) gets a 422
+  naming the prompt and the setting. The model's limit on the record
+  (`max_state_tokens`) stays what it is, with its own 422, in both modes.
+  `/info`'s `max_tokens` is the smaller of the two, so under two-way a record
+  just under it can still be refused once its question is added: the 422 says
+  the prompt's count. `H2O_TWO_WAY_MAX_TOKENS` is read only under two-way.
+- **A request of many questions takes a pass each.** The client's deadline is
+  30 s and a second a decision (`server-portable/jev.ts`), and it packs up to
+  64 decisions a request. At 4,200 tokens a two-way pass is 3.3 s, so more than
+  about a dozen questions of one long record pass the deadline, and the tier
+  still reads them all. Decide mode sends a few a request. A caller that asks
+  many sets its own `timeoutMs` or sends fewer a request; nothing here does it
+  for the caller yet.
+- **A revision not trained for it is refused before its weights are fetched.**
+  The start reads `serve_config.json` alone first, so `H2O_ATTENTION=two-way`
+  on the default `v1.2.3` stops in under a second, naming the revision.
+- **`/info`'s `rules` says the mode.** It is `198e4c78db4c23dd` one-way, as it
+  always was, and `72fa9c992f907dc0` two-way, so a judgement's lineage says how
+  it was read.
+
+That this read is H2O's two-way read at the length of our pairs is held by
+`conformance.py --two-way` (under "Conformance"). Whether two-way judges this
+brain's pairs better than `v1.2.3` read one-way is not measured yet, so the pin
+and decide mode's settings stay as they are.
+
 ## How the contract maps onto H2O's questions
 
 - **choice:** the question becomes H2O's instructions, and each option a line
@@ -185,6 +252,56 @@ is on the model's repository: Plumb (Apache-2.0) and Eikos (CC-BY-4.0)
 questions, with sources in its `ATTRIBUTION.md`. Fetch it into a directory of its
 own; it is only read.
 
+**The two-way read has a reference of its own** (SMD-4369). H2O publishes its
+per-row results on the Decision Index 0.3 public suite, the dataset
+`h2oai/h2o-lightning-4b-decision-index`: each request as sent and the
+probabilities answered, read two-way on vLLM at v1.4.1, whose weights v1.4.2
+keeps. `--two-way` draws choice questions from it by seed in four strata of
+prompt length, reads each two-way, and compares the probabilities at the
+shipped temperature. A stratum is counted in this tokenizer's tokens, on the
+whole prompt, and the last runs to the tier's own two-way limit
+(`H2O_TWO_WAY_MAX_TOKENS`, read as the tier reads it). The start-up guard holds the read on three probes of
+about a hundred tokens; this holds it at the length of the pairs decide mode
+sends.
+
+```bash
+H2O_REVISION=v1.4.2 <venv>/bin/python -I jev/h2o/conformance.py \
+  --two-way runs/h2o-lightning-4b/results.jsonl.gz
+```
+
+On 240 questions (2026-11-18, v1.4.2, float16 with decider's kernels), top
+answers agree on all 240:
+
+| Prompt tokens | Questions | Gap: median | Largest | A read |
+|---|---|---|---|---|
+| under 500 | 60 | 0.0006 | 0.0155 | 0.29 s |
+| 500 to 2,000 | 60 | 0.0008 | 0.0168 | 1.01 s |
+| 2,000 to 4,300 | 60 | 0.0029 | 0.0130 | 2.21 s |
+| 4,300 to 8,000 | 60 | 0.0003 | 0.0172 | 7.02 s |
+| all | 240 | 0.0010 | 0.0172 | |
+
+It passes at the same bar, over the whole sample and in each of the two long
+strata on its own, and each of those must be full: a stratum of one question
+would pass on it, so `--n` is at least 50. Two more things fail the arm
+outright: a read that is not a probability per option, and a request this port
+counts, in tokens, otherwise than H2O's engine read it. A row carries what the
+engine read (`usage.processed_input_tokens`): every question of the request a
+prompt of its own, the record read again under each. The port renders and
+counts the same, so a prompt it renders differently, or a record the engine
+read in part, shows there and not as a gap blamed on the read. A row with no
+such count fails too. On this sample all 240 requests count the same, among
+them requests of up to 32 questions.
+
+Left out, each counted in the run's first lines: yes/no questions (that run
+applied the shim's yes/no floor, 0.801, which this port never applies); a row
+read one-way; a row whose record or question H2O cut to fit
+(`effort_used.state_selection`); a question answered from two reads blended
+(`effort_used.reread`, the Decision Index profile's); a row holding a lone
+surrogate; and a line that is no row. A prompt over the two-way limit is
+counted and not read. This file has none of the middle four. The file is 115 MB of public benchmark
+rows under each benchmark's own licence (the dataset's `LICENSE.md`); fetch it
+into a directory of its own, and it is only read.
+
 ## SMD-3058: in front of the consolidation judge
 
 Run over the judge's 444 pairs on 2026-10-17. `evals/README.md`, "Settling the
@@ -212,6 +329,11 @@ judge's easy pairs", has the tables.
 
 ## SMD-3115: deciding in the consolidation pass
 
+This section is the mode as decide versions 1 to 5 ran it, where the writer
+wrote a whole-thought proposal. Since version 6 (SMD-4446) the pass asks the
+writer for the settled parts of a pair instead: "The pass key", at this
+section's end, and `db/README.md`, "Decide mode".
+
 SMD-3114 measured H2O deciding supersession while an LLM writes only the
 proposal, and the maintainer adopted it on 2026-10-18 as the consolidation
 pass's decide mode, to be reviewed on the canary. With
@@ -225,14 +347,17 @@ when that P(outdates) clears the floor: under it a proposal could not be
 recorded, and the pair takes the relation H2O's distribution gives at the
 floor, as a quote that fails does, else its edge is closed. Since version 4
 (SMD-3203) the writer is first asked the mediated-pair test's link step
-(`docs/subject-anchored-claims.md`) about such a pair, and about an evolves the
-pass would store. A pair linked only through a third subject, or by one thought
-naming the other's subject in passing, is related at most, and no proposal is
-written for it.
+(`docs/subject-anchored-claims.md`) about such a pair, and version 4 about an
+evolves the pass would store. A pair linked only through a third subject, or by
+one thought naming the other's subject in passing, is related at most, and no
+proposal is written for it. Since version 5 (SMD-3306) the pass folds H2O's
+evolves into related before it chooses: a work thread's edges give evolves, so
+the link step is asked only of an outdates at the floor.
 
 **The record rule** (decide version 2, shelved 2026-10-18; the pass runs version
-4, version 1's writer with its quotes read without markdown and asked only at
-the floor, SMD-3151, behind the link step, SMD-3203) came from
+5, version 1's writer with its quotes read without markdown and asked only at
+the floor, SMD-3151, behind the link step, SMD-3203, H2O's evolves stored as
+related, SMD-3306) came from
 the canary's first proposals.
 There, 38 of 48 outdated a Linear ticket, 35 of those tickets already said Done,
 and 23 gave the ticket's work being completed as the whole reason. The
@@ -318,12 +443,19 @@ To try it by hand instead:
 - **An outage mid-pass** is handled like the judge's: a follower checks the
   writer's chat endpoint and then the tier's `/info` before it claims anything,
   and waits out an outage of either.
-- **The pass key** is `consolidate:h2o-lightning-4b+<writer>@p4d4`, so turning
+- **The pass key** is `consolidate:h2o-lightning-4b+<writer>@p4d7`, so turning
   decide mode on, or moving to a new decide version, starts a fresh pass over
-  the pool. Proposals are reviewed as
+  the pool. Since version 6 (SMD-4446) the writer names the settled parts of
+  a pair the tier calls outdates, each recorded as a proposal for review
+  (migration 151), and a whole-thought proposal is the exception
+  (`db/README.md`, "Decide mode"). Whole-thought proposals are reviewed as
   the judge's are (`bun db/consolidate.ts --list`, then `--accept` or
-  `--reject`). Each one's lineage records the decider, the writer, decide
-  mode's prompt hash, and what each model said.
+  `--reject`); the parts are listed (`bun db/consolidate.ts --parts`, the
+  `list_settled_parts` tool, `GET /v1/settled-parts` and the GUI's Settled
+  parts page), and each of those surfaces decides one too
+  (`--accept-part` and `--reject-part`, the `review_settled_part` tool,
+  `POST /v1/settled-parts/{id}/review`, and the page's own forms). Each row's lineage records the decider, the
+  writer, decide mode's prompt hash, and what each model said.
 - **Memory and co-load** (measured 2026-11-09 on the dogfood Mac, 64 GB:
   `evals/eval-jev-coload.ts --n 30` against the deployed :8022, beside
   Ollama's embedder and the 27B writer, `OLLAMA_NUM_PARALLEL=3`,

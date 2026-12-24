@@ -59,6 +59,8 @@ export function restApp(log?: (line: string) => void, tokenCheck?: () => TokenCh
     keys: () => ({ MCP_ACCESS_KEYS: env().MCP_ACCESS_KEYS, MCP_ACCESS_KEY: env().MCP_ACCESS_KEY }),
     tokens: tokenCheck ?? tokens,
     resolve: (principal) => agents().resolve(db(), principal),
+    revoked: (keyHashes) => agents().revoked(db(), keyHashes),
+    orders: (names) => core.latestListenOrders(names),
     track: calls.track,
     plugins,
     hooks,
@@ -93,7 +95,8 @@ if (SERVES_ON_BUN) {
   // Background calls — the mender's, the reprobe's, a detached job's, a webhook's deferred work — held to
   // their share, beside the brain's other processes' (SMD-3379 PR 2b-1): a local model server's by default (PR 2b-2b),
   // OB1_BACKGROUND_SLOTS' own; none under `off`, or with no database to keep the share in. Before the mender and the reprobe start: the reprobe probes at once (review pass 5).
-  const slots = process.env.DATABASE_URL ? installBackgroundSlots({ url: process.env.DATABASE_URL, raw: process.env.OB1_BACKGROUND_SLOTS, modelSlots: process.env.OB1_MODEL_SLOTS }) : null;
+  // With OB1_SLOT_RELAY_KEY, every model call is asked of the host's broker through the coordinator first (PR 3b-2).
+  const slots = process.env.DATABASE_URL ? installBackgroundSlots({ url: process.env.DATABASE_URL, raw: process.env.OB1_BACKGROUND_SLOTS, modelSlots: process.env.OB1_MODEL_SLOTS, relaySocket: true }) : null;
   // The vector mender (SMD-2889), as the MCP server starts one: a tick acts
   // only under the store's leader lock, so the two servers' menders take
   // turns, and this one goes on mending once the MCP endpoint is

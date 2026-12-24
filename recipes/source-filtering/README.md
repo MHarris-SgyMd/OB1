@@ -1,6 +1,6 @@
 # Source Filtering
 
-> **In Daemonic Brain (SMD-2126).** `backfill-metadata.ts` reaches the brain as a PostgREST client — `${SUPABASE_URL}/rest/v1/…` with a service-role key — and Daemonic Brain's stack runs no PostgREST (SETUP.md), so it fails at its first request, `--dry-run` included (it reads the brain first). The port onto `compat/supabase-sql` under `bun` (`SUPABASE_URL` a `postgres://` string) is SMD-2021; the decision for the class is in `docs/vendored-disposition.md`.
+> **In Daemonic Brain (SMD-2126).** `backfill-metadata.ts` reaches the brain as a PostgREST client — `${SUPABASE_URL}/rest/v1/…` with a service-role key — and Daemonic Brain's stack runs no PostgREST (SETUP.md), so it fails at its first request, `--dry-run` included (it reads the brain first). The port to a REST-core client through `rest-client/` is SMD-2021 (decided 2026-10-25; it was to go onto the SQL shim, retired with SMD-3216); the decision for the class is in `docs/vendored-disposition.md`.
 
 > Filter and search thoughts by source, backfill metadata for early imports.
 

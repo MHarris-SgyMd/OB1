@@ -42,8 +42,9 @@ search labels) — see the **updating-thoughts** skill.
    takes a UUID; never delete an id you typed from memory.
 2. **Show the target and confirm.** Surface the thought's content to the user
    and get explicit confirmation that this specific thought should be removed.
-   - **Check for derivatives first.** Before deleting, run `find_derivatives`
-     on the thought where the provenance-chains recipe's tools are connected.
+   - **Check for derivatives first.** Before deleting, ask whoever runs the
+     brain to run migration 025's `find_derivatives` on the thought: no tool
+     exposes it yet (SMD-3260).
      (The delete itself refuses only a thought whose statements other thoughts
      cite; it does not look at `derived_from`, so derivatives are yours to check.) If other thoughts were derived
      from it, deleting orphans their provenance chain — those derivatives lose

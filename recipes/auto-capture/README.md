@@ -37,8 +37,7 @@ Future sessions find these via search_thoughts
 ### Credential Tracker
 
 ```text
-From your existing Daemonic Brain setup:
-- Project URL: _______________
+From your Daemonic Brain setup (your AI client's brain connector):
 - Daemonic Brain MCP server connected: yes / no
 - Daemonic Brain capture tool available: yes / no
 - Daemonic Brain search tool available: yes / no

@@ -402,7 +402,7 @@ async function seeded(explore: readonly number[] = []): Promise<void> {
   // The server, in-process (the write-path gate's pattern, _write-path-arm.ts): every OB1_* knob the parent set goes
   // but the throwaway guard's, so the server boots on this eval's own; then its MCP server and REST core, a read key.
   for (const k of Object.keys(process.env)) if (k.startsWith("OB1_") && k !== "OB1_ALLOW_REMOTE_DB" && k !== "OB1_FIXTURE_RESET") delete process.env[k];
-  for (const k of ["MCP_ACCESS_KEY", "OPENROUTER_API_KEY", "SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY"]) delete process.env[k];
+  for (const k of ["MCP_ACCESS_KEY", "OPENROUTER_API_KEY", "SUPABASE_SERVICE_ROLE_KEY"]) delete process.env[k];
   const KEY_RAW = "priority-eval-read";
   Object.assign(process.env, {
     DATABASE_URL: url, OB1_LLM_BASE_URL: `http://127.0.0.1:${provider.port}/v1`, OB1_LLM_LOCAL: "1",

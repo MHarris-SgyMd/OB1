@@ -37,6 +37,7 @@
 import { providerCall, providerDown, ProviderError, type EmbedConfig } from "./embed.ts";
 import type { EgressSubject } from "./egress.ts";
 import { endOfDay, type PriorityLevel } from "./priority-scale.ts";
+import { isRecord } from "./is-record.ts";
 
 /** The prompt's version, bumped by hand when its meaning moves; the reason a statement carries names it. */
 export const INFER_PROMPT_VERSION = 2;
@@ -483,7 +484,7 @@ export function modelDay(raw: unknown, captureDay: string, phrase: string): stri
  * the due day the rules' or, failing them, the model's. An answer that is not an object reads as nothing.
  */
 export function readAnswer(answer: unknown, text: string, captureDay: string): Inferred {
-  if (answer === null || typeof answer !== "object" || Array.isArray(answer)) return { level: null, due: null };
+  if (!isRecord(answer)) return { level: null, due: null };
   const a = answer as Record<string, unknown>;
   let level: Inferred["level"] = null;
   const word = typeof a.level === "string" ? a.level.trim().toLowerCase() : "";

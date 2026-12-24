@@ -2,18 +2,15 @@
 	import { base } from '$app/paths';
 	import { page } from '$app/state';
 	import { HOME } from '$lib/paths';
+	import { restartOf } from '$lib/restart';
 	import { readSearch, searchAddress } from '$lib/search';
 
 	// A refusal the visitor can act on (rest.ts's words say how) is no fault of the GUI's.
 	const refused = $derived(page.status === 400 || page.status === 403);
-	// A browse page the core refused: its first page is the way back in (SMD-2280 PR 2a).
-	const browse = $derived(refused && page.url.pathname === `${base}/thoughts`);
-	// A start the change feed or the query log refused: the same view with no start (PR 2b review pass 1).
-	const restart = $derived(
-		refused && (page.url.pathname === `${base}/changes` || page.url.pathname === `${base}/query-log`)
-			? { href: page.url.pathname, label: page.url.pathname.endsWith('changes') ? 'The newest changes' : 'The most recent searches' }
-			: null,
-	);
+	// A place the core refused in a browse page, the change feed, the query log or the settled parts: the same view
+	// from its start is the way back in. Which views, for which refusals and at which address is $lib/restart's, which a
+	// suite holds by value (SMD-2280 PR 2a and 2b; SMD-4446 PR 3d-1, review pass 4).
+	const restart = $derived(restartOf(base, page.url.pathname, page.status, page.url.searchParams));
 	// A search by meaning the embedding provider kept past the GUI's deadline (rest.ts's 504): the same query by exact
 	// text, which needs no provider, one click away (review pass 3) — as the search read it, trimmed and at its size,
 	// through search.ts's own address (review pass 4: the size was dropped and the spaces it trimmed kept).
@@ -32,7 +29,6 @@
 	<!-- SvelteKit's own words for a path no route serves are "Not Found", which the heading already says. -->
 	<p class="text-sm text-text-muted" data-testid="error">{page.status === 404 && page.error?.message === 'Not Found' ? 'No page at this address.' : (page.error?.message ?? '')}</p>
 	<p class="text-sm mt-4 flex flex-wrap gap-4">
-		{#if browse}<a class="hover:text-primary-light" href="{base}/thoughts" data-testid="restart">Browse from the first page</a>{/if}
 		{#if restart}<a class="hover:text-primary-light" href={restart.href} data-testid="restart">{restart.label}</a>{/if}
 		{#if exact}<a class="hover:text-primary-light" href={exact} data-testid="exact">Search this by exact text</a>{/if}
 		<a class="hover:text-primary-light" href={HOME}>Back to the overview</a>

@@ -44,7 +44,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadEnv } from "./env.ts";
-import { embed, parseSpec } from "./lib.ts";
+import { embed, parseSpec, toVector } from "./lib.ts";
 import { resolveEmbedConfig, type EmbedEnv } from "../server-portable/embed.ts";
 import { estimateTokens } from "../server-portable/chunk.ts";
 import { extractionKey } from "../server-portable/entities.ts";
@@ -105,14 +105,13 @@ console.log(`  k ${K}, cosine floor ${MIN_SIM}${REPLAY ? `; verdicts replayed fr
 
 await resetSchema(URL_, { dim: DIM, model: spec.name });
 const sql = new SQL({ url: URL_, max: 4 });
-const lit = (v: number[]) => `[${v.join(",")}]`;
 const t0 = Date.now();
 const { vectors, embedded } = await cachedDocumentVectors(docs, {
   path: linearVectorCachePath(EMBED_MODEL, "thought"), dim: DIM, text: linearThoughtText, embed: (t) => embed(EMBED_MODEL, t),
 });
 // created_at is the issue's opening date: the candidate rule is about capture
 // DAYS, and a corpus loaded at now() would have no pair a day apart.
-for (const d of docs) await insertLinearThought(sql, d, lit(vectors[d.id]), linearThoughtText(d), d.createdAt);
+for (const d of docs) await insertLinearThought(sql, d, toVector(vectors[d.id]), linearThoughtText(d), d.createdAt);
 const loaded = new Set<string>((await sql`SELECT metadata->>'issue' AS issue FROM thoughts`).map((r: { issue: string }) => r.issue));
 console.log(`  loaded ${loaded.size} thoughts (${embedded} embedded now, ${docs.length - embedded} from cache) in ${((Date.now() - t0) / 1000).toFixed(0)} s`);
 const undated = docs.filter((d) => !d.createdAt).length;

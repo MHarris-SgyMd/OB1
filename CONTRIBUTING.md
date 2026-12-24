@@ -25,7 +25,7 @@ This is a first-class path, not a workaround. Some of the best contributions com
 | Category | What belongs here | Examples | Open or Curated? |
 | -------- | ----------------- | -------- | ---------------- |
 | `extensions/` | Progressive builds that replace SaaS tools with agent-powered infrastructure | Household Knowledge Base, Meal Planning, Professional CRM | **Curated** — discuss with maintainers first |
-| `primitives/` | Reusable concept guides referenced by multiple extensions | Row Level Security, Shared MCP Server | **Curated** — must be used by 2+ extensions |
+| `primitives/` | Reusable concept guides referenced by multiple extensions | Row Level Security, Remote MCP Connection | **Curated** — must be used by 2+ extensions |
 | `recipes/` | Step-by-step builds that add a new capability | Email import, ChatGPT import, daily digest, new capture workflows | Open |
 | `schemas/` | Database table extensions and metadata schemas | CRM contacts table, taste tracker, reading list schema | Open |
 | `integrations/` | Webhooks, capture sources and clients of the brain (a new surface on the brain is a plugin) | Discord bot, email handler, browser extension, calendar sync | Open |
@@ -37,6 +37,9 @@ This is a first-class path, not a workaround. Some of the best contributions com
 - **Extensions** are curated, ordered builds that form a progressive learning path. Each teaches new concepts through practical use. They include database schemas, MCP server code, and step-by-step instructions. If you want to propose a new extension, [open an issue](../../issues/new?template=extension-submission.yml) first.
 - **Primitives** are reusable concept guides that get referenced by multiple extensions. They teach a pattern (like RLS or shared access) once, so extensions can link to them instead of re-explaining. A primitive should be referenced by at least 2 extensions. [Propose one here](../../issues/new?template=primitive-submission.yml).
 - **Recipes** are standalone builds — they add a capability without being part of the learning path. No ordering, no prerequisites beyond a working brain. Open for community contributions.
+  - Standalone means no recipe imports another recipe's files. Code two recipes need lives once, in `recipes/_shared/`, and both import it from there. That directory is not a contribution: it has no `metadata.json`, and holds only code two or more recipes use, with its tests.
+  - Today it holds the LLM atomizer and an email-address parser, shared by `atomizer` and `gmail-smart-pull` (SMD-1317, SMD-4723).
+  - No recipe runs the Claude CLI: an agent CLI fed untrusted text is not a text provider (SMD-5449). The atomizer's providers are the HTTP APIs. `scripts/check-consistency.ts` check 59 fails a JavaScript, TypeScript, Python or shell file under `recipes/` that reads `CLAUDE_CLI_PATH`, or starts `claude` by name in the shapes a spawn takes: a spawn call, an argv, a command string handed to an exec, or a shell command line. Naming the variable in a hint is fine. It is a heuristic: a spawn of a name held in a variable set elsewhere, or of a command assembled from parts, passes it.
 - **Plugins** add operations to the brain itself (SMD-2310). A plugin is a manifest in `plugins/<name>/`, not a server: the brain's REST core and MCP server serve its operations behind the brain's own keys and scopes, and its tables live in a Postgres schema of its own. A contribution that would once have been its own MCP server with its own keys is a plugin now. See [plugins/README.md](plugins/README.md).
 - **Skills** are standalone agent behaviors packaged as plain-text prompt/skill files. They are smaller than recipes: no full build required, just a reusable behavior you can install into Claude Code, Codex, Cursor, or a similar client. Open for community contributions.
 - If a prompt/skill behavior is reusable across multiple contributions, its canonical home is `skills/`. Recipes and other contributions should depend on it with `requires_skills` instead of keeping the canonical copy in their own folder. Recipe-local `*.skill.md` files are still allowed for tightly coupled glue, but they are not the preferred pattern for reusable behavior.
@@ -122,11 +125,11 @@ psql "$DATABASE_URL" -f recipes/my-recipe/schema.sql
 
 **2. Run the server:**
 \```bash
-PORT=8787 SUPABASE_URL='postgres://…' MCP_ACCESS_KEYS='…' bun --no-install recipes/my-recipe/index.ts
+PORT=8787 BRAIN_URL='https://<brain-host>/api' BRAIN_KEY='…' MCP_ACCESS_KEYS='…' bun --no-install recipes/my-recipe/index.ts
 \```
 ```
 
-**GRANT step** — Every contribution that creates tables MUST say how a role other than the tables' owner is granted them, because nothing grants the connecting role anything by default (`db/README.md`, "Grants for a capturing role"). The recipes in this tree list their tables in `ROLE_GRANTS.recipes` (`db/config.mjs`) and the file in `CONTRIB_SCHEMA_FILES` (`db/test-support.ts`), so `bun db/migrate.ts --grant <role>` issues them with the core tables (SMD-1810); an extension is a plugin, its tables made under its own role (SMD-2311), and the `extensions` group is retired. A contribution that cannot do that gives the lines by hand:
+**GRANT step** — Every contribution that creates tables MUST say how a role other than the tables' owner is granted them, because nothing grants the connecting role anything by default (`db/README.md`, "Grants for a capturing role"). The recipes in this tree list their tables in `ROLE_GRANTS.recipes` (`db/grants.mjs`) and their SQL file in `CONTRIB_SCHEMA_FILES` (`db/test-support.ts`), so `bun db/migrate.ts --grant <role>` grants their tables to the role along with the core tables (SMD-1810). An extension is a plugin, and its tables are made under its own role (SMD-2311); the `extensions` group is retired. A contribution that cannot do that gives the lines by hand:
 
 ```sql
 grant select, insert, update, delete on table public.your_table to your_role;
@@ -141,11 +144,11 @@ grant select, insert, update, delete on table public.your_table to your_role;
 - **"Next Steps"** linking to the next extension
 - **Tool audit link** — Any extension or integration that exposes MCP tools must link to the [MCP Tool Audit & Optimization Guide](docs/05-tool-audit.md) in its "Next Steps" or closing section. This helps users manage their tool surface area as they add extensions. The link is checked by the automated review.
 - **MCP tool annotations** — Any extension or integration that exposes MCP tools must mark read-only tools with `annotations: { readOnlyHint: true }` and write tools with `annotations: { readOnlyHint: false, openWorldHint: false, destructiveHint: false }` unless the tool really can touch arbitrary external resources or destroy data. ChatGPT uses this metadata to distinguish read tools from write actions.
-- **New operations are a plugin, not a server** — A contribution that adds operations to the brain is a plugin (`plugins/<name>/`, see **Plugins** below): it has no server or keys of its own, and no database connection but the one the brain gives it. The vendored servers already under `integrations/` and `recipes/` keep their shape until they port (SMD-2690, SMD-2101; the extensions ported with SMD-2311): each is one HTTP process that runs under `bun <file>` and is connected by URL — the key as `?key=` on it, or in an `x-brain-key` header. Do NOT write a stdio server, a `claude_desktop_config.json` entry, or a server a client spawns. A change to one keeps its tests importing it: its entry in `SERVERS` in `integrations/test-auth.ts` (the comment above it lists the entry's fields; `LIVE` derives from it for a server on the shim) — the suite refuses a shim-importing server it does not start — and its writes driven in `integrations/test-writes.ts`. See [Run a Vendored Server](primitives/deploy-remote-mcp/) for that pattern.
+- **New operations are a plugin, not a server** — A contribution that adds operations to the brain is a plugin (`plugins/<name>/`, see **Plugins** below): it has no server or keys of its own, and no database connection but the one the brain gives it. The vendored servers already under `integrations/` and `recipes/` keep their shape until they port (SMD-2690, SMD-2101; the extensions ported with SMD-2311): each is one HTTP process that runs under `bun <file>` and is connected by URL — the key as `?key=` on it, or in an `x-brain-key` header. Do NOT write a stdio server, a `claude_desktop_config.json` entry, or a server a client spawns. A change to one keeps its tests importing it: its entry in `SERVERS` in `integrations/test-auth.ts` (the comment above it lists the entry's fields; `LIVE` derives from it for a server that authenticates through `_shared/auth.ts`) — the suite refuses such a server it does not start — and its writes driven where it runs (the auditor's in `server-portable/test-rest-sql.ts` [34], through the REST core). See [Run a Vendored Server](primitives/deploy-remote-mcp/) for that pattern.
 
 **Plugins** additionally require (curated: discuss with maintainers first):
 - A manifest in `index.ts` built with `server-portable/plugin-sdk.ts`, imported and listed in `plugins/registry.ts`, its `name` the directory's
-- Each operation's scope (`read`, `capture` or `write`), REST method and path, zod input and output, and a handler that reaches the brain's thoughts through `ctx.call` and its own tables through `ctx.db` alone
+- Each operation's scope (`read`, `capture` or `write`), REST method and path, zod input and output, the core operations it calls (`calls`, each within its scope), and a handler that reaches the brain's thoughts through `ctx.call`, within those calls, and its own tables through `ctx.db` alone
 - Its tables, if any, as `migrations/NNN_name.sql`, which the migrator runs as the plugin's own role in its own schema
 - A README saying how to turn it on (`OB1_PLUGINS`) and what each operation answers
 - Tests over the REST core with the plugin enabled, as `server-portable/test-plugins.ts` and `test-plugins-sql.ts` drive the example
@@ -204,7 +207,7 @@ Every contribution needs a `metadata.json` file. Here's the template:
 
 **Additional structured dependency fields:**
 - `requires_skills` — array of skill slugs this contribution depends on (e.g., `["auto-capture"]`). Use this when the reusable behavior lives in `skills/<slug>/`
-- `requires_primitives` — array of primitive slugs this contribution depends on (e.g., `["rls", "shared-mcp"]`)
+- `requires_primitives` — array of primitive slugs this contribution depends on (e.g., `["rls", "remote-mcp"]`)
 - `connectors` — array of the external systems this contribution reads from or delivers to, as the vendor keys of [`docs/connector-registry.json`](docs/connector-registry.json) (e.g., `["gmail"]`, `["telegram", "google-calendar"]`). Leave it empty (as the templates ship it) or omit it for a contribution that touches no external system; a non-empty list means the contribution is classified in the registry (see "Connectors" below)
 
 **Extension-specific fields:**
@@ -215,7 +218,7 @@ Example for an extension:
 ```json
 {
   "name": "Meal Planning",
-  "description": "Recipes, weekly meal plans, and shared shopping lists with a dedicated shared MCP server.",
+  "description": "Recipes, weekly meal plans, and the shopping lists made from them.",
   "category": "extensions",
   "author": {
     "name": "Nate B. Jones",
@@ -227,9 +230,9 @@ Example for an extension:
     "services": [],
     "tools": ["Node.js 18+"]
   },
-  "requires_primitives": ["rls", "shared-mcp"],
+  "requires_primitives": ["rls", "remote-mcp"],
   "learning_order": 4,
-  "tags": ["meal-planning", "recipes", "shopping", "sharing", "rls"],
+  "tags": ["meal-planning", "recipes", "shopping", "rls"],
   "difficulty": "intermediate",
   "estimated_time": "1 hour",
   "created": "2026-03-12",
@@ -311,13 +314,18 @@ than by editing a hand-numbered FORK.md section:
   the tickets and migrations it touches, a one-to-three-line changelog entry, and
   the record itself in the shape `changes/README.md` gives — at most 150 lines,
   citing tickets, migrations and existing change numbers, never a number of its
-  own, which the release step assigns. A fragment needs no edit to the index in
+  own, which the release step assigns. One pull request of a ticket that lands
+  as several may ship a fragment of its own, `changes/smd-NNNN-<piece>.md`, and
+  does when the ticket's record has no room left (SMD-4630). A fragment needs no edit to the index in
   `changes/README.md`, which lists numbered changes alone (SMD-2084). CI holds
   this: the `Repo consistency` job's landing check (`scripts/check-landing.ts`) refuses a
   PR whose change in those directories, test files (`test-*.ts`, `*.test.ts`)
   and Markdown aside, comes with no fragment added or modified; the refusal
   names the files that asked (SMD-1857). The one landing that passes without a fragment is a release
-  cut, which records itself in `releases.json` instead (SMD-1860).
+  cut, which records itself in `releases.json` instead (SMD-1860). It also
+  refuses a PR whose merge changes a numbered record a release carries, as a
+  merge does when a release numbered the record the PR adds to: that PR ships
+  its slice as a new fragment instead (`changes/README.md`; SMD-4656).
 - **A removal names its side of the version contract.** This applies to a
   fragment that removes or renames a URL, route, port or setting in a file a
   release ships, a flag or named value of a command a shipped image runs, or
@@ -412,6 +420,6 @@ Every PR is checked against these rules. All must pass before human review.
 11. **LLM clarity review** — *(Planned for v2)* Automated check that instructions are clear and complete
 12. **Scope check** — All changes are within the contribution folder(s)
 13. **Internal links** — All relative links in READMEs resolve to existing files
-14. **Plugins and the vendored-server pattern** — New operations are a plugin (`plugins/<name>/`): its SQL runs as roles that hold nothing on the core, and check 31 guards its code (no core table or other schema in its SQL, no role or transaction change, no import past the SDK and its own files). Every vendored recipe and integration server still to port is one HTTP process that runs under `bun <file>` and is reached by URL; its tests import it (an entry in `integrations/test-auth.ts`'s `SERVERS` list — the suite refuses a shim-importing server it does not start). No `claude_desktop_config.json`, no stdio servers, no `Deno` (check 11). See [plugins/README.md](plugins/README.md) and [Run a Vendored Server](primitives/deploy-remote-mcp/)
+14. **Plugins and the vendored-server pattern** — New operations are a plugin (`plugins/<name>/`): its SQL runs as roles that hold nothing on the core, and check 31 guards its code (no core table or other schema in its SQL, no role or transaction change, no import past the SDK and its own files). Every vendored recipe and integration server still to port is one HTTP process that runs under `bun <file>` and is reached by URL; its tests import it (an entry in `integrations/test-auth.ts`'s `SERVERS` list — the suite refuses a server that authenticates through `_shared/auth.ts` and that it does not start). No `claude_desktop_config.json`, no stdio servers, no `Deno` (check 11). See [plugins/README.md](plugins/README.md) and [Run a Vendored Server](primitives/deploy-remote-mcp/)
 15. **Tool audit link** — Extensions and integrations must link to the [MCP Tool Audit & Optimization Guide](docs/05-tool-audit.md) in their README. This ensures users are aware of tool surface area management as they add capabilities
 16. **MCP tool annotations** — Read-only tools include `readOnlyHint: true`; write tools include `readOnlyHint: false`, `openWorldHint`, and `destructiveHint`

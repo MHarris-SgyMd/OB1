@@ -7,22 +7,35 @@
 import { createContext, type CoreDeps, type Ctx } from "./context.ts";
 import * as reads from "./reads.ts";
 import * as writes from "./writes.ts";
+import * as mentions from "./mentions.ts";
 import * as workers from "./workers.ts";
 import * as mend from "./mend.ts";
 import * as claims from "./claims.ts";
+import * as neighbours from "./neighbours.ts";
+import * as listen from "./listen.ts";
 import * as priority from "./priority.ts";
 import * as weights from "./weights.ts";
+import * as findings from "./findings.ts";
 import * as threads from "./threads.ts";
 import * as relations from "./relations.ts";
+import * as graph from "./graph.ts";
 import * as items from "./items.ts";
 import * as deliverables from "./deliverables.ts";
+import * as approvals from "./approvals.ts";
+import * as textProvenance from "./text-provenance.ts";
+import * as validityRead from "./validity.ts";
+import * as revalidateRead from "./revalidate.ts";
+import * as supportRead from "./support.ts";
+import * as impactRead from "./impact.ts";
 import * as agendaRead from "./agenda.ts";
+import * as reviewRead from "./review.ts";
 import * as planRead from "./plan.ts";
 import { pluginChat, type ModelAnswer, type ModelCaller, type ModelRequest } from "./model.ts";
 import { PROBE_WORD, startProviderReprobe } from "../provider-health.ts";
 import { mayLeaveBox } from "../egress.ts";
 import { resolveJevConfig } from "../jev.ts";
-import type { PluginSql } from "../store.ts";
+import type { LatestListenOrder, PluginSql } from "../store.ts";
+import { PLUGINS } from "../../plugins/registry.ts";
 
 export type { CoreDeps, CoreEnv, Ctx } from "./context.ts";
 export type { Outcome, Refusal, RefusalCode, Failure } from "./refusal.ts";
@@ -39,9 +52,18 @@ export { installBackgroundSlots } from "../slots.ts";
 export { mendIntervalFrom, newMendState, type MendState } from "./mend.ts";
 export { reprobeIntervalFrom } from "../provider-health.ts";
 
+/**
+ * Plugins whose name reserves no label (SMD-5384, the maintainer's call, 2026-12-16): the example plugin is a template,
+ * writes no label of its own (its hook captures under `example-hook`), and its name is a word any client may use as a
+ * source or a key.
+ */
+const LABEL_FREE_PLUGINS: ReadonlySet<string> = new Set<string>(["example"]);
+
 /** The operations, each taking the caller's principal and the tool's typed input. */
 export function createCore(deps: CoreDeps) {
-  const ctx: Ctx = createContext(deps);
+  // The tree's plugins own their labels (SMD-5384), whether or not this brain runs them, but for LABEL_FREE_PLUGINS.
+  const pluginNames = deps.pluginNames ?? PLUGINS.map((p) => p.name).filter((name) => !LABEL_FREE_PLUGINS.has(name));
+  const ctx: Ctx = createContext({ ...deps, pluginNames });
   return {
     search: bind(ctx, reads.search),
     fetch: bind(ctx, reads.fetchThought),
@@ -49,6 +71,7 @@ export function createCore(deps: CoreDeps) {
     searchThoughtsKeyword: bind(ctx, reads.searchThoughtsKeyword),
     listThoughts: bind(ctx, reads.listThoughts),
     listSupersessionProposals: bind(ctx, reads.listSupersessionProposals),
+    listSettledParts: bind(ctx, reads.listSettledParts),
     thoughtStats: bind(ctx, reads.thoughtStats),
     thoughtChanges: bind(ctx, reads.thoughtChanges),
     listThoughtIds: bind(ctx, reads.listThoughtIds),
@@ -61,9 +84,12 @@ export function createCore(deps: CoreDeps) {
     capture: bind(ctx, writes.capture),
     updateThought: bind(ctx, writes.updateThought),
     deleteThought: bind(ctx, writes.deleteThought),
+    forgetThought: bind(ctx, writes.forgetThought),
     resetCaptureStamp: bind(ctx, writes.resetCaptureStamp),
     appendThoughtEvidence: bind(ctx, writes.appendThoughtEvidence),
+    recordThoughtMentions: bind(ctx, mentions.recordThoughtMentions),
     reviewSupersessionProposal: bind(ctx, writes.reviewSupersessionProposal),
+    reviewSettledPart: bind(ctx, writes.reviewSettledPart),
     retryFailed: bind(ctx, workers.retryFailed),
     releaseStaleLeases: bind(ctx, workers.releaseStaleLeases),
     runWorker: bind(ctx, workers.runWorker),
@@ -71,12 +97,26 @@ export function createCore(deps: CoreDeps) {
     renewClaim: bind(ctx, claims.renewClaim),
     releaseClaim: bind(ctx, claims.releaseClaim),
     listClaims: bind(ctx, claims.listClaims),
+    claimedNeighbours: bind(ctx, neighbours.claimedNeighbours),
+    setClaimWaiting: bind(ctx, claims.setClaimWaiting),
+    reviewList: bind(ctx, reviewRead.reviewList),
+    setWorkClaimCap: bind(ctx, claims.setWorkClaimCap),
+    releaseHolderClaims: bind(ctx, claims.releaseHolderClaims),
+    endListenStreams: bind(ctx, listen.endListenStreams),
     thread: bind(ctx, threads.thread),
+    setSubjectRepo: bind(ctx, threads.setSubjectRepo),
     relations: bind(ctx, relations.relations),
+    thoughtEntities: bind(ctx, graph.thoughtEntities),
+    entity: bind(ctx, graph.entity),
+    listEntities: bind(ctx, graph.listEntities),
+    entityCounts: bind(ctx, graph.entityCounts),
+    entityPath: bind(ctx, graph.entityPath),
     setPriority: bind(ctx, priority.setPriority),
     clearPriority: bind(ctx, priority.clearPriority),
     priorityHistory: bind(ctx, priority.priorityHistory),
     setPriorityWeights: bind(ctx, weights.setPriorityWeights),
+    listPriorityFindings: bind(ctx, findings.listPriorityFindings),
+    reviewPriorityFinding: bind(ctx, findings.reviewPriorityFinding),
     openItem: bind(ctx, items.openItem),
     updateItem: bind(ctx, items.updateItem),
     setItemStatus: bind(ctx, items.setItemStatus),
@@ -87,6 +127,17 @@ export function createCore(deps: CoreDeps) {
     captureDeliverable: bind(ctx, deliverables.captureDeliverable),
     verifyDeliverable: bind(ctx, deliverables.verifyDeliverable),
     deliverableHistory: bind(ctx, deliverables.deliverableHistory),
+    approveTicket: bind(ctx, approvals.approveTicket),
+    withdrawTicketApproval: bind(ctx, approvals.withdrawTicketApproval),
+    ticketApprovals: bind(ctx, approvals.ticketApprovals),
+    recordTicketText: bind(ctx, textProvenance.recordTicketText),
+    withdrawTicketText: bind(ctx, textProvenance.withdrawTicketText),
+    ticketTextProvenance: bind(ctx, textProvenance.ticketTextProvenance),
+    validity: bind(ctx, validityRead.validity),
+    revalidate: bind(ctx, revalidateRead.revalidate),
+    thoughtSupport: bind(ctx, supportRead.thoughtSupport),
+    thoughtDependents: bind(ctx, supportRead.thoughtDependents),
+    thoughtImpact: bind(ctx, impactRead.thoughtImpact),
     agenda: bind(ctx, agendaRead.agenda),
     planContext: bind(ctx, planRead.planContext),
     /**
@@ -116,6 +167,24 @@ export function createCore(deps: CoreDeps) {
       if (!store.trustCeiling) throw new Error(`a key's trust needs the SQL store; this brain runs the ${store.kind} store`);
       return store.trustCeiling(who.agentId ?? null, who.name, declared);
     },
+    /**
+     * The kind the registry gives this caller by its agent id alone, as the
+     * operator-only writes read it (SMD-3982): null with no agent id (a name
+     * lends no kind, SMD-2608), or none classified. ctx.caller.kind is this.
+     */
+    kindOf: async (who: { agentId?: string }): Promise<string | null> => {
+      if (!who.agentId) return null;
+      const store = await ctx.store();
+      if (!store.registryKind) throw new Error(`a key's kind needs the SQL store; this brain runs the ${store.kind} store`);
+      return store.registryKind(who.agentId);
+    },
+    /**
+     * The latest order an operator made to end each of these names' listen streams, for the names that have one
+     * (SMD-4493 PR 3a): the store's latestListenOrders, for the route that answers whether callers stand. No
+     * operation: no caller's key reaches it, and the route is the forwarder's alone. A throw is orders that could
+     * not be read, and what that means is the route's to say.
+     */
+    latestListenOrders: async (names: readonly string[]): Promise<LatestListenOrder[]> => (await ctx.store()).latestListenOrders(names),
     /** The longest one capture's model calls may run under this brain's settings, in seconds: what a webhook's id lease is sized from (SMD-2768). */
     captureSeconds: (): number => writes.captureCallSeconds(ctx.embedConfig(), resolveJevConfig(ctx.env())),
     /** The vector mender's loop (SMD-2889): both servers start one at boot, under OB1_VECTOR_MEND_INTERVAL. */

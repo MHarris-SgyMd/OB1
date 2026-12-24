@@ -109,7 +109,7 @@
       "items": {
         "type": "string"
       },
-      "description": "Slugs of primitives this contribution depends on (e.g., [\"rls\", \"shared-mcp\"]). Primarily used by extensions."
+      "description": "Slugs of primitives this contribution depends on (e.g., [\"rls\", \"remote-mcp\"]). Primarily used by extensions."
     },
     "requires_skills": {
       "type": "array",

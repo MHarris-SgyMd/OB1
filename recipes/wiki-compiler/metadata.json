@@ -1,12 +1,12 @@
 {
   "name": "Wiki Compiler",
-  "description": "Compiled wiki layer for Daemonic Brain that orchestrates graph extraction, typed edges, entity pages, and topic synthesis into scheduled or on-demand wiki refreshes.",
+  "description": "Compiled wiki layer for Daemonic Brain that orchestrates typed edges, entity pages, and topic synthesis into scheduled or on-demand wiki refreshes.",
   "category": "recipes",
   "author": {
     "name": "Jonathan Edwards",
     "github": "jonathanedwards"
   },
-  "version": "1.0.0",
+  "version": "1.1.0",
   "requires": {
     "open_brain": true,
     "services": ["Supabase", "OpenRouter or Anthropic-compatible LLM APIs"],
@@ -16,5 +16,5 @@
   "difficulty": "advanced",
   "estimated_time": "45 minutes",
   "created": "2026-04-21",
-  "updated": "2026-04-21"
+  "updated": "2026-12-02"
 }

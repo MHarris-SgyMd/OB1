@@ -141,6 +141,7 @@ export default definePlugin({
   description: "Readwise's highlights as thoughts: a webhook Readwise posts each new highlight to, captured once by its id as outside text, and the highlights it captured, by book.",
   hooks: {
     highlight: {
+      calls: ["capture_thought"],
       description: "Captures a readwise.highlight.created event's passage (and its note) as a thought of trust ingested, when the body carries the secret OB1_HOOK_SECRETS gives readwise; a highlight whose id it has captured is answered with that thought and runs nothing. An empty body (Readwise's Test Endpoint), and any other event carrying the secret, are answered 200 and change nothing.",
       async handler(ctx, request) {
         // Readwise's Test Endpoint posts nothing; webhook creation waits on its 2xx. Nothing is read or written.
@@ -188,6 +189,10 @@ export default definePlugin({
         if ("duplicate" in once) return { status: 200, body: { id: once.duplicate, duplicate: true } };
         if ("inFlight" in once) return { status: 409, body: { code: "IN_FLIGHT", retryable: true } };
         const captured = once.ran;
+        // The brain's embedding provider refusing the call, any status (SMD-2892; the maintainer's call, 2026-11-12: a 400
+        // may be a setting it will not take, for every call): an operator's to mend, so a 503 the sender sends again once
+        // it is, rather than a final 422 that loses the delivery.
+        if (!captured.ok && captured.refusal.code === "EMBEDDING_PROVIDER_ERROR") return { status: 503, body: { code: "EMBEDDING_PROVIDER_REFUSED", retryable: true, refused: captured.refusal.code } };
         // The core's refusal: one it says is worth retrying is a 503 Readwise may send again.
         if (!captured.ok) return { status: captured.refusal.retryable ? 503 : 422, body: { code: "CORE_REFUSED", retryable: captured.refusal.retryable, refused: captured.refusal.code } };
         return { status: 200, body: { id: captured.value.id } };

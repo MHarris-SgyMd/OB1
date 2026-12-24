@@ -92,9 +92,10 @@
 import { SQL } from "bun";
 import { existsSync, readFileSync } from "node:fs";
 import { loadEnv } from "./env.ts";
-import { EVAL_BASE, EVAL_HEADERS, applyPrompt, parseSpec } from "./lib.ts";
+import { embedMany, parseSpec, toVector } from "./lib.ts";
 import { applyFunctionSettings, assertThrowawayDatabase, matchThoughtsOid, migratorEnv, requireDatabaseUrl, routingAt, runMigrator } from "../db/test-support.ts";
 import { LOOPBACK_HOSTS } from "../db/connect.ts";
+import type { LmeQuestion } from "./lib.ts";
 
 loadEnv();
 
@@ -133,14 +134,13 @@ const RERANKS = list("OB1_EVAL_QUANT_RERANK", "1,2,4,10");
 const K = 10;
 const BATCH = 200;
 
-type Question = { question_id: string; question_type: string; question: string; answer_session_ids: string[] };
+type Question = Pick<LmeQuestion, "question_id" | "question_type" | "question" | "answer_session_ids">;
 type Arm = "halfvec" | "binary" | "vector";
 const ALL_ARMS: Arm[] = ["halfvec", "binary", "vector"];
 
 const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];
 const p95 = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.min(xs.length - 1, Math.floor(xs.length * 0.95))];
 const mb = (b: number) => `${(b / 1048576).toFixed(0)} MB`;
-const toVector = (v: number[]) => `[${v.join(",")}]`;
 
 // ── The corpus ───────────────────────────────────────────────────────────────
 
@@ -301,26 +301,6 @@ async function copyCorpus(): Promise<CopyStats> {
 const all = (JSON.parse(readFileSync(DATA, "utf8")) as Question[]).filter((q) => !q.question_id.endsWith("_abs"));
 const questions = MAXQ ? all.slice(0, MAXQ) : all;
 
-/** Batched embeddings under the server's own query prompt, as eval-longmemeval.ts embeds its questions. */
-async function embedQuestions(texts: string[]): Promise<string[]> {
-  const out: string[] = [];
-  for (let i = 0; i < texts.length; i += 32) {
-    const slice = texts.slice(i, i + 32).map((t) => applyPrompt(spec, t, true));
-    const r = await fetch(`${EVAL_BASE}/embeddings`, {
-      method: "POST",
-      headers: EVAL_HEADERS,
-      body: JSON.stringify({ model: spec.name, input: slice, ...(spec.dims ? { dimensions: spec.dims } : {}) }),
-    });
-    if (!r.ok) throw new Error(`${r.status} ${(await r.text()).slice(0, 200)}`);
-    const data = (await r.json()) as { data: { index: number; embedding: number[] }[] };
-    for (const d of [...data.data].sort((a, b) => a.index - b.index)) {
-      if (d.embedding.length !== DIM) throw new Error(`provider returned ${d.embedding.length}-wide vectors for a vector(${DIM}) column`);
-      out.push(toVector(d.embedding));
-    }
-  }
-  return out;
-}
-
 // ── The statements ───────────────────────────────────────────────────────────
 
 /**
@@ -409,7 +389,8 @@ console.log(`▸ match_thoughts walks the ${FUNCTION_ARM} index: it is the contr
 
 const { vFetch } = await routingAt(sql, K);
 process.stdout.write(`▸ embedding ${questions.length} questions … `);
-const qvs = await embedQuestions(questions.map((q) => q.question));
+// Under the server's own query prompt, as eval-longmemeval.ts embeds its questions, each as its literal.
+const qvs = (await embedMany(spec, questions.map((q) => q.question), { isQuery: true, expectDim: DIM })).map(toVector);
 console.log("done");
 
 // Gold sessions → the rows that hold them. A row's metadata names the one

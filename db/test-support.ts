@@ -14,7 +14,9 @@
  */
 
 import { SQL } from "bun";
-import { alignVectorSearchPath, DEFAULT_CHUNK_CONTEXT, DEFAULT_TRGM_INDEX, HNSW_BOUNDS, MATCH_THOUGHTS_SIGNATURE, SEARCH_THOUGHTS_CURRENT_SIGNATURE, SEARCH_THOUGHTS_CURRENT_SIGNATURE_7, SEARCH_THOUGHTS_HYBRID_SIGNATURE, SEARCH_THOUGHTS_HYBRID_SIGNATURE_7, SEARCH_THOUGHTS_KEYWORD_SIGNATURE, SUPERSEDED_SIGNATURES, UPDATE_THOUGHT_SIGNATURE, grantedTables, migrationValues, quoteIdent, substituteMigration } from "./config.mjs";
+import { DEFAULT_CHUNK_CONTEXT, DEFAULT_TRGM_INDEX, migrationValues, substituteMigration } from "./config.mjs";
+import { grantedTables } from "./grants.mjs";
+import { alignVectorSearchPath, HNSW_BOUNDS, MATCH_THOUGHTS_SIGNATURE, SEARCH_THOUGHTS_CURRENT_SIGNATURE, SEARCH_THOUGHTS_CURRENT_SIGNATURE_7, SEARCH_THOUGHTS_HYBRID_SIGNATURE, SEARCH_THOUGHTS_HYBRID_SIGNATURE_7, SEARCH_THOUGHTS_KEYWORD_SIGNATURE, SUPERSEDED_SIGNATURES, UPDATE_THOUGHT_SIGNATURE, quoteIdent } from "./plan-config.mjs";
 import { appendFileSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { connect, createServer, type AddressInfo, type Socket } from "node:net";
 import { basename, join, dirname, relative } from "node:path";
@@ -49,6 +51,8 @@ const TABLES = [
   "extraction_progress",
   "thought_work_claims",
   "supersession_proposals",
+  // 151's settled parts (SMD-4446): two foreign keys to `thoughts`, so before it.
+  "settled_parts",
   "ob1_entity_edges",
   "thought_entities",
   "ob1_entities",
@@ -61,6 +65,8 @@ const TABLES = [
   "ob1_agent_keys",
   "ob1_agents",
   "schema_migrations",
+  // 166's record of which migration made a function's form (SMD-4742): no foreign key either way.
+  "ob1_function_forms",
   "ob1_config",
   // 034's opt-in query log (SMD-1295): no foreign key either way, so its place
   // in the order is free. Missing until SMD-1749's test-upgrade [20] built a
@@ -73,7 +79,18 @@ const TABLES = [
   // 115's work claims (SMD-3597): no foreign key either way — a claim names a
   // ticket by its key, not a thought — so its place is free. Its CASCADE takes
   // the helpers whose arguments are its row type.
+  // 158's stamps of whose move a claim is (SMD-4596): before work_claims, which their foreign key names.
+  "work_claim_waits",
   "work_claims",
+  // 140's per-holder claim cap (SMD-3606): the operator's cap settings, no
+  // foreign key either way; its CASCADE takes its triggers.
+  "work_claim_cap_settings",
+  // 153's subject-key repository (SMD-3887): the operator's settings, no
+  // foreign key either way; its CASCADE takes its triggers.
+  "subject_repo_settings",
+  // 160's orders that end one caller's listen streams (SMD-4493): the operator's
+  // orders, no foreign key either way; its CASCADE takes its triggers.
+  "listen_stream_orders",
   // 116's priority assertions (SMD-3663): no foreign key either way — an
   // assertion names its item by a kind and a key, not a reference — so their
   // place is free. The first's CASCADE takes the helpers whose arguments or
@@ -81,8 +98,26 @@ const TABLES = [
   "priority_assertions",
   "priority_current",
   "priority_sources",
+  // 174's ticket approvals and deciders (SMD-5000): no foreign key either way —
+  // an approval names its ticket by key and its decider by agent id. The
+  // first's CASCADE takes the helpers taking its row type, and its triggers.
+  "ticket_approvals",
+  "approval_deciders",
+  // 176's ticket text provenance (SMD-5001): no foreign key either way — a
+  // record names its ticket by key and its writer by agent id. Its CASCADE
+  // takes the helper taking its row type, and its triggers.
+  "ticket_text_provenance",
+  // 179's window queue (SMD-2011): no foreign key either way — a thought deleted since is counted gone.
+  "ob1_window_queue",
+  // 180's coordinator runs (SMD-5500): the inputs reference the runs, and a run
+  // its parent, so the inputs first. Their CASCADE takes their triggers; the
+  // trigger functions and the retention are in FUNCTIONS.
+  "coordinator_run_inputs",
+  "coordinator_runs",
   // 132's operator's weights (SMD-4193 PR 2): no foreign key either way; its CASCADE takes its triggers.
   "priority_weight_settings",
+  // 142's priority findings (SMD-3671): no foreign key either way — a finding names its statements by id.
+  "priority_findings",
   // 117's open items (SMD-3665): no foreign key either way — an event, a
   // projection row and a proposal name their item by id, not a reference —
   // so their place is free. Each CASCADE takes the helpers whose arguments or
@@ -95,6 +130,12 @@ const TABLES = [
   // place is free. Its CASCADE takes the helpers whose arguments or result are
   // its row type, and its triggers.
   "deliverable_events",
+  // 139's ledger of forgotten thoughts (SMD-1723): no foreign key either way —
+  // it records thoughts that are gone — so its place is free. Its CASCADE takes
+  // its triggers.
+  "thought_forgotten",
+  // 181 (SMD-5472): each forget's window in the audit log.
+  "thought_forget_windows",
   // 060's vector snapshot (SMD-2116): keyed by (content_fingerprint,
   // embedding_model), no foreign key either way — a row outlives the
   // thought it came from on purpose — so its place in the order is free.
@@ -177,6 +218,8 @@ const FUNCTIONS = [
   // re-creates the six-argument form beside it.
   "record_thought_entities(uuid, text, jsonb, jsonb, text, uuid)",
   "record_thought_entities(uuid, text, jsonb, jsonb, text, uuid, jsonb)",
+  // 162 (SMD-3339): a caller's mentions, and the event naming them.
+  "record_thought_mentions(uuid, text, jsonb, jsonb)",
   "merge_entities(uuid, uuid)",
   "prune_orphan_entities()",
   "requeue_thought_work(text, uuid)",
@@ -330,6 +373,8 @@ const FUNCTIONS = [
   // 067 (SMD-2297): the pass's settle of a stale proposal; rebuild_derived
   // keeps its signature and is named above.
   "settle_supersession_proposal(uuid, text, jsonb, text, text, text, jsonb, uuid)",
+  // 175 (SMD-4446 PR 4): a pending proposal set stale on request, for the next pass to judge its pair again.
+  "rejudge_supersession_proposal(uuid)",
   // 073 (SMD-1724): the stamp with the write's declared trust, and the fold
   // of a payload's metadata.trust into the event; the writers, the stamp
   // trigger, the 1-argument stamp and the backfill it redefines are above.
@@ -392,14 +437,17 @@ const FUNCTIONS = [
   "close_thought_subject(uuid, uuid, text)",
   "ob1_filed_ticket(jsonb)",
   "ob1_js_space()",
-  // 114 (SMD-2608): the reviewer on a proposal — the trigger function; the trigger, the columns and the CHECKs go with supersession_proposals.
+  // 114 (SMD-2608): the reviewer on a proposal — the trigger function; the trigger, the columns and the CHECKs go with supersession_proposals
+  // (and since SMD-4446 a second trigger runs it on settled_parts, which goes before it too).
   "ob1_stamp_proposal_reviewer()",
   // 115 (SMD-3597): work claims — the four calls and their ten helpers (the
   // two taking work_claims' row type go with its CASCADE, and are named anyway).
   "claim_work(text, text, text, integer, text, jsonb)",
   "renew_work_claim(uuid, text, integer, jsonb)",
   "release_work_claim(uuid, text, text, boolean, jsonb)",
+  // 143 dropped the four-argument form for the eight-argument one (the keyset cursor); both named, so a reset after a partial apply leaves neither behind.
   "list_work_claims(text[], text, boolean, integer)",
+  "list_work_claims(text[], text, boolean, integer, text, text, timestamptz, uuid)",
   "ob1_work_claim_text(text, integer, text)",
   "ob1_work_claim_issue(text)",
   "ob1_work_claim_lease(integer)",
@@ -410,6 +458,47 @@ const FUNCTIONS = [
   "ob1_work_claim_lock(text)",
   "ob1_work_claim_is_holder(work_claims, text, uuid, bytea)",
   "ob1_work_claims_in_the_way(text, text, uuid, timestamp with time zone)",
+  // 140 (SMD-3606): the per-holder claim cap — the builtin, the refusal, the
+  // setting's guard, the reader, the operator setter, the brain_info getter, and
+  // claim_work's per-holder lock and live-claim count (claim_work itself is
+  // 115's, redefined, named above).
+  "ob1_work_claim_cap_builtin()",
+  "ob1_work_claim_cap_refusal(integer)",
+  "ob1_work_claim_cap_settings_guard()",
+  "ob1_work_claim_cap()",
+  "set_work_claim_cap(integer, jsonb)",
+  "work_claim_cap_setting()",
+  "ob1_work_claim_holder_lock(text, uuid)",
+  "ob1_work_claim_holder_live_count(text, uuid, timestamp with time zone)",
+  // 145 (SMD-3606): the operator's one-call release of every live claim a holder holds.
+  "release_holder_claims(text, text, jsonb)",
+  // 158 (SMD-4596): whose move a claim is. The two readers take work_claims' row type and go with its CASCADE; named anyway.
+  "ob1_work_claim_waits_guard()",
+  "ob1_work_claim_lease_waits(work_claims, timestamp with time zone, timestamp with time zone)",
+  "ob1_work_claim_waiting(work_claims, timestamp with time zone)",
+  "set_work_claim_waiting(uuid, text, text, text, text, text, jsonb)",
+  // 167 (SMD-5193): a claim's place — its validator and the holder's fill.
+  "ob1_work_claim_place(jsonb, text)",
+  "fill_work_claim_place(uuid, text, jsonb, jsonb)",
+  // 159 (SMD-4596): the review list over the claims that wait on the maintainer.
+  "review_list(integer, numeric, jsonb, timestamp with time zone)",
+  // 153 (SMD-3887): the subject-key repository — the value's refusal, a bare key scoped, the setting's guard, the
+  // reader, the operator setter (which maps the standing keys), the brain_info getter, the mapping's cap, the guard's
+  // check that the setter writes, and a scoped key's bare form.
+  // subject_key_valid is 111's, redefined, named above.
+  "ob1_subject_repo_refusal(text)",
+  "ob1_subject_scoped_key(text, text)",
+  "ob1_subject_repo_settings_guard()",
+  "ob1_subject_repo()",
+  "set_subject_repo(text, jsonb, boolean)",
+  "subject_repo_setting()",
+  "ob1_subject_repo_map_max()",
+  "ob1_subject_repo_settings_by_setter()",
+  "ob1_subject_unscoped_key(text)",
+  // 155 (SMD-3887 PR 3b-1): the repository a pull request's GitHub link names.
+  "ob1_subject_linked_key(text, text)",
+  // 149 (SMD-3887): a thought's state on three axes, read from the records that exist.
+  "thought_validity(uuid[])",
   // 116 (SMD-3663): priority assertions — the five calls, the drift check, the
   // rebuild and the helpers (those taking or returning priority_assertions'
   // row type go with its CASCADE, and are named anyway).
@@ -418,6 +507,40 @@ const FUNCTIONS = [
   "priority_of(jsonb)",
   "priority_history(text, text)",
   "declare_priority_source(text, boolean)",
+  // 174 (SMD-5000): ticket approvals — the four calls, the triggers' function
+  // and the helpers (those taking ticket_approvals' row type go with its
+  // CASCADE, and are named anyway).
+  "approve_ticket(text, text, text, text, text, jsonb)",
+  "withdraw_ticket_approval(text, jsonb)",
+  "ticket_approvals(text, bigint)",
+  "declare_approval_decider(text, boolean)",
+  "ob1_approvals_guard()",
+  "ob1_approval_actor(jsonb, text)",
+  "ob1_approval_not_live(uuid)",
+  "ob1_approval_copy(text)",
+  "ob1_approval_json(ticket_approvals)",
+  "ob1_approval_read(ticket_approvals, text, text)",
+  "ob1_approval_begin(text, text)",
+  // 176 (SMD-5001): ticket text provenance — the three calls, the triggers'
+  // function and the helpers (the one taking ticket_text_provenance's row
+  // type goes with its CASCADE, and is named anyway).
+  "record_ticket_text(text, jsonb, text, text, text, jsonb)",
+  "withdraw_ticket_text(uuid, jsonb)",
+  "ticket_text_provenance(text, text, text)",
+  "ob1_text_provenance_guard()",
+  "ob1_text_sources(jsonb)",
+  "ob1_text_source_class(text, text, integer)",
+  "ob1_text_class(text, text, text, integer)",
+  "ob1_text_record_json(ticket_text_provenance)",
+  "ob1_text_pins(text, text, text)",
+  "ob1_text_writer_named(jsonb, text)",
+  "ob1_text_writer_kind(text, text)",
+  // 179 (SMD-2011): the window's queue trigger, its rule and its pass (the audit trigger and the projector are 060's names).
+  "thoughts_queue_window()",
+  "ob1_window_close_of(uuid)",
+  "ob1_close_windows(integer)",
+  // 183 (SMD-2011 PR 2a): a thought's window and the thought that closed it, as the reads label it.
+  "ob1_windows_of(uuid[])",
   "ob1_priority_projection_drift()",
   "ob1_rebuild_priority_projection()",
   "ob1_priority_assertions_guard()",
@@ -439,6 +562,19 @@ const FUNCTIONS = [
   "ob1_priority_close_items(text, text[])",
   "ob1_priority_close_deleted()",
   "ob1_close_orphan_priorities()",
+  // 138 (SMD-4238): the writers' closed lists.
+  "ob1_priority_closed_json(uuid[])",
+  // 141 (SMD-4241): the prunes' spare test and a merge's priority step.
+  "ob1_entity_has_open_priority(uuid)",
+  // 142 (SMD-3671): the priority review's scan, its activity read and the operator's decision.
+  "ob1_priority_activity(text, text)",
+  "ob1_priority_review(integer, timestamp with time zone)",
+  "review_priority_finding(uuid, text, integer, timestamp with time zone, boolean, text, jsonb)",
+  // 172 (SMD-5390): the override finding's condition, one finding's write (the scan's and the writers' step's), the step.
+  "ob1_priority_override_found(text, text)",
+  "ob1_priority_finding_put(text, text, text, uuid[], jsonb, integer, timestamp with time zone, boolean)",
+  "ob1_priority_override_step(text, text, timestamp with time zone)",
+  "ob1_priority_merge_entity(uuid, uuid)",
   // 117 (SMD-3665): open items — the six calls, the drift check, the rebuild,
   // the triggers' functions and the helpers (those taking or returning a row
   // type of 117's go with its table's CASCADE, and are named anyway).
@@ -503,6 +639,10 @@ const FUNCTIONS = [
   "ob1_thread_relink_subject()",
   // 123 (SMD-3669): the agenda and the blockers it names.
   "ob1_item_blockers(text, text)",
+  // 156 (SMD-4594): what each ticket gates, read by the agenda.
+  "ob1_gated_keys(text[], integer, boolean)",
+  // 157 (SMD-4594): the open blockers behind a blocked ticket that nothing blocks, and its own that nothing finishes, read by the agenda.
+  "ob1_blocked_roots(text[])",
   "agenda(jsonb, jsonb, integer, boolean, boolean, boolean, jsonb, timestamp with time zone)",
   // 124 (SMD-4162): the agenda again, under a ninth argument (123's eight-argument one above, dropped by 124, kept for a
   // schema reset at 123).
@@ -536,12 +676,71 @@ const FUNCTIONS = [
   "deliverable_history(text)",
   "ob1_deliverable_projection_drift()",
   "ob1_rebuild_deliverable_projection()",
+  // 139 (SMD-1723): forgetting — the redaction's diff, the forget's setting,
+  // the ledger's guard, the refusal on thoughts, the item test, every text's fingerprints and the call.
+  "ob1_audit_redacted_diff(jsonb, text)",
+  "ob1_forgetting()",
+  "ob1_forgotten_guard()",
+  "ob1_refuse_forgotten_text()",
+  "ob1_forgetting_item(text)",
+  "ob1_forget_fingerprints(uuid)",
+  "forget_thought(uuid, jsonb, boolean)",
+  "ob1_text_forgotten_at(text)",
+  "ob1_forget_leftovers()",
+  "ob1_forget_thought_body(uuid, jsonb, boolean)",
+  // 151 (SMD-4446): settled parts — the pass's write, the reviewer's decision, the guard on a part's judgement and
+  // the lineage row's drop.
+  "record_settled_part(uuid, uuid, text, text, text, text, text, text, text, text, jsonb, uuid)",
+  "review_settled_part(uuid, text, text, jsonb, boolean, text)",
+  // 171 (SMD-4446 PR 3b-1): the decision under one more argument, the time of the decision its caller read. The
+  // six-argument form stays listed: a database that stopped before 171 still holds it.
+  "review_settled_part(uuid, text, text, jsonb, boolean, text, timestamptz)",
+  // …and the trigger function that clears an accept's record when a part's status leaves accepted (review pass 1).
+  "ob1_clear_part_accept_record()",
+  "ob1_keep_part_judgement()",
+  "ob1_drop_part_derivation()",
+  // 154 (SMD-4446): the pass's removal of a part that is no longer a judgement of its texts. (154 also carries 149's
+  // thought_validity, named above.)
+  "settle_stale_part(uuid, text, text)",
+  // 160 (SMD-4493): an operator's order that ends one caller's listen streams.
+  "ob1_listen_order_least_seconds()",
+  "ob1_listen_stream_orders_guard()",
+  "order_listen_streams_end(text, text, jsonb)",
+  // 163 (SMD-4446): the settled parts' listing, where a text says a quote as whole words, and where a part's quote
+  // stands in its thought's text.
+  "list_settled_parts(text, int, text, timestamptz, uuid, int)",
+  "ob1_quote_place(text, text)",
+  "ob1_part_quote_place(text, text, boolean)",
+  // 164 (SMD-4446): the accepted parts that stand on a thought.
+  "settled_parts_on(uuid[], int)",
+  // 166 (SMD-4742): the migrator's helpers that carry a function's grants across a change of its signature.
+  "ob1_capture_function_acl(integer, text, text[])",
+  "ob1_replay_function_acl(regprocedure, text)",
+  // 173 (SMD-3896): support records — the writer, the standing read and the reverse lookup. Its view,
+  // thought_support_entries, goes with the CASCADE of the two tables it reads, as the community schemas' view does.
+  "record_support(uuid, jsonb)",
+  "support_of(uuid)",
+  "support_dependents(uuid, integer)",
+  // 177 (SMD-3897): what correcting a thought touches — the walk and its paged report.
+  "thought_impact_walk(uuid, text, integer, integer)",
+  "thought_impact(uuid, text, integer, integer, text, integer)",
+  // 180 (SMD-5500): coordinator runs — the four trigger functions and retention.
+  "ob1_coordinator_runs_guard()",
+  "ob1_coordinator_run_closed()",
+  "ob1_coordinator_run_inputs_guard()",
+  "ob1_coordinator_run_fetched()",
+  "prune_coordinator_runs(integer)",
+  // 181 (SMD-5472): the sources a forget stripped that stand stripped, run as its owner, and one pair's question, run as its caller.
+  "ob1_forget_stripped(uuid, uuid)",
+  "ob1_forget_pair_stands(uuid, uuid, timestamp with time zone, uuid)",
+  // 184 (SMD-1733): the grounding rule validate_write_event asks.
+  "ob1_write_event_grounded(jsonb, boolean)",
 ];
 
 /**
  * The two catalog reads a COMMENT-asserting section makes, as SQL text: both
- * clients take a string with positional parameters (PGlite's `db.query(text,
- * params)`, Bun's `sql.unsafe(text, params)`), so one spelling serves
+ * clients take a string with positional parameters (the schema suite brain's
+ * `db.query(text, params)`, Bun's `sql.unsafe(text, params)`), so one spelling serves
  * test-schema and test-upgrade without a query callback. `$1` is the table
  * (cast to regclass), `$2` the column; the row's one field is `c`. Dropped
  * columns keep a pg_attribute row under a mangled name and are excluded.
@@ -888,8 +1087,8 @@ export const SERVER_STACK: readonly string[] = ["hono", "zod", "@modelcontextpro
  * server-portable and mcp-server to, the two installs that serve MCP.
  */
 export const SERVER_V2_PINS: Readonly<Record<string, string>> = {
-  "@modelcontextprotocol/core": "2.1.0",
-  "@modelcontextprotocol/server": "2.1.0",
+  "@modelcontextprotocol/core": "2.4.0",
+  "@modelcontextprotocol/server": "2.4.0",
 };
 
 /** The environment variable naming the file report() appends each run's counts to (recordCount). */
@@ -904,9 +1103,10 @@ export type CountLine = { suite: string; variant: string | null; job: string | n
 /**
  * Append this run's counts to the file TEST_COUNTS_ENV names, one JSON line,
  * when it is set: each Brain Checks job that runs suites sets it and uploads the
- * file (check-consistency.ts 50 holds that a job setting it uploads it and
- * is published), and on a push to main the lines are published to the wiki's
- * Test-counts page (SMD-3614, SMD-3709).
+ * file (check-consistency.ts 50 holds that a job running a suite that imports
+ * createAssert sets it, and that a job setting it uploads it and is
+ * published), and on a push to main the lines are published to the wiki's
+ * Test-counts page (SMD-3614, SMD-3709, SMD-3740).
  * Unset, as a run on a laptop leaves it, nothing is written. One
  * appendFileSync of one short line, so legs that run side by side in one job
  * do not interleave. A failed write is said and leaves the exit code alone:
@@ -925,12 +1125,22 @@ function recordCount(counts: Omit<CountLine, "suite" | "job">): void {
 }
 
 /**
+ * createAssert's assert, its condition narrowed to a boolean. A suite that binds
+ * `const ok: BooleanAssert = assert` has tsc refuse a promise left unawaited or a
+ * function left uncalled, either of which is truthy and would always pass
+ * (SMD-4719: the suites that kept counters of their own took a boolean).
+ */
+export type BooleanAssert = (cond: boolean, label: string, detail?: unknown) => void;
+
+/**
  * A counting assert. Returned as an object rather than module state so two suites
  * in one process cannot pollute each other's tally — and so `report()` owns the
  * exit code, which every suite was also duplicating.
  */
 export function createAssert(): {
-  assert: (cond: unknown, label: string) => void;
+  /** A failed row prints `detail` after its label, as JSON; a row that holds
+   *  prints its label alone, so a large detail costs nothing on a pass. */
+  assert: (cond: unknown, label: string, detail?: unknown) => void;
   /**
    * Record a case that could not run. Distinct from a pass on purpose: a suite
    * that silently counts an unrunnable case as green is worse than one that fails,
@@ -959,12 +1169,14 @@ export function createAssert(): {
   let skipped = 0;
   let docFailed = 0;
   return {
-    assert(cond: unknown, label: string): void {
+    // db/ci-parity.sh's reached() counts a stopped suite's rows by these marks,
+    // and leaves out docCheck's by its "(doc) " (SMD-4366): reword them there too.
+    assert(cond: unknown, label: string, detail?: unknown): void {
       if (cond) {
         console.log(`  ✓  ${label}`);
         passed++;
       } else {
-        console.error(`  ✗  ${label}`);
+        console.error(`  ✗  ${label}${detail === undefined ? "" : ` — ${JSON.stringify(detail)}`}`);
         failed++;
       }
     },
@@ -985,11 +1197,11 @@ export function createAssert(): {
       // A suite that names no variant is told apart by its flags (eval-write-path.ts --gate).
       recordCount({ variant: variant ?? (process.argv.slice(2).join(" ") || null), assertions: passed + failed, passed, failed, skipped, docFailed });
       console.log(`\n${"─".repeat(52)}`);
-      // Brain Checks' schema step, its data-layer legs (behind a +<s>s stamp,
-      // SMD-3468) and Portable server's background pair grep this line from
-      // each log for their closing summaries (`^[0-9]+ assertions: `,
-      // SMD-2092, SMD-2219, SMD-3470), as db/ci-parity.sh does for its rows:
-      // reword it there too.
+      // Brain Checks' background legs read this line: .github/ci/legs.sh's
+      // collect greps it from each leg's log for its closing summary
+      // (`^[0-9]+ assertions: `, behind a --stamp leg's +<s>s or not;
+      // SMD-4722). db/ci-parity.sh greps it for its rows too. Reword it in
+      // both places.
       console.log(
         `${passed + failed} assertions: ${passed} passed, ${failed} failed` +
           (skipped ? `, ${skipped} skipped` : "") +
@@ -1000,6 +1212,50 @@ export function createAssert(): {
     },
   };
 }
+
+/**
+ * What a condition threw, on the failed row's label: one line, at most 300 characters. It cannot throw itself
+ * (review pass 6: it read `message` and called String() bare, so a thrown value with no prototype, one whose
+ * toString throws, or an Error whose message is no string made the form throw after its catch, with no row and no
+ * tally, in both forms). Review pass 7: `message` is read once. It was read twice, for its type and then for its
+ * value, so an Error whose message answers a text and then something else (an accessor, a proxy) passed the test
+ * and handed the cut below a value that is no text, outside the guard: both forms threw after their catch again.
+ * What the cut is given is a text by its type, whatever was thrown.
+ */
+const threwWords = (label: string, threw: unknown): string => {
+  let said: string;
+  try {
+    const message: unknown = threw instanceof Error ? threw.message : undefined;
+    said = typeof message === "string" ? message : String(threw);
+  } catch { said = `a thrown ${typeof threw} that cannot be printed`; }
+  return `${label} [threw: ${said.replace(/\s+/g, " ").slice(0, 300)}]`;
+};
+/**
+ * A row whose condition reads into a value that may be of another shape: the condition is given as a function, and
+ * one that throws while reading fails the row. Written inside assert()'s argument, the same read throws before
+ * assert is called, and the suite ends at a TypeError with no tally and no later row (SMD-4446 PR 3a-2, review pass
+ * 4: three passes had each mended such reads with an idiom of their own, in one suite at a time).
+ * The condition answers a boolean, and only `true` holds: an async condition is refused by the typecheck, and a
+ * promise handed over at run time fails the row (review pass 5: `() => unknown` took a promise as held, so a row
+ * written to await passed whatever it found, and its rejection went unhandled). What a condition threw is said
+ * after the failed row's label, so a value of another shape is told from one that was read and was wrong.
+ * What the form does not hold: a label's own reads, which are an argument and so are read before the form runs, and
+ * an awaited call between two rows. A throw there still ends the suite (review pass 6; SMD-4827 would contain one
+ * at the section).
+ */
+export const guarded = (assert: (cond: unknown, label: string) => void) => (cond: () => boolean, label: string): void => {
+  let held = false;
+  let threw: unknown;
+  try { held = cond() === true; } catch (e) { threw = e ?? "nothing"; }
+  assert(held, threw === undefined ? label : threwWords(label, threw));
+};
+/** The same for a condition that awaits: a rejection fails the row, and so does anything it resolves to but `true`. */
+export const guardedAwaited = (assert: (cond: unknown, label: string) => void) => async (cond: () => Promise<boolean>, label: string): Promise<void> => {
+  let held = false;
+  let threw: unknown;
+  try { held = (await cond()) === true; } catch (e) { threw = e ?? "nothing"; }
+  assert(held, threw === undefined ? label : threwWords(label, threw));
+};
 
 /**
  * Where a sharded suite's assertions were made (SMD-3614). test-live and
@@ -1537,7 +1793,6 @@ export const CONTRIB_DIR = join(HERE, "..");
  * the community files must come first.
  */
 export const CONTRIB_SCHEMA_FILES: readonly string[] = [
-  "recipes/adaptive-capture-classification/schema.sql",
   "recipes/brain-health-monitoring/ops-views.sql",
   "recipes/chatgpt-conversation-import/schema.sql",
   "recipes/life-engine/schema.sql",
@@ -1954,9 +2209,24 @@ export function buffersOf(plan: string, node?: RegExp): number {
 }
 
 /**
- * A seeded PRNG for suites that need reproducible random vectors, so the same
- * seed produces the same rows on every machine and in CI. bench-hnsw.ts,
- * test-live.ts and evals/eval-filtered.ts each carried a copy; this is the one.
+ * A vector `dim` wide, 1 at `axis` and 0 elsewhere, in pgvector's text form;
+ * test-schema's and test-live's `unit` and test-upgrade's `vec` build theirs
+ * with it (SMD-4305). An axis that is not a whole number below `dim` throws,
+ * where the two `unit`s' own builders gave text pgvector refused, or the zero
+ * vector.
+ */
+export function oneHot(dim: number, axis: number): string {
+  if (!Number.isInteger(axis) || axis < 0 || axis >= dim) throw new RangeError(`oneHot: axis ${axis} is outside a vector ${dim} wide`);
+  return `[${Array.from({ length: dim }, (_, i) => (i === axis ? 1 : 0)).join(",")}]`;
+}
+
+/**
+ * A seeded PRNG for suites and benches that need reproducible random vectors or
+ * text, so the same seed produces the same rows on every machine and in CI.
+ * bench-hnsw.ts, test-live.ts and evals/eval-filtered.ts each carried a copy;
+ * this is the one. bench-keyword.ts's and bench-trgm.ts's filler and
+ * bench-brains.ts's notes are drawn from it too, where each had a generator of
+ * its own (SMD-4748).
  *
  * mulberry32, in 32-bit integer arithmetic via Math.imul. The copy this
  * replaced was an LCG written as `s * 1103515245` in doubles: the product

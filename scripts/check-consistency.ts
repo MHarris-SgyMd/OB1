@@ -19,7 +19,8 @@
  *      or skip-permissions flag, alias or mode; no allow rule granting all of
  *      Bash or a prefix of a network client or interpreter; no spawn through a
  *      shell in any spelling — in every non-binary file under the contribution
- *      directories, with counted per-(file, hazard) exceptions
+ *      directories and each category's _shared/, with counted per-(file,
+ *      hazard) exceptions
  *   7. vendored SQL never redefines, drops or re-comments a function the core
  *      migrations own, nor re-comments a thoughts column whose comment a
  *      migration writes — in every non-binary file under the seven category
@@ -44,18 +45,17 @@
  *      `Deno` — the vendored files are Bun-native since SMD-1799 (`process.env`,
  *      `export default { port, fetch }`, what `bun <file>` serves), and the
  *      Edge Function deployments that were excepted left with SMD-1800
- *      (DENO_EXCEPTIONS counts per file; none today); and a file that imports the SQL shim (Bun's client)
- *      imports no specifier Bun cannot resolve (`jsr:`, `npm:`, a URL), itself
- *      or through the files it imports (SMD-1480)
+ *      (DENO_EXCEPTIONS counts per file; none today). Its second half, that a
+ *      file importing the SQL shim imports no specifier Bun cannot resolve
+ *      (SMD-1480), retired with the shim (SMD-3216 PR 1)
  *  12. a .sql file under db/ or any of the seven category directories runs
  *      nothing that needs Supabase — no `service_role`, `authenticated` or
  *      `anon`, no `auth.uid()`, `auth.role()` or `auth.users`, no
  *      `supabase_`-prefixed name, no RLS or policy — comments excepted by a
  *      literal-aware strip, string literals included (SMD-1796; widened from
- *      schemas/ and db/ to db/ and the seven category directories by
- *      SMD-1810); the rules are
- *      db/config.mjs's SUPABASE_SQL_RULES, which test-schema [10], [40] and
- *      [50] apply from inside the suite; no exceptions
+ *      schemas/ and db/ to db/ and the seven category directories by SMD-1810);
+ *      the rules are db/sql-rules.mjs's SUPABASE_SQL_RULES, which test-schema
+ *      [10], [40] and [50] apply from inside the suite; no exceptions
  *  13. every port a compose file under deploy/ publishes names its host address
  *      as a knob that defaults to the literal 127.0.0.1 — the short form
  *      `"${X_BIND:-127.0.0.1}:${X_PORT:-n}:n"`, each `X_BIND` documented in
@@ -76,9 +76,14 @@
  *      in, empty (ENV_EXAMPLE_LIVE), and no tracked file is a .env (SMD-2685)
  *      or any env file (a name that starts `.env`, ends `.env` or holds
  *      `.env.`) but an .example, .sample or .template; and deploy/canary.sh and deploy/tier.sh
- *      read the stack's project through a stub carrying compose.yaml's own
- *      `name:` on one code line that reads an env file, and name it nowhere
- *      else in code but a short list (SMD-2873).
+ *      read the stack's project through deploy/lib.sh, which they source:
+ *      a stub carrying compose.yaml's own `name:` on one code line of lib.sh
+ *      that reads an env file, and none of their own; they and
+ *      deploy/canary-upgrade.sh pick their runtime with lib.sh's pick_runtime,
+ *      set RUNTIME to no runtime of their own, and define none of lib.sh's
+ *      functions (SMD-4335); the files name compose.yaml's `name:` nowhere
+ *      else in code but a short list (SMD-2873), canary.sh's env-file
+ *      program, deploy/canary-env.py, naming it nowhere at all (SMD-4332).
  *      The files are parsed with Bun.YAML (SMD-1844); no other exceptions
  *  14. every knob the server reads reaches the container: each `OB1_*` /
  *      `OPEN_BRAIN_*` name server-portable/root.ts declares in its `type Env`
@@ -119,12 +124,14 @@
  *      file or a row of the 1–17 table — lists and wrapped lines included, a
  *      thousands group, a decimal, a date or a number before a unit word
  *      excluded, and a slugged path (or a relative link inside the record)
- *      naming the file as it is. A changes/smd-NNNN.md fragment (16) is held to
- *      the name and the cap here, and is not in the index: the block renders
+ *      naming the file as it is. A changes/smd-NNNN.md fragment (16), or one
+ *      pull request's changes/smd-NNNN-<piece>.md, is held here to the name,
+ *      the cap and a title no other record has (SMD-4630), and is not in the
+ *      index: the block renders
  *      from the numbered files alone, so a PR that adds a fragment leaves the
  *      index untouched and the block moves when a numbered file does — at a
  *      release cut or a retitle (SMD-1917, SMD-2084)
- *  16. every changes/smd-NNNN.md fragment is well-formed — one of Keep a
+ *  16. every changes/smd-NNNN.md fragment, a piece's included, is well-formed — one of Keep a
  *      Changelog's six types, a bump the migrations it lists allow (a `patch`
  *      that ships a migration fails), an SMD-#### ticket list; exactly one
  *      `## Changelog` (one to three plain lines naming every listed ticket and
@@ -132,26 +139,33 @@
  *      by exactly one `## Record` (`## FORK` before SMD-3765, never both),
  *      nothing between them, the record running to the end of the file with
  *      its first line the plain title (no heading
- *      mark, nothing on the second line, ending in every listed ticket — 17b
- *      reads a released ticket from that title) and no numbered heading of its
+ *      mark, nothing on the second line, ending in every listed ticket and no
+ *      other — 17b reads a released ticket from that title, and counts its
+ *      records against its entries, SMD-4645) and no numbered heading of its
  *      own — the release step assigns the number and writes the heading
  *      (SMD-1804, SMD-1917); the rules are scripts/fragments.ts's
- *      fragmentProblems, which the release step runs too; the file's name and
- *      line cap are check 15's
+ *      fragmentProblems, which the release step runs too; the file's name,
+ *      title and line cap are check 15's. A record's review table is headed
+ *      `| Pass | Finding | Caught | Fix |`, and its Caught cells take the
+ *      words of a commit's `(caught: …)` tag, but in the 87 tables that said
+ *      otherwise before that was held, which fragments.ts names (SMD-5025)
  *  17. CHANGELOG.md follows Keep a Changelog 1.1.0 (Unreleased first, versions
  *      dated and descending, only the six headings, compare links resolve); each
  *      released version pairs both ways with releases.json and the numbered
  *      change files' titles (prose, which names pending tickets, is not a
- *      source); a migration inside a released range keeps the sha the release
+ *      source), and by count: a ticket has at least as many entries in its
+ *      version's section as titles ending in it among the release's records
+ *      (releases.json's `changes`), since a ticket may have several (SMD-4645);
+ *      a migration inside a released range keeps the sha the release
  *      froze; and
  *      migration 044's schema_version equals db/version.mjs's BRAIN_VERSION
  *      (SMD-1804); and server-portable/version.ts is exactly what
  *      scripts/gen-version.ts renders from db/version.mjs, releases.json and
  *      db/migrations/ (17e, SMD-2041)
- *  18. the type-checked directories — server-portable/, compat/supabase-sql/,
- *      db/, evals/, scripts/, jev/, deploy/auth/ and rest-client/ (SMD-2287)
- *      — share one type surface and CI checks each: every one
- *      pins @types/bun, typescript and @types/node in devDependencies at the
+ *  18. the type-checked directories — server-portable/, db/, evals/,
+ *      scripts/, jev/, deploy/auth/, rest-client/ (SMD-2287) and mcp-server/
+ *      (the SQL shim's directory left with SMD-3216 PR 1) — share
+ *      one type surface and CI checks each: every one pins @types/bun, typescript and @types/node in devDependencies at the
  *      value server-portable pins (TypeScript dedupes a package by name and
  *      version, so one directory bumping alone loads two bun-types into the
  *      db and evals programs, whose ../server-portable imports pull the
@@ -236,14 +250,15 @@
  *      hit too, and belongs in a `--` comment) — in every .sql git tracks or
  *      would track, db/migrations/ included (Daemonic Brain's migrations DROP
  *      FUNCTION and DROP TRIGGER, which destroy no row, and none drops a
- *      table); the rules are db/config.mjs's
- *      DESTRUCTIVE_SQL_RULES through destructiveSqlIn, with counted
- *      per-(file, rule) exceptions as 7's (none today) (SMD-1936)
+ *      table); the rules are db/sql-rules.mjs's DESTRUCTIVE_SQL_RULES through
+ *      destructiveSqlIn, with counted per-(file, rule) exceptions as 7's (none
+ *      today) (SMD-1936)
  *  22. no vendored file imports @supabase/supabase-js at runtime — a
  *      specifier-shaped string naming the package (bare, `npm:`, `jsr:`, an
  *      esm.sh URL, a subpath), comments blanked, in any code file under the
- *      seven category directories and docs/: every vendored server reaches the
- *      brain through compat/supabase-sql, and supabase-js left the server
+ *      seven category directories and docs/: a vendored server is a client of
+ *      the brain's REST core (rest-client/) or a plugin since the SQL shim
+ *      retired (SMD-3216 PR 1), and supabase-js left the server
  *      with its PostgREST store (SMD-3152; server/index.ts, the Edge Function
  *      build that also held it, left with SMD-1800); counted per-file
  *      exceptions as 7's — none today (SMD-1798)
@@ -289,14 +304,20 @@
  *      PostgREST, so such a script's live mode fails at its first request;
  *      the class decision is docs/vendored-disposition.md's "PostgREST-
  *      speaking scripts" (an import emits ingestion-contract items, a
- *      maintenance script moves onto compat/supabase-sql, three retire), and
- *      POSTGREST_EXCEPTIONS counts the eighteen files with a call site
- *      (two more reach the gateway through a lib; twenty-eight until
+ *      maintenance script becomes a client of the REST core through
+ *      rest-client/ since the SQL shim retired (SMD-3216 PR 1), three
+ *      retire), and
+ *      POSTGREST_EXCEPTIONS counts the sixteen files with a call site
+ *      (two more reach the gateway through a lib; eighteen until
+ *      provenance-chains retired with its schema (SMD-2142); twenty-eight until
  *      obsidian-vault-import and local-ollama-embeddings retired (SMD-2137,
  *      SMD-2138), brain-backup, lint-sweep and thought-enrichment's three
- *      moved onto the shim (SMD-2144, SMD-2139), weekly-digest retired
- *      for the db/ verb db/weekly-digest.ts (SMD-2239), brain-smoke-test
- *      retired into deploy/smoke.sh (SMD-2103), and ob-graph's
+ *      moved onto the SQL shim (SMD-2144, SMD-2139; brain-backup's,
+ *      lint-sweep's and thought-enrichment's two backfills since to
+ *      db/backup.ts, db/lint-sweep.ts and db/backfill-metadata.ts, and its
+ *      enrichment retired for db/retag.ts, SMD-3318),
+ *      weekly-digest retired for the db/ verb db/weekly-digest.ts (SMD-2239),
+ *      brain-smoke-test retired into deploy/smoke.sh (SMD-2103), and ob-graph's
  *      smoke-graph-rpcs.mjs went with its recipe (SMD-2920)) with the ticket that
  *      ports or retires each — a landed
  *      port fails until its entry goes, so the
@@ -314,7 +335,8 @@
  *      blanked, no `sql` template, `new SQL`, `.unsafe(` or `fetch(`, bare or
  *      on globalThis; the store's builder `db` named only in the root's
  *      import, at root.ts's declaration, as createCore's `store:`, in
- *      `agents().resolve(db(), …)`, as an object key and, in root.ts,
+ *      `agents().resolve(db(), …)` or `agents().revoked(db(), …)`, as an
+ *      object key and, in root.ts,
  *      serveHere()'s one start-up build (`void db().catch(() => {});`); and
  *      the store itself (`_store`, `createStore`) named only in root.ts's
  *      db() and closeStore() (the factory in db() alone), and the store
@@ -376,7 +398,16 @@
  *      path in a row with no router is answered by the proxy's own 404; the
  *      row naming a router's first path names its backend (the first label
  *      of the service URL), says 404 for noop@internal, and names the
- *      overlay file for an overlay's router
+ *      overlay file for an overlay's router; a path a rule leaves out
+ *      (` && !(…)`) has a row that says 404, names the overlay file and
+ *      not the router's backend (SMD-5497)
+ *  28c. in check 28's tables, every router that may reach the REST core is
+ *      one of two held shapes, each deleting X-Brain-Forwarder and a run's id
+ *      (the REST core's RUN_HEADER) and never reaching the fetch of a run's
+ *      input (RUN_INPUT_PATH): /P stripped with /P<fetch> left out, or /Q/
+ *      with its path kept. Read together, no name is defined twice, an
+ *      entrypoint's own middlewares are headers middlewares setting neither
+ *      header, and no middleware sends a request of its own (SMD-5497)
  *  29. every service deploy/compose.yaml defines has its x-logging bound —
  *      the json-file driver with a max-size and a max-file — as its
  *      `logging:`, value for value (the file writes `logging: *logging`), so
@@ -435,7 +466,15 @@
  *      there that a workflow runs, that names no suite or that gives no
  *      reason is reported too. db/test-weekly-digest.ts and
  *      server-portable/test-jobs.ts had passed unrun for weeks; `eval-*`
- *      files are measurements, not suites, and are not read
+ *      files are measurements, not suites, and are not read. A suite in the
+ *      background is run only as a leg of .github/ci/legs.sh whose group a
+ *      step of its job collects after it; one the step's text sends to the
+ *      background otherwise (after a lone `&`, inside a compound command a
+ *      `&` ends, a `coproc` or a process substitution), or a leg nothing
+ *      collects, is reported, since nothing reads its code (SMD-4722); a
+ *      suite passed to a function that backgrounds it is not seen. A suite's
+ *      parts are no `test-*` scripts and run through its entry: db/test-schema.ts
+ *      fails a row for any part that did not run to its end (SMD-4732)
  *  35. db/ci-parity.sh runs what CI runs (SMD-2903): every script a
  *      brain-checks.yml step runs (check 34's reader) is a `run` line of
  *      ci-parity.sh where the step sets DATABASE_URL, or a `nodb` line where it
@@ -455,9 +494,9 @@
  *      host's network on both loopbacks, joining no brain's — with check 28's character and tag
  *      rules and no other compose file beside it; and deploy/edge/edge.ts
  *      renders brains.example.yaml, in each shape, as EDGE_ROUTE_TABLE, byte
- *      for byte: a router by host per brain, its header strip and its 404 for
- *      a brain that is down, its service at the shape's dial host; each rule
- *      the sole catch of a probe
+ *      for byte: a router by host per brain less the fetch of a run's input,
+ *      its header strip and its 404 for a brain that is down, its service at
+ *      the shape's dial host; each rule the sole catch of a probe
  *  37. the provisioned dashboard reads what the stack writes (SMD-1849 PR
  *      3c): compose.yaml's `grafana-dashboard` config is
  *      deploy/observability/dashboard.json with each `$` doubled, as its
@@ -500,9 +539,9 @@
  *      CREATE OR REPLACE FUNCTION <set>() whose body is the bare literal,
  *      else the file is reported. Each rule is the only catch of one of its
  *      probes
- *  40. every healthcheck in deploy/compose.yaml and deploy/edge/compose.yaml —
- *      each service's, and each `x-` anchor's — has a start period longer
- *      than zero and `start_interval: 1s`, so Docker
+ *  40. every healthcheck in deploy/compose.yaml, deploy/edge/compose.yaml and
+ *      deploy/federated/compose.yaml — each service's, and each `x-` anchor's
+ *      — has a start period longer than zero and `start_interval: 1s`, so Docker
  *      probes it every second until its service is up, not after its 5 s
  *      default (SMD-3194); a disabled healthcheck is passed over. Its probe
  *      pins what it refuses and what it passes
@@ -520,7 +559,8 @@
  *      passes, the migrations' names, the line it reports, and that its walk
  *      reads each kind of file the brain's code has
  *  42. in every suite and smoke script (each `test-*` or `smoke*` JavaScript
- *      or TypeScript file git tracks or would track) every server and child
+ *      or TypeScript file git tracks or would track, and each in a `test-*`
+ *      directory, a suite's parts and helpers) every server and child
  *      is held to 127.0.0.1 — Bun.serve and Bun.listen name hostname
  *      "127.0.0.1" at their object's top level, a node listen its host, an
  *      object giving a child PORT 0 or OB1_LISTEN_HOST that literal, set last
@@ -601,7 +641,13 @@
  *      the wiki's Test-counts page only if its upload ends first, unnamed
  *      when it does not, a need with no counts is named on every page as
  *      having none, and a name uploaded twice fails on main alone
- *      (SMD-3709). Its probe pins what it refuses and passes
+ *      (SMD-3709). And a job that runs a suite counting through report()
+ *      (one importing db/test-support.ts's createAssert, itself or through
+ *      modules of its own, found by check 34's reader of what a step runs)
+ *      sets OB1_TEST_COUNTS, so the rules above hold its upload and its need,
+ *      unless SUITES_NOT_COUNTED names the suite with why: such a job set no
+ *      counts, and the page did not say its rows were missing (SMD-3740).
+ *      Its probe pins what it refuses and passes
  *  51. .github/ci/changes.sh cuts brain-checks.yml at its jobs as Bun reads
  *      it: its jobs are the file's, in order, each job's block parses alone
  *      to the job the whole file holds, and what lies outside the jobs to the
@@ -622,10 +668,11 @@
  *      anchored path token with comments blanked, are exactly
  *      JOB_MAP_READERS's, each with why; a gated job whose steps run such a
  *      reader that opens the path (the checker and changes.sh count as
- *      opening every path) is charged, with no exceptions; a code file
- *      compat-shim reads by content charges it; a stale entry, a row naming
- *      no tracked path, or a HOLDS_THE_CUT other than the checker and
- *      changes.sh fails (SMD-2435 PR 3a). Lexical and one hop deep, as
+ *      opening every path) is charged, with no exceptions; a stale entry, a
+ *      row naming no tracked path, or a HOLDS_THE_CUT other than the checker
+ *      and changes.sh fails (SMD-2435 PR 3a). The rule that a code file
+ *      compat-shim read by content charged it left with that job (SMD-3216
+ *      PR 1). Lexical and one hop deep, as
  *      PR 3b's derived map is not. Its probe pins what it refuses and passes
  *  54. "Open Brain" as the product's name and "fork" as a word stay out of
  *      the live text: every file git lists outside changes/, CHANGELOG.md,
@@ -636,22 +683,214 @@
  *      the fork network), each held by a probe both ways; a line kept on
  *      purpose is counted per file in NAME_EXCEPTIONS with its reasons,
  *      more naming the lines and fewer failing as stale (SMD-3773)
+ *  55. every gated job records what it read as .github/ci/reads.sh needs it
+ *      placed: one checkout, the marker straight after it and nowhere else,
+ *      the list as the job's last step but its upload, named for the job and
+ *      its matrix cell and run after a failed step too where the marker was
+ *      made, and the upload named for the job, kept on a push to main alone
+ *      and failing no job; and
+ *      the job that runs changes.sh's cases runs reads.sh's, where a runner
+ *      that records no access times fails (SMD-2435 PR 3b-1); and a job
+ *      changes.sh's WATCHED names, which runs containers, where a read
+ *      through a read-only mount of the checkout moves no access time, marks
+ *      with --watch, and no other does, and the workflow nowhere names
+ *      READS_WATCH_WAIT, the wait reads.sh's own cases shorten (PR 3c-1; the
+ *      list is changes.sh's since PR 3c-2, whose by_map reads it too). Its
+ *      probe pins what it refuses and passes
+ *  56. .github/ci/changes.sh's MAP_LISTS — the lists of what main's jobs
+ *      read that a pull request's jobs may skip by — names gated jobs alone,
+ *      a matrix job by every one of its cells and no other; every gated job
+ *      is in it or in MAP_ALWAYS_RUN with why its list cannot be trusted; and
+ *      no job in it runs a compose stack, builds an image or mounts a path
+ *      into a container, whose reads no list sees, or reads the event,
+ *      since the lists are a push run's: both by allowlist, the commands a
+ *      mapped job may give docker and the github names it may read, except
+ *      that the steps of a job WATCHED names are not read for the containers
+ *      they run (PR 3c-2: its marker watches, and by_map takes its list only
+ *      with the watch ok); and a CHARGES row leaves a job to its list
+ *      (`job:list`) only if MAP_LISTS has one (SMD-2435 PR 3b-2). Its probe
+ *      pins what it refuses and passes
+ *  57. the root .dockerignore's exceptions (its `!` lines): none holds a
+ *      character BuildKit reads as a pattern (`*`, `?`, `[`, `]`, `^`, `\`;
+ *      a `/*` or `/**` at its end, which BuildKit takes for the folder, is
+ *      refused with the rest) — with one, a build that copies by wildcard
+ *      enters every folder of its context, the excluded ones too, the lists
+ *      of the jobs changes.sh's WATCHED names hold every folder, and a file
+ *      added or deleted anywhere runs them on a pull request that runs code
+ *      jobs; and each is a file git tracks that a tracked Dockerfile names,
+ *      in a line that is no comment, so that a COPY fails its build for a
+ *      file the rules keep out: this check reads no rule to tell
+ *      (SMD-2435 PR 3c-3). Its probe pins what it refuses and passes
+ *  58. the Chrome capture extension's data/sensitivity-patterns.json is what
+ *      scripts/gen-sensitivity-patterns.ts renders from db/sensitivity.ts,
+ *      and its lib/sensitivity.js reads each of the generator's probes (one
+ *      at least for every rule of the core) as sensitivityOf does (SMD-4721);
+ *      and gmail-smart-pull's tagger, which imports the core, gives
+ *      sensitivityOf's verdict, its contact rules adding personal reasons
+ *      alone. Its probes: the file with the core's first rule dropped, a
+ *      tagger that reads everything standard, and one that adds an email
+ *      where none is, each fail
+ *  59. no recipe spawns the Claude CLI: no JavaScript, TypeScript, Python
+ *      or shell file under recipes/ reads CLAUDE_CLI_PATH, calls a spawn
+ *      with `claude` first, opens an argv with it, hands an exec a command
+ *      string that runs it, or (in shell, read by a tokenizer) runs it with a
+ *      flag (SMD-1317 kept it to one spawn; SMD-5449 removed that). A
+ *      heuristic: a name held in a variable set elsewhere, or a command
+ *      assembled from parts, passes. Each shape's probes pin it, its
+ *      non-probes what it passes, its file probes which files it reads and
+ *      as what, a two-line probe the line it reports, and a long line of
+ *      prefixes that the shell reader stays linear
+ *  60. a container's Bun does not auto-install (SMD-4872): each Dockerfile
+ *      git tracks or would track that names oven/bun has
+ *      `ENV BUN_OPTIONS=--no-install`, as written, as the first line under
+ *      its last FROM, which ends in no backslash, and names the variable on
+ *      no other line; each service of such a compose file whose image
+ *      names oven/bun has `BUN_OPTIONS: --no-install` in its environment,
+ *      and no compose file writes the variable another way. Bun reads it
+ *      as arguments ahead of its own, in every process that gets the
+ *      container's environment. One written form for each kind of file,
+ *      and no Dockerfile parsed. Not held: a process a program starts with
+ *      an environment of its own making, an image that gets Bun with no
+ *      line naming oven/bun, and a `run` of the stock image from a script
+ *      or a workflow; its comment lists what else it leaves, each item
+ *      weighed (SMD-4887)
+ *  61. a migration numbered after 161 names `--baseline` nowhere, a comment
+ *      included (SMD-4737): the migrator has refused the flag since SMD-3325,
+ *      yet the hint of the prerequisite guard, pasted from file to file,
+ *      asked "adopted with --baseline?" through 161. The guard stays; its
+ *      hint names --reapply alone. The files through 161 are hashed and stay
+ *      as written. Not held: a plugin's migrations, numbered from 001 again
+ *      and carrying no guard, and the flag written in parts
+ *  62. the claim rule's core is one text, and its reference covers every
+ *      code and named section (SMD-5061): CLAUDE.md's and AGENTS.md's
+ *      "Claim your work" sections are the same, and docs/work-claims.md
+ *      has a heading, outside a fenced block, for each reply code a claim
+ *      tool can give, read from the exported `…Code` types and every
+ *      `Outcome<…>` (list_claims' has no type of its own) in
+ *      server-portable/core/claims.ts, and for each section
+ *      server-portable/render.ts's replies name by a literal, its
+ *      claimRulesPointer("…") calls. Each call passes a literal or r.code,
+ *      each literal 1 to 80 characters with no quote, the shape the
+ *      session hook's CLAIM_RULES_TAIL_RE keeps whole, whose text this
+ *      check holds too. Not held: a code the server's words give that
+ *      neither names (a type left unexported, or imported from another
+ *      file), the hook's own marker codes, and whether a section's
+ *      handling is right
+ *  63. the import runner's image copies every file its build step resolves
+ *      (SMD-5062): each file Bun's bundler lists or an import resolves to,
+ *      from the entries that deploy/orchestration/runner.Dockerfile's
+ *      `RUN bun build` names, is brought in by a COPY above that step, by
+ *      name or by a `*` in a file's name, and is one the root .dockerignore
+ *      leaves in the build's context; each file a COPY names is tracked,
+ *      in the checkout and left in the context; and no file of the graph
+ *      imports a package, or a file by a tsconfig path, by a folder's name or
+ *      a name with its ending left off in another case than git has it, or
+ *      through a symbolic link or a folder's package.json, which the image
+ *      does not resolve or may not. Only a build of the image said so before.
+ *      One written form of the step, of a COPY and of an ignore rule is read,
+ *      and a line in another is refused. Its probe pins what it refuses and
+ *      passes, two trees of their own what the bundler lists, and each COPY
+ *      and `!` line the tree's pass rests on is taken away in turn. Not
+ *      held, among others: a file the code reads at run time by a path it
+ *      builds, an import whose specifier is computed, a macro import, what
+ *      any RUN but the step does, and the emitters pipelines.json names
+ *  64. a migration numbered after 166 carries a function's grants across
+ *      a change of its argument list through 166's helpers (SMD-4742).
+ *      Outside its `--` comments and any redefinition of a helper, it names
+ *      no aclitem (148's hand-written replay casts the captured text back);
+ *      sets an `ob1.acl_` setting only from a value that calls
+ *      ob1_capture_function_acl (a setting set from anything else is 148's
+ *      CASE ladder, which lost the grants with no error on a mistyped
+ *      signature); passes the capture its own number as digits (the replay
+ *      records the form it makes under it); replays a capture only as read
+ *      back from a setting that a capture earlier in the same file set; and
+ *      captures a function before it drops or creates it. The files through
+ *      166 are hashed and stay as written. Not held: a plugin's migrations;
+ *      a rule's mark after a `--` inside a string on its line; a ladder or
+ *      replay written with neither mark (a setting name built by format()
+ *      or spelt E'…', a capture kept in a plpgsql variable or a temporary
+ *      table, a CASE one arm of which calls the capture); a helper's
+ *      redefinition with a body in single quotes, which hides what follows
+ *      it; and, for the last rule, a capture whose function is named by
+ *      anything but a literal, and DDL that names the function quoted, in
+ *      another schema than public, among several in one DROP, with no
+ *      argument list, or built by format(). Reported though no rule is
+ *      broken: a mark inside a block comment or a string (a COMMENT naming
+ *      aclitem, a helper's signature passed to to_regprocedure), a call by
+ *      named argument, and, as the last rule reads by name, DDL of another
+ *      overload of the name before the capture
+ *  65. db/test-schema.ts and its parts compare no last definer, and no
+ *      restore's file list, with a file (SMD-5232). Each reads the files, not the
+ *      database, so a row comparing it with a file fails when a later
+ *      migration redefines the function, whatever the body: SMD-5022
+ *      took 139 such terms out, and five sections brought sixteen back
+ *      within four days. restoreShipped answers a Restored and lastDefinerOf
+ *      a LastDefiner (SMD-4732), each no string, so the db typecheck refuses
+ *      comparing either with a file; support.ts's `_refusals` holds that in
+ *      the typecheck, and this check holds both signatures, as code, and
+ *      `_refusals` whole. Not held: a conversion to a string first
+ *      (String(…), a template, `+ ""`, `.toString()`, `.toJSON()`,
+ *      JSON.stringify), a loose type, two answers compared, and a pin
+ *      through definedIn, reapply's answer, `files`, ownedFunctionsIn or
+ *      lastDefinerText
+ *  66. A file under scripts/ imports a package only where RUNNER_PACKAGES
+ *      says (SMD-5376). The scripts ran on Bun's and Node's own modules
+ *      and this repository's files; scripts/package.json pins run-time
+ *      packages for the agent runner, which `setup.ts checkout` installs
+ *      into its install, and any script could import one. So each code
+ *      file git tracks or would track under scripts/ is read by Bun's own
+ *      parser: a package it imports is one RUNNER_PACKAGES lists with that
+ *      file; no other file writes a listed package's name as a string; and
+ *      no file the scripts reach outside scripts/ imports a package. The
+ *      manifest is one `setup.ts checkout` takes, its `dependencies` the
+ *      list's packages; the lockfile, parsed, names each once at its
+ *      version, from the default registry, bringing no package of its own;
+ *      scripts/ has its one tsconfig, which turns no name, and its one
+ *      package.json; and git ignores scripts/node_modules and tracks
+ *      nothing there. And a listed file is imported by no file but
+ *      another the list names: it is a module of the runner's directory,
+ *      loaded through install.ts loadPackaged alone, which asks a run's
+ *      check of the install's packages first
+ *  67. CLAUDE.md holds no `@` the agent runner refuses as an import
+ *      (SMD-5562). Its sessions load main's CLAUDE.md as user memory, and
+ *      Claude Code reads a CLAUDE.md's `@path` imports from anywhere and
+ *      sends them to the model, so the runner refuses an `@` before a
+ *      character that isn't white space unless an ASCII letter or digit
+ *      stands just before it (session.ts claudeMdImport), and a run on
+ *      such a main stops before it claims anything. Held here, so the pull
+ *      request that would add one finds it first; an address passes. Its
+ *      probes pin the reader it shares with the runner
+ *  68. a db/ module's `.d.mts` declares the values the module exports, no
+ *      more and no fewer (SMD-5303). The db and scripts typechecks read the
+ *      `.d.mts` alone (neither sets allowJs or checkJs), so an export renamed
+ *      in the `.mjs`, or a declaration with nothing behind it, passed them.
+ *      Each `.mjs` directly in db/ with a `.d.mts` beside it has its export
+ *      names read by Bun's parser, none of its code run, and compared with
+ *      the value names the `.d.mts` declares at its top level, wherever on
+ *      a line a statement starts; an `export` in a form this check does not
+ *      read fails, on either side, and so does a `.d.mts` with no module
+ *      beside it. A declared type is not compared with the code
  *
  * Run: bun scripts/check-consistency.ts   (a Bun script — TypeScript, type-checked in CI
- * beside its run (SMD-1870); checks 13, 14, 18, 20, 23, 28, 29, 32, 33, 34, 35, 36, 37, 38, 40, 44, 48, 50 and 51 parse YAML with Bun.YAML,
+ * beside its run (SMD-1870); checks 13, 14, 18, 20, 23, 28, 29, 32, 33, 34, 35, 36, 37, 38, 40, 44, 48, 50, 51, 55, 56 and 60 parse YAML with Bun.YAML,
  * and check 44 TOML with Bun.TOML)
  * Exits non-zero on any violation.
  */
 
-import { readFileSync, existsSync, readdirSync, statSync, lstatSync, mkdtempSync, mkdirSync, writeFileSync, chmodSync, rmSync } from "node:fs";
+import { readFileSync, existsSync, readdirSync, statSync, lstatSync, mkdtempSync, mkdirSync, writeFileSync, chmodSync, rmSync, symlinkSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { isBuiltin } from "node:module";
 import { execFileSync } from "node:child_process";
-import { join, dirname, relative, sep, posix } from "node:path";
+import { join, dirname, relative, resolve, sep, posix } from "node:path";
 import { fileURLToPath } from "node:url";
-import { coreColumnCommentStatement, coreFunctionStatement, DESTRUCTIVE_SQL_RULES, destructiveSqlIn, LOCAL_PROVIDER_SERVICES, ownedColumnCommentsIn, ownedFunctionsIn, stripSqlComments, supabaseIsmsIn } from "../db/config.mjs";
-import { CHANGES_DIR, END as INDEX_END, INDEX_FILE, START as INDEX_START, FIRST_FILED, classifyChanges, indexSpan, pad3, readChangeEntries, renderIndex, ticketsOf } from "./changes-index.ts";
+import { LOCAL_PROVIDER_SERVICES } from "../db/config.mjs";
+import { coreColumnCommentStatement, coreFunctionStatement, ownedColumnCommentsIn, ownedFunctionsIn, sqlMasked } from "../db/plan-config.mjs";
+import { DESTRUCTIVE_SQL_RULES, destructiveSqlIn, stripSqlComments, supabaseIsmsIn } from "../db/sql-rules.mjs";
+import { CHANGES_DIR, END as INDEX_END, INDEX_FILE, START as INDEX_START, FIRST_FILED, FRAGMENT as FRAGMENT_NAME, FRAGMENT_NAME_RULE, NUMBERED as NUMBERED_NAME, classifyChanges, fragmentOrder, indexSpan, pad3, readChangeEntries, renderIndex, ticketsOf } from "./changes-index.ts";
 import { BRAIN_VERSION, REPO_URL, migrationSha, readReleases, schemaVersionValue, semverCompare } from "../db/version.mjs";
-import { fragmentProblems } from "./fragments.ts";
+import { RECORD_HEADINGS, REVIEW_TABLES_BEFORE, REVIEW_TABLE_ENTRIES, fragmentProblems, fragmentRecord, parseFragment, recordTitle, reviewTableProblems, reviewTables, tablePrint } from "./fragments.ts";
+import { MECHANISMS } from "./commit-grammar.ts";
+import { claudeMdImport, claudeMdImportAt } from "./agent-runner/session.ts";
 import commitlintConfig from "./commitlint.config.ts";
 import { DEFAULT_WORKFLOWS, DEFAULT_WORKFLOW_PATHS } from "./ci-step-times.ts";
 import { ASSETS, renderNotes } from "./release-artifacts.ts";
@@ -659,6 +898,7 @@ import { inlined as inlinedGrafana, INLINE_FILES } from "./inline-grafana.ts";
 import type { ChangeEntry, ClassifiedChanges, NumberedChange } from "./changes-index.ts";
 import { DISPOSITION_PATH, FACET_SETS, FETCHERS, REGISTRY_PATH, SPEC_PATH, VENDOR_PATTERN, dispositionPaths, readMetadata, readRegistry, registryProblems, renderClassification, tablesSpan } from "./connector-registry.ts";
 import type { Family, Problem, Registry, Tree } from "./connector-registry.ts";
+import { pinsOf } from "./agent-runner/install-packages.ts";
 import { CATEGORIES, contributionDirs } from "./contributions.ts";
 import type { ContribDir } from "./contributions.ts";
 
@@ -1081,7 +1321,7 @@ const SHELL_HAZARD_EXCEPTIONS = new Map<string, Record<string, CountedException>
   // Prose that names the deleted flag in order to say it was deleted: exactly
   // this many lines, for exactly this hazard.
   ["recipes/atomizer/README.md", { "codex-bypass": { why: "the warning that documents the codex provider's removal", lines: 1 } }],
-  ["recipes/atomizer/lib/atomize-text.mjs", { "codex-bypass": { why: "the header note that documents the same removal", lines: 1 } }],
+  ["recipes/_shared/atomize-text.mjs", { "codex-bypass": { why: "the header note that documents the same removal", lines: 1 } }],
 ]);
 // Text is scanned by construction (checks 6 and 7): only known binary shapes
 // and lockfiles are skipped, so an extensionless Dockerfile, Procfile or CNAME
@@ -1132,10 +1372,12 @@ function checkShellHazards(dirs: ContribDir[]) {
     const [name] = hazardsIn(text);
     if (name) fail(SELF, `shell-hazard pattern '${name}' catches ordinary text it must not: ${text}`);
   }
-  // Only the contribution directories — not their `_template` placeholders,
-  // which contributionDirs() already skips — so this never depends on the
-  // display filter below to hide a placeholder's hits.
-  const counts = scanLines(textFilesUnder(dirs), SHELL_HAZARDS.map(({ name, re, fileRe, only, what }) => ({
+  // The contribution directories, and each category's _shared/, the code they
+  // import (contributionDirs() skips both _shared and the _template
+  // placeholders): code in recipes/_shared/ is shipped as much as a
+  // recipe's. Never the placeholders, so this never depends on the display
+  // filter below to hide a placeholder's hits.
+  const counts = scanLines(textFilesUnder([...dirs, ...sharedDirs()]), SHELL_HAZARDS.map(({ name, re, fileRe, only, what }) => ({
     name,
     re,
     fileRe,
@@ -1168,6 +1410,226 @@ function textFilesUnder(dirs: { dir: string; rel: string }[]) {
     .filter((f) => !BINARY_FILES.test(f) && !ignoredFiles!.has(relOf(f))); // assigned by the ??= above; the closure does not see that narrowing
 }
 
+/** Each category's _shared/ directory that exists: the code its contributions import, which contributionDirs() skips. */
+function sharedDirs() {
+  return CATEGORIES.map((c) => ({ dir: join(ROOT, c, "_shared"), rel: `${c}/_shared` })).filter((d) => existsSync(d.dir));
+}
+
+// ── 59: no recipe spawns the Claude CLI (SMD-1317, SMD-5449) ──
+//
+// atomizer and gmail-smart-pull each carried a Claude CLI spawn, and SMD-1251's
+// fixes to it were each made twice, so SMD-1317 kept the spawn in one place.
+// SMD-5449 then removed it: the recipes' `claude-cli` provider ran an agent
+// CLI on untrusted text, and shutting it in rested on the CLI's undocumented
+// internals (the maintainer's decision of 2026-12-19). This keeps a spawn from
+// growing back anywhere under recipes/. It reads the code files under
+// recipes/: JavaScript and TypeScript in each extension, Python, shell, and
+// an extensionless script by its #! line (dotfiles, PowerShell, .cmd and
+// package.json scripts are not read). Comments are blanked: a whole-line one, and a trailing one after white
+// space that holds no quote, so a `#` or `//` inside a string keeps the code
+// after it. It looks for what a copy of the spawn carries:
+//   - a read of CLAUDE_CLI_PATH (`env.X`, `env["X"]`, a destructure from env,
+//     Python's environ and getenv, shell's `$X`); a string that only names it,
+//     or an `export X=`, passes;
+//   - a spawn call (Node's, Bun's, Deno's, execa's, Python's exec and asyncio
+//     forms) with `claude` first;
+//   - an argv that opens with `claude` and a flag, a spread or a concatenation;
+//   - a command string handed to an exec or a shell template that runs
+//     `claude` with a flag, first or after `&&`, `||`, `;` or a pipe;
+//   - in a shell file, a command that runs `claude` with a flag, after any
+//     assignments and prefix commands (env, timeout, nohup, command, exec,
+//     xargs, time, sudo, nice, a keyword or a brace), their options, an
+//     option's argument and a duration. Shell is read by a tokenizer, a line
+//     and its segments at a time, so no input can make it backtrack; a
+//     heredoc's body is skipped.
+// A call, an argv and a command string may span lines. It is a heuristic, not
+// a proof: a spawn of a name held in a variable set elsewhere, or of a command
+// assembled from parts, passes it. No file is exempt.
+type SpawnLang = "js" | "py" | "sh";
+/** The language check 59 reads a file as, by its extension or an extensionless file's #! line; null for a file it does not read. */
+function spawnLang(rel: string, text: string): SpawnLang | null {
+  if (/\.[mc]?[jt]sx?$/.test(rel)) return "js";
+  if (/\.py$/.test(rel)) return "py";
+  if (/\.(?:sh|bash|zsh)$/.test(rel)) return "sh";
+  if (/(?:^|\/)[^/.]+$/.test(rel)) {
+    const bang = /^#![ \t]*(?:\S*\/)?(?:env[ \t]+(?:-\S+[ \t]+)*)?(\S+)/.exec(text)?.[1] ?? "";
+    if (/^(?:ba|z|da)?sh$/.test(bang)) return "sh";
+    if (/^python\d?(?:\.\d+)?$/.test(bang)) return "py";
+    if (/^(?:node|bun|deno|tsx|ts-node)$/.test(bang)) return "js";
+  }
+  return null;
+}
+/** `claude`, or a path ending in it, as an executable name. */
+const CLAUDE_EXE = String.raw`(?:[^"'\`\s]*[/\\])?claude(?:\.exe|\.cmd)?`;
+/** One shell word that names the executable. */
+const CLAUDE_WORD = /^(?:\S*[/\\])?claude(?:\.exe|\.cmd)?$/;
+const Q = String.raw`["'\`]`;
+/** The commands a shell line may put before the one it runs. */
+const SHELL_PREFIX = new Set(["env", "timeout", "nohup", "command", "exec", "xargs", "time", "sudo", "nice", "if", "then", "do", "else", "elif", "while", "until", "!", "{"]);
+/**
+ * The 1-based lines of shell `code` that run `claude` with a flag: each line,
+ * split at `;`, `&&`, `||`, `|`, `(`, `$(` and backticks, is read a word at a
+ * time — assignments and prefix commands skipped, with their options, an
+ * option's argument and a duration — and matches when the first word left
+ * names it and the next opens with `-`. Linear in the text. A heredoc's body
+ * is skipped.
+ */
+function shellSpawnLines(code: string) {
+  const found: number[] = [];
+  let heredoc: string | null = null;
+  code.split("\n").forEach((line, i) => {
+    if (heredoc !== null) {
+      if (line.replace(/^\t+/, "") === heredoc) heredoc = null;
+      return;
+    }
+    for (const segment of line.split(/;|&&|\|\||\||\$\(|\(|`/)) {
+      const words = segment.trim().split(/[ \t]+/).filter(Boolean);
+      let j = 0;
+      let prefixed = false;
+      while (j < words.length) {
+        const w = words[j];
+        if (/^[A-Za-z_]\w*=/.test(w)) { j++; continue; }
+        if (SHELL_PREFIX.has(w)) { prefixed = true; j++; continue; }
+        if (prefixed && /^-[A-Za-z]$/.test(w)) { j++; if (j < words.length && !CLAUDE_WORD.test(words[j])) j++; continue; }
+        if (prefixed && (/^-/.test(w) || /^\d/.test(w) || w === "{}")) { j++; continue; }
+        break;
+      }
+      if (j + 1 < words.length && CLAUDE_WORD.test(words[j]) && /^-{1,2}\w/.test(words[j + 1])) found.push(i + 1);
+    }
+    const open = /(?<!<)<<(?!<)-?[ \t]*(["']?)(\w+)\1/.exec(line);
+    if (open) heredoc = open[2];
+  });
+  return found;
+}
+/** A shape: a pattern over the comment-blanked text, or a scanner of it, for the languages it reads (all when unset). */
+type SpawnShape = { name: string; langs?: SpawnLang[]; re?: RegExp; scan?: (code: string) => number[] };
+const CLAUDE_SPAWN_SHAPES: SpawnShape[] = [
+  { name: "variable", langs: ["js"], re: /\benv\s*(?:\.\s*|\[\s*["'`])CLAUDE_CLI_PATH\b|\{[^{}]*\bCLAUDE_CLI_PATH\b[^{}]*\}\s*=\s*(?:process\.)?env\b/g },
+  { name: "variable", langs: ["py"], re: /\b(?:environ\s*(?:\.\s*get\s*\(|\[)|getenv\s*\()\s*["']CLAUDE_CLI_PATH["']/g },
+  { name: "variable", langs: ["sh"], re: /\$\{?CLAUDE_CLI_PATH\b/g },
+  { name: "spawn call", langs: ["js", "py"], re: new RegExp(String.raw`(?:\b(?:spawn|spawnSync|execFile\w*|execa|execaSync|create_subprocess_exec|execvp|execlp|execv|execl)\(|\bDeno\.Command\(|\bBun\.spawn(?:Sync)?\(\s*(?:\{\s*cmd\s*:\s*)?\[)\s*${Q}${CLAUDE_EXE}${Q}`, "g") },
+  { name: "argv", langs: ["js", "py"], re: new RegExp(String.raw`\[\s*${Q}${CLAUDE_EXE}${Q}\s*(?:,\s*(?:${Q}-|\*|\.\.\.)|\]\s*\+)`, "g") },
+  { name: "command string", langs: ["js", "py"], re: new RegExp(String.raw`(?:\$|\b(?:exec\w*|system|popen|Popen|run|call|check_call|check_output|getoutput|getstatusoutput|create_subprocess_shell)\(\s*)${Q}\s*(?:[^"'\`\n]*?(?:&&|\|\||[;|])\s*)?${CLAUDE_EXE}[ \t]+-{1,2}\w`, "g") },
+  { name: "shell command", langs: ["sh"], scan: shellSpawnLines },
+];
+/** A whole-line comment, by language: prose may name the variable. A Python docstring is not blanked. A JS line opening with a closed block comment and code after it is read. */
+const COMMENT_LINE: Record<SpawnLang, RegExp> = { js: /^\s*(?:\/\/|\*|\/\*(?!.*\*\/\s*\S))/, py: /^\s*#/, sh: /^\s*#/ };
+/** A trailing comment, after white space and holding no quote, by language; blanking it keeps the line. */
+const TRAILING_COMMENT: Record<SpawnLang, RegExp> = { js: /\s\/\/[^"'`]*$/, py: /\s#[^"'`]*$/, sh: /\s#[^"'`]*$/ };
+/** Each shape's probes, as [shape, language, text]: deleting a shape fails its own. */
+const CLAUDE_SPAWN_PROBES: [string, SpawnLang, string][] = [
+  ["variable", "js", 'child = spawn(process.env.CLAUDE_CLI_PATH || "claude", args, {'],
+  ["variable", "js", "const { CLAUDE_CLI_PATH } = process.env;"],
+  ["variable", "js", '  #bin = process.env["CLAUDE_CLI_PATH"] || "claude";'],
+  ["variable", "py", 'cli = os.environ.get("CLAUDE_CLI_PATH", "claude")'],
+  ["variable", "py", "cli = os.getenv('CLAUDE_CLI_PATH') or 'claude'"],
+  ["variable", "sh", '"${CLAUDE_CLI_PATH:-claude}" < "$f"'],
+  ["spawn call", "js", 'const child = spawn(\n  "claude",\n  args,\n  { stdio: "pipe" },\n);'],
+  ["spawn call", "js", "execFile('/usr/local/bin/claude', args, done)"],
+  ["spawn call", "js", 'await execFileAsync("claude", ["-p"])'],
+  ["spawn call", "js", 'await execa("claude", args)'],
+  ["spawn call", "js", "Bun.spawn(['claude', prompt])"],
+  ["spawn call", "js", 'new Deno.Command("claude.cmd", { args: ["-p"] })'],
+  ["spawn call", "js", 'const sep = " // "; spawn("claude", args)'],
+  ["spawn call", "js", '/* eslint-disable */ spawn("claude", args)'],
+  ["spawn call", "py", 'proc = await asyncio.create_subprocess_exec("claude", "-p")'],
+  ["spawn call", "py", 'os.execvp("claude", ["claude", "-p"])'],
+  ["argv", "js", 'Bun.spawn({ cmd: ["claude", "-p"] })'],
+  ["argv", "js", 'const argv = ["claude", ...flags];'],
+  ["argv", "py", 'subprocess.run(["claude", "-p"], input=prompt, text=True)'],
+  ["argv", "py", 'subprocess.run(["claude"] + args)'],
+  ["argv", "py", 'x = "a #b"; subprocess.run(["claude", *flags])'],
+  ["argv", "js", 'const argv = [\n  "C:\\\\Tools\\\\claude.exe",\n  "--print",\n];'],
+  ["command string", "js", "const out = await Bun.$`claude -p < ${file}`.text();"],
+  ["command string", "js", 'execSync(\n  "claude -p",\n  { input, env, timeout },\n)'],
+  ["command string", "js", "execSync(`\n  claude --print < ${file}\n`)"],
+  ["command string", "js", 'await execAsync("cd /tmp && claude -p x")'],
+  ["command string", "py", 'subprocess.run(\n    "claude --print",\n    shell=True,\n)'],
+  ["shell command", "sh", 'claude -p "$PROMPT" > out.json'],
+  ["shell command", "sh", 'out=$(claude --print < "$f")'],
+  ["shell command", "sh", "out=`claude -p < \"$f\"`"],
+  ["shell command", "sh", 'CLAUDECODE= CLAUDE_CODE_ENTRYPOINT= claude -p "$1" < "$2"'],
+  ["shell command", "sh", 'env -u CLAUDECODE claude --print < "$2"'],
+  ["shell command", "sh", 'timeout -k 5 60 claude --print < "$f"'],
+  ["shell command", "sh", 'if claude -p "$x" > /dev/null; then'],
+  ["shell command", "sh", "find . -name '*.txt' | xargs -I {} claude -p {}"],
+  ["shell command", "sh", 'sudo -u bob nice claude --print < "$f"'],
+  ["shell command", "sh", '{ time claude -p "$x"; } 2> t.log'],
+  ["shell command", "sh", 'echo "step #1"; claude -p "$x"'],
+];
+/** Text check 59 must pass, as [language, text]. */
+const CLAUDE_SPAWN_NON_PROBES: [SpawnLang, string][] = [
+  ["js", "// CLAUDE_CLI_PATH must be a bare executable path"],
+  ["js", " * spawned with CLAUDE_CLI_PATH, or `claude` on PATH"],
+  ["js", "const x = 1; // the CLI is found from CLAUDE_CLI_PATH"],
+  ["js", 'throw new Error("set CLAUDE_CLI_PATH to the native claude.exe");'],
+  ["js", "const env = { ...process.env, CLAUDE_CLI_PATH: fake };"],
+  ["py", "# set CLAUDE_CLI_PATH to the native claude.exe"],
+  ["sh", "  # CLAUDE_CLI_PATH=/opt/claude claude -p runs it"],
+  ["sh", "export CLAUDE_CLI_PATH=/opt/claude/bin/claude"],
+  ["sh", 'cat <<EOF\nUsage:\n  claude -p "prompt"\nEOF\necho done'],
+  ["sh", 'echo "claude -p is not installed"'],
+  ["js", 'const { stdout } = await spawnClaudeCli(["-p"], buildCleanEnv(), timeoutMs, fullPrompt);'],
+  ["js", 'const SOURCES = ["claude", "chatgpt", "perplexity"];'],
+  ["js", 'const vendor = opts.vendor || "claude";'],
+  ["js", 'anthropicModel = "claude-sonnet-4-5",'],
+  ["js", 'if (provider === "claude-cli") {'],
+  ["js", 'console.log("install the claude CLI first");'],
+  ["js", 'console.error("if this fails, run `claude --version` in a terminal");'],
+  ["js", "const USAGE = `Usage:\n  claude --print < prompt.txt\n`;"],
+];
+/** The 1-based lines of `text`, read as `lang`, that check 59's shapes (all, or those given) match, comments blanked. */
+function claudeSpawnLines(text: string, lang: SpawnLang, shapes = CLAUDE_SPAWN_SHAPES) {
+  const code = text.split("\n").map((line) => (COMMENT_LINE[lang].test(line) ? "" : line.replace(TRAILING_COMMENT[lang], ""))).join("\n");
+  const lines = new Set<number>();
+  for (const { re, scan, langs } of shapes) {
+    if (langs && !langs.includes(lang)) continue;
+    if (scan) for (const line of scan(code)) lines.add(line);
+    if (re) {
+      for (const m of code.matchAll(re)) {
+        // The line the executable's name (or the variable's) is on, not where a
+        // leading call, bracket or brace began.
+        const at = m.index + Math.max(0, m[0].search(/claude/i));
+        lines.add(code.slice(0, at).split("\n").length);
+      }
+    }
+  }
+  return [...lines].sort((a, b) => a - b);
+}
+function checkNoClaudeSpawn() {
+  for (const [name, lang, probe] of CLAUDE_SPAWN_PROBES) {
+    const shape = CLAUDE_SPAWN_SHAPES.filter((s) => s.name === name);
+    if (shape.length === 0 || claudeSpawnLines(probe, lang, shape).length === 0) fail(SELF, `check 59's shape '${name}' no longer catches its probe: ${probe}`);
+  }
+  for (const [lang, text] of CLAUDE_SPAWN_NON_PROBES) {
+    if (claudeSpawnLines(text, lang).length > 0) fail(SELF, `check 59 catches ordinary text it must not: ${text}`);
+  }
+  // Which files it reads, and as what: each extension, and an extensionless script by its #! line.
+  const LANG_PROBES: [string, string, SpawnLang | null][] = [
+    ["r/a.mts", "", "js"], ["r/a.cjs", "", "js"], ["r/a.jsx", "", "js"], ["r/a.py", "", "py"], ["r/a.zsh", "", "sh"],
+    ["r/run", "#!/usr/bin/env bash\n", "sh"], ["r/run", "#! /bin/sh\n", "sh"], ["r/run", "#!/usr/bin/env -S python3\n", "py"],
+    ["r/run", "#!/usr/bin/env bun\n", "js"], ["r/run", "#!/usr/bin/env tsx\n", "js"], ["r/README", "Read me.\n", null], ["r/a.md", "", null],
+  ];
+  for (const [rel, text, want] of LANG_PROBES) {
+    if (spawnLang(rel, text) !== want) fail(SELF, `check 59 reads ${rel}${text ? ` (${text.trim()})` : ""} as ${spawnLang(rel, text)}, not ${want}`);
+  }
+  // A command is read within its line, and the line reported is the command's.
+  const at = claudeSpawnLines('echo "x"\nclaude -p foo', "sh");
+  if (JSON.stringify(at) !== "[2]") fail(SELF, `check 59 reports a shell command after a quoted line at lines ${JSON.stringify(at)}, not [2]`);
+  // No line can make the shell reader backtrack: a long run of prefix words still lets it find the next line's spawn, at once.
+  const long = `${"timeout -k nohup ".repeat(5000)}zz\nenv -i if -i ${"env -i if -i ".repeat(5000)}\nclaude -p x\n`;
+  const started = performance.now();
+  const after = claudeSpawnLines(long, "sh");
+  if (JSON.stringify(after) !== "[3]" || performance.now() - started > 1000) fail(SELF, `check 59's shell reader took ${Math.round(performance.now() - started)} ms over a long line of prefixes and found ${JSON.stringify(after)}, not [3]`);
+  for (const file of textFilesUnder([{ dir: join(ROOT, "recipes"), rel: "recipes" }])) {
+    const rel = relOf(file);
+    const text = readFileSync(file, "utf8");
+    const lang = spawnLang(rel, text);
+    if (!lang) continue;
+    for (const line of claudeSpawnLines(text, lang)) fail(`${rel}:${line}`, "spawns the Claude CLI, or reads the path it is spawned from — no recipe runs `claude`: the atomizer's providers are the HTTP APIs (check 59, SMD-5449)");
+  }
+}
+
 // ── 7: vendored SQL never redefines or drops a function a migration owns ─────
 //
 // SMD-1250. Three vendored files carried `CREATE OR REPLACE FUNCTION
@@ -1190,8 +1652,13 @@ function textFilesUnder(dirs: { dir: string; rel: string }[]) {
 // this is what keeps them from coming back.
 //
 // The owned set is READ from db/migrations/ — every `CREATE [OR REPLACE]
-// FUNCTION` at the start of a line, comments stripped, with the file that last
-// defines it — never typed, so it cannot lag the next migration. A hit is any
+// FUNCTION` at the start of a line, with the file that last defines it —
+// never typed, so it cannot lag the next migration. It is read off one
+// left-to-right pass that blanks comments, literals and dollar-quoted bodies
+// in the order they open (db/plan-config.mjs's sqlMasked): a CREATE inside a DO
+// block is no definition, and a `$tag$` in a comment hides nothing after it.
+// Read bodies first, 108's "105's DO $touch$ block" in a comment hid its
+// CREATE of ob1_rebuild_source_gate_for_types (SMD-3330). A hit is any
 // CREATE FUNCTION, DROP FUNCTION, ALTER FUNCTION or COMMENT ON FUNCTION naming
 // an owned function at the start of a line (a header comment quoting one
 // begins with `--`; prose naming one is not a statement) — COMMENT because 028
@@ -1200,7 +1667,7 @@ function textFilesUnder(dirs: { dir: string; rel: string }[]) {
 // in every non-binary, non-ignored file under the seven category directories
 // WHOLE (a category's README and its `_template` included, which
 // contributionDirs() skips) AND docs/, where two of the three original files
-// lived. The rule itself is db/config.mjs's coreFunctionStatement, which
+// lived. The rule itself is db/plan-config.mjs's coreFunctionStatement, which
 // test-schema [31] applies too. By NAME, not signature: a matching signature is the
 // silent replacement, and a new overload beside an owned function is the
 // ambiguity 004's header names and the arity split SMD-1245 describes.
@@ -1237,7 +1704,31 @@ const CORE_FUNCTION_PROBES: [string, string][] = [
   ["match_thoughts", '  DROP FUNCTION IF EXISTS public."match_thoughts"(vector, float, int, jsonb);'],
   ["update_thought", "> CREATE PROCEDURE update_thought(p_id uuid)"],
   ["renew_claims", "DROP ROUTINE renew_claims;"],
+  // 108 defines it after a `$touch$` in a comment, which the bodies-first strip read as a body's start (SMD-3330).
+  ["ob1_rebuild_source_gate_for_types", "CREATE OR REPLACE FUNCTION ob1_rebuild_source_gate_for_types(p_types text[])"],
 ];
+/**
+ * A migration the owned sets must read as written (SMD-3330): a `$tag$` in a comment or a literal opens no body, so
+ * the definition after it is owned; a CREATE or COMMENT inside a DO body is not the file's; nor is one in a comment.
+ * Read bodies first, the header's `$t$` ran to `DO $t$`, the literal's `$v$` to c1's body and the comment's `$c$` to
+ * e1's: a1, c1 and e1 hidden, the DO block's b1 and f1 read as the file's.
+ */
+const OWNED_READ_PROBE = [
+  "-- 105's DO $t$ block, quoted in a header",
+  "CREATE FUNCTION a1() RETURNS int LANGUAGE sql AS $$ SELECT 1 $$;",
+  "DO $t$",
+  "BEGIN",
+  "CREATE FUNCTION b1() RETURNS int LANGUAGE sql AS 'SELECT 1';",
+  "COMMENT ON COLUMN thoughts.f1 IS 'in a body';",
+  "END",
+  "$t$;",
+  "SELECT 'a $v$ in a literal';",
+  "CREATE OR REPLACE FUNCTION public.c1() RETURNS int LANGUAGE sql AS $v$ SELECT 1 $v$;",
+  "/* CREATE FUNCTION d1() in a comment */",
+  "-- a $c$ before a column comment",
+  "COMMENT ON COLUMN thoughts.e1 IS $c$x$c$;",
+  "",
+].join("\n");
 /** Ordinary lines the rule must not catch. */
 const CORE_FUNCTION_NON_PROBES = [
   "CREATE OR REPLACE FUNCTION update_updated_at_column()",
@@ -1283,6 +1774,10 @@ const columnCommentsIn = (text: string) => namedIn(OWNED_COLUMN_COMMENTS, coreCo
 
 function checkCoreFunctions() {
   if (OWNED_FUNCTIONS.size === 0) return fail(SELF, "no migration under db/migrations defines a function — the owned set is empty and check 7 would pass everything");
+  const readFns = [...ownedFunctionsIn([["x.sql", OWNED_READ_PROBE]]).keys()].sort().join();
+  const readCols = [...ownedColumnCommentsIn([["x.sql", OWNED_READ_PROBE]]).keys()].sort().join();
+  if (readFns !== "a1,c1" || readCols !== "e1")
+    fail(SELF, `check 7's owned sets misread their probe migration: functions ${readFns || "none"}, not a1,c1; column comments ${readCols || "none"}, not e1 — a \`$tag$\` in a comment or a literal opens no body, and a CREATE or COMMENT inside a DO body or a comment is not the file's; read one left-to-right pass (db/plan-config.mjs's sqlMasked), not bodies first (SMD-3330)`);
   for (const [fn, probe] of CORE_FUNCTION_PROBES) {
     if (!OWNED_FUNCTIONS.has(fn)) fail(SELF, `core-function probe names '${fn}', which no migration defines — the probe or the owned set is stale`);
     else if (!coreStatementsIn(probe).has(fn)) fail(SELF, `core-function rule no longer catches its probe for '${fn}': ${probe}`);
@@ -1694,7 +2189,7 @@ function checkCredentialCompares() {
 // 7 excepts for creating a brain), the two guides and the one container init that
 // show an upsert_thought body (the INSERT is the function's own), and the test
 // that plants a row as an older write left it, to be moved by the writer under test.
-/** The table, as PostgREST's client (with a row type), the SQL shim or Python's client name it. */
+/** The table, as PostgREST's client (with a row type) or Python's client names it (the SQL shim named it the same way until it retired, SMD-3216). */
 const THOUGHTS_TABLE = String.raw`\.(?:from|from_|table)(?:<[^>\n]*>)?\s*\(\s*["'\x60]thoughts["'\x60]\s*\)`;
 /** What may sit between the table and its verb: whitespace, line and block comments. */
 const GAP = String.raw`(?:\s|//[^\n]*|/\*[\s\S]*?\*/)*`;
@@ -2016,11 +2511,11 @@ const OWN_DATABASE = (what: string): CountedException => ({ why: `${what} — Da
 const THOUGHT_WRITE_EXCEPTIONS = new Map([
   // The guide that shows upstream's upsert_thought body: the INSERT is the function's own (check 7 excepts the same lines).
   ["recipes/content-fingerprint-dedup/README.md", { why: "the INSERT inside the upsert_thought definition migration 003 was extracted from, kept as its record", lines: 1 }],
-  // Two that own their database, built from the guide's shape.
+  // One that owns its database, built from the guide's shape (schema-aware-routing's own project went with its fold into
+  // professional-crm, SMD-3320).
   ["recipes/vercel-neon-telegram/src/lib/db.ts", OWN_DATABASE("its own Neon database, built by sql/001-create-thoughts.sql")],
-  ["recipes/schema-aware-routing/index.ts", OWN_DATABASE("its own five-table project, built by its README's SQL (a `thoughts` with domain/status/source columns)")],
-  // The fixture: a row as an older write left it — fingerprint and label by hand — for the writer under test to move.
-  ["integrations/test-writes.ts", { why: "plants a thought as an older write left it, fingerprint and label supplied by hand, for the writer under test to move whole", lines: 1 }],
+  // integrations/test-writes.ts planted a row as an older write left it, for the writer under test to move, until it
+  // drove no writer (SMD-3320 PR 3).
 ]);
 
 function checkThoughtWritesAround() {
@@ -2057,9 +2552,9 @@ function checkThoughtWritesAround() {
 //
 // SMD-1799 (SMD-1480 before it, FORK.md change 74). The files under the
 // category directories were Supabase Edge Functions — `Deno.env.get` for their
-// environment, `Deno.serve` at the end — and ran on Bun, where the SQL shim
-// lives, only through compat/deno-on-bun.ts, a polyfill for those two members
-// that this check held as each file's first import. SMD-1799 gave the files
+// environment, `Deno.serve` at the end — and ran on Bun only through
+// compat/deno-on-bun.ts, a polyfill for those two members that this check
+// held as each file's first import. SMD-1799 gave the files
 // Bun's own shape instead: `process.env` for the environment and
 // `export default { port, fetch }` at the tail — the shape server-portable/index.ts
 // had (api.ts's too), and what `bun <file>` serves — and the polyfill is gone. This holds
@@ -2071,22 +2566,16 @@ function checkThoughtWritesAround() {
 //     exact count of lines, so a new line fails and a stale entry fails
 //     (none today: the seven Edge Function files it counted, the
 //     local-brain-no-mcp recipe's five and the cost recipe's two, left the
-//     tree with SMD-1800);
-//   - a file that imports compat/supabase-sql (Bun's client) imports no
-//     specifier Bun cannot resolve — `jsr:`, `npm:`, a URL — in the file or
-//     the files it imports, relatively and transitively, a dynamic
-//     `import("…")` included (`node:` is fine).
+//     tree with SMD-1800).
+// Its second half held a file that imported the SQL shim to specifiers Bun
+// resolves, through the files it imported; it retired with the shim
+// (SMD-3216 PR 1).
 // Comments, string contents and regex literals are not code, and a template
-// literal's `${…}` expressions are: members and specifiers are read with the
-// former blanked (line numbers kept). Scanned: every .ts/.tsx/.mts/.cts/.js/
-// .jsx/.mjs/.cjs under the seven category directories and docs/.
+// literal's `${…}` expressions are: members are read with the former blanked
+// (line numbers kept). Scanned: every .ts/.tsx/.mts/.cts/.js/.jsx/.mjs/.cjs
+// under the seven category directories and docs/.
 /** `Deno` wherever it appears in code: a member chain of up to two names, or bare. */
 const DENO_MEMBER = /\bDeno\b(?:\.([A-Za-z_$][\w$]*)(?:\.([A-Za-z_$][\w$]*))?)?/g;
-/** A dynamic import's literal specifier — quoted or in a plain backtick literal; one with `${…}` is not a literal and is not read. */
-const DYNAMIC_IMPORT = /\bimport\s*\(\s*(["'\x60])([^"'\x60\n$]+)\1/g;
-const SHIM_SPECIFIER = /compat\/supabase-sql\/index\.ts$/;
-/** A specifier Bun does not resolve: Deno's registries and a URL. */
-const NOT_ON_BUN = /^(?:jsr:|npm:|https?:\/\/)/;
 /**
  * file → the reason it still reaches `Deno`, and the exact count of lines that do. A line past the count
  * fails; a count no line reaches fails as stale; a file that is gone fails until its entry goes. None today:
@@ -2244,38 +2733,6 @@ function scan(text: string, from: number, stringsToo: boolean, inExpression: boo
   return { out, end: text.length, openAt };
 }
 
-/**
- * Every import (and export-from) statement's specifier, with the line it starts
- * on, in order. A statement ends at its `;`, or — for one written on a single
- * line with no `;` (SMD-1799's second review pass found a semicolon-less
- * recipe's twelve files' imports unread; that recipe, repo-learning-coach,
- * retired with SMD-2923, and no file on the shim is semicolon-less now, but
- * the reading stays until this rule retires with the shim, SMD-3216) — at
- * its line's end. A semicolon-less import that spans lines is still missed (a
- * silent miss, never a false catch), so the rule says so here.
- */
-function importSpecifiers(text: string) {
-  const code = blanked(text, false);
-  const out: { spec: string; line: number }[] = [];
-  const lineOf = lineIndexer(code);
-  // A statement runs to its `;` but never across a newline into a line that opens another statement or leads
-  // with `;` (standard style's `;[…]` and `;(…)` idioms): the third review pass found a semicolon-less import
-  // counted twice through the next line's leading `;`, and a mixed file's `;`-terminated import credited to the
-  // semicolon-less line above it. The `;` must sit on the specifier's own line.
-  for (const m of code.matchAll(/^[ \t]*(?:import|export)\b(?:[^;\n]|\n(?![ \t]*(?:import\b|export\b|;)))*;/gm)) {
-    const spec = /\bfrom\s*(["'])([^"'\n]+)\1[ \t]*;$/.exec(m[0]) ?? /^[ \t]*import\s*(["'])([^"'\n]+)\1[ \t]*;$/.exec(m[0]);
-    if (spec) out.push({ spec: spec[2], line: lineOf(m.index) });
-  }
-  for (const m of code.matchAll(/^[ \t]*(?:import|export)\b[^;\n]*$/gm)) {
-    const spec = /\bfrom\s*(["'])([^"'\n]+)\1\s*$/.exec(m[0]) ?? /^[ \t]*import\s*(["'])([^"'\n]+)\1\s*$/.exec(m[0]);
-    if (spec) out.push({ spec: spec[2], line: lineOf(m.index) });
-  }
-  return out.sort((a, b) => a.line - b.line);
-}
-
-/** Whether `text` imports the SQL shim by a relative specifier. */
-const importsShim = (text: string) => importSpecifiers(text).some((s) => SHIM_SPECIFIER.test(s.spec));
-
 /** Every `Deno` reached in `text`'s code, as `{ member, line }` — `<bare>` when not through a member; `globalThis.Deno.x` reads as `Deno.x`. */
 function denoLinesIn(text: string): { member: string; line: number }[] {
   const code = blanked(text, true);
@@ -2287,32 +2744,10 @@ function denoLinesIn(text: string): { member: string; line: number }[] {
   }
   return out;
 }
-/**
- * The specifiers Bun does not resolve, as `specifier:<s>@<line>`: in `entry`'s
- * imports, export-froms and literal dynamic imports, and in `deps` — the texts
- * of the files the entry imports, relatively and transitively — prefixed with
- * their index (`dep0:`). Pure over texts so the probes below need no files.
- */
-function specifierGapsIn(entry: string, deps: string[] = []): string[] {
-  const gaps: string[] = [];
-  [entry, ...deps].forEach((text, i) => {
-    const at = i === 0 ? "" : `dep${i - 1}:`;
-    for (const s of importSpecifiers(text)) if (NOT_ON_BUN.test(s.spec)) gaps.push(`${at}specifier:${s.spec}@${s.line}`);
-    const code = blanked(text, true);
-    const lineOf = lineIndexer(text);
-    for (const m of code.matchAll(DYNAMIC_IMPORT)) {
-      // The specifier's text is blanked in `code`; read it from the original at the same offset.
-      const spec = text.slice(m.index + m[0].length - m[2].length - 1, m.index + m[0].length - 1);
-      if (NOT_ON_BUN.test(spec)) gaps.push(`${at}specifier:${spec}@${lineOf(m.index!)}`);
-    }
-  });
-  return gaps;
-}
-
 /** [text, the `member@line` list it must report]: every spelling of reaching `Deno`, and the texts that do not. */
 const DENO_PROBES: [string, string[]][] = [
   // The Edge Function shape: an env read and the serve tail.
-  ['import { createClient } from "../../compat/supabase-sql/index.ts";\nconst u = Deno.env.get("SUPABASE_URL");\nDeno.serve(() => new Response("ok"));\n', ["env.get@2", "serve@3"]],
+  ['import { Hono } from "hono";\nconst u = Deno.env.get("SUPABASE_URL");\nDeno.serve(() => new Response("ok"));\n', ["env.get@2", "serve@3"]],
   // The members the polyfill never provided.
   ['const t = await Deno.readTextFile("x");\n', ["readTextFile@1"]],
   ['if (!ok) Deno.exit(1);\n', ["exit@1"]],
@@ -2323,9 +2758,9 @@ const DENO_PROBES: [string, string[]][] = [
   ['const { readTextFile } = Deno;\n', ["<bare>@1"]],
   ['if (typeof Deno !== "undefined") run();\n', ["<bare>@1"]],
   // Through globalThis, and after a multi-line import.
-  ['import {\n  createClient,\n} from "../../compat/supabase-sql/index.ts";\nconst u = globalThis.Deno.env.get("X");\n', ["env.get@4"]],
-  // A Node-shaped file on the shim: nothing.
-  ['#!/usr/bin/env node\nimport { createClient } from "../../compat/supabase-sql/index.ts";\nconst url = process.env.SUPABASE_URL;\n', []],
+  ['import {\n  createClient,\n} from "../../rest-client/index.ts";\nconst u = globalThis.Deno.env.get("X");\n', ["env.get@4"]],
+  // A Node-shaped file: nothing.
+  ['#!/usr/bin/env node\nimport { createClient } from "../../rest-client/index.ts";\nconst url = process.env.BRAIN_URL;\n', []],
   // Members in comments and strings are prose.
   ['// All env reads use Deno.env.get(); never Deno.readTextFile.\nconst note = "Deno.serve(app.fetch)"; /* Deno.exit */\n', []],
   // Bun's entry shape, the tail the sweep left.
@@ -2354,38 +2789,14 @@ const DENO_PROBES: [string, string[]][] = [
 ];
 /** The files check 11 reads: every code extension check 22's CODE_FILE reads, less the markup ones (a `Deno` in a Svelte or HTML script is check 22's kind of rare). */
 const BUN_CODE_FILE = /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
-/** [entry, deps, the gaps it must report]: specifiers Bun does not resolve, in the entry and through a dependency. */
-const SPECIFIER_PROBES: [string, string[], string[]][] = [
-  // Deno's registries and a URL, in an import and an export-from; a dynamic import; through a dependency.
-  ['import "jsr:@supabase/functions-js/edge-runtime.d.ts";\nimport { createClient } from "../../compat/supabase-sql/index.ts";\n', [], ["specifier:jsr:@supabase/functions-js/edge-runtime.d.ts@1"]],
-  ['import { Hono } from "npm:hono@4.9.2";\nimport { createClient } from "../../compat/supabase-sql/index.ts";\n', [], ["specifier:npm:hono@4.9.2@1"]],
-  ['import { createClient } from "../../compat/supabase-sql/index.ts";\nexport {\n  Pool,\n} from "https://deno.land/x/postgres@v0.17.0/mod.ts";\n', [], ["specifier:https://deno.land/x/postgres@v0.17.0/mod.ts@2"]],
-  ['import { createClient } from "../../compat/supabase-sql/index.ts";\nconst p = await import("jsr:@std/path");\n', [], ["specifier:jsr:@std/path@2"]],
-  ['import { createClient } from "../../compat/supabase-sql/index.ts";\nimport { db } from "./_shared/db.ts";\n', ['import { Pool } from "npm:pg@8";\nexport const db = new Pool();\n'], ["dep0:specifier:npm:pg@8@1"]],
-  // `node:` is fine, a relative dynamic import is fine, a specifier in a comment or a string is prose.
-  ['import { createHash } from "node:crypto";\nimport { createClient } from "../../compat/supabase-sql/index.ts";\nconst m = await import("./tools.ts");\n// see "jsr:@supabase/functions-js"\nconst s = "npm:hono";\n', [], []],
-  // Semicolon-less, single-line (the second review pass: a semicolon-less recipe's shape, unread until then).
-  ["import { Hono } from 'npm:hono@4'\nimport { createClient } from '../../compat/supabase-sql/index.ts'\n", [], ["specifier:npm:hono@4@1"]],
-  // The third pass: a `;`-led next line counts the import once; a mixed file credits each import to its own line.
-  ["import { a } from 'npm:a'\n;[1].forEach(f)\n", [], ["specifier:npm:a@1"]],
-  ["import { a } from 'npm:a'\nimport { b } from 'npm:b';\nimport { c } from 'npm:c'\n", [], ["specifier:npm:a@1", "specifier:npm:b@2", "specifier:npm:c@3"]],
-  // A multi-line, `;`-terminated import is still read whole.
-  ['import {\n  createClient,\n} from "npm:@supabase/supabase-js@2";\nimport { x } from "../../compat/supabase-sql/index.ts";\n', [], ["specifier:npm:@supabase/supabase-js@2@1"]],
-];
 
 function checkBunNative() {
   for (const [probe, want] of DENO_PROBES) {
     const got = denoLinesIn(probe).map((d) => `${d.member}@${d.line}`);
     if (got.join() !== want.join()) fail(SELF, `bun-native rule reports ${JSON.stringify(got)} for a probe that must report ${JSON.stringify(want)}: ${JSON.stringify(probe)}`);
   }
-  for (const [entry, deps, want] of SPECIFIER_PROBES) {
-    const got = specifierGapsIn(entry, deps);
-    if (got.join() !== want.join()) fail(SELF, `bun-native rule reports ${JSON.stringify(got)} for a specifier probe that must report ${JSON.stringify(want)}: ${JSON.stringify(entry)}`);
-  }
   for (const name of ["x.ts", "x.tsx", "x.mts", "x.cts", "x.js", "x.jsx", "x.mjs", "x.cjs"]) if (!BUN_CODE_FILE.test(name)) fail(SELF, `check 11's BUN_CODE_FILE no longer reads ${name} (its own probe)`);
   for (const name of ["x.md", "x.json", "x.sql", "x.svelte", "x.html"]) if (BUN_CODE_FILE.test(name)) fail(SELF, `check 11's BUN_CODE_FILE reads ${name}, which it should not (its own probe)`);
-  if (!importsShim("import { createClient } from '../../compat/supabase-sql/index.ts'\nexport const c = createClient(u, k)\n")) fail(SELF, "importsShim no longer sees a semicolon-less shim import (its own probe)");
-  if (importsShim("// import { createClient } from '../../compat/supabase-sql/index.ts';\nconst s = 'compat/supabase-sql/index.ts';\n")) fail(SELF, "importsShim reads a shim import out of a comment or a string (its own probe)");
   const gone = new Set([...DENO_EXCEPTIONS.keys()].filter((rel) => !existsSync(join(ROOT, rel))));
   for (const rel of gone) fail(SELF, `DENO_EXCEPTIONS names ${rel}, which is not in the tree — remove the entry with the file`);
 
@@ -2399,35 +2810,6 @@ function checkBunNative() {
     if (lines.length) {
       if (DENO_EXCEPTIONS.has(rel)) reached.set(rel, lines.length);
       else for (const line of lines) fail(`${rel}:${line}`, HOW);
-    }
-    if (!importsShim(text)) continue;
-    // The files it evaluates: relative imports, transitively, that exist in the tree — not the shim itself.
-    const deps: string[] = [];
-    const seen = new Set([file]);
-    const queue = [file];
-    while (queue.length) {
-      const from = queue.shift()!; // the loop runs while queue.length
-      const src = from === file ? text : readFileSync(from, "utf8");
-      for (const { spec } of importSpecifiers(src)) {
-        if (!spec.startsWith("./") && !spec.startsWith("../")) continue;
-        // As Bun resolves it: the path as written; a `.js`/`.mjs` specifier for a `.ts`/`.tsx`/`.mts` file; an
-        // extensionless one; a directory's index — in Bun's order, the first that is a file.
-        const target = join(dirname(from), spec);
-        const p = [target, target.replace(/\.js$/, ".ts"), target.replace(/\.js$/, ".tsx"), target.replace(/\.mjs$/, ".mts"),
-          ...(/\.\w+$/.test(spec) ? [] : [`${target}.ts`, `${target}.tsx`, `${target}.js`]),
-          join(target, "index.ts"), join(target, "index.tsx"), join(target, "index.js")]
-          .find((c) => existsSync(c) && statSync(c).isFile());
-        if (!p || seen.has(p) || relOf(p).startsWith("compat/")) continue;
-        seen.add(p); queue.push(p); deps.push(p);
-      }
-    }
-    for (const gap of specifierGapsIn(text, deps.map((d) => readFileSync(d, "utf8")))) {
-      const dep = /^dep(\d+):/.exec(gap);
-      const where = dep ? relOf(deps[Number(dep[1])]) : rel;
-      const g = dep ? gap.slice(dep[0].length) : gap;
-      const spec = g.slice("specifier:".length).replace(/@\d+$/, "");
-      const line = /@(\d+)$/.exec(g)?.[1];
-      fail(`${where}:${line}`, `imports \`${spec}\` in a file that runs under Bun, which does not resolve it — the shim's servers run as \`bun <file>\` (a \`jsr:\` type import goes; \`npm:pkg@v\` is \`pkg\` in the directory's package.json; a URL import is a package)`);
     }
   }
   for (const [rel, { why, lines }] of DENO_EXCEPTIONS) {
@@ -2452,7 +2834,7 @@ function checkBunNative() {
 // with a note pointing at `migrate.ts --grant`'s `community` group; this keeps
 // them from coming back — and holds db/ to the same rule
 // test-schema [10] has held the migrations to since the start, now one
-// spelling: db/config.mjs's SUPABASE_SQL_RULES over stripSqlComments, which
+// spelling: db/sql-rules.mjs's SUPABASE_SQL_RULES over stripSqlComments, which
 // is literal-aware (a `--` inside a string no longer hides the rest of its
 // line — SMD-1316's ask) and scans string literals, since `EXECUTE 'GRANT … TO
 // service_role'` runs the grant as surely as the bare statement. Every .sql
@@ -2757,27 +3139,134 @@ function checkPublishedPorts() {
   try { tracked = execFileSync("git", ["ls-files", "-z"], { cwd: ROOT, encoding: "utf8", maxBuffer: Infinity }).split("\0"); } catch (e) { console.warn(`  (git ls-files failed — ${(e as Error).message.split("\n")[0]} — so check 13 cannot tell a committed .env from an operator's own, and skips that rule)`); }
   for (const f of tracked ?? []) if (/^\.env$/i.test(f.split("/").at(-1) ?? "")) fail(f, "is a tracked .env — compose reads it with no --env-file, so what it sets (a COMPOSE_FILE naming a file no check reads, a port) reaches every stack run from here unrendered, and `git pull` writes it over an operator's own; untrack it (`git rm --cached`) and keep settings in .env.example (SMD-2685)");
     else if (/^\.env.|\.env$|\.env\./i.test(f.split("/").at(-1) ?? "") && !/\.(example|sample|template)$/i.test(f)) fail(f, "is a tracked env file — one env file is one brain (SMD-2873): a brain's own (.env.<name>.local), a canary's (.env.canary.local, .env.<stable>-canary.local), the temporary file deploy/canary.sh makes one in, and any other env file hold a database password or keys, and `git pull` writes it over the operator's own; untrack it (`git rm --cached`) and name a brain's .env.<name>.local, which the root .gitignore ignores, or an example .example, .sample or .template (SMD-2583, SMD-2873)");
-  // One env file is one brain (SMD-2873): canary.sh and tier.sh read the project from it, through a stub
-  // carrying compose.yaml's own `name:`, on one code line that reads an env file; no other code line names
-  // open-brain but the few each script is allowed (a fixed default, in any of bash's forms, is one).
+  // One env file is one brain (SMD-2873): canary.sh and tier.sh read the project from it through lib.sh, which
+  // each sources (SMD-4335): a stub carrying compose.yaml's own `name:`, on one code line of lib.sh that reads an
+  // env file, and no stub in either script. No other code line names open-brain but the few each file is allowed
+  // (a fixed default, in any of bash's forms, is one).
   {
     let name: string | undefined;
     try { name = (Bun.YAML.parse(readFileSync(join(ROOT, "deploy", "compose.yaml"), "utf8")) as { name?: unknown }).name as string | undefined; } catch { name = undefined; }
-    if (typeof name !== "string" || !name) fail("deploy/compose.yaml", "has no top-level `name:` Bun.YAML reads, which deploy/canary.sh and deploy/tier.sh fall back to (SMD-2873)");
+    if (typeof name !== "string" || !name) fail("deploy/compose.yaml", "has no top-level `name:` Bun.YAML reads, which deploy/lib.sh's project read, for canary.sh and tier.sh, falls back to (SMD-2873, SMD-4335)");
     else {
       const allowed: Record<string, RegExp[]> = {
-        "canary.sh": [/\[ "\$CANARY" = open-brain-canary \]/g, /compose\.yaml's default \(open-brain\)/g, /compose\.yaml's open-brain"/g],
-        "tier.sh": [/\bopen-brain-tier(-env)?\b/g, /compose\.yaml's open-brain"/g],
+        "lib.sh": [/compose\.yaml's open-brain"/g],
+        "canary.sh": [/\[ "\$CANARY" = open-brain-canary \]/g, /compose\.yaml's default \(open-brain\)/g],
+        "tier.sh": [/\bopen-brain-tier(-env)?\b/g],
       };
       const composeName: string = name;
+      // lib.sh's functions, read from its own definitions: the ones the scripts call must be there, and no script may
+      // define one of them over lib.sh's (SMD-4335). Each called one, with the scripts that call it.
+      const LIB_CALLED: Record<string, string> = {
+        pick_runtime: "canary.sh, tier.sh and canary-upgrade.sh call",
+        read_project: "canary.sh and tier.sh call",
+        project_where: "canary.sh and tier.sh call",
+        is_project_name: "canary.sh and tier.sh call",
+        config_quiet: "canary.sh and tier.sh call",
+        containers_of: "canary.sh and canary-upgrade.sh call",
+        services_of: "canary.sh calls",
+        status_of: "canary.sh and canary-upgrade.sh call",
+        running: "canary-upgrade.sh calls",
+      };
+      const libPath = join(ROOT, "deploy", "lib.sh");
+      const LIB_FUNCTIONS = existsSync(libPath) ? [...readFileSync(libPath, "utf8").matchAll(/^[ \t]*(?:function[ \t]+([A-Za-z_][\w-]*)|([A-Za-z_][\w-]*)[ \t]*\([ \t]*\))/gm)].map((m) => m[1] ?? m[2]) : [];
+      // The lib.sh function a line defines, if any: `f()`, `f ()` or `function f`, after a line's start, `;`, `&`, `|`,
+      // `{`, `(`, a case arm's `)`, or `then`, `do` or `else` as words of their own. Quoted text is taken out first,
+      // so that a message naming one defines nothing and a `#` inside quotes hides nothing, and then a trailing
+      // comment. `! f()` and `time f()` are not read: no script writes one.
+      const definesLib = (raw: string): string | undefined => {
+        const bare = raw.replace(/"(?:[^"\\]|\\.)*"|'[^']*'/g, '""').replace(/(^|\s)#.*$/, "$1");
+        return LIB_FUNCTIONS.find((f) => new RegExp(`(^|[;&|{()]|(?:^|[\\s;])(?:then|do|else)(?=\\s))\\s*(function\\s+${f}(?=[\\s({]|$)|${f}\\s*\\(\\s*\\))`).test(bare));
+      };
+      if (existsSync(libPath)) for (const [f, callers] of Object.entries(LIB_CALLED)) if (!LIB_FUNCTIONS.includes(f)) fail("deploy/lib.sh", `defines no ${f}, which ${callers}: the project read, the runtime pick and the container lookup are lib.sh's (SMD-2873, SMD-4335, SMD-4738)`);
+      // A file's code lines, each with its number: a trailing ` # …` comment cut, comment and blank lines dropped.
+      const codeLines = (raw: string[]) => raw.map((l, i) => [i + 1, l.replace(/\s#.*$/, "")] as const).filter(([, l]) => !/^\s*(#|$)/.test(l));
+      // The same, with a command a `\` continues onto the next line read as one, numbered by its first line: a call
+      // split over lines is read whole by the rules that read a call's words (SMD-4738).
+      const commandLines = (raw: string[]): (readonly [number, string])[] => {
+        const out: (readonly [number, string])[] = [];
+        let at = 0, acc = "";
+        for (const [n, l] of codeLines(raw)) {
+          if (acc === "") at = n;
+          if (l.endsWith("\\")) { acc +=`${l.slice(0, -1)} `; continue; }
+          out.push([at, acc + l]);
+          acc = "";
+        }
+        if (acc !== "") out.push([at, acc]);
+        return out;
+      };
+      // lib.sh's use in a script (canary.sh, tier.sh, canary-upgrade.sh), RAW its lines: it sources lib.sh on exactly
+      // one code line, calls pick_runtime as a statement of its own, sets RUNTIME to no runtime of its own (docker or
+      // podman, on any code line, in any quotes: a pick of its own), finds no service's containers by compose's
+      // service label, nor through compose's own `ps`, itself (lib.sh's containers_of is the lookup, and its
+      // caller's choice on stopped and one-off containers is said there: SMD-4738), and defines none of lib.sh's
+      // functions over lib.sh's.
+      const LIB_SOURCED = /^(?:\.|source)[ \t]+"\$(?:HERE|\{HERE\})\/lib\.sh"$/;
+      const usesLib = (script: string, raw: string[]): void => {
+        const lines = codeLines(raw);
+        if (lines.filter(([, l]) => LIB_SOURCED.test(l.trim())).length !== 1) fail(`deploy/${script}`, `sources deploy/lib.sh, whose runtime pick and project read are the shared ones, on exactly one code line (\`. "$HERE/lib.sh"\`) (SMD-2873, SMD-4335)`);
+        if (!lines.some(([, l]) => l.trim() === "pick_runtime")) fail(`deploy/${script}`, `picks its runtime with lib.sh's pick_runtime, a statement of its own, on no code line (SMD-4335)`);
+        for (const [n, l] of lines) {
+          if (/\bRUNTIME=["']?(?:docker|podman)\b/.test(l)) fail(`deploy/${script}:${n}`, `picks its runtime itself (sets RUNTIME to ${/podman/.test(l) ? "podman" : "docker"}), where lib.sh's pick_runtime is the one pick (SMD-4335)`);
+        }
+        for (const [n, l] of commandLines(raw)) {
+          if (/label=com\.docker\.compose\.service=/.test(l)) fail(`deploy/${script}:${n}`, `finds a service's containers by compose's labels itself, where lib.sh's containers_of is the lookup and says whether it takes stopped and one-off (\`compose run\`) containers (SMD-4738)`);
+          if (/\b(?:canary_)?compose\b[^;&|]*?\sps\b/.test(l)) fail(`deploy/${script}:${n}`, `lists a service's containers through compose's own \`ps\`, which makes its own choice on one-offs (it takes them with -a), where lib.sh's containers_of is the lookup and says whether it takes stopped and one-off (\`compose run\`) containers (SMD-4738)`);
+        }
+        for (const [i, l] of raw.entries()) {
+          const f = definesLib(l);
+          if (f) fail(`deploy/${script}:${i + 1}`, `defines ${f}, which deploy/lib.sh defines: a script's own would stand in for the shared one after the \`.\` (SMD-2873, SMD-4335)`);
+        }
+      };
       for (const [script, ok] of Object.entries(allowed)) {
+        if (!existsSync(join(ROOT, "deploy", script))) { fail(`deploy/${script}`, `is not there, and check 13 reads it for the stack's project read (SMD-2873, SMD-4335)`); continue; }
         // The code part of each line: a trailing ` # …` comment is no code, and must not carry an allowed word past the check.
-        const lines = readFileSync(join(ROOT, "deploy", script), "utf8").split("\n").map((l, i) => [i + 1, l.replace(/\s#.*$/, "")] as const).filter(([, l]) => !/^\s*(#|$)/.test(l));
+        const raw = readFileSync(join(ROOT, "deploy", script), "utf8").split("\n");
+        const lines = codeLines(raw);
         const stub: string = `printf 'name: ${composeName}\\nservices: {}\\n'`;
         const stubs = lines.filter(([, l]) => l.includes(stub));
-        if (stubs.length !== 1 || !/--env-file/.test(stubs[0][1])) fail(`deploy/${script}`, `reads the stack's project through compose with a stub carrying compose.yaml's \`name: ${name}\` (${stub}) on exactly one code line, which reads an env file (--env-file), so its fallback is the project compose.yaml names (found on ${stubs.length}) (SMD-2873)`);
+        if (script === "lib.sh") {
+          if (stubs.length !== 1 || !/--env-file/.test(stubs[0][1])) fail(`deploy/${script}`, `reads the stack's project through compose with a stub carrying compose.yaml's \`name: ${name}\` (${stub}) on exactly one code line, which reads an env file (--env-file), so its fallback is the project compose.yaml names (found on ${stubs.length}) (SMD-2873)`);
+        } else {
+          // The two scripts make no read of their own: each sources lib.sh, whose read_project is the one (SMD-4335).
+          if (stubs.length !== 0) fail(`deploy/${script}`, `reads the stack's project through a stub of its own (${stub}, on ${stubs.length} code line${stubs.length === 1 ? "" : "s"}), where deploy/lib.sh's read_project is the one read: call that (SMD-2873, SMD-4335)`);
+          usesLib(script, raw);
+          // …and calls read_project on a code line: a read of the script's own, with no stub, would pass the rest.
+          if (!lines.some(([, l]) => /\$\(read_project "\$/.test(l))) fail(`deploy/${script}`, `reads the stack's project with lib.sh's read_project (\`$(read_project "$FILE")\`) on no code line, so its project read is not the compose stub's (SMD-2873, SMD-4335)`);
+          // canary.sh asks for no project's containers by label itself at all: a service's through containers_of, the
+          // services running through services_of; and it takes one-offs only where it stops or removes every
+          // coordinator: container_of, published_id and down's Postgres check want the service's own container, which
+          // a `compose run` is not (SMD-4738).
+          if (script === "canary.sh") for (const [n, l] of commandLines(raw)) {
+            if (/label=com\.docker\.compose\.project=/.test(l)) fail(`deploy/${script}:${n}`, `asks for a project's containers by compose's label itself, where lib.sh's containers_of and services_of are the lookups (SMD-4738)`);
+            if (/\bcontainers_of\b.*--oneoffs\b/.test(l) && !/\bcontainers_of "\$(?:CANARY|\{CANARY\})" coordinator\b/.test(l)) fail(`deploy/${script}:${n}`, `takes \`compose run\` one-offs (--oneoffs) for a lookup other than the coordinator's stop and removal, where the service's own container is the one meant (SMD-4738)`);
+          }
+        }
         // Each allowed text, and the stub, is taken out of the code; the name must then be gone.
         for (const [n, l] of lines) if (ok.reduce((s, r) => s.replace(r, ""), l.split(stub).join("")).includes(name)) fail(`deploy/${script}:${n}`, `names ${name} outside the project read (${JSON.stringify(l.trim().slice(0, 80))}): the project follows the env file, and compose.yaml's name is the read's fallback alone (SMD-2873)`);
+      }
+      // canary.sh's env-file program, a file of its own since SMD-4332. Its lines were canary.sh's code lines, read above
+      // until the move, and are read here: it makes no project read of its own, so it has no stub and no allowed text.
+      const program = join(ROOT, "deploy", "canary-env.py");
+      if (!existsSync(program)) fail("deploy/canary.sh", "runs deploy/canary-env.py for env_file(), and the file is not there (SMD-4332)");
+      else {
+        for (const [i, raw] of readFileSync(program, "utf8").split("\n").entries()) {
+          const l = raw.replace(/\s#.*$/, "");
+          if (!/^\s*(#|$)/.test(l) && l.includes(composeName)) fail(`deploy/canary-env.py:${i + 1}`, `names ${composeName} (${JSON.stringify(l.trim().slice(0, 80))}): canary.sh's env-file program makes no project read, and the project follows the env file (SMD-2873, SMD-4332)`);
+        }
+      }
+      // canary-upgrade.sh (SMD-4605) takes the canary's project from `canary.sh names` and makes no project read of its
+      // own: no stub, and one allowed text, the dumps' default directory, which is a directory's name and no project's.
+      const upgrade = join(ROOT, "deploy", "canary-upgrade.sh");
+      if (!existsSync(upgrade)) fail("deploy/README.md", "tells an operator to run deploy/canary-upgrade.sh, and the file is not there (SMD-4605)");
+      else {
+        const upgradeRaw = readFileSync(upgrade, "utf8").split("\n");
+        if (codeLines(upgradeRaw).filter(([, l]) => /canary\.sh" .*\bnames\)"/.test(l) && /--env-file/.test(l)).length !== 1) fail("deploy/canary-upgrade.sh", "takes the canary's project from `canary.sh names` for the env file on exactly one code line (SMD-4605): it reads no project of its own");
+        // Its runtime pick is lib.sh's, as canary.sh's and tier.sh's are (SMD-4335).
+        usesLib("canary-upgrade.sh", upgradeRaw);
+        for (const [i, raw] of upgradeRaw.entries()) {
+          const l = raw.replace(/\s#.*$/, "").replace(/\/open-brain\/backups\b/g, "");
+          if (!/^\s*(#|$)/.test(l) && l.includes(composeName)) fail(`deploy/canary-upgrade.sh:${i + 1}`, `names ${composeName} (${JSON.stringify(l.trim().slice(0, 80))}): canary-upgrade.sh takes the canary's project from \`canary.sh names\`, and the project follows the env file (SMD-2873, SMD-4605)`);
+        }
       }
     }
   }
@@ -2869,6 +3358,7 @@ for (const d of dirs) {
 checkSqlGuards();
 await checkMigrationNumbers();
 checkShellHazards(dirs);
+checkNoClaudeSpawn();
 checkCoreFunctions();
 checkCredentialCompares();
 checkThoughtWritesAround();
@@ -2957,7 +3447,7 @@ await checkEmbeddingDefaults();
  * ROLE_GRANTS row must be documented with its privileges, and every documented
  * object (the backticked names at the head of a cell, before the parenthesis or
  * em dash that opens the prose) must be granted in that group (SMD-1298's third
- * review pass: a config row could be deleted with the docs still claiming it).
+ * review pass: a ROLE_GRANTS row could be deleted with the docs still claiming it).
  * Pure: the section's text and the grant rows in, the violation messages out,
  * so GRANTS_PROBES can run it on tables written for the purpose.
  */
@@ -3001,7 +3491,7 @@ export function grantsDrift(section: string, rows: readonly GrantRow[]): string[
     if (!documented) {
       // The name check fires when the object is absent everywhere; this fires
       // when it is present but not in this group's row.
-      out.push(`"Grants for a capturing role" has no **${g}** row for the ${kind} \`${name}\` that db/config.mjs's ROLE_GRANTS grants in that group — the table and ROLE_GRANTS have drifted (SMD-1471)`);
+      out.push(`"Grants for a capturing role" has no **${g}** row for the ${kind} \`${name}\` that db/grants.mjs's ROLE_GRANTS grants in that group — the table and ROLE_GRANTS have drifted (SMD-1471)`);
       continue;
     }
     const missing = privileges.filter((p) => !documented.has(p));
@@ -3014,7 +3504,7 @@ export function grantsDrift(section: string, rows: readonly GrantRow[]): string[
   for (const key of documentedHead) {
     const [g, name = ""] = key.split("\t");
     if (!/^[a-z_][a-z0-9_]*(?:\([^)]*\))?$/.test(name) || granted.has(key)) continue; // a table, or a function with its signature
-    out.push(`"Grants for a capturing role" has a **${g}** row for \`${name}\` that db/config.mjs's ROLE_GRANTS does not grant in that group — a privilege the docs claim and no role gets (SMD-1471, SMD-1298)`);
+    out.push(`"Grants for a capturing role" has a **${g}** row for \`${name}\` that db/grants.mjs's ROLE_GRANTS does not grant in that group — a privilege the docs claim and no role gets (SMD-1471, SMD-1298)`);
   }
   return out;
 }
@@ -3048,8 +3538,8 @@ const GRANTS_PROBES: [string, GrantRow[], number, string][] = [
   [GRANTS_TABLE, GRANTS_ROWS, 0, "a table that matches its rows is clean, a table named in a row's prose is not an object"],
   [GRANTS_TABLE, GRANTS_ROWS.filter((r) => !(r.group === "server" && r.name === "thought_audit")), 1, "a README row no group grants (the server thought_audit SELECT) is a violation — the reverse pass"],
   [GRANTS_TABLE, GRANTS_ROWS.filter((r) => r.kind !== "function"), 2, "a README function row no group grants is a violation too — both of them, the signature inside the backticks read whole"],
-  [GRANTS_TABLE, [...GRANTS_ROWS, { group: "worker", kind: "table", name: "ob1_config", privileges: ["INSERT"] }], 1, "a config row with no README row is a violation"],
-  [GRANTS_TABLE.replace("| | `thought_audit` (008) | `INSERT` |", "| | `thought_audit` (008) | `SELECT, INSERT` |"), GRANTS_ROWS, 1, "a privilege the README claims and the config does not grant is a violation"],
+  [GRANTS_TABLE, [...GRANTS_ROWS, { group: "worker", kind: "table", name: "ob1_config", privileges: ["INSERT"] }], 1, "a ROLE_GRANTS row with no README row is a violation"],
+  [GRANTS_TABLE.replace("| | `thought_audit` (008) | `INSERT` |", "| | `thought_audit` (008) | `SELECT, INSERT` |"), GRANTS_ROWS, 1, "a privilege the README claims and ROLE_GRANTS does not grant is a violation"],
   [GRANTS_TABLE, GRANTS_ROWS.filter((r) => r.name !== "ingestion_steps"), 1, "the SECOND table of a multi-table cell, each with its own parenthetical, is read by the reverse pass too"],
 ];
 for (const [table, rows, n, why] of GRANTS_PROBES) {
@@ -3058,22 +3548,22 @@ for (const [table, rows, n, why] of GRANTS_PROBES) {
 }
 
 /**
- * db/README.md's "Grants for a capturing role" names every table db/config.mjs's
+ * db/README.md's "Grants for a capturing role" names every table db/grants.mjs's
  * ROLE_GRANTS requires — and, since SMD-1796, every view, sequence and function the
  * community group adds — the two are one spelling (SMD-1226). Preflight's `write
  * privileges` check and `migrate.ts --grant` both read ROLE_GRANTS; the README is
- * the human list. An object added to a group in config without a line in the
+ * the human list. An object added to a group in grants.mjs without a line in the
  * README would leave a self-hoster's role short a privilege the docs never
  * mention. Matched in backticks, the doc's convention for a name, so `thoughts`
  * is not satisfied by `thought_chunks` merely containing it; a function is
  * matched with its argument types, as the row spells them.
  */
 async function checkCapturingGrants() {
-  const cfg = await import("../db/config.mjs");
+  const grants = await import("../db/grants.mjs");
   const readme = readFileSync(join(ROOT, "db", "README.md"), "utf8");
   const heading = /^#+\s+Grants for a capturing role\s*$/m.exec(readme);
   if (!heading) {
-    violations.push({ where: "db/README.md", msg: 'no "Grants for a capturing role" section — db/config.mjs ROLE_GRANTS has no documented home (SMD-1226)' });
+    violations.push({ where: "db/README.md", msg: 'no "Grants for a capturing role" section — db/grants.mjs ROLE_GRANTS has no documented home (SMD-1226)' });
     return;
   }
   // Bound at the next level-2 heading, not any `#`-led line: the section holds a
@@ -3086,15 +3576,15 @@ async function checkCapturingGrants() {
   // prose: a table named only in a paragraph would otherwise satisfy the check
   // even if its privilege row were deleted. The rows are where the grant lives.
   const tableRows = section.split("\n").filter((l) => l.trimStart().startsWith("|")).join("\n");
-  for (const { kind, name } of cfg.grantedObjects()) {
+  for (const { kind, name } of grants.grantedObjects()) {
     if (!tableRows.includes("`" + name + "`")) {
       violations.push({
         where: "db/README.md",
-        msg: `"Grants for a capturing role" does not name the ${kind} \`${name}\`, which db/config.mjs's ROLE_GRANTS requires — the list and the docs have drifted (SMD-1226${kind === "table" ? "" : ", SMD-1796"})`,
+        msg: `"Grants for a capturing role" does not name the ${kind} \`${name}\`, which db/grants.mjs's ROLE_GRANTS requires — the list and the docs have drifted (SMD-1226${kind === "table" ? "" : ", SMD-1796"})`,
       });
     }
   }
-  for (const msg of grantsDrift(section, cfg.grantRows())) violations.push({ where: "db/README.md", msg });
+  for (const msg of grantsDrift(section, grants.grantRows())) violations.push({ where: "db/README.md", msg });
 }
 await checkCapturingGrants();
 
@@ -3144,8 +3634,7 @@ checkMigrationDoc();
  * server-portable/tools.json is generated from the typed source tools.ts
  * (SMD-1805) — the one place the MCP tool surface is written, so it can carry a
  * `ToolName` union JSON cannot. deploy/smoke.sh (bash) reads the JSON; this
- * holds it to exactly what tools.ts produces, the round-trip the codemod check
- * does for the shim. Bun-only — it imports the TS source through the generator —
+ * holds it to exactly what tools.ts produces. Bun-only — it imports the TS source through the generator —
  * so a node run skips it in words, as check 13 does.
  */
 async function checkToolsManifest() {
@@ -3166,6 +3655,55 @@ async function checkToolsManifest() {
   }
 }
 await checkToolsManifest();
+
+// ── 58: the Chrome extension's and gmail-smart-pull's sensitivity patterns are the core's, and read as the core reads them (SMD-4721) ──
+/**
+ * The Chrome capture extension refuses a capture in the browser by the brain's
+ * own sensitivity patterns. Its data file is generated from db/sensitivity.ts,
+ * and is held to exactly what the generator renders; its reader,
+ * lib/sensitivity.js, is held to sensitivityOf's verdict over the generator's
+ * probes, one at least for every rule of the core. gmail-smart-pull's tagger
+ * imports the core under Bun; it is held to sensitivityOf's verdict, its own
+ * contact rules (email, phone) adding personal reasons alone. Its probes: the
+ * rendered file with the core's first rule dropped must fail the reader's
+ * row, and a tagger reading everything standard, or adding an email where
+ * none is, the recipe's. Bun-only, as the tools.json round-trip is.
+ */
+async function checkSensitivityPatterns() {
+  let gen: typeof import("./gen-sensitivity-patterns.ts");
+  try {
+    gen = await import("./gen-sensitivity-patterns.ts");
+  } catch (e) {
+    if (typeof Bun !== "undefined") return fail("scripts/gen-sensitivity-patterns.ts", `does not import (${(e as Error).message.split("\n")[0]}) — the extension's sensitivity patterns cannot be held to the core (check 58, SMD-4721)`);
+    console.warn(`  (check 58 skipped — ${(e as Error).message.split("\n")[0]} — run under bun)`);
+    return;
+  }
+  const rendered = gen.renderSensitivityPatterns();
+  if (readFileSync(join(ROOT, gen.SENSITIVITY_PATTERNS_FILE), "utf8") !== rendered) {
+    fail(gen.SENSITIVITY_PATTERNS_FILE, "does not match what scripts/gen-sensitivity-patterns.ts renders from db/sensitivity.ts — the extension would refuse otherwise than the brain; run `bun scripts/gen-sensitivity-patterns.ts` to regenerate (check 58, SMD-4721)");
+  }
+  const reader = readFileSync(join(ROOT, gen.SENSITIVITY_READER_FILE), "utf8");
+  for (const problem of await gen.sensitivityProblems(reader, rendered)) fail(gen.SENSITIVITY_READER_FILE, `${problem} (check 58, SMD-4721)`);
+  const dropped = JSON.parse(rendered) as { restricted: unknown[] };
+  dropped.restricted.shift();
+  if ((await gen.sensitivityProblems(reader, JSON.stringify(dropped))).length === 0) fail(SELF, "check 58 no longer catches its probe: the extension's file with the core's first rule dropped reads as the core does");
+  // gmail-smart-pull imports the core under Bun; its own contact rules add email or phone, as personal, and nothing else (SMD-4721 PR 3).
+  let recipe: { detectSensitivity?: unknown };
+  try {
+    recipe = await import(join(ROOT, gen.RECIPE_SENSITIVITY_FILE));
+  } catch (e) {
+    return fail(gen.RECIPE_SENSITIVITY_FILE, `does not import (${(e as Error).message.split("\n")[0]}) — gmail-smart-pull's tagger cannot be held to the core (check 58, SMD-4721)`);
+  }
+  if (typeof recipe.detectSensitivity !== "function") return fail(gen.RECIPE_SENSITIVITY_FILE, "exports no detectSensitivity — gmail-smart-pull's tagger cannot be held to the core (check 58, SMD-4721)");
+  const detect = recipe.detectSensitivity as (t: string) => { tier: string; reasons: string[] };
+  for (const problem of gen.recipeSensitivityProblems(detect)) fail(gen.RECIPE_SENSITIVITY_FILE, `${problem} (check 58, SMD-4721)`);
+  const mutants: [string, typeof detect][] = [
+    ["reads every text standard", () => ({ tier: "standard", reasons: [] })],
+    ["adds an email where none is", (t) => { const r = detect(t); return r.tier === "restricted" ? r : { tier: "personal", reasons: [...r.reasons, "email"] }; }],
+  ];
+  for (const [what, mutant] of mutants) if (gen.recipeSensitivityProblems(mutant).length === 0) fail(SELF, `check 58 no longer catches its probe: a tagger that ${what} passes the recipe's row`);
+}
+await checkSensitivityPatterns();
 
 /**
  * 14: every knob the server reads reaches the container (SMD-1843).
@@ -3258,6 +3796,8 @@ const NOT_FORWARDED: Record<string, string> = {
   OB1_OTEL_TRUST_TRACEPARENT: "trusting a caller's traceparent (SMD-1849 PR 2b) is a proxy deployment's to say, by an operator's own -f file outside deploy/, not any stack here: forwarded by the server, it would be one setting in deploy/.env from continuing every caller's trace",
   OB1_STORE: "the SQL store is the server's only store (FORK.md change 97; the PostgREST store retired in SMD-3152) — forwarding it would only carry a value the server refuses",
   OB1_GIT_SHA: "the commit the image was built from, baked by server-portable/Dockerfile from the build arg of the same name (compose's `build.args`) — a runtime forward would override the baked value with whatever deploy/.env names, a commit the image need not have been built from (SMD-2041)",
+  OB1_SLOT_RELAY: "set by the coordinator alone, in the environment of each pass it starts with an IPC channel to its slot relay (SMD-3379 PR 3b-1) — the api has no channel, and a value forwarded from deploy/.env would have a process ask a relay that is not there",
+  OB1_SLOT_RELAY_URL: "where the api dials the coordinator's slot relay (SMD-3379 PR 3b-2): in the stack, always its own coordinator on the brain's network (slots.ts's RELAY_URL, ws://coordinator:8096/v1/relay); a checkout's api or a test sets it — forwarded from deploy/.env, a value could only point the api away from its own coordinator",
 };
 
 /**
@@ -3967,11 +4507,22 @@ function forkLayoutProblems({ entries, indexText, frontText, forkText, citations
   const { numbered, other } = changes;
   for (const o of other) at(`${CHANGES_DIR}/${o.name}`, "bad-name", o.text === null
     ? "is not a regular file (a directory, a symlink, a pipe) — changes/ holds change files and fragments alone"
-    : "is neither a numbered change (NNN-<slug>.md: three digits, a dash, lower-case ASCII words) nor a release fragment (smd-NNNN.md) — the index cannot list it");
-  const byTicket = new Map<string, string>();
+    : `is neither a numbered change (NNN-<slug>.md: three digits, a dash, lower-case ASCII words) nor a release fragment (${FRAGMENT_NAME_RULE}) — the index cannot list it`);
+  // A title of its own (SMD-4630): two records with one title are one line twice in the index, and the release step
+  // reads a fragment titled as a numbered file as a cut that stopped half-way. A fragment with no record to read is
+  // check 16's to refuse.
+  const titled = new Map<string, string>();
+  for (const c of numbered) if (c.heading) titled.set(c.heading.title, c.name);
   for (const f of changes.fragments) {
-    if (byTicket.has(f.ticket)) at(`${CHANGES_DIR}/${f.name}`, "duplicate-fragment", `is a second fragment for ${f.ticket} beside ${CHANGES_DIR}/${byTicket.get(f.ticket)} — one PR, one fragment; the release step would number both`);
-    else byTicket.set(f.ticket, f.name);
+    const parsed = parseFragment(f.text);
+    const record = parsed ? fragmentRecord(parsed.body) : null;
+    const title = record ? recordTitle(record) : "";
+    if (!title) continue;
+    const other = titled.get(title);
+    if (other) at(`${CHANGES_DIR}/${f.name}`, "duplicate-title", NUMBERED_NAME.test(other)
+      ? `has the title of ${CHANGES_DIR}/${other} — a fragment has a title no numbered record has; if it is that record over again, come back by a merge or left by a copy, delete the fragment; if a release cut has just stopped half-way, \`bun scripts/assemble-release.ts\` says whether to undo it or finish it`
+      : `and ${CHANGES_DIR}/${other} have one title — each record has a title of its own, which says what its pull request ships; give the newer of the two its own, or delete it if it is the other over again`);
+    else titled.set(title, f.name);
   }
   if (numbered.length === 0) { at(CHANGES_DIR, "no-files", `holds no numbered change file — every change from ${FIRST_FILED} on is one`); }
   const byN = new Map<number, NumberedChange>();
@@ -3992,7 +4543,7 @@ function forkLayoutProblems({ entries, indexText, frontText, forkText, citations
     } else if (ceiling !== undefined) at(SELF, "excuse-stale", `OVERSIZE_AT_SPLIT lists change ${c.n} (ceiling ${ceiling}) but ${CHANGES_DIR}/${c.name} is ${c.lines} lines, under the cap — drop the entry`);
   }
   for (const n of Object.keys(ceilings).map(Number)) if (!byN.has(n)) at(SELF, "excuse-stale", `OVERSIZE_AT_SPLIT lists change ${n}, which has no file — drop the entry`);
-  for (const f of changes.fragments) if (f.lines > cap) at(`${CHANGES_DIR}/${f.name}`, "oversize", `is ${f.lines} lines; a fragment becomes a change file and is held to the same ${cap} — a review pass is a table row (changes/README.md)`);
+  for (const f of changes.fragments) if (f.lines > cap) at(`${CHANGES_DIR}/${f.name}`, "oversize", `is ${f.lines} lines; a fragment becomes a change file and is held to the same ${cap} — a review pass is a table row, and a pull request whose ticket's record has no room ships a fragment of its own, smd-NNNN-<piece>.md, and leaves the merged text as it is (changes/README.md)`);
   for (const [where, text] of [[FRONT_DOOR, frontText], [FORK_RECORD, forkText]] as const) {
     const sec = /^(#{1,6}) (\d+)\. /m.exec(text.replace(/^```[\s\S]*?^```/gm, "")); // a `# 1. fetch` comment in a fenced snippet is not a section
     if (sec) at(where, "section-in-fork", `carries a \`${sec[1]} ${sec[2]}.\` section — a numbered change is a file, ${CHANGES_DIR}/${String(sec[2]).padStart(3, "0")}-<slug>.md, and ${INDEX_FILE} lists it`);
@@ -4016,6 +4567,39 @@ const LAYOUT_ENTRIES = (...files: [string, string | null][]): ChangeEntry[] => f
 const CH = (n: number, title = "A thing — a consequence (SMD-1)", body = "Body.\n"): [string, string] => [`${String(n).padStart(3, "0")}-a-thing.md`, `# ${n}. ${title}\n\n${body}`];
 const INDEX_FOR = (entries: ChangeEntry[], extra = "") => `# changes/\n\nintro\n\n${INDEX_START}\n${renderIndex(classifyChanges(entries).numbered)}${INDEX_END}\n\ntail\n${extra}`;
 const LONG = "line\n".repeat(200);
+/**
+ * Names FRAGMENT must not take, at least one for each part of the pattern. In a piece: capitals (the first letter, later
+ * in the first word, in a later word), an empty piece, one ending in a dash, a dot or an underscore in a word, a doubled
+ * dash before the piece or inside it, no dash before it, a digit first. In the ticket's number: none, a letter, a zero
+ * alone, a dot in it. A leading zero on the ticket's number or on a number in the piece, after a dash or a letter, at
+ * the name's end or before more of it, a number of zeros alone among them. No dash after `smd` or two, capitals in it,
+ * another word for it; an underscore for the dash before the piece; no dot before `md`, another character in the dot's
+ * place, capitals in `md`, letters after it. And a fragment's name with more before it (on its line or on the line
+ * above) or after it.
+ */
+const NOT_FRAGMENT_NAMES = [
+  "smd-9-Pr.md", "smd-9-pR.md", "smd-9-PR2.md", "smd-9-pr-3B.md", "smd-9-.md", "smd-9-pr-.md", "smd-9-pr.2.md", "smd-9-pr-2.x.md", "smd-9-pr_2.md", "smd-9-pr-2_b.md",
+  "smd-9--pr.md", "smd-9-pr--2.md", "smd-9pr.md", "smd-9-2.md", "smd-9-2b.md", "smd-1301-1302.md",
+  "smd-.md", "smd--pr-2.md", "smd-9a.md", "smd-0.md", "smd-9.5.md",
+  "smd-09.md", "smd-09-pr-2.md", "smd-9-pr-02.md", "smd-9-pr-3b-01.md", "smd-9-part02.md", "smd-9-pr-00.md", "smd-9-pr-02-b.md", "smd-9-pr-007.md", "smd-9-a01b.md", "smd-9-a02.md",
+  "smd9.md", "smd--9.md", "SMD-9.md", "amd-9.md", "smd-9_pr.md", "smd-9md", "smd-9-md", "smd-9xmd", "smd-9.MD", "smd-9.mdx",
+  "old-smd-9-pr-2.md", "x\nsmd-9.md", "smd-9-pr-2.md.orig",
+];
+/**
+ * The order fragments come back in, and are numbered in when they landed in one merge (SMD-4630): [label, names handed
+ * over out of order, the order they must come back in]. Here because CI runs this file.
+ */
+const FRAGMENT_ORDER_PROBES: [string, string[], string][] = [
+  ["by ticket number, not by the name's letters", ["smd-10.md", "smd-9.md", "smd-100-pr-1.md"], "smd-9.md,smd-10.md,smd-100-pr-1.md"],
+  ["a ticket's own file before its pieces", ["smd-9-pr-1.md", "smd-9-a.md", "smd-9.md"], "smd-9.md,smd-9-a.md,smd-9-pr-1.md"],
+  ["a piece's numbers read as numbers, at each place", ["smd-9-pr-10.md", "smd-9-pr-3c-1.md", "smd-9-pr-2.md", "smd-9-pr-3b-10.md", "smd-9-pr-3b-2.md"], "smd-9-pr-2.md,smd-9-pr-3b-2.md,smd-9-pr-3b-10.md,smd-9-pr-3c-1.md,smd-9-pr-10.md"],
+  ["pieces not numbered alike, by the alphabet", ["smd-9-verify.md", "smd-9-pr-1.md", "smd-9-follow-up.md"], "smd-9-follow-up.md,smd-9-pr-1.md,smd-9-verify.md"],
+  ["the alphabet as English has it: aa before b", ["smd-9-b.md", "smd-9-aa.md", "smd-9-z.md"], "smd-9-aa.md,smd-9-b.md,smd-9-z.md"],
+  ["a zero that leads no number is a fragment's", ["smd-10-pr-20.md", "smd-10-pr-0.md", "smd-10-pr-3b-10.md", "smd-10-part10.md", "smd-10-pr-100.md"], "smd-10-part10.md,smd-10-pr-0.md,smd-10-pr-3b-10.md,smd-10-pr-20.md,smd-10-pr-100.md"],
+  ["letters that other alphabets place elsewhere, in English's order, and a dash before a letter", ["smd-9-z.md", "smd-9-y.md", "smd-9-w.md", "smd-9-v.md", "smd-9-t.md", "smd-9-nz.md", "smd-9-ng.md", "smd-9-lz.md", "smd-9-ll.md", "smd-9-j.md", "smd-9-i.md", "smd-9-h.md", "smd-9-d.md", "smd-9-cz.md", "smd-9-ch.md", "smd-9-pr-3b.md", "smd-9-pr-3-b.md"], "smd-9-ch.md,smd-9-cz.md,smd-9-d.md,smd-9-h.md,smd-9-i.md,smd-9-j.md,smd-9-ll.md,smd-9-lz.md,smd-9-ng.md,smd-9-nz.md,smd-9-pr-3-b.md,smd-9-pr-3b.md,smd-9-t.md,smd-9-v.md,smd-9-w.md,smd-9-y.md,smd-9-z.md"],
+];
+/** A fragment's text with this title, under `## Record` or the heading a record had before SMD-3765. */
+const FR = (title: string, heading = "Record") => `---\ntype: added\nbump: minor\ntickets: [SMD-1]\n---\n\n## Changelog\nx (SMD-1)\n\n## ${heading}\n${title}\n\nBody.\n`;
 const LAYOUT_PROBES: [string, () => LayoutProbeArgs, string[]][] = [
   // [label, args, expected kinds]
   ["a consistent layout", () => { const en = LAYOUT_ENTRIES(CH(18), CH(19), ["README.md", "x"], ["smd-1804.md", "---\n"]); return { entries: en, indexText: INDEX_FOR(en), ceilings: {}, citations: [{ where: "a.ts:1", n: 19 }, { where: "b.md:2", n: 3 }] }; }, []],
@@ -4053,7 +4637,13 @@ const LAYOUT_PROBES: [string, () => LayoutProbeArgs, string[]][] = [
   ["a directory (or symlink, or pipe) under changes/", () => { const en = LAYOUT_ENTRIES(CH(18), ["drafts", null]); return { entries: en, indexText: INDEX_FOR(en), ceilings: {} }; }, ["bad-name"]],
   ["a numbered file below 18", () => { const en = LAYOUT_ENTRIES(CH(18), ["005-below.md", "# 5. Below (SMD-1)\n"]); return { entries: en, indexText: INDEX_FOR(en), ceilings: {} }; }, ["below-first"]],
   ["a dotfile the OS left", () => { const en = LAYOUT_ENTRIES(CH(18), [".DS_Store", "x"]); return { entries: en, indexText: INDEX_FOR(en), ceilings: {} }; }, []],
-  ["two fragments for one ticket", () => { const en = LAYOUT_ENTRIES(CH(18), ["smd-9.md", "---\n"], ["smd-09.md", "---\n"]); return { entries: en, indexText: INDEX_FOR(en), ceilings: {} }; }, ["duplicate-fragment"]],
+  // A ticket that lands as several pull requests: each may ship a fragment named for its piece (SMD-4630).
+  ["a ticket's fragment and its pieces' beside it", () => { const en = LAYOUT_ENTRIES(CH(18), ["smd-9.md", "---\n"], ["smd-9-pr-2.md", "---\n"], ["smd-9-pr-3b-1.md", "---\n"], ["smd-9-part2.md", "---\n"], ["smd-10-pr-2.md", "---\n"], ["smd-123456.md", "---\n"], ["smd-123456-pr-10.md", "---\n"], ["smd-9-pr-0.md", "---\n"], ["smd-9-v10b20.md", "---\n"]); return { entries: en, indexText: INDEX_FOR(en), ceilings: {} }; }, []],
+  ["a fragment titled as another fragment", () => { const en = LAYOUT_ENTRIES(CH(18), ["smd-9.md", FR("One thing — it holds (SMD-9)")], ["smd-9-pr-2.md", FR("One thing — it holds (SMD-9)")], ["smd-9-pr-3.md", FR("Another thing — it holds (SMD-9)")], ["smd-9-pr-4.md", FR("Another thing — it holds (SMD-9)")], ["smd-9-pr-5.md", FR("Another thing — it holds otherwise (SMD-9)")]); return { entries: en, indexText: INDEX_FOR(en), ceilings: {} }; }, ["duplicate-title", "duplicate-title"]],
+  ["a fragment titled as a numbered file, under either heading and with a heading mark", () => { const en = LAYOUT_ENTRIES(CH(18), ["smd-1.md", FR("A thing — a consequence (SMD-1)")], ["smd-1-pr-2.md", FR("### A thing — a consequence (SMD-1)", RECORD_HEADINGS[1])], ["smd-1-pr-3.md", FR("A thing — another consequence (SMD-1)")]); return { entries: en, indexText: INDEX_FOR(en), ceilings: {} }; }, ["duplicate-title", "duplicate-title"]],
+  ["fragments with titles of their own, and two with no record to read", () => { const en = LAYOUT_ENTRIES(CH(18), ["smd-9.md", FR("One thing (SMD-9)")], ["smd-9-pr-2.md", FR("One thing, its second cut (SMD-9)")], ["smd-7.md", "---\n"], ["smd-8.md", "---\n"]); return { entries: en, indexText: INDEX_FOR(en), ceilings: {} }; }, []],
+  ["names that are no fragment's, one for each part of the pattern", () => { const en = LAYOUT_ENTRIES(CH(18), ...NOT_FRAGMENT_NAMES.map((name): [string, string] => [name, "---\n"])); return { entries: en, indexText: INDEX_FOR(en), ceilings: {} }; }, NOT_FRAGMENT_NAMES.map(() => "bad-name")],
+  ["a piece's fragment over the cap", () => { const en = LAYOUT_ENTRIES(CH(18), ["smd-9-pr-2.md", "---\n" + LONG]); return { entries: en, indexText: INDEX_FOR(en), ceilings: {} }; }, ["oversize"]],
   ["a stale index (a numbered file added, the index untouched)", () => { const en = LAYOUT_ENTRIES(CH(18), CH(19)); return { entries: en, indexText: INDEX_FOR(en.slice(0, 1)), ceilings: {} }; }, ["index-stale"]],
   // A PR adds a fragment and nothing else; the index is as main left it (SMD-2084).
   ["a fragment added, the index untouched", () => { const en = LAYOUT_ENTRIES(CH(18), ["smd-9.md", "---\n"]); return { entries: en, indexText: INDEX_FOR(en.slice(0, 1)), ceilings: {} }; }, []],
@@ -4137,6 +4727,24 @@ function checkForkLayout() {
     const got = forkLayoutProblems({ frontText: "", forkText: "", ...args() }).map((p) => p.kind);
     if (JSON.stringify(got) !== JSON.stringify(want)) fail(SELF, `check 15's layout decision reports [${got}] for ${label}, expected [${want}] (its own probe)`);
   }
+  for (const [label, names, want] of FRAGMENT_ORDER_PROBES) {
+    const got = classifyChanges(names.map((name) => ({ name, text: "---\n" }))).fragments.map((f) => f.name).join();
+    if (got !== want) fail(SELF, `check 15's order of fragments is ${got} for ${label}, expected ${want} (its own probe)`);
+    // Each neighbouring pair, asked both ways round: a comparison that reads its two names differently fails here.
+    const inOrder = classifyChanges(want.split(",").map((name) => ({ name, text: "---\n" }))).fragments;
+    for (let i = 0; i + 1 < inOrder.length; i++) if (!(fragmentOrder(inOrder[i], inOrder[i + 1]) < 0 && fragmentOrder(inOrder[i + 1], inOrder[i]) > 0)) fail(SELF, `check 15's order does not put ${inOrder[i].name} before ${inOrder[i + 1].name} both ways round, for ${label} (its own probe)`);
+  }
+  // What each refusal of a fragment says, whole: of which file, and what to do.
+  const said = forkLayoutProblems({ entries: LAYOUT_ENTRIES(CH(18), ["smd-9-pr-2.md", "---\n" + LONG], ["smd-9.md", "---\n"], ["smd-7-PR2.md", "---\n"], ["smd-5.md", FR("A thing — a consequence (SMD-1)")], ["smd-6.md", FR("Another thing (SMD-6)")], ["smd-6-pr-2.md", FR("Another thing (SMD-6)")]), indexText: INDEX_FOR(LAYOUT_ENTRIES(CH(18))), frontText: "", forkText: "", ceilings: {} }).map((p) => `${p.where} ${p.msg}`);
+  const mustSay = [
+    `changes/smd-7-PR2.md is neither a numbered change (NNN-<slug>.md: three digits, a dash, lower-case ASCII words) nor a release fragment (${FRAGMENT_NAME_RULE}) — the index cannot list it`,
+    "changes/smd-5.md has the title of changes/018-a-thing.md — a fragment has a title no numbered record has; if it is that record over again, come back by a merge or left by a copy, delete the fragment; if a release cut has just stopped half-way, `bun scripts/assemble-release.ts` says whether to undo it or finish it",
+    "changes/smd-6-pr-2.md and changes/smd-6.md have one title — each record has a title of its own, which says what its pull request ships; give the newer of the two its own, or delete it if it is the other over again",
+    "changes/smd-9-pr-2.md is 201 lines; a fragment becomes a change file and is held to the same 150 — a review pass is a table row, and a pull request whose ticket's record has no room ships a fragment of its own, smd-NNNN-<piece>.md, and leaves the merged text as it is (changes/README.md)",
+  ];
+  if (JSON.stringify([...said].sort()) !== JSON.stringify([...mustSay].sort())) fail(SELF, `check 15's refusals of four faulty fragments are ${JSON.stringify(said)}, expected ${JSON.stringify(mustSay)} (its own probe)`);
+  const ruleInWords = "smd-NNNN.md, or smd-NNNN-<piece>.md for one pull request of a ticket that lands as several: the piece in lower-case ASCII words joined by dashes, a letter first, as pr-3c-2; no number with a leading zero";
+  if (FRAGMENT_NAME_RULE !== ruleInWords) fail(SELF, `the name's rule in words is "${FRAGMENT_NAME_RULE}", expected "${ruleInWords}": two refusals quote it (check 15's own probe)`);
 
   const [indexText, frontText, forkText] = [INDEX_FILE, FRONT_DOOR, FORK_RECORD].map((rel) => readFileSync(join(ROOT, rel), "utf8"));
   // Each text is the file it is passed as: the layout decision is pure, so a swap or a dropped argument
@@ -4181,6 +4789,17 @@ const KAC_HEADINGS = new Set(["Added", "Changed", "Deprecated", "Removed", "Fixe
  * to a file (SMD-1917). A path to another fragment is not: the cut numbers every
  * fragment and rewrites no mention, so a fragment names a change by its ticket, or
  * pins the path to a commit (SMD-2047).
+ *
+ * A record's review table (SMD-5025): changes/README.md gives its header and the
+ * words of its Caught column since SMD-4874, and review alone held them. Of the
+ * 18 tables written with that page in their tree when this was built (main at
+ * 5f993955), 17 were in its words; the other, smd-4867's, passed a second
+ * review pass and a tidy read. fragmentProblems
+ * reads the tables too now (reviewTables), but for those REVIEW_TABLE_ENTRIES
+ * names, by their fragment and their own mark: the 87 that said otherwise when
+ * it began to, which keep their own words. The rule's probes are below, and the
+ * list's (reviewTableListProblems, below): an entry whose file is in changes/
+ * without its table, or with it as the page gives it, comes off.
  */
 
 function checkFragments() {
@@ -4222,6 +4841,7 @@ function checkFragments() {
     ["---\ntype: added\nbump: minor\ntickets: [SMD-1]\nmigrations: 045\n---\n\n## Changelog\nx (SMD-1)\n\n## FORK\ny (SMD-1)\n", "a scalar `migrations:` (read as none, it passed while the cut refused \"migration 000\" — SMD-1870)"],
     ["---\ntype: added\nbump: minor\ntickets: [SMD-1]\n---\n\n## Changelog\nx (SMD-1)\n\n## Record\nA title (SMD-1)\n\nbody\n\n## FORK\nA title (SMD-1)\n\nbody\n", "both `## Record` and `## FORK`, one record under two names (SMD-3765)"],
     ["---\ntype: added\nbump: minor\ntickets: [SMD-1]\n---\n\n## Changelog\nx (SMD-1)\n\n## Record\nA title\n\nbody\n", "a `## Record` title that omits its ticket"],
+    ["---\ntype: added\nbump: minor\ntickets: [SMD-3306]\n---\n\n## Changelog\nx (SMD-3306)\n\n## Record\nA title (SMD-2726 / 3306)\n\nbody\n", "a `## Record` title ending in a ticket the front matter does not list, a record the release pairing would count with no entry (SMD-4645)"],
     ["---\ntype: added\nbump: minor\ntickets: [SMD-1]\n---\n\n## Changelog\nx (SMD-1)\n\n## Notes\nkept nowhere\n\n## Record\nA title (SMD-1)\n\nbody\n", "a section between the Changelog and `## Record`"],
     ["---\ntype: added\nbump: minor\ntickets: [SMD-1]\n---\n\n## Changelog\nx (SMD-1)\n\n## Record\n", "an empty `## Record`"],
     ["---\ntype: added\nbump: minor\ntickets: [SMD-1]\n---\n\n## Changelog\nx (SMD-1)\n", "no record section at all"],
@@ -4230,18 +4850,220 @@ function checkFragments() {
     ["---\ntype: added\nbump: minor\ntickets: [SMD-1]\n---\n\n## Changelog\nx (SMD-1)\n\n## Record\n### A title (SMD-1)\n\nbody\n", "a heading as the `## Record` body's title"],
     ["---\ntype: added\nbump: minor\ntickets: [SMD-1]\n---\n\n## Record\nA title (SMD-1)\n\nbody\n\n## Changelog\nx (SMD-1)\n", "a Changelog after the `## Record` body"],
     ["---\ntype: added\nbump: minor\ntickets: [SMD-1]\n---\n\n## Changelog\nx (SMD-1)\n\n## FORK\nA title (SMD-1)\n\nIts sibling `changes/smd-2.md` says why.\n", "a path to another fragment, which points at nothing once the cut numbers it (SMD-2047)"],
+    ["---\ntype: added\nbump: minor\ntickets: [SMD-1]\n---\n\n## Changelog\nx (SMD-1)\n\n## Record\nA title (SMD-1)\n\nIts sibling `changes/smd-2-pr-3c-1.md` says why.\n", "a path to a piece's fragment, which the cut numbers as any other (SMD-4630)"],
+    ["---\ntype: added\nbump: minor\ntickets: [SMD-1804]\n---\n\n## Changelog\nx (SMD-1804)\n\n## Record\nA title (SMD-1804)\n\nbody\n", "a piece's fragment named for a ticket its front matter does not list (SMD-4630)", "smd-1805-pr-2.md"],
+    ["---\ntype: added\nbump: minor\ntickets: [SMD-1]\n---\n\n## Changelog\nx (SMD-1)\n\n## Record\nA title (SMD-1)\n\nIts sibling is at `ab:changes/smd-2.md`.\n", "a path with two hex digits and a colon before it, which pin it to no commit"],
   ]) if (fragmentProblems(probe, name).length === 0) fail(SELF, `check 16 no longer catches ${why} (its own probe)`);
-  for (const [probe, why] of [
+  for (const [probe, why, name] of [
     ["---\ntype: added\nbump: minor\ntickets: [SMD-1]\n---\n\n## Changelog\nx (SMD-1)\n\n## FORK\nA title (SMD-1)\n\n```bash\n# 1. install\n```\n\n#1. not a heading\n\n1. a list item\n\n## Measured after\n\nA second-level heading inside the record is kept, as changes 19 and 79 keep theirs.\n", "a numbered comment in a fenced block, a `#1.`, a list item and a `## ` sub-heading inside the record"],
     ["---\ntype: added        # one of the six\nbump: minor        # the rules\ntickets: [SMD-1804]        # one or more\nmigrations: [044]          # or [] for none\n---\n\n## Changelog\n\nx (SMD-1804, migration 044).\n\n## Record\n\nA title (SMD-1804)\n\nbody\n", "the README's template copied with its inline comments"],
     ["---\ntype: added\nbump: minor\ntickets: [SMD-1]\n---\n\n## Changelog\nx (SMD-1)\n\n## Record\nA title (SMD-1)\n\nThe old shape, quoted:\n\n```markdown\n## FORK\nold\n```\n", "a record quoting `## FORK` in a fence (SMD-3765)"],
     ["---\ntype: added\nbump: minor\ntickets: [SMD-1]\n---\n\n## Changelog\nx (SMD-1)\n\n## FORK\nA title (SMD-1)\n\nThe mutant lists are at `fbedb39c:changes/smd-1.md`, and SMD-2's record says why; `changes/smd-NNNN.md` is the pattern.\n", "a fragment path pinned to a commit, a ticket named instead of a path, and the pattern written with letters"],
-  ]) if (fragmentProblems(probe).length) fail(SELF, `check 16 refuses ${why}: ${fragmentProblems(probe).join("; ")} (its own non-probe)`);
+    ["---\ntype: added\nbump: minor\ntickets: [SMD-1]\n---\n\n## Changelog\nx (SMD-1)\n\n## Record\nA title (SMD-1)\n\nbody\n", "a fragment named for one piece of its ticket (SMD-4630)", "smd-1-pr-3c-2.md"],
+    ["---\ntype: added\nbump: minor\ntickets: [SMD-1]\n---\n\n## Changelog\nx (SMD-1)\n\n## Record\nA title (SMD-1)\n\nPass 2's mutants are at `fbedb39c:changes/smd-1-pr-2.md`; `changes/smd-NNNN-<piece>.md` is a piece's pattern.\n", "a piece's fragment path pinned to a commit, and its pattern written with letters (SMD-4630)"],
+    ["---\ntype: added\nbump: minor\ntickets: [SMD-1]\n---\n\n## Changelog\nx (SMD-1)\n\n## Record\nA title (SMD-1)\n\nNames that are no fragment's: `changes/smd-1301-1302.md`, `changes/smd-9-pr-02.md`, `changes/smd-9-.md`, `changes/smd-09.md`.\n", "names FRAGMENT does not take, quoted as paths (SMD-4630)"],
+  ]) if (fragmentProblems(probe, name).length) fail(SELF, `check 16 refuses ${why}: ${fragmentProblems(probe, name).join("; ")} (its own non-probe)`);
+  // A path to a fragment after a long run that only opens as one is still found, and in time that grows with the
+  // run's length, not its square.
+  const longRun = `---\ntype: added\nbump: minor\ntickets: [SMD-1]\n---\n\n## Changelog\nx (SMD-1)\n\n## Record\nA title (SMD-1)\n\n${"changes/smd-" + "9".repeat(200_000)} and changes/smd-2-pr-3.md\n`;
+  const began = performance.now();
+  if (!fragmentProblems(longRun).some((p) => p.includes("changes/smd-2-pr-3.md"))) fail(SELF, "check 16 no longer finds a path to a fragment after 200,000 digits that only open as one (its own probe)");
+  if (performance.now() - began > 2_000) fail(SELF, `check 16 took ${Math.round(performance.now() - began)} ms to read past 200,000 digits that only open as a fragment's path: the path rule repeats within a repeat (its own probe)`);
+
+  // The review table's rule (SMD-5025). T is a record with one table under the lead. Each text's why says the one
+  // thing about it. A text to refuse gives words of each problem it must get, in order, and gets no other.
+  const H = "| Pass | Finding | Caught | Fix |", OLD = "| Pass | Finding | Caught by | Fix |", FOUND = "| Pass | Found | Caught by | Fixed |", D = "| --- | --- | --- | --- |";
+  const table = (header: string, ...rows: string[]) => `${header}\n${D}\n${rows.join("\n")}\n`;
+  const T = (header: string, ...rows: string[]) => `A title (SMD-1)\n\n**Review passes.**\n\n${table(header, ...rows)}`;
+  const row = (caught: string) => `| 1 | a finding | ${caught} | a fix |`, oldRow = "| 1 | a finding | cold read | a fix |";
+  const headed = (h: string) => `its review table is headed \`${h}\`, where`, ledTo = (h: string) => `its review table, the first table under its \`**Review passes\` lead, is headed \`${h}\`, where`;
+  const says = (...cells: string[]) => `its review table says ${cells.join(", ")} under Caught, where`;
+  const FENCE = "```", OTHER = "| Mutant | Row |\n| --- | --- |\n| a | cold read |\n";
+  for (const [body, why] of [
+    [T(H, row("cold-read")), "a table as the page gives it"],
+    [T(H, ...MECHANISMS.map(row), row("cold-read, run-it"), row("run-it, mutant, walkthrough")), "each of the five words, and two and three with a comma and a space between"],
+    [T("|Pass|Finding|Caught|Fix|", row("mutant")).replace(D, "|:--|---|--:|:-:|"), "the header by its cells, whatever its spacing"],
+    [T(H, "| tidy | a sentence | cold-read | reworded |", "| 2 | `a \\| b` read as two | run-it | 0123abc |", "| 3 | a backslash, `a\\\\` | mutant | |"), "a pass that is no number, a pipe written `\\|` in a cell, a commit for a fix, and a Fix left empty"],
+    ["A title (SMD-1)\n\n**Why.** No pass found anything.\n", "no table at all"],
+    [`A title (SMD-1)\n\n**Review passes.** Two passes, and neither changed the mechanism.\n\n**Not taken.**\n\n${OTHER}`, "the lead with prose under it, and a table of another kind under the next lead"],
+    [`A title (SMD-1)\n\n**Review passes.** Two passes.\n\n### Measured\n\n${OTHER}\n**Review passes.** Again.\n\n###### Measured\n\n${OTHER}`, "a heading between the lead and a table of another kind, of the third level and of the sixth"],
+    [`A title (SMD-1)\n\n**Review passes.** Two passes.\n\n- **Measured after:**\n\n  ${OTHER.replace(/\n(?=.)/g, "\n  ")}`, "a bold lead in a bullet between the lead and a table of another kind"],
+    [`A title (SMD-1)\n\n**Review pass 1.** A reader.\n\n${OTHER}\n**Review.** Another.\n\n${OTHER}\n**Review passing is not the point.**\n\n${OTHER}\nSee **Review passes** below.\n\n${OTHER}\n**Review passesby.**\n\n${OTHER}`, "leads worded otherwise than `**Review passes`, the words in a line's middle and the words run on, each over a table of another kind"],
+    [`A title (SMD-1)\n\n**Why.**\n\n| Item | Passes | Finding it |\n| --- | --- | --- |\n| a | 2 | b |\n\n**Review passes.**\n\n${table(H, row("automated"))}\n| File | Read as |\n| --- | --- |\n| a | cold read |\n`, "tables that are no review table before the lead and after its own"],
+    ["A title (SMD-1)\n\n**Measured after.**\n\n| Pass | Seconds |\n| --- | --- |\n| 1 | 12 |\n\n| Finding | Rows |\n| --- | --- |\n| a | cold read |\n", "a table with a Pass cell and no Finding cell, and one with a Finding cell and no Pass cell, under no Review passes lead"],
+    [`A title (SMD-1)\n\nThe old shape, quoted:\n\n${FENCE}markdown\n${table(OLD, oldRow)}${FENCE}\n`, "a table of the old shape quoted in a fence"],
+    [`A title (SMD-1)\n\n- The old shape, quoted under a bullet:\n\n  ${FENCE}\n  ${OLD}\n  ${D}\n  ${oldRow}\n  ${FENCE}\n\n~~~\n${table(OLD, oldRow)}~~~\n`, "the old shape in a fence set in under a bullet, and in a fence of tildes"],
+    [`A title (SMD-1)\n\n${FENCE}${FENCE[0]}\n${FENCE}markdown\n${table(OLD, oldRow)}${FENCE}\n${table(OLD, oldRow)}${FENCE}${FENCE[0]}\n`, "the old shape in a fence of four backticks, around lines of three"],
+    [`A title (SMD-1)\n\n${FENCE}\nx ${FENCE} y\n${FENCE}js\n${table(OLD, oldRow)}`, "the old shape in a fence that is never closed: a line with backticks in its middle, and one of three with a word after them, close none"],
+    [`A title (SMD-1)\n\n${FENCE}\n~~~\n${table(OLD, oldRow)}`, "the old shape in a fence of backticks that is never closed: a line of tildes closes none"],
+    [`A title (SMD-1)\n\n~~~ a \`code\` word\n${table(OLD, oldRow)}~~~\n\n- ${FENCE}sh\n  ${OLD}\n  ${D}\n  ${oldRow}\n  ${FENCE}\n\n${table(H, row("mutant"))}`, "the old shape in a fence of tildes whose opener holds a backtick, and in one opened on a list item's own line; the page's table after them is read and passes"],
+    [T(H, row("run-it")) + "### Measured\n> a quotation\n", "a heading right under the table's last row, which ends it"],
+    [T(H, row("run-it")) + "> a quotation | of two cells\n", "a quotation right under the table's last row, which ends it"],
+    [`A title (SMD-1)\n\n- **Review passes.**\n\n  ${H}\n  ${D}\n  ${row("walkthrough")}\n- **Not taken.** A list item right under the table's last row ends it.\n\n${table(H, row("mutant"))}1. so does a numbered one\n\n${table(H, row("run-it"))}---\n\n${table(H, row("automated"))}* * *\n`, "a list item or a rule right under a table's last row, which ends it as GitHub does"],
+    [`A title (SMD-1)\n\n${["***", "___", "_ _ _", "-- -", "1) an item numbered with a bracket", "-", "1.", "10. a tenth item", "-\ta bullet with a tab after its marker", "+ a bullet under a plus", "#\ta heading with a tab after its mark", "123456789. an item numbered with nine digits", "_\t_\t_", "#", "###### a heading of the sixth level"].map((end) => `${table(H, row("mutant"))}${end}\n\n`).join("")}`, "each other line that ends a table right under its last row: a rule of asterisks, of underscores, of underscores apart and of hyphens unevenly apart; an item numbered with a bracket, a marker alone of either kind, an item numbered ten, a bullet with a tab after its marker or under a plus; a heading with a tab after its mark; an item numbered with nine digits, a rule of underscores with tabs between, a heading's mark alone, and a heading of the sixth level"],
+    [`A title (SMD-1)\n\n${FENCE}\n- ${FENCE}\n${table(OLD, oldRow)}${FENCE}\n\n~~~\n1. ~~~\n${table(OLD, oldRow)}~~~\n\n-\t${FENCE}sh\n\t${OLD}\n\t${D}\n\t${oldRow}\n\t${FENCE}\n`, "the old shape in a fence that holds a line of a list marker and the fence's own characters, which closes none, of backticks and of tildes; and in a fence opened on the line of a bullet with a tab after its marker"],
+    [`A title (SMD-1)\n\n**Review passes.** Two passes.\n\n#\tMeasured\n\n${OTHER}\n**Review passes.** Again.\n\n###\n\n${OTHER}`, "a heading with a tab after its mark, and a heading's mark alone on its line, between the lead and a table of another kind"],
+    [T(H, "| 1 | the pattern `a\\\\|b`, and a \\\\| b | cold-read | a fix |"), "a pipe after two backslashes, in a code span and out of one: GitHub ends no cell at a pipe with a backslash right before it"],
+    ["A title (SMD-1)\n\n| a | b |\n" + FENCE + "\nquoted\n" + FENCE + "\n\nThe last line has a pipe and nothing under it:\n\n| a | b |", "a line with pipes right above a fence, and one that is the text's last"],
+    [T(H, row("run-it")) + `${FENCE}\nquoted\n${FENCE}\n${oldRow}\n`, "a fence right under the table's last row, which ends it: a line with pipes after the fence is no row"],
+    [`A title (SMD-1)\n\n- **Review passes.**\n\n  ${H}\n  ${D}\n  ${row("walkthrough")}\n`, "a table set in under a bullet"],
+    [`A title (SMD-1)\n\nIt was headed so, a line of prose with no delimiter row under it:\n\n${OLD}\n\nand is not now.\n`, "a line with pipes and no delimiter row under it"],
+    [`A title (SMD-1)\n\n**Review passes.**\n\n${OLD}\n| --- | --- | --- |\n${oldRow}\n\n${OLD}\n| | | | |\n${oldRow}\n\n${OLD}\n|:|:|:|:|\n${oldRow}\n\n${OLD}\n| x- | - | - | - |\n${oldRow}\n\n${OLD}\n| - | - | - | -x |\n${oldRow}\n\nPass and Finding\n---\n\n**Review passes.**\n\n| Pass and Finding |\n---\n`, "lines GitHub shows as no table: a delimiter row of another count of cells, one of empty cells, one of colons alone, one with a letter in its first cell or its last, and a line with no pipe, or one cell between pipes, over a bare rule"],
+  ] as const) if (reviewTableProblems(body).length) fail(SELF, `check 16 refuses ${why}: ${reviewTableProblems(body).join("; ")} (its own non-probe, SMD-5025)`);
+  for (const [body, why, want] of [
+    [T(OLD, oldRow), "a column headed `Caught by`: told so once, its rows not read", [headed(OLD)]],
+    [T("| pass | finding | caught | fix |", row("cold-read")), "a header in lower case", [headed("| pass | finding | caught | fix |")]],
+    [`A title (SMD-1)\n\n${table("| PASS | finding | caught | fix |", row("cold-read"))}`, "a header in capitals and in lower case under no lead: its Pass and Finding cells make it a review table in any case", [headed("| PASS | finding | caught | fix |")]],
+    [`A title (SMD-1)\n\n${table("| **Pass** | **Finding** | **Caught** | **Fix** |", row("cold-read"))}`, "a header in bold under no lead", [headed("| **Pass** | **Finding** | **Caught** | **Fix** |")]],
+    [`A title (SMD-1)\n\n${table("| _Pass_ | \`Finding\` | Caught by | Fix |", row("cold-read"))}`, "a header with a cell in italics and one in a code span under no lead", [headed("| _Pass_ | `Finding` | Caught by | Fix |")]],
+    [`A title (SMD-1)\n\n${table(OLD, row("cold-read"))}`, "a table under no lead whose header has Pass and Finding: the header alone makes it one", [headed(OLD)]],
+    [T("| Pass | Finding | Caught | Fix commit |", row("cold-read")), "a column headed `Fix commit`", [headed("| Pass | Finding | Caught | Fix commit |")]],
+    [T("| Pass | Finding | Fix | Caught |", "| 1 | a finding | a fix | cold-read |"), "the last two columns the other way round", [headed("| Pass | Finding | Fix | Caught |")]],
+    [T("| PR | Pass | Finding | Caught | Fix |", "| 2 | 1 | a finding | cold-read | a fix |").replace(D, D + " --- |"), "a fifth column before the four", [headed("| PR | Pass | Finding | Caught | Fix |")]],
+    [T("| Pass | Finding | Caught | Fix | Commit |", "| 1 | a finding | cold-read | a fix | 0123abc |").replace(D, D + " --- |"), "a fifth column after the four", [headed("| Pass | Finding | Caught | Fix | Commit |")]],
+    [T("| Pass | Finding | Caught |").replace(D, "| --- | --- | --- |"), "three columns and no row", [headed("| Pass | Finding | Caught |")]],
+    [T("| Round | Finding | Caught | Fix |", row("cold-read")), "a first column headed otherwise, which the lead alone makes a review table", [ledTo("| Round | Finding | Caught | Fix |")]],
+    [T(FOUND, row("cold-read")), "a table under the lead whose header has no Finding cell: the lead alone makes it a review table", [ledTo(FOUND)]],
+    [`A title (SMD-1)\n\n- **Review passes.**\n\n  ${FOUND}\n  ${D}\n  ${row("cold-read")}\n`, "the same under the lead in a bullet", [ledTo(FOUND)]],
+    [`A title (SMD-1)\n\n*   **Review passes.**\n\n    ${FOUND}\n    ${D}\n    ${row("cold-read")}\n\n1. + **Review passes.**\n\n     ${FOUND}\n     ${D}\n     ${row("cold-read")}\n`, "the same under the lead in a bullet of another marker with spaces after it, and in a bullet in a numbered item: each told, and which of the two", ["its review table 1 of 2, the first table under its `**Review passes` lead, is headed", "its review table 2 of 2, the first table under its `**Review passes` lead, is headed"]],
+    [`A title (SMD-1)\n\n- ${OLD}\n  ${D}\n  ${oldRow}\n`, "the old shape with its header on a list item's own line", [headed(OLD)]],
+    [`A title (SMD-1)\n\n**REVIEW PASSES**, three:\n\n${table(FOUND, row("cold-read"))}`, "the same under the lead in capitals, with words after it", [ledTo(FOUND)]],
+    [`A title (SMD-1)\n\n**Review passes.** Two.\n#x is no heading\n\n${table(FOUND, row("cold-read"))}`, "the same with a line between that begins `#x`, which is no heading and ends no lead", [ledTo(FOUND)]],
+    [T(H, row("cold-read")) + `\n**Review passes of the second pull request.**\n\n${table(OLD, row("mutant"))}`, "a second review table, headed otherwise than the first: told which of the two", [`its review table 2 of 2 is headed \`${OLD}\`, where`]],
+    [T(H, row("cold read")) + `\n**Review passes of the second pull request.**\n\n${table(H, row("mutant"), "| 2 | a finding |")}\n**Review passes of the third.**\n\n${table(H, row("CI"))}`, "three review tables, the first and the third with a wrong word and the second with a short row: each told, and which of the three", ["its review table 1 of 3 says `cold read` (row 1) under Caught, where", "row 2 of its review table 2 of 3 has fewer cells than the header's four", "its review table 3 of 3 says `CI` (row 1) under Caught, where"]],
+    [T(OLD, oldRow).replace(D, "| :-- | :-: | --: | --- |"), "the old shape over a delimiter row with colons, which is a table all the same", [headed(OLD)]],
+    [`A title (SMD-1)\n\nPass | Finding | Caught by | Fix\n--- | --- | --- | ---\n1 | a finding | cold read | a fix\n`, "the old shape with no pipe at its lines' ends, which GitHub shows as a table", [headed("Pass | Finding | Caught by | Fix")]],
+    [T(OLD, oldRow).replace(D, "| --- | --- | --- | ---"), "the old shape over a delimiter row with no closing pipe", [headed(OLD)]],
+    [`A title (SMD-1)\n\n${FENCE}\nquoted\n${FENCE}\n\n${table(OLD, oldRow)}\n${FENCE}\nquoted\n${FENCE}\n`, "the old shape between two fences", [headed(OLD)]],
+    [`A title (SMD-1)\n\n~~~\nquoted\n~~~ \n\n${FENCE}\nquoted\n${FENCE}${FENCE}\n\n${table(OLD, oldRow)}`, "the old shape after a fence of tildes closed by tildes with a space after them, and one of backticks closed by a longer run", [headed(OLD)]],
+    [`A title (SMD-1)\n\n~~struck~~ and \`\`code\`\` open no fence:\n\n~~x~~ y\n\n\`\`x\`\` y\n\n${table(OLD, oldRow)}`, "the old shape after lines that begin with two tildes and with two backticks, which open no fence", [headed(OLD)]],
+    [`A title (SMD-1)\n\n${FENCE}--flag${FENCE} is the switch.\n\n${table(OLD, oldRow)}\n${FENCE}\nquoted\n${FENCE}\n`, "the old shape after a line that begins with a code span of three backticks, which opens no fence", [headed(OLD)]],
+    [`A title (SMD-1)\n\n${FENCE}\nx ${FENCE} y\n${FENCE}\n\n${table(OLD, oldRow)}`, "the old shape after a fence whose inside has a line with backticks in its middle, which closes none", [headed(OLD)]],
+    [T(H, row("cold read")), "`cold read`, as the page had it until SMD-4874", [says("`cold read` (row 1)")]],
+    [T(H, row("cold read, run-it")), "one wrong word beside a right one", [says("`cold read, run-it` (row 1)")]],
+    [T(H, row("CI")), "`CI`, which is `automated`", [says("`CI` (row 1)")]],
+    [T(H, row("cold-read; run-it")), "two words with a semicolon between", [says("`cold-read; run-it` (row 1)")]],
+    [T(H, row("cold-read,run-it")), "two words with a comma and no space", [says("`cold-read,run-it` (row 1)")]],
+    [T(H, row("cold-read,\trun-it")), "two words with a comma and a tab", [says("`cold-read,\trun-it` (row 1)")]],
+    [T(H, row("cold-read, cold-read")), "a word twice", [says("`cold-read, cold-read` (row 1)")]],
+    [T(H, row("Cold-read")), "a word with a capital", [says("`Cold-read` (row 1)")]],
+    [T(H, row("`cold-read`")), "a word in a code span", [says("``cold-read`` (row 1)")]],
+    [T(H, row("cold-read (second reviewer)")), "a word with a note after it", [says("`cold-read (second reviewer)` (row 1)")]],
+    [T(H, row("cold\\-read")), "a word with an escaped hyphen, which keeps its backslash", [says("`cold\\-read` (row 1)")]],
+    [T(H, row("")), "an empty Caught cell", [says("`` (row 1)")]],
+    [T(H, row("mutant"), row("mutants"), row("run-it"), row("mutants"), row("cold read")), "two wrong words in five rows, each with its rows", [says("`mutants` (row 2, 4)", "`cold read` (row 5)")]],
+    [T(H, row("cold-read"), "| 2 | `a | b` read as two | run-it | a fix |"), "a row that a pipe in a code span splits into five cells", ["row 2 of its review table has more cells than the header's four: a `|` inside a cell splits it"]],
+    [T(H, row("cold-read"), "| 2 | a finding | run-it | a fix ||"), "a row with a cell after its fourth", ["row 2 of its review table has more cells than the header's four"]],
+    [T(H, "| 1 | a finding | cold-read |"), "a row of three cells", ["row 1 of its review table has fewer cells than the header's four"]],
+    [T(H, row("cold-read")) + "**Not taken.** A line of prose right under the table is a row of it.\n", "a line of prose with no blank line between it and the table, which GitHub shows as a row", ["row 2 of its review table has fewer cells than the header's four"]],
+    [T(H, row("cold-read")) + "#x | y\n", "a line that begins `#x` right under the table, which is no heading and is a row", ["row 2 of its review table has fewer cells than the header's four"]],
+    [T(H, "| 1 | a cell that ends in a backslash \\\\| cold-read | a fix |"), "a cell that ends in two backslashes before its pipe, which GitHub does not end there: the row is of three cells", ["row 1 of its review table has fewer cells than the header's four"]],
+    [T(H, row("cold-read")) + "1234567890. a number of ten digits\n", "a line that begins with a number of ten digits right under the table, which opens no list item and is a row", ["row 2 of its review table has fewer cells than the header's four"]],
+    [T(H, row("cold-read")) + "--\n", "two hyphens right under the table, which are no rule and are a row", ["row 2 of its review table has fewer cells than the header's four"]],
+    [T(H, row("cold-read")) + "--- and words\n", "three hyphens and then words right under the table, which are no rule and are a row", ["row 2 of its review table has fewer cells than the header's four"]],
+    [T(H, row("cold-read")) + "####### seven marks\n", "a line that begins with seven `#` right under the table, which is no heading and is a row", ["row 2 of its review table has fewer cells than the header's four"]],
+    [`A title (SMD-1)\n\n${FENCE}\n* ${FENCE}\n${table(H, row("mutant"))}${FENCE}\n\n${table(OLD, oldRow)}`, "the old shape after a fence that holds a line of a list marker and three backticks, which closes none: the page's table in the fence is not read, and the one after the fence is", [headed(OLD)]],
+    [`${T(H, row("cold-read"))}- **Review passes of the second pull request.**\n\n  ${FOUND}\n  ${D}\n  ${row("cold-read")}\n`, "a lead in a list item right under a table's last row, which ends the table and is read as a lead: the table under it told, and which of the two", ["its review table 2 of 2, the first table under its `**Review passes` lead, is headed"]],
+    [`A title (SMD-1)\n\n-\t**Review passes.**\n\n\t${FOUND}\n\t${D}\n\t${row("cold-read")}\n`, "a table under the lead in a bullet with a tab after its marker", [ledTo(FOUND)]],
+    [T(H, "| 1 | a finding |", "| 2 | `a | b` | run-it | a fix |", row("cold read")), "a short row, a split row and a wrong word in one table, each told", ["row 1 of its review table has fewer cells", "row 2 of its review table has more cells", says("`cold read` (row 3)")]],
+  ] as [string, string, string[]][]) {
+    const got = reviewTableProblems(body);
+    if (got.length !== want.length || want.some((w, k) => !got[k].includes(w))) fail(SELF, `check 16 no longer reads ${why}, in a review table, as written: it said ${JSON.stringify(got)}, where each of ${JSON.stringify(want)} is to be in one problem, in that order, and no other problem given (its own probe, SMD-5025)`);
+  }
+  // …and each problem's words whole, so that what it tells its reader to do is held too.
+  const GIVEN = '`| Pass | Finding | Caught | Fix |`', WORDS = "where changes/README.md gives the words a commit's `(caught: …)` tag takes — cold-read, run-it, mutant, walkthrough, automated — one or more of them, each once, with a comma and a space between; CI is `automated`";
+  for (const [body, want] of [
+    [T(OLD, oldRow), `its review table is headed \`${OLD}\`, where changes/README.md ("The shape of the record") gives ${GIVEN} — head it so; its rows are not read until it is`],
+    [T(FOUND, oldRow), `its review table, the first table under its \`**Review passes\` lead, is headed \`${FOUND}\`, where changes/README.md ("The shape of the record") gives ${GIVEN} — head it so, or put the review table first under that lead; its rows are not read until it is`],
+    [T(H, "| 1 | a finding | cold-read |"), "row 1 of its review table has fewer cells than the header's four: a line right under a table's last row is a row of it, as GitHub shows it — leave a blank line above what is none; and a `|` with a backslash right before it ends no cell"],
+    [T(H, "| 1 | `a | b` | run-it | a fix |"), "row 1 of its review table has more cells than the header's four: a `|` inside a cell splits it, in a code span too — write it `\\|`"],
+    [T(H, row("cold read")), `its review table says \`cold read\` (row 1) under Caught, ${WORDS}`],
+    [T(`| Pass | Finding | Caught by | ${"x".repeat(200)} |`, oldRow), `its review table is headed \`${`| Pass | Finding | Caught by | ${"x".repeat(200)} |`.slice(0, 120)}…\`, where changes/README.md ("The shape of the record") gives ${GIVEN} — head it so; its rows are not read until it is`],
+    [T(H, row("y".repeat(200))), `its review table says \`${"y".repeat(120)}…\` (row 1) under Caught, ${WORDS}`],
+  ] as const) if (JSON.stringify(reviewTableProblems(body)) !== JSON.stringify([want])) fail(SELF, `check 16 no longer words a review table's problem as written: it said ${JSON.stringify(reviewTableProblems(body))}, not ${JSON.stringify([want])} (its own probe, SMD-5025)`);
+  // …and the tables that are not read (REVIEW_TABLES_BEFORE), here a list of the probe's own: a table it names
+  // under its fragment's name keeps its words, in a row added later too, and no other table does — the same
+  // table under another name or none, another table in the named fragment, a later fragment under the name.
+  const FM = (n: number) => `---\ntype: added\nbump: minor\ntickets: [SMD-${n}]\n---\n\n## Changelog\nx (SMD-${n})\n\n## Record\n`;
+  const frag = (n: number, record: string) => ({ name: `smd-${n}.md`, text: FM(n) + record.replace("(SMD-1)", `(SMD-${n})`) });
+  const oldTable = T(OLD, oldRow), newTable = T(H, row("cold-read")), markOf = (record: string) => reviewTables(record)[0].print;
+  const before = new Map([["smd-1.md", [markOf(oldTable)]]]);
+  const tableProblems = (text: string, name?: string) => fragmentProblems(text, name, before).filter((p) => p.includes("review table"));
+  for (const [text, name, n, why] of [
+    [frag(1, oldTable).text, "smd-1.md", 0, "a table the list names under its fragment's name"],
+    [frag(1, oldTable + row("cold read") + "\n").text, "smd-1.md", 0, "that table with a row added under it in its own words"],
+    [frag(1, oldTable).text, "smd-2.md", 1, "the same table under a name the list does not give it"],
+    [frag(1, oldTable).text, undefined, 1, "the same table in a fragment given with no name"],
+    [frag(1, T(OLD, "| 1 | another finding | cold read | a fix |")).text, "smd-1.md", 1, "another table of the old shape under the named fragment's name, as a later fragment that takes the name has"],
+    [frag(1, oldTable + `\n**Review passes of the second pull request.**\n\n${table(OLD, "| 1 | a later finding | cold read | a fix |")}`).text, "smd-1.md", 1, "a second table of the old shape added to the named fragment: the named one kept, the other told"],
+    [frag(3, oldTable + `\n**Review passes of the second pull request.**\n\n${table("| pass | finding | caught | fix |", oldRow)}`).text, "smd-3.md", 2, "two tables of old shapes in a fragment the list does not name: each told"],
+  ] as [string, string | undefined, number, string][]) if (tableProblems(text, name).length !== n) fail(SELF, `check 16 no longer reads ${why} as written: ${n} problem(s) of its review tables, where it said ${JSON.stringify(tableProblems(text, name))} (its own probe, SMD-5025)`);
+  // …a table's mark: of its header line and its first row, whatever stands under them, by its code points.
+  for (const [got, want, why] of [
+    [tablePrint(OLD, "| 1 | x | cold read | y |"), "55a5d687", "the mark of a header and a first row"],
+    [markOf(T(OLD, "| 1 | x | cold read | y |", row("mutant"))), "55a5d687", "the mark of a table with a second row, which is its header's and its first row's"],
+    [tablePrint("| Pass | Fix \u{1F642} |", ""), "a97c54bd", "the mark of a header with a character past the basic plane and no row"],
+  ] as const) if (got !== want) fail(SELF, `check 16 no longer marks a review table as written: ${why} is ${got}, not ${want} — every entry of REVIEW_TABLE_ENTRIES is such a mark (its own probe, SMD-5025)`);
+  // …and the list itself: no entry that exempts nothing, or that need exempt nothing.
+  const M = markOf(oldTable), OFF = "take the mark off REVIEW_TABLE_ENTRIES (scripts/fragments.ts), and the name with its last mark";
+  const listSays = (x: ReviewListProblem) => [x.onDisk ? `changes/${x.name}` : "scripts/fragments.ts", `${x.onDisk ? "" : `\`${x.name}\`: `}${x.problem}`] as const; // where a problem of the list is filed, and its words
+  const listed = reviewTableListProblems(
+    [frag(1, oldTable), frag(2, newTable), frag(3, T(OLD, "| 1 | another finding | cold read | a fix |")), frag(5, oldTable), frag(6, oldTable), frag(7, newTable), frag(8, oldTable)],
+    [["smd-1.md", [M]], ["smd-2.md", [markOf(newTable)]], ["smd-3.md", [M]], ["smd-4.md", [M]], ["notes.md", []], ["smd-5.md", []], ["smd-6.md", ["0123abcg", M, M.toUpperCase(), M.slice(1), `${M}0`, M]], ["smd-1.md", [M]], ["smd-9.md", ["xyz"]], ["smd-10.md", []]],
+  ).map((x) => listSays(x).join(": "));
+  const wantListed = [
+    `changes/smd-2.md: its review table marked ${markOf(newTable)} in REVIEW_TABLE_ENTRIES is as changes/README.md gives it, and needs no place there — ${OFF}, so that a later edit of the table is read`,
+    `changes/smd-3.md: no review table of it has the mark ${M}, which REVIEW_TABLE_ENTRIES gives it: the table's header or its first row has changed, or this is a later fragment under an earlier one's name — ${OFF}; the table is read`,
+    "scripts/fragments.ts: `notes.md`: is no fragment's name, and REVIEW_TABLE_ENTRIES (scripts/fragments.ts) names it: a name that is no file in changes/ is passed over, so a slip here exempts nothing and says nothing — name the fragment as its file is named",
+    "changes/smd-5.md: is named in REVIEW_TABLE_ENTRIES (scripts/fragments.ts) with no table's mark, so it exempts nothing — take the name off",
+    `changes/smd-6.md: \`0123abcg\` is no table's mark (eight hex digits in lower case, as tablePrint gives) — give it so, or ${OFF}`,
+    `changes/smd-6.md: \`${M.toUpperCase()}\` is no table's mark (eight hex digits in lower case, as tablePrint gives) — give it so, or ${OFF}`,
+    `changes/smd-6.md: \`${M.slice(1)}\` is no table's mark (eight hex digits in lower case, as tablePrint gives) — give it so, or ${OFF}`,
+    `changes/smd-6.md: \`${M}0\` is no table's mark (eight hex digits in lower case, as tablePrint gives) — give it so, or ${OFF}`,
+    `changes/smd-6.md: the mark ${M} is given twice — ${OFF}`,
+    "changes/smd-1.md: is named twice in REVIEW_TABLE_ENTRIES (scripts/fragments.ts), and the later entry alone is read — give the fragment one entry with all its marks",
+    `scripts/fragments.ts: \`smd-9.md\`: \`xyz\` is no table's mark (eight hex digits in lower case, as tablePrint gives) — give it so, or ${OFF}`,
+    "scripts/fragments.ts: `smd-10.md`: is named in REVIEW_TABLE_ENTRIES (scripts/fragments.ts) with no table's mark, so it exempts nothing — take the name off",
+  ];
+  if (JSON.stringify(listed) !== JSON.stringify(wantListed)) fail(SELF, `check 16 no longer holds its list of the tables it does not read as written: it said ${JSON.stringify(listed)}, not ${JSON.stringify(wantListed)} — of ten entries, the first's table is there and differs (kept), the second's is as the page gives, the third's is not in its file, the fourth has no file (passed over), the fifth is no fragment's name and is told that alone, the sixth has no mark, the seventh has four marks of no mark's shape and one twice beside a good one, the eighth is the first's name again, the ninth has no file and a mark of no mark's shape, and the tenth has no file and no mark; two more fragments are not the list's, whatever their tables say (SMD-5025)`);
 
   // Numbered files and stray names are check 15's; one definition of a fragment's name (changes-index.ts).
-  for (const f of changesOnDisk().fragments) for (const p of fragmentProblems(f.text, f.name)) fail(`changes/${f.name}`, `${p} (SMD-1804)`);
+  for (const f of changesOnDisk().fragments) {
+    const ofTables = new Set(reviewTableProblems(parseFragment(f.text)?.body ?? "", new Set(REVIEW_TABLES_BEFORE.get(f.name))));
+    for (const p of fragmentProblems(f.text, f.name)) fail(`changes/${f.name}`, `${p} ${ofTables.has(p) ? "(check 16, SMD-5025)" : "(SMD-1804)"}`);
+  }
+  for (const x of reviewTableListProblems(changesOnDisk().fragments, REVIEW_TABLE_ENTRIES)) fail(listSays(x)[0], `${listSays(x)[1]} (check 16, SMD-5025)`);
 }
 checkFragments();
+
+/** One problem with REVIEW_TABLE_ENTRIES: the fragment's name, what is wrong, and whether the fragment is on disk (SMD-5391). */
+type ReviewListProblem = { name: string; problem: string; onDisk: boolean };
+
+/** What is wrong with the list of the review tables that are not read (REVIEW_TABLE_ENTRIES), given the fragments on disk, in the list's order: a name that is no fragment's, which would be passed over as a file not there; a name given twice, of which a Map keeps the later alone; a name with no table's mark, with one that is not eight hex digits in lower case, or with one twice; and, where the name's file is there, a mark that no review table of it has (the table's header or first row has changed, or a later fragment has taken the name) or a mark whose table is as the page gives it. Each is an entry that exempts nothing, or need exempt nothing. A name with no file is passed over, once its shape is read: not merged yet, or numbered by a release. `onDisk` says whether the problem is of the fragment's file or of the list alone. */
+function reviewTableListProblems(fragments: { name: string; text: string }[], entries: readonly (readonly [string, readonly string[]])[]): ReviewListProblem[] {
+  const out: ReviewListProblem[] = [], OFF = "take the mark off REVIEW_TABLE_ENTRIES (scripts/fragments.ts), and the name with its last mark";
+  const seen = new Set<string>();
+  for (const [name, marks] of entries) {
+    const f = fragments.find((x) => x.name === name), say = (problem: string) => out.push({ name, problem, onDisk: f !== undefined });
+    if (!FRAGMENT_NAME.test(name)) { say("is no fragment's name, and REVIEW_TABLE_ENTRIES (scripts/fragments.ts) names it: a name that is no file in changes/ is passed over, so a slip here exempts nothing and says nothing — name the fragment as its file is named"); continue; }
+    if (seen.has(name)) say("is named twice in REVIEW_TABLE_ENTRIES (scripts/fragments.ts), and the later entry alone is read — give the fragment one entry with all its marks");
+    seen.add(name);
+    if (marks.length === 0) say("is named in REVIEW_TABLE_ENTRIES (scripts/fragments.ts) with no table's mark, so it exempts nothing — take the name off");
+    const good = marks.filter((m, k) => {
+      if (!/^[0-9a-f]{8}$/.test(m)) { say(`\`${m}\` is no table's mark (eight hex digits in lower case, as tablePrint gives) — give it so, or ${OFF}`); return false; }
+      if (marks.indexOf(m) !== k) { say(`the mark ${m} is given twice — ${OFF}`); return false; }
+      return true;
+    });
+    if (f === undefined) continue;
+    const tables = reviewTables(parseFragment(f.text)?.body ?? f.text);
+    for (const m of good) {
+      const t = tables.find((x) => x.print === m);
+      if (t === undefined) say(`no review table of it has the mark ${m}, which REVIEW_TABLE_ENTRIES gives it: the table's header or its first row has changed, or this is a later fragment under an earlier one's name — ${OFF}; the table is read`);
+      else if (t.problems.length === 0) say(`its review table marked ${m} in REVIEW_TABLE_ENTRIES is as changes/README.md gives it, and needs no place there — ${OFF}, so that a later edit of the table is read`);
+    }
+  }
+  return out;
+}
 
 /**
  * 17a: CHANGELOG.md is Keep a Changelog 1.1.0 — Unreleased first, released
@@ -4289,59 +5111,133 @@ function checkChangelogShape() {
 }
 checkChangelogShape();
 
-/** Tickets appearing in each released `## [X.Y.Z]` section of a changelog. */
+const ticketsNamedIn = (text: string) => new Set([...text.matchAll(/\bSMD-(\d+)\b/g)].map((m) => `SMD-${m[1]}`));
+/**
+ * The entries of a changelog section, each as the tickets it names. An entry is
+ * a list item at the line's start (`- `, as the release step writes one, or
+ * `* `, `+ `) with the lines Markdown reads as its own: those that follow it up
+ * to a blank line, and after one an indented line, until a heading or the next
+ * item. So an entry a hand edit wrapped is still one entry, and prose between the
+ * headings is none.
+ */
+function changelogEntries(section: string) {
+  const entries: string[] = [];
+  let open = false, blank = false;
+  for (const line of section.split("\n").slice(1)) {
+    if (/^[-*+]\s/.test(line)) { entries.push(line); open = true; blank = false; }
+    else if (/^#{1,6}\s/.test(line)) open = false;
+    else if (!line.trim()) blank = true;
+    else if (open && (!blank || /^\s/.test(line))) { entries[entries.length - 1] += `\n${line}`; blank = false; }
+    else open = false;
+  }
+  return entries.map(ticketsNamedIn);
+}
+/** Each released `## [X.Y.Z]` section of a changelog: the tickets it names anywhere, and its entries. */
 function releasedChangelogTickets(text: string) {
-  const out = new Map<string, Set<string>>();
+  const out = new Map<string, { tickets: Set<string>; entries: Set<string>[] }>();
   for (const part of text.split(/^## /m).slice(1)) {
     const title = part.split("\n", 1)[0].trim();
     if (!title.startsWith("[") || title === "[Unreleased]") continue;
     const vm = /^\[([^\]]+)\]/.exec(title);
     if (!vm) continue; // a `## [` heading with no `]`: checkChangelogShape has reported it; reading vm[1] threw and hid every violation (SMD-1870)
-    out.set(vm[1], new Set([...part.matchAll(/\bSMD-(\d+)\b/g)].map((m) => `SMD-${m[1]}`)));
+    out.set(vm[1], { tickets: ticketsNamedIn(part), entries: changelogEntries(part) });
   }
   return out;
 }
+/** A numbered change file as 17b reads it: its number, and the tickets its title ends in. */
+type ReleasedRecord = { n: number; tickets: readonly string[] };
 /**
  * 17b: each release pairs both ways. releases.json is the machine record the
  * assembler writes; CHANGELOG.md is the page; changes/ holds the records. A
  * released version must appear in all three with the same tickets: a CHANGELOG
  * entry whose ticket has no numbered change file, or a release whose version or tickets
  * the changelog does not match, is drift the assembler would have to have caused.
+ * And by count (SMD-4645): the release step writes one entry for each record it
+ * numbers, naming its fragment's front-matter tickets, which check 16 holds the
+ * record's title to end in, no more and no fewer; and a ticket may have several
+ * records in one release (SMD-4630), so an entry lost from a ticket that keeps
+ * another leaves the set whole. For each ticket of the release, the section has
+ * at least as many entries naming it as the release's range of numbered records
+ * (`changes`) has titles ending in it. A ticket the section does not name at all
+ * is the set's finding, said once.
  * A no-op until the first release (releases.json is []).
  */
-function pairingProblems(releases: readonly { version: string; tickets?: readonly string[] }[], changelogText: string, forkTickets: Set<string>) {
+function pairingProblems(releases: readonly { version: string; tickets?: readonly string[]; changes?: readonly number[] }[], changelogText: string, records: readonly ReleasedRecord[]) {
   const problems: string[] = [];
   const cl = releasedChangelogTickets(changelogText);
+  const recordTickets = new Set(records.flatMap((c) => c.tickets));
   // releases.json carries the full version (`1.0.0+upstream.<sha>`); a CHANGELOG
   // section title carries the core (`[1.0.0]`) — the assembler writes both, so
   // the pairing compares cores (found by assembling a release on a copy of the
   // tree: the first cut failed its own check both ways, SMD-1917).
   const core = (v: string) => String(v).split("+")[0];
   for (const r of releases) {
-    if (!cl.has(core(r.version))) { problems.push(`release ${r.version} (releases.json) has no [${core(r.version)}] section in CHANGELOG.md`); continue; }
-    const clTickets = cl.get(core(r.version))!; // has() just tested
+    if (!cl.has(core(r.version))) { problems.push(`release ${r.version} (releases.json) has no [${core(r.version)}] section in CHANGELOG.md (SMD-1804)`); continue; }
+    const { tickets: clTickets, entries } = cl.get(core(r.version))!; // has() just tested
     const rTickets = new Set(r.tickets ?? []);
-    for (const t of rTickets) if (!clTickets.has(t)) problems.push(`release ${r.version} lists ${t} but its CHANGELOG section does not`);
-    for (const t of clTickets) if (!rTickets.has(t)) problems.push(`CHANGELOG [${r.version}] names ${t} but releases.json does not`);
-    for (const t of rTickets) if (!forkTickets.has(t)) problems.push(`release ${r.version} lists ${t} but no numbered change file's title names it — the release step did not number its fragment`);
+    for (const t of rTickets) if (!clTickets.has(t)) problems.push(`release ${r.version} lists ${t} but its CHANGELOG section does not (SMD-1804)`);
+    for (const t of clTickets) if (!rTickets.has(t)) problems.push(`CHANGELOG [${r.version}] names ${t} but releases.json does not (SMD-1804)`);
+    for (const t of rTickets) if (!recordTickets.has(t)) problems.push(`release ${r.version} lists ${t} but no numbered change file's title names it — the release step did not number its fragment (SMD-1804)`);
+    if (!r.changes) { problems.push(`release ${r.version} records no range of change numbers (\`changes\`) in releases.json, so its records cannot be counted against its CHANGELOG entries — the release step writes one (SMD-1860, SMD-4645)`); continue; }
+    const [lo, hi] = r.changes;
+    const numbers = new Map<string, number[]>();
+    for (const c of records) if (c.n >= lo && c.n <= hi) for (const t of new Set(c.tickets)) if (rTickets.has(t)) numbers.set(t, [...(numbers.get(t) ?? []), c.n]);
+    for (const [t, ns] of numbers) {
+      if (!clTickets.has(t)) continue; // the set's finding above
+      const k = entries.filter((e) => e.has(t)).length;
+      if (k < ns.length) problems.push(`release ${r.version} has ${ns.length} numbered record${ns.length === 1 ? "" : "s"} of ${t} (change${ns.length === 1 ? "" : "s"} ${ns.join(", ")}) but ${k} ${k === 1 ? "entry" : "entries"} of its CHANGELOG section ${k === 1 ? "names" : "name"} it — the release step writes an entry for each record, so ${ns.length - k === 1 ? "one was" : `${ns.length - k} were`} lost by a later edit or merge of CHANGELOG.md: put ${ns.length - k === 1 ? "it" : "them"} back from the cut's commit (SMD-1804, SMD-4645)`);
+    }
   }
   const known = new Set(releases.map((r) => core(r.version)));
-  for (const v of cl.keys()) if (!known.has(v)) problems.push(`CHANGELOG has a released [${v}] with no releases.json entry`);
+  for (const v of cl.keys()) if (!known.has(v)) problems.push(`CHANGELOG has a released [${v}] with no releases.json entry (SMD-1804)`);
   return problems;
 }
 function checkChangelogForkPairing() {
-  const fork = new Set(["SMD-1"]);
-  const clGood = "## [1.0.0] - 2026-09-30\n### Added\n- x (SMD-1)\n";
-  if (pairingProblems([{ version: "1.0.0", tickets: ["SMD-1"] }], clGood, fork).length) fail(SELF, "check 17b false-positives on a matched release");
-  if (pairingProblems([{ version: "1.0.0+upstream.9543c29", tickets: ["SMD-1"] }], clGood, fork).length) fail(SELF, "check 17b false-positives on a matched release whose releases.json version carries the +upstream build metadata (its own probe)");
-  for (const [rel, cl, forks, why] of [
-    [[{ version: "1.0.0", tickets: ["SMD-1"] }], "## [1.0.0] - 2026-09-30\n- x (SMD-2)\n", fork, "a ticket in releases.json missing from the changelog"],
-    [[{ version: "1.0.0", tickets: ["SMD-1"] }], "## [Unreleased]\n", fork, "a release with no CHANGELOG section of its version (and no other section to blame)"],
-    [[{ version: "1.0.0", tickets: ["SMD-1", "SMD-2"] }], "## [1.0.0] - 2026-09-30\n- x (SMD-1)\n", new Set(["SMD-1", "SMD-2"]), "a release ticket the CHANGELOG section omits (its other ticket present, so only that branch fires)"],
-    [[{ version: "1.0.0", tickets: ["SMD-1"] }], "## [1.0.0] - 2026-09-30\n- x (SMD-1)\n- y (SMD-2)\n", new Set(["SMD-1", "SMD-2"]), "a changelog ticket missing from releases.json"],
-    [[{ version: "1.0.0", tickets: ["SMD-9"] }], "## [1.0.0] - 2026-09-30\n- x (SMD-9)\n", fork, "a released ticket with no FORK section"],
-    [[], "## [1.0.0] - 2026-09-30\n- x (SMD-1)\n", fork, "a changelog release with no releases.json entry"],
-  ] as const) if (pairingProblems(rel, cl, forks).length === 0) fail(SELF, `check 17b no longer catches ${why} (its own probe)`);
+  const one: ReleasedRecord[] = [{ n: 1, tickets: ["SMD-1"] }];
+  const two: ReleasedRecord[] = [{ n: 1, tickets: ["SMD-1"] }, { n: 2, tickets: ["SMD-2"] }];
+  const twice: ReleasedRecord[] = [{ n: 1, tickets: ["SMD-1"] }, { n: 2, tickets: ["SMD-1"] }]; // one ticket, two pull requests' records (SMD-4630)
+  const V1 = "## [1.0.0] - 2026-09-30\n";
+  const clGood = `${V1}### Added\n- x (SMD-1)\n`;
+  if (pairingProblems([{ version: "1.0.0", tickets: ["SMD-1"], changes: [1, 1] }], clGood, one).length) fail(SELF, "check 17b false-positives on a matched release");
+  if (pairingProblems([{ version: "1.0.0+upstream.9543c29", tickets: ["SMD-1"], changes: [1, 1] }], clGood, one).length) fail(SELF, "check 17b false-positives on a matched release whose releases.json version carries the +upstream build metadata (its own probe)");
+  for (const [rel, cl, recs, why] of [
+    [[{ version: "1.0.0", tickets: ["SMD-1"], changes: [1, 1] }], `${V1}- x (SMD-2)\n`, one, "a ticket in releases.json missing from the changelog"],
+    [[{ version: "1.0.0", tickets: ["SMD-1"], changes: [1, 1] }], "## [Unreleased]\n", one, "a release with no CHANGELOG section of its version (and no other section to blame)"],
+    [[{ version: "1.0.0", tickets: ["SMD-1", "SMD-2"], changes: [1, 2] }], `${V1}- x (SMD-1)\n`, two, "a release ticket the CHANGELOG section omits (its other ticket present, so only that branch fires)"],
+    [[{ version: "1.0.0", tickets: ["SMD-1"], changes: [1, 1] }], `${V1}- x (SMD-1)\n- y (SMD-2)\n`, two, "a changelog ticket missing from releases.json"],
+    [[{ version: "1.0.0", tickets: ["SMD-9"], changes: [2, 2] }], `${V1}- x (SMD-9)\n`, one, "a released ticket with no numbered record"],
+    [[], `${V1}- x (SMD-1)\n`, one, "a changelog release with no releases.json entry"],
+  ] as const) if (pairingProblems(rel, cl, recs).length === 0) fail(SELF, `check 17b no longer catches ${why} (its own probe)`);
+  // The count (SMD-4645): what it lets pass, and what it alone catches — every set above whole, so a probe that
+  // fails does so by the count's own finding.
+  type Probe = [why: string, releases: { version: string; tickets: string[]; changes?: [number, number] }[], cl: string, records: ReleasedRecord[]];
+  const counted: Probe[] = [
+    ["a ticket's two records, an entry for each under two headings", [{ version: "1.0.0", tickets: ["SMD-1"], changes: [1, 2] }], `${V1}### Added\n- x (SMD-1)\n\n### Fixed\n- y (SMD-1 PR 2)\n`, twice],
+    ["one record of two tickets, one entry naming both", [{ version: "1.0.0", tickets: ["SMD-1", "SMD-2"], changes: [1, 1] }], `${V1}- x (SMD-1, SMD-2)\n`, [{ n: 1, tickets: ["SMD-1", "SMD-2"] }]],
+    ["two entries wrapped by hand, the ticket on each one's second line, indented and not", [{ version: "1.0.0", tickets: ["SMD-1"], changes: [1, 2] }], `${V1}- x\n  (SMD-1)\n- y\n(SMD-1)\n`, twice],
+    ["two entries, the ticket in the first one's indented second paragraph", [{ version: "1.0.0", tickets: ["SMD-1"], changes: [1, 2] }], `${V1}- x\n\n  (SMD-1)\n\n- y (SMD-1)\n`, twice],
+    ["a record whose title ends in a ticket its release does not list, which its entry may not name (the fragment rule refuses such a title; the count reads the release's own tickets)", [{ version: "1.0.0", tickets: ["SMD-3306"], changes: [1, 1] }], `${V1}- x (SMD-3306)\n`, [{ n: 1, tickets: ["SMD-2726", "SMD-3306"] }]],
+    ["a ticket's records in two releases, each counted to its own", [{ version: "1.0.0", tickets: ["SMD-1"], changes: [1, 1] }, { version: "1.1.0", tickets: ["SMD-1"], changes: [2, 2] }], `## [1.1.0] - 2026-10-01\n- y (SMD-1)\n\n${V1}- x (SMD-1)\n\n[Unreleased]: u\n`, twice],
+  ];
+  for (const [why, rel, cl, recs] of counted) {
+    const got = pairingProblems(rel, cl, recs);
+    if (got.length) fail(SELF, `check 17b false-positives on ${why}: ${got.join("; ")} (its own probe)`);
+  }
+  const short: Probe[] = [
+    ["a ticket's two records with one entry left (SMD-4645's loss)", [{ version: "1.0.0", tickets: ["SMD-1"], changes: [1, 2] }], `${V1}### Added\n- x (SMD-1)\n`, twice],
+    ["a ticket's two records with one entry naming it twice", [{ version: "1.0.0", tickets: ["SMD-1"], changes: [1, 2] }], `${V1}- x (SMD-1), and its second pull request (SMD-1)\n`, twice],
+    ["a ticket's two records with one entry, the ticket named again in prose", [{ version: "1.0.0", tickets: ["SMD-1"], changes: [1, 2] }], `${V1}Both of SMD-1's pull requests.\n\n### Added\n- x (SMD-1)\n`, twice],
+    ["a ticket's two records with one entry, the other's text a paragraph after a blank line", [{ version: "1.0.0", tickets: ["SMD-1"], changes: [1, 2] }], `${V1}- x (SMD-1)\n\ny (SMD-1)\n`, twice],
+  ];
+  for (const [why, rel, cl, recs] of short) {
+    const got = pairingProblems(rel, cl, recs);
+    if (got.length !== 1 || !got[0].startsWith("release 1.0.0 has 2 numbered records of SMD-1 (changes 1, 2) but 1 entry of its CHANGELOG section names it")) fail(SELF, `check 17b's count no longer catches ${why}, alone: it reports ${JSON.stringify(got)} (its own probe)`);
+  }
+  // A title's ticket its release does not list, which the section names in prose: the set's finding, and no count of it.
+  const outside = pairingProblems([{ version: "1.0.0", tickets: ["SMD-3306"], changes: [1, 1] }], `${V1}Read beside SMD-2726.\n\n- x (SMD-3306)\n`, [{ n: 1, tickets: ["SMD-2726", "SMD-3306"] }]);
+  if (outside.length !== 1 || !outside[0].startsWith("CHANGELOG [1.0.0] names SMD-2726 but releases.json does not")) fail(SELF, `check 17b's count reads a ticket its release does not list: for one a record's title ends in and the section names in prose it reports ${JSON.stringify(outside)}, where the set's finding is the one (its own probe)`);
+  const noRange = pairingProblems([{ version: "1.0.0", tickets: ["SMD-1"] }], clGood, one);
+  if (noRange.length !== 1 || !noRange[0].includes("records no range of change numbers")) fail(SELF, `check 17b lets a release with no \`changes\` pass uncounted: it reports ${JSON.stringify(noRange)} (its own probe)`);
   // A malformed heading is check 17a's finding; the ticket reader skips it rather than throwing on it (a TypeError here hid every violation, SMD-1870).
   let skipped = false;
   try { skipped = releasedChangelogTickets("## [Unreleased]\n\n## [1.0.0 - 2026-09-30\n- x (SMD-1)\n").size === 0; } catch { /* the TypeError the guard removes */ }
@@ -4354,10 +5250,10 @@ function checkChangelogForkPairing() {
   // step's title name every front-matter ticket). Neither FORK.md's text nor a
   // change file's body is a source: both name pending tickets in prose, which
   // would let a release that left a fragment unnumbered pass — the drift this
-  // catches (SMD-1917).
-  const recordTickets = new Set<string>();
-  for (const c of changesOnDisk().numbered) for (const t of ticketsOf(c.heading?.title ?? "")) recordTickets.add(t);
-  for (const p of pairingProblems(readReleases(), readFileSync(clPath, "utf8"), recordTickets)) fail("CHANGELOG.md", `${p} (SMD-1804)`);
+  // catches (SMD-1917). The number is the file name's, which a release's
+  // `changes` range counts in (check 15 holds the heading to it).
+  const records = changesOnDisk().numbered.map((c) => ({ n: c.n, tickets: ticketsOf(c.heading?.title ?? "") }));
+  for (const p of pairingProblems(readReleases(), readFileSync(clPath, "utf8"), records)) fail("CHANGELOG.md", p);
 }
 checkChangelogForkPairing();
 
@@ -4469,7 +5365,7 @@ await checkVersionModule();
  * `server-portable` is the reference: the others import its files, so its
  * pins are the ones a second copy would collide with.
  */
-const TYPECHECKED_DIRS = ["server-portable", "compat/supabase-sql", "db", "evals", "scripts", "jev", "deploy/auth", "rest-client", "mcp-server"];
+const TYPECHECKED_DIRS = ["server-portable", "db", "evals", "scripts", "jev", "deploy/auth", "rest-client", "mcp-server"];
 const TYPE_PINS = ["@types/bun", "typescript", "@types/node"];
 const WORKFLOW = ".github/workflows/brain-checks.yml";
 const TSC_STEP = /^\s*bunx tsc --noEmit\s*$/;
@@ -4579,7 +5475,8 @@ function checkTypecheckSurface() {
   const readJson = (rel: string) => (existsSync(join(ROOT, rel)) ? JSON.parse(readFileSync(join(ROOT, rel), "utf8")) : undefined);
   const packages = Object.fromEntries(TYPECHECKED_DIRS.map((d) => [d, readJson(`${d}/package.json`)]));
   const tsconfigs = Object.fromEntries(TYPECHECKED_DIRS.map((d) => [d, readJson(`${d}/tsconfig.json`)]));
-  const doc = Bun.YAML.parse(readFileSync(join(ROOT, WORKFLOW), "utf8")) as WorkflowDoc;
+  let doc: WorkflowDoc;
+  try { doc = Bun.YAML.parse(readFileSync(join(ROOT, WORKFLOW), "utf8")) as WorkflowDoc; } catch (e) { fail(WORKFLOW, `does not parse, so check 18 cannot read its tsc steps: ${(e as Error).message}`); return; }
   // One walk over the steps for the script: a step it reads makes check 18 run the script below; one running it in
   // a form the reader does not take counts for nothing, every directory it names reading as untype-checked, so it
   // is said once, first, as that (review pass 3).
@@ -4786,9 +5683,9 @@ const REGISTRY_PROBES: RegistryProbe[] = [
   ["an external-touching artifact left unclassified", (r) => { r.artifacts.pop(); r.connectors.acme.direction = "source"; }, ["coverage-unregistered"]],
   ["an artifact both classified and excused (its metadata still declares the connector)", (r) => { r.not_connectors.artifacts["recipes/acme-digest"] = "because"; }, ["coverage-both", "excuse-declares"]],
   ["a classified artifact whose metadata declares no connector", (r) => { r.artifacts.push({ path: "recipes/plain-tool", capabilities: [{ vendor: "acme", family: "message-stream/chat", transport: "pull", direction: "source", cardinality: "1:1", round_trip: "read-only", fetcher: "native-driver" }] }); }, ["connectors-field"]],
-  ["a provider matched twice, once at the head after a qualifier, is covered (every match is read)", (r) => {}, [], (t) => { t.metadataByPath.set("recipes/two-hits", { requires: { services: ["Any OpenRouter-compatible OpenRouter gateway"] }, tags: ["notes"] }); t.existingDirs.push("recipes/two-hits"); }],
-  ["a registered artifact whose metadata declares other connectors than its capabilities", (r) => {}, ["connectors-field"], (t) => { t.metadataByPath.get("recipes/acme-digest")!.connectors = ["acme", "beta"]; }], // PROBE_TREE sets the key
-  ["a contribution declaring a connector and classified nowhere", (r) => {}, ["coverage-unregistered"], (t) => { t.metadataByPath.set("recipes/plain-tool", { requires: { services: ["Supabase"] }, tags: ["ops"], connectors: ["acme"] }); }],
+  ["a provider matched twice, once at the head after a qualifier, is covered (every match is read)", () => {}, [], (t) => { t.metadataByPath.set("recipes/two-hits", { requires: { services: ["Any OpenRouter-compatible OpenRouter gateway"] }, tags: ["notes"] }); t.existingDirs.push("recipes/two-hits"); }],
+  ["a registered artifact whose metadata declares other connectors than its capabilities", () => {}, ["connectors-field"], (t) => { t.metadataByPath.get("recipes/acme-digest")!.connectors = ["acme", "beta"]; }], // PROBE_TREE sets the key
+  ["a contribution declaring a connector and classified nowhere", () => {}, ["coverage-unregistered"], (t) => { t.metadataByPath.set("recipes/plain-tool", { requires: { services: ["Supabase"] }, tags: ["ops"], connectors: ["acme"] }); }],
   ["an excused artifact whose metadata declares a connector", (r) => { r.not_connectors.artifacts["recipes/plain-tool"] = "a tool"; }, ["excuse-declares"], (t) => { t.metadataByPath.set("recipes/plain-tool", { requires: { services: ["Supabase"] }, tags: ["ops"], connectors: ["acme"] }); }],
   ["a vendor named after an Object.prototype member", (r) => { r.artifacts[1].capabilities[0].vendor = "constructor"; r.connectors.acme.direction = "source"; }, ["connector-set", "connectors-field"]],
   ["an excuse for an artifact nothing marks", (r) => { r.not_connectors.artifacts["recipes/plain-tool"] = "because"; }, ["excuse-stale"]],
@@ -4802,39 +5699,39 @@ const REGISTRY_PROBES: RegistryProbe[] = [
   ["a capability repeated within an artifact", (r) => { r.artifacts[0].capabilities.push({ ...r.artifacts[0].capabilities[0] }); }, ["capability-duplicate"]],
   ["a registry that is not an object", () => {}, ["shape"], null],
   ["an artifacts block that is an object, not a list", (r: ProbeWith<"artifacts", { [i: number]: ProbeArtifact; a?: ProbeArtifact }>) => { r.artifacts = { a: r.artifacts[0] }; }, ["shape", "coverage-unregistered", "connector-set"]],
-  ["an artifact marked only by a tag naming its connector", (r) => {}, ["coverage-unregistered"], (t) => { t.metadataByPath.set("recipes/acme-notes", { requires: { services: ["OpenRouter"] }, tags: ["acme", "notes"] }); t.existingDirs.push("recipes/acme-notes"); }],
-  ["a vendor named first in a service string a provider pattern also matches", (r) => {}, ["coverage-unregistered"], (t) => { t.metadataByPath.set("recipes/notion-sync", { requires: { services: ["Notion API (summaries via OpenRouter)"] }, tags: ["notes"] }); t.existingDirs.push("recipes/notion-sync"); }],
-  ["a vendor first with the provider as the second token, bracketed or slashed", (r) => {}, ["coverage-unregistered"], (t) => { t.metadataByPath.set("recipes/notion-sync", { requires: { services: ["Notion (OpenRouter)"] }, tags: ["notes"] }); t.metadataByPath.set("recipes/mail-sync", { requires: { services: ["Gmail/OpenRouter"] }, tags: ["notes"] }); t.existingDirs.push("recipes/notion-sync", "recipes/mail-sync"); }],
-  ["a connector's name as a tag in another case", (r) => {}, ["coverage-unregistered"], (t) => { t.metadataByPath.set("recipes/acme-notes", { requires: { services: ["OpenRouter"] }, tags: ["Acme", "Notes"] }); t.existingDirs.push("recipes/acme-notes"); }],
-  ["an artifact marked only by a tag the brain's own vocabulary shares (capture) is not marked", (r) => {}, [], (t) => { t.metadataByPath.set("recipes/own-capture", { requires: { services: ["OpenRouter"] }, tags: ["capture", "export", "sync"] }); t.existingDirs.push("recipes/own-capture"); }],
+  ["an artifact marked only by a tag naming its connector", () => {}, ["coverage-unregistered"], (t) => { t.metadataByPath.set("recipes/acme-notes", { requires: { services: ["OpenRouter"] }, tags: ["acme", "notes"] }); t.existingDirs.push("recipes/acme-notes"); }],
+  ["a vendor named first in a service string a provider pattern also matches", () => {}, ["coverage-unregistered"], (t) => { t.metadataByPath.set("recipes/notion-sync", { requires: { services: ["Notion API (summaries via OpenRouter)"] }, tags: ["notes"] }); t.existingDirs.push("recipes/notion-sync"); }],
+  ["a vendor first with the provider as the second token, bracketed or slashed", () => {}, ["coverage-unregistered"], (t) => { t.metadataByPath.set("recipes/notion-sync", { requires: { services: ["Notion (OpenRouter)"] }, tags: ["notes"] }); t.metadataByPath.set("recipes/mail-sync", { requires: { services: ["Gmail/OpenRouter"] }, tags: ["notes"] }); t.existingDirs.push("recipes/notion-sync", "recipes/mail-sync"); }],
+  ["a connector's name as a tag in another case", () => {}, ["coverage-unregistered"], (t) => { t.metadataByPath.set("recipes/acme-notes", { requires: { services: ["OpenRouter"] }, tags: ["Acme", "Notes"] }); t.existingDirs.push("recipes/acme-notes"); }],
+  ["an artifact marked only by a tag the brain's own vocabulary shares (capture) is not marked", () => {}, [], (t) => { t.metadataByPath.set("recipes/own-capture", { requires: { services: ["OpenRouter"] }, tags: ["capture", "export", "sync"] }); t.existingDirs.push("recipes/own-capture"); }],
   ["a family declared as null and used", (r: ProbeWith<"families", Record<string, Family | null>>) => { r.families["web-clip"] = null; r.artifacts[0].capabilities[0].family = "web-clip"; }, ["family-schema"]],
-  ["a fold-in row naming a contribution that is gone", (r) => {}, ["disposition-stale"], (t) => { t.dispositionText += "| `gone-capture` | keep + audited → fold-in **SMD-1867** | removed since |\n"; }],
+  ["a fold-in row naming a contribution that is gone", () => {}, ["disposition-stale"], (t) => { t.dispositionText += "| `gone-capture` | keep + audited → fold-in **SMD-1867** | removed since |\n"; }],
   // The three below keep a provider service on the probe tree so the openrouter pattern stays live: the table is the only trigger under test.
   ["an artifact the disposition table alone marks (a batch importer naming a provider only, declaring nothing)", (r) => { r.artifacts.shift(); r.connectors.acme.direction = "sink"; }, ["coverage-unregistered"], (t) => { t.metadataByPath.set("integrations/acme-capture", { requires: { services: ["OpenRouter"] }, tags: [] }); }],
   ["a fold-in row for a directory whose metadata did not parse marks nothing", (r) => { r.artifacts.shift(); r.connectors.acme.direction = "sink"; }, [], (t) => { t.metadataByPath.set("integrations/acme-capture", null); t.metadataByPath.set("recipes/plain-tool", { requires: { services: ["Supabase", "OpenRouter"] }, tags: ["ops"] }); }],
   ["a fold-in row after a fenced `# comment` under the same heading", (r) => { r.artifacts.shift(); r.connectors.acme.direction = "sink"; }, ["coverage-unregistered"], (t) => { t.metadataByPath.set("integrations/acme-capture", { requires: { services: ["OpenRouter"] }, tags: [] }); t.dispositionText = t.dispositionText.replace("| Artifact |", "```sh\n# a comment in an example\n```\n| Artifact |"); }],
   ["a service pattern that matches the empty string (a trailing `|`)", (r) => { r.not_connectors.services[0].pattern = "openrouter|"; }, ["pattern-invalid"]],
   ["a registry entry for a placeholder directory", (r) => { r.artifacts[1].path = "recipes/_template"; }, ["artifact-path", "coverage-unregistered"]],
-  ["a disposition table that is missing", (r) => {}, ["disposition-missing"], (t: Tree) => { t.dispositionText = null; }],
-  ["a disposition table with one category's heading moved (partly dark)", (r) => {}, ["disposition-dark"], (t) => { t.dispositionText = "### `recipes/` (1)\n\n| `acme-digest` | keep + audited → SMD-1867 candidate | x |\n\n## Integrations\n\n| `acme-capture` | keep + audited → fold-in **SMD-1867** | x |\n"; }],
+  ["a disposition table that is missing", () => {}, ["disposition-missing"], (t: Tree) => { t.dispositionText = null; }],
+  ["a disposition table with one category's heading moved (partly dark)", () => {}, ["disposition-dark"], (t) => { t.dispositionText = "### `recipes/` (1)\n\n| `acme-digest` | keep + audited → SMD-1867 candidate | x |\n\n## Integrations\n\n| `acme-capture` | keep + audited → fold-in **SMD-1867** | x |\n"; }],
   ["a not-a-connector pattern broad enough to cover a classified vendor's own service", (r) => { r.not_connectors.services.push({ pattern: "acme", reason: "too broad" }); }, ["pattern-broad"]],
-  ["a provider as the bare second word after a vendor's name", (r) => {}, ["coverage-unregistered"], (t) => { t.metadataByPath.set("recipes/notion-sync", { requires: { services: ["Notion OpenRouter summaries"] }, tags: ["notes"] }); t.existingDirs.push("recipes/notion-sync"); }],
+  ["a provider as the bare second word after a vendor's name", () => {}, ["coverage-unregistered"], (t) => { t.metadataByPath.set("recipes/notion-sync", { requires: { services: ["Notion OpenRouter summaries"] }, tags: ["notes"] }); t.existingDirs.push("recipes/notion-sync"); }],
   ["a capability with a direction typo beside source capabilities (no spurious connector-direction)", (r) => { r.artifacts[1].capabilities[0].direction = "both"; r.connectors.acme.direction = "source"; }, ["capability-value"]],
   ["a fold-in row for a directory with no metadata.json marks nothing", (r) => { r.artifacts.shift(); r.connectors.acme.direction = "sink"; }, [], (t) => { t.metadataByPath.delete("integrations/acme-capture"); t.metadataByPath.set("recipes/plain-tool", { requires: { services: ["Supabase", "OpenRouter"] }, tags: ["ops"] }); }],
   ["a registry path with a space, which the walk admits", (r) => { r.artifacts[1].path = "recipes/acme digest"; }, ["artifact-missing", "coverage-unregistered"]],
-  ["a disposition table whose headings moved to `##`, yielding no fold-in", (r) => {}, ["disposition-dark"], (t) => { t.dispositionText = t.dispositionText.replace("### ", "## "); }],
+  ["a disposition table whose headings moved to `##`, yielding no fold-in", () => {}, ["disposition-dark"], (t) => { t.dispositionText = t.dispositionText.replace("### ", "## "); }],
   ["a capability that is a bare string", (r: ProbeWith<"artifacts", { path: string; capabilities: (ProbeCapability | string)[] }[]>) => { r.artifacts[1].capabilities[0] = "acme"; r.connectors.acme.direction = "source"; }, ["capability-keys", "connectors-field"]],
   ["an artifact listed twice, the duplicate under another vendor (the first entry is judged)", (r) => { r.artifacts.push({ path: "recipes/acme-digest", capabilities: [{ vendor: "beta", family: "message-stream/chat", transport: "push", direction: "sink", cardinality: "many:1", round_trip: "read-only", fetcher: "native-driver" }] }); r.connectors.beta = { direction: "sink" }; }, ["artifact-duplicate"]],
 ];
 /** Non-probes: what the rules must accept (a `want` of []) and must not throw on. */
 const REGISTRY_NON_PROBES: RegistryProbe[] = [
-  ["a contribution naming only a model provider is not marked", (r) => {}, [], (t) => { t.metadataByPath.set("recipes/uses-a-model", { requires: { services: ["OpenRouter"] }, tags: ["synthesis"] }); t.existingDirs.push("recipes/uses-a-model"); }],
+  ["a contribution naming only a model provider is not marked", () => {}, [], (t) => { t.metadataByPath.set("recipes/uses-a-model", { requires: { services: ["OpenRouter"] }, tags: ["synthesis"] }); t.existingDirs.push("recipes/uses-a-model"); }],
   ["two patterns matching one service are both live (the narrower inside the word, covering nothing)", (r) => { r.not_connectors.services.push({ pattern: "router", reason: "overlaps openrouter on purpose" }); }, []],
-  ["a provider first and qualified after is covered", (r) => {}, [], (t) => { t.metadataByPath.set("recipes/uses-a-gateway", { requires: { services: ["Any OpenRouter-compatible LLM gateway (Ollama, etc.)", "Optional: OpenRouter (Sonar) for live search"] }, tags: ["synthesis"] }); t.existingDirs.push("recipes/uses-a-gateway"); }],
+  ["a provider first and qualified after is covered", () => {}, [], (t) => { t.metadataByPath.set("recipes/uses-a-gateway", { requires: { services: ["Any OpenRouter-compatible LLM gateway (Ollama, etc.)", "Optional: OpenRouter (Sonar) for live search"] }, tags: ["synthesis"] }); t.existingDirs.push("recipes/uses-a-gateway"); }],
   ["a pattern whose only match lies past the head is live, though it covers nothing", (r) => { r.not_connectors.services.push({ pattern: "sonar", reason: "a model" }); }, [], (t) => { t.metadataByPath.set("recipes/uses-a-gateway", { requires: { services: ["Optional: OpenRouter (Sonar) for live search"] }, tags: ["synthesis"] }); t.existingDirs.push("recipes/uses-a-gateway"); }],
   ["an excuse for a directory that exists without a metadata.json waits on check 1", (r) => { r.not_connectors.artifacts["recipes/no-meta"] = "waiting on its metadata"; }, [], (t) => { t.existingDirs.push("recipes/no-meta"); }],
-  ["a registered artifact whose metadata did not parse gets no coverage verdict", (r) => {}, [], (t) => { t.metadataByPath.set("recipes/acme-digest", null); }],
-  ["a metadata whose tags and services are strings marks nothing and throws nothing", (r) => {}, [], (t) => { t.metadataByPath.set("recipes/odd-tool", { requires: { services: "Acme Chat API" }, tags: "digest" }); t.existingDirs.push("recipes/odd-tool"); }],
+  ["a registered artifact whose metadata did not parse gets no coverage verdict", () => {}, [], (t) => { t.metadataByPath.set("recipes/acme-digest", null); }],
+  ["a metadata whose tags and services are strings marks nothing and throws nothing", () => {}, [], (t) => { t.metadataByPath.set("recipes/odd-tool", { requires: { services: "Acme Chat API" }, tags: "digest" }); t.existingDirs.push("recipes/odd-tool"); }],
 ];
 /** [text, want]: what dispositionPaths reads from a table — the fold-in marker in the Disposition cell under a contribution-category heading, and nothing from the Justification cell, past another heading, under `docs/drafts/`, or from a bare mention or a negation. */
 const DISPOSITION_PROBES: [text: string, want: string[]][] = [
@@ -5027,7 +5924,7 @@ const AGGREGATE_ENV_KEYS = ["NEEDS", "MAY_SKIP"];
  * skip it: publish-test-counts, on a push to main, where nothing is gated.
  */
 const CHANGES_JOB = "changes";
-const AGGREGATE_GATED = ["portable-server", "db-schema", "replay-gate", "db-live", "data-layer", "preflight-rest", "deploy-stack", "deploy-stack-brains", "deploy-stack-auth", "deploy-stack-observability", "auth-poc", "compat-shim"];
+const AGGREGATE_GATED = ["portable-server", "db-schema", "replay-gate", "db-live", "data-layer", "preflight-rest", "deploy-stack", "deploy-stack-brains", "deploy-stack-auth", "deploy-stack-observability", "auth-poc"];
 const gatedIf = (job: string): string =>
   `\${{ !cancelled() && (needs.${CHANGES_JOB}.result != 'success' || (needs.${CHANGES_JOB}.outputs.code != 'false' && !contains(format(' {0} ', needs.${CHANGES_JOB}.outputs.skip), ' ${job} '))) }}`;
 /**
@@ -5035,13 +5932,17 @@ const gatedIf = (job: string): string =>
  * alone, shallow and blobless; a decide step whose env reads the event and
  * the branches and whose run runs the BASE's classifier, or answers
  * code=true; its two outputs, code and skip, from that step. No other key, so
- * no continue-on-error, no pinned EVENT, no output a literal can set.
+ * no continue-on-error, no pinned EVENT, no output a literal can set. Since
+ * PR 3b-2 the base's classifier fetches the lists of what main's jobs read:
+ * the step's env hands it the run's token as GH_TOKEN. The job sets no
+ * permissions of its own, so the token is the workflow's, contents: read,
+ * which reads a public repository's artifacts and writes nothing.
  */
 const CHANGES_JOB_KEYS = ["name", "runs-on", "timeout-minutes", "outputs", "steps"];
 const CHANGES_OUTPUTS = { code: "${{ steps.decide.outputs.code }}", skip: "${{ steps.decide.outputs.skip }}" };
 const CHANGES_CHECKOUT_IF = "github.event_name == 'pull_request'";
 const CHANGES_CHECKOUT_WITH = { "persist-credentials": false, "fetch-depth": 2, filter: "blob:none", "sparse-checkout": ".github/ci" };
-const CHANGES_ENV = { EVENT: "${{ github.event_name }}", BASE_REF: "${{ github.base_ref }}", DEFAULT_BRANCH: "${{ github.event.repository.default_branch }}" };
+const CHANGES_ENV = { EVENT: "${{ github.event_name }}", BASE_REF: "${{ github.base_ref }}", DEFAULT_BRANCH: "${{ github.event.repository.default_branch }}", GH_TOKEN: "${{ github.token }}" };
 const CHANGES_RUN = `if [ "$EVENT" = pull_request ] && git show 'HEAD^1:.github/ci/changes.sh' > "$RUNNER_TEMP/changes.sh" 2> /dev/null; then
   bash "$RUNNER_TEMP/changes.sh" "$EVENT" "$BASE_REF" "$DEFAULT_BRANCH"
 else
@@ -5427,6 +6328,8 @@ const GATED_MUTANTS: [why: string, mutate: (j: ProbeJobs) => ProbeJobs, says: st
   ["MAY_SKIP's condition dropped to the code output alone", (j) => { aggOf(j).steps[0].env.MAY_SKIP = `\${{ needs.changes.outputs.code == 'false' && 'commit-lint publish g' || 'commit-lint publish' }}`; return j; }, "sets MAY_SKIP to"],
   ["a job that needs a gated job without !cancelled()", (j) => { (j.publish as Record<string, unknown>).if = "github.event_name == 'push'"; return j; }, "job publish needs g, which the changes job may skip"],
   ["a gated job also in AGGREGATE_MAY_SKIP's list", (j) => j, "__runner_passes_g_in_may_skip__"],
+  ["the changes job given permissions of its own", (j) => { changesOf(j).permissions = { contents: "write" }; return j; }, `job ${CHANGES_JOB} sets permissions`],
+  ["the decide step without the token the lists are fetched with", (j) => { delete (changesOf(j).steps[1].env as Record<string, string>).GH_TOKEN; return j; }, "decide step reads env"],
   ["the decide step's EVENT pinned", (j) => { (changesOf(j).steps[1].env as Record<string, string>).EVENT = "pull_request"; return j; }, "decide step reads env"],
   ["the changes job's output a literal", (j) => { changesOf(j).outputs = { code: "false" }; return j; }, `job ${CHANGES_JOB}'s outputs are`],
   ["the decide step continue-on-error", (j) => { changesOf(j).steps[1]["continue-on-error"] = true; return j; }, "decide step sets continue-on-error"],
@@ -5600,7 +6503,7 @@ checkRulesetRecord();
 // flagged twice in SMD-1730's review against the sentence — and 034's
 // `DELETE FROM query_log` with its WHERE on the next line. So the rule is
 // stated as what it means, a SQL file must never destroy rows a brain already
-// holds, and read as STATEMENTS: db/config.mjs's DESTRUCTIVE_SQL_RULES through
+// holds, and read as STATEMENTS: db/sql-rules.mjs's DESTRUCTIVE_SQL_RULES through
 // destructiveSqlIn — the comment-stripped text (stripSqlComments, literal-
 // aware, so a header quoting a statement to say why the file has none is not
 // a hit), a TRUNCATE counted only when a table follows it (a trigger event, a
@@ -5752,29 +6655,30 @@ checkDestructiveSql();
 
 // ── 22: no vendored file imports @supabase/supabase-js at runtime ────────────
 //
-// SMD-1798 (the third of SMD-1795's seven). Every vendored MCP server, API,
-// worker and script reaches the brain through compat/supabase-sql — Bun's
-// Postgres client in supabase-js's shape — so running any of them needs no
-// Supabase project, PostgREST or service key; supabase-js left the server with
-// its PostgREST store and the Cloudflare Workers target (SMD-3152, check 22b),
-// which were outside this scan (the shim's own suite writes its PostgREST
-// expectations by hand and loads no oracle; server/index.ts, the Edge Function
-// build that also held it, left with SMD-1800). This is what keeps the next
+// SMD-1798 (the third of SMD-1795's seven). No vendored MCP server, API,
+// worker or script loads supabase-js, so running any of them needs no
+// Supabase project, PostgREST or service key. They reached the brain through
+// the SQL shim, Bun's Postgres client in supabase-js's shape, until
+// that shim retired (SMD-3216 PR 1): a vendored file is now a client of the
+// brain's REST core (rest-client/), and one that adds operations to the brain
+// is a plugin (SMD-2310). supabase-js left the server with its PostgREST store
+// and the Cloudflare Workers target (SMD-3152, check 22b), which were outside
+// this scan (server/index.ts, the Edge Function build that also held it, left
+// with SMD-1800). This is what keeps the next
 // vendored file from bringing a PostgREST client back: a
 // specifier-shaped string naming the package — "@supabase/supabase-js",
 // "npm:@supabase/supabase-js@2", "jsr:@supabase/supabase-js@2", a CDN URL
 // ("https://esm.sh/@supabase/supabase-js@2", unpkg's), with or without a
 // subpath — in any code file (.ts, .tsx, .mts, .cts, .js, .jsx, .mjs, .cjs,
 // .svelte, .vue, and .html for an inline module script) under the seven
-// category directories and docs/, comments blanked (the codemod's
-// `// ob1-original-import:` record is a comment; a README's sample is prose,
-// SMD-1802's), is a hit, whatever statement holds it: an import, a type-only
+// category directories and docs/, comments blanked (a README's sample is
+// prose, SMD-1802's), is a hit, whatever statement holds it: an import, a type-only
 // import, a require, a dynamic import. Counted per-file exceptions, as check 7
 // counts them — none today: the dashboard's type-only import went when its
-// Supabase sign-in did (SMD-1801); the one client the codemod's KEEP list held
-// on supabase-js — local-brain-no-mcp's, inside that recipe's own Supabase
-// stack — left with the recipe (SMD-1800). Every other vendored client moved:
-// the rest in change 74, the last six here.
+// Supabase sign-in did (SMD-1801); the one client kept on supabase-js —
+// local-brain-no-mcp's, inside that recipe's own Supabase stack — left with
+// the recipe (SMD-1800). Every other vendored client moved: the rest in
+// change 74, the last six here.
 const SUPABASE_JS_SPECIFIER = /(["'])(?:npm:|jsr:|https?:\/\/[^"'\s]*\/)?@supabase\/supabase-js(?:@[^"'/]*)?(?:\/[^"']*)?\1/g;
 /** Code, and HTML for the inline `<script type="module">` a dashboard's page may carry. */
 const CODE_FILE = /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs|svelte|vue|html)$/;
@@ -5789,8 +6693,8 @@ const SUPABASE_JS_PROBES: [string, boolean, boolean?][] = [
   ['import type { Session, User } from "@supabase/supabase-js";', true],
   ['const { createClient } = require("@supabase/supabase-js");', true],
   ['const m = await import("@supabase/supabase-js/dist/module/index.js");', true],
-  ['import { createClient } from "../../compat/supabase-sql/index.ts";', false],
-  ['// ob1-original-import: @supabase/supabase-js\nimport { createClient } from "../../compat/supabase-sql/index.ts";', false],
+  ['import { createRestClient } from "../../../rest-client/index.ts";', false],
+  ['// was @supabase/supabase-js\nimport { createRestClient } from "../../../rest-client/index.ts";', false],
   ['import "jsr:@supabase/functions-js/edge-runtime.d.ts";', false],
   ['/* import { createClient } from "@supabase/supabase-js"; */\nconst x = 1;', false],
   ['const note = "the file imports @supabase/supabase-js at runtime";', false],
@@ -5848,7 +6752,7 @@ function checkSupabaseJsImports() {
       continue;
     }
     for (const line of lines) {
-      fail(`${rel}:${line}`, `imports @supabase/supabase-js at runtime — every vendored server reaches the brain through compat/supabase-sql since SMD-1798 (\`bun scripts/migrate-to-sql-shim.ts --apply ${rel}\`; the shim's README says what it still refuses); the server dropped it with its PostgREST store (SMD-3152)`);
+      fail(`${rel}:${line}`, `imports @supabase/supabase-js at runtime — the brain runs no PostgREST, so a vendored server reaches it as a client of its REST core (rest-client/, as recipes/editorial-policy/auditor does), or adds operations to it as a plugin (plugins/, SMD-2310); supabase-js left the vendored files with SMD-1798 and the server with its PostgREST store (SMD-3152)`);
     }
   }
   for (const rel of SUPABASE_JS_EXCEPTIONS.keys()) if (!seen.has(rel)) fail(rel, "check 22's exception names a file the scan does not reach — stale, or the file is gone");
@@ -6474,10 +7378,12 @@ checkWorkflowPins();
 // not `.insert(`) nor check 22 (no supabase-js import) saw them. The class
 // decision is docs/vendored-disposition.md's "PostgREST-speaking scripts"
 // section: an import emits ingestion-contract items for db/ingest-records.ts
-// (SMD-1867, SMD-2136), a maintenance script reaches Postgres through
-// compat/supabase-sql under bun, three whose capability the core already owns
-// retire — one ticket each, filed under SMD-2126. This holds the class where it
-// stands and stops it growing back: in every code file
+// (SMD-1867, SMD-2136), a maintenance script was to reach Postgres through
+// the SQL shim under bun and, since that shim retired (SMD-3216 PR 1),
+// becomes a client of the REST core through rest-client/, three whose
+// capability the core already owns retire — one ticket each, filed under
+// SMD-2126. This holds the class where it stands and stops it growing back:
+// in every code file
 // (.ts/.tsx/.mts/.cts/.js/.jsx/.mjs/.cjs, .py, .sh) under the seven category
 // directories and docs/, comments blanked (the JS scanner for JS; a `#` outside
 // a string for Python, and for shell one at a word's start (after one of bash's
@@ -6487,11 +7393,13 @@ checkWorkflowPins();
 // that says it posts to `/rest/v1/rpc/…` is making a claim about itself), a
 // `rest/v1` path in any string, a supabase-py import or `create_client(`
 // (Python and shell alone), or a `@supabase/postgrest-js` specifier is a hit.
-// POSTGREST_EXCEPTIONS counts the eighteen files with a call site (two
-// more reach the gateway through a lib; twenty-eight until the two retirements,
+// POSTGREST_EXCEPTIONS counts the sixteen files with a call site (two
+// more reach the gateway through a lib; eighteen until provenance-chains'
+// two retired with its schema — SMD-2142; twenty-eight until the two retirements,
 // obsidian-vault-import and local-ollama-embeddings — SMD-2137 and SMD-2138 —
 // the first five ports: brain-backup and lint-sweep — SMD-2144 — and
-// thought-enrichment's three — SMD-2139 — weekly-digest's retirement for
+// thought-enrichment's three — SMD-2139; its two backfills since one db/ script,
+// db/backfill-metadata.ts, and its enrichment retired for db/retag.ts, SMD-3318 — weekly-digest's retirement for
 // the db/ verb db/weekly-digest.ts — SMD-2239 — brain-smoke-test's into
 // deploy/smoke.sh — SMD-2103 — and ob-graph's smoke-graph-rpcs.mjs with its
 // recipe — SMD-2920)
@@ -6566,13 +7474,13 @@ const POSTGREST_PROBES: [string, string, boolean][] = [
   ['curl -s "$SUPABASE_URL/rest/v1/thoughts?select=id" -H "apikey: $KEY"', "x.sh", true],
   ["const url = `${SUPABASE_URL}/rest/v1/thoughts`; // the same in a comment: /rest/v1/thoughts", "x.mjs", true],
   ["echo '# not a comment: /rest/v1 inside quotes is a hit though'", "x.sh", true],
-  // Not hits: a comment in either grammar, the shim's import, the key alone, a regex literal, other paths, a longer name.
+  // Not hits: a comment in either grammar, a REST-core client's import, the key alone, a regex literal, other paths, a longer name.
   ["// the old path: ${SUPABASE_URL}/rest/v1/thoughts\nconst x = 1;", "x.mjs", false],
   ["/* POST /rest/v1/thoughts */\nconst x = 1;", "x.ts", false],
   ["# posts to /rest/v1/rpc/upsert_thought\nresp = requests.post(url, json=body)", "x.py", false],
   ["url = base  # was /rest/v1/thoughts", "x.py", false],
   ["x = \"it's\"  # /rest/v1/thoughts after an apostrophe in a string", "x.py", false],
-  ['import { createClient } from "../../compat/supabase-sql/index.ts";', "x.ts", false],
+  ['import { createRestClient } from "../../../rest-client/index.ts";', "x.ts", false],
   ["const KEY = process.env.SUPABASE_SERVICE_ROLE_KEY;", "x.mjs", false],
   ["const re = /rest\\/v1/;", "x.ts", false],
   ['const v = "/api/v1/thoughts";', "x.ts", false],
@@ -6592,8 +7500,7 @@ const POSTGREST_PROBES: [string, string, boolean][] = [
 /** A helper for the table: the file's kind and its ticket. */
 const POSTGREST = (what: string, ticket: string, lines: number): CountedException => ({ why: `${what} — ${ticket}`, lines });
 const IMPORT = "an import that embeds the text itself and POSTs the row raw; it emits ingestion-contract items for `bun db/ingest-records.ts --source items --items` (SMD-2136)";
-const SHIM = "a maintenance script; it moves onto compat/supabase-sql under bun";
-/** SMD-3216 (2026-10-22): the shim retires, so the scripts still to port become clients of the REST core instead. */
+/** SMD-3216 (2026-10-22): the SQL shim the maintenance scripts were to move onto retired (PR 1), so the scripts still to port become clients of the REST core instead. */
 const REST_CLIENT = "a script still to port; it becomes a REST-core client through rest-client/ (SMD-3216), naming any core operation it lacks";
 /**
  * file → the ticket that ports or retires it, and the exact count of lines that speak PostgREST. Thirty files in
@@ -6606,10 +7513,14 @@ const REST_CLIENT = "a script still to port; it becomes a REST-core client throu
  * recipe's README stays a pointer); and brain-smoke-test's smoke-all.js (SMD-2103), retired with its
  * recipe once deploy/smoke.sh took the wrong-key refusal, the one check of its that applied here and
  * that smoke.sh lacked; and ob-graph's smoke-graph-rpcs.mjs, with its recipe (SMD-2920; SMD-2146
- * canceled). Five more are on the shim: brain-backup's
- * backup-brain.mjs and lint-sweep's lint-sweep.js (SMD-2144), the first ports to land, and
+ * canceled). Five more went onto the SQL shim, since retired (SMD-3216): brain-backup's
+ * backup-brain.mjs and lint-sweep's lint-sweep.js (SMD-2144), the first ports to land — both since moved
+ * again, to db/backup.ts and db/lint-sweep.ts (SMD-3318) — and
  * thought-enrichment's enrich-thoughts.mjs, backfill-type.mjs and backfill-sensitivity.mjs (SMD-2139),
- * the first writers.
+ * the first writers — the two backfills since one db/ script, db/backfill-metadata.ts, and the enrichment
+ * retired for db/retag.ts (SMD-3318).
+ * Four more went to the REST core through rest-client (SMD-2140): atomizer's audit-gmail-pipeline.mjs,
+ * backfill-gmail-correspondents.mjs (no line of its own), re-atomize-gmail-thought.mjs and lib/entity-resolver.mjs.
  */
 const POSTGREST_EXCEPTIONS = new Map<string, CountedException>([
   // Imports → the ingestion contract (after SMD-2136).
@@ -6620,22 +7531,18 @@ const POSTGREST_EXCEPTIONS = new Map<string, CountedException>([
   ["recipes/email-history-import/pull-gmail.ts", POSTGREST(REST_CLIENT, "SMD-2021", 2)],
   // Retire: Daemonic Brain's core owns the capability.
   ["recipes/fingerprint-dedup-backfill/backfill-fingerprints.mjs", POSTGREST("superseded by migration 023; the file is removed", "SMD-2145", 1)],
-  // Maintenance scripts → the shim under bun.
-  ["recipes/fingerprint-dedup-backfill/delete-duplicates.mjs", POSTGREST(`${SHIM}, its deletes through delete_thought`, "SMD-2145", 1)],
-  ["recipes/atomizer/audit-gmail-pipeline.mjs", POSTGREST(REST_CLIENT, "SMD-2140", 2)],
-  ["recipes/atomizer/lib/entity-resolver.mjs", POSTGREST(`${REST_CLIENT} (backfill-gmail-correspondents.mjs reaches the gateway through it)`, "SMD-2140", 2)],
-  ["recipes/atomizer/re-atomize-gmail-thought.mjs", POSTGREST(`${REST_CLIENT}, its thought writes through upsert_thought and delete_thought`, "SMD-2140", 2)],
+  // Maintenance scripts → clients of the REST core.
+  ["recipes/fingerprint-dedup-backfill/delete-duplicates.mjs", POSTGREST(`${REST_CLIENT}, its deletes through delete_thought`, "SMD-2145", 1)],
   ["recipes/authorship-edges/lib/author-edges.mjs", POSTGREST(`${REST_CLIENT} (backfill-authorship.mjs reaches the gateway through it)`, "SMD-2141", 2)],
   ["recipes/typed-edge-classifier/classify-edges.mjs", POSTGREST(REST_CLIENT, "SMD-2141", 1)],
-  ["recipes/provenance-chains/backfill.mjs", POSTGREST(REST_CLIENT, "SMD-2142", 1)],
-  ["recipes/provenance-chains/eval.mjs", POSTGREST(REST_CLIENT, "SMD-2142", 1)],
   ["recipes/wiki-synthesis/scripts/synthesize-wiki.mjs", POSTGREST(REST_CLIENT, "SMD-2143", 1)],
   ["recipes/wiki-synthesis/scripts/backfill-gmail-wikis.mjs", POSTGREST(`${REST_CLIENT}, its page deletes through delete_thought`, "SMD-2143", 1)],
   ["recipes/entity-wiki/generate-wiki.mjs", POSTGREST(REST_CLIENT, "SMD-2143", 1)],
-  // Not a maintenance script but a sink: it pages thought text and posts it to Telegram, which a shim
-  // port would do from below the server's egress gate — the orchestration ADR's decision 9, written for
+  // Not a maintenance script but a sink: it pages thought text and posts it to Telegram, which a port onto
+  // the SQL shim would have done from below the server's egress gate — the orchestration ADR's decision 9, written for
   // templates, is read to cover it. Its
-  // two read-only siblings, brain-backup and lint-sweep, are on the shim (SMD-2144, rescoped 2026-09-26).
+  // two read-only siblings, brain-backup and lint-sweep, went onto the shim (SMD-2144, rescoped 2026-09-26);
+  // both are db/ scripts now, db/backup.ts and db/lint-sweep.ts (SMD-3318).
   ["recipes/source-filtering/backfill-metadata.ts", POSTGREST(REST_CLIENT, "SMD-2021", 2)],
 ]);
 function checkPostgrestClients() {
@@ -6665,7 +7572,7 @@ function checkPostgrestClients() {
   if (twice.length !== 1 || twice[0] !== 1) fail(SELF, `check 24 reports lines ${twice.join(",")} for a hit beside a comment, not line 1 once (its own probe)`);
   const files = textFilesUnder(SCANNED_ROOTS).filter((f) => POSTGREST_CODE_FILE.test(f));
   if (files.length === 0) fail(SELF, "check 24 found no code file under the seven category directories and docs/ — the listing is broken, not the tree clean");
-  const MSG = "speaks PostgREST — a `rest/v1` path, a supabase-py client or postgrest-js reaches a brain only through Supabase's PostgREST, which Daemonic Brain's stack does not run (SETUP.md), so the script's live mode fails at its first request; the class decision is docs/vendored-disposition.md's \"PostgREST-speaking scripts\" (SMD-2126): an import emits ingestion-contract items for `bun db/ingest-records.ts --source items --items` (SMD-2136), a maintenance script reaches Postgres through compat/supabase-sql under bun (`SUPABASE_URL` a postgres:// string), or the file is listed in POSTGREST_EXCEPTIONS with its line count and the ticket that ports or retires it";
+  const MSG = "speaks PostgREST — a `rest/v1` path, a supabase-py client or postgrest-js reaches a brain only through Supabase's PostgREST, which Daemonic Brain's stack does not run (SETUP.md), so the script's live mode fails at its first request; the class decision is docs/vendored-disposition.md's \"PostgREST-speaking scripts\" (SMD-2126): an import emits ingestion-contract items for `bun db/ingest-records.ts --source items --items` (SMD-2136), a maintenance script becomes a client of the brain's REST core through rest-client/ (SMD-3216), naming any core operation it lacks, or the file is listed in POSTGREST_EXCEPTIONS with its line count and the ticket that ports or retires it";
   const seen = new Set<string>();
   for (const file of files) {
     const rel = relOf(file);
@@ -6709,7 +7616,8 @@ checkPostgrestClients();
 //     `fetch(` bare or on globalThis (a provider call is the core's);
 //   - the store's builder `db` named only in the root's import, where root.ts
 //     declares it, handed to the core (`createCore({ …, store: db })`), called
-//     for the agent registry (`agents().resolve(db(), …)`), as an object key,
+//     for the agent registry (`agents().resolve(db(), …)`, or its read of
+//     revocations, `agents().revoked(db(), …)`, SMD-4493), as an object key,
 //     or in root.ts by serveHere() as `void db().catch(() => {});` alone, its
 //     start-up build (SMD-2284) — an alias, `(db)()`, another caller (the
 //     root's other wiring too) or another `store:` is a hit;
@@ -6760,6 +7668,8 @@ const EDGE_ROLE: TransportRole = {
     // The worker mirrors' inputs and the codes their words cover (SMD-2287): types alone.
     ["./core/schemas.ts", new Set(["Input"])],
     ["./core/workers.ts", new Set(["ReleaseLeasesCode", "RetryFailedCode", "RunWorkerCode"])],
+    // The one plain-object guard, a leaf with no logic of the core's (SMD-4733).
+    ["./is-record.ts", new Set(["isRecord"])],
   ]),
   wiring: false,
   mustImport: "./telemetry.ts",
@@ -6804,12 +7714,14 @@ const REST_IMPORTS = new Map<string, "*" | ReadonlySet<string>>([
   ["../auth.ts", "*"], ["../tools.ts", "*"], ["../jobs.ts", "*"], ["../sse.ts", "*"], ["../version.ts", "*"],
   ["../agents.ts", new Set(["AgentOutcome"])],
   ["../core/index.ts", "*"],
-  ["../core/refusal.ts", new Set(["failure", "ok", "refusalValue", "Refusal", "RefusalCode"])],
+  ["../core/refusal.ts", new Set(["failure", "ok", "refusalValue", "Refusal", "RefusalCode", "RETRY_AFTER_SECONDS"])],
   // A bearer token's shape and the 503's wait (SMD-2382), and the token check's type (SMD-2286): authorization, as auth.ts is.
   ["../oauth-edge.ts", new Set(["JWT_SHAPE", "UNREACHABLE_RETRY_AFTER_SECONDS"])],
   ["../oauth-token.ts", new Set(["TokenCheck"])],
   ["./routes.ts", "*"], ["./openapi.ts", "*"],
   ["../telemetry.ts", "*"],
+  // The one plain-object guard, a leaf with no logic of the core's (SMD-4733).
+  ["../is-record.ts", new Set(["isRecord"])],
 ]);
 const REST_ROLE: TransportRole = { imports: REST_IMPORTS, wiring: false, mustImport: "../core/index.ts" };
 const TRANSPORT_FILES = new Map<string, TransportRole>([
@@ -6895,7 +7807,7 @@ function transportLeaksIn(text: string, role: TransportRole = PROBE_ROLE): { lin
     // serveHere's start-up build, the one form: its rejection is the first request's to report (review pass 2: any call in any wiring body passed).
     if (inBody("serveHere", m.index) && /\bvoid\s+$/.test(before) && /^\(\)\.catch\(\(\)\s*=>\s*\{\s*\}\);/.test(after)) continue;
     if (/\bcreateCore\(\s*\{[^{}]*\bstore\s*:\s*$/.test(before) && /^\s*[,}]/.test(after)) continue; // handed to the core, uncalled
-    if (/\bagents\(\)\s*\.\s*resolve\(\s*$/.test(before) && /^\s*\(\s*\)/.test(after)) continue; // the agent registry's lookup
+    if (/\bagents\(\)\s*\.\s*(?:resolve|revoked)\(\s*$/.test(before) && /^\s*\(\s*\)/.test(after)) continue; // the agent registry's lookup, and its read of revocations (SMD-4493)
     if (/[{,]\s*$/.test(before) && /^\s*:/.test(after)) continue; // an object key, not the builder
     if (/\bfunction\s+$/.test(before)) continue; // a second db(): said once, above
     hits.push({ line: lineAt(m.index), what: "the store's builder db named past the core" });
@@ -7001,6 +7913,8 @@ const TRANSPORT_PROBES: [string, boolean, TransportRole?][] = [
   ["let _store: Promise<ThoughtStore> | null = null;\nexport function db(): Promise<ThoughtStore> {\n  if (!_store) _store = createStore(env());\n  void _store.then((s) => s.jobSink(serving));\n  return _store;\n}\n", false, ROOT_ROLE],
   ["export function closeStore(): Promise<boolean> {\n  return _store ? _store.then(async (s) => { await s.close(); return true; }) : Promise.resolve(false);\n}\n", false, ROOT_ROLE],
   ["const identity = await agents().resolve(db(), principal);\n", false],
+  ["const gone = await agents().revoked(db(), keyHashes);\n", false],
+  ["const gone = await agents().revoke(db(), keyHashes);\n", true],
   ["const core = createCore({ env, store: db, door: SERVER_NAME });\n", false],
   ["const core = createCore({\n  env,\n  store: db,\n  door: SERVER_NAME,\n});\n", false],
   ['import {\n  createStore,\n  type ThoughtStore,\n} from "./store.ts";\n', false, ROOT_ROLE],
@@ -7111,7 +8025,7 @@ function capturePathsIn(text: string, rel: string): { calls: number[]; raw: numb
 
 /** [text, file name, calls, raw, declares] — the shapes in the tree, and the neighbours the rule must not reach. */
 const TRUST_PROBES: [string, string, number, number, boolean][] = [
-  // The function, by every client in the tree: supabase-js and the shim, a helper, supabase-py, a call over lines.
+  // The function, by every client the tree has had: supabase-js and the SQL shim (SMD-3216 retired it), a helper, supabase-py, a call over lines.
   ['await supabase.rpc("upsert_thought", { p_content: c, p_payload: { metadata, event: { trust: "ingested" } } });', "x.mjs", 1, 0, true],
   ['await supabase.rpc("upsert_thought", { p_content: c, p_payload: { metadata } });', "x.ts", 1, 0, false],
   ["const r = await callRpc('upsert_thought', { p_content: c, p_payload: {} });", "x.mjs", 1, 0, false],
@@ -7172,11 +8086,10 @@ const TRUST_EXCEPTIONS = new Map<string, CountedException>([
   ["recipes/perplexity-conversation-import/import-perplexity.py", { why: RAW_IMPORT("SMD-2148"), lines: 1 }],
   ["recipes/google-activity-import/import-google-activity.mjs", { why: RAW_IMPORT("SMD-2150"), lines: 1 }],
   ["recipes/email-history-import/pull-gmail.ts", { why: `${RAW_IMPORT("SMD-2021")}; the second line is the retry`, lines: 2 }],
-  ["recipes/entity-wiki/generate-wiki.mjs", { why: "a rerun rewrites an existing dossier's text with a raw PATCH, and a failed upsert_thought call (any error, not only a missing function) falls back to a raw insert: both stamped from the key's kind, so a regenerated dossier reads as the key's and not `agent`; only the first capture's call declares (SMD-2143 moves the script onto the shim, through update_thought and upsert_thought)", lines: 2 }],
+  ["recipes/entity-wiki/generate-wiki.mjs", { why: "a rerun rewrites an existing dossier's text with a raw PATCH, and a failed upsert_thought call (any error, not only a missing function) falls back to a raw insert: both stamped from the key's kind, so a regenerated dossier reads as the key's and not `agent`; only the first capture's call declares (SMD-2143 makes the script a REST-core client, through update_thought and upsert_thought)", lines: 2 }],
   ["recipes/wiki-synthesis/scripts/backfill-gmail-wikis.mjs", { why: RAW_FALLBACK, lines: 1 }],
   ["recipes/vercel-neon-telegram/src/lib/db.ts", { why: RAW_OWN_DATABASE, lines: 1 }],
-  ["recipes/schema-aware-routing/index.ts", { why: RAW_OWN_DATABASE, lines: 1 }],
-  ["integrations/test-writes.ts", { why: "the fixture check 10 counts: rows planted as an older write left them — test rows, not captures", lines: 1 }],
+  // integrations/test-writes.ts's planted rows left with the last writer it drove (SMD-3320 PR 3).
 ]);
 
 function checkCaptureTrust() {
@@ -7303,7 +8216,9 @@ function checkHealthcheckStarts() {
   if (typeof Bun === "undefined" || typeof Bun.YAML?.parse !== "function") return;
   for (const f of HEALTHCHECK_START_FILES) {
     if (!existsSync(join(ROOT, f))) continue;
-    for (const p of healthcheckStartProblems(Bun.YAML.parse(readFileSync(join(ROOT, f), "utf8")))) fail(f, `${p} — Docker's first probe waits its 5 s default otherwise, and every wait on the service with it (check 40, SMD-3194)`);
+    let doc: unknown;
+    try { doc = Bun.YAML.parse(readFileSync(join(ROOT, f), "utf8")); } catch (e) { fail(f, `does not parse, so check 40 cannot read its healthchecks: ${(e as Error).message}`); continue; }
+    for (const p of healthcheckStartProblems(doc)) fail(f, `${p} — Docker's first probe waits its 5 s default otherwise, and every wait on the service with it (check 40, SMD-3194)`);
   }
 }
 checkHealthcheckStarts();
@@ -7327,56 +8242,15 @@ checkHealthcheckStarts();
  * it names, a bare one every item; a CTE's name and a function no migration defines (unnest) pass. The rule is
  * stricter than 0A000 needs — a star whose columns never reach the result (`EXISTS (SELECT * …)`, a subquery's
  * under a named list) is read too, and so is a call Bun does not prepare (`.unsafe(text)` with no parameters):
- * name the columns anyway. Not seen: SQL built by concatenation or at run time (compat/supabase-sql's rpc, Bun's
+ * name the columns anyway. Not seen: SQL built by concatenation or at run time (Bun's
  * `${sql(name)}`), and a row value expanded through a subquery or a column (`(SELECT t FROM thoughts t).*`,
  * `(s.r).*`); a CTE's name passes anywhere in its string, not only in its own statement. Tests and benches are
- * not read: test-store-sql's control prepares `*` to show the failure, and a bench times `SELECT *` so every
- * column is computed.
+ * not read (test-store-sql's control prepares `*` to show the failure, and a bench times `SELECT *` so every column
+ * is computed), nor a file in a directory named as one (db/test-schema/, SMD-4732).
  */
 const STAR_READ_DIRS = ["server-portable", "mcp-server", "dashboard", "plugins", "db", "deploy"];
 type SchemaNames = { functions: ReadonlySet<string>; relations: ReadonlySet<string> };
-/** A character that can open a SQL comment (`--`, `/*`), literal (`'`, `$tag$`) or quoted name: sqlMasked copies the text between them whole. */
-const SQL_SPECIAL = /[-\/'"$]/g;
-/** `s` with each SQL comment, string literal (plain, E'…') and dollar-quoted body blanked — a literal left as `''` — in one left-to-right pass; quoted identifiers kept. Length and newlines kept. */
-function sqlMasked(s: string): string {
-  const blank = (x: string) => x.replace(/[^\n]/g, " ");
-  let out = "", i = 0;
-  while (i < s.length) {
-    const c = s[i], d = s[i + 1];
-    let stop = -1, literal = false;
-    if (c === "-" && d === "-") { const e = s.indexOf("\n", i); stop = e < 0 ? s.length : e; }
-    else if (c === "/" && d === "*") {
-      let depth = 0, j = i;
-      for (; j < s.length; j++) {
-        if (s[j] === "/" && s[j + 1] === "*") { depth++; j++; }
-        else if (s[j] === "*" && s[j + 1] === "/") { j++; if (--depth === 0) { j++; break; } }
-      }
-      stop = Math.min(j, s.length);
-    } else if (c === "'") {
-      const escapes = /[Ee]/.test(s[i - 1] ?? "") && !/[\w$]/.test(s[i - 2] ?? "");
-      let j = i + 1;
-      for (; j < s.length; j++) {
-        if (escapes && s[j] === "\\") { j++; continue; }
-        if (s[j] === "'") { if (s[j + 1] === "'") { j++; continue; } break; }
-      }
-      stop = Math.min(j + 1, s.length); literal = true;
-    } else if (c === '"') { const e = s.indexOf('"', i + 1); out += s.slice(i, e < 0 ? s.length : e + 1); i = e < 0 ? s.length : e + 1; continue; }
-    else if (c === "$" && !/[\w$]/.test(s[i - 1] ?? "")) {
-      const tag = /^\$(?:[A-Za-z_]\w*)?\$/.exec(s.slice(i, i + 64))?.[0];
-      if (tag) { const e = s.indexOf(tag, i + tag.length); stop = e < 0 ? s.length : e + tag.length; literal = true; }
-    }
-    if (stop < 0) {
-      // Up to the next character that can open a comment, literal or quote, in one copy.
-      SQL_SPECIAL.lastIndex = i + 1;
-      const next = SQL_SPECIAL.exec(s)?.index ?? s.length;
-      out += s.slice(i, next); i = next; continue;
-    }
-    const body = blank(s.slice(i, stop));
-    out += literal && body.length >= 2 ? "''" + body.slice(2) : body;
-    i = stop;
-  }
-  return out;
-}
+// The masking pass is db/plan-config.mjs's sqlMasked, which check 7's owned sets read too (SMD-3330).
 /** Every function, table and view the core's and the plugins' migrations create, by bare name, lowercased — read off the masked text, so a body's CREATE (a DO block's) or a `$tag$` in a comment changes nothing. */
 function schemaNamesIn(files: [string, string][]): SchemaNames {
   const functions = new Set<string>(), relations = new Set<string>();
@@ -7588,7 +8462,8 @@ function starReadFiles(): string[] | null {
     console.warn(`  (git ls-files failed — ${(e as Error).message.split("\n")[0]} — so check 41 is skipped)`);
     return null;
   }
-  return names.filter((n) => /\.(?:[cm]?[jt]s|[jt]sx)$/.test(n) && !/(?:^|\/)(?:test|bench)-[^/]*$/.test(n) && !n.includes("/node_modules/"))
+  // A test or bench by its name, or inside a directory so named: db/test-schema/'s parts and helpers (SMD-4732).
+  return names.filter((n) => /\.(?:[cm]?[jt]s|[jt]sx)$/.test(n) && !/(?:^|\/)(?:test|bench)-[^/]*(?:\/|$)/.test(n) && !n.includes("/node_modules/"))
     .filter((n) => existsSync(join(ROOT, n)) && statSync(join(ROOT, n)).isFile()).sort();
 }
 function checkStarReads() {
@@ -7698,7 +8573,8 @@ checkStarReads();
  * Without git the walk cannot list them, and the check is skipped with a word, as check 41 is.
  */
 /**
- * The files check 42 reads: every `test-*` or `smoke*` JavaScript or TypeScript file git tracks or would track,
+ * The files check 42 reads: every `test-*` or `smoke*` JavaScript or TypeScript file git tracks or would track, and
+ * every JavaScript or TypeScript file in a `test-*` directory (a suite's parts and helpers, SMD-4732),
  * declaration files and node_modules aside; null when git cannot list them.
  */
 function listenLoopbackFiles(): string[] | null {
@@ -7709,10 +8585,11 @@ function listenLoopbackFiles(): string[] | null {
     console.warn(`  (git ls-files failed — ${(e as Error).message.split("\n")[0]} — so check 42 is skipped)`);
     return null;
   }
-  return names.filter((n) => /(?:^|\/)(?:test-[^/]*|smoke[^/]*)\.(?:[cm]?[jt]s|[jt]sx)$/.test(n) && !n.endsWith(".d.ts") && !n.includes("/node_modules/"))
+  return names.filter((n) => /(?:^|\/)(?:(?:test-[^/]*|smoke[^/]*)|test-[^/]*\/(?:[^/]+\/)*[^/]+)\.(?:[cm]?[jt]s|[jt]sx)$/.test(n) && !n.endsWith(".d.ts") && !n.includes("/node_modules/"))
     .filter((n) => existsSync(join(ROOT, n)) && statSync(join(ROOT, n)).isFile()).sort();
 }
 const LISTEN_EVERY_ADDRESS: [file: string, fragment: string, why: string][] = [
+  ["db/test-coordinator.ts", 'Bun.serve({ port: 0, fetch: () => new Response("") })', "the port-taken row: it holds a port on every address, as the coordinator's relay listener binds in its container, so that listener finds it taken (SMD-3379 PR 3b-2)"],
   ["db/test-support.ts", "new Response(token)", "secondLoopback's probe: it stands for a server on every address, so a row can find an address that reaches one"],
   ["db/test-support.ts", 'OB1_LISTEN_HOST: "127.0.0.1", ...env', "serveChild's own default, which a case's env may override; each override is an object naming OB1_LISTEN_HOST, read here as a site of its own"],
   ["server-portable/test-rest.ts", "OB1_LISTEN_HOST: value", "[11b]'s refusing children: told a value that is no address, or none the host has, they exit before they serve"],
@@ -7721,6 +8598,9 @@ const LISTEN_EVERY_ADDRESS: [file: string, fragment: string, why: string][] = [
   ["server-portable/test-server.ts", 'OB1_LISTEN_HOST: "" }', "the MCP server's blank child: on every address on purpose, asked only at the second loopback address"],
   ["server-portable/test-support.ts", "Bun.serve({ port, hostname, fetch: () => new Response(null) })", "quietPort: a port is quiet only where both 127.0.0.1 and every address bind, so it binds each in turn and frees it (SMD-3296)"],
   ["db/test-connect.ts", "Bun.listen({ hostname: lan,", "the counted refusals' listener: on this machine's own non-loopback address, remote to the database rule and reachable, so a connection opened before the guard is seen"],
+  ["recipes/_shared/test-gmail.mjs", 'listen(0, "0.0.0.0", r)', "[3]'s control: on every address on purpose, so the probe that then finds the Gmail consent callback unreachable at this machine's own non-loopback address is shown able to reach a listener there (SMD-3406)"],
+  ["recipes/_shared/test-gmail.mjs", 'listen(squatPort, "::1"', "[3]'s squatter: another process's listener on [::1] alone, the one the Gmail consent callback must refuse to share a port with, since `localhost` may resolve there first (SMD-3406)"],
+  ["recipes/_shared/test-gmail.mjs", 'listen(0, "::1"', "[3]'s IPv6 probe: a listener on [::1] alone, bound and closed at once, to learn whether the host has an IPv6 loopback for the callback to hold (SMD-3406)"],
   ["server-portable/test-local-provider.ts", "SLOTS_CHANNEL, (k) =>", "a Postgres LISTEN on the background slots' channel (Bun's SQL listen, SMD-3379 PR 2c-1): a subscription on a database connection, no port bound"],
 ];
 
@@ -8421,15 +9301,28 @@ const PROXY_ROUTE_TABLE = "http:\n  routers:\n"
   + "  services:\n" + routeService("mcp", `http://${meshName("mcp")}.:8000`)
   + routeService("auth", "http://auth.ob1.internal.:3000")
   + routeService("app", "http://app.ob1.internal.:8000");
-/** compose.api-public.yaml's route table, byte for byte, as Bun.YAML reads the block. */
+/**
+ * The fetch of a run's input (SMD-5497): the REST core's RUN_INPUT_PATH, read from its text, so the tables that leave
+ * it out are held to the route it serves (SMD-5501) and move with it. Served inside the stack only (docs/brain-coordinator.md,
+ * row 16): the /api overlay's router and each of the edge's brains' routers leave it and everything under it out.
+ */
+const REST_APP_TS = readFileSync(join(ROOT, "server-portable", "rest", "app.ts"), "utf8");
+const RUN_INPUT_PATH = /^export const RUN_INPUT_PATH = "(\/[^"]+)";$/m.exec(REST_APP_TS)?.[1] ?? "";
+if (!RUN_INPUT_PATH) fail("server-portable/rest/app.ts", "holds no `export const RUN_INPUT_PATH = \"/…\";` line — the /api overlay's and the edge's tables are held to leave that path out (SMD-5497)");
+/** A run's id's header (SMD-5497): the REST core's RUN_HEADER, read from its text and written as the tables write a header, so the tables that delete it move with it (review pass 1). */
+const RUN_HEADER_NAME = (/^export const RUN_HEADER = "([a-z][a-z0-9-]*)";$/m.exec(REST_APP_TS)?.[1] ?? "").split("-").map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join("-");
+if (!RUN_HEADER_NAME) fail("server-portable/rest/app.ts", "holds no `export const RUN_HEADER = \"…\";` line in lower case — every public route to the REST core is held to delete that header (SMD-5497)");
+/** The part of a public router's rule that leaves the fetch of a run's input out, under /api (SMD-5497). */
+const NO_RUN_INPUT = ` && !(Path(\`/api${RUN_INPUT_PATH}\`) || PathPrefix(\`/api${RUN_INPUT_PATH}/\`))`;
+/** compose.api-public.yaml's route table, byte for byte, as Bun.YAML reads the block: /api less the fetch of a run's input, the forwarder slot and a run's id deleted. */
 const API_ROUTE_TABLE = "http:\n  routers:\n"
-  + routeRouter("api-public", "Path(`/api`) || PathPrefix(`/api/`)", 36, "api-no-forwarder, api-strip", "api")
-  + "  middlewares:\n    api-no-forwarder:\n      headers:\n        customRequestHeaders:\n          X-Brain-Forwarder: \"\"\n    api-strip:\n      stripPrefix:\n        prefixes: [\"/api\"]\n"
+  + routeRouter("api-public", `(Path(\`/api\`) || PathPrefix(\`/api/\`))${NO_RUN_INPUT}`, 36, "api-no-forwarder, api-strip", "api")
+  + `  middlewares:\n    api-no-forwarder:\n      headers:\n        customRequestHeaders:\n          X-Brain-Forwarder: ""\n          ${RUN_HEADER_NAME}: ""\n    api-strip:\n      stripPrefix:\n        prefixes: ["/api"]\n`
   + "  services:\n" + routeService("api", `http://${meshName("api")}.:8000`);
-/** compose.hooks-public.yaml's route table (SMD-2310), byte for byte, as Bun.YAML reads the block: /hooks/ to the REST core, path kept. */
+/** compose.hooks-public.yaml's route table (SMD-2310), byte for byte, as Bun.YAML reads the block: /hooks/ to the REST core, path kept (so it never reaches the fetch of a run's input), the forwarder slot and a run's id deleted (SMD-5497). */
 const HOOKS_ROUTE_TABLE = "http:\n  routers:\n"
   + routeRouter("hooks-public", "PathPrefix(`/hooks/`)", 36, "hooks-no-forwarder", "hooks")
-  + "  middlewares:\n    hooks-no-forwarder:\n      headers:\n        customRequestHeaders:\n          X-Brain-Forwarder: \"\"\n"
+  + `  middlewares:\n    hooks-no-forwarder:\n      headers:\n        customRequestHeaders:\n          X-Brain-Forwarder: ""\n          ${RUN_HEADER_NAME}: ""\n`
   + "  services:\n" + routeService("hooks", `http://${meshName("api")}.:8000`);
 /** compose.grafana-public.yaml's route table (SMD-1849 PR 3a), byte for byte, as Bun.YAML reads the block: /grafana to the observability profile's Grafana, path kept; its 502 — the profile off, the container stopped or starting — a bare 404. */
 const GRAFANA_ROUTE_TABLE = "http:\n  routers:\n"
@@ -8485,6 +9378,7 @@ const FORWARDER_SERVICE = {
   cap_drop: ["ALL"],
   security_opt: ["no-new-privileges:true"],
   command: ["bun", "/forwarder.ts"],
+  environment: { BUN_OPTIONS: "--no-install" },
   init: true,
   configs: [{ source: "forwarder", target: "/forwarder.ts" }],
   ports: ["${SERVER_BIND:-127.0.0.1}:${SERVER_PORT:-8000}:8000"],
@@ -8983,6 +9877,11 @@ const ROUTE_TABLE_PROBES: [string, string, string, string][] = [
   ["compose.host-ports.yaml naming the project behind a percent-escaped !%21binary key (measured, pass 7)", "compose.host-ports.yaml", "\nservices:\n", "\n!%21binary bmFtZQ==: open-brain-canary\n\nservices:\n"],
   ["compose.api-public.yaml defining a second config, which a later overlay could mount", "compose.api-public.yaml", "\nconfigs:\n  proxy-api-route:\n", "\nconfigs:\n  extra-routes:\n    content: \"http: {}\"\n  proxy-api-route:\n"],
   ["compose.api-public.yaml's config made external beside its content", "compose.api-public.yaml", "    content: *api-route\n", "    content: *api-route\n    external: true\n"],
+  // A run's id and the fetch of a run's input are inside the stack only (SMD-5497).
+  ["compose.api-public.yaml's table not deleting X-Brain-Run", "compose.api-public.yaml", "            X-Brain-Run: \"\"\n      api-strip:\n", "      api-strip:\n"],
+  ["compose.api-public.yaml's router serving the fetch of a run's input", "compose.api-public.yaml", "        rule: \"(Path(`/api`) || PathPrefix(`/api/`)) && !(Path(`/api/v1/run-input`) || PathPrefix(`/api/v1/run-input/`))\"\n", "        rule: \"Path(`/api`) || PathPrefix(`/api/`)\"\n"],
+  ["compose.hooks-public.yaml's table not deleting X-Brain-Run", "compose.hooks-public.yaml", "            X-Brain-Run: \"\"\n    services:\n", "    services:\n"],
+  ["compose.hooks-public.yaml stripping /hooks, so /hooks/v1/run-input reaches the fetch of a run's input", "compose.hooks-public.yaml", "        middlewares: [hooks-no-forwarder]\n        service: hooks\n    middlewares:\n", "        middlewares: [hooks-no-forwarder, hooks-strip]\n        service: hooks\n    middlewares:\n      hooks-strip:\n        stripPrefix:\n          prefixes: [\"/hooks\"]\n"],
   ["compose.host-ports.yaml including a file this check does not read", "compose.host-ports.yaml", "\nservices:\n", "\ninclude: [debug/extra.yaml]\n\nservices:\n"],
   ["compose.host-ports.yaml putting the mesh on another project's network (pass 3)", "compose.host-ports.yaml", "\nnetworks:\n  postgres-port: {}\n", "\nnetworks:\n  postgres-port: {}\n  mesh:\n    name: someone-elses_mesh\n    external: true\n"],
   // Another service taking the proxy's traffic (SMD-2685; SMD-2658's review pass 3 ran each live).
@@ -9092,7 +9991,13 @@ checkRouteTables();
 //   backend  the row naming a router's first path names, in backticks, the
 //       service compose runs behind it (its URL's first label: `mcp`, `auth`,
 //       `app`, `api`, `lgtm`), or says 404 for a router to noop@internal; an
-//       overlay's router's row names the overlay's file too.
+//       overlay's router's row names the overlay's file too;
+//   left out  a path a rule leaves out with one trailing ` && !(…)` (SMD-5497)
+//       has a row that says 404, names the overlay's file, and does not name
+//       the backend the router sends the rest to; a rule that negates any
+//       other way, or whose part before the negation is not one group and
+//       holds `||` (Traefik's `&&` binds tighter), is one this cannot read,
+//       and fails.
 // What each row says beyond that — a path kept or stripped, a 502 — is prose
 // this check does not read.
 type PathRow = { paths: string[]; answer: string };
@@ -9113,6 +10018,28 @@ function readmePathRows(readme: string): PathRow[] | string {
 }
 /** A router's paths, as its rule names them: each `Path(…)` and `PathPrefix(…)` literal, a trailing slash dropped, once each. */
 const rulePaths = (rule: string) => [...new Set([...rule.matchAll(/Path(?:Prefix)?\(`([^`]+)`\)/g)].map((m) => m[1].length > 1 ? m[1].replace(/\/$/, "") : m[1]))];
+/** Whether a rule's text is one parenthesised group: its first `(` closes at its last character. */
+const oneGroup = (s: string) => {
+  if (!s.startsWith("(") || !s.endsWith(")")) return false;
+  let depth = 0;
+  for (let i = 0; i < s.length; i++) {
+    depth += s[i] === "(" ? 1 : s[i] === ")" ? -1 : 0;
+    if (depth === 0 && i < s.length - 1) return false;
+  }
+  return depth === 0;
+};
+/**
+ * A router's rule as the paths it routes and the paths it leaves out (SMD-5497): `A` routes A's paths, and `A && !(B)`, B
+ * a group closing the rule with no `!` in A or B, and A one group or holding no `||`, leaves out B's. Any other use of `!`
+ * is a rule this cannot read (`unread`): `(A && !(B)) || C` is never filed as leaving C out (review pass 1), nor
+ * `X || Y && !(B)`, which Traefik reads as `X || (Y && !(B))`, as leaving B out of X (review pass 2).
+ */
+const ruleParts = (rule: string): { paths: string[]; out: string[]; unread?: string } => {
+  if (!rule.includes("!")) return { paths: rulePaths(rule), out: [] };
+  const m = /^(.+) && !\(((?:[^()!]|\([^()!]*\))*)\)$/.exec(rule);
+  if (!m || m[1].includes("!") || (m[1].includes("||") && !oneGroup(m[1]))) return { paths: [], out: [], unread: `its rule ${JSON.stringify(rule)} negates other than as one trailing \` && !(…)\` after one group` };
+  return { paths: rulePaths(m[1]), out: rulePaths(m[2]) };
+};
 /** Where deploy/README.md's path table and the route tables disagree, one line each (empty when they agree). */
 function pathTableProblems(readme: string, tables: readonly (readonly [file: string, table: string])[]): string[] {
   const rows = readmePathRows(readme);
@@ -9122,15 +10049,24 @@ function pathTableProblems(readme: string, tables: readonly (readonly [file: str
   for (const [file, table] of tables) {
     const http = (Bun.YAML.parse(table) as { http: { routers: Record<string, { rule: string; service: string }>; services?: Record<string, { loadBalancer: { servers: { url: string }[] } }> } }).http;
     for (const [name, router] of Object.entries(http.routers)) {
-      const paths = rulePaths(router.rule);
+      const { paths, out: leftOut, unread } = ruleParts(router.rule);
+      if (unread) out.push(`cannot read ${file}'s router ${name}: ${unread}`);
       for (const p of paths) {
         routed.add(p);
         if (!rows.some((r) => r.paths.includes(p))) out.push(`names no row for \`${p}\`, which ${file}'s router ${name} routes`);
       }
-      const row = rows.find((r) => r.paths.includes(paths[0]));
-      if (!row) continue;
       const url = http.services?.[router.service]?.loadBalancer.servers[0]?.url;
       const backend = router.service === "noop@internal" ? null : url ? new URL(url).hostname.split(".")[0] : undefined;
+      // A path the router leaves out (SMD-5497) is answered by no backend of its: its row says 404, names the file, and
+      // names not the backend the router sends the rest to (review pass 1: a row naming `api` passed).
+      for (const p of leftOut) {
+        routed.add(p);
+        const row = rows.find((r) => r.paths.includes(p));
+        if (!row) out.push(`names no row for \`${p}\`, which ${file}'s router ${name} leaves out`);
+        else if (!/\b404\b/.test(row.answer) || (file !== "compose.yaml" && !row.answer.includes(`\`${file}\``)) || (backend && row.answer.includes(`\`${backend}\``))) out.push(`\`${p}\`'s row does not say 404${file === "compose.yaml" ? "" : ` and name \`${file}\``} alone, whose router ${name} leaves it out`);
+      }
+      const row = rows.find((r) => r.paths.includes(paths[0]));
+      if (!row) continue;
       if (backend === undefined) out.push(`cannot read the backend of ${file}'s router ${name} (service ${router.service})`);
       else if (backend === null ? !/\b404\b/.test(row.answer) : !row.answer.includes(`\`${backend}\``)) out.push(`\`${paths[0]}\`'s row ${backend === null ? "does not say 404" : `does not name \`${backend}\``}, where ${file}'s router ${name} sends it ${backend === null ? "to noop@internal" : `to ${backend}`}`);
       if (file !== "compose.yaml" && !row.answer.includes(`\`${file}\``)) out.push(`\`${paths[0]}\`'s row does not name \`${file}\`, whose router ${name} serves it`);
@@ -9147,6 +10083,9 @@ const PATH_TABLE_PROBES: [string, string, string, string][] = [
   ["an overlay's row not naming its file", "With `compose.hooks-public.yaml` named", "With the hooks overlay named", "does not name `compose.hooks-public.yaml`"],
   ["a noop@internal router's row not saying 404", "| `/register`, `/authorize`, `/token` | the proxy's bodiless 404:", "| `/register`, `/authorize`, `/token` | the proxy, refused:", "`/register`'s row does not say 404"],
   ["the table's header renamed", "| Path | Answered by |", "| Route | Answered by |", 'has no "| Path | Answered by |" table'],
+  ["a left-out path's row dropped", "| `/api/v1/run-input` and everything under it |", "| the fetch of a run's input |", "names no row for `/api/v1/run-input`"],
+  ["a left-out path's row not saying 404", "| `/api/v1/run-input` and everything under it | the proxy's bodiless 404", "| `/api/v1/run-input` and everything under it | refused", "`/api/v1/run-input`'s row does not say 404"],
+  ["a left-out path's row naming the backend its router serves the rest to (review pass 1)", "| `/api/v1/run-input` and everything under it | the proxy's bodiless 404", "| `/api/v1/run-input` and everything under it | `api`, the REST core; otherwise the proxy's 404", "`/api/v1/run-input`'s row does not say 404"],
 ];
 function checkPathTable() {
   const rel = "deploy/README.md";
@@ -9157,11 +10096,191 @@ function checkPathTable() {
     if (readme.split(from).length !== 2) { fail(SELF, `check 28b's probe "${what}" finds its anchor ${readme.split(from).length - 1} times in ${rel}, not once — re-anchor it`); continue; }
     if (!pathTableProblems(readme.replace(from, to), tables).some((p) => p.includes(want))) fail(SELF, `check 28b no longer catches ${what} (its own probe, which expects "${want}")`);
   }
+  // ruleParts reads a trailing negation after a `||` only when the `||` is inside one group: Traefik's `&&` binds
+  // tighter than `||` (review pass 2).
+  const ungrouped = ruleParts("Path(`/a`) || PathPrefix(`/a/`) && !(Path(`/a/x`) || PathPrefix(`/a/x/`))");
+  const grouped = ruleParts("(Path(`/a`) || PathPrefix(`/a/`)) && !(Path(`/a/x`) || PathPrefix(`/a/x/`))");
+  if (!ungrouped.unread || grouped.unread || grouped.out.join() !== "/a/x" || grouped.paths.join() !== "/a") fail(SELF, "check 28b's ruleParts no longer refuses `A || B && !(C)` while reading `(A || B) && !(C)` (its own probe)");
   // A router the README has never heard of, added to compose.yaml's table.
   const added = tables.map(([file, table]) => [file, file === "compose.yaml" ? table.replace("  routers:\n", `  routers:\n${routeRouter("probe", "PathPrefix(\`/probe/\`)", 30, "", "mcp")}`) : table] as const);
   if (!pathTableProblems(readme, added).some((p) => p.includes("`/probe`"))) fail(SELF, "check 28b no longer catches a router added to compose.yaml's table with no row (its own probe)");
 }
 checkPathTable();
+
+// ── 28c: every public route to the REST core keeps a run inside the stack (SMD-5497) ──
+//
+// Check 28 holds each route table and the proxy byte for byte, so an edit to
+// one is an edit to its held copy here, read in review. This holds what such
+// an edit, or a new overlay, must keep and a reviewer might not know to look
+// for (review passes 1-5): a route to the REST core is one of two shapes, and
+// the Traefik traps that open one from elsewhere are refused. It judges the
+// held tables, as the proxy reads them: one namespace, with each entrypoint's
+// own middlewares in front of every router.
+//   shapes  every router that may reach the REST core is one of two shapes,
+//       character for character. A router may reach it unless its service is
+//       noop@internal or a loadBalancer its own table defines under a plain
+//       name (no `@`, which names another file's) whose servers each dial a
+//       backend OTHER_BACKENDS lists, so a backend nobody listed is held as the
+//       REST core. The two:
+//       stripped  rule
+//           (Path(`/P`) || PathPrefix(`/P/`)) && !(Path(`/P/v1/run-input`) || PathPrefix(`/P/v1/run-input/`))
+//           with P lower-case letters, and middlewares [H, S] in that order,
+//           S a stripPrefix of ["/P"] alone;
+//       kept  rule PathPrefix(`/Q/`), Q lower-case letters and digits but not
+//           the fetch's first segment (v1), and middlewares [H];
+//       H in both a headers middleware whose customRequestHeaders delete
+//       X-Brain-Forwarder and a run's id and set nothing else; the middlewares
+//       and the service named in the router's own table, under names of
+//       lower-case letters, digits and hyphens (Traefik splits a list on `,`).
+//       To admit another shape, change apiRouteProblems on purpose;
+//   namespace  no router, middleware or service name is defined twice across
+//       the tables, where Traefik would keep one of the two;
+//   entrypoint  each middleware an entrypoint puts in front of every router
+//       (PROXY_SERVICE's TRAEFIK_ENTRYPOINTS_*_HTTP_MIDDLEWARES, the key read in
+//       any case, each `<name>@file`) is defined once, as a headers middleware
+//       with request headers alone, setting neither X-Brain-Forwarder nor a
+//       run's id to anything but "";
+//   requests  no middleware sends a request of its own, which would carry the
+//       client's headers from any router: no forwardAuth, and no errors
+//       middleware answered by anything but noop@internal. A middleware kind
+//       a later Traefik adds that sends one is not known here.
+// The proxy's own settings (a command, path sanitizing, another provider) are
+// check 28's PROXY_SERVICE, held whole; both shapes rely on its path
+// sanitizing, which is on. The edge's table is check 36's, held byte for byte
+// to the same two constants.
+/** The REST core as a route table's service dials it, and the backends that are not it, each by rooted mesh name and port. */
+const API_BACKEND = `http://${meshName("api")}.:8000`;
+const OTHER_BACKENDS = new Set([`http://${meshName("mcp")}.:8000`, "http://auth.ob1.internal.:3000", "http://app.ob1.internal.:8000", "http://lgtm.ob1.internal.:3000"]);
+/** A name 28c admits in a route to the REST core: lower-case letters, digits and hyphens, so no `@` and no `,`. */
+const ROUTE_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const RUN_ROW = "a run's id and the fetch of a run's input are inside the stack only (docs/brain-coordinator.md, row 16 of its decisions)";
+/** Where one route table's routers that may reach the REST core are neither held shape, one line each, led by `shapes: `. */
+function apiRouteProblems(file: string, table: string): string[] {
+  const out: string[] = [];
+  const http = (Bun.YAML.parse(table) as { http?: unknown } | null)?.http;
+  const section = (k: string) => (isMapping(http) && isMapping(http[k]) ? http[k] : {}) as Mapping;
+  const [routers, middlewares, services] = [section("routers"), section("middlewares"), section("services")];
+  /** The server URLs of a service its own table defines as a loadBalancer; null for anything else. */
+  const urls = (svc: string): string[] | null => {
+    const s = Object.hasOwn(services, svc) ? services[svc] : undefined;
+    const servers = isMapping(s) && isMapping(s.loadBalancer) && Array.isArray(s.loadBalancer.servers) ? s.loadBalancer.servers : null;
+    return servers ? servers.map((x) => (isMapping(x) && typeof x.url === "string" ? x.url : "")) : null;
+  };
+  const H = canonJson({ headers: { customRequestHeaders: { "X-Brain-Forwarder": "", [RUN_HEADER_NAME]: "" } } });
+  for (const [name, router] of Object.entries(routers)) {
+    const service = isMapping(router) ? router.service : undefined;
+    const u = typeof service === "string" ? urls(service) : null;
+    // A name holding `@` is another provider's or file's whatever its own table defines under it (Traefik reads `api@file`
+    // as the /api overlay's `api`), so only a plain name's own servers exempt a router (review pass 5).
+    if (service === "noop@internal" || (typeof service === "string" && ROUTE_NAME.test(service) && u !== null && u.length > 0 && u.every((x) => OTHER_BACKENDS.has(x)))) continue;
+    const r = isMapping(router) ? router : {};
+    const mws = Array.isArray(r.middlewares) ? r.middlewares : null;
+    const named = mws !== null && mws.every((m) => typeof m === "string" && ROUTE_NAME.test(m) && Object.hasOwn(middlewares, m)) && typeof service === "string" && ROUTE_NAME.test(service) && u !== null && u.length > 0;
+    const rule = String(r.rule);
+    const p = /^\(Path\(`(\/[a-z]+)`\) \|\| /.exec(rule)?.[1];
+    const isStripped = named && p !== undefined && rule === `(Path(\`${p}\`) || PathPrefix(\`${p}/\`)) && !(Path(\`${p}${RUN_INPUT_PATH}\`) || PathPrefix(\`${p}${RUN_INPUT_PATH}/\`))`
+      && mws!.length === 2 && canonJson(middlewares[mws![0] as string]) === H && canonJson(middlewares[mws![1] as string]) === canonJson({ stripPrefix: { prefixes: [p] } });
+    const kept = /^PathPrefix\(`\/([a-z0-9]+)\/`\)$/.exec(rule);
+    const isKept = named && kept !== null && kept[1] !== RUN_INPUT_PATH.split("/")[1] && mws!.length === 1 && canonJson(middlewares[mws![0] as string]) === H;
+    if (!isStripped && !isKept) out.push(`shapes: ${file}'s router ${name} may reach the REST core (its service is not noop@internal, nor dials only backends OTHER_BACKENDS lists) and is neither held shape: stripped, \`(Path(\`/P\`) || PathPrefix(\`/P/\`)) && !(Path(\`/P${RUN_INPUT_PATH}\`) || PathPrefix(\`/P${RUN_INPUT_PATH}/\`))\` behind [H, a stripPrefix of /P]; or kept, \`PathPrefix(\`/Q/\`)\` behind [H], Q not \`${RUN_INPUT_PATH.split("/")[1]}\`; H deleting X-Brain-Forwarder and ${RUN_HEADER_NAME} alone, every name its own table's. A backend that is not the REST core goes in OTHER_BACKENDS; another shape is admitted in apiRouteProblems, on purpose`);
+  }
+  return out;
+}
+/** Where the tables read together, as Traefik reads them, could let a run in: a name defined twice, an entrypoint's middleware, a middleware sending a request of its own. */
+function routeNamespaceProblems(tables: readonly (readonly [file: string, table: string])[], environment: Record<string, string>): string[] {
+  const out: string[] = [];
+  const defined = new Map<string, { file: string; value: unknown }[]>();
+  for (const [file, table] of tables) {
+    const http = (Bun.YAML.parse(table) as { http?: unknown } | null)?.http;
+    for (const kind of ["routers", "middlewares", "services"]) {
+      const section = isMapping(http) && isMapping(http[kind]) ? http[kind] as Mapping : {};
+      for (const [name, value] of Object.entries(section)) defined.set(`${kind}.${name}`, [...(defined.get(`${kind}.${name}`) ?? []), { file, value }]);
+    }
+  }
+  for (const [key, at] of defined) {
+    if (at.length > 1) out.push(`namespace: ${key} is defined in ${at.map((a) => a.file).join(" and ")}, where Traefik keeps one of them; rename one`);
+    const m = at[0].value;
+    if (key.startsWith("middlewares.") && isMapping(m) && ("forwardAuth" in m || (isMapping(m.errors) && m.errors.service !== "noop@internal"))) out.push(`requests: ${at[0].file}'s ${key} sends a request of its own (a forwardAuth, or errors answered by a service), which carries the client's headers to that service from any router`);
+  }
+  for (const [k, v] of Object.entries(environment)) {
+    if (!/^TRAEFIK_ENTRYPOINTS_[A-Z0-9]+_HTTP_MIDDLEWARES$/.test(k.toUpperCase())) continue;
+    for (const ref of v.split(",").map((s) => s.trim())) {
+      const name = ref.endsWith("@file") ? ref.slice(0, -"@file".length) : "";
+      const at = defined.get(`middlewares.${name}`) ?? [];
+      const m = at[0]?.value;
+      const set = isMapping(m) && isMapping(m.headers) && isMapping(m.headers.customRequestHeaders) ? Object.entries(m.headers.customRequestHeaders).map(([h, val]) => [h.toLowerCase(), val] as const) : null;
+      const guarded = ["x-brain-forwarder", RUN_HEADER_NAME.toLowerCase()];
+      if (!name || at.length !== 1 || keysOf(m) !== "headers" || keysOf((m as Mapping).headers) !== "customRequestHeaders" || !set || set.some(([h, val]) => guarded.includes(h) && val !== "")) out.push(`entrypoint: ${k} puts ${ref} in front of every router; keep it one headers middleware of the tables, with request headers alone, setting neither X-Brain-Forwarder nor ${RUN_HEADER_NAME} but to ""`);
+    }
+  }
+  return out;
+}
+/** The keys of a value that is a mapping, joined sorted; "" for anything else. */
+const keysOf = (v: unknown) => isMapping(v) ? Object.keys(v).sort().join() : "";
+/** [what, the table it starts from, [the text replaced there (once), its replacement]…] — each a drift 28c's shapes rule must catch in one table. */
+const API_ROUTE_PROBES: [string, string, [string, string][]][] = [
+  ["/api's table not deleting a run's id", API_ROUTE_TABLE, [[`          ${RUN_HEADER_NAME}: ""\n`, ""]]],
+  ["/hooks' table not deleting the forwarder's header", HOOKS_ROUTE_TABLE, [['          X-Brain-Forwarder: ""\n', ""]]],
+  ["/api's router serving the fetch", API_ROUTE_TABLE, [[NO_RUN_INPUT, ""]]],
+  ["/api's router leaving out the path but not what is under it", API_ROUTE_TABLE, [[` || PathPrefix(\`/api${RUN_INPUT_PATH}/\`))`, ")"]]],
+  ["/api's rule without its group, which Traefik reads as `Path || (PathPrefix && !(…))`", API_ROUTE_TABLE, [["rule: \"(Path(`/api`) || PathPrefix(`/api/`)) && !(", "rule: \"Path(`/api`) || PathPrefix(`/api/`) && !("]]],
+  ["/api stripping by a regular expression", API_ROUTE_TABLE, [['      stripPrefix:\n        prefixes: ["/api"]\n', '      stripPrefixRegex:\n        regex: ["^/api"]\n']]],
+  ["/hooks' router stripping /hooks", HOOKS_ROUTE_TABLE, [["      middlewares: [hooks-no-forwarder]\n", "      middlewares: [hooks-no-forwarder, hooks-strip]\n"], ["  middlewares:\n", '  middlewares:\n    hooks-strip:\n      stripPrefix:\n        prefixes: ["/hooks"]\n']]],
+  ["a router to the REST core at /v1, its path kept", HOOKS_ROUTE_TABLE, [["PathPrefix(`/hooks/`)", "PathPrefix(`/v1/`)"]]],
+  ["a router to the REST core by a regular expression", HOOKS_ROUTE_TABLE, [["PathPrefix(`/hooks/`)", "PathRegexp(`^/v1/`)"]]],
+  ["a router whose service dials a backend nobody listed, held as the REST core", GRAFANA_ROUTE_TABLE, [['url: "http://lgtm.ob1.internal.:3000"', 'url: "http://api:8000"']]],
+  ["a router naming a service from another file", GRAFANA_ROUTE_TABLE, [["      service: grafana\n", "      service: api@file\n"]]],
+  ["a router naming a middleware from another file", HOOKS_ROUTE_TABLE, [["middlewares: [hooks-no-forwarder]", "middlewares: [hooks-no-forwarder@file]"]]],
+  ["a middleware named with a comma, which Traefik may split into two", HOOKS_ROUTE_TABLE, [["middlewares: [hooks-no-forwarder]", 'middlewares: ["hooks-no-forwarder,hooks-strip"]'], ["    hooks-no-forwarder:\n", '    "hooks-no-forwarder,hooks-strip":\n']]],
+  ["a router's middlewares written as one string", HOOKS_ROUTE_TABLE, [["middlewares: [hooks-no-forwarder]", 'middlewares: "hooks-no-forwarder"']]],
+  ["a router naming `api@file`, which Traefik reads as /api's service, over a decoy of that name in its own table", GRAFANA_ROUTE_TABLE, [["      service: grafana\n", "      service: api@file\n"], ["    grafana:\n      loadBalancer:", '    "api@file":\n      loadBalancer:']]],
+];
+/** [what, the file in ROUTE_FILES whose table it edits, [the text replaced there (once), its replacement]…, the rule it must raise] — each a drift 28c must catch across the tables. */
+const ROUTE_NAMESPACE_PROBES: [string, string, [string, string][], string][] = [
+  ["/api's table defining /hooks' headers middleware again, as a strip", "compose.api-public.yaml", [["  middlewares:\n", `  middlewares:\n    hooks-no-forwarder:\n      stripPrefix:\n        prefixes: ["/hooks"]\n`]], "namespace"],
+  ["the web entrypoint's middleware made a stripPrefix, in front of every router", "compose.yaml", [['    strip-listener:\n      headers:\n        customRequestHeaders:\n          X-OB1-Listener: ""\n', '    strip-listener:\n      stripPrefix:\n        prefixes: ["/hooks"]\n']], "entrypoint"],
+  ["the web entrypoint's middleware setting response headers beside its request headers", "compose.yaml", [['          X-OB1-Listener: ""\n  services:', '          X-OB1-Listener: ""\n        customResponseHeaders:\n          X-Other: ""\n  services:']], "entrypoint"],
+  ["the web entrypoint's middleware setting a run's id", "compose.yaml", [['          X-OB1-Listener: ""\n  services:', `          X-OB1-Listener: ""\n          ${RUN_HEADER_NAME}: "x"\n  services:`]], "entrypoint"],
+  ["a forwardAuth middleware in a table whose router is not to the REST core", "compose.grafana-public.yaml", [["  middlewares:\n", `  middlewares:\n    check:\n      forwardAuth:\n        address: "${API_BACKEND}${RUN_INPUT_PATH}"\n`]], "requests"],
+  ["an errors middleware answered by a service", "compose.grafana-public.yaml", [["        service: noop@internal\n", "        service: grafana\n"]], "requests"],
+];
+function checkApiRoutes() {
+  const tables = ROUTE_FILES.map(([file, , , , , table]) => [file, table] as const);
+  for (const [file, table] of tables) for (const p of apiRouteProblems(file, table)) fail(`deploy/${file}`, `${p} — ${RUN_ROW} (check 28c, SMD-5497)`);
+  for (const p of routeNamespaceProblems(tables, PROXY_SERVICE.environment)) fail("deploy/compose.yaml", `${p} — ${RUN_ROW} (check 28c, SMD-5497)`);
+  const edited = (table: string, what: string, edits: [string, string][]) => {
+    let text = table;
+    for (const [from, to] of edits) {
+      if (text.split(from).length !== 2) { fail(SELF, `check 28c's probe "${what}" finds its anchor ${text.split(from).length - 1} times, not once — re-anchor it`); return null; }
+      text = text.replace(from, to);
+    }
+    return text;
+  };
+  const judged = (what: string, want: string, run: () => string[]) => {
+    let got: string[];
+    try { got = run(); } catch (e) { got = [`threw: ${(e as Error).message}`]; }
+    if (!got.some((p) => p.startsWith(`${want}: `))) fail(SELF, `check 28c no longer catches ${what} by its "${want}" rule (its own probe; it raised ${got.length ? got.join(" | ") : "nothing"})`);
+  };
+  for (const [what, table, edits] of API_ROUTE_PROBES) {
+    const text = edited(table, what, edits);
+    if (text !== null) judged(what, "shapes", () => apiRouteProblems("probe", text));
+  }
+  const swapped = (file: string, text: string) => tables.map(([f, tb]) => [f, f === file ? text : tb] as const);
+  for (const [what, file, edits, want] of ROUTE_NAMESPACE_PROBES) {
+    const at = tables.find(([f]) => f === file);
+    if (!at) { fail(SELF, `check 28c's probe "${what}" names ${file}, which ROUTE_FILES does not list`); continue; }
+    const text = edited(at[1], what, edits);
+    if (text !== null) judged(what, want, () => routeNamespaceProblems(swapped(file, text), PROXY_SERVICE.environment));
+  }
+  judged("an entrypoint's middlewares under a lower-case key, read as Traefik reads it", "entrypoint", () => routeNamespaceProblems(tables, { ...PROXY_SERVICE.environment, TRAEFIK_ENTRYPOINTS_WEB_HTTP_middlewares: "api-strip@file" }));
+  // What 28c must admit: an entrypoint deleting a run's id, a router not to the REST core with settings of its own
+  // (a rate limit, response headers, a health check).
+  const deleting = PROXY_ROUTE_TABLE.replace('          X-OB1-Listener: ""\n  services:', `          X-OB1-Listener: ""\n          ${RUN_HEADER_NAME}: ""\n  services:`);
+  if (deleting === PROXY_ROUTE_TABLE || routeNamespaceProblems(swapped("compose.yaml", deleting), PROXY_SERVICE.environment).length) fail(SELF, "check 28c refuses an entrypoint middleware that deletes a run's id, which it admits (its own control)");
+  const busy = GRAFANA_ROUTE_TABLE.replace("middlewares: [grafana-absent]", "middlewares: [grafana-absent, hsts, slow]").replace("  middlewares:\n", '  middlewares:\n    hsts:\n      headers:\n        customResponseHeaders:\n          Strict-Transport-Security: "max-age=31536000"\n    slow:\n      rateLimit:\n        average: 10\n').replace("      loadBalancer:\n", "      loadBalancer:\n        healthCheck:\n          path: /api/health\n");
+  if (busy === GRAFANA_ROUTE_TABLE || apiRouteProblems("control", busy).length || routeNamespaceProblems(swapped("compose.grafana-public.yaml", busy), PROXY_SERVICE.environment).length) fail(SELF, "check 28c refuses a router not to the REST core with response headers, a rate limit and a health check, which it admits (its own control)");
+}
+checkApiRoutes();
 
 // ── 29. Every service's log is bounded (SMD-1849) ───────────────────────────
 //
@@ -9270,15 +10389,15 @@ checkHostIpTemplates();
 
 // ── Check 31: a plugin's code stays in its schema, its role and the SDK (SMD-2310) ──
 //
-// A plugin runs in the brain's servers. Its SQL runs on a connection logged
-// in as its own login role, ob1_plugins_<name> (SMD-2756), then under SET
-// LOCAL ROLE to its own role with its schema first on the path
-// (db/migrate.ts, store-sql.ts's pluginTx), and Postgres refuses both roles
-// the core's tables and every other plugin's: that is the boundary. This check is
-// the accident guard in front of it — code that would read like an attempt
-// to leave it fails a push, so it is seen in review — not a sandbox: a
-// plugin's TypeScript runs in the server's process, and curation is what
-// holds hostile code (plugins/README.md). It reads:
+// A plugin runs in the brain's servers. Its SQL runs on a connection logged in
+// as its own login role, ob1_plugins_<name> (SMD-2756), then under SET LOCAL
+// ROLE to its own role with its schema first on the path
+// (db/migrate-plugins.ts's migratePlugins, store-sql.ts's pluginTx), and
+// Postgres refuses both roles the core's tables and every other plugin's: that
+// is the boundary. This check is the accident guard in front of it — code that
+// would read like an attempt to leave it fails a push, so it is seen in
+// review — not a sandbox: a plugin's TypeScript runs in the server's process,
+// and curation is what holds hostile code (plugins/README.md). It reads:
 //  - its SQL, a migration file or a TAGGED template literal in its
 //    TypeScript (found by a lexer, `${…}` and nested templates included):
 //    no core table's name anywhere (db/migrations/' CREATE TABLEs and the two
@@ -9950,11 +11069,26 @@ checkBunPins();
 // inside `sh -c "…"`, or only through `bun run` and a package script, reads as
 // unrun, which is the loud direction. What no workflow should run is named in
 // SUITES_NOT_RUN with why, and an entry there that a workflow does run is
-// stale.
+// stale. A suite run in the background fails nothing unless a step after it
+// reads its code: three jobs kept a harness each for that, and portable-server's
+// started its two as raw `( … ) &` subshells, so a third suite added that way
+// would have run with nobody reading its code (SMD-4722). So a background
+// suite counts as run only as a leg of .github/ci/legs.sh (`legs.sh start GROUP
+// … -- bun test-x.ts`, the suite on the call) whose GROUP a step of its job
+// collects after it. That collect's failure must fail the job: it is not
+// swallowed, not itself sent to the background, and in a step whose `if:`
+// skips it only on a run that already fails (collectsAlways). A suite the
+// step's text sends to the background otherwise (backgrounded() has which
+// shapes), or a leg no such collect reads, is reported. A suite passed to a
+// function that backgrounds it is not seen: the text shows a call, not a `&`
+// (review pass 2). A script that is no suite (a server a step starts with
+// `&`) is not held to it.
 const SUITE_WORKFLOW = ".github/workflows/brain-checks.yml";
 const SUITES_NOT_RUN: Record<string, string> = {
   "db/test-support.ts": "the db/ suites' shared helpers, imported by them; it runs nothing itself",
   "server-portable/test-support.ts": "the server suites' shared helpers, imported by them; it runs nothing itself",
+  "mcp-server/test-listen-on.ts": "a preload: test-mcp.ts starts its spawned entry with it, to hold no listen stream at a row's word, where the entry as it ships holds them, and to stop an entry whose streams' module does not say what the preload read of it (SMD-4347), and, at a row's word, to make its pass at a short interval and under a short deadline (SMD-4493), to give the pass's second question a reading and a count of the suite's (SMD-5037), and to lower the metric reader's floor (SMD-4715); it runs nothing itself, and its name keeps it out of the image",
+  "server-portable/test-short-deadline.ts": "a preload: test-server.ts starts one REST core child with it, to shorten the keyed /health's deadline to a test's length (SMD-4715); it runs nothing itself, and its name keeps it out of the image",
   "db/test-bench-reuse.ts": "nine bench runs at 150,000 rows, about three minutes; run by hand with with-postgres.sh (db/README.md, db/ci-parity.sh)",
   "recipes/atomizer/test-atomize.mjs": "calls a live model provider with the operator's key; a reachability check, not a suite",
   "recipes/authorship-edges/test-attribution.mjs": "an upstream recipe's own self-test, run by hand as its README says (the maintainer's call, SMD-2895)",
@@ -9969,8 +11103,181 @@ const SHELL_CD = /\bcd\s+([^\s;&|()<>'"`]+)/g;
 const SHELL_ASSIGNS = /^\s*((?:[A-Za-z_][A-Za-z0-9_]*=[^\s;&|()<>'"`]*\s+)*)/;
 /** A script a step runs, at one path it can resolve to, and the step. */
 type SuiteRun = { path: string; where: string };
-/** A script a step runs: every directory it may run from (the step's, then each a `cd` names), its own flags, the environment the step and the command give it, and where. */
-type ScriptRun = { dirs: string[]; script: string; args: string; env: Record<string, string>; job: string; where: string };
+/**
+ * A script a step runs: every directory it may run from (the step's, then each a `cd` names), its own flags, the
+ * environment the step and the command give it, and where. Where its failure fails nothing though the step's would
+ * (a suite in the background, SMD-4722), `unheld` says why, and check 34 reports it. Checks 35, 44 and 50 read every
+ * run, held or not (review pass 2, SMD-3740).
+ */
+type ScriptRun = { dirs: string[]; script: string; args: string; env: Record<string, string>; job: string; where: string; unheld?: string };
+/**
+ * A `legs.sh start` call in a run text whose quoted strings are blanked, a quoted string naming legs.sh kept as
+ * `"legs.sh"` (so `bash "$GITHUB_WORKSPACE/.github/ci/legs.sh" start …` is read too, review pass 1). A call through
+ * a variable that holds the path is not seen.
+ */
+const LEGS_START_CALL = /\blegs\.sh"?\s+start\b/;
+/** A leg's start, and what stands where its group goes: a name, or `""` or `$G`, which check 34 cannot read. */
+const LEGS_START = /\blegs\.sh"?\s+start\s+(?:--stamp\s+)?(\S*)/;
+/** A group's name as legs.sh takes it. */
+const LEGS_GROUP = /^[A-Za-z0-9][\w.-]*$/;
+/** A collect of a group's legs by .github/ci/legs.sh, and the group. */
+const LEGS_COLLECT = /\blegs\.sh"?\s+collect\s+([A-Za-z0-9][\w.-]*)(?![\w.-])/g;
+/**
+ * Whether a collect in a step reads its legs' codes on every run that would pass without them: whether the step is
+ * skipped only on a run that already fails. So no `if:`, or one whose every part, joined by `&&`, is `success()`,
+ * `!cancelled()`, `always()`, or a matrix comparison check 34 decides for the cell (`matrix.<key> == '<value>'`, in
+ * a job whose matrix it reads; a cell where it is false runs no step to ask about). A step under `failure()`, an
+ * event's name or a step's outcome is skipped on some runs that pass (review pass 3), and so is one whose matrix
+ * part check 34 cannot decide (review pass 4): a comparison with a boolean or number value too, which GitHub
+ * compares as numbers, so `true == 'true'` is false (boyscout).
+ */
+function collectsAlways(step: unknown, cell: Record<string, unknown>): boolean {
+  const cond = isMapping(step) ? step.if : undefined;
+  if (cond === undefined) return true;
+  if (typeof cond !== "string" || matrixIfHolds(cond, cell) === "unread") return false;
+  const expr = cond.replace(/^\s*\$\{\{([^]*)\}\}\s*$/, "$1");
+  const decided = (part: string) => Object.keys(cell).length > 0 && MATRIX_IF.test(part);
+  return topLevelParts(expr, "||").length === 1 && topLevelParts(expr, "&&").every((part) => decided(part) || /^\s*(?:success\(\)|!\s*cancelled\(\)|always\(\))\s*$/.test(part));
+}
+/** A quoted string blanked, but one naming legs.sh kept as `"legs.sh"`, so a quoted path to it is still a call. */
+const blankQuoted = (q: string): string => (/legs\.sh/.test(q) ? '"legs.sh"' : '""');
+/** The compound commands a run text may open at a command's start, each with its closer (review pass 1). */
+const SHELL_OPENERS = new Set(["if", "for", "while", "until", "select", "case", "{"]);
+const SHELL_CLOSERS = new Set(["fi", "done", "esac", "}"]);
+/** The words after which a command starts: a condition's, a clause's body, a negation's. */
+const SHELL_COMMAND_AFTER = new Set(["if", "then", "else", "elif", "do", "while", "until", "!", "time", "{"]);
+/**
+ * Whether the shell runs the command ending at `at` of a run text (quoted strings and comments blanked) in the
+ * background: its and-or list ended by a lone `&` (not `&&`, nor a redirect's `>&`, `<&`, `&>` or `|&`, nor a case
+ * item's `;&`), or a compound command around it so ended — a `( … )`, a `{ …; }`, an `if … fi`, a loop's `… done`
+ * or a `case … esac` (review pass 1: a loop or an if sent to the background was read as run); or a `coproc`'s
+ * command, named or not, or one in a process substitution, `<( … )` or `>( … )` (review passes 2 and 3). A word opens
+ * or closes one only where a command starts, so `${x}` and an `echo … for …` do not; in a case, a pattern is read
+ * as a pattern, so `done)` closes nothing, and only `esac` ends the case there (review pass 3); `$( … )` and
+ * `$(( … ))` open and close alike. A closer nothing opened counts for nothing. What the text does not show is not
+ * read: a suite passed to a function or a script that runs it in the background (data-layer's `leg()` before
+ * SMD-4722) reads as run in the foreground.
+ */
+function backgrounded(text: string, at: number): boolean {
+  // The compound commands open at the scan's place: "(", "<(" (a process substitution), the word that opened one,
+  // or a case's state: "case:head" before its `in`, "case:pat" in a pattern, "case:body" in an item's list.
+  const stack: string[] = [];
+  const top = () => stack[stack.length - 1];
+  // target: the depth of the and-or list holding the command, once the scan is past the command (-1 before).
+  // skipping: the scan is in the rest of a compound command whose inner list ended in the foreground; the compound
+  // command's own end decides.
+  let target = -1;
+  let skipping = false;
+  let commandStart = true;
+  // The depth of a `coproc` whose command the scan is in, until its list ends (review pass 2); -1 for none.
+  let coproc = -1;
+  // Whether the last word was `coproc`, whose next word may name it (`coproc NAME { …; }`, review pass 3).
+  let afterCoproc = false;
+  // A list's end at depth `stack.length` ends a coproc's command begun there.
+  const listEnds = () => { if (coproc >= 0 && stack.length <= coproc) coproc = -1; };
+  const closed = () => {
+    if (stack.length) stack.pop();
+    if (target >= 0 && stack.length < target) { target = stack.length; skipping = false; }
+  };
+  // A list's end at depth `target`: a `;` or a newline (false: the list ran in the foreground, unless a compound
+  // command around it was sent away) or a lone `&` (true).
+  const ends = (bg: boolean): boolean | undefined => {
+    if (target < 0 || skipping || stack.length > target) return undefined;
+    if (bg) return true;
+    if (target === 0) return false;
+    skipping = true;
+    return undefined;
+  };
+  let i = 0;
+  while (i < text.length) {
+    if (target < 0 && i >= at) {
+      // A coproc's command, or one inside a process substitution, runs beside the step's shell, which reads no code of it.
+      if (coproc >= 0 || stack.includes("<(")) return true;
+      target = stack.length;
+    }
+    const c = text[i];
+    if (c === " " || c === "\t") { i++; continue; }
+    let said: boolean | undefined;
+    if (c === "\n" || c === ";") {
+      // `;;`, `;&` and `;;&` end a case item, and are one terminator; the next pattern follows.
+      const item = c === ";" && (text[i + 1] === ";" || text[i + 1] === "&");
+      i++;
+      while (text[i] === ";" || text[i] === "&") i++;
+      commandStart = true;
+      afterCoproc = false;
+      listEnds();
+      said = ends(false);
+      if (item && top() === "case:body") stack[stack.length - 1] = "case:pat";
+    } else if (c === "&") {
+      const after = text[i + 1];
+      const before = i > 0 ? text[i - 1] : "";
+      afterCoproc = false;
+      if (after === "&") { i += 2; commandStart = true; continue; }
+      i++;
+      if (after === ">" || before === ">" || before === "<") continue;
+      commandStart = true;
+      if (before === "|") continue;
+      listEnds();
+      said = ends(true);
+    } else if (c === "|") {
+      i += text[i + 1] === "|" ? 2 : 1;
+      commandStart = true;
+      afterCoproc = false;
+      continue;
+    } else if (c === "(") {
+      i++;
+      afterCoproc = false;
+      // A pattern's own opening `(` opens nothing.
+      if (top() === "case:pat") continue;
+      // `<( … )` and `>( … )`: a process substitution, its command run beside the one that reads it.
+      stack.push(i > 1 && (text[i - 2] === "<" || text[i - 2] === ">") ? "<(" : "(");
+      commandStart = true;
+      continue;
+    } else if (c === ")") {
+      // A pattern's `)` starts its item's list; any other `)` closes what `(` opened.
+      if (top() === "case:pat") stack[stack.length - 1] = "case:body";
+      else closed();
+      i++;
+      commandStart = true;
+      afterCoproc = false;
+      continue;
+    } else if (c === "<" || c === ">") {
+      i++;
+      commandStart = false;
+      afterCoproc = false;
+      continue;
+    } else {
+      const start = i;
+      while (i < text.length && !/[\s;&|()<>]/.test(text[i])) i++;
+      const word = text.slice(start, i);
+      const state = top();
+      if (state === "case:head") {
+        // The case's subject, then `in`, after which its patterns come.
+        if (word === "in") stack[stack.length - 1] = "case:pat";
+        commandStart = false;
+        continue;
+      }
+      if (state === "case:pat") {
+        // A pattern, whatever its word; only `esac` ends the case here.
+        if (word === "esac") { closed(); commandStart = false; }
+        continue;
+      }
+      // After `coproc`, a word followed by a compound command is the coproc's name, and the command still to come.
+      const named: boolean = afterCoproc && !SHELL_OPENERS.has(word) && /^[ \t]*(?:\{|(?:if|for|while|until|select|case)(?![\w-]))/.test(text.slice(i));
+      afterCoproc = commandStart && word === "coproc";
+      if (afterCoproc && coproc < 0) coproc = stack.length;
+      if (commandStart && SHELL_OPENERS.has(word)) stack.push(word === "case" ? "case:head" : word);
+      else if (commandStart && SHELL_CLOSERS.has(word)) closed();
+      // An assignment before a command leaves the command still to come, as do the words after which one starts.
+      commandStart = named || (commandStart && (SHELL_COMMAND_AFTER.has(word) || word === "coproc" || /^[A-Za-z_]\w*=/.test(word)));
+      continue;
+    }
+    if (said !== undefined) return said;
+  }
+  return false;
+}
+/** A comment after a command: a `#` that starts a word, to the end of its line, once quoted strings are blanked. */
+const SHELL_TRAILING_COMMENT = /(^|[ \t])#.*$/gm;
 /** A quoted string in a run line, read as nothing. */
 const SHELL_QUOTED = /"(?:[^"\\\n]|\\.)*"|'[^'\n]*'/g;
 /** What follows a command that swallows its failure, up to the end of its line or a `;`. */
@@ -10075,7 +11382,7 @@ function matrixIfHolds(cond: unknown, cell: Record<string, unknown>): boolean | 
   });
   return decided.includes(false) ? false : decided.includes("unread") ? "unread" : true;
 }
-/** Every script a parsed workflow's steps run by bun or node whose failure fails the job (checks 34 and 35); each step running one whose matrix `if:` it cannot decide goes in `unread`, its where, and is read as run. */
+/** Every script a parsed workflow's steps run by bun or node, in a step whose failure fails the job (checks 34 and 35); a run whose own failure fails nothing (a suite in the background) says why in `unheld`. Each step running one whose matrix `if:` it cannot decide goes in `unread`, its where, and is read as run. */
 function scriptRunsIn(rel: string, doc: unknown, unread: Set<string> = new Set()): ScriptRun[] {
   const out: ScriptRun[] = [];
   const wdOf = (v: unknown): string | undefined => {
@@ -10097,15 +11404,30 @@ function scriptRunsIn(rel: string, doc: unknown, unread: Set<string> = new Set()
       const fill = (env: Record<string, string>): Record<string, string> => Object.fromEntries(Object.entries(env).map(([k, v]) => [k, fillText(v)]));
       const cellName = inCell ? ` (${Object.values(cell).map(matrixText).join(", ")})` : "";
       const jobEnv = fill({ ...topEnv, ...envOf(def) });
+      // Each step's run text as the shell reads it, or undefined where the step does not run in this cell or its
+      // failure is ignored. GitHub fills it in before the shell sees it. Then continued lines are joined, comment
+      // lines dropped and quoted strings blanked (one naming legs.sh kept as its name), and last a comment after a
+      // command dropped (review pass 3).
+      const texts = steps.map((step) =>
+        !isMapping(step) || typeof step.run !== "string" || failureIgnored(step) || matrixIfHolds(step.if, cell) === false
+          ? undefined
+          : fillText(step.run).replace(/\\\n/g, " ").split("\n").filter((l) => !/^\s*#/.test(l)).join("\n").replace(SHELL_QUOTED, blankQuoted).replace(SHELL_TRAILING_COMMENT, "$1"));
+      // Whether a step from the i-th on, after `from` in the i-th, collects a group's legs (.github/ci/legs.sh,
+      // SMD-4722), in a collect whose failure is not swallowed (`|| true`, review pass 1) nor sent to the background
+      // (review pass 2), in a step skipped only on a run that already fails (collectsAlways, review passes 3 and 4);
+      // with anyIf, whatever the step's `if:`, so a leg whose only collect is in a step its `if:` may skip is told so
+      // (review pass 4).
+      const collected = (group: string, i: number, from: number, anyIf = false): boolean =>
+        texts.some((t, j) => t !== undefined && j >= i && (anyIf || collectsAlways(steps[j], cell)) && [...t.matchAll(LEGS_COLLECT)].some((c) =>
+          c[1] === group && (j > i || c.index! > from) && !SHELL_SWALLOWED.test(t.slice(c.index! + c[0].length)) && !backgrounded(t, c.index! + c[0].length)));
       steps.forEach((step, i) => {
-        if (!isMapping(step) || typeof step.run !== "string" || failureIgnored(step)) return;
+        const text = texts[i];
+        if (!isMapping(step) || text === undefined) return;
         const stepName = typeof step.name === "string" ? JSON.stringify(step.name) : i + 1;
         const runs = matrixIfHolds(step.if, cell);
-        if (runs === false) return;
         const runsBefore = out.length;
-        // GitHub fills the run text and the directory before the shell sees them.
+        // GitHub fills the directory before the shell sees it.
         const wd = posix.normalize(typeof step["working-directory"] === "string" ? fillText(step["working-directory"]) : jobWd);
-        const text = fillText(step.run).replace(/\\\n/g, " ").split("\n").filter((l) => !/^\s*#/.test(l)).join("\n").replace(SHELL_QUOTED, '""');
         const dirs = [wd, ...[...text.matchAll(SHELL_CD)].map((m) => posix.normalize(posix.join(wd, m[1])))];
         const where = `${rel}: job ${job}${cellName}, step ${stepName}`;
         const stepEnv = { ...jobEnv, ...fill(envOf(step)) };
@@ -10116,7 +11438,18 @@ function scriptRunsIn(rel: string, doc: unknown, unread: Set<string> = new Set()
           const before = text.slice(0, m.index!);
           const segment = before.slice(Math.max(...["\n", ";", "&", "|", "("].map((c) => before.lastIndexOf(c))) + 1);
           const inline = Object.fromEntries((SHELL_ASSIGNS.exec(segment)?.[1] ?? "").trim().split(/\s+/).filter(Boolean).map((a) => [a.slice(0, a.indexOf("=")), a.slice(a.indexOf("=") + 1)]));
-          out.push({ dirs, script: m[1], args: m[2].trim().split(/\s+/).filter(Boolean).join(" "), env: { ...stepEnv, ...inline }, job, where });
+          // A leg of legs.sh is held where a step collects its group after it; a suite the shell runs in the
+          // background any other way, nowhere: nothing reads its code (check 34, SMD-4722).
+          // A leg whose group is quoted or a variable cannot be matched to a collect, so it is reported (review pass 1).
+          const leg = LEGS_START_CALL.test(segment) ? LEGS_START.exec(segment)?.[1] ?? "" : undefined;
+          const unheld = leg !== undefined
+            ? !LEGS_GROUP.test(leg)
+              ? `starts ${m[1]} as a leg whose group check 34 cannot read (${JSON.stringify(leg)}), so whether a step collects it is unknown — write the group out as a name of letters, digits, '.', '_' and '-'`
+              : collected(leg, i, m.index!) ? undefined
+              : collected(leg, i, m.index!, true) ? `starts ${m[1]} as a leg of ${leg}, whose collect after it is in a step whose \`if:\` skips it on some runs that pass, so on those its failure fails nothing — a collect counts in a step with no \`if:\`, or one of \`success()\`, \`!cancelled()\`, \`always()\` and \`matrix.<key> == '<value>'\` joined by \`&&\``
+              : `starts ${m[1]} as a leg of ${leg}, which no step of job ${job} collects after it (\`.github/ci/legs.sh collect ${leg} TITLE\`, its failure not swallowed), so its failure fails nothing`
+            : backgrounded(text, m.index! + m[0].length) ? `starts ${m[1]} in the background, where nothing reads its exit code, so its failure fails nothing — start it with \`.github/ci/legs.sh start\` and collect its group in a step after it` : undefined;
+          out.push({ dirs, script: m[1], args: m[2].trim().split(/\s+/).filter(Boolean).join(" "), env: { ...stepEnv, ...inline }, job, where, ...(unheld ? { unheld } : {}) });
         }
         if (runs === "unread" && out.length > runsBefore) unread.add(`${rel}: job ${job}, step ${stepName}`);
       });
@@ -10124,9 +11457,16 @@ function scriptRunsIn(rel: string, doc: unknown, unread: Set<string> = new Set()
   }
   return out;
 }
-/** Every script a parsed workflow's steps run whose failure fails the job, at every path it can resolve to (check 34). */
-function suitesRunIn(rel: string, doc: unknown, unread?: Set<string>): SuiteRun[] {
-  return scriptRunsIn(rel, doc, unread).flatMap((r) => r.dirs.map((d) => ({ path: posix.normalize(posix.join(d, r.script)), where: r.where })));
+/**
+ * Every script a parsed workflow's steps run whose failure fails the job, at every path it can resolve to (check 34);
+ * each suite run in the background whose failure fails nothing goes in `unheld`, its where and why, and is not read
+ * as run. A script that is no suite (deploy-stack's forwarder self-check, started with `&`) is not held to it.
+ */
+function suitesRunIn(rel: string, doc: unknown, unread?: Set<string>, unheld: [where: string, detail: string][] = []): SuiteRun[] {
+  return scriptRunsIn(rel, doc, unread).flatMap((r) => {
+    if (r.unheld && SUITE_FILE.test(r.script)) { unheld.push([r.where, r.unheld]); return []; }
+    return r.dirs.map((d) => ({ path: posix.normalize(posix.join(d, r.script)), where: r.where }));
+  });
 }
 /** What check 34 reports: a suite nothing runs and nothing excuses, an excused suite a workflow runs, an excuse for no suite. */
 function suiteProblems(suites: string[], run: SuiteRun[], notRun: Record<string, string>): [where: string, detail: string][] {
@@ -10148,7 +11488,7 @@ const SUITE_RUN_PROBES: [string, string, string[]][] = [
   ["a step's working-directory", `jobs:\n  a:\n    steps:\n      - working-directory: db\n        run: bun test-a.ts\n`, ["db/test-a.ts"]],
   ["a path from the root, and node", `jobs:\n  a:\n    steps:\n      - run: bun recipes/x/test-b.mjs\n      - run: node y/test-c.mjs\n`, ["recipes/x/test-b.mjs", "y/test-c.mjs"]],
   ["the job's default working-directory, and the workflow's", `defaults:\n  run:\n    working-directory: w\njobs:\n  a:\n    defaults:\n      run:\n        working-directory: server-portable\n    steps:\n      - run: bun test-d.ts\n  b:\n    steps:\n      - run: bun test-e.ts\n`, ["server-portable/test-d.ts", "w/test-e.ts"]],
-  ["a cd in a subshell, behind a timeout", `jobs:\n  a:\n    steps:\n      - working-directory: db\n        run: |\n          (cd ../server-portable && exec timeout --kill-after=10s "$limit" bun test-f.ts) > "$RUNNER_TEMP/f.log" 2>&1 &\n`, ["db/test-f.ts", "server-portable/test-f.ts"]],
+  ["a cd in a subshell, behind a timeout", `jobs:\n  a:\n    steps:\n      - working-directory: db\n        run: |\n          (cd ../server-portable && exec timeout --kill-after=10s "$limit" bun test-f.ts) > "$RUNNER_TEMP/f.log" 2>&1\n`, ["db/test-f.ts", "server-portable/test-f.ts"]],
   ["flags, and two runs in one line", `jobs:\n  a:\n    steps:\n      - run: bun --smol x/test-g.ts && bun x/test-h.ts --self-check\n`, ["x/test-g.ts", "x/test-h.ts"]],
   ["a comment line and an echo run nothing", `jobs:\n  a:\n    steps:\n      - run: |\n          # bun x/test-i.ts\n          echo "x/test-j.ts failed"\n          echo "::error::bun x/test-k.tsx"\n`, []],
   ["an echo that names bun on a suite runs nothing (review pass 1)", `jobs:\n  a:\n    steps:\n      - run: |\n          echo "bun x/test-l.ts failed"\n          printf '%s\\n' 'run bun x/test-m.ts by hand'\n`, []],
@@ -10156,6 +11496,16 @@ const SUITE_RUN_PROBES: [string, string, string[]][] = [
   ["a failure swallowed by || true or || : (review pass 1)", `jobs:\n  a:\n    steps:\n      - run: |\n          bun x/test-o.ts > "$RUNNER_TEMP/o.log" 2>&1 || true\n          bun x/test-p.ts && echo ok || :\n          bun x/test-q.ts || { echo "q failed"; exit 1; }\n          bun x/test-r.ts; false || true\n`, ["x/test-q.ts", "x/test-r.ts"]],
   ["a swallow on a continued line, and a package script (review pass 2)", `jobs:\n  a:\n    steps:\n      - run: |\n          bun x/test-y.ts \\\n            --flag || true\n          bun x/test-z.ts \\\n            --flag\n      - working-directory: s\n        run: bun run test:sql\n`, ["x/test-z.ts"]],
   ["continue-on-error or if: false on a step or a job (review pass 1)", `jobs:\n  a:\n    steps:\n      - run: bun x/test-s.ts\n        continue-on-error: true\n      - run: bun x/test-t.ts\n        continue-on-error: \${{ matrix.experimental }}\n      - run: bun x/test-u.ts\n        if: false\n      - run: bun x/test-v.ts\n        if: \${{ !cancelled() }}\n        continue-on-error: false\n  b:\n    continue-on-error: true\n    steps:\n      - run: bun x/test-w.ts\n  c:\n    if: false\n    steps:\n      - run: bun x/test-x.ts\n`, ["x/test-v.ts"]],
+];
+/**
+ * [what, workflow YAML, the paths it runs, deduplicated and sorted, then each run in the background whose failure
+ * fails nothing as `where|script`, sorted] (SMD-4722).
+ */
+const SUITE_UNHELD_PROBES: [string, string, string[], string[]][] = [
+  ["a raw ( … ) & leg, as portable-server's were, beside suites in the foreground piped and redirected, and a server in the background, which is no suite", `jobs:\n  a:\n    steps:\n      - working-directory: s\n        run: |\n          (\n            rc=0\n            timeout 5s bun test-a.ts > "$RUNNER_TEMP/test-a.log" 2>&1 || rc=$?\n            echo "$rc" > "$RUNNER_TEMP/test-a.rc"\n          ) < /dev/null > /dev/null 2>&1 &\n          bun test-b.ts 2>&1 |& tee b.log; bun test-c.ts &> c.log && bun test-d.ts\n          bun /srv.ts > srv.log 2>&1 &\n`, ["s/srv.ts", "s/test-b.ts", "s/test-c.ts", "s/test-d.ts"], ["probe.yml: job a, step 1|test-a.ts"]],
+  ["a run in the background waited on by its pid, as db-schema's were, and one in a group in the background", `jobs:\n  a:\n    steps:\n      - run: |\n          timeout 5s bun x/test-e.ts > e.log 2>&1 &\n          pid=$!\n          wait "$pid"\n          { (cd y && bun test-f.ts; echo done) > f.log; } &\n          case $x in a) bun x/test-g.ts ;; esac\n`, ["x/test-g.ts", "y/x/test-g.ts"], ["probe.yml: job a, step 1|test-f.ts", "probe.yml: job a, step 1|x/test-e.ts"]],
+  ["legs.sh: legs collected in a later step or after them in theirs, from a cd and stamped; one no step collects, one collected before it starts, one whose collect cannot fail the job (under continue-on-error, after || true, or itself in the background, review passes 1 and 2), one collected only in an earlier step, one whose collect runs on failure() alone and one whose runs on !cancelled() (review pass 3), one whose collect's if: is a boolean matrix value, a matrix comparison in a cell it is false in or in a job with no matrix, or a step's outcome, and one whose is success() (review pass 4), one by a quoted path, one whose group is a variable", `jobs:\n  a:\n    steps:\n      - working-directory: db\n        run: |\n          bash ../.github/ci/legs.sh start g 300 test-d -- bun test-d.ts\n          (cd ../s && X=1 bash ../.github/ci/legs.sh start --stamp g 300 test-e -- bun test-e.ts)\n          bash ../.github/ci/legs.sh start --stamp h 300 test-f -- bun test-f.ts\n          bash ../.github/ci/legs.sh collect hh "T"\n      - run: bash .github/ci/legs.sh collect g "T"\n  b:\n    steps:\n      - run: |\n          bash .github/ci/legs.sh collect m "T"\n          bash .github/ci/legs.sh start m 9 test-h -- bun x/test-h.ts\n          bash .github/ci/legs.sh start n 9 test-i -- bun x/test-i.ts\n          bash .github/ci/legs.sh collect n "T"\n  c:\n    steps:\n      - run: bash .github/ci/legs.sh start p 9 test-j -- bun x/test-j.ts\n      - run: bash .github/ci/legs.sh collect p "T"\n        continue-on-error: true\n  d:\n    steps:\n      - run: |\n          bash "$GITHUB_WORKSPACE/.github/ci/legs.sh" start q 9 test-k -- bun x/test-k.ts\n          bash .github/ci/legs.sh start "$G" 9 test-l -- bun x/test-l.ts\n          bash .github/ci/legs.sh start r 9 test-m -- bun x/test-m.ts\n          bash "$GITHUB_WORKSPACE/.github/ci/legs.sh" start --stamp s 9 test-n -- bun x/test-n.ts\n      - run: bash .github/ci/legs.sh collect r "T" || true\n      - run: bash "$GITHUB_WORKSPACE/.github/ci/legs.sh" collect s "T"\n  e:\n    steps:\n      - run: bash .github/ci/legs.sh start t 9 test-o -- bun x/test-o.ts\n      - run: bash .github/ci/legs.sh collect t "T" &\n  f:\n    steps:\n      - run: echo padding the collect past the start's place in its own step; bash .github/ci/legs.sh collect u T\n      - run: bash .github/ci/legs.sh start u 9 test-p -- bun x/test-p.ts\n  g:\n    steps:\n      - run: bash .github/ci/legs.sh start v 9 test-q -- bun x/test-q.ts\n      - if: \${{ failure() }}\n        run: bash .github/ci/legs.sh collect v "T"\n  h:\n    steps:\n      - run: bash .github/ci/legs.sh start w 9 test-r -- bun x/test-r.ts\n      - if: \${{ !cancelled() }}\n        run: bash .github/ci/legs.sh collect w "T"\n  i:\n    strategy:\n      matrix:\n        s: [a, b]\n        c: [true]\n    steps:\n      - run: bash .github/ci/legs.sh start y 9 test-s -- bun x/test-s.ts\n      - if: \${{ matrix.c }}\n        run: bash .github/ci/legs.sh collect y "T"\n      - run: bash .github/ci/legs.sh start z 9 test-t -- bun x/test-t.ts\n      - if: \${{ !cancelled() && matrix.s == 'a' }}\n        run: bash .github/ci/legs.sh collect z "T"\n      - run: bash .github/ci/legs.sh start q 9 test-x -- bun x/test-x.ts\n      - if: matrix.c == 'true'\n        run: bash .github/ci/legs.sh collect q "T"\n  j:\n    steps:\n      - run: bash .github/ci/legs.sh start y 9 test-u -- bun x/test-u.ts\n      - if: matrix.s == 'a'\n        run: bash .github/ci/legs.sh collect y "T"\n  k:\n    steps:\n      - run: bash .github/ci/legs.sh start y 9 test-v -- bun x/test-v.ts\n      - if: success()\n        run: bash .github/ci/legs.sh collect y "T"\n      - run: bash .github/ci/legs.sh start z 9 test-w -- bun x/test-w.ts\n      - if: \${{ !cancelled() && steps.install.outcome == 'success' }}\n        run: bash .github/ci/legs.sh collect z "T"\n`, ["db/test-d.ts", "db/test-e.ts", "s/test-d.ts", "s/test-e.ts", "x/test-i.ts", "x/test-n.ts", "x/test-r.ts", "x/test-t.ts", "x/test-v.ts"], ["probe.yml: job a, step 1|test-f.ts", "probe.yml: job b, step 1|x/test-h.ts", "probe.yml: job c, step 1|x/test-j.ts", "probe.yml: job d, step 1|x/test-k.ts", "probe.yml: job d, step 1|x/test-l.ts", "probe.yml: job d, step 1|x/test-m.ts", "probe.yml: job e, step 1|x/test-o.ts", "probe.yml: job f, step 2|x/test-p.ts", "probe.yml: job g, step 1|x/test-q.ts", "probe.yml: job i (a, true), step 1|x/test-s.ts", "probe.yml: job i (a, true), step 5|x/test-x.ts", "probe.yml: job i (b, true), step 1|x/test-s.ts", "probe.yml: job i (b, true), step 3|x/test-t.ts", "probe.yml: job i (b, true), step 5|x/test-x.ts", "probe.yml: job j, step 1|x/test-u.ts", "probe.yml: job k, step 3|x/test-w.ts"]],
+  ["compound commands sent to the background — a loop, an if, a case, and an if whose body echoes done (review pass 1); a coproc's command, bare or a group, and one in a process substitution (review pass 2); a group after time or !, a subshell in a process substitution, a named coproc's group or loop, and a case whose patterns are keywords (review pass 3); and in the foreground a loop, an echo naming for beside ${x}, a case item's ;&, an if around a subshell, a suite after two process substitutions have closed, one whose comment holds an & (review pass 3), and — what check 34 does not see — a suite passed to a function that backgrounds it, as data-layer's leg() did", `jobs:\n  a:\n    steps:\n      - run: |\n          for i in 1; do bun x/test-k.ts > k.log 2>&1; done &\n          if true; then bun x/test-l.ts; fi &\n          case $x in a) bun x/test-m.ts ;; esac &\n          while false; do bun x/test-n.ts; done\n          echo waiting for \${x}; bun x/test-o.ts\n          case $x in a) bun x/test-p.ts ;& b) true ;; esac\n          if true; then (bun x/test-q.ts); fi > q.log 2>&1\n          if true; then echo done; bun x/test-r.ts; fi &\n          coproc bun x/test-s.ts\n          tee >(bun x/test-t.ts) < /dev/null\n          coproc { true; bun x/test-u.ts; }\n          diff <(echo a) <(echo b); bun x/test-w.ts\n          leg() { ( "$@" ) < /dev/null > /dev/null 2>&1 & }\n          leg bun x/test-v.ts\n          time { bun x/test-x.ts; } &\n          ! { bun x/test-y.ts; } &\n          diff <( (bun x/test-z.ts) ) f\n          coproc NAME { true; bun x/test-aa.ts; }\n          coproc NAME while true; do bun x/test-ad.ts; done\n          case $s in\n            done) bun x/test-ab.ts ;;\n            fi | then) true ;;\n          esac &\n          bun x/test-ac.ts # stdout & stderr together\n`, ["x/test-ac.ts", "x/test-n.ts", "x/test-o.ts", "x/test-p.ts", "x/test-q.ts", "x/test-v.ts", "x/test-w.ts"], ["probe.yml: job a, step 1|x/test-aa.ts", "probe.yml: job a, step 1|x/test-ab.ts", "probe.yml: job a, step 1|x/test-ad.ts", "probe.yml: job a, step 1|x/test-k.ts", "probe.yml: job a, step 1|x/test-l.ts", "probe.yml: job a, step 1|x/test-m.ts", "probe.yml: job a, step 1|x/test-r.ts", "probe.yml: job a, step 1|x/test-s.ts", "probe.yml: job a, step 1|x/test-t.ts", "probe.yml: job a, step 1|x/test-u.ts", "probe.yml: job a, step 1|x/test-x.ts", "probe.yml: job a, step 1|x/test-y.ts", "probe.yml: job a, step 1|x/test-z.ts"]],
 ];
 /** [what, suites, runs, not-run list, the wheres reported]. */
 const SUITE_PROBLEM_PROBES: [string, string[], string[], Record<string, string>, string[]][] = [
@@ -10202,6 +11552,15 @@ function checkSuitesRun() {
     const got = [...new Set(suitesRunIn("probe.yml", Bun.YAML.parse(yaml)).map((r) => r.path))].sort();
     if (JSON.stringify(got) !== JSON.stringify(expected)) fail(SELF, `check 34 no longer reads exactly ${JSON.stringify(expected)} as run for its probe "${what}" (read ${JSON.stringify(got)})`);
   }
+  for (const [what, yaml, expectedRun, expectedUnheld] of SUITE_UNHELD_PROBES) {
+    const unheldProbe: [string, string][] = [];
+    const got = [...new Set(suitesRunIn("probe.yml", Bun.YAML.parse(yaml), undefined, unheldProbe).map((r) => r.path))].sort();
+    const gotUnheld = unheldProbe.map(([where, detail]) => `${where}|${detail.split(" ")[1]}`).sort();
+    if (JSON.stringify([got, gotUnheld]) !== JSON.stringify([expectedRun, expectedUnheld])) fail(SELF, `check 34 no longer reads exactly ${JSON.stringify(expectedRun)} as run and ${JSON.stringify(expectedUnheld)} as in the background unheld for its probe "${what}" (read ${JSON.stringify(got)} and ${JSON.stringify(gotUnheld)})`);
+    // A leg whose only collect its step's `if:` may skip is told so, not that nothing collects it (review pass 4).
+    const byIf = unheldProbe.find(([where]) => where === "probe.yml: job k, step 3");
+    if (what.startsWith("legs.sh:") && !byIf?.[1].includes("whose collect after it is in a step whose `if:` skips it")) fail(SELF, `check 34 no longer tells its probe's job k that the collect's \`if:\` is why its leg is unheld (said ${JSON.stringify(byIf?.[1] ?? null)})`);
+  }
   for (const [what, suites, run, notRun, expected] of SUITE_PROBLEM_PROBES) {
     const got = suiteProblems(suites, run.map((path) => ({ path, where: "probe.yml" })), notRun).map(([where]) => where);
     if (JSON.stringify(got) !== JSON.stringify(expected)) fail(SELF, `check 34 no longer reports exactly ${JSON.stringify(expected)} for its probe "${what}" (reported ${JSON.stringify(got)})`);
@@ -10217,8 +11576,10 @@ function checkSuitesRun() {
   if (JSON.stringify([...probeUnread]) !== JSON.stringify(['probe.yml: job a, step "b"'])) fail(SELF, `check 34 no longer reports exactly step "b" of its probe as a matrix if: it cannot decide (reported ${JSON.stringify([...probeUnread])})`);
   const run: SuiteRun[] = [];
   const unread = new Set<string>();
-  try { run.push(...suitesRunIn(SUITE_WORKFLOW, Bun.YAML.parse(readFileSync(join(ROOT, SUITE_WORKFLOW), "utf8")), unread)); } catch (e) { fail(SUITE_WORKFLOW, `does not parse, so check 34 cannot read what its steps run: ${(e as Error).message}`); }
+  const unheld: [string, string][] = [];
+  try { run.push(...suitesRunIn(SUITE_WORKFLOW, Bun.YAML.parse(readFileSync(join(ROOT, SUITE_WORKFLOW), "utf8")), unread, unheld)); } catch (e) { fail(SUITE_WORKFLOW, `does not parse, so check 34 cannot read what its steps run: ${(e as Error).message}`); }
   for (const where of unread) fail(where, "has an `if:` that reads the matrix in a shape check 34 cannot decide, so whether a cell runs the suite this step runs is unknown and it could run in none — write each part that reads the matrix as `matrix.<key> == '<value>'` (or `!=`) on a string value, joined to the rest by `&&` (check 34, SMD-3169)");
+  for (const [where, detail] of unheld) fail(where, `${detail} (check 34, SMD-4722)`);
   // test-schema.ts from a step's working-directory, test-preflight.ts from a cd:
   // were either missed, the reading is broken, not the tree clean.
   for (const known of ["db/test-schema.ts", "server-portable/test-preflight.ts"]) {
@@ -10239,6 +11600,8 @@ checkSuitesRun();
  * not read: it has no install of its own to hold to, and a file at the root would reach every command run from it,
  * recipes with installs of their own included (changes/291's Not taken). So a script run from the root, deploy/ or
  * deploy/orchestration/ still auto-installs; none imports a package today (changes/smd-2978.md's Not taken).
+ * In a container auto-install is turned off another way, by its environment, and where exactly Bun fetches is in
+ * check 60's comment.
  */
 /** Why a bunfig.toml leaves auto-install on, given its text (null for no file); null when the file turns it off. */
 function autoInstallLeftOn(text: string | null): string | null {
@@ -10419,7 +11782,15 @@ function checkNoPipeIntoGrepQ() {
   } catch (e) {
     console.warn(`  (git ls-files failed — ${(e as Error).message.split("\n")[0]} — so check 46 reads the workflows alone)`);
   }
-  for (const known of ["db/with-postgres.sh", ".github/ci/held-cases.sh"]) {
+  // …and what such a script sources from beside itself (`. "$HERE/x.sh"`, `source`, `${HERE}`), which runs under
+  // its pipefail and sets none of its own: deploy/lib.sh and deploy/forwarding.sh (SMD-4335).
+  for (const f of [...scripts]) {
+    for (const m of readFileSync(join(ROOT, f), "utf8").matchAll(/^[ \t]*(?:\.|source)[ \t]+"?\$(?:HERE|\{HERE\})\/([\w.-]+\.sh)"?[ \t]*(?:#.*)?$/gm)) {
+      const sourced = `${dirname(f)}/${m[1]}`;
+      if (!scripts.includes(sourced) && existsSync(join(ROOT, sourced))) scripts.push(sourced);
+    }
+  }
+  for (const known of ["db/with-postgres.sh", ".github/ci/held-cases.sh", "deploy/lib.sh", "deploy/forwarding.sh"]) {
     if (!scripts.includes(known)) fail(SELF, `check 46 does not list ${known}, which runs under pipefail — the reading is broken, not the tree clean`);
   }
   for (const f of [...workflows, ...scripts.sort()]) {
@@ -10449,23 +11820,26 @@ const DOC_TOKEN = /[A-Za-z0-9_.\-/]*[A-Za-z0-9_\-]\.(?:md|png|jpe?g|gif|webp|svg
 const NAMED_NOT_READ: Record<string, { by: string[]; why: string }> = {
   "AGENTS.md": { by: ["recipes/openclaw-taskflow-work-log/examples/writeback.json", "recipes/session-capture-hook/test-session-capture.mjs", "scripts/agent-runner/probes-check.ts", "scripts/agent-runner/probes.ts"], why: "named by the session-capture hook's test, which repo-consistency runs, in a recipe's example payload, and in the agent-runner probes' fixtures (planted in a clone or named in a refused-path case, none read)" },
   "CHANGELOG.md": { by: ["scripts/assemble-release.ts", "scripts/check-landing.ts", "scripts/fragments.ts", "scripts/release-artifacts.ts"], why: "read by release-artifacts.ts's notes mode, which release-steps.yml alone runs, called by release.yml; the rest are repo-consistency's or the cut's" },
-  "CLAUDE.md": { by: ["db/config.mjs", "db/test-schema.ts", "scripts/agent-runner/brief.ts", "scripts/agent-runner/live-run.ts", "scripts/agent-runner/probes-check.ts", "scripts/agent-runner/probes.ts"], why: "named in messages, in the agent-runner probes' fixtures (planted in a clone or named in a refused-path case, not read), by the brief as a house rule the session follows from its own copy, and by the executor as the base commit's CLAUDE.md it extracts into a run's config directory at run time (not in its self-check)" },
+  "CLAUDE.md": { by: ["db/sql-rules.mjs", "db/test-schema/part-2.ts", "scripts/agent-runner/brief.ts", "scripts/agent-runner/checks-probe.ts", "scripts/agent-runner/live-run-check.ts", "scripts/agent-runner/live-run.ts", "scripts/agent-runner/probes-check.ts", "scripts/agent-runner/probes.ts", "scripts/agent-runner/session.ts"], why: "named in messages, in the agent-runner probes' fixtures (planted in a clone or named in a refused-path case, not read), by the brief as a house rule the session follows from its own copy, by the executor as the base commit's CLAUDE.md it extracts into a run's config directory at run time and reads before its claim (SMD-5562) (its self-check plants a link at that path in a temp directory, SMD-4773; neither reads the repo's), by the checks probe, which copies the CLAUDE.md of a clone of origin/main it makes at run time into its session's config directory (SMD-4973; no CI job runs it), and by the launcher, which reads a run's config directory's copy before a session to refuse one that imports a file (SMD-5562), never the repo's" },
   "CONTRIBUTING.md": { by: ["scripts/check-landing.ts"], why: "named by check-landing.ts, which repo-consistency runs" },
   "FORK.md": { by: ["deploy/smoke.sh", "evals/eval-graphrag.ts", "evals/rerank-crossencoder.py", "evals/rerank-llm-reranker.py", "recipes/readwise-import/import-readwise.py", "recipes/session-capture-hook/test-session-capture.mjs", "scripts/changes-index.ts", "integrations/package.json"], why: "named in messages and integrations/package.json's comment; linked by the index changes-index.ts renders into changes/README.md (its writer until SMD-3765), which no gated job runs" },
-  "README.md": { by: ["db/ingest-records.ts", "integrations/openclaw-agent-memory/plugin/package.json", "recipes/session-capture-hook/test-session-capture.mjs", "scripts/agent-runner/brief-check.ts", "scripts/agent-runner/bundle-check.ts", "scripts/agent-runner/gate-check.ts", "scripts/agent-runner/probes.ts", "scripts/agent-runner/run-check.ts", "scripts/changes-index.ts", "scripts/update-readme-contributions.ts"], why: "named in messages, by ingest-records.ts as the changes/ file it skips, in a plugin's npm files list, and by the agent-runner probe, gate, brief, bundle and run harnesses' \"README.md\" token (which resolves to the repo root's as well), not read" },
-  "SETUP.md": { by: ["recipes/session-capture-hook/test-session-capture.mjs", "server-portable/preflight.ts"], why: "named in preflight's messages and by the hook's test (repo-consistency)" },
-  "db/README.md": { by: ["db/bench-hnsw.ts", "db/ingest-records.ts", "db/test-schema.ts", "deploy/tier.sh", "evals/eval-jev-gate.ts", "scripts/assemble-release.ts", "scripts/check-landing.ts", "server-portable/brain-info.ts", "server-portable/preflight.ts", "server-portable/render.ts", "server-portable/test-server.ts", "server-portable/test-thoughts.ts"], why: "named in messages and as test data; its suites' counts moved to the wiki (SMD-3614), and no [doc] section reads it" },
-  "docs/01-getting-started.md": { by: ["db/test-schema.ts", "recipes/entity-wiki/generate-wiki.mjs"], why: "named in test-schema [3]'s label (its columns hard-coded) and by scripts no job runs" },
-  "docs/agent-runner.md": { by: ["scripts/agent-runner/probes-check.ts"], why: "named in the self-check's assertion text (the probe list matches the design) and a refused-path case; it opens no file" },
+  "MAINTAINING.md": { by: [".github/ci/reads.sh"], why: "named in the words of reads.sh's warning of a list that holds every folder, as where to read on (SMD-4627); the script never opens it" },
+  "README.md": { by: ["db/ingest-records.ts", "integrations/openclaw-agent-memory/plugin/package.json", "recipes/session-capture-hook/test-session-capture.mjs", "scripts/agent-runner/brief-check.ts", "scripts/agent-runner/bundle-check.ts", "scripts/agent-runner/gate-check.ts", "scripts/agent-runner/probes.ts", "scripts/agent-runner/run-check.ts", "scripts/agent-runner/start-flags-check.ts", "scripts/changes-index.ts", "scripts/update-readme-contributions.ts"], why: "named in messages, by ingest-records.ts as the changes/ file it skips, in a plugin's npm files list, and by the agent-runner probe, gate, brief, bundle and run harnesses' \"README.md\" token (which resolves to the repo root's as well), not read; start-flags-check.ts's token is the runner's README, which it reads (that entry says why it may)" },
+  "SETUP.md": { by: ["deploy/operator-key.ts", "recipes/session-capture-hook/test-session-capture.mjs", "scripts/agent-runner/approve.ts", "server-portable/preflight/local-endpoint.ts"], why: "named in preflight's messages, by the hook's test (repo-consistency), and in the operator-key command's and approve.ts's words, which point the operator to its \"Configure\" (SMD-5658)" },
+  "db/README.md": { by: ["db/bench-hnsw.ts", "db/ingest-records.ts", "db/test-schema/part-1.ts", "db/test-schema/part-2.ts", "deploy/tier.sh", "evals/eval-jev-gate.ts", "scripts/assemble-release.ts", "scripts/check-landing.ts", "server-portable/brain-info.ts", "server-portable/preflight/data-layer.ts", "server-portable/preflight/schema/audit.ts", "server-portable/preflight/schema/capture.ts", "server-portable/preflight/schema/claims.ts", "server-portable/preflight/schema/forget.ts", "server-portable/preflight/schema/ledger.ts", "server-portable/preflight/schema/passes.ts", "server-portable/preflight/schema/workers.ts", "server-portable/render.ts", "server-portable/test-server.ts", "server-portable/test-thoughts.ts"], why: "named in messages and as test data; its suites' counts moved to the wiki (SMD-3614), and no [doc] section reads it" },
+  "docs/01-getting-started.md": { by: ["db/test-schema/part-1.ts", "recipes/entity-wiki/generate-wiki.mjs"], why: "named in test-schema [3]'s label (its columns hard-coded) and by scripts no job runs" },
+  "docs/agent-runner.md": { by: ["scripts/agent-runner/probes-check.ts", "scripts/agent-runner/run-machine-check.ts", "scripts/agent-runner/start-flags-check.ts"], why: "probes-check.ts names it in its assertion text (the probe list matches the design) and in a refused-path case, and opens no file; start-flags-check.ts reads it for how the start flags are written, and run-machine-check.ts for its four tables of the run's machine (SMD-5374), each in a step repo-consistency runs" },
+  "docs/claim-validity.md": { by: ["db/test-schema/part-6.ts"], why: "named in the comment lines of the partly settled mark's migration, which test-schema [150] holds as text against the file; the suite opens no document" },
   "docs/connector-taxonomy.md": { by: ["docs/connector-registry.json", "scripts/connector-registry.ts"], why: "read by connector-registry.ts, which the checker (repo-consistency) runs; the registry names it as its spec" },
   "docs/vendored-disposition.md": { by: ["scripts/connector-registry.ts"], why: "read by connector-registry.ts, which the checker (repo-consistency) runs" },
-  "evals/README.md": { by: ["db/config.mjs", "evals/eval-orchestration.ts", "evals/rerank-crossencoder.py", "evals/rerank-llm-reranker.py", "scripts/check-landing.ts", "server-portable/entities.ts", "server-portable/preflight.ts", "server-portable/test-local-provider.ts", "server-portable/test-thoughts.ts", "evals/consolidate-labels.json"], why: "named in messages, assertion text and a label file's note" },
+  "docs/work-claims.md": { by: ["recipes/session-capture-hook/test-session-capture.mjs", "server-portable/render.ts", "server-portable/test-rest-sql.ts", "server-portable/test-server.ts"], why: "named in the claim tools' reply text as the claim rule's reference, and in the suites' assertions of that text, the session hook's among them; none opens it (SMD-5061); the checker reads it, which repo-consistency runs" },
+  "evals/README.md": { by: ["db/config.mjs", "evals/eval-orchestration.ts", "evals/rerank-crossencoder.py", "evals/rerank-llm-reranker.py", "scripts/check-landing.ts", "server-portable/entities.ts", "server-portable/preflight/provider.ts", "server-portable/test-local-provider.ts", "server-portable/test-thoughts.ts", "evals/consolidate-labels.json"], why: "named in messages, assertion text and a label file's note" },
   "integrations/openclaw-agent-memory/plugin/README.md": { by: ["integrations/openclaw-agent-memory/plugin/package.json"], why: "in the plugin's npm files list, which no job packs" },
   "jev/README.md": { by: ["db/consolidate.ts", "jev/test-jev.ts"], why: "named in messages" },
-  "jev/h2o/README.md": { by: ["db/consolidate.ts", "server-portable/preflight.ts"], why: "named in preflight's and decide mode's messages" },
+  "jev/h2o/README.md": { by: ["db/consolidate.ts", "server-portable/preflight/provider.ts", "server-portable/preflight/tier.ts"], why: "named in preflight's and decide mode's messages" },
   "recipes/gmail-smart-pull/README.md": { by: ["recipes/gmail-smart-pull/scripts/pull-gmail.mjs"], why: "named by the recipe's own script, which no job runs" },
   "recipes/session-capture-hook/README.md": { by: ["recipes/session-capture-hook/test-session-capture.mjs"], why: "named by the hook's test, which repo-consistency runs" },
-  "scripts/agent-runner/README.md": { by: ["scripts/agent-runner/brief-check.ts", "scripts/agent-runner/bundle-check.ts", "scripts/agent-runner/gate-check.ts", "scripts/agent-runner/probes.ts", "scripts/agent-runner/run-check.ts"], why: "the probe, gate, brief, bundle and run harnesses' \"README.md\" token resolves from their own directory to this file; they plant a README in the clone, not this one" },
+  "scripts/agent-runner/README.md": { by: ["scripts/agent-runner/brief-check.ts", "scripts/agent-runner/bundle-check.ts", "scripts/agent-runner/gate-check.ts", "scripts/agent-runner/probes.ts", "scripts/agent-runner/run-check.ts", "scripts/agent-runner/start-flags-check.ts"], why: "the probe, gate, brief, bundle and run harnesses' \"README.md\" token resolves from their own directory to this file; they plant a README in the clone, not this one; start-flags-check.ts reads this one for how the start flags are written, in a step repo-consistency runs" },
 };
 /** The tracked files a token in a code file can name: the token from the root, its leading ./, ../ and / taken off, and the token from the file's own directory. */
 function docsNamed(text: string, file: string, docs: ReadonlySet<string>): Set<string> {
@@ -10859,11 +12233,22 @@ checkCheckNumbers();
  * - it sets OB1_TEST_COUNTS in its own env and uploads that file or its directory, the paths compared as written;
  * - a job that sets OB1_TEST_COUNTS uploads counts, and nothing sets or clears it in the workflow's env or a step's,
  *   nor names it in a run but to read it (`$OB1_TEST_COUNTS`, `${…}`, `env.…`, so a read in another language is
- *   refused too; `#` lines aside), which this check does not read.
+ *   refused too; `#` lines aside), which this check does not read;
+ * - a job that runs a suite counting through report() sets OB1_TEST_COUNTS in its own env, so the rules above hold its
+ *   upload and its need (SMD-3740). A job that set neither passed: its suites wrote no line, and the page, naming only
+ *   the needed jobs that sent none, did not say their rows were missing. What a job runs is check 34's reader's
+ *   (scriptRunsIn: bun or node on a script, from the step's or job's working-directory or a `cd`'s, in each matrix
+ *   cell), and a tracked script it runs counts when it imports createAssert from db/test-support.ts, by name or the
+ *   module whole (`* as`, `export *`), or imports a tracked module of its own that does, at any depth
+ *   (countsThroughReport): a test-* suite, or an eval that reports, as eval-write-path.ts --gate does. One that imports
+ *   it but reports no counts is named in SUITES_NOT_COUNTED with why.
  * Not read: a name built wholly by an expression, an upload's `if:`, the download's `path:` against the directory the
  * page is read from, a matrix's include entries beside its axes, a matrix job's counts name equal to another job's,
  * and a set through JavaScript's `process.env.OB1_TEST_COUNTS`: the page names a needed job that succeeded and sent
- * no counts, and a second upload of one name fails at upload. Its probe pins what it refuses and passes.
+ * no counts, and a second upload of one name fails at upload. Nor a run check 34 does not count (in a job or step
+ * whose failure is ignored, after `|| true`, inside `sh -c` or a script a step calls), an import that is dynamic or
+ * names a module other than by its path or its path less `.ts`, nor whether a suite that imports createAssert calls
+ * report() on the run a step makes. Its probe pins what it refuses and passes.
  */
 const COUNTS_PUBLISHER = "publish-test-counts";
 const COUNTS_ENV = "OB1_TEST_COUNTS";
@@ -10907,7 +12292,90 @@ function matrixNameHolds(key: string, matrix: unknown, name: string): boolean {
 /** A run's line, a `#` line aside, that names OB1_TEST_COUNTS but as a read: a set, an unset (`env -u` glued to it too), a `$GITHUB_ENV` line, a read in another language, or a word for it. */
 const NAMES_COUNTS = new RegExp(`(?:(?<![$\\w{.])|(?<=\\s-u))${COUNTS_ENV}\\b`);
 const namesCountsInRun = (run: string) => run.split("\n").some((l) => !l.trim().startsWith("#") && NAMES_COUNTS.test(l));
-function testCountsProblems(text: string): string[] {
+/** The module whose createAssert gives the report() that appends a suite run's counts to OB1_TEST_COUNTS. */
+const COUNTS_SOURCE = "db/test-support.ts";
+/**
+ * Scripts that import createAssert but report no counts, each with why: a job may run one and set no OB1_TEST_COUNTS
+ * (SMD-3740). An entry naming no script in the tree, with no reason, or for one whose imports no longer reach
+ * createAssert fails, as SUITES_NOT_RUN's do.
+ */
+const SUITES_NOT_COUNTED: Record<string, string> = {};
+/** The scripts check 34 reads a step running, by their extension. */
+const SCRIPT_FILE = /\.(?:ts|mts|mjs|js|cjs)$/;
+/** A comment, in an import's bindings. */
+const JS_COMMENT = /\/\/[^\n]*|\/\*[^]*?\*\//g;
+/**
+ * A static import or re-export at a line's start: `type ` when it is type-only, its bindings (a list across lines
+ * and its comments too), and the module it names. A statement in a template's text at a line's start reads as one,
+ * the loud direction.
+ */
+const MODULE_FROM = /^[ \t]*(?:import|export)[ \t]+(type[ \t]+)?((?:[\w$\s{},*]|\/\/[^\n]*|\/\*[^]*?\*\/)*?)\s*\bfrom\s*["']([^"'\n]+)["']/gm;
+/** Bindings that take createAssert from a module: by name (renamed or not, not as a type), or the module whole (after a default too). */
+const TAKES_CREATE_ASSERT = /(?:^|,)\s*\*|[{,]\s*createAssert\b/;
+/**
+ * Whether a script counts through report(), given each tracked script's text by its path from the root (undefined
+ * for none): whether it imports createAssert from db/test-support.ts, or imports a tracked module that does, at any
+ * depth. An import is followed when it is a value import or re-export of a relative path, naming the module as
+ * written or less `.ts`; an `import type` and a package are not.
+ */
+function countsThroughReport(source: (rel: string) => string | undefined): (rel: string) => boolean {
+  const read = new Map<string, { direct: boolean; deps: string[] }>();
+  const importsOf = (rel: string) => {
+    const known = read.get(rel);
+    if (known) return known;
+    const found = { direct: false, deps: [] as string[] };
+    for (const m of (source(rel) ?? "").matchAll(MODULE_FROM)) {
+      if (m[1] || !/^\.\.?\//.test(m[3])) continue;
+      const target = posix.normalize(posix.join(posix.dirname(rel), m[3]));
+      // db/test-support.ts named as written or less `.ts`, as any module is followed; not followed into, since only
+      // its createAssert counts.
+      if (target === COUNTS_SOURCE || `${target}.ts` === COUNTS_SOURCE) found.direct ||= TAKES_CREATE_ASSERT.test(m[2].replace(JS_COMMENT, ""));
+      else {
+        const file = [target, `${target}.ts`].find((p) => source(p) !== undefined);
+        if (file) found.deps.push(file);
+      }
+    }
+    read.set(rel, found);
+    return found;
+  };
+  return (rel) => {
+    // A walk of its own for each script, so a cycle among its modules is read whole.
+    const seen = new Set<string>();
+    const walk = (r: string): boolean => {
+      if (seen.has(r)) return false;
+      seen.add(r);
+      const { direct, deps } = importsOf(r);
+      return direct || deps.some(walk);
+    };
+    return source(rel) !== undefined && walk(rel);
+  };
+}
+/** The scripts each job's steps run that count through report(), at each path check 34's reader resolves them to, SUITES_NOT_COUNTED's aside: sorted, by job key. */
+function countingSuites(doc: unknown, reports: (rel: string) => boolean, notCounted: Record<string, string>): Map<string, string[]> {
+  const byJob = new Map<string, Set<string>>();
+  for (const r of scriptRunsIn(WORKFLOW, doc)) {
+    for (const d of r.dirs) {
+      const path = posix.normalize(posix.join(d, r.script));
+      if (Object.hasOwn(notCounted, path) || !reports(path)) continue;
+      byJob.set(r.job, (byJob.get(r.job) ?? new Set<string>()).add(path));
+    }
+  }
+  return new Map([...byJob].map(([job, paths]) => [job, [...paths].sort()]));
+}
+/** What a SUITES_NOT_COUNTED entry that no longer holds says. */
+function notCountedProblems(notCounted: Record<string, string>, source: (rel: string) => string | undefined, reports: (rel: string) => boolean): string[] {
+  return Object.entries(notCounted).flatMap(([path, why]) =>
+    source(path) === undefined ? [`SUITES_NOT_COUNTED names ${path}, which is no script in the tree — take it off the list (check 50, SMD-3740)`]
+    : !why.trim() ? [`SUITES_NOT_COUNTED names ${path} with no reason — say why it reports no counts (check 50, SMD-3740)`]
+    : !reports(path) ? [`SUITES_NOT_COUNTED names ${path}, whose imports no longer reach createAssert in ${COUNTS_SOURCE}, so no job need set ${COUNTS_ENV} for it — take it off the list (check 50, SMD-3740)`]
+    : []);
+}
+/**
+ * What check 50 refuses in a workflow's text. `reports` says whether a script counts through report()
+ * (countsThroughReport), and `notCounted` names those a job may run with no counts. Left out, as the probe's
+ * SMD-3709 cases leave them, no script counts.
+ */
+function testCountsProblems(text: string, reports: (rel: string) => boolean = () => false, notCounted: Record<string, string> = {}): string[] {
   let doc: unknown;
   try { doc = Bun.YAML.parse(text); } catch (e) { return [`does not parse: ${(e as Error).message} — check 50 cannot read which jobs upload suite counts (SMD-3709)`]; }
   const jobs = mapping(mapping(doc)?.jobs);
@@ -10926,13 +12394,16 @@ function testCountsProblems(text: string): string[] {
   if (mapping(mapping(doc)?.env)?.[COUNTS_ENV] !== undefined) problems.push(`sets ${COUNTS_ENV} in the workflow's env, which this check does not read — move it to each counts job's own env:, beside the upload that takes it (check 50, SMD-3709)`);
   const needs = typeof publisher.needs === "string" ? [publisher.needs] : Array.isArray(publisher.needs) ? publisher.needs.filter((n): n is string => typeof n === "string") : [];
   const counted = new Set<string>();
+  const counting = countingSuites(doc, reports, notCounted);
   for (const [key, job] of all) {
     const uploads = stepsUsing(job, "actions/upload-artifact").filter((w) => typeof w.name === "string" && w.name.startsWith(COUNTS_ARTIFACT));
     const counts = mapping(job.env)?.[COUNTS_ENV];
     const matrix = mapping(job.strategy)?.matrix;
     const want = matrix ? matrixCountsName(key, matrix) : `${COUNTS_ARTIFACT}${key}`;
-    // A counts job: one that uploads counts or sets OB1_TEST_COUNTS, so it keeps the variable in its own env.
-    const countsJob = uploads.length > 0 || counts !== undefined;
+    const suites = counting.get(key) ?? [];
+    // A counts job: one that uploads counts, sets OB1_TEST_COUNTS or runs a suite that counts through report(), so
+    // it keeps the variable in its own env.
+    const countsJob = uploads.length > 0 || counts !== undefined || suites.length > 0;
     const instead = countsJob ? "set it in the job's own env: alone" : "a job that uploads no counts sets it nowhere";
     for (const s of Array.isArray(job.steps) ? job.steps : []) {
       const step = mapping(s);
@@ -10941,7 +12412,9 @@ function testCountsProblems(text: string): string[] {
     }
     if (countsJob) counted.add(key);
     if (!uploads.length) {
-      if (counts !== undefined) problems.push(`job ${key} sets ${COUNTS_ENV} but uploads no ${COUNTS_ARTIFACT}… artifact, so its suites' counts never reach the page — upload that file or its directory with actions/upload-artifact, named ${want} (a name built wholly by an expression is not read)${needs.includes(key) ? "" : `, and add the job to ${COUNTS_PUBLISHER}' needs`}, or drop the variable from a job that runs no suites (check 50, SMD-3709)`);
+      // A job that runs counting suites is told what a counts job holds; one that sets the variable, to upload.
+      if (suites.length && (typeof counts !== "string" || !counts)) problems.push(`job ${key} runs ${suites.join(", ")}, whose imports reach createAssert in ${COUNTS_SOURCE}, but sets no ${COUNTS_ENV} in its own env:, so report() writes no line of theirs and the wiki's Test-counts page does not say their rows are missing — set it there to a file, and upload that file or its directory with actions/upload-artifact, named ${want}${needs.includes(key) ? "" : `, adding the job to ${COUNTS_PUBLISHER}' needs`}; or name a suite that reports no counts in SUITES_NOT_COUNTED with why (check 50, SMD-3740)`);
+      else if (counts !== undefined) problems.push(`job ${key} sets ${COUNTS_ENV} but uploads no ${COUNTS_ARTIFACT}… artifact, so its suites' counts never reach the page — upload that file or its directory with actions/upload-artifact, named ${want} (a name built wholly by an expression is not read)${needs.includes(key) ? "" : `, and add the job to ${COUNTS_PUBLISHER}' needs`}${suites.length ? "" : ", or drop the variable from a job that runs no suites"} (check 50, SMD-3709)`);
       continue;
     }
     const name = uploads[0].name as string;
@@ -10954,7 +12427,7 @@ function testCountsProblems(text: string): string[] {
     const paths = typeof uploads[0].path === "string" ? uploads[0].path.split("\n").map((p) => p.trim().replace(/\/+$/, "")) : [];
     if (!paths.includes(counts) && !paths.includes(posix.dirname(counts))) problems.push(`job ${key} uploads ${name} from ${JSON.stringify(uploads[0].path ?? null)}, which, compared as written, is neither its ${COUNTS_ENV}, ${counts}, nor that file's directory, so this check cannot tell the artifact holds its counts — upload ${posix.dirname(counts)}/ (check 50, SMD-3709)`);
   }
-  // A need that sets OB1_TEST_COUNTS but uploads nothing has its message above, which says to upload.
+  // A need that sets OB1_TEST_COUNTS or runs a counting suite, but uploads nothing, has its message above, which says to upload.
   for (const n of needs) if (!counted.has(n)) problems.push(`job ${COUNTS_PUBLISHER} needs ${n}, which uploads no ${COUNTS_ARTIFACT}… artifact, so every page names it as a job that reported no counts — its needs are the jobs that upload them (check 50, SMD-3709)`);
   return problems;
 }
@@ -10976,7 +12449,7 @@ function checkTestCountsPublished() {
   // What each refusal says, naming its job, as a probe case expects it: each runs to its advice where one can go wrong.
   const notNeeded = (k: string, name = `test-counts-${k}`) => `job ${k} uploads ${name} but publish-test-counts does not need it, so its rows reach the page only if its upload ends before the download, and the page does not say they are missing — add it to publish-test-counts' needs (`;
   const noEnv = (k: string, name = `test-counts-${k}`) => `job ${k} uploads ${name} but sets no OB1_TEST_COUNTS in its own env:, the file report() in db/test-support.ts appends its suites' counts to, which this check reads there alone — set it there, to the file the job uploads or a file directly in the directory it uploads (`;
-  const noUpload = (k: string, want = `test-counts-${k}`, needed = true) => `job ${k} sets OB1_TEST_COUNTS but uploads no test-counts-… artifact, so its suites' counts never reach the page — upload that file or its directory with actions/upload-artifact, named ${want} (a name built wholly by an expression is not read)${needed ? "" : ", and add the job to publish-test-counts' needs"}, or drop the variable from a job that runs no suites (`;
+  const noUpload = (k: string, want = `test-counts-${k}`, needed = true, runsNone = true) => `job ${k} sets OB1_TEST_COUNTS but uploads no test-counts-… artifact, so its suites' counts never reach the page — upload that file or its directory with actions/upload-artifact, named ${want} (a name built wholly by an expression is not read)${needed ? "" : ", and add the job to publish-test-counts' needs"}${runsNone ? ", or drop the variable from a job that runs no suites" : ""} (`;
   const extra = (n: string) => `job publish-test-counts needs ${n}, which uploads no test-counts-… artifact, so every page names it as a job that reported no counts — its needs are the jobs that upload them (`;
   const inRun = (k: string, uploads = true) => `job ${k} names OB1_TEST_COUNTS in a step's run other than as $OB1_TEST_COUNTS, \${OB1_TEST_COUNTS…} or env.OB1_TEST_COUNTS: a set, an unset, a $GITHUB_ENV line, a read in another language or a word for it, which this check does not read — ${uploads ? "set it in the job's own env: alone" : "a job that uploads no counts sets it nowhere"}, and write the word otherwise (`;
   const inStep = (k: string, uploads = true) => `job ${k} sets or clears OB1_TEST_COUNTS in a step's env, which this check does not read (a suite a test spawns adds a row of its own, or none when its line repeats one, so no step need clear it) — ${uploads ? "set it in the job's own env: alone" : "a job that uploads no counts sets it nowhere"} (`;
@@ -11086,7 +12559,81 @@ function checkTestCountsPublished() {
   const wrong = cases.map(([why, text, says]) => ({ why, says, got: testCountsProblems(text) }))
     .filter((c) => c.got.length !== c.says.length || c.says.some((s, i) => !c.got[i].includes(s)));
   if (wrong.length) fail(SELF, `check 50 no longer reads its probe as written: ${JSON.stringify(wrong)} — each case's why says what it holds (SMD-3709)`);
-  for (const msg of testCountsProblems(readFileSync(join(ROOT, WORKFLOW), "utf8"))) fail(WORKFLOW, msg);
+
+  // A job that runs a suite counting through report() (SMD-3740), read over a tree of scripts as the repository's are.
+  const TREE: Record<string, string> = {
+    "db/test-support.ts": "export function createAssert() {}\n",
+    "db/test-a.ts": 'import { createAssert } from "./test-support.ts";\n',
+    "db/test-b.ts": 'import {\n  resetSchema, // the schema\'s reset\n  createAssert as made,\n} from "./test-support.ts";\n',
+    "db/test-c.ts": 'import { seededRandom, type BooleanAssert } from "./test-support.ts";\nimport type { createAssert } from "./test-support.ts";\n',
+    "db/test-exempt.ts": 'import { createAssert } from "./test-support.ts";\n',
+    "server/test-d.ts": 'import { cycle } from "./more.ts";\nimport { check } from "./helpers";\n',
+    "server/more.ts": 'export { cycle } from "./test-d.ts";\n',
+    "server/helpers.ts": 'export * from "../db/test-support.ts";\n',
+    "x/test-e.mjs": 'import * as support from "../db/test-support.ts";\n',
+    "x/test-f.ts": 'import { createAssert } from "test-support";\n',
+    "x/test-g.ts": 'writeFileSync(f, `import { createAssert } from "../db/test-support.ts";`);\n',
+    "x/test-h.ts": 'import support, * as all from "../db/test-support.ts";\n',
+    "x/test-i.ts": 'import { createAssert } from "../db/test-support";\n',
+    "x/test-j.ts": 'import { resetSchema } from "../db/test-support";\n',
+  };
+  const tree = (rel: string): string | undefined => (Object.hasOwn(TREE, rel) ? TREE[rel] : undefined);
+  const reads = countsThroughReport(tree);
+  // By name, renamed in a list across lines with a comment, the module whole (after a default too), from
+  // db/test-support named less .ts, and through a helper named less .ts past a cycle; not as a type, other bindings
+  // alone (less .ts too), a package, nor a template's text mid-line.
+  const READ_COUNTING = ["db/test-a.ts", "db/test-b.ts", "db/test-exempt.ts", "server/helpers.ts", "server/more.ts", "server/test-d.ts", "x/test-e.mjs", "x/test-h.ts", "x/test-i.ts"];
+  const readCounting = Object.keys(TREE).filter(reads).sort();
+  if (JSON.stringify(readCounting) !== JSON.stringify(READ_COUNTING)) fail(SELF, `check 50 no longer reads exactly ${JSON.stringify(READ_COUNTING)} of its probe's tree as counting through report() (read ${JSON.stringify(readCounting)}) (SMD-3740)`);
+  const EXEMPT = { "db/test-exempt.ts": "reports no counts" };
+  const RUNS = "      - run: bun db/test-b.ts && bun db/test-a.ts\n";
+  const unreported = (k: string, suites: string, want = `test-counts-${k}`, needed = false) => `job ${k} runs ${suites}, whose imports reach createAssert in db/test-support.ts, but sets no OB1_TEST_COUNTS in its own env:, so report() writes no line of theirs and the wiki's Test-counts page does not say their rows are missing — set it there to a file, and upload that file or its directory with actions/upload-artifact, named ${want}${needed ? "" : ", adding the job to publish-test-counts' needs"}; or name a suite that reports no counts in SUITES_NOT_COUNTED with why (check 50, SMD-3740)`;
+  const countingCases: [string, string, string[]][] = [
+    ["a job that runs counting suites with no OB1_TEST_COUNTS, refused naming the job and its suites", wf(counts("a"), plain("b", RUNS), publish("[a]")), [unreported("b", "db/test-a.ts, db/test-b.ts")]],
+    ["the same suites in a counts job", wf(counts("a", { steps: RUNS }), publish("[a]")), []],
+    ["an exempt suite in a job with no counts", wf(counts("a"), plain("b", "      - run: bun db/test-exempt.ts\n"), publish("[a]")), []],
+    ["suites that import test-support but not createAssert, or its types alone, or a template naming it", wf(counts("a"), plain("b", "      - run: bun db/test-c.ts; bun x/test-f.ts; bun x/test-g.ts\n"), publish("[a]")), []],
+    ["a suite importing createAssert from db/test-support named less .ts, refused; one importing another binding so, not", wf(counts("a"), plain("b", "      - run: bun x/test-i.ts; bun x/test-j.ts\n"), publish("[a]")), [unreported("b", "x/test-i.ts")]],
+    ["a suite through a cd, a helper of its own and a module the mjs reads whole, in a matrix's cells", wf(counts("a"), plain("m", "      - working-directory: db\n        run: (cd ../server && bun test-d.ts) && bun ../x/test-e.mjs\n", MATRIX), publish("[a]")), [unreported("m", "server/test-d.ts, x/test-e.mjs", `test-counts-m-${SHARD}`)]],
+    ["a needed job that runs a counting suite and uploads none, told to set and upload it, not to leave the needs", wf(counts("a"), plain("b", RUNS), publish("[a, b]")), [unreported("b", "db/test-a.ts, db/test-b.ts", "test-counts-b", true)]],
+    ["a counting job whose OB1_TEST_COUNTS is empty, told to set it", wf(counts("a"), plain("b", RUNS, EMPTY), publish("[a]")), [unreported("b", "db/test-a.ts, db/test-b.ts")]],
+    ["a counting job that sets OB1_TEST_COUNTS and uploads none, told to upload and not to drop it", wf(counts("a"), plain("b", RUNS, ENV), publish("[a]")), [noUpload("b", "test-counts-b", false, false)]],
+    ["a counting job that uploads its counts but sets no OB1_TEST_COUNTS, told that alone", wf(counts("a"), counts("b", { env: "", steps: RUNS }), publish("[a, b]")), [noEnv("b")]],
+    ["a counting job that clears OB1_TEST_COUNTS in a step, told to keep it in the job's env and to set it", wf(counts("a"), plain("b", `${RUNS}        env:\n          OB1_TEST_COUNTS: ""\n`), publish("[a]")), [inStep("b"), unreported("b", "db/test-a.ts, db/test-b.ts")]],
+    ["a counting suite after || true, which the suites' reader does not count as run, not read", wf(counts("a"), plain("b", "      - run: bun db/test-a.ts || true\n"), publish("[a]")), []],
+  ];
+  const wrongCounting = countingCases.map(([why, text, says]) => ({ why, says, got: testCountsProblems(text, reads, EXEMPT) }))
+    .filter((c) => c.got.length !== c.says.length || c.says.some((s, i) => !c.got[i].includes(s)));
+  if (wrongCounting.length) fail(SELF, `check 50 no longer reads its counting-suite probe as written: ${JSON.stringify(wrongCounting)} — each case's why says what it holds (SMD-3740)`);
+  const listCases: [string, Record<string, string>, string[]][] = [
+    ["an entry for a counting suite, with why", EXEMPT, []],
+    ["an entry for no script in the tree", { "db/test-gone.ts": "why" }, ["which is no script in the tree"]],
+    ["an entry with no reason", { "db/test-exempt.ts": " " }, ["with no reason"]],
+    ["an entry for a script that does not count", { "db/test-c.ts": "why" }, ["whose imports no longer reach createAssert"]],
+  ];
+  const wrongList = listCases.map(([why, list, says]) => ({ why, says, got: notCountedProblems(list, tree, reads) }))
+    .filter((c) => c.got.length !== c.says.length || c.says.some((s, i) => !c.got[i].includes(s)));
+  if (wrongList.length) fail(SELF, `check 50 no longer reads its SUITES_NOT_COUNTED probe as written: ${JSON.stringify(wrongList)} (SMD-3740)`);
+
+  // The repository: each tracked script's text, read once when an import or a run reaches it.
+  const scripts = new Set(citationFiles().filter((rel) => SCRIPT_FILE.test(rel)));
+  const texts = new Map<string, string>();
+  const source = (rel: string): string | undefined => {
+    if (!scripts.has(rel)) return undefined;
+    if (!texts.has(rel)) texts.set(rel, readFileSync(join(ROOT, rel), "utf8"));
+    return texts.get(rel);
+  };
+  const reports = countsThroughReport(source);
+  const text = readFileSync(join(ROOT, WORKFLOW), "utf8");
+  for (const msg of testCountsProblems(text, reports, SUITES_NOT_COUNTED)) fail(WORKFLOW, msg);
+  for (const msg of notCountedProblems(SUITES_NOT_COUNTED, source, reports)) fail(SELF, msg);
+  // A suite run from a step's working-directory, one from a cd, and one in a matrix whose import list spans lines:
+  // were any missed, the reading is broken, not the tree clean. A workflow that does not parse is reported above.
+  let counting = new Map<string, string[]>();
+  try { counting = countingSuites(Bun.YAML.parse(text), reports, SUITES_NOT_COUNTED); } catch { return; }
+  for (const [job, suite] of [["db-schema", "db/test-schema.ts"], ["data-layer", "server-portable/test-preflight.ts"], ["db-live", "db/test-search-path.ts"]]) {
+    if (!counting.get(job)?.includes(suite)) fail(SELF, `check 50 does not read ${suite} as a suite ${job} runs that counts through report() — the reading is broken, not the tree clean (SMD-3740)`);
+  }
 }
 checkTestCountsPublished();
 
@@ -11207,7 +12754,8 @@ function checkRunAllJobs() {
   const wrong = cases.map(([why, script, wf, says]) => ({ why, says, got: runAllProblems(script, wf) }))
     .filter((c) => (c.says === "" ? c.got.length !== 0 : c.got.length !== 1 || !c.got[0].includes(c.says)));
   if (wrong.length) fail(SELF, `check 51's RUN_ALL_JOBS rule no longer reads its probe as written: ${JSON.stringify(wrong)} (SMD-2435)`);
-  const wf = Bun.YAML.parse(readFileSync(join(ROOT, WORKFLOW), "utf8")) as JobsDoc;
+  let wf: JobsDoc;
+  try { wf = Bun.YAML.parse(readFileSync(join(ROOT, WORKFLOW), "utf8")) as JobsDoc; } catch (e) { fail(WORKFLOW, `does not parse, so check 51 cannot read which jobs run the checker: ${(e as Error).message}`); return; }
   for (const msg of runAllProblems(readFileSync(join(ROOT, CHANGES_SCRIPT), "utf8"), wf)) fail(CHANGES_SCRIPT, msg);
 }
 checkRunAllJobs();
@@ -11274,35 +12822,54 @@ const JOB_MAP_READERS: Record<string, Record<string, MapReader>> = {
     ".github/workflows/release-steps.yml": reads("the release's steps read the records through release-artifacts; release.yml alone calls them, and the aggregate's rules refuse a gated job calling a reusable workflow"),
     "dashboard/smoke.ts": names("\"changes\" is the change feed's page name"),
     "dashboard/src/routes/changes/+page.server.ts": names("\"changes\" is the change feed route's name"),
-    "dashboard/src/routes/+error.svelte": names("a route check, pathname.endsWith('changes')"),
     "dashboard/src/routes/+layout.svelte": names("the change feed's nav entry"),
     "dashboard/src/routes/changes/+page.svelte": names("PageData['changes'] and a test id, the page's data key"),
     "db/ingest-records.ts": reads("join(REPO_ROOT, \"changes\") under --source fork or all, the default, so every gated job running it is charged, its --self-check too"),
     "releases.json": names("a release's \"changes\" key, the change numbers it carries"),
-    "scripts/assemble-release.ts": reads("the release cut, which the maintainer runs and no CI job does"),
+    "scripts/agent-runner/brief-check.ts": names("its rows hold the briefs' words naming the ticket's change record by its path (SMD-5295); it opens no file"),
+    "scripts/agent-runner/brief.ts": names("the worker's, the review's and the resume's briefs name the ticket's change record by its path (SMD-5295); it opens no file"),
+    "scripts/agent-runner/gate-check.ts": names("its fixture branches add a change record, and its rows name record paths for the gate's record check (SMD-5295); it opens no file under the checkout's changes/"),
+    "scripts/agent-runner/gate.ts": names("the record check's name and its test of a path git's diff of the branch gives (SMD-5295); it opens no file"),
+    "scripts/agent-runner/run-check.ts": names("a pilot run's review report, quoted verbatim in parseFindings' rows (SMD-5130), names a change record, and its stand-in worker writes one into its fixture clone (SMD-5295); it opens no file of the checkout's"),
+    "scripts/assemble-release.ts": reads("the release cut, which the maintainer runs and no CI job does; repo-consistency runs only its --self-check, on fixtures, which opens no file (SMD-5296)"),
     "scripts/changes-index.ts": reads("readChanges and readChangeEntries, which release-artifacts and assemble-release call"),
-    "scripts/check-landing.ts": names("record names in its own cases and messages; it reads git's list of changed paths, not the records"),
+    "scripts/check-landing.ts": names("record names in its own cases, scenes and messages; it reads git's list of changed paths and, through git at the base and the merge, the index block and releases.json, not the checkout's records (SMD-4656)"),
+    "scripts/check-migration-edits.ts": names("a fragment's name in one probe of a release cut; it reads git's list of changed paths, not the records (SMD-5347)"),
     "scripts/fragments.ts": names("a record's path pattern and a message; it parses the text its callers read and opens no file"),
     "scripts/release-artifacts.ts": reads("deploy-stack's release rehearsal (--rehearsal) reads every record"),
     "server-portable/open-items.ts": names("\"changes\" is an item problem's name"),
     "server-portable/test-rest-sql.ts": names("has(\"changes\") reads a reply's key"),
   },
   "scripts/check-consistency.ts": {
-    "db/ci-parity.sh": reads("the local mirror of CI runs the checker; no CI job runs it"),
+    "db/ci-parity.sh": reads("the local mirror of CI runs the checker; replay-gate runs ci-parity.sh only to its lock's wait (test-parity-lock.ts, SMD-4712), before any row"),
     "integrations/test-writes.ts": reads("asserts over the checker's text (thoughtWritesAroundIn), in data-layer"),
+    "scripts/agent-runner/gate-check.ts": reads("its row for the gate's reading of imports opens each scripts/check-*.ts of the checkout and what it imports, the checker among them, and bundles them (SMD-5063); repo-consistency runs it, a job no path skips"),
     "scripts/agent-runner/probes-check.ts": names("a refusedPart test case lists it among the paths the guard allows; it opens no file"),
+    "scripts/agent-runner/publish-check.ts": names("the facts self-check lists it as a sample CI-check file in a buildPrBody fixture; it opens no file"),
+    "scripts/agent-runner/run-check.ts": names("a pilot run's review report, quoted verbatim in parseFindings' rows (SMD-5130), names the checker; it opens no file"),
+    "scripts/check-copies.ts": names("the copy check's scope probe lists it as in scope (SMD-5386); the check reads it only as one of the files git ls-files lists, in repo-consistency, a job no path skips"),
+    "scripts/copied-code.json": names("a key of the copied-code record, a file whose lines inside copies check-copies.ts counts (SMD-5386); data, which check-copies.ts reads in repo-consistency, a job no path skips"),
     "scripts/gen-tools.ts": names("a sentence in the note it writes into tools.json"),
     "scripts/gen-version.ts": names("a sentence in the comment it writes into db/version.mjs"),
     "scripts/mechanism-yield.ts": names("a sample commit body in its own cases"),
     "server-portable/tools.json": names("the generated note's sentence"),
   },
   ".github/ci/typecheck.sh": {},
-  ".github/ci/full-stack-up.sh": {},
+  ".github/ci/full-stack-up.sh": {
+    ".github/ci/n8n-round-trip.sh": names("two messages say which script mints the keys it reads; it opens no file of it, and n8n-round-trip.yml alone runs it, a workflow started by hand that holds no gated job (SMD-5545)"),
+    ".github/workflows/n8n-round-trip.yml": reads("the round trip's workflow runs it to bring its stack up (SMD-5545); it is started by hand, holds no gated job, and no pull request's checks run it"),
+  },
+  ".github/workflows/n8n-round-trip.yml": {},
+  ".github/ci/n8n-round-trip.sh": {
+    ".github/workflows/n8n-round-trip.yml": reads("the round trip's workflow runs it as its timing step (SMD-5545); it is started by hand, holds no gated job, and no pull request's checks run it"),
+  },
   ".github/ci/auth-settings.sh": {},
   ".github/ci/held-cases.sh": {},
+  ".github/ci/legs.sh": {},
   ".github/ci/changes.sh": {},
   ".github/ci/test-counts-page.ts": {
-    "db/ci-parity.sh": reads("the local mirror of CI runs it; no CI job runs ci-parity.sh"),
+    "scripts/check-copies.ts": names("NOT_A_TEST keeps it in the copy check's scope, and the scope's probe lists it (SMD-5386); the check reads it only as one of the files git ls-files lists, in repo-consistency, a job no path skips"),
+    "db/ci-parity.sh": reads("the local mirror of CI runs it; replay-gate runs ci-parity.sh only to its lock's wait (test-parity-lock.ts, SMD-4712), before any row"),
   },
   ".github/workflows/release.yml": {
     ".github/workflows/release-steps.yml": names("the release's steps, naming the workflow that calls them"),
@@ -11313,7 +12880,11 @@ const JOB_MAP_READERS: Record<string, Record<string, MapReader>> = {
     ".github/workflows/release.yml": reads("the release calls its steps; the aggregate's rules refuse a gated job calling a reusable workflow"),
   },
   ".github/workflows/ci-shift.yml": {},
-  "db/ci-parity.sh": {},
+  "db/ci-parity.sh": {
+    "db/parity-lock.sh": names("its header and messages name the script that sources it; it opens no file of it"),
+    "db/test-parity-lock.ts": reads("runs the script to its lock's wait, in replay-gate (SMD-4712)"),
+    "db/test-parity-lanes.ts": reads("reads its lane functions by name and runs them beside stand-ins, in replay-gate (SMD-5095)"),
+  },
 };
 /**
  * Not listed as namers: the map's own home, which names every pattern in
@@ -11322,35 +12893,18 @@ const JOB_MAP_READERS: Record<string, Record<string, MapReader>> = {
  * so a gated job running either must be charged by every row (review pass 7).
  */
 const JOB_MAP_HOMES = [CHANGES_SCRIPT, SELF];
-/** A CHARGES row: its pattern and the jobs it charges. */
-type ChargesRow = { pattern: string; jobs: string[] };
+/** A CHARGES row: its pattern, the jobs it charges, and which of them it leaves to their lists (`job:list`), where it leaves any. */
+type ChargesRow = { pattern: string; jobs: string[]; marked?: string[] };
 /** CHARGES as CHANGES_SCRIPT prints it, or why it could not be read. */
 function chargesTable(): ChargesRow[] | string {
   const r = Bun.spawnSync(["bash", join(ROOT, CHANGES_SCRIPT), "--charges"]);
   if (r.exitCode !== 0) return `${CHANGES_SCRIPT} --charges exited ${r.exitCode}: ${r.stderr.toString().trim()}`;
   return r.stdout.toString().split("\n").filter((l) => l.trim()).map((l) => {
+    // A job written `job:list` is charged unless its list says otherwise (PR 3b-2): the job, and its mark.
     const [pattern, jobs = ""] = l.split("\t");
-    return { pattern, jobs: jobs.split(" ").filter(Boolean) };
+    const names = jobs.split(" ").filter(Boolean);
+    return { pattern, jobs: names.map((j) => j.replace(/:list$/, "")), marked: names.filter((j) => j.endsWith(":list")).map((j) => j.slice(0, -":list".length)) };
   });
-}
-/** scripts/migrate-to-sql-shim.ts's walk, as compat-shim runs it over the tree: the top-level directories it skips, the files it reads, and the marked files its parse step builds (CODEMOD_MARKER; checkJobMap fills them). */
-type CodemodWalk = { skip: string[]; code: RegExp; marked: Set<string> };
-/**
- * compat-shim's "Migrated files parse" step builds every code file holding
- * this marker whose path has no scripts/ in it (its grep -v scripts/), so
- * such a mapped file charges compat-shim (review pass 4).
- */
-const CODEMOD_MARKER = "MIGRATED OFF SUPABASE";
-const CODEMOD_MARKER_SKIP = "scripts/";
-const CODEMOD = "scripts/migrate-to-sql-shim.ts";
-const CODEMOD_JOB = "compat-shim";
-/** The codemod's SKIP_DIRS and CODE, read from its source, or why they could not be. */
-function codemodWalk(): CodemodWalk | string {
-  const src = readFileSync(join(ROOT, CODEMOD), "utf8");
-  const skip = /const SKIP_DIRS = new Set\(\[([^\]]*)\]\)/.exec(src);
-  const code = /const CODE = \/(.+)\/;/.exec(src);
-  if (!skip || !code) return `${CODEMOD} declares no SKIP_DIRS = new Set([…]) or CODE = /…/ check 53 can read`;
-  return { skip: [...skip[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]), code: new RegExp(code[1]), marked: new Set() };
 }
 const reEscape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 /**
@@ -11387,7 +12941,7 @@ function codeForCharges(rel: string, text: string): string | null {
  * What check 53 reports: CHARGES against JOB_MAP_READERS, the gated jobs, the
  * files' code and the workflow's job blocks (each a job's lines, comments in).
  */
-function jobMapProblems(table: ChargesRow[], readers: Record<string, Record<string, MapReader>>, gated: readonly string[], files: Map<string, string>, blocks: Map<string, string[]>, walk: CodemodWalk | null = null): string[] {
+function jobMapProblems(table: ChargesRow[], readers: Record<string, Record<string, MapReader>>, gated: readonly string[], files: Map<string, string>, blocks: Map<string, string[]>): string[] {
   const problems: string[] = [];
   const patterns = table.map((r) => r.pattern);
   for (const p of patterns.filter((p, i) => patterns.indexOf(p) !== i)) problems.push(`${CHANGES_SCRIPT}'s CHARGES names ${p} twice — the first wins, so the second is dead; keep one (check 53, SMD-2435)`);
@@ -11413,13 +12967,6 @@ function jobMapProblems(table: ChargesRow[], readers: Record<string, Record<stri
         if (!gated.includes(job) || jobs.includes(job)) continue;
         if (runsIt.test(hashCommentsBlanked(lines.join("\n"), true))) problems.push(`job ${job}'s steps name ${rel}, which reads ${pattern}, but CHARGES charges ${pattern} only to ${jobs.join(", ") || "no gated job"} — charge ${job} (check 53, SMD-2435)`);
       }
-    }
-    // The codemod walks every file CODE matches outside SKIP_DIRS's top-level directories, by content: such a path charges compat-shim.
-    if (walk && gated.includes(CODEMOD_JOB) && !jobs.includes(CODEMOD_JOB)) {
-      const walked = (rel: string) => walk.code.test(rel) && !walk.skip.includes(rel.split("/")[0]);
-      const inside = pattern.endsWith("/*") ? [...files.keys()].filter((rel) => rel.startsWith(pattern.slice(0, -1))) : [pattern];
-      const hit = inside.find((rel) => walked(rel) || walk.marked.has(rel));
-      if (hit) problems.push(`${hit} is a file compat-shim reads by its content (${walk.marked.has(hit) ? `it holds ${CODEMOD_MARKER}, which compat-shim's parse step builds` : `${CODEMOD}'s CODE, outside SKIP_DIRS`}), but CHARGES charges ${pattern} only to ${jobs.join(", ") || "no gated job"} — charge ${CODEMOD_JOB} (check 53, SMD-2435)`);
     }
   }
   return problems;
@@ -11501,20 +13048,6 @@ function checkJobMap() {
   // A reader that only names the path charges nothing when another gated job runs it (review pass 6).
   const named = jobMapProblems(T, { ...R, "changes/*": { "scripts/rel.ts": names("a page name") } }, ["d", "l"], F({}), blocksOf({ d: "", l: "      - run: bun scripts/rel.ts" }));
   if (named.length) fail(SELF, `check 53 charges a job for running a reader that only names the path (its own probe): ${JSON.stringify(named)} (SMD-2435)`);
-  const probeWalk = { skip: ["scripts", "db"], code: /\.(ts|tsx|js|mjs)$/, marked: new Set(["db/m.ts"]) };
-  // [why, row, what its problems say]: the codemod's walk, whose job is gated in this probe as "compat-shim".
-  const walkCases: [string, ChargesRow, string[]][] = [
-    ["a walked code file charged elsewhere", P(".github/ci/w.ts", ["d"]), [".github/ci/w.ts is a file compat-shim reads by its content (scripts/migrate-to-sql-shim.ts's CODE"]],
-    ["a walked code file charging compat-shim", P(".github/ci/w.ts", ["compat-shim"]), []],
-    ["a code file in a skipped directory", P("scripts/w.ts", []), []],
-    ["a script the walk does not read", P(".github/ci/w.sh", []), []],
-    // review pass 4: a directory's code files, and the marker's walk
-    ["a directory holding a walked code file", P("tools/*", []), ["tools/x.ts is a file compat-shim reads by its content"]],
-    ["a marked code file in a skipped directory", P("db/m.ts", []), ["db/m.ts is a file compat-shim reads by its content (it holds"]],
-  ];
-  const walkWrong = walkCases.map(([why, row, says]) => ({ why, says, got: jobMapProblems([row], { [row.pattern]: {} }, ["d", "compat-shim"], new Map([["tools/x.ts", ""]]), new Map(), probeWalk) }))
-    .filter((c) => c.got.length !== c.says.length || c.says.some((s, i) => !c.got[i].includes(s)));
-  if (walkWrong.length) fail(SELF, `check 53 no longer reads the codemod's walk as written: ${JSON.stringify(walkWrong)} (SMD-2435)`);
   const wrong = cases.map(([why, t, r, f, b, says]) => ({ why, says, got: jobMapProblems(t, r, ["d", "l"], f, b) }))
     .filter((c) => c.got.length !== c.says.length || c.says.some((s, i) => !c.got[i].includes(s)));
   if (wrong.length) fail(SELF, `check 53 no longer reads its probe as written: ${JSON.stringify(wrong)} — each case's why says what it holds (SMD-2435)`);
@@ -11545,17 +13078,8 @@ function checkJobMap() {
   }
   const cut = changesCut(readFileSync(join(ROOT, WORKFLOW), "utf8"));
   if ("refused" in cut) return; // check 51 reports a workflow the cut refuses
-  const walk = codemodWalk();
-  if (typeof walk === "string") fail(CODEMOD, `check 53 cannot read the codemod's walk: ${walk} (SMD-2435)`);
-  else {
-    const step = (cut.regions.get(CODEMOD_JOB) ?? []).join("\n");
-    if (!step.includes(CODEMOD_MARKER) || !step.includes(`grep -v ${CODEMOD_MARKER_SKIP}`)) fail(WORKFLOW, `job ${CODEMOD_JOB} no longer greps for ${CODEMOD_MARKER} and leaves out ${CODEMOD_MARKER_SKIP} (grep -v), which check 53 reads as the files its parse step builds — say the new walk in CODEMOD_MARKER and CODEMOD_MARKER_SKIP (check 53, SMD-2435)`);
-    for (const rel of tracked) if (walk.code.test(rel) && !rel.includes(CODEMOD_MARKER_SKIP)) { try { if (readFileSync(join(ROOT, rel), "utf8").includes(CODEMOD_MARKER)) walk.marked.add(rel); } catch { /* unreadable: not built either */ } }
-    // The walk as read must reach a file the codemod reads (review pass 7): one read wrongly from its source would pass every row.
-    const page = ".github/ci/test-counts-page.ts";
-    if (!jobMapProblems([{ pattern: page, jobs: [] }], { [page]: {} }, AGGREGATE_GATED, files, new Map(), walk).some((m) => m.startsWith(`${page} is a file compat-shim reads by its content`))) fail(CODEMOD, `check 53 reads ${CODEMOD}'s walk (SKIP_DIRS, CODE) as not reaching ${page}, which it does — read its walk again (check 53, SMD-2435)`);
-  }
-  for (const msg of jobMapProblems(table, JOB_MAP_READERS, AGGREGATE_GATED, files, cut.regions, typeof walk === "string" ? null : walk)) fail(CHANGES_SCRIPT, msg);
+  // compat-shim's walk, the codemod's by content and its parse step's by marker, retired with the SQL shim (SMD-3216 PR 1).
+  for (const msg of jobMapProblems(table, JOB_MAP_READERS, AGGREGATE_GATED, files, cut.regions)) fail(CHANGES_SCRIPT, msg);
 }
 checkJobMap();
 
@@ -11668,9 +13192,9 @@ const NAME_NON_PROBES = [
 const KEPT = {
   DATA: "data: test fixtures, eval inputs, recorded queries and probes use it as a name or a string",
   BOARD: "data: the Linear initiative and its projects are named \"Open Brain …\", which board-sync matches",
-  UPSTREAM: "upstream's own product, deployment or claim, its credential trackers among them (SMD-3877 rewrites those), kept as upstream's in SMD-3770's record",
+  UPSTREAM: "upstream's own product, deployment or claim, its clients' credential trackers among them (SMD-3877 rewrote the rest), kept as upstream's in SMD-3770's record",
   NBJ: "upstream's NBJ-branded material (its author's assistants, newsletter and handle), which SMD-1929 decides",
-  TRACKER: "a credential tracker asking for upstream's Supabase keys, whose contents SMD-3877 rewrites",
+  TRACKER: "the credential tracker of upstream's PostgREST or supabase-py client, asking for its Supabase keys, honest while SMD-2126's notes call the client upstream's (SMD-3877 rewrote the rest)",
   ORIGIN: "the origin, upstream's licence, or the naming rule itself",
   CREDIT: "a credit, a quote, an attribution or upstream's channel",
   HISTORY: "a pointer to the fork era's record: FORK.md, its numbered changes, its `## FORK` heading, CI's old names, the Grafana folder's old name",
@@ -11691,23 +13215,22 @@ const NAME_EXCEPTIONS = new Map<string, Partial<Record<NameKind, CountedExceptio
   ["README.md", { name: [{ why: KEPT.UPSTREAM, lines: 1 }, { why: KEPT.NBJ, lines: 1 }] }],
   ["SECURITY.md", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
   ["SETUP.md", { fork: { why: KEPT.HISTORY, lines: 1 }, name: { why: KEPT.ORIGIN, lines: 3 } }],
-  ["compat/supabase-sql/README.md", { fork: { why: KEPT.SENSE, lines: 1 } }],
-  ["compat/supabase-sql/index.ts", { fork: { why: KEPT.SENSE, lines: 1 } }],
   ["dashboard/smoke-oauth.ts", { fork: { why: KEPT.SENSE, lines: 1 } }],
   ["db/README.md", { fork: [{ why: KEPT.SOURCE, lines: 1 }, { why: KEPT.HISTORY, lines: 1 }], name: [{ why: KEPT.DATA, lines: 5 }, { why: KEPT.BOARD, lines: 1 }] }],
   ["db/bench-hnsw.ts", { fork: { why: KEPT.SENSE, lines: 4 } }],
   ["db/board-findings.ts", { fork: { why: KEPT.SOURCE, lines: 2 } }],
   ["db/ci-parity.sh", { fork: { why: KEPT.SENSE, lines: 1 } }],
-  ["db/config.mjs", { name: { why: KEPT.BOARD, lines: 1 } }],
   ["db/graph-centrality.ts", { name: { why: KEPT.DATA, lines: 5 } }],
   ["db/ingest-items.ts", { fork: { why: KEPT.SOURCE, lines: 2 } }],
   ["db/ingest-linear.ts", { fork: { why: KEPT.BOARD, lines: 1 }, name: { why: KEPT.BOARD, lines: 1 } }],
   ["db/ingest-records.ts", { fork: [{ why: KEPT.SOURCE, lines: 12 }, { why: KEPT.HISTORY, lines: 3 }, { why: KEPT.IDENT, lines: 1 }] }],
   ["db/ingest-structure.ts", { fork: { why: KEPT.SOURCE, lines: 1 } }],
+  ["db/pass-remedies.mjs", { name: { why: KEPT.BOARD, lines: 1 } }],
   ["db/sync-linear.ts", { fork: { why: KEPT.BOARD, lines: 1 }, name: { why: KEPT.BOARD, lines: 14 } }],
   ["db/test-cli.ts", { name: { why: KEPT.DATA, lines: 2 } }],
   ["db/test-live.ts", { fork: [{ why: KEPT.SOURCE, lines: 2 }, { why: KEPT.HISTORY, lines: 1 }], name: { why: KEPT.DATA, lines: 9 } }],
-  ["db/test-schema.ts", { name: { why: KEPT.DATA, lines: 94 } }],
+  ["db/test-schema/part-1.ts", { name: { why: KEPT.DATA, lines: 9 } }],
+  ["db/test-schema/part-2.ts", { name: { why: KEPT.DATA, lines: 85 } }],
   ["db/test-upgrade.ts", { name: { why: KEPT.DATA, lines: 1 } }],
   ["deploy/.env.example", { name: { why: KEPT.BOARD, lines: 1 } }],
   ["deploy/README.md", { fork: [{ why: KEPT.SENSE, lines: 1 }, { why: KEPT.HISTORY, lines: 1 }], name: [{ why: KEPT.HISTORY, lines: 2 }, { why: KEPT.BOARD, lines: 2 }] }],
@@ -11718,7 +13241,7 @@ const NAME_EXCEPTIONS = new Map<string, Partial<Record<NameKind, CountedExceptio
   ["docs/02-companion-prompts.md", { name: [{ why: KEPT.UPSTREAM, lines: 1 }, { why: KEPT.CREDIT, lines: 1 }] }],
   ["docs/04-ai-assisted-setup.md", { name: { why: KEPT.CREDIT, lines: 1 } }],
   ["docs/agent-memory-portability.md", { fork: { why: KEPT.SENSE, lines: 1 } }],
-  ["docs/agent-runner.md", { fork: { why: KEPT.SENSE, lines: 16 }, name: { why: KEPT.BOARD, lines: 1 } }],
+  ["docs/agent-runner.md", { fork: { why: KEPT.SENSE, lines: 9 }, name: { why: KEPT.BOARD, lines: 1 } }],
   ["docs/event-log-as-truth.md", { fork: { why: KEPT.SENSE, lines: 3 } }],
   ["docs/one-brain-per-stack.md", { name: { why: KEPT.RECORD, lines: 2 } }],
   ["docs/open-brain-assistant-gpt-context.md", { name: { why: KEPT.NBJ, lines: 3 } }],
@@ -11744,7 +13267,6 @@ const NAME_EXCEPTIONS = new Map<string, Partial<Record<NameKind, CountedExceptio
   ["evals/fixtures/thought-kinds.json", { fork: { why: KEPT.DATA, lines: 1 } }],
   ["evals/store-composed.ts", { fork: { why: KEPT.HISTORY, lines: 2 } }],
   ["evals/store-readmodel.ts", { fork: { why: KEPT.HISTORY, lines: 2 } }],
-  ["integrations/_template/README.md", { name: { why: KEPT.TRACKER, lines: 1 } }],
   ["integrations/chrome-capture-extension/README.md", { name: { why: KEPT.NBJ, lines: 1 } }],
   ["integrations/chrome-capture-extension/icons/README.md", { name: { why: KEPT.NBJ, lines: 1 } }],
   ["integrations/hermes-agent-memory/README.md", { name: { why: KEPT.NBJ, lines: 1 } }],
@@ -11759,27 +13281,19 @@ const NAME_EXCEPTIONS = new Map<string, Partial<Record<NameKind, CountedExceptio
   ["plugins/professional-crm/migrations/001_professional_crm.sql", { fork: { why: KEPT.MIGRATION, lines: 1 } }],
   ["primitives/rls/README.md", { name: { why: KEPT.UPSTREAM, lines: 2 } }],
   ["primitives/troubleshooting/README.md", { name: { why: KEPT.CREDIT, lines: 1 } }],
-  ["recipes/_template/README.md", { name: { why: KEPT.TRACKER, lines: 1 } }],
-  ["recipes/adaptive-capture-classification/README.md", { name: { why: KEPT.UPSTREAM, lines: 2 } }],
-  ["recipes/adaptive-capture-classification/classifier_prompt.md", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
-  ["recipes/adaptive-capture-classification/schema.sql", { name: { why: KEPT.UPSTREAM, lines: 2 } }],
   ["recipes/atomizer/.env.example", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
-  ["recipes/atomizer/README.md", { name: { why: KEPT.UPSTREAM, lines: 3 } }],
-  ["recipes/atomizer/backfill-gmail-correspondents.mjs", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
-  ["recipes/atomizer/re-atomize-gmail-thought.mjs", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
+  ["recipes/atomizer/README.md", { name: { why: KEPT.UPSTREAM, lines: 2 } }],
   ["recipes/authorship-edges/README.md", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
   ["recipes/authorship-edges/backfill-authorship.mjs", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
-  ["recipes/brain-backup/backup-brain.mjs", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
   ["recipes/chatgpt-conversation-import/.env.example", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
   ["recipes/chatgpt-conversation-import/README.md", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
-  ["recipes/editorial-policy/README.md", { fork: { why: KEPT.UPSTREAM, lines: 1 }, name: { why: KEPT.UPSTREAM, lines: 2 } }],
+  ["recipes/editorial-policy/README.md", { fork: { why: KEPT.UPSTREAM, lines: 1 }, name: { why: KEPT.UPSTREAM, lines: 1 } }],
   ["recipes/email-history-import/.env.example", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
   ["recipes/email-history-import/README.md", { name: { why: KEPT.UPSTREAM, lines: 3 } }],
   ["recipes/entity-wiki/README.md", { name: { why: KEPT.TRACKER, lines: 1 } }],
   ["recipes/fingerprint-dedup-backfill/.env.example", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
   ["recipes/fingerprint-dedup-backfill/README.md", { name: { why: KEPT.TRACKER, lines: 1 } }],
-  ["recipes/gmail-smart-pull/README.md", { fork: { why: KEPT.SENSE, lines: 1 }, name: { why: KEPT.UPSTREAM, lines: 3 } }],
-  ["recipes/gmail-smart-pull/scripts/lib/sensitivity.mjs", { fork: { why: KEPT.SENSE, lines: 1 } }],
+  ["recipes/gmail-smart-pull/README.md", { name: { why: KEPT.UPSTREAM, lines: 2 } }],
   ["recipes/gmail-smart-pull/scripts/pull-gmail.mjs", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
   ["recipes/gmail-smart-pull/sql/001_merge_thought_metadata.sql", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
   ["recipes/google-activity-import/.env.example", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
@@ -11787,11 +13301,7 @@ const NAME_EXCEPTIONS = new Map<string, Partial<Record<NameKind, CountedExceptio
   ["recipes/infographic-generator/README.md", { name: { why: KEPT.CREDIT, lines: 1 } }],
   ["recipes/life-engine/README.md", { name: { why: KEPT.UPSTREAM, lines: 4 } }],
   ["recipes/life-engine/life-engine-skill.md", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
-  ["recipes/provenance-chains/README.md", { fork: { why: KEPT.UPSTREAM, lines: 1 }, name: { why: KEPT.UPSTREAM, lines: 2 } }],
-  ["recipes/provenance-chains/backfill.mjs", { fork: { why: KEPT.UPSTREAM, lines: 2 } }],
   ["recipes/readwise-import/README.md", { name: [{ why: KEPT.UPSTREAM, lines: 4 }, { why: KEPT.CREDIT, lines: 1 }] }],
-  ["recipes/research-to-decision-workflow/README.md", { name: { why: KEPT.TRACKER, lines: 1 } }],
-  ["recipes/schema-aware-routing/README.md", { name: { why: KEPT.CREDIT, lines: 1 } }],
   ["recipes/session-capture-hook/session-capture.mjs", { fork: { why: KEPT.SENSE, lines: 1 } }],
   ["recipes/session-capture-hook/test-session-capture.mjs", { fork: { why: KEPT.DATA, lines: 14 }, name: { why: KEPT.DATA, lines: 2 } }],
   ["recipes/source-filtering/README.md", { name: { why: KEPT.TRACKER, lines: 1 } }],
@@ -11803,38 +13313,25 @@ const NAME_EXCEPTIONS = new Map<string, Partial<Record<NameKind, CountedExceptio
   ["recipes/wiki-compiler/README.md", { name: { why: KEPT.CREDIT, lines: 1 } }],
   ["recipes/wiki-synthesis/README.md", { name: { why: KEPT.TRACKER, lines: 1 } }],
   ["resources/README.md", { name: { why: KEPT.NBJ, lines: 1 } }],
-  ["schemas/_template/README.md", { name: { why: KEPT.TRACKER, lines: 1 } }],
-  ["schemas/brain-stats-daily/README.md", { name: { why: KEPT.TRACKER, lines: 1 } }],
-  ["schemas/crm-person-tiers/README.md", { name: { why: KEPT.TRACKER, lines: 1 } }],
-  ["schemas/enhanced-thoughts/README.md", { name: { why: KEPT.UPSTREAM, lines: 2 } }],
+  ["schemas/enhanced-thoughts/README.md", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
   ["schemas/enhanced-thoughts/schema.sql", { name: { why: KEPT.UPSTREAM, lines: 2 } }],
-  ["schemas/entity-extraction/README.md", { name: { why: KEPT.UPSTREAM, lines: 2 } }],
-  ["schemas/per-agent-identity/README.md", { name: { why: KEPT.UPSTREAM, lines: 5 } }],
+  ["schemas/entity-extraction/README.md", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
+  ["schemas/per-agent-identity/README.md", { name: { why: KEPT.UPSTREAM, lines: 4 } }],
   ["schemas/per-agent-identity/metadata.json", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
   ["schemas/per-agent-identity/schema.sql", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
-  ["schemas/provenance-chains/README.md", { name: { why: KEPT.UPSTREAM, lines: 2 } }],
-  ["schemas/provenance-chains/schema.sql", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
-  ["schemas/readwise-books/README.md", { name: { why: KEPT.TRACKER, lines: 1 } }],
-  ["schemas/thought-audit/README.md", { name: { why: KEPT.TRACKER, lines: 1 } }],
-  ["schemas/typed-reasoning-edges/README.md", { name: { why: KEPT.UPSTREAM, lines: 4 } }],
+  ["schemas/typed-reasoning-edges/README.md", { name: { why: KEPT.UPSTREAM, lines: 3 } }],
   ["schemas/typed-reasoning-edges/schema.sql", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
-  ["schemas/workflow-status/README.md", { name: { why: KEPT.TRACKER, lines: 1 } }],
-  ["scripts/agent-runner/README.md", { fork: { why: KEPT.SENSE, lines: 4 }, name: { why: KEPT.BOARD, lines: 1 } }],
-  ["scripts/agent-runner/setup.ts", { fork: { why: KEPT.SENSE, lines: 10 } }],
-  ["scripts/assemble-release.ts", { fork: [{ why: KEPT.IDENT, lines: 3 }, { why: KEPT.HISTORY, lines: 4 }] }],
+  ["scripts/agent-runner/README.md", { fork: { why: KEPT.SENSE, lines: 1 }, name: { why: KEPT.BOARD, lines: 1 } }],
+  ["scripts/assemble-release.ts", { fork: [{ why: KEPT.IDENT, lines: 2 }, { why: KEPT.HISTORY, lines: 4 }] }],
   ["scripts/changes-index.ts", { fork: { why: KEPT.HISTORY, lines: 1 } }],
-  ["scripts/check-consistency.ts", { fork: { why: KEPT.SELF, lines: 64 }, name: { why: KEPT.SELF, lines: 2 } }],
+  ["scripts/check-consistency.ts", { fork: { why: KEPT.SELF, lines: 55 }, name: { why: KEPT.SELF, lines: 2 } }],
   ["scripts/ci-step-times.ts", { fork: { why: KEPT.SENSE, lines: 2 } }],
   ["scripts/fragments.ts", { fork: [{ why: KEPT.HISTORY, lines: 8 }, { why: KEPT.IDENT, lines: 5 }] }],
   ["scripts/mechanism-yield.ts", { fork: { why: KEPT.HISTORY, lines: 2 } }],
-  ["scripts/migrate-to-sql-shim.ts", { fork: { why: KEPT.SENSE, lines: 1 } }],
   ["server-portable/README.md", { fork: { why: KEPT.HISTORY, lines: 1 } }],
   ["server-portable/propose.ts", { name: { why: KEPT.BOARD, lines: 2 } }],
   ["server-portable/test-preflight.ts", { name: { why: KEPT.BOARD, lines: 1 } }],
   ["server-portable/test-thoughts.ts", { fork: { why: KEPT.DATA, lines: 1 } }],
-  ["skills/auto-capture-claude-code/README.md", { name: { why: KEPT.UPSTREAM, lines: 6 } }],
-  ["skills/auto-capture-claude-code/SKILL.md", { name: { why: KEPT.UPSTREAM, lines: 4 } }],
-  ["skills/auto-capture-claude-code/session-end-capture.mjs", { name: { why: KEPT.UPSTREAM, lines: 3 } }],
   ["skills/deleting-thoughts/SKILL.md", { name: { why: KEPT.CREDIT, lines: 1 } }],
 ]);
 
@@ -11908,6 +13405,923 @@ function checkProductName() {
 }
 checkProductName();
 
+// ── 55: every gated job marks its checkout and lists its reads last (SMD-2435 PR 3b-1) ──
+//
+// .github/ci/reads.sh records what a job read by access time: a marker made
+// after the checkout, then every tracked path accessed since. That holds only
+// as the steps are placed. A marker made later misses the reads before it; a
+// second checkout, or a second marker, hides what was read before it; a list
+// that is not the last step to run misses what runs after it, an action's
+// reads as much as a command's; a list that names another job, or no cell in
+// a matrix job, overwrites or is overwritten. So each gated job has one
+// checkout, the marker straight after it and nowhere else, the list as its
+// last step but the upload of it, named for the job and kept on a push to
+// main alone. The list and the upload run after a failed step too, but only
+// where the marker step succeeded: after a checkout that failed there is no
+// script to run, and the step would fail a second time for it. Neither fails
+// its job: the script exits 0, and the upload continues on its error. The job that
+// runs changes.sh's cases runs reads.sh's, where a runner whose filesystem
+// records no access times fails. A job changes.sh's WATCHED names marks with
+// --watch, and no other does (PR 3c-1): it runs containers, and one handed
+// a path of the checkout reads it through a read-only bind mount, where no
+// access time moves and the watch is told of the open. And the workflow
+// names READS_WATCH_WAIT nowhere, a comment included: it is how long a marker
+// waits to hear from its watch, shortened by reads.sh's own cases; set short
+// in a job, it would leave that job's lists saying watch=none.
+const READS_SCRIPT = ".github/ci/reads.sh";
+const READS_MARK = `bash ${READS_SCRIPT} mark`;
+const READS_WATCH = `${READS_MARK} --watch`;
+const READS_WAIT = "READS_WATCH_WAIT";
+/** WATCHED as changes.sh prints it, or why it could not be read. */
+function watchedJobs(): string[] | string {
+  const r = Bun.spawnSync(["bash", join(ROOT, CHANGES_SCRIPT), "--watched"]);
+  if (r.exitCode !== 0) return `${CHANGES_SCRIPT} --watched exited ${r.exitCode}: ${r.stderr.toString().trim()}`;
+  return r.stdout.toString().split("\n").filter((l) => l.trim());
+}
+const READS_WATCHED_READ = watchedJobs();
+/**
+ * The jobs whose marker also watches (PR 3c-1): each runs containers, and a read through a read-only bind mount of
+ * the checkout moves no access time (deploy-stack-auth binds three tracked paths so today; the other two bind none,
+ * and their lists would be whole without the watch until one did). The list is changes.sh's WATCHED since PR 3c-2:
+ * by_map takes a watching job's list only when its watch stood ok, and of the jobs MAP_LISTS names check 56 reads
+ * the steps of every one but these for the containers they run, so one list names them for all three. Not read off
+ * the workflow, so a `--watch` taken off a marker is a failure, not a job that quietly watches no longer. The other
+ * two jobs that run the compose stack do not watch: deploy-stack reads half the tree and deploy-stack-brains nearly
+ * all of it, so a list would skip either for almost no pull request (SMD-2435's replay, 2026-11-23: 3 and 2 of 100).
+ */
+const READS_WATCHED: readonly string[] = typeof READS_WATCHED_READ === "string" ? [] : READS_WATCHED_READ;
+const READS_LIST = `bash ${READS_SCRIPT} list`;
+const READS_SELF_CHECK = `bash ${READS_SCRIPT} --self-check`;
+const READS_ARTIFACT = "reads-";
+const READS_DIR = "${{ runner.temp }}/reads/";
+const READS_MARK_ID = "reads-mark";
+const READS_LIST_IF = `\${{ !cancelled() && steps.${READS_MARK_ID}.outcome == 'success' }}`;
+const READS_KEEP_IF = `\${{ !cancelled() && steps.${READS_MARK_ID}.outcome == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}`;
+/** A command line that runs reads.sh's `mark` or `list`, however the script is reached: `bash .github/ci/reads.sh mark`, `cd .github/ci && bash reads.sh mark`. */
+const readsRuns = (run: string | null, verb: "mark" | "list") => new RegExp(`(^|[\\s/])reads\\.sh["']?\\s+${verb}\\b`).test(run ?? "");
+const READS_STATUS = "${{ job.status }}";
+/**
+ * What check 55 reports of a workflow's text: each gated job's checkout, marker (watching, for the jobs `watched`
+ * names and no other), list and upload, the self-check's step, and the watch's wait named anywhere.
+ */
+function readsProblems(text: string, gated: readonly string[], selfCheckJob: string, watched: readonly string[] = []): string[] {
+  let doc: unknown;
+  try { doc = Bun.YAML.parse(text); } catch (e) { return [`does not parse: ${(e as Error).message} — check 55 cannot read where the jobs mark and list their reads (SMD-2435)`]; }
+  const jobs = mapping(mapping(doc)?.jobs);
+  if (!jobs) return ["has no `jobs:` map check 55 can read (SMD-2435)"];
+  const problems: string[] = [];
+  if (text.includes(READS_WAIT)) problems.push(`names ${READS_WAIT} — how long a marker waits for its watch is ${READS_SCRIPT}'s own cases' to set; set short in a job it would leave that job's lists saying watch=none, so the workflow does not name it, in a comment either (check 55, SMD-2435)`);
+  const stepsOf = (job: Record<string, unknown> | null) => (Array.isArray(job?.steps) ? job.steps : []).map((s) => mapping(s) ?? {});
+  const runOf = (step: Record<string, unknown>) => (typeof step.run === "string" ? step.run.trim() : null);
+  const extraKeys = (step: Record<string, unknown>, allowed: string[]) => Object.keys(step).filter((k) => !allowed.includes(k));
+  for (const key of gated) {
+    const job = mapping(jobs[key]);
+    if (!job) { problems.push(`has no job ${key}, which check 55 holds to its marker and its list — a gated job renamed or removed is one to take out of the aggregate's list too (check 55, SMD-2435)`); continue; }
+    const steps = stepsOf(job);
+    const checkouts = steps.flatMap((s, i) => (typeof s.uses === "string" && s.uses.startsWith("actions/checkout@") ? [i] : []));
+    if (checkouts.length !== 1) { problems.push(`job ${key} has ${checkouts.length} actions/checkout steps, not one — the marker follows the one checkout, and a second rewrites the files and the access times the list reads (check 55, SMD-2435)`); continue; }
+    const mark = steps[checkouts[0] + 1];
+    const wantMark = watched.includes(key) ? READS_WATCH : READS_MARK;
+    if (mark && runOf(mark) === READS_MARK && wantMark === READS_WATCH) problems.push(`job ${key}'s marker step runs \`${READS_MARK}\`, not \`${READS_WATCH}\`, and ${CHANGES_SCRIPT}'s WATCHED names it — it runs containers, and a read through a read-only mount of the checkout moves no access time, so its list is known whole only with the watch (check 55, SMD-2435)`);
+    else if (mark && runOf(mark) === READS_WATCH && wantMark === READS_MARK) problems.push(`job ${key}'s marker step runs \`${READS_WATCH}\`, and ${CHANGES_SCRIPT}'s WATCHED does not name it — a job watches by name, so a marker that stops watching is seen; add the job there, or take --watch off (check 55, SMD-2435)`);
+    else if (!mark || runOf(mark) !== wantMark) problems.push(`job ${key}'s step after its checkout is not \`${wantMark}\` — a read before the marker is in no list, so the marker is the first thing after the checkout (check 55, SMD-2435)`);
+    else if (extraKeys(mark, ["name", "id", "run"]).length) problems.push(`job ${key}'s marker step sets ${extraKeys(mark, ["name", "id", "run"]).join(", ")} — name, id and run alone, since an if: or a working-directory can leave no marker, or one outside the checkout (check 55, SMD-2435)`);
+    else if (mark.id !== READS_MARK_ID) problems.push(`job ${key}'s marker step has id ${JSON.stringify(mark.id ?? null)}, not ${READS_MARK_ID} — the list and its upload run where that step succeeded, by its id (check 55, SMD-2435)`);
+    steps.forEach((s, i) => { if (i !== checkouts[0] + 1 && readsRuns(runOf(s), "mark")) problems.push(`job ${key} marks its reads again in step ${i + 1} — a second marker hides every read before it (check 55, SMD-2435)`); });
+    const matrix = mapping(job.strategy)?.matrix;
+    const axes = matrix === undefined ? [] : matrixAxes(matrix);
+    if (axes === null) { problems.push(`job ${key}'s matrix is built by an expression, so check 55 cannot tell its cells' lists apart — write the matrix out (check 55, SMD-2435)`); continue; }
+    const cell = axes.map((a) => "${{ matrix." + a + " }}").join("-");
+    const wantList = `${READS_LIST} ${key}${cell ? ` ${cell}` : ""}`;
+    const lists = steps.flatMap((s, i) => (readsRuns(runOf(s), "list") ? [i] : []));
+    if (lists.length !== 1) { problems.push(`job ${key} has ${lists.length} steps that run ${READS_SCRIPT} list, not one — its last step but its upload is \`${wantList}\` (check 55, SMD-2435)`); continue; }
+    const list = steps[lists[0]];
+    if (runOf(list) !== wantList) problems.push(`job ${key}'s list step runs \`${runOf(list)}\`, not \`${wantList}\` — the list is named for the job${cell ? " and its cell, so one cell's does not overwrite another's" : ", so no other job's overwrites it"} (check 55, SMD-2435)`);
+    if (String(list.if ?? "").trim() !== READS_LIST_IF) problems.push(`job ${key}'s list step runs if: ${JSON.stringify(list.if ?? null)}, not ${READS_LIST_IF} — after a failed step too, its header saying how the job stood, and not where no marker was made, a failed checkout, with no script to run (check 55, SMD-2435)`);
+    if (mapping(list.env)?.JOB_STATUS !== READS_STATUS || extraKeys(mapping(list.env) ?? {}, ["JOB_STATUS"]).length) problems.push(`job ${key}'s list step has env ${JSON.stringify(list.env ?? null)}, not JOB_STATUS: ${READS_STATUS} alone — the list's header says whether the job had failed, and a list from a failed job is not a whole one (check 55, SMD-2435)`);
+    if (extraKeys(list, ["name", "if", "run", "env"]).length) problems.push(`job ${key}'s list step sets ${extraKeys(list, ["name", "if", "run", "env"]).join(", ")} — name, if, run and env alone (check 55, SMD-2435)`);
+    const wantName = `${READS_ARTIFACT}${key}${cell ? `-${cell}` : ""}`;
+    const uploads = steps.flatMap((s, i) => (typeof s.uses === "string" && s.uses.startsWith("actions/upload-artifact@") && String(mapping(s.with)?.name ?? "").startsWith(READS_ARTIFACT) ? [i] : []));
+    const later = steps.findIndex((s, i) => i > lists[0] && !uploads.includes(i));
+    if (later !== -1) problems.push(`job ${key} runs step ${later + 1}${typeof steps[later].name === "string" ? ` (${JSON.stringify(steps[later].name)})` : ""} after its list — what that step reads, a command or an action, is in no list, so the list is the job's last step but its own upload (check 55, SMD-2435)`);
+    if (uploads.length !== 1) { problems.push(`job ${key} has ${uploads.length} actions/upload-artifact steps named ${READS_ARTIFACT}…, not one — keep its list as ${wantName}, after the list step (check 55, SMD-2435)`); continue; }
+    const upload = steps[uploads[0]], w = mapping(upload.with) ?? {};
+    if (uploads[0] < lists[0]) problems.push(`job ${key} uploads its list in step ${uploads[0] + 1}, before the step that writes it — the upload follows the list (check 55, SMD-2435)`);
+    if (w.name !== wantName) problems.push(`job ${key} uploads its list as ${JSON.stringify(w.name)}, not ${wantName} — upload-artifact fails a second upload of one name, and only on a push to main (check 55, SMD-2435)`);
+    if (String(w.path ?? "").trim() !== READS_DIR) problems.push(`job ${key} uploads its list from ${JSON.stringify(w.path ?? null)}, not ${READS_DIR}, where ${READS_SCRIPT} writes it (check 55, SMD-2435)`);
+    if (String(upload.if ?? "").trim() !== READS_KEEP_IF) problems.push(`job ${key}'s upload of its list runs if: ${JSON.stringify(upload.if ?? null)}, not ${READS_KEEP_IF} — the lists are kept from a push to main alone, the run whose every job runs, and where a marker was made (check 55, SMD-2435)`);
+    if (upload["continue-on-error"] !== true) problems.push(`job ${key}'s upload of its list sets continue-on-error: ${JSON.stringify(upload["continue-on-error"] ?? null)}, not true — no job fails for its list, and an upload the artifact service refuses would fail one on main (check 55, SMD-2435)`);
+  }
+  for (const key of watched) if (!gated.includes(key)) problems.push(`WATCHED names ${key}, which is no gated job — a job that records no reads has no marker to watch from; take it off (check 55, SMD-2435)`);
+  const selfCheck = stepsOf(mapping(jobs[selfCheckJob])).find((s) => runOf(s) === READS_SELF_CHECK);
+  if (!selfCheck) problems.push(`job ${selfCheckJob} has no step that runs \`${READS_SELF_CHECK}\` — its cases are where a runner that records no access times fails, and every list would be empty unseen (check 55, SMD-2435)`);
+  else if (selfCheck.if !== undefined || selfCheck["continue-on-error"] !== undefined) problems.push(`job ${selfCheckJob}'s \`${READS_SELF_CHECK}\` step sets if: or continue-on-error — it runs on every run and its failure fails the job (check 55, SMD-2435)`);
+  return problems;
+}
+function checkReadsRecorded() {
+  const CHECKOUT = "      - uses: actions/checkout@v7\n";
+  const MARK = `      - name: mark\n        id: ${READS_MARK_ID}\n        run: ${READS_MARK}\n`;
+  const LIST = (key: string, cell = "") => `      - name: list\n        if: ${READS_LIST_IF}\n        run: ${READS_LIST} ${key}${cell ? ` ${cell}` : ""}\n        env:\n          JOB_STATUS: ${READS_STATUS}\n`;
+  const KEEP = (name: string, o: { path?: string; cond?: string } = {}) => `      - uses: actions/upload-artifact@v7\n        if: ${o.cond ?? READS_KEEP_IF}\n        continue-on-error: true\n        with:\n          name: ${name}\n          path: ${o.path ?? READS_DIR}\n`;
+  const RUN = "      - run: bun test.ts\n";
+  const TEARDOWN = "      - name: down\n        if: always()\n        run: docker rm -f x\n";
+  const job = (key: string, steps: string, head = "") => `  ${key}:\n    runs-on: ubuntu-24.04\n${head}    steps:\n${steps}`;
+  const good = (key: string) => job(key, CHECKOUT + MARK + RUN + TEARDOWN + LIST(key) + KEEP(`reads-${key}`));
+  const MATRIX = "    strategy:\n      matrix:\n        shard: [x, y]\n", SHARD = "${{ matrix.shard }}";
+  const lint = (steps = `      - run: ${READS_SELF_CHECK}\n`) => job("lint", `      - run: bun check.ts\n${steps}`);
+  const wf = (...jobsText: string[]) => `name: probe\non: push\njobs:\n${jobsText.join("")}`;
+  // [why, text, what each problem it reports says, in order]: none for a pass.
+  const cases: [string, string, string[]][] = [
+    ["two gated jobs as written", wf(lint(), good("a"), good("b")), []],
+    ["a matrix job, its list and its artifact named for the cell", wf(lint(), job("a", CHECKOUT + MARK + RUN + LIST("a", SHARD) + KEEP(`reads-a-${SHARD}`), MATRIX), good("b")), []],
+    ["a step before the checkout", wf(lint(), job("a", `      - run: docker pull x\n${CHECKOUT}${MARK}${RUN}${LIST("a")}${KEEP("reads-a")}`), good("b")), []],
+    ["an upload of something else before the list", wf(lint(), job("a", CHECKOUT + MARK + RUN + "      - uses: actions/upload-artifact@v7\n        with:\n          name: counts-a\n          path: /tmp/c/\n" + LIST("a") + KEEP("reads-a")), good("b")), []],
+    ["an upload of something else after the list", wf(lint(), job("a", CHECKOUT + MARK + RUN + LIST("a") + KEEP("reads-a") + "      - uses: actions/upload-artifact@v7\n        with:\n          name: counts-a\n          path: /tmp/c/\n"), good("b")), ["job a runs step 6 after its list"]],
+    ["an action between the list and its upload", wf(lint(), job("a", CHECKOUT + MARK + RUN + LIST("a") + "      - name: report\n        uses: ./.github/actions/report\n" + KEEP("reads-a")), good("b")), ["job a runs step 5 (\"report\") after its list"]],
+    ["no marker", wf(lint(), job("a", CHECKOUT + RUN + LIST("a") + KEEP("reads-a")), good("b")), ["job a's step after its checkout is not"]],
+    ["a step between the checkout and the marker", wf(lint(), job("a", CHECKOUT + RUN + MARK + LIST("a") + KEEP("reads-a")), good("b")), ["job a's step after its checkout is not", "job a marks its reads again in step 3"]],
+    ["a marker under an if:", wf(lint(), job("a", CHECKOUT + MARK.replace("        run:", "        if: always()\n        run:") + RUN + LIST("a") + KEEP("reads-a")), good("b")), ["job a's marker step sets if"]],
+    ["a second marker", wf(lint(), job("a", CHECKOUT + MARK + RUN + MARK + LIST("a") + KEEP("reads-a")), good("b")), ["job a marks its reads again in step 4"]],
+    ["a second marker, the script reached from its folder", wf(lint(), job("a", CHECKOUT + MARK + "      - run: cd .github/ci && bash reads.sh mark\n" + LIST("a") + KEEP("reads-a")), good("b")), ["job a marks its reads again in step 3"]],
+    ["a second list, the script reached from its folder", wf(lint(), job("a", CHECKOUT + MARK + "      - run: |\n          cd .github/ci\n          bash ./reads.sh list a\n" + LIST("a") + KEEP("reads-a")), good("b")), ["job a has 2 steps that run"]],
+    ["a step that only reads the script", wf(lint(), job("a", CHECKOUT + MARK + "      - run: shellcheck .github/ci/reads.sh\n" + LIST("a") + KEEP("reads-a")), good("b")), []],
+    ["a marker with no id", wf(lint(), job("a", CHECKOUT + MARK.replace(`        id: ${READS_MARK_ID}\n`, "") + RUN + LIST("a") + KEEP("reads-a")), good("b")), ["job a's marker step has id null"]],
+    ["a marker under another id", wf(lint(), job("a", CHECKOUT + MARK.replace(`id: ${READS_MARK_ID}`, "id: mark") + RUN + LIST("a") + KEEP("reads-a")), good("b")), ["job a's marker step has id \"mark\""]],
+    ["two checkouts", wf(lint(), job("a", CHECKOUT + MARK + RUN + CHECKOUT + LIST("a") + KEEP("reads-a")), good("b")), ["job a has 2 actions/checkout steps"]],
+    ["no checkout", wf(lint(), job("a", RUN + LIST("a") + KEEP("reads-a")), good("b")), ["job a has 0 actions/checkout steps"]],
+    ["no list", wf(lint(), job("a", CHECKOUT + MARK + RUN + KEEP("reads-a")), good("b")), ["job a has 0 steps that run"]],
+    ["a list naming another job", wf(lint(), job("a", CHECKOUT + MARK + RUN + LIST("b") + KEEP("reads-a")), good("b")), ["job a's list step runs `bash .github/ci/reads.sh list b`"]],
+    ["a matrix job's list with no cell", wf(lint(), job("a", CHECKOUT + MARK + RUN + LIST("a") + KEEP(`reads-a-${SHARD}`), MATRIX), good("b")), ["job a's list step runs `bash .github/ci/reads.sh list a`, not"]],
+    ["a list that a failed step skips", wf(lint(), job("a", CHECKOUT + MARK + RUN + LIST("a").replace(`        if: ${READS_LIST_IF}\n`, "") + KEEP("reads-a")), good("b")), ["job a's list step runs if: null"]],
+    ["a list that runs with no marker made", wf(lint(), job("a", CHECKOUT + MARK + RUN + LIST("a").replace(READS_LIST_IF, "${{ !cancelled() }}") + KEEP("reads-a")), good("b")), ["job a's list step runs if: \"${{ !cancelled() }}\""]],
+    ["a list with no job status", wf(lint(), job("a", CHECKOUT + MARK + RUN + LIST("a").replace(/        env:\n.*\n/, "") + KEEP("reads-a")), good("b")), ["job a's list step has env null"]],
+    ["a step run after the list", wf(lint(), job("a", CHECKOUT + MARK + RUN + LIST("a") + TEARDOWN + KEEP("reads-a")), good("b")), ["job a runs step 5 (\"down\") after its list"]],
+    ["no upload", wf(lint(), job("a", CHECKOUT + MARK + RUN + LIST("a")), good("b")), ["job a has 0 actions/upload-artifact steps named reads-"]],
+    ["an upload before the list", wf(lint(), job("a", CHECKOUT + MARK + RUN + KEEP("reads-a") + LIST("a")), good("b")), ["job a uploads its list in step 4, before"]],
+    ["an upload under another job's name", wf(lint(), job("a", CHECKOUT + MARK + RUN + LIST("a") + KEEP("reads-b")), good("b")), ["job a uploads its list as \"reads-b\", not reads-a"]],
+    ["a matrix job's upload with no cell", wf(lint(), job("a", CHECKOUT + MARK + RUN + LIST("a", SHARD) + KEEP("reads-a"), MATRIX), good("b")), ["job a uploads its list as \"reads-a\", not reads-a-${{ matrix.shard }}"]],
+    ["an upload from another directory", wf(lint(), job("a", CHECKOUT + MARK + RUN + LIST("a") + KEEP("reads-a", { path: "/tmp/reads/" })), good("b")), ["job a uploads its list from \"/tmp/reads/\""]],
+    ["an upload on every run", wf(lint(), job("a", CHECKOUT + MARK + RUN + LIST("a") + KEEP("reads-a", { cond: "always()" })), good("b")), ["job a's upload of its list runs if: \"always()\""]],
+    ["an upload whose failure fails its job", wf(lint(), job("a", CHECKOUT + MARK + RUN + LIST("a") + KEEP("reads-a").replace("        continue-on-error: true\n", "")), good("b")), ["job a's upload of its list sets continue-on-error: null"]],
+    ["a gated job gone", wf(lint(), good("a")), ["has no job b"]],
+    ["no self-check", wf(lint(""), good("a"), good("b")), ["job lint has no step that runs"]],
+    ["a self-check that may be skipped", wf(lint(`      - if: github.event_name == 'push'\n        run: ${READS_SELF_CHECK}\n`), good("a"), good("b")), ["job lint's `bash .github/ci/reads.sh --self-check` step sets if:"]],
+    ["a file that does not parse", "jobs: [", ["does not parse"]],
+  ];
+  const WATCH = MARK.replace(READS_MARK, READS_WATCH);
+  const watching = (key: string) => job(key, CHECKOUT + WATCH + RUN + TEARDOWN + LIST(key) + KEEP(`reads-${key}`));
+  // The same, of a workflow whose job b is named as watching.
+  const watchCases: [string, string, string[]][] = [
+    ["a job that watches, named", wf(lint(), good("a"), watching("b")), []],
+    ["a job named as watching whose marker does not", wf(lint(), good("a"), good("b")), ["job b's marker step runs `bash .github/ci/reads.sh mark`, not"]],
+    ["a job that watches and is not named", wf(lint(), watching("a"), watching("b")), ["job a's marker step runs `bash .github/ci/reads.sh mark --watch`, and .github/ci/changes.sh's WATCHED does not name it"]],
+    ["a watching marker with a word more", wf(lint(), good("a"), job("b", CHECKOUT + WATCH.replace("--watch", "--watch --quiet") + RUN + LIST("b") + KEEP("reads-b"))), ["job b's step after its checkout is not `bash .github/ci/reads.sh mark --watch`"]],
+    ["a second marker that watches", wf(lint(), good("a"), job("b", CHECKOUT + WATCH + RUN + `      - run: ${READS_WATCH}\n` + LIST("b") + KEEP("reads-b"))), ["job b marks its reads again in step 4"]],
+    ["a watching marker under an if:", wf(lint(), good("a"), job("b", CHECKOUT + WATCH.replace("        run:", "        if: always()\n        run:") + RUN + LIST("b") + KEEP("reads-b"))), ["job b's marker step sets if"]],
+    ["a watching marker with no id", wf(lint(), good("a"), job("b", CHECKOUT + WATCH.replace(`        id: ${READS_MARK_ID}\n`, "") + RUN + LIST("b") + KEEP("reads-b"))), ["job b's marker step has id null"]],
+    ["the wait for a watch set in a job", wf(lint(), good("a"), job("b", CHECKOUT + WATCH + RUN + TEARDOWN + LIST("b") + KEEP("reads-b"), `    env:\n      ${READS_WAIT}: "0"\n`)), [`names ${READS_WAIT}`]],
+  ];
+  const wrongWatch = watchCases.map(([why, text, says]) => ({ why, says, got: readsProblems(text, ["a", "b"], "lint", ["b"]) }))
+    .filter((c) => c.got.length !== c.says.length || c.says.some((s, i) => !c.got[i].includes(s)));
+  if (wrongWatch.length) fail(SELF, `check 55 no longer reads its probe of the jobs that watch as written: ${JSON.stringify(wrongWatch)} — each case's why says what it holds (SMD-2435)`);
+  const ungated = readsProblems(wf(lint(), good("a"), good("b")), ["a", "b"], "lint", ["c"]);
+  if (ungated.length !== 1 || !ungated[0].startsWith("WATCHED names c, which is no gated job")) fail(SELF, `check 55 no longer refuses a job named as watching that is not gated: ${JSON.stringify(ungated)} (SMD-2435)`);
+  // A marker is held to its job's whole name, both ways: b watches, and WATCHED names bb and ab, longer names
+  // that end in b's, and not b; and WATCHED names b, where b-more and more-b do not watch.
+  const partName = readsProblems(wf(lint(), good("a"), watching("b")), ["a", "b"], "lint", ["bb", "ab"]);
+  if (!partName.some((m) => m.includes("job b's marker step runs") && m.includes("WATCHED does not name it"))) fail(SELF, `check 55 no longer holds a marker to its job's whole name: ${JSON.stringify(partName)} (SMD-2435)`);
+  const longerName = readsProblems(wf(lint(), good("a"), watching("b"), good("b-more"), good("more-b")), ["a", "b", "b-more", "more-b"], "lint", ["b"]);
+  if (longerName.length) fail(SELF, `check 55 no longer holds a watching job's name to that job alone: ${JSON.stringify(longerName)} (SMD-2435)`);
+  const wrong = cases.map(([why, text, says]) => ({ why, says, got: readsProblems(text, ["a", "b"], "lint") }))
+    .filter((c) => c.got.length !== c.says.length || c.says.some((s, i) => !c.got[i].includes(s)));
+  if (wrong.length) fail(SELF, `check 55 no longer reads its probe as written: ${JSON.stringify(wrong)} — each case's why says what it holds (SMD-2435)`);
+  // WATCHED unread is said once, and the workflow is not set against an empty list: each job that watches would be
+  // told to stop, where the fault is in how the list was read.
+  if (typeof READS_WATCHED_READ === "string") fail(CHANGES_SCRIPT, `${READS_WATCHED_READ} — check 55 reads the jobs that watch from it (SMD-2435)`);
+  else if (!READS_WATCHED_READ.length) fail(CHANGES_SCRIPT, "--watched printed nothing — WATCHED names the jobs whose marker watches (check 55, SMD-2435)");
+  else for (const msg of readsProblems(readFileSync(join(ROOT, WORKFLOW), "utf8"), AGGREGATE_GATED, CHANGES_SELF_CHECK_JOB, READS_WATCHED)) fail(msg.startsWith("WATCHED") ? CHANGES_SCRIPT : WORKFLOW, msg);
+  if (!existsSync(join(ROOT, READS_SCRIPT))) fail(READS_SCRIPT, "is gone, and every gated job runs it (check 55, SMD-2435)");
+}
+checkReadsRecorded();
+
+// ── 56: the lists a job may skip by are its own, every one, and say all it read (SMD-2435 PR 3b-2) ──
+//
+// .github/ci/changes.sh's by_map skips a job MAP_LISTS names when nothing its
+// lists hold differs from the commit they were recorded on. That is sound
+// only for a job whose list is whole. A matrix job's cells each keep one, so
+// MAP_LISTS names every cell, and a cell added to the matrix and not there
+// would be skipped by the others' reads. A job that runs a compose stack
+// or mounts a path into a container reads through the container, where no
+// access time moves on the checkout, so its list says less than it read:
+// such a job stays out, and one that builds an image with it. So does one
+// with a step that runs, or reads otherwise, on a pull request: the lists are
+// recorded on a push to main, and hold nothing a pull request's run alone
+// reads. And one that has git name or read the tracked files, which it does
+// from its index and its own store, opening none. Each of the three is held
+// by an allowlist of what a mapped job may say, not a list of what it may
+// not. A gated job in neither list was never decided: MAP_ALWAYS_RUN gives
+// each job left out its reason.
+//
+// The steps of a job changes.sh's WATCHED names are not read for the
+// containers they run (PR 3c-2), whatever runtime they name; its container
+// and services keys and its actions are read as any mapped job's. Its marker
+// watches (reads.sh mark --watch), so the list is told of each open of a
+// tracked folder, or of a file in one by its name there, through whatever
+// mount, and reads.sh's header names what the watch is not told of; by_map
+// takes the list only when that watch stood ok. Of what the paragraph above
+// refuses, a build alone is seen by access times, its context read on the
+// runner (PR 3c-1's survey); it is refused a job that does not watch with
+// the rest. In no list: a build from a context that is not the checkout's
+// files, a URL or a git reference. No job builds from one, and nothing here
+// refuses it.
+const MAP_ALWAYS_RUN: Record<string, string> = {
+  "deploy-stack": "runs the compose stack and does not watch, so its list lacks what a container read through a mount; it reads half the tree, and watching would skip it for almost no pull request (3 of 100, SMD-2435's replay of 2026-11-23)",
+  "deploy-stack-brains": "runs the compose stack twice over, and canary.sh has git read the tree back",
+};
+/**
+ * What a job MAP_LISTS names, and WATCHED does not, may ask of docker or podman: a container started, asked after and
+ * removed, and an image pulled. An allowlist, after three review passes each found another way to write a mount:
+ * whatever is not one of these, plainly written, is refused, and a `run` among them carries no path.
+ */
+const MAP_DOCKER_MAY = new Set(["pull", "run", "exec", "logs", "inspect", "rm", "ps", "stop", "start", "wait", "kill", "port"]);
+/**
+ * Why a command line (its continuation lines joined) may hide reads of the checkout from a list, or null. Each
+ * word that is docker or podman, bare or inside `$(`, `(`, backticks or quotes, must be followed at once by a
+ * MAP_DOCKER_MAY word (`container` before it allowed), and after a `run` no word of the line, quoted or not, is
+ * `-v` (alone, among short flags or with its value against it), `--volume`, `--mount` or `--volumes-from`. The
+ * line is read whole, since a `||` or a `;` inside a quoted argument is no end of a command. So compose, a
+ * build, a global flag before the subcommand, nerdctl and buildah, and a variable that names a runtime or is
+ * asked for a subcommand are all refused, read or not. Read word by word, so no pattern backtracks.
+ *
+ * It is a reader of words, not a shell. Past it go a container a script the step runs makes, a runtime or a
+ * mount passed through a variable that does not say so (`docker run $ARGS image`), and anything `eval` builds.
+ * It also refuses more than it must: a `-v` anywhere after a `docker run` on its line, the next command's too,
+ * and what a step only says, an echo of "docker compose": two review passes each found a way to hide a command
+ * behind an echo that was passed over, so an echo's words are read as any others, and reworded if they must be.
+ * What it is for is the plain edit, a mount or a stack added to a job whose list is trusted.
+ */
+function containerProblem(line: string): string | null {
+  // Each word as written less its leading quotes, where a flag shows, and bare, where a runtime's name does: what follows the last `$(`, `(`, backtick, quote or `=` in it.
+  const raw = line.trim().split(/\s+/).map((w) => w.replace(/^["']+/, "").replace(/["']+$/, ""));
+  const words = raw.map((w) => w.replace(/[`);]+$/, "").replace(/^.*(?:\$\(|["'`(=])/, ""));
+  // A mount flag at a word's start or inside it, after what is no part of another flag (`${SEED:+-v`).
+  const mounts = (from: number) => raw.slice(from).some((x) => /(?:^|[^\w-])-[a-zA-Z]*v/.test(x) || /(?:^|[^\w-])--(?:volume|mount|volumes-from)(?:[^\w-]|$)/.test(x));
+  for (let at = 0; at < words.length; at++) {
+    const w = words[at], next = words[at + 1] ?? "";
+    if (/^(?:\S*\/)?(?:nerdctl|buildah)$/.test(w)) return `\`${w}\`, a container runtime check 56 does not read`;
+    if (/^\$\{?[A-Za-z_]/.test(w)) {
+      if (/DOCKER|PODMAN|COMPOSE|NERDCTL/i.test(w)) return `${w}, a container runtime named through a variable, which check 56 cannot read`;
+      if (["compose", "build", "buildx"].includes(next) || (["run", "create"].includes(next) && mounts(at + 2))) return `\`${w} ${next}\`, a container runtime named through a variable`;
+      continue;
+    }
+    if (!/^(?:\S*\/)?(?:docker|podman)(?:-compose)?$/.test(w)) continue;
+    if (/-compose$/.test(w)) return "a compose stack";
+    let sub = next, rest = at + 2;
+    if (sub === "container") { sub = words[at + 2] ?? ""; rest = at + 3; }
+    if (!MAP_DOCKER_MAY.has(sub)) return `\`${words.slice(at, rest).join(" ")}\`, where a mapped job asks docker only to ${[...MAP_DOCKER_MAY].join(", ")}`;
+    if (sub === "run" && mounts(rest)) return "a container given a path";
+  }
+  return null;
+}
+/**
+ * The `github` values a job MAP_LISTS names may read: none that says which event started the run, or what was
+ * pushed or proposed. The lists are a push run's, so a step that runs, or reads otherwise, on a pull request
+ * reads what no list holds. An allowlist: `github.event_name`, `github.ref`, `github.event.…`, `toJSON(github)`
+ * and `github[…]` are refused with every other name not here, wherever in the job they stand.
+ */
+const MAP_NEUTRAL_CONTEXTS = new Set(["github.sha", "github.run_id", "github.run_attempt", "github.repository", "github.server_url", "github.workspace", "github.job"]);
+/** What a job MAP_LISTS names may ask of git in a step's own command: nothing that names or reads the tracked files. No mapped job asks it anything today. */
+const MAP_GIT_MAY = new Set(["rev-parse", "config", "version"]);
+/** The GITHUB_ variables a mapped job's steps may name: where a step writes, and the names MAP_NEUTRAL_CONTEXTS has, not what started the run. */
+const MAP_NEUTRAL_VARIABLES = new Set(["GITHUB_OUTPUT", "GITHUB_STEP_SUMMARY", "GITHUB_ENV", "GITHUB_PATH", "GITHUB_WORKSPACE", "GITHUB_SHA", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_REPOSITORY", "GITHUB_SERVER_URL", "GITHUB_JOB"]);
+/** The actions a job MAP_LISTS names may use: the three they use. Another may build an image, run a container, or branch on the event in a script of its own. */
+const MAP_ACTIONS_MAY = new Set(["actions/checkout", "actions/upload-artifact", "oven-sh/setup-bun"]);
+/** The step conditions that run a step on a push to main alone, each verbatim: there a step can only add to what a list holds. */
+const MAP_PUSH_ALONE_IFS = [READS_KEEP_IF, "${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}"];
+/** The names an expression reads that tell a pull request's run from a push's: each `github` name MAP_NEUTRAL_CONTEXTS lacks (`github` alone and `github[` among them), and any of `secrets`, `vars` and `needs`. */
+function eventNames(expression: string): string[] {
+  // Less its string literals: `hashFiles('.github/ci/x')` names a path, not the context. In any case: GitHub
+  // reads `GitHub.Event_Name` as it reads `github.event_name`. With `github`, a secret or a variable of the
+  // repository's (a pull request from another repository is given neither) and what a needed job said (the changes
+  // job's answer is empty on a push).
+  const bare = expression.replace(/'(?:[^']|'')*'/g, "''");
+  return [...bare.matchAll(/\b(github|secrets|vars|needs)\b((?:\s*\.\s*[A-Za-z_][\w-]*)*)(\s*\[)?/gi)]
+    .map((m) => `${m[1].toLowerCase()}${m[2].replace(/\s+/g, "").toLowerCase()}${m[3] ? "[" : ""}`)
+    .filter((name) => !MAP_NEUTRAL_CONTEXTS.has(name));
+}
+/** Each `${{ … }}` in a string, less its braces: up to the `}}` that ends it, which is not one inside a string literal (`format('{{"a":"{0}"}}', …)`). */
+function expressionsIn(text: string): string[] {
+  const found: string[] = [];
+  for (let at = text.indexOf("${{"); at !== -1; ) {
+    let end = at + 3, quoted = false;
+    for (; end < text.length; end++) {
+      if (text[end] === "'") quoted = !quoted;
+      else if (!quoted && text.startsWith("}}", end)) break;
+    }
+    found.push(text.slice(at + 3, end));
+    at = text.indexOf("${{", end);
+  }
+  return found;
+}
+/** Every string under a value, with the key it stands under. */
+function stringsUnder(v: unknown, key = ""): [string, string][] {
+  if (typeof v === "string") return [[key, v]];
+  if (Array.isArray(v)) return v.flatMap((x) => stringsUnder(x, key));
+  const m = mapping(v);
+  return m ? Object.entries(m).flatMap(([k, x]) => stringsUnder(x, k)) : [];
+}
+/** What a value (a step, a job's key, the workflow's env) reads of the event: names in its expressions, in an `if:` whole unless it is a push-alone one, and GITHUB_ variables in any of its strings. */
+function eventReads(v: unknown, key = ""): string[] {
+  return [...new Set(stringsUnder(v, key).flatMap(([k, text]) => {
+    if (k === "if") return MAP_PUSH_ALONE_IFS.includes(text.trim()) ? [] : eventNames(text);
+    const inExpressions = expressionsIn(text).flatMap(eventNames);
+    // A variable wherever it stands, a command or an action's input.
+    const variables = [...text.matchAll(/\bGITHUB_[A-Z_]+/g)].map((m) => m[0]).filter((name) => !MAP_NEUTRAL_VARIABLES.has(name));
+    return [...inExpressions, ...variables];
+  }))];
+}
+/** MAP_LISTS as CHANGES_SCRIPT prints it, or why it could not be read. */
+function mapLists(): string[] | string {
+  const r = Bun.spawnSync(["bash", join(ROOT, CHANGES_SCRIPT), "--map-lists"]);
+  if (r.exitCode !== 0) return `${CHANGES_SCRIPT} --map-lists exited ${r.exitCode}: ${r.stderr.toString().trim()}`;
+  return r.stdout.toString().split("\n").filter((l) => l.trim());
+}
+/** What check 56 reports of MAP_LISTS against a workflow's text, its gated jobs and the jobs left out with a reason. */
+function mapListsProblems(lists: readonly string[], text: string, gated: readonly string[], always: Readonly<Record<string, string>>, watched: readonly string[] = []): string[] {
+  let doc: unknown;
+  try { doc = Bun.YAML.parse(text); } catch (e) { return [`does not parse: ${(e as Error).message} — check 56 cannot read the jobs MAP_LISTS names (SMD-2435)`]; }
+  const jobs = mapping(mapping(doc)?.jobs);
+  if (!jobs) return ["has no `jobs:` map check 56 can read (SMD-2435)"];
+  const problems: string[] = [];
+  // The changes job hands its token to the classifier, and takes it as the workflow gives it (check 20 allows the job no permissions of its own).
+  const permissions = mapping(mapping(doc)?.permissions);
+  if (!permissions || Object.keys(permissions).length !== 1 || permissions.contents !== "read") problems.push(`the workflow's permissions are ${JSON.stringify(mapping(doc)?.permissions ?? null)}, not contents: read alone — the changes job's token fetches the lists of what main's jobs read, in a checkout of the pull request, and should be able to do no more (check 56, SMD-2435)`);
+  const topReads = eventReads(mapping(doc)?.env, "env");
+  if (topReads.length) problems.push(`the workflow's env reads the event that started the run (${topReads.join(", ")}), and every job MAP_LISTS names takes it — the lists are a push run's (check 56, SMD-2435)`);
+  const twice = lists.filter((l, i) => lists.indexOf(l) !== i);
+  if (twice.length) problems.push(`MAP_LISTS names ${[...new Set(twice)].join(", ")} twice (check 56, SMD-2435)`);
+  const named = [...new Set(lists.map((l) => l.split(".")[0]))];
+  const EVENT_WHY = "the lists are a push run's, so what the job does on a pull request alone is in none; a step may name the event only by a condition that runs it on a push to main alone, MAP_PUSH_ALONE_IFS's, and MAP_NEUTRAL_CONTEXTS has the names that say nothing of it";
+  for (const key of named) {
+    const mine = lists.filter((l) => l === key || l.startsWith(`${key}.`));
+    if (!gated.includes(key)) { problems.push(`MAP_LISTS names ${mine.join(", ")}, and ${key} is no gated job — only a job the changes job gates can skip by its list (check 56, SMD-2435)`); continue; }
+    if (key in always) problems.push(`MAP_LISTS names ${key}, which MAP_ALWAYS_RUN leaves out because it ${always[key]} — one or the other (check 56, SMD-2435)`);
+    const job = mapping(jobs[key]);
+    if (!job) { problems.push(`MAP_LISTS names ${key}, which is no job in the workflow (check 56, SMD-2435)`); continue; }
+    const matrix = mapping(job.strategy)?.matrix;
+    const axes = matrix === undefined ? [] : matrixAxes(matrix);
+    const beside = ["include", "exclude"].filter((k) => mapping(matrix)?.[k] !== undefined);
+    let want: string[];
+    if (axes === null || axes.length > 1 || beside.length) { problems.push(`MAP_LISTS names ${key}, whose matrix check 56 cannot read as one written-out axis${beside.length ? ` (it sets ${beside.join(" and ")}, which add and take cells no axis lists)` : ""} — its cells' lists cannot be told to be all there (check 56, SMD-2435)`); continue; }
+    else if (axes.length === 0) want = [key];
+    else {
+      const values = mapping(matrix)?.[axes[0]];
+      const cells = (Array.isArray(values) ? values : []).map(String);
+      want = cells.map((v) => `${key}.${v}`);
+      const odd = cells.filter((v) => !/^[A-Za-z0-9_-]+$/.test(v));
+      if (odd.length) problems.push(`MAP_LISTS names ${key}, whose matrix has the cell${odd.length === 1 ? "" : "s"} ${odd.join(", ")} — a cell is named in its list's file and in its artifact, where a dot or another character is written two ways, so its list would never be found; letters, digits, - and _ alone (check 56, SMD-2435)`);
+    }
+    const missing = want.filter((w) => !mine.includes(w)), extra = mine.filter((m) => !want.includes(m));
+    if (missing.length || extra.length) problems.push(`MAP_LISTS names ${mine.join(", ")} for job ${key}, whose lists are ${want.join(", ")} — ${missing.length ? `without ${missing.join(", ")} the job would skip by its other cells' reads` : `${extra.join(", ")} is no list of its`} (check 56, SMD-2435)`);
+    for (const k of ["container", "services"]) if (job[k] !== undefined) problems.push(`job ${key}, which MAP_LISTS names, sets ${k} — a container the runner makes can be given the checkout, and reads it where no access time moves; take the job out of MAP_LISTS and give MAP_ALWAYS_RUN its reason (check 56, SMD-2435)`);
+    for (const [k, v] of Object.entries(job)) {
+      if (k === "steps" || k === "if") continue;
+      const reads = eventReads(v, k);
+      if (reads.length) problems.push(`job ${key}, which MAP_LISTS names, reads the event that started the run in its ${k} (${reads.join(", ")}) — ${EVENT_WHY} (check 56, SMD-2435)`);
+    }
+    (Array.isArray(job.steps) ? job.steps : []).forEach((st, i) => {
+      const step = mapping(st) ?? {};
+      const uses = typeof step.uses === "string" ? step.uses : "";
+      if (uses && !MAP_ACTIONS_MAY.has(uses.split("@")[0])) problems.push(`job ${key}, which MAP_LISTS names, uses ${uses.split("@")[0]} in step ${i + 1} — a mapped job uses only ${[...MAP_ACTIONS_MAY].join(", ")}: another action may build an image or run a container, which read the checkout where no access time moves, or do otherwise on a pull request than on the push its list is of (check 56, SMD-2435)`);
+      const reads = eventReads(step);
+      if (reads.length) problems.push(`job ${key}, which MAP_LISTS names, has step ${i + 1}${typeof step.name === "string" ? ` (${JSON.stringify(step.name)})` : ""} read the event that started the run (${reads.join(", ")}) — ${EVENT_WHY} (check 56, SMD-2435)`);
+      const lines = typeof step.run === "string" ? step.run.replace(/\s*\\\n\s*/g, " ").split("\n").filter((l) => !/^\s*#/.test(l)) : [];
+      const byGit = lines.find((l) => [...l.matchAll(/(?:^|[\s;|&(`"'=])(?:[\w.\/-]*\/)?git["')]*((?:\s+-[cC]\s+\S+)*)\s+([A-Za-z-]+)/g)].some((m) => !MAP_GIT_MAY.has(m[2])));
+      if (byGit) problems.push(`job ${key}, which MAP_LISTS names, runs \`${byGit.trim().slice(0, 80)}\` in step ${i + 1} — git names the tracked files from its index and reads their bytes from its own store, listing no folder and opening no file, so the job's list would say less than it read; a mapped job asks git only to ${[...MAP_GIT_MAY].join(", ")} (check 56, SMD-2435)`);
+      // A job that watches: its steps are not read for containers (PR 3c-2). The section's second paragraph has why.
+      const hit = watched.includes(key) ? undefined : lines.map((l) => [l, containerProblem(l)] as const).find(([, why]) => why !== null);
+      if (hit) problems.push(`job ${key}, which MAP_LISTS names, runs \`${hit[0].trim().slice(0, 80)}\` in step ${i + 1}: ${hit[1]} — a container reads the checkout where no access time moves, so the job's list would say less than it read; write it one of the ways check 56 can read, have the job watch (changes.sh's WATCHED, and its marker), or take the job out of MAP_LISTS and give MAP_ALWAYS_RUN its reason (check 56, SMD-2435)`);
+    });
+  }
+  for (const key of gated) if (!named.includes(key) && !(key in always)) problems.push(`gated job ${key} is in neither MAP_LISTS nor MAP_ALWAYS_RUN — a job skips by its list, or is left out with the reason its list cannot be trusted (check 56, SMD-2435)`);
+  for (const key of Object.keys(always)) if (!gated.includes(key)) problems.push(`MAP_ALWAYS_RUN names ${key}, which is no gated job — take it off (check 56, SMD-2435)`);
+  return problems;
+}
+function checkMapLists() {
+  const step = (run: string) => `      - run: ${run}\n`;
+  const job = (key: string, steps: string, head = "") => `  ${key}:\n    runs-on: ubuntu-24.04\n${head}    steps:\n${steps}`;
+  const MATRIX = "    strategy:\n      matrix:\n        shard: [x, y]\n";
+  const wf = (...jobsText: string[]) => `name: probe\non: push\npermissions:\n  contents: read\njobs:\n${jobsText.join("")}`;
+  const PG = step("docker run -d --name postgres -p 5432:5432 -e POSTGRES_PASSWORD=x image");
+  const good = wf(job("a", step("bun test.ts")), job("m", PG + step("bun live.ts"), MATRIX), job("s", step("docker compose up -d")));
+  const ALWAYS = { s: "runs the compose stack" };
+  // [why, lists, text, gated, always, what each problem it reports says, in order]: none for a pass.
+  const cases: [string, string[], string, string[], Record<string, string>, string[]][] = [
+    ["a job, a matrix job by its cells, and one left out with its reason", ["a", "m.x", "m.y"], good, ["a", "m", "s"], ALWAYS, []],
+    ["a mapped job that starts a container and gives it no path", ["a", "m.x", "m.y"], good, ["a", "m", "s"], ALWAYS, []],
+    ["a matrix job with a cell not named", ["a", "m.x"], good, ["a", "m", "s"], ALWAYS, ["for job m, whose lists are m.x, m.y — without m.y"]],
+    ["a matrix job named whole", ["a", "m"], good, ["a", "m", "s"], ALWAYS, ["for job m, whose lists are m.x, m.y — without m.x, m.y"]],
+    ["a cell the matrix does not have", ["a", "m.x", "m.y", "m.z"], good, ["a", "m", "s"], ALWAYS, ["m.z is no list of its"]],
+    ["a plain job named by a cell", ["a.x", "m.x", "m.y"], good, ["a", "m", "s"], ALWAYS, ["for job a, whose lists are a — without a"]],
+    ["a list named twice", ["a", "a", "m.x", "m.y"], good, ["a", "m", "s"], ALWAYS, ["MAP_LISTS names a twice"]],
+    ["a job that is not gated", ["a", "m.x", "m.y", "lint"], good, ["a", "m", "s"], ALWAYS, ["lint is no gated job"]],
+    ["a gated job in neither list", ["m.x", "m.y"], good, ["a", "m", "s"], ALWAYS, ["gated job a is in neither"]],
+    ["a job in both lists", ["a", "m.x", "m.y", "s"], good, ["a", "m", "s"], ALWAYS, ["MAP_LISTS names s, which MAP_ALWAYS_RUN leaves out", "job s, which MAP_LISTS names, runs `docker compose up -d`"]],
+    ["a mapped job that runs compose", ["a", "m.x", "m.y", "s"], good, ["a", "m", "s"], {}, ["job s, which MAP_LISTS names, runs `docker compose up -d`"]],
+    ["a mapped job that mounts a path into a container", ["a", "m.x", "m.y"], wf(job("a", step("docker run --rm -v \"$PWD/db:/db:ro\" image psql")), job("m", PG, MATRIX), job("s", step("true"))), ["a", "m", "s"], ALWAYS, ["job a, which MAP_LISTS names, runs `docker run --rm -v"]],
+    ["a mapped job that builds an image", ["a", "m.x", "m.y"], wf(job("a", step("docker build -t x .")), job("m", PG, MATRIX), job("s", step("true"))), ["a", "m", "s"], ALWAYS, ["job a, which MAP_LISTS names, runs `docker build -t x .`"]],
+    ["a mount on a continuation line", ["a", "m.x", "m.y"], wf(job("a", "      - run: |\n          docker run -d --name postgres \\\n            -v \"$PWD/db/seed:/seed:ro\" \\\n            image\n"), job("m", PG, MATRIX), job("s", step("true"))), ["a", "m", "s"], ALWAYS, ["job a, which MAP_LISTS names, runs `docker run -d --name postgres -v"]],
+    ["a mount among short flags, by docker container run", ["a", "m.x", "m.y"], wf(job("a", step("docker container run -dv /w:/w image")), job("m", PG, MATRIX), job("s", step("true"))), ["a", "m", "s"], ALWAYS, ["job a, which MAP_LISTS names, runs `docker container run -dv"]],
+    ["a container made with another's volumes", ["a", "m.x", "m.y"], wf(job("a", step("docker create --volumes-from data image")), job("m", PG, MATRIX), job("s", step("true"))), ["a", "m", "s"], ALWAYS, ["job a, which MAP_LISTS names, runs `docker create --volumes-from"]],
+    ["an image built by docker image build", ["a", "m.x", "m.y"], wf(job("a", step("docker image build -t x .")), job("m", PG, MATRIX), job("s", step("true"))), ["a", "m", "s"], ALWAYS, ["job a, which MAP_LISTS names, runs `docker image build"]],
+    ["a mount with its value against the flag", ["a", "m.x", "m.y"], wf(job("a", step("docker run --rm -v$PWD/db:/db:ro image psql")), job("m", PG, MATRIX), job("s", step("true"))), ["a", "m", "s"], ALWAYS, ["job a, which MAP_LISTS names, runs `docker run --rm -v$PWD/db:/db:ro"]],
+    ["a mount after a global flag and its value", ["a", "m.x", "m.y"], wf(job("a", step("docker --log-level error run -v /w:/w image")), job("m", PG, MATRIX), job("s", step("true"))), ["a", "m", "s"], ALWAYS, ["job a, which MAP_LISTS names, runs `docker --log-level error run"]],
+    ["podman-compose", ["a", "m.x", "m.y"], wf(job("a", step("podman-compose up -d")), job("m", PG, MATRIX), job("s", step("true"))), ["a", "m", "s"], ALWAYS, ["job a, which MAP_LISTS names, runs `podman-compose up -d`"]],
+    ["a container made after another command on the line", ["a", "m.x", "m.y"], wf(job("a", step("docker pull image && docker run -v /w:/w image")), job("m", PG, MATRIX), job("s", step("true"))), ["a", "m", "s"], ALWAYS, ["job a, which MAP_LISTS names, runs `docker pull image && docker run"]],
+    ["a -v for psql inside a container that is there already", ["a", "m.x", "m.y"], wf(job("a", step("docker exec postgres psql -v ON_ERROR_STOP=1 -c 'create extension vector'")), job("m", PG, MATRIX), job("s", step("true"))), ["a", "m", "s"], ALWAYS, []],
+    ["an image built by an action", ["a", "m.x", "m.y"], wf(job("a", "      - uses: docker/build-push-action@v6\n"), job("m", PG, MATRIX), job("s", step("true"))), ["a", "m", "s"], ALWAYS, ["job a, which MAP_LISTS names, uses docker/build-push-action"]],
+    ["a step run on pull requests alone", ["a", "m.x", "m.y"], wf(job("a", "      - name: only on a pull request\n        if: github.event_name == 'pull_request'\n        run: bun check-x.ts\n"), job("m", PG, MATRIX), job("s", step("true"))), ["a", "m", "s"], ALWAYS, ["has step 1 (\"only on a pull request\") read the event"]],
+    ["a step that reads the pull request's base", ["a", "m.x", "m.y"], wf(job("a", "      - run: bun lint.ts\n        env:\n          FROM: ${{ github.event.pull_request.base.sha }}\n"), job("m", PG, MATRIX), job("s", step("true"))), ["a", "m", "s"], ALWAYS, ["has step 1 read the event"]],
+    ["a step whose command asks which event it is", ["a", "m.x", "m.y"], wf(job("a", step("if [ \"$GITHUB_EVENT_NAME\" = pull_request ]; then bun x.ts; fi")), job("m", PG, MATRIX), job("s", step("true"))), ["a", "m", "s"], ALWAYS, ["has step 1 read the event"]],
+    ["a container made inside a command substitution", ["a", "m.x", "m.y"], wf(job("a", step("out=$(docker run --rm -v \"$PWD/db:/db:ro\" image psql -f /db/x.sql)")), job("m", PG, MATRIX), job("s", step("true"))), ["a", "m", "s"], ALWAYS, [": a container given a path"]],
+    ["a container made in a subshell", ["a", "m.x", "m.y"], wf(job("a", step("(docker run -v /w:/w image)")), job("m", PG, MATRIX), job("s", step("true"))), ["a", "m", "s"], ALWAYS, [": a container given a path"]],
+    ["a container made in backticks", ["a", "m.x", "m.y"], wf(job("a", step("id=`docker run -d -v /w:/w image`")), job("m", PG, MATRIX), job("s", step("true"))), ["a", "m", "s"], ALWAYS, [": a container given a path"]],
+    ["a runtime named through a variable", ["a", "m.x", "m.y"], wf(job("a", step("$DOCKER run -v /w:/w image")), job("m", PG, MATRIX), job("s", step("true"))), ["a", "m", "s"], ALWAYS, [": $DOCKER, a container runtime named through a variable"]],
+    ["a global flag whose value is a subcommand's name", ["a", "m.x", "m.y"], wf(job("a", step("docker --log-level info run -v /w:/w image")), job("m", PG, MATRIX), job("s", step("true"))), ["a", "m", "s"], ALWAYS, [": `docker --log-level`, where a mapped job asks docker only to"]],
+    ["a container asked after inside a test", ["a", "m.x", "m.y"], wf(job("a", "      - run: |\n          [ \"$(docker container inspect -f '{{.State.Running}}' postgres)\" = true ]\n"), job("m", PG, MATRIX), job("s", step("true"))), ["a", "m", "s"], ALWAYS, []],
+    ["what a step says of docker, read as what it does", ["a", "m.x", "m.y"], wf(job("a", step("echo \"docker compose is the stack jobs'\"")), job("m", PG, MATRIX), job("s", step("true"))), ["a", "m", "s"], ALWAYS, [": `docker compose`, where a mapped job asks docker only to"]],
+    ["a stack brought up in the background after an echo", ["a", "m.x", "m.y"], wf(job("a", step("echo starting & docker compose up -d")), job("m", PG, MATRIX), job("s", step("true"))), ["a", "m", "s"], ALWAYS, [": `docker compose`, where a mapped job asks docker only to"]],
+    ["a stack brought up after an echo of an escaped quote", ["a", "m.x", "m.y"], wf(job("a", "      - run: |\n          echo \"5\\\" disk\"; docker compose up -d\n"), job("m", PG, MATRIX), job("s", step("true"))), ["a", "m", "s"], ALWAYS, [": `docker compose`, where a mapped job asks docker only to"]],
+    ["a container action by its image", ["a", "m.x", "m.y"], wf(job("a", "      - uses: docker://alpine:3\n"), job("m", PG, MATRIX), job("s", step("true"))), ["a", "m", "s"], ALWAYS, ["job a, which MAP_LISTS names, uses docker://alpine:3"]],
+    ["a job with a service", ["a", "m.x", "m.y"], wf(job("a", step("true"), "    services:\n      pg:\n        image: postgres\n"), job("m", PG, MATRIX), job("s", step("true"))), ["a", "m", "s"], ALWAYS, ["job a, which MAP_LISTS names, sets services"]],
+    ["a step run unless the event is a push", ["a", "m.x", "m.y"], wf(job("a", "      - if: ${{ !(github.event_name == 'push') }}\n        run: bun pr-only.ts\n"), job("m", PG, MATRIX), job("s", step("true"))), ["a", "m", "s"], ALWAYS, ["has step 1 read the event that started the run (github.event_name)"]],
+    ["a push-alone condition widened by an or", ["a", "m.x", "m.y"], wf(job("a", "      - if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' || true }}\n        run: bun x.ts\n"), job("m", PG, MATRIX), job("s", step("true"))), ["a", "m", "s"], ALWAYS, ["has step 1 read the event that started the run (github.event_name, github.ref)"]],
+    ["a step run by the ref", ["a", "m.x", "m.y"], wf(job("a", "      - if: startsWith(github.ref, 'refs/pull/')\n        run: bun x.ts\n"), job("m", PG, MATRIX), job("s", step("true"))), ["a", "m", "s"], ALWAYS, ["has step 1 read the event that started the run (github.ref)"]],
+    ["a step that reads the event's payload", ["a", "m.x", "m.y"], wf(job("a", "      - run: bun x.ts\n        env:\n          N: ${{ github.event.number }}\n          ALL: ${{ toJSON(github) }}\n          BY: ${{ github['event_name'] }}\n"), job("m", PG, MATRIX), job("s", step("true"))), ["a", "m", "s"], ALWAYS, ["has step 1 read the event that started the run (github.event.number, github, github[)"]],
+    ["a command that reads the ref", ["a", "m.x", "m.y"], wf(job("a", step("case \"$GITHUB_REF\" in refs/pull/*) bun x.ts ;; esac")), job("m", PG, MATRIX), job("s", step("true"))), ["a", "m", "s"], ALWAYS, ["has step 1 read the event that started the run (GITHUB_REF)"]],
+    ["the event read in the job's env", ["a", "m.x", "m.y"], wf(job("a", step("if [ -n \"$BASE_SHA\" ]; then bun lint-changed.ts; fi"), "    env:\n      BASE_SHA: ${{ github.event.pull_request.base.sha }}\n"), job("m", PG, MATRIX), job("s", step("true"))), ["a", "m", "s"], ALWAYS, ["reads the event that started the run in its env (github.event.pull_request.base.sha)"]],
+    ["the event read in the workflow's env", ["a", "m.x", "m.y"], `name: probe\non: push\npermissions:\n  contents: read\nenv:\n  EV: \${{ github.event_name }}\njobs:\n${job("a", step("true"))}${job("m", PG, MATRIX)}${job("s", step("true"))}`, ["a", "m", "s"], ALWAYS, ["the workflow's env reads the event that started the run (github.event_name)"]],
+    ["names that say nothing of the event", ["a", "m.x", "m.y"], wf(job("a", "      - run: echo \"$GITHUB_SHA\" >> \"$GITHUB_OUTPUT\"\n        env:\n          GITHUB_SHA: ${{ github.sha }}\n          RUN: ${{ github.run_id }}\n"), job("m", PG, MATRIX), job("s", step("true"))), ["a", "m", "s"], ALWAYS, []],
+    ["a path under .github in an expression, which is no context", ["a", "m.x", "m.y"], wf(job("a", "      - run: bun x.ts\n        env:\n          KEY: ${{ hashFiles('.github/ci/typecheck.sh') }}\n"), job("m", PG, MATRIX), job("s", step("true"))), ["a", "m", "s"], ALWAYS, []],
+    ["a step run by the changes job's answer", ["a", "m.x", "m.y"], wf(job("a", "      - if: needs.changes.outputs.skip != ''\n        run: bun x.ts\n"), job("m", PG, MATRIX), job("s", step("true"))), ["a", "m", "s"], ALWAYS, ["has step 1 read the event that started the run (needs.changes.outputs.skip)"]],
+    ["the event's variable in an action's input", ["a", "m.x", "m.y"], wf(job("a", "      - uses: actions/checkout@v7\n        with:\n          ref: ${{ env.X }}\n          path: $GITHUB_HEAD_REF\n"), job("m", PG, MATRIX), job("s", step("true"))), ["a", "m", "s"], ALWAYS, ["has step 1 read the event that started the run (GITHUB_HEAD_REF)"]],
+    ["an action that runs a script of its own", ["a", "m.x", "m.y"], wf(job("a", "      - uses: actions/github-script@v7\n        with:\n          script: if (context.eventName === 'pull_request') { await x() }\n"), job("m", PG, MATRIX), job("s", step("true"))), ["a", "m", "s"], ALWAYS, ["job a, which MAP_LISTS names, uses actions/github-script"]],
+    ["the three actions a mapped job uses", ["a", "m.x", "m.y"], wf(job("a", "      - uses: actions/checkout@v7\n      - uses: oven-sh/setup-bun@v2\n      - uses: actions/upload-artifact@v7\n"), job("m", PG, MATRIX), job("s", step("true"))), ["a", "m", "s"], ALWAYS, []],
+    ["a mount after a quoted argument that holds a ||", ["a", "m.x", "m.y"], wf(job("a", step("docker run -d --health-cmd \"pg_isready || exit 1\" -v \"$PWD/db/init:/init:ro\" image")), job("m", PG, MATRIX), job("s", step("true"))), ["a", "m", "s"], ALWAYS, [": a container given a path"]],
+    ["a mount flag in quotes", ["a", "m.x", "m.y"], wf(job("a", step("docker run -d \"--volume=$PWD:/w\" image")), job("m", PG, MATRIX), job("s", step("true"))), ["a", "m", "s"], ALWAYS, [": a container given a path"]],
+    ["a container made inside what an echo says", ["a", "m.x", "m.y"], wf(job("a", step("echo \"$(docker run --rm -v \"$PWD/db:/db:ro\" image psql -f /db/x.sql)\"")), job("m", PG, MATRIX), job("s", step("true"))), ["a", "m", "s"], ALWAYS, [": a container given a path"]],
+    ["a runtime in a variable after sudo", ["a", "m.x", "m.y"], wf(job("a", step("sudo $DOCKER run -v /w:/w image")), job("m", PG, MATRIX), job("s", step("true"))), ["a", "m", "s"], ALWAYS, [": $DOCKER, a container runtime named through a variable"]],
+    ["a variable asked for a stack", ["a", "m.x", "m.y"], wf(job("a", step("$RT compose up -d")), job("m", PG, MATRIX), job("s", step("true"))), ["a", "m", "s"], ALWAYS, [": `$RT compose`, a container runtime named through a variable"]],
+    ["a variable asked to run something with no path", ["a", "m.x", "m.y"], wf(job("a", "      - run: |\n          \"$BUN\" run test\n"), job("m", PG, MATRIX), job("s", step("true"))), ["a", "m", "s"], ALWAYS, []],
+    ["another runtime", ["a", "m.x", "m.y"], wf(job("a", step("nerdctl run -v /w:/w image")), job("m", PG, MATRIX), job("s", step("true"))), ["a", "m", "s"], ALWAYS, [": `nerdctl`, a container runtime check 56 does not read"]],
+    ["the event read under another case", ["a", "m.x", "m.y"], wf(job("a", "      - if: GitHub.Event_Name == 'pull_request'\n        run: bun x.ts\n"), job("m", PG, MATRIX), job("s", step("true"))), ["a", "m", "s"], ALWAYS, ["has step 1 read the event that started the run (github.event_name)"]],
+    ["the tree read through git's index", ["a", "m.x", "m.y"], wf(job("a", step("git grep -n supabase -- '*.ts'")), job("m", PG, MATRIX), job("s", step("true"))), ["a", "m", "s"], ALWAYS, ["job a, which MAP_LISTS names, runs `git grep -n supabase"]],
+    ["a token that can write", ["a", "m.x", "m.y"], good.replace("  contents: read\n", "  contents: read\n  pull-requests: write\n"), ["a", "m", "s"], ALWAYS, ["the workflow's permissions are {\"contents\":\"read\",\"pull-requests\":\"write\"}"]],
+    ["no permissions named, so the repository's default", ["a", "m.x", "m.y"], good.replace("permissions:\n  contents: read\n", ""), ["a", "m", "s"], ALWAYS, ["the workflow's permissions are null"]],
+    ["a stack brought up after an echo", ["a", "m.x", "m.y"], wf(job("a", step("echo \"::group::stack\" && docker compose up -d")), job("m", PG, MATRIX), job("s", step("true"))), ["a", "m", "s"], ALWAYS, [": `docker compose`, where a mapped job asks docker only to"]],
+    ["a mount after an echo and a semicolon", ["a", "m.x", "m.y"], wf(job("a", step("echo starting; docker run -d -v \"$PWD/db:/db:ro\" image")), job("m", PG, MATRIX), job("s", step("true"))), ["a", "m", "s"], ALWAYS, [": a container given a path"]],
+    ["a container's log after an echo", ["a", "m.x", "m.y"], wf(job("a", step("echo \"::group::log\"; docker logs postgres 2>&1 || true; echo \"::endgroup::\"")), job("m", PG, MATRIX), job("s", step("true"))), ["a", "m", "s"], ALWAYS, []],
+    ["a long mount flag in quotes of its own", ["a", "m.x", "m.y"], wf(job("a", step("docker run -d \"--volume\" \"$PWD:/w\" image")), job("m", PG, MATRIX), job("s", step("true"))), ["a", "m", "s"], ALWAYS, [": a container given a path"]],
+    ["a tracked file read from git's store", ["a", "m.x", "m.y"], wf(job("a", step("git show HEAD:db/x.sql | psql")), job("m", PG, MATRIX), job("s", step("true"))), ["a", "m", "s"], ALWAYS, ["job a, which MAP_LISTS names, runs `git show HEAD:db/x.sql"]],
+    ["the tree copied out of git's store", ["a", "m.x", "m.y"], wf(job("a", step("git -C . archive HEAD db | tar -x -C /tmp/copy")), job("m", PG, MATRIX), job("s", step("true"))), ["a", "m", "s"], ALWAYS, ["job a, which MAP_LISTS names, runs `git -C . archive HEAD db"]],
+    ["git asked which commit this is", ["a", "m.x", "m.y"], wf(job("a", step("echo \"at $(git rev-parse --short HEAD)\"")), job("m", PG, MATRIX), job("s", step("true"))), ["a", "m", "s"], ALWAYS, []],
+    ["a secret, which a pull request from elsewhere lacks", ["a", "m.x", "m.y"], wf(job("a", "      - run: bun x.ts\n        env:\n          KEY: ${{ secrets.SOME_KEY }}\n"), job("m", PG, MATRIX), job("s", step("true"))), ["a", "m", "s"], ALWAYS, ["has step 1 read the event that started the run (secrets.some_key)"]],
+    ["a cell with a dot in its name", ["a", "m.16.4", "m.17.2"], wf(job("a", step("true")), job("m", PG, "    strategy:\n      matrix:\n        pg: [\"16.4\", \"17.2\"]\n"), job("s", step("true"))), ["a", "m", "s"], ALWAYS, ["whose matrix has the cells 16.4, 17.2"]],
+    ["the event read after braces in a string", ["a", "m.x", "m.y"], wf(job("a", "      - run: bun x.ts\n        env:\n          P: ${{ format('{{\"ev\":\"{0}\"}}', github.event_name) }}\n"), job("m", PG, MATRIX), job("s", step("true"))), ["a", "m", "s"], ALWAYS, ["has step 1 read the event that started the run (github.event_name)"]],
+    ["a variable of the repository's", ["a", "m.x", "m.y"], wf(job("a", "      - run: bun x.ts\n        env:\n          TARGET: ${{ vars.TARGET }}\n"), job("m", PG, MATRIX), job("s", step("true"))), ["a", "m", "s"], ALWAYS, ["has step 1 read the event that started the run (vars.target)"]],
+    ["git reached by its path", ["a", "m.x", "m.y"], wf(job("a", step("/usr/bin/git grep -n supabase -- '*.ts'")), job("m", PG, MATRIX), job("s", step("true"))), ["a", "m", "s"], ALWAYS, ["job a, which MAP_LISTS names, runs `/usr/bin/git grep"]],
+    ["git in quotes", ["a", "m.x", "m.y"], wf(job("a", "      - run: |\n          \"git\" ls-files\n"), job("m", PG, MATRIX), job("s", step("true"))), ["a", "m", "s"], ALWAYS, ["job a, which MAP_LISTS names, runs `\"git\" ls-files`"]],
+    ["a runtime in a variable with a default", ["a", "m.x", "m.y"], wf(job("a", "      - run: |\n          \"${RUNTIME:-docker}\" compose up -d\n"), job("m", PG, MATRIX), job("s", step("true"))), ["a", "m", "s"], ALWAYS, [": ${RUNTIME:-docker}, a container runtime named through a variable"]],
+    ["a mount inside an expansion", ["a", "m.x", "m.y"], wf(job("a", step("docker run -d ${SEED:+-v \"$SEED:/seed:ro\"} image")), job("m", PG, MATRIX), job("s", step("true"))), ["a", "m", "s"], ALWAYS, [": a container given a path"]],
+    ["a step run on a push alone", ["a", "m.x", "m.y"], wf(job("a", "      - if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}\n        run: bun keep.ts\n"), job("m", PG, MATRIX), job("s", step("true"))), ["a", "m", "s"], ALWAYS, []],
+    ["a matrix of one value, named whole, as its list step names its list with no cell", ["a", "m"], wf(job("a", step("true")), job("m", PG, "    strategy:\n      matrix:\n        shard: [x]\n"), job("s", step("true"))), ["a", "m", "s"], ALWAYS, []],
+    ["a matrix with a cell added by include", ["a", "m.x", "m.y"], wf(job("a", step("true")), job("m", PG, "    strategy:\n      matrix:\n        shard: [x, y]\n        include:\n          - shard: z\n"), job("s", step("true"))), ["a", "m", "s"], ALWAYS, ["it sets include, which add and take cells no axis lists"]],
+    ["a matrix with a cell taken by exclude", ["a", "m.x", "m.y"], wf(job("a", step("true")), job("m", PG, "    strategy:\n      matrix:\n        shard: [x, y]\n        exclude:\n          - shard: y\n"), job("s", step("true"))), ["a", "m", "s"], ALWAYS, ["it sets exclude, which add and take cells no axis lists"]],
+    ["a compose line in a comment", ["a", "m.x", "m.y"], wf(job("a", "      - run: |\n          # docker compose up is the stack jobs'\n          bun test.ts\n"), job("m", PG, MATRIX), job("s", step("true"))), ["a", "m", "s"], ALWAYS, []],
+    ["a matrix of two axes", ["a", "m.x", "m.y"], wf(job("a", step("true")), job("m", PG, "    strategy:\n      matrix:\n        shard: [x, y]\n        pg: [16, 17]\n"), job("s", step("true"))), ["a", "m", "s"], ALWAYS, ["whose matrix check 56 cannot read as one written-out axis"]],
+    ["a job left out that is gated no longer", ["a", "m.x", "m.y"], good, ["a", "m"], ALWAYS, ["MAP_ALWAYS_RUN names s, which is no gated job"]],
+    ["a job named that the workflow lacks", ["a", "m.x", "m.y", "gone"], good, ["a", "m", "s", "gone"], ALWAYS, ["MAP_LISTS names gone, which is no job in the workflow"]],
+    ["a file that does not parse", ["a"], "jobs: [", ["a"], {}, ["does not parse"]],
+  ];
+  const wrong = cases.map(([why, lists, text, gated, always, says]) => ({ why, says, got: mapListsProblems(lists, text, gated, always) }))
+    .filter((c) => c.got.length !== c.says.length || c.says.some((x, i) => !c.got[i].includes(x)));
+  if (wrong.length) fail(SELF, `check 56 no longer reads its probe as written: ${JSON.stringify(wrong)} — each case's why says what it holds (SMD-2435)`);
+  const lists = mapLists();
+  if (typeof lists === "string") { fail(CHANGES_SCRIPT, `${lists} — check 56 reads MAP_LISTS from it (SMD-2435)`); return; }
+  if (!lists.length) fail(CHANGES_SCRIPT, "--map-lists printed nothing — MAP_LISTS names the lists a job may skip by (check 56, SMD-2435)");
+  // What a job that watches may do, and what it still may not: git, the event, a secret, another action and a
+  // service are refused it as they are any mapped job.
+  const W = ["a", "m.x", "m.y", "s"], G = ["a", "m", "s"];
+  const watchCases: [string, string, string[]][] = [
+    ["a watched job that runs compose", good, []],
+    ["a watched job that builds an image and mounts a path", wf(job("a", step("bun test.ts")), job("m", PG, MATRIX), job("s", step("docker build -t x .") + step("docker run --rm -v \"$PWD/db:/db:ro\" x psql"))), []],
+    ["a job that does not watch, beside one that does, still may not mount", wf(job("a", step("docker run --rm -v \"$PWD/db:/db:ro\" image psql")), job("m", PG, MATRIX), job("s", step("docker compose up -d"))), ["job a, which MAP_LISTS names, runs `docker run --rm -v"]],
+    ["a watched job that has git read the tree", wf(job("a", step("bun test.ts")), job("m", PG, MATRIX), job("s", step("docker compose up -d") + step("git grep -n supabase -- '*.ts'"))), ["job s, which MAP_LISTS names, runs `git grep -n supabase"]],
+    ["a watched job that reads the event", wf(job("a", step("bun test.ts")), job("m", PG, MATRIX), job("s", "      - if: github.event_name == 'pull_request'\n        run: docker compose up -d\n")), ["job s, which MAP_LISTS names, has step 1 read the event"]],
+    ["a watched job that reads a secret", wf(job("a", step("bun test.ts")), job("m", PG, MATRIX), job("s", "      - run: docker compose up -d\n        env:\n          KEY: ${{ secrets.SOME_KEY }}\n")), ["job s, which MAP_LISTS names, has step 1 read the event that started the run (secrets.some_key)"]],
+    ["a watched job that uses another action", wf(job("a", step("bun test.ts")), job("m", PG, MATRIX), job("s", "      - uses: docker/build-push-action@v6\n")), ["job s, which MAP_LISTS names, uses docker/build-push-action"]],
+    ["a watched job with a service", wf(job("a", step("bun test.ts")), job("m", PG, MATRIX), job("s", step("docker compose up -d"), "    services:\n      pg:\n        image: postgres\n")), ["job s, which MAP_LISTS names, sets services"]],
+  ];
+  const wrongWatch = watchCases.map(([why, text, says]) => ({ why, says, got: mapListsProblems(W, text, G, {}, ["s"]) }))
+    .filter((c) => c.got.length !== c.says.length || c.says.some((x, i) => !c.got[i].includes(x)));
+  if (wrongWatch.length) fail(SELF, `check 56 no longer reads its probe of the jobs that watch as written: ${JSON.stringify(wrongWatch)} — each case's why says what it holds (SMD-2435)`);
+  // A job whose name begins a watching job's, or ends it, is not one: s runs compose, and s-more and more-s watch.
+  const byName = mapListsProblems(W, good, G, {}, ["s-more", "more-s"]);
+  if (byName.length !== 1 || !byName[0].includes("job s, which MAP_LISTS names, runs `docker compose up -d`")) fail(SELF, `check 56 no longer holds a job that watches to its whole name: ${JSON.stringify(byName)} (SMD-2435)`);
+  // Nor is one whose name a watching job's begins or ends: s watches, and s-more and more-s run compose unwatched.
+  const longer = mapListsProblems([...W, "s-more", "more-s"], wf(job("a", step("bun test.ts")), job("m", PG, MATRIX), job("s", step("docker compose up -d")), job("s-more", step("docker compose up -d")), job("more-s", step("docker compose up -d"))), [...G, "s-more", "more-s"], {}, ["s"]);
+  if (longer.length !== 2 || !longer[0].includes("job s-more, which MAP_LISTS names, runs") || !longer[1].includes("job more-s, which MAP_LISTS names, runs")) fail(SELF, `check 56 no longer holds a watching job's name to that job alone: ${JSON.stringify(longer)} (SMD-2435)`);
+  // With WATCHED unread, as the section before this one has said, the comparison is not made: it would refuse each
+  // step of a watching job that runs a container. So its every finding waits, MAP_LISTS's and MAP_ALWAYS_RUN's with
+  // the workflow's, for that one line to be mended. The CHARGES rows below are read all the same.
+  // Each message is its file's: MAP_LISTS is changes.sh's, MAP_ALWAYS_RUN and the choice between the two this file's, the rest the workflow's.
+  if (READS_WATCHED.length) for (const msg of mapListsProblems(lists, readFileSync(join(ROOT, WORKFLOW), "utf8"), AGGREGATE_GATED, MAP_ALWAYS_RUN, READS_WATCHED)) fail(msg.startsWith("MAP_LISTS") ? CHANGES_SCRIPT : msg.startsWith("MAP_ALWAYS_RUN") || msg.startsWith("gated job") ? SELF : WORKFLOW, msg);
+  // A CHARGES row may leave a job to its list (`job:list`) only where there is a list to leave it to.
+  const table = chargesTable();
+  if (typeof table === "string") fail(CHANGES_SCRIPT, `${table} — check 56 reads which jobs CHARGES leaves to their lists (SMD-2435)`);
+  else for (const row of table) for (const job of row.marked ?? []) if (!lists.some((l) => l === job || l.startsWith(`${job}.`))) fail(CHANGES_SCRIPT, `CHARGES marks ${job}:list for ${row.pattern}, and MAP_LISTS names no list of ${job} — a job is left to its list only where main's lists are read for it; with none, the mark would never be looked at and reads as a promise (check 56, SMD-2435)`);
+  if (!MAP_PUSH_ALONE_IFS.every((c) => /github\.event_name == 'push' && github\.ref == 'refs\/heads\/main' \}\}$/.test(c) && !/\|\||!\(/.test(c))) fail(SELF, "MAP_PUSH_ALONE_IFS holds a condition that does not end in a push to main, or that an `||` or a `!(` widens — each must run its step on a push to main alone (check 56, SMD-2435)");
+}
+checkMapLists();
+
+// ── 57: the root .dockerignore's exceptions hold no wildcard, and each is a tracked file a Dockerfile names (SMD-2435 PR 3c-3) ──
+//
+// BuildKit's client walks a build context to send it, and leaves an excluded
+// folder unentered only when it can tell no exception reaches inside: when no
+// exception holds a pattern character, and none's path leads through the
+// folder (fsutil's filter.go: onlyPrefixExcludeExceptions, turned off by one
+// exception with any of patternChars, a trailing `/*` or `/**` aside). Two
+// exceptions of the root's held a `*`, so the build of each Dockerfile that
+// copied by wildcard, four of the five built from the root, entered all 275
+// tracked folders, and the lists of the three jobs WATCHED names, which record
+// each folder opened, held every folder: a file added or deleted anywhere ran
+// all three, on any pull request that runs code jobs. Nothing else fails for
+// a wildcard among the exceptions: COPY-only builds of the five held the same
+// file names either way.
+//
+// Whether an exception lets its file in is BuildKit's to say, not this
+// check's: two review passes each found a reading of the ignore file's rules
+// here that was not BuildKit's. So each exception is a tracked file that some
+// Dockerfile names, and a COPY of a named file the context lacks fails its
+// build ("not found"), whatever kept the file out. An exception for a folder,
+// or one no Dockerfile names, is one no build holds, and is refused: a COPY of
+// a folder or of a wildcard takes what the context holds, and a line gone
+// wrong would leave a file out of the image in silence. A word of any line
+// but a comment counts, of any tracked Dockerfile, cleaned as the exception's
+// path is but for a slash at either end: one before it begins a path in the
+// image. No COPY line is parsed, which this check's first form did, and read
+// a dozen shapes wrongly.
+const IGNORE_FILE = ".dockerignore";
+/** What fsutil's filter.go reads as a pattern in an exception, off Windows (its patternChars). */
+const IGNORE_PATTERN_CHAR = /[*?[\]^\\]/;
+/** The files this check reads as Dockerfiles: `Dockerfile` and `<name>.Dockerfile`, as every one in the tree is named. */
+const DOCKERFILE_NAME = /(?:^|\/)(?:Dockerfile|[^/]+\.Dockerfile)$/;
+/** A path as Docker cleans one in an ignore file: `./`, `//` and `..` resolved, a slash at either end cut. */
+const contextPath = (said: string): string => posix.normalize(said).replace(/^\//, "").replace(/\/$/, "");
+/** An ignore file's exceptions: each `!` line as written, trimmed, and its path cleaned, the space after the `!` cut. */
+function ignoreExceptions(ignore: string): { said: string; path: string }[] {
+  return ignore.split("\n").map((l) => l.trim()).filter((l) => l.startsWith("!")).map((said) => ({ said, path: contextPath(said.slice(1).trim()) }));
+}
+/** The paths a Dockerfile's words can name: the words of every line but a comment, parted at white space and commas, the double quotes and brackets of a JSON form and a continuation's backslash cut, each cleaned as a path but for a slash at either end: one before it begins a path in the image. */
+function dockerfilePaths(text: string): string[] {
+  return text.split("\n").filter((l) => !l.trim().startsWith("#")).flatMap((l) => l.split(/[\s,]+/)).map((w) => posix.normalize(w.replace(/^[["]+/, "").replace(/["\]\\]+$/, "")));
+}
+/** What is wrong with the root ignore file's exceptions (null: no such file), given the files git tracks and the text of each tracked Dockerfile. */
+function ignoreProblems(ignore: string | null, tracked: ReadonlySet<string>, dockerfiles: readonly string[]): string[] {
+  if (ignore === null) return ["is not there, or git does not track it — check 57 holds its exceptions (SMD-2435)"];
+  const named = new Set(dockerfiles.flatMap(dockerfilePaths));
+  return ignoreExceptions(ignore).flatMap(({ said, path }) => {
+    const char = IGNORE_PATTERN_CHAR.exec(path)?.[0];
+    if (char !== undefined) return [`${said} holds ${char}: an exception with a pattern character, other than a /* or /** at its end, has a build that copies by wildcard enter every folder of its context, the excluded ones too, so the lists of the jobs that watch hold every folder and a file added or deleted anywhere runs them, on a pull request that runs code jobs — check 57 takes none: name each file by its path, here and in the COPY that takes it (check 57, SMD-2435)`];
+    if (!tracked.has(path)) return [`${said} names no file git tracks — a file renamed or removed and its line left, one not yet added (git add it), or a folder, whose exception lets in whatever it holds while no build fails for a file missing from it: name one tracked file a line, or take the line off (check 57, SMD-2435)`];
+    if (!named.has(path)) return [`${said} lets in a file no Dockerfile names — a line left behind, or a file a COPY takes by wildcard, which a build would leave out in silence were this line wrong: name ${path} as a source in the COPY (in a tracked file named Dockerfile or <name>.Dockerfile, with no slash before it), where a build fails for a file the context lacks, or take the line off (check 57, SMD-2435)`];
+    return [];
+  });
+}
+function checkIgnoreExceptions() {
+  const DF = "FROM x\n   #see a/note.ts, no source\nCOPY a/cfg.mjs \\\n     a/in-one.ts\ta/in-two.ts ./\nCOPY ./c/deep/z.ts c//deep/../deep/y.ts ./deep\nCOPY [\"a/first.ts\",\"a/json.ts\", \"a/last.ts\",\"./\"]\nCOPY a/glued.ts\\\n  ./\nRUN bun build a/run.ts\nCMD [\"bun\", \"/a/in-three.ts\"]\n";
+  const T = ["a/in-one.ts", "a/in-two.ts", "a/in-three.ts", "a/cfg.mjs", "a/note.ts", "a/run.ts", "a/first.ts", "a/json.ts", "a/last.ts", "a/glued.ts", "a/{x}.ts", "a/#y.ts", "b/x.ts", "c/deep/z.ts", "c/deep/y.ts"];
+  const OK = "a/*.ts\nc\n!a/in-one.ts\n!a/in-two.ts\n!c/deep/z.ts\n!c/deep/y.ts\n";
+  const holds = (said: string, char: string) => `${said} holds ${char}: an exception with a pattern character`;
+  const untracked = (said: string) => `${said} names no file git tracks`;
+  const unnamed = (said: string) => `${said} lets in a file no Dockerfile names`;
+  // [why, the ignore file, the tracked files, the Dockerfiles' texts, what each problem it reports says, in order]: none for a pass.
+  const cases: [string, string | null, string[], string[], string[]][] = [
+    ["each exception a tracked file that a COPY names: on a continued line, after a tab, behind a ./, a doubled slash or a ..", OK, T, [DF], []],
+    ["an exception with a star", "a/*.ts\n!a/in-*.ts\n", T, [DF], [holds("!a/in-*.ts", "*")]],
+    ["…refused though a COPY names the same wildcard, as main's two were", "a/*.ts\n!a/in-*.ts\n", [...T, "a/in-*.ts"], [`${DF}COPY a/in-*.ts ./\n`], [holds("!a/in-*.ts", "*")]],
+    ["a question mark, each bracket alone, a caret and a backslash", `${OK}!a/in-on?.ts\n!c/[id\n!d/x].ts\n!a/^cfg.mjs\n!a\\cfg.mjs\n`, T, [DF], [holds("!a/in-on?.ts", "?"), holds("!c/[id", "["), holds("!d/x].ts", "]"), holds("!a/^cfg.mjs", "^"), holds("!a\\cfg.mjs", "\\")]],
+    ["a /* or a /** at its end, which BuildKit takes for the folder, is refused with the rest", `${OK}!c/deep/*\n!c/deep/**\n`, T, [DF], [holds("!c/deep/*", "*"), holds("!c/deep/**", "*")]],
+    ["a brace is no pattern character, nor a # inside a path a comment", `${OK}!a/{x}.ts\n!a/#y.ts\n`, T, [`${DF}COPY a/{x}.ts a/#y.ts ./\n`], []],
+    ["an indented exception is read, as Docker trims it", "a/*.ts\n  !a/in-*.ts  \n", T, [DF], [holds("!a/in-*.ts", "*")]],
+    ["an exception's path as Docker cleans it: a space after the !, a ./, a doubled slash, a .., a slash at either end", "a/*.ts\nc\n! a/in-one.ts\n!./a//in-two.ts\n!/c/x/../deep/z.ts/\n", T, [DF], []],
+    ["a file renamed, its line left; a file not yet added", `${OK}!a/in-four.ts\n`, T, [`${DF}COPY a/in-four.ts ./\n`], [untracked("!a/in-four.ts")]],
+    ["a folder's exception, though a COPY names the folder: such a COPY takes what the context holds of it", `${OK}!c/deep\n`, T, [`${DF}COPY c/deep ./all\n`], [untracked("!c/deep")]],
+    ["a second !, a ! alone and the context itself name no file, whatever a COPY of the whole context names", `${OK}!!a/in-one.ts\n!\n!./\n`, T, [`${DF}COPY . /all\n`], [untracked("!!a/in-one.ts"), untracked("!"), untracked("!./")]],
+    ["a tracked file no Dockerfile names: a path with a slash before it is one in the image", `${OK}!a/in-three.ts\n`, T, [DF], [unnamed("!a/in-three.ts")]],
+    ["…named only by a word that holds its path or that its path holds, or in a comment, indented and with no space after its #", `${OK}!a/in-three.ts\n!a/note.ts\n`, T, [`${DF}COPY xa/in-three.ts a/in-three.ts.d in-three.ts a/in-three ./\n`], [unnamed("!a/in-three.ts"), unnamed("!a/note.ts")]],
+    ["a source in the JSON form, first, between and last, with a space after a comma or none, and one with its line's backslash on it", `${OK}!a/first.ts\n!a/json.ts\n!a/last.ts\n!a/glued.ts\n`, T, [DF], []],
+    ["a source of another Dockerfile", `${OK}!b/x.ts\n`, T, [DF, "FROM x\nCOPY b/x.ts ./\n"], []],
+    ["with no Dockerfile read, every exception is unnamed: the reading holds itself", OK, T, [], [unnamed("!a/in-one.ts"), unnamed("!a/in-two.ts"), unnamed("!c/deep/z.ts"), unnamed("!c/deep/y.ts")]],
+    ["a word of any line but a comment counts: a RUN's passes, since this parses no COPY", `${OK}!a/run.ts\n`, T, [DF], []],
+    ["a folder a COPY's destination names is no tracked file", `${OK}!deep\n`, T, [DF], [untracked("!deep")]],
+    ["a comment that names an exception, and a blank line", `# !a/in-*.ts\n\n${OK}`, T, [DF], []],
+    ["no root ignore file", null, T, [DF], ["is not there"]],
+  ];
+  const wrong = cases.map(([why, ignore, tracked, dockerfiles, says]) => ({ why, says, got: ignoreProblems(ignore, new Set(tracked), dockerfiles) }))
+    .filter((c) => c.got.length !== c.says.length || c.says.some((s, i) => !c.got[i].includes(s)));
+  if (wrong.length) fail(SELF, `check 57 no longer reads its probe as written: ${JSON.stringify(wrong)} — each case's why says what it holds (SMD-2435)`);
+  // The names read as Dockerfiles, held both ways: a wider reading would let a note or an ignore file name a path.
+  const misread = [...["Dockerfile", "a/Dockerfile", "a/x.Dockerfile"].filter((f) => !DOCKERFILE_NAME.test(f)), ...["a/Dockerfile.md", "a/Dockerfile.dev", "a/xDockerfile", "a/dockerfile", "a/.Dockerfile", "a/Dockerfile.dockerignore", "a/x.Dockerfile/y"].filter((f) => DOCKERFILE_NAME.test(f))];
+  if (misread.length) fail(SELF, `check 57's DOCKERFILE_NAME no longer reads these names as written: ${misread.join(", ")} — Dockerfile and <name>.Dockerfile are Dockerfiles, and no other (SMD-2435)`);
+  const tracked = execFileSync("git", ["ls-files", "-z"], { cwd: ROOT, encoding: "utf8", maxBuffer: Infinity }).split("\0").filter(Boolean);
+  // The text of a tracked path that is a file here: one deleted and not staged, or a link to a folder, is not read.
+  const text = (rel: string) => (statSync(join(ROOT, rel), { throwIfNoEntry: false })?.isFile() ? readFileSync(join(ROOT, rel), "utf8") : null);
+  const dockerfiles = tracked.filter((rel) => DOCKERFILE_NAME.test(rel)).map(text).filter((t): t is string => t !== null);
+  for (const msg of ignoreProblems(tracked.includes(IGNORE_FILE) ? text(IGNORE_FILE) : null, new Set(tracked), dockerfiles)) fail(IGNORE_FILE, msg);
+}
+checkIgnoreExceptions();
+
+// ── 60: a container's Bun does not auto-install (SMD-4872) ──
+//
+// Bun fetches from npm a package an import does not resolve when no
+// node_modules directory is above the importing module (its default, `auto`;
+// measured on 1.4.3: a directory above the working directory does not count,
+// one above the module does). In an image that is most of what is copied
+// beside an install rather than under it: the server image's db/, plugins/ and
+// dashboard/serve.ts, all of the migrator's and the import runner's, which
+// have no install. A module there that came to import a package no install
+// held ran on whatever npm served as the container started, and with no
+// network waited some 30 s on the registry before it failed. Check 44 turned
+// this off for the directories CI runs scripts from, with a bunfig.toml each;
+// Bun reads the working directory's file alone, and an image has many.
+//
+// Bun reads BUN_OPTIONS as arguments ahead of its own, so `--no-install`
+// there reaches every Bun process that gets the container's environment: the
+// entrypoint, a compose command, an `--entrypoint bun`, an exec, a
+// healthcheck, and a child started with its parent's environment. This holds
+// the variable in one written form for each kind of file and parses no
+// Dockerfile. Its first form read stages, the forms of ENV and a value's
+// words, and review pass 1 built files it read otherwise than Docker or Bun
+// does: an ENV line in a heredoc's body, one a continued RUN swallows past a
+// blank line, a `FROM 0`, a quoted word after the flag that Bun glues to it.
+//  - A Dockerfile git tracks or would track (a file named as one that begins
+//    with ARG or FROM) with a line that names oven/bun and is no comment:
+//    the first line under its last FROM that is neither blank nor a comment
+//    is `ENV BUN_OPTIONS=--no-install`, as written, and no other line but a
+//    comment names the variable. So no instruction between the FROM and the
+//    line can swallow it, and no later line that names the variable replaces
+//    it. The last FROM is the last line that begins so, which is Docker's
+//    unless a heredoc's body or a continued instruction holds such a line;
+//    the failure says which line was taken. That line ends in no
+//    backslash: the line under one that does is no instruction of its own,
+//    whatever it says (SMD-4887). A file whose last stage is another
+//    image's, an earlier one Bun's, is asked for the line too; it costs
+//    nothing there.
+//  - A compose file git tracks or would track, an overlay
+//    (compose.<name>.yaml) too: each service whose image names oven/bun has
+//    `BUN_OPTIONS: --no-install` in its environment; every line that names
+//    the variable and is no comment is that entry, as written, so no service
+//    replaces what its image sets; and a file with such a service has no
+//    line `environment: !…`, a YAML tag, which compose obeys (`!reset`
+//    empties the mapping) and the parser here drops.
+// A process a program starts with an environment of its own making is that
+// program's to hold: the import runner's emitters get the variable from
+// EMITTER_ENV. A second flag for one image goes on its command, and one for
+// every image into NO_INSTALL_ENV here.
+//
+// What this leaves was weighed item by item (SMD-4887). Three items were
+// closed. The files read were the tracked ones, and are those git tracks or
+// would track: a new Dockerfile is read before its `git add`, as checks 42
+// and 54 read their files. No probe held the listing or which names are a
+// compose file's, so a reading of compose.yaml alone passed: a probe now
+// reads a scratch repository through the function the tree is read through
+// (bunContainersRead), an overlay, an ignored file and an untracked one
+// among its files. And a file in which no FROM line is read was told to put
+// the line under a FROM it lacks: it is told what is read as one, and one
+// whose last FROM ends in a backslash to write a FROM on one line and to
+// word another instruction's line otherwise, where it was told to put the
+// line between the FROM and its image. That last is a rule and not a
+// message alone: such a file fails with the line under it too. One that
+// SMD-4872's review built passed so, a `FROM x \` in a continued RUN with
+// the line under it, whose image had no setting. The rest is left as it is,
+// each item accepted: the check is held to a mistake, not to a file written
+// against it. Not read:
+//  - an image that gets Bun with no line naming oven/bun, a Dockerfile under
+//    a name that holds neither Dockerfile nor Containerfile, or inline in a
+//    compose file, one that begins with neither ARG nor FROM (a template),
+//    and a stage a build names as its target other than the last (no
+//    tracked build names one, as this is written);
+//  - a file written to be read otherwise than it looks: a line that begins
+//    FROM in a body with the line under it, where the FROM-like line ends in
+//    no backslash (in a heredoc's; in an instruction continued under another
+//    escape character), a first FROM or ARG parted from
+//    its words by a continued line, the variable's name split across a
+//    continued line or made from an ARG, a tag on an environment spelled
+//    another way (a quoted key, an anchor before it, the tag on its own
+//    line, the tag reached through an anchor);
+//  - a command that clears its own environment (`env -i bun`);
+//  - an image a compose file names by a variable with no default that names
+//    oven/bun, a compose `extends`, `include` or env_file, and an overlay
+//    that resets the environment of a service another file defines;
+//  - a `run` of the stock image written in a script or a workflow. Three
+//    eval scripts' headers showed one from /repo, where no bunfig.toml is,
+//    and now give it the variable; nothing holds that they do, which is
+//    accepted with the rest.
+// Held by less than it may look:
+//  - that Bun reads the variable so is held by one CI step, on the server's
+//    image (brain-checks.yml); the other images are held by the line alone;
+//  - a file that is no Dockerfile, named as one, that begins `from …` or
+//    `arg …` and names oven/bun (a script, a note) fails, and each of the
+//    three messages that take a line of it for a FROM, or find none, says
+//    to rename it.
+// Two remedies were weighed and not taken. The line under every FROM, not
+// the last alone: a line that begins FROM in a body would then add a demand
+// where it now moves the one, which closes that shape and neither a
+// continued FROM nor a made name, for one more line in each of seven
+// install stages. A wider pattern for a tagged environment: it closes the
+// spellings it lists and no others. A new reading here is to be taken from a
+// measured table of how the builder, compose or Bun reads the file: of the
+// rules SMD-4872 added by reasoning, two (a trim of a line's ends, a rule
+// for a Dockerfile's name) were each refuted by the review pass after it.
+const NO_INSTALL_ENV = "ENV BUN_OPTIONS=--no-install";
+const NO_INSTALL_ENTRY = "BUN_OPTIONS: --no-install";
+/** A line or an image reference that names oven/bun, and no longer name that begins so. */
+const NAMES_BUN = /oven\/bun(?![\w-])/;
+/** Whether check 60 takes a path for a Dockerfile by its name: one whose base name holds Dockerfile or Containerfile, anywhere in it and in any case (Dockerfile, x.Dockerfile, Dockerfile-dev), but an ignore file's or a doc's. Wider than check 57's, which reads the names the tree has. A file so named is read as a Dockerfile only if it begins as one does (bunDockerfileProblem): a script named for Dockerfiles is none, and is read as nothing unless its name is a compose file's too (bunContainersRead). */
+const isBunDockerfileName = (rel: string): boolean => /(?:dockerfile|containerfile)/i.test(posix.basename(rel)) && !/\.(?:md|dockerignore)$/i.test(rel);
+/** Whether the builder trims a character off a line's ends: the white space Go counts as such, which is JavaScript's and U+0085 but no U+FEFF, so one after a value stays in it. */
+const isBuilderSpace = (c: string): boolean => c !== "\uFEFF" && /[\s\u0085]/.test(c);
+/** A Dockerfile's lines as the builder trims them (measured on podman's and on BuildKit, review passes 3 and 4): a U+FEFF at the file's start goes, and each line loses at its ends the white space isBuilderSpace names. A loop and no pattern: a pattern's trim of a line's end stops, in silence, at the engine's limit on a long run of blanks inside the line. */
+const dockerfileLines = (text: string): string[] => text.replace(/^\uFEFF/, "").split("\n").map((l) => {
+  let a = 0, b = l.length;
+  while (a < b && isBuilderSpace(l[a])) a++;
+  while (b > a && isBuilderSpace(l[b - 1])) b--;
+  return l.slice(a, b);
+});
+/** A compose file's lines, the space, tab and CR at each end taken off, which is all YAML takes: any other character stays in a value. */
+const composeLines = (text: string): string[] => text.split("\n").map((l) => l.replace(/^[ \t\r]+|[ \t\r]+$/g, ""));
+/** A line as a message shows it: each character outside printable ASCII by its number, so one the eye cannot see is seen (as shownName shows a name, less its quotes: a line is shown between backticks). */
+const shownLine = (l: string): string => l.replace(/[^\x20-\x7e]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+const isNoComment = (line: string): boolean => !line.startsWith("#");
+/** What the setting keeps from happening, for the messages that ask for it. */
+const BUN_FETCHES = "without it Bun fetches from npm, as a container starts, a package that a module with no node_modules directory above it imports and no install holds, at whatever version npm serves";
+/** Whether a file's lines, trimmed as dockerfileLines trims them, begin as a Dockerfile's do: with ARG or FROM, past the blank lines and the comments. */
+const beginsAsDockerfile = (lines: string[]): boolean => /^(?:ARG|FROM)\s/i.test(lines.find((l) => l !== "" && isNoComment(l)) ?? "");
+/** Whether a file named as a Dockerfile is one that names oven/bun outside a comment, and what is wrong with its BUN_OPTIONS line if so (null: nothing). One that does not begin with ARG or FROM, past its comments, is no Dockerfile. */
+function bunDockerfileProblem(text: string): { namesBun: boolean; problem: string | null } {
+  const lines = dockerfileLines(text);
+  if (!beginsAsDockerfile(lines) || !lines.some((l) => isNoComment(l) && NAMES_BUN.test(l))) return { namesBun: false, problem: null };
+  const from = lines.map((l) => /^FROM\s/i.test(l)).lastIndexOf(true);
+  const under = lines.slice(from + 1).find((l) => l !== "" && isNoComment(l));
+  // A FROM continued onto the next line is joined by the builder and not here (the rule's bullet, above: the last FROM's line ends in no backslash), and it comes in two spellings, both built in review of SMD-4887 with the line under the image: each image held the setting. `FROM\` is no line this reads as a FROM, so in a file that begins with ARG none may be read at all, as in one that has none and builds nothing. `FROM \` is read as one, and "put that line there" would part it from its image. So a last line that begins FROM and ends in a backslash fails whatever stands under it, the line too: under such a line it is no instruction of its own. That fails the FROM-like line of a continued RUN or a heredoc's body as well, which failed before unless the line stood under it, and then passed with no setting in the image (SMD-4872's built file, a `FROM x \` in a RUN). The message cannot tell which it has, and says both remedies.
+  if (from < 0) return { namesBun: true, problem: `names oven/bun and begins with ARG, as a Dockerfile does, and has no line that is a FROM with its image beside it, so nothing is read as its last FROM for \`${NO_INSTALL_ENV}\` to stand under — write each FROM on one line with its image, not continued onto the next, and that line as the first under the last: ${BUN_FETCHES}. A file that is no Dockerfile is taken for one by its name where it begins with ARG or FROM: rename it` };
+  if (lines[from].endsWith("\\")) return { namesBun: true, problem: `names oven/bun, and its last line that begins FROM, line ${from + 1} (\`${shownLine(lines[from])}\`), ends in a backslash, and the line under such a line is not taken for an instruction of its own. If that line is a FROM, write it on one line with its image, not continued onto the next, and \`${NO_INSTALL_ENV}\` as the first line under it: ${BUN_FETCHES}. If it is a line of another instruction (a heredoc's body, a continued RUN), it is taken for a FROM: word it otherwise. A file that is no Dockerfile is taken for one by its name where it begins with ARG or FROM: rename it` };
+  if (under !== NO_INSTALL_ENV)
+    return { namesBun: true, problem: `names oven/bun, and its last line that begins FROM is line ${from + 1} (\`${shownLine(lines[from])}\`), under which the first line is ${under === undefined ? "none" : `\`${shownLine(under)}\``}, not \`${NO_INSTALL_ENV}\` — put that line there, as written and alone on its line, as server-portable/Dockerfile has it: ${BUN_FETCHES}. A line that begins FROM in a heredoc's body or a continued instruction is taken for one: word it otherwise. A file that is no Dockerfile is taken for one by its name where it begins with ARG or FROM: rename it` };
+  const named = lines.filter((l) => isNoComment(l) && l.includes("BUN_OPTIONS")).length;
+  if (named !== 1) return { namesBun: true, problem: `names BUN_OPTIONS on ${named} lines that are not comments, where the one under its last FROM is all that is read and a later one could replace it — leave that one line; a second flag for one image goes on its command, and one for every image into NO_INSTALL_ENV in ${SELF}` };
+  return { namesBun: true, problem: null };
+}
+/** Each service of a compose file whose image names oven/bun, and what is wrong with the file's BUN_OPTIONS, given its text and what it parses to. */
+function bunComposeProblems(text: string, doc: unknown): { stock: string[]; problems: string[] } {
+  const lines = composeLines(text);
+  const stock: string[] = [];
+  const problems = lines.filter((l) => isNoComment(l) && l.includes("BUN_OPTIONS") && l !== NO_INSTALL_ENTRY)
+    .map((l) => `has the line \`${shownLine(l)}\`, which names BUN_OPTIONS otherwise than \`${NO_INSTALL_ENTRY}\`, the one form read: an entry of a service's environment mapping, as written — another value, a list entry, a tag or a comment after it is not read, and an entry replaces what the service's image sets; a second flag goes on the service's command`);
+  if (!isMapping(doc)) return { stock, problems: [...problems, "does not parse to one mapping (two documents in the file, or none), so its services cannot be read"] };
+  for (const [name, s] of Object.entries(isMapping(doc.services) ? doc.services : {})) {
+    if (!isMapping(s) || typeof s.image !== "string" || !NAMES_BUN.test(s.image)) continue;
+    stock.push(name);
+    if (!isMapping(s.environment) || s.environment.BUN_OPTIONS !== "--no-install") problems.push(`services.${name} runs the oven/bun image, which sets no BUN_OPTIONS, and its environment has no \`${NO_INSTALL_ENTRY}\` — add it, as deploy/compose.yaml's forwarder has it: ${BUN_FETCHES}`);
+  }
+  if (stock.length && lines.some((l) => /^environment:\s*!/.test(l))) problems.push("has a line `environment: !…`, a YAML tag, beside a service on the oven/bun image: compose obeys the tag (`!reset` empties the mapping under it) and the parser here drops it, so what is left of that environment cannot be read — set the entries without a tag");
+  return { stock, problems };
+}
+/** What check 60 reads under a root, and what is wrong there. The files, in name order, are those git tracks there or would track (an untracked file it does not ignore), so a new one is read before its `git add` (SMD-4887). Each is taken by its name, for a compose file where COMPOSE_FILE takes it (an overlay, compose.<name>.yaml, too) and for a Dockerfile where isBunDockerfileName does. A name that is both (compose.Dockerfile.yaml) is a Dockerfile's where the file begins as one and a compose file's otherwise: taken for a Dockerfile alone, as it was, a compose file so named began as none and was read as nothing; taken for a compose file alone, a Dockerfile so named that holds the setting would fail as YAML. A name that is no regular file on disk, or a link that leads to none, is passed over: a tracked file deleted, a directory, a nested repository. (A link that loops, and a file that cannot be read, stop the checker, here as in the checks before this one.) The tree and the probe's scratch repository are both read through here, so what the probe holds is what the tree gets. */
+function bunContainersRead(root: string, env: Record<string, string | undefined> = process.env): { read: [rel: string, kind: "dockerfile" | "compose"][]; onBun: string[]; stock: string[]; problems: [rel: string, problem: string][] } {
+  const names = execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], { cwd: root, env, encoding: "utf8", maxBuffer: Infinity }).split("\0").filter(Boolean).sort();
+  const read: [string, "dockerfile" | "compose"][] = [], onBun: string[] = [], stock: string[] = [], problems: [string, string][] = [];
+  for (const rel of names) {
+    const asCompose = COMPOSE_FILE.test(posix.basename(rel)), asDockerfile = isBunDockerfileName(rel);
+    if ((!asCompose && !asDockerfile) || !statSync(join(root, rel), { throwIfNoEntry: false })?.isFile()) continue;
+    const t = readFileSync(join(root, rel), "utf8");
+    const kind = asDockerfile && (!asCompose || beginsAsDockerfile(dockerfileLines(t))) ? "dockerfile" : "compose";
+    read.push([rel, kind]);
+    if (kind === "dockerfile") {
+      const got = bunDockerfileProblem(t);
+      if (got.namesBun) onBun.push(rel);
+      if (got.problem) problems.push([rel, `${got.problem} (check 60, SMD-4872)`]);
+      continue;
+    }
+    let doc: unknown;
+    try { doc = Bun.YAML.parse(t); } catch (e) { problems.push([rel, `does not parse, so check 60 cannot read its services' images and environments: ${(e as Error).message.split("\n")[0]} (SMD-4872)`]); continue; }
+    const got = bunComposeProblems(t, doc);
+    stock.push(...got.stock.map((name) => `${rel}: ${name}`));
+    for (const said of got.problems) problems.push([rel, `${said} (check 60, SMD-4872)`]);
+  }
+  return { read, onBun, stock, problems };
+}
+function checkContainerBunInstall() {
+  if (typeof Bun === "undefined" || typeof Bun.YAML?.parse !== "function") {
+    fail(SELF, `check 60 parses compose files with Bun.YAML (Bun 1.2+) and this runtime has none — run \`bun ${SELF}\`, as CI does (SMD-4872)`);
+    return;
+  }
+  const FIRST = "under which the first line is", AGAIN = "names BUN_OPTIONS on 2 lines";
+  // [why, the Dockerfile, whether it names oven/bun, what its problem says (null: none)]
+  const images: [string, string, boolean, string | null][] = [
+    ["the line, first under the one FROM", `FROM oven/bun:1-alpine\n${NO_INSTALL_ENV}\nWORKDIR /app\nCMD ["bun", "x.ts"]\n`, true, null],
+    ["under the last of two FROMs, past comments and a blank line, in a file with a BOM and CRLF ends, the from in lower case behind a no-break space, a form feed and a U+0085, and the line behind a tab", `\uFEFFFROM oven/bun:1 AS deps\r\nRUN bun install\r\n\u00A0\f\u0085from docker.io/oven/bun:1@sha256:${"a".repeat(64)}\r\n# why\r\n\r\n  # more\r\n\t${NO_INSTALL_ENV}\r\nCMD ["bun", "x.ts"]\r\n`, true, null],
+    ["no line, in a file whose first line is blank", `\nFROM oven/bun:1-alpine\nCMD ["bun", "x.ts"]\n`, true, `${FIRST} \`CMD ["bun", "x.ts"]\``],
+    ["a file that ends at its FROM", "FROM oven/bun:1\n", true, `${FIRST} none`],
+    ["the line under an install stage's FROM alone", `FROM oven/bun:1 AS deps\n${NO_INSTALL_ENV}\nRUN bun install\nFROM oven/bun:1\nCOPY --from=deps /app/node_modules ./node_modules\n`, true, `line 4 (\`FROM oven/bun:1\`), ${FIRST} \`COPY`],
+    ["the line second under the FROM, whose image a tab parts from it", `FROM\toven/bun:1\nWORKDIR /app\n${NO_INSTALL_ENV}\n`, true, `${FIRST} \`WORKDIR /app\``],
+    ["…where a continued RUN swallows it past a blank line, as Docker reads one", `FROM oven/bun:1\nRUN true \\\n\n${NO_INSTALL_ENV}\n`, true, `${FIRST} \`RUN true \\\``],
+    ["…and in a heredoc's body", `FROM oven/bun:1\nCOPY <<EOF /note\n${NO_INSTALL_ENV}\nEOF\n`, true, `${FIRST} \`COPY <<EOF /note\``],
+    ["a later line that names the variable again", `FROM oven/bun:1\n${NO_INSTALL_ENV}\nENV BUN_OPTIONS=--smol\n`, true, AGAIN],
+    ["…in a RUN, or as a part of another name", `FROM oven/bun:1\n${NO_INSTALL_ENV}\nRUN echo $MY_BUN_OPTIONS_X\n`, true, AGAIN],
+    ["the line commented out", `FROM oven/bun:1\n# ${NO_INSTALL_ENV}\nCMD ["bun"]\n`, true, `${FIRST} \`CMD ["bun"]\``],
+    ["Bun's in an earlier stage, the last built on it by its number: asked too", "FROM oven/bun:1\nRUN true\nFROM 0\nCMD [\"bun\"]\n", true, `${FIRST} \`CMD ["bun"]\``],
+    ["Bun's named by an ARG's default alone, the ARG in lower case", `arg BASE=oven/bun:1\nFROM \${BASE}\nCMD ["bun"]\n`, true, FIRST],
+    ["the line with a U+FEFF after it, which Docker keeps in the value: a character outside printable ASCII is shown by its number, in the FROM line too", `FROM oven/bun:1 AS caf\u00E9\n${NO_INSTALL_ENV}\uFEFF\n`, true, `line 1 (\`FROM oven/bun:1 AS caf\\u00e9\`), ${FIRST} \`${NO_INSTALL_ENV}\\ufeff\``],
+    ["…in a file with no FROM at all, which is told that none is read", "ARG BASE=oven/bun:1\n", true, "begins with ARG, as a Dockerfile does, and has no line that is a FROM with its image beside it"],
+    ["…and in one whose FROM is continued onto the next line, which builds and holds the setting: told the same, where it is told to write the FROM on one line", `ARG V=1\nFROM\\\n  oven/bun:\${V}\n${NO_INSTALL_ENV}\n`, true, "write each FROM on one line with its image, not continued onto the next"],
+    ["…continued with a space before the backslash, which builds too and is read as the last FROM: told that the FROM's line ends in a backslash, not to put the ENV line between it and its image", `ARG V=1\nFROM \\\n  oven/bun:\${V}\n${NO_INSTALL_ENV}\n`, true, "line 2 (`FROM \\`), ends in a backslash, and the line under such a line is not taken for an instruction of its own"],
+    ["…and so where the continued FROM carries a flag, is the file's first line, and has its backslash hard against the image", `FROM --platform=$BUILDPLATFORM oven/bun:1\\\n  AS x\n${NO_INSTALL_ENV}\n`, true, "If that line is a FROM, write it on one line with its image, not continued onto the next"],
+    ["…and where the line that ends in a backslash is a continued RUN's, the line right under it and swallowed with it (SMD-4872's built file, whose image had no setting): it fails with the line there, and is told to word the line otherwise", `FROM oven/bun:1\nRUN echo \\\nFROM x \\\n${NO_INSTALL_ENV}\nCMD ["bun"]\n`, true, "line 3 (`FROM x \\`), ends in a backslash, and the line under such a line is not taken for an instruction of its own. If that line is a FROM, write it on one line with its image, not continued onto the next, and `ENV BUN_OPTIONS=--no-install` as the first line under it: " + BUN_FETCHES + ". If it is a line of another instruction (a heredoc's body, a continued RUN), it is taken for a FROM: word it otherwise. A file that is no Dockerfile is taken for one by its name where it begins with ARG or FROM: rename it"],
+    ["a script named for Dockerfiles that quotes an image begins as none, and is none", `#!/usr/bin/env bun\n// reads each FROM\nconst image = "oven/bun:1";\nFROM x\n`, false, null],
+    ["an image that is not Bun's, a longer name that begins as Bun's, and Bun's in a comment alone", "# once FROM oven/bun:1\nFROM docker.io/library/alpine:3 AS a\nFROM example/oven/bunny:1 AS b\nFROM example/oven/bun-x:1\n", false, null],
+  ];
+  // Each is the line otherwise than as written: quoted, with another word, in the older form, beside another variable, as a longer word that begins as the flag, with a comment's mark after it.
+  for (const said of ['ENV BUN_OPTIONS="--no-install"', "ENV BUN_OPTIONS=--no-install --smol", "ENV BUN_OPTIONS --no-install", "ENV NODE_ENV=production BUN_OPTIONS=--no-install", "ENV BUN_OPTIONS=--no-install-x", "ENV BUN_OPTIONS=--no-install # off"]) images.push([`the line written \`${said}\``, `FROM oven/bun:1\n${said}\n`, true, `${FIRST} \`${said}\``]);
+  const wrongImages = images.map(([why, df, namesBun, says]) => ({ why, namesBun, says, got: bunDockerfileProblem(df) }))
+    .filter((c) => c.got.namesBun !== c.namesBun || (c.says === null ? c.got.problem !== null : !c.got.problem?.includes(c.says))).map((c) => `${c.why} (read ${JSON.stringify(c.got)})`);
+  if (wrongImages.length) fail(SELF, `check 60 no longer reads its Dockerfile probes as written: ${JSON.stringify(wrongImages)} — each case's why says what it holds (SMD-4872)`);
+  const misnamed = [...["Dockerfile", "a/Dockerfile", "a/x.Dockerfile", "a/Dockerfile.dev", "a/Dockerfile-dev", "a/Containerfile", "a/x.dockerfile", "scripts/lint-dockerfiles.ts"].filter((f) => !isBunDockerfileName(f)), ...["a/Dockerfile.md", "changes/1-a-dockerfile-note.md", "a/Dockerfile.dockerignore", ".dockerignore", "a/Dockerfile/x.ts", "a/docker-file"].filter(isBunDockerfileName)];
+  if (misnamed.length) fail(SELF, `check 60 no longer reads these names as written: ${misnamed.join(", ")} — a name that holds Dockerfile or Containerfile is taken for one, but an ignore file's or a doc's (SMD-4872)`);
+  const STOCK = "image: docker.io/oven/bun:1-alpine", ENTRY = `environment:\n      ${NO_INSTALL_ENTRY}\n`;
+  const runs = (name: string) => `services.${name} runs the oven/bun image`, line = (said: string) => `has the line \`${said}\``;
+  // [why, the compose file, the services read as on the oven/bun image, what each problem says, in order]
+  const composes: [string, string, string[], string[]][] = [
+    ["the stock image with the entry", `services:\n  a:\n    ${STOCK}\n    ${ENTRY}`, ["a"], []],
+    ["the stock image with none, another entry or not, and with the flag on its command alone", `services:\n  a:\n    ${STOCK}\n  b:\n    ${STOCK}\n    environment:\n      X: "1"\n    command: ["bun", "--no-install", "/x.ts"]\n`, ["a", "b"], [runs("a"), runs("b")]],
+    ["the image and the entry through a merged anchor, which the parser resolves", `x-bun: &bun\n  ${STOCK}\n  ${ENTRY.replace(/\n {6}/, "\n    ")}x-bare: &bare\n  ${STOCK}\nservices:\n  a:\n    <<: *bun\n    command: ["bun", "a.ts"]\n  b:\n    <<: *bare\n`, ["a", "b"], [runs("b")]],
+    ["the image through a variable's default, with a registry before it or none", `services:\n  a:\n    image: \${BUN_IMAGE:-oven/bun:1-alpine}\n  b:\n    image: \${BUN_IMAGE:-docker.io/oven/bun:1}\n    ${ENTRY}`, ["a", "b"], [runs("a")]],
+    ["the entry as a list's, which is not read", `services:\n  a:\n    ${STOCK}\n    environment:\n      - BUN_OPTIONS=--no-install\n`, ["a"], [line("- BUN_OPTIONS=--no-install"), runs("a")]],
+    ["a service that replaces the variable: another value (the first on the stock image, whose entry is then not the one asked), none, the host's, a second word, a tag, a comment after it, a no-break space after it (which YAML keeps in the value)", `services:\n  api:\n    ${STOCK}\n    environment:\n      BUN_OPTIONS: --smol\n  mcp:\n    image: x-server\n    environment:\n      BUN_OPTIONS: ""\n  app:\n    image: x-server\n    environment:\n      BUN_OPTIONS:\n  c:\n    image: x-server\n    environment:\n      BUN_OPTIONS: \${BUN_OPTIONS:-}\n  d:\n    image: x-server\n    environment:\n      BUN_OPTIONS: --no-install --smol\n  e:\n    image: x-server\n    environment:\n      BUN_OPTIONS: !reset --no-install\n  f:\n    image: x-server\n    environment:\n      BUN_OPTIONS: --no-install # off\n  g:\n    image: x-server\n    environment:\n      BUN_OPTIONS: --no-install\u00A0\n`, ["api"], [line("BUN_OPTIONS: --smol"), line('BUN_OPTIONS: ""'), line("BUN_OPTIONS:"), line("BUN_OPTIONS: ${BUN_OPTIONS:-}"), line("BUN_OPTIONS: --no-install --smol"), line("BUN_OPTIONS: !reset --no-install"), line("BUN_OPTIONS: --no-install # off"), line("BUN_OPTIONS: --no-install\\u00a0"), runs("api")]],
+    ["a tagged environment over the entry, which compose empties", `services:\n  a:\n    ${STOCK}\n    environment: !reset\n      ${NO_INSTALL_ENTRY}\n`, ["a"], ["has a line `environment: !…`, a YAML tag"]],
+    ["two documents in one file, which compose merges", `services:\n  a:\n    image: x\n---\nservices:\n  b:\n    ${STOCK}\n`, [], ["does not parse to one mapping"]],
+    ["services of other images, one with the entry, a comment that names the variable, tags on another key and on an environment no Bun service is beside, and a longer name that begins as Bun's", `# BUN_OPTIONS: --smol, once\nservices:\n  db:\n    image: pgvector/pgvector:1\n    ports: !reset []\n    environment: !override\n      X: "1"\n  own:\n    build: .\n    ${ENTRY}  near:\n    image: example/oven/bunny\n`, [], []],
+    ["no services", "name: x\n", [], []],
+  ];
+  const wrongComposes = composes.map(([why, yaml, stock, says]) => { let doc: unknown; try { doc = Bun.YAML.parse(yaml); } catch (e) { doc = `unparsed: ${(e as Error).message}`; } return { why, stock, says, got: bunComposeProblems(yaml, doc) }; })
+    .filter((c) => JSON.stringify(c.got.stock) !== JSON.stringify(c.stock) || c.got.problems.length !== c.says.length || c.says.some((s, i) => !c.got.problems[i].includes(s))).map((c) => `${c.why} (read ${JSON.stringify(c.got)})`);
+  if (wrongComposes.length) fail(SELF, `check 60 no longer reads its compose probes as written: ${JSON.stringify(wrongComposes)} — each case's why says what it holds (SMD-4872)`);
+  // A scratch repository, read through the function the tree is read through (SMD-4887). In it: files git tracks (kept/, and out/forced.Dockerfile though it is ignored) and files it would track (new/) are read, an ignored one (the rest of out/) is not; an overlay's name is a compose file's; of two names that are both a compose file's and a Dockerfile's, the compose file is read as one and the Dockerfile as the other; a compose file that does not parse is reported; a name with a quote in it is read whole; a tracked file deleted and a link to a directory are passed over, and a link to a file is read. Every file but three lacks the setting or does not parse, so "fails" beside a name says the file was read and judged, not listed alone.
+  // The repository gets no variable of git's from this process: GIT_DIR and GIT_INDEX_FILE, which a hook sets, would turn its `add` on the caller's index. In their place it is given a configuration of its own, empty, and an ignore file of its own (by GIT_CONFIG_GLOBAL and GIT_CONFIG_COUNT, which git reads from 2.32 and 2.31 on; an older git reads the caller's ~/.gitconfig here), and a template directory of its own, so that no hooks and no ignore file come to it from the caller's; and it is kept from the system's configuration (GIT_CONFIG_NOSYSTEM). HOME and XDG_CONFIG_HOME stay the caller's, since a `git` on the path may be a shim that finds the real one through them. That three variables are kept out is held in any environment: a GIT_DIR, a GIT_INDEX_FILE and a GIT_QUARANTINE_PATH (one that `git rev-parse --local-env-vars` does not name) are planted in this process's own environment for as long as the probe runs, each pointing inside the scratch directory, so a command that got them, by a filter that lets one through or by not being given the filtered environment at all, fails there and reaches no index but a planted one. That any other variable of git's is kept out is held only where the caller has set it. After the probe the three are as the caller had them; what the checker's later commands need of that, the tree's own listing here, is that the planted GIT_DIR is gone.
+  const PLANTED = ["GIT_DIR", "GIT_INDEX_FILE", "GIT_QUARANTINE_PATH"];
+  const callers = PLANTED.map((k) => process.env[k]);
+  let scratch: string | null = null;
+  try {
+    scratch = mkdtempSync(join(tmpdir(), "ob1-check60-"));
+    const repo = join(scratch, "repo"), config = join(scratch, "gitconfig"), ignore = join(scratch, "ignore"), template = join(scratch, "template");
+    const GOOD_D = `FROM oven/bun:1\n${NO_INSTALL_ENV}\n`, BAD_D = `FROM oven/bun:1\nCMD ["bun"]\n`, GOOD_C = `services:\n  a:\n    ${STOCK}\n    ${ENTRY}`, BAD_C = `services:\n  a:\n    ${STOCK}\n`;
+    const files: [string, string][] = [[".gitignore", "out/\n"], ["kept/Dockerfile", GOOD_D], ["kept/compose.yaml", GOOD_C], ["kept/compose.extra.yaml", BAD_C], ["kept/docker-compose.yml", BAD_C], ["kept/compose.Dockerfile.yaml", BAD_C], ["kept/docker-compose.Dockerfile.yml", GOOD_D], ["kept/notes.yaml", BAD_C], ["kept/gone.Dockerfile", BAD_D],
+      ["new/x.Dockerfile", BAD_D], ['new/say "x".Dockerfile', BAD_D], ["new/compose.late.yaml", BAD_C], ["new/compose.broken.yaml", "services: [\n"], ["out/Dockerfile", BAD_D], ["out/compose.yaml", BAD_C], ["out/forced.Dockerfile", BAD_D]];
+    for (const [rel, body] of files) {
+      mkdirSync(dirname(join(repo, rel)), { recursive: true });
+      writeFileSync(join(repo, rel), body);
+    }
+    symlinkSync("../kept", join(repo, "new/dir.Dockerfile"));
+    symlinkSync("../out/Dockerfile", join(repo, "new/link.Dockerfile"));
+    mkdirSync(template);
+    writeFileSync(config, "");
+    writeFileSync(ignore, "");
+    for (const k of PLANTED) process.env[k] = join(scratch, `planted-${k}`);
+    const env = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("GIT_"))), GIT_CONFIG_GLOBAL: config, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.excludesFile", GIT_CONFIG_VALUE_0: ignore };
+    for (const args of [["init", "-q", `--template=${template}`], ["add", "--", ".gitignore", "kept"], ["add", "-f", "--", "out/forced.Dockerfile"]]) execFileSync("git", args, { cwd: repo, env, stdio: ["ignore", "ignore", "pipe"] });
+    if (!existsSync(join(repo, ".git/index"))) throw new Error("the scratch repository's index is not where it was made: its `git add` wrote none there, as it would with a GIT_INDEX_FILE that reached it, or with a `git` on the path that is not git");
+    rmSync(join(repo, "kept/gone.Dockerfile"));
+    const got = bunContainersRead(repo, env);
+    const failing = new Set(got.problems.map(([rel]) => rel));
+    const read = got.read.map(([rel, kind]) => `${rel}: ${kind}${failing.has(rel) ? ", fails" : ""}`);
+    const want = ["kept/Dockerfile: dockerfile", "kept/compose.Dockerfile.yaml: compose, fails", "kept/compose.extra.yaml: compose, fails", "kept/compose.yaml: compose", "kept/docker-compose.Dockerfile.yml: dockerfile", "kept/docker-compose.yml: compose, fails", "new/compose.broken.yaml: compose, fails", "new/compose.late.yaml: compose, fails", "new/link.Dockerfile: dockerfile, fails", 'new/say "x".Dockerfile: dockerfile, fails', "new/x.Dockerfile: dockerfile, fails", "out/forced.Dockerfile: dockerfile, fails"];
+    if (JSON.stringify(read) !== JSON.stringify(want)) fail(SELF, `check 60 no longer reads a scratch repository's files as written: it read ${JSON.stringify(read)}, not ${JSON.stringify(want)} — there kept/ is tracked, and out/forced.Dockerfile though ignored; new/ is not tracked yet; the rest of out/ is ignored; kept/gone.Dockerfile is deleted; new/dir.Dockerfile links to a directory and new/link.Dockerfile to a file; kept/compose.Dockerfile.yaml is a compose file, and kept/docker-compose.Dockerfile.yml a Dockerfile that holds the setting; new/compose.broken.yaml does not parse; kept/notes.yaml is no compose file by its name; and each other file but kept/Dockerfile and kept/compose.yaml lacks the setting (SMD-4887)`);
+  } catch (e) {
+    const said = String((e as { stderr?: unknown }).stderr ?? "").trim().split("\n")[0];
+    fail(SELF, `check 60 could not read a scratch repository's files — ${(e as Error).message.split("\n")[0]}${said ? ` (${said})` : ""} — so nothing holds which files it reads (SMD-4887)`);
+  } finally {
+    PLANTED.forEach((k, i) => { if (callers[i] === undefined) delete process.env[k]; else process.env[k] = callers[i]; });
+    if (scratch !== null) rmSync(scratch, { recursive: true, force: true });
+  }
+  const tree = bunContainersRead(ROOT);
+  for (const [rel, problem] of tree.problems) fail(rel, problem);
+  // The server's and the migrator's images and the stack's forwarder: were one not read as Bun's, the reading is broken, not the tree clean.
+  for (const known of ["server-portable/Dockerfile", "db/Dockerfile"]) if (!tree.onBun.includes(known)) fail(SELF, `check 60 does not read ${known} as naming oven/bun — the reading is broken, not the tree clean`);
+  if (!tree.stock.includes("deploy/compose.yaml: forwarder")) fail(SELF, "check 60 does not read deploy/compose.yaml's forwarder as running the oven/bun image — the reading is broken, not the tree clean");
+}
+checkContainerBunInstall();
+
 // ── 35. db/ci-parity.sh runs what CI runs (SMD-2903) ─────────────────────────
 //
 // ci-parity.sh is CI's local equivalent, and nothing held it to the workflow:
@@ -11934,13 +14348,12 @@ const PARITY_NOT_RUN: { jobs: Record<string, string>; scripts: Record<string, st
   jobs: {
     "deploy-stack": "the compose stack built from the images, with its networks and proxy; run it with docker compose (deploy/README.md)",
     "deploy-stack-brains": "the tier refresh and a canary beside that stack, on Docker",
-    "deploy-stack-auth": "a second brain and the edge proxy beside that stack, then the import runner and the authorization server on it, on Docker",
+    "deploy-stack-auth": "a second brain and the edge proxy beside that stack, then the import runner and the authorization server on it, and the typed-decision tier's image built and run alone, on Docker",
     "auth-poc": "the authorization POC's own stacks in Docker (eval-auth.ts --up)",
     "publish-test-counts": "commits the run's counts to the wiki on a push to main (SMD-3614); its page's rules are the self-check the repo-consistency job runs",
   },
   scripts: {
     "scripts/check-landing.ts": "reads a pull request's commit range from the event",
-    "scripts/migrate-to-sql-shim.ts": "the codemod's round-trip rewrites tracked files and judges them by git diff, so a working tree with changes would be rewritten",
   },
 };
 /** A line of ci-parity.sh that runs a script: its verb, directory, script, flags, the assignments before it, and its line. */
@@ -12020,6 +14433,7 @@ const SCRIPT_RUN_PROBES: [string, string, string[]][] = [
   ["the step's env, a command's own assignments on a continued line, and not a flag's =", `jobs:\n  a:\n    env:\n      J: "1"\n    steps:\n      - working-directory: db\n        env:\n          DATABASE_URL: postgres://x\n          S: two\n        run: |\n          timeout --kill-after=10s "$limit" bun test-s.ts > "$RUNNER_TEMP/d.log" 2>&1 &\n          OB1_W=768 OB1_M=n \\\n            timeout --kill-after=10s "$limit" bun test-s.ts > "$RUNNER_TEMP/n.log" 2>&1 &\n`, ['db|test-s.ts||{"DATABASE_URL":"postgres://x","J":"1","OB1_M":"n","OB1_W":"768","S":"two"}', 'db|test-s.ts||{"DATABASE_URL":"postgres://x","J":"1","S":"two"}']],
   ["a lowercase assignment opening the command (review pass 1)", `jobs:\n  a:\n    steps:\n      - run: limit=5 bun x/test-l.ts\n`, ['.|x/test-l.ts||{"limit":"5"}']],
   ["a cd's directory last", `jobs:\n  a:\n    steps:\n      - working-directory: db\n        run: (cd ../server-portable && exec bun test-p.ts) &\n`, ['server-portable|test-p.ts||{}']],
+  ["a leg of legs.sh: its suite on its call, from a cd, and the assignments before the call (SMD-4722)", `jobs:\n  a:\n    env:\n      DATABASE_URL: postgres://x\n    steps:\n      - working-directory: db\n        run: OB1_W=768 bash ../.github/ci/legs.sh start --stamp g 480 test-s-768 -- bun test-s.ts\n      - working-directory: db\n        run: (cd ../server-portable && OB1_P=first bash ../.github/ci/legs.sh start g 600 test-p -- bun test-p.ts)\n      - run: bash .github/ci/legs.sh collect g "T"\n`, ['db|test-s.ts||{"DATABASE_URL":"postgres://x","OB1_W":"768"}', 'server-portable|test-p.ts||{"DATABASE_URL":"postgres://x","OB1_P":"first"}']],
   ["a matrix read once a cell, its value filled into the job's env and the step's, a key it lacks empty (SMD-3169)", `jobs:\n  a:\n    strategy:\n      matrix:\n        shard: [rest, sleep]\n    env:\n      J: j-\${{ matrix.shard }}\n    steps:\n      - run: bun test-m.ts\n        env:\n          S: \${{ matrix.shard }}\n          N: \${{matrix.none}}\n`, ['.|test-m.ts||{"J":"j-rest","N":"","S":"rest"}', '.|test-m.ts||{"J":"j-sleep","N":"","S":"sleep"}']],
   ["a matrix's exclude, an include that extends cells, one that would change an axis value and so is a cell of its own, and numbers (SMD-3169)", `jobs:\n  a:\n    strategy:\n      matrix:\n        os: [l, m]\n        n: [1, 2]\n        exclude:\n          - os: m\n            n: 2\n        include:\n          - os: l\n            extra: e\n          - os: w\n    steps:\n      - run: bun test-x.ts\n        env:\n          V: \${{ matrix.os }}/\${{ matrix.n }}/\${{ matrix.extra }}\n`, ['.|test-x.ts||{"V":"l/1/e"}', '.|test-x.ts||{"V":"l/2/e"}', '.|test-x.ts||{"V":"m/1/"}', '.|test-x.ts||{"V":"w//"}']],
   ["a step's matrix if: read in the cells it runs in, ignoring case, inside ${{ }} or not; one no cell runs; one on a key no cell has (''), none; an && chain decided on its matrix part (SMD-3169, review passes 1-3)", `jobs:\n  a:\n    strategy:\n      matrix:\n        s: [a, b]\n    env:\n      S: \${{ matrix.s }}\n    steps:\n      - run: bun test-a.ts\n        if: matrix.s == 'A'\n      - run: bun test-b.ts\n        if: \${{ matrix.s != 'a' }}\n      - run: bun test-n.ts\n        if: matrix.s == 'rset'\n      - run: bun test-k.ts\n        if: matrix.other == 'x'\n      - run: bun test-c.ts\n        if: matrix.s == 'a' && github.event_name == 'push'\n`, ['.|test-a.ts||{"S":"a"}', '.|test-b.ts||{"S":"b"}', '.|test-c.ts||{"S":"a"}']],
@@ -12152,11 +14566,14 @@ checkCiParity();
 //       read only, confined, the file provider alone on the rendered table
 //       mounted read-only, no socket;
 //   table  edge.ts renders the example registry, in each shape, as
-//       EDGE_ROUTE_TABLE: a router by host per brain with the strip of the two
-//       headers a brain's proxy reads from its own and the 404 for a brain
-//       that is down, and a service at the shape's dial host and the brain's
-//       port — nothing else, no comment (Traefik renders the file as a Go
-//       template), and parseRegistry refuses a name or domain that could carry one.
+//       EDGE_ROUTE_TABLE: a router by host per brain, less the fetch of a
+//       run's input (`/api` + RUN_INPUT_PATH, SMD-5497), with the strip and
+//       the 404 for a brain that is down, and a service at the shape's dial
+//       host and the brain's port — nothing else, no comment (Traefik renders
+//       the file as a Go template), and parseRegistry refuses a name or domain
+//       that could carry one. The strip deletes X-Brain-Forwarder and
+//       X-OB1-Legacy-Route, which a brain's proxy reads from its own, and a
+//       run's id (RUN_HEADER), which only the stack presents.
 // That each shape reaches a brain, and the brain no network of the edge's, CI
 // holds live ("The edge proxy reaches both brains through their published ports").
 /** deploy/edge/compose.yaml's Traefik environment, each key named here rather than taken from the proxy's, so a
@@ -12210,8 +14627,8 @@ const EDGE_COMPOSE = {
 /** What deploy/edge/edge.ts renders for deploy/edge/brains.example.yaml in a shape, byte for byte. */
 const edgeRouteTable = (dial: string, entrypoints: string) => "http:\n  routers:\n"
   + `    _edge-probe:\n      rule: "Host(\`_edge.localhost\`)"\n      entryPoints: [${entrypoints}]\n      service: noop@internal\n`
-  + ["canary", "stable"].map((b) => `    ${b}:\n      rule: "Host(\`${b}.localhost\`)"\n      entryPoints: [${entrypoints}]\n      middlewares: [edge-strip, brain-absent]\n      service: ${b}\n`).join("")
-  + "  middlewares:\n    edge-strip:\n      headers:\n        customRequestHeaders:\n          X-Brain-Forwarder: \"\"\n          X-OB1-Legacy-Route: \"\"\n"
+  + ["canary", "stable"].map((b) => `    ${b}:\n      rule: "Host(\`${b}.localhost\`)${NO_RUN_INPUT}"\n      entryPoints: [${entrypoints}]\n      middlewares: [edge-strip, brain-absent]\n      service: ${b}\n`).join("")
+  + `  middlewares:\n    edge-strip:\n      headers:\n        customRequestHeaders:\n          X-Brain-Forwarder: ""\n          ${RUN_HEADER_NAME}: ""\n          X-OB1-Legacy-Route: ""\n`
   + routeErrors("brain-absent", "502")
   + "  services:\n" + [["canary", 8011], ["stable", 8010]].map(([b, p]) => routeService(String(b), `http://${dial}:${p}`)).join("");
 const EDGE_ROUTE_TABLE = { bridge: edgeRouteTable("host.containers.internal.", "web"), host: edgeRouteTable("127.0.0.1", "web, web6") } as const;
@@ -12246,7 +14663,7 @@ function edgeProblems(t: EdgeTree): { rule: EdgeRule; message: string }[] {
 /** [what the probe changes, the file under deploy/edge/, the text it replaces there (once), its replacement] — each must turn check 36 false. */
 const EDGE_PROBES: [string, "compose.yaml" | "edge.ts" | "files", string, string][] = [
   ["a compose.override.yaml beside the edge's file", "files", "", "compose.override.yaml"],
-  ["a line led by U+2028 in the edge's file", "compose.yaml", "\nservices:\n", "\n# a note x-shadow: 1\nservices:\n"],
+  ["a line led by U+2028 in the edge's file", "compose.yaml", "\nservices:\n", "\n# a note\u2028x-shadow: 1\nservices:\n"],
   ["an !override on the edge's networks, the same list to Bun.YAML", "compose.yaml", "    networks: [web]\n", "    networks: !override [web]\n"],
   ["the edge's file not YAML", "compose.yaml", "services:\n", "services: [\n"],
   ["the bridge shape published on every interface", "compose.yaml", "\"127.0.0.1:${EDGE_PORT:-8090}:8000\"", "\"${EDGE_PORT:-8090}:8000\""],
@@ -12256,7 +14673,10 @@ const EDGE_PROBES: [string, "compose.yaml" | "edge.ts" | "files", string, string
   ["the engine's socket mounted into the host shape's edge", "compose.yaml", "      - ./dynamic:/etc/traefik/dynamic:ro,z\n    labels:\n      ob1.edge-routes-sha256: ${EDGE_ROUTES_SHA256:-unrendered}\n      ob1.edge-addresses: \"127.0.0.1:${EDGE_PORT:-8090},[::1]:${EDGE_PORT:-8090},127.0.0.1:${EDGE_PING_PORT:-8091}\"\n", "      - ./dynamic:/etc/traefik/dynamic:ro,z\n      - /var/run/docker.sock:/var/run/docker.sock:ro\n    labels:\n      ob1.edge-routes-sha256: ${EDGE_ROUTES_SHA256:-unrendered}\n      ob1.edge-addresses: \"127.0.0.1:${EDGE_PORT:-8090},[::1]:${EDGE_PORT:-8090},127.0.0.1:${EDGE_PING_PORT:-8091}\"\n"],
   ["the edge trusting a PROXY line from the private ranges", "compose.yaml", "      TRAEFIK_ENTRYPOINTS_WEB_ADDRESS: \":8000\"\n", "      TRAEFIK_ENTRYPOINTS_WEB_ADDRESS: \":8000\"\n      TRAEFIK_ENTRYPOINTS_WEB_PROXYPROTOCOL_TRUSTEDIPS: \"10.0.0.0/8\"\n"],
   ["the edge's table not deleting X-Brain-Forwarder", "edge.ts", "          X-Brain-Forwarder: \\\"\\\"\\n", ""],
-  ["the edge's table routing a brain by path, beside its host", "edge.ts", "rule: \"Host(\\`${b.name}.${r.domain}\\`)\"", "rule: \"Host(\\`${b.name}.${r.domain}\\`) || PathPrefix(\\`/${b.name}\\`)\""],
+  ["the edge's table routing a brain by path, beside its host", "edge.ts", "rule: \"Host(\\`${b.name}.${r.domain}\\`) && !(", "rule: \"(Host(\\`${b.name}.${r.domain}\\`) || PathPrefix(\\`/${b.name}\\`)) && !("],
+  // A run's id and the fetch of a run's input are inside the stack only (SMD-5497).
+  ["the edge's table not deleting X-Brain-Run", "edge.ts", "          X-Brain-Run: \\\"\\\"\\n", ""],
+  ["the edge's table serving the fetch of a run's input", "edge.ts", "${r.domain}\\`) && !(Path(\\`/api/v1/run-input\\`) || PathPrefix(\\`/api/v1/run-input/\\`))", "${r.domain}\\`)"],
   ["the bridge shape dialling a brain's mesh name", "edge.ts", "bridge: \"host.containers.internal.\"", "bridge: \"mcp.ob1.internal.\""],
 ];
 async function checkEdge() {
@@ -12362,7 +14782,7 @@ const DASHBOARD_FILE = "deploy/observability/dashboard.json";
 /** The alert rules' file (SMD-3050, check 38's), as the generator names it. */
 const ALERT_FILE = INLINE_FILES.find((f) => f.config === "grafana-alert-rules")!.path;
 const DASHBOARD_UNITS: Record<string, string> = { s: "_seconds", ms: "_milliseconds", By: "_bytes" };
-/** The instruments server-portable/'s code records, by the name a histogram is made or a span's metric is given under (`histogram("x.duration", SPEC` or `name: "x.duration", spec: SPEC`), each named in Prometheus with its spec's unit (`unit: "s"` → `_seconds`) and labelled as DASHBOARD_INSTRUMENT_LABELS holds, and each observable gauge by its name and the unit in its own options (`createObservableGauge("process.uptime", { unit: "s"` → `process_uptime_seconds`, SMD-3050); a name whose spec it cannot find, or whose unit it does not know, is named with no unit, which no query here reads. */
+/** The instruments server-portable/'s code records, by the name a histogram is made or a span's metric is given under (`histogram("x.duration", SPEC` or `name: "x.duration", spec: SPEC`), each named in Prometheus with its spec's unit (`unit: "s"` → `_seconds`) and labelled as DASHBOARD_INSTRUMENT_LABELS holds, and each observable gauge and observable up-down counter by its name and the unit in its own options (`createObservableGauge("process.uptime", { unit: "s"` → `process_uptime_seconds`, SMD-3050; `createObservableUpDownCounter("ob1.mcp.listen_streams", { unit: "{stream}"` → `ob1_mcp_listen_streams`, SMD-4458: a sum that may fall takes no `_total`, measured on the pinned image); a name whose spec it cannot find, or whose unit it does not know, is named with no unit. That is right for a unit that is a braced annotation alone, which Prometheus drops (`{stream}`, measured on the pinned image, and the one such name a query here reads), and may be wrong for another unit this does not know. A spec's braces and an instrument's options are read to their first `}`, within 600 and 300 characters, so one inside a string ends them there and a unit written after it goes unread; past those bounds a histogram is named with no unit, and an observable instrument is not read at all. */
 function instrumentNamesIn(texts: string[]): Map<string, string[]> {
   const all = texts.join("\n");
   const names = new Map<string, string[]>();
@@ -12374,7 +14794,8 @@ function instrumentNamesIn(texts: string[]): Map<string, string[]> {
     names.set(`${base}_bucket`, [...labels, "le"]);
     for (const suffix of ["_count", "_sum"]) names.set(base + suffix, labels);
   }
-  for (const m of all.matchAll(/createObservableGauge\("([a-z][a-z0-9_]*(?:\.[a-z0-9_]+)*)",\s*\{([^}]{0,300})\}/g)) {
+  // Two of the three observable kinds, gauges and up-down counters, by one pattern (SMD-4458). `unit: "{stream}"` ends the options at its own brace, so that unit is not read: no unit is what a braced annotation names, so the name is right, and a pattern that reads strings was tried and taken back (review pass 1: it left ten ordinary shapes of options unread that this one reads, and read five this one does not).
+  for (const m of all.matchAll(/createObservable(?:Gauge|UpDownCounter)\("([a-z][a-z0-9_]*(?:\.[a-z0-9_]+)*)",\s*\{([^}]{0,300})\}/g)) {
     const unit = /\bunit:\s*"([^"]+)"/.exec(m[2])?.[1];
     const base = `${m[1].replace(/\./g, "_")}${(unit && DASHBOARD_UNITS[unit]) ?? ""}`;
     names.set(base, DASHBOARD_INSTRUMENT_LABELS[base] ?? []);
@@ -12483,7 +14904,7 @@ function promqlProblems(where: string, given: string, written: Map<string, strin
   const text = withoutComments(given);
   const reads = promqlReads(text);
   const unknown = [...new Set(reads.names)].filter((n) => !written.has(n));
-  if (unknown.length || reads.nameRegex) out.push(["name", `${where} reads ${[...unknown, ...(reads.nameRegex ? ["a __name__ matched by regex"] : [])].join(", ")}, which nothing in the stack writes as far as this check can hold, so it reads nothing for ever (a panel's "No data", a rule that never fires) — the names there are: the servers' instruments in server-portable/*.ts (instrumentNamesIn reads their \`*.duration\` histograms and their observable gauges alone: a new server metric, of another kind or in a subdirectory, is taught to it, not listed as an image's) and check 37's DASHBOARD_IMAGE_SERIES, measured on the pinned images`]);
+  if (unknown.length || reads.nameRegex) out.push(["name", `${where} reads ${[...unknown, ...(reads.nameRegex ? ["a __name__ matched by regex"] : [])].join(", ")}, which nothing in the stack writes as far as this check can hold, so it reads nothing for ever (a panel's "No data", a rule that never fires) — the names there are: the servers' instruments in server-portable/*.ts (instrumentNamesIn reads their \`*.duration\` histograms, their observable gauges and their observable up-down counters alone: a new server metric, of another kind or in a subdirectory, is taught to it, not listed as an image's) and check 37's DASHBOARD_IMAGE_SERIES, measured on the pinned images`]);
   const carried = new Set([...DASHBOARD_RESOURCE_LABELS, ...reads.made, ...reads.names.flatMap((n) => written.get(n) ?? [])]);
   const stray = [...new Set(reads.labels)].filter((l) => !carried.has(l));
   for (const [name, read] of reads.selectors) {
@@ -12637,6 +15058,15 @@ const INSTRUMENT_PROBES: [string, string, string][] = [
   ["a span's metric by its spec", 'const JOB_DURATION: HistogramSpec = {\n  unit: "s",\n};\nmetric: { name: "ob1.job.duration", spec: JOB_DURATION, labels }', "ob1_job_duration_seconds_bucket"],
   ["an observable gauge in seconds (SMD-3050)", 'provider.getMeter("ob1").createObservableGauge("process.uptime", { unit: "s", description: "x" })', "process_uptime_seconds"],
   ["an observable gauge whose unit became milliseconds is not the seconds name", 'provider.getMeter("ob1").createObservableGauge("process.uptime", { unit: "ms", description: "x" })', "!process_uptime_seconds"],
+  ["an observable up-down counter whose unit is a braced annotation, named with no unit (SMD-4458)", 'provider.getMeter("ob1").createObservableUpDownCounter("ob1.mcp.listen_streams", { unit: "{stream}", description: "x" })', "ob1_mcp_listen_streams"],
+  ["…and with no `_total`, the name of a sum that only rises", 'provider.getMeter("ob1").createObservableUpDownCounter("ob1.mcp.listen_streams", { unit: "{stream}", description: "x" })', "!ob1_mcp_listen_streams_total"],
+  ["an observable up-down counter in seconds takes its unit, as a gauge does", 'provider.getMeter("ob1").createObservableUpDownCounter("ob1.mcp.listen_wait", { unit: "s", description: "x" })', "ob1_mcp_listen_wait_seconds"],
+  ["…and is not the name with no unit", 'provider.getMeter("ob1").createObservableUpDownCounter("ob1.mcp.listen_wait", { unit: "s", description: "x" })', "!ob1_mcp_listen_wait"],
+  ["an up-down counter that is not observable is not read", 'provider.getMeter("ob1").createUpDownCounter("ob1.mcp.listen_streams", { unit: "{stream}" })', "!ob1_mcp_listen_streams"],
+  ["an observable counter is not read: its series would take `_total`, which this does not write", 'provider.getMeter("ob1").createObservableCounter("ob1.mcp.listens", { unit: "{listen}" })', "!ob1_mcp_listens"],
+  ["options that hold an object after the unit are read all the same (SMD-4458: a pattern that read strings and took no other brace read none of these)", 'provider.getMeter("ob1").createObservableGauge("process.uptime", { unit: "s", advice: { explicitBucketBoundaries: [1] } })', "process_uptime_seconds"],
+  ["…and so are options whose single-quoted string holds one double quote (a pattern that reads double-quoted strings reads none of these)", `provider.getMeter("ob1").createObservableGauge("process.uptime", { description: 'a 5" disk', unit: "s" })`, "process_uptime_seconds"],
+  ["…and options whose string holds an opening brace alone (a pattern that pairs braces reads none of these)", `provider.getMeter("ob1").createObservableGauge("process.uptime", { description: 'open { only', unit: "s" })`, "process_uptime_seconds"],
 ];
 function checkDashboard() {
   if (typeof Bun === "undefined" || typeof Bun.YAML?.parse !== "function") {
@@ -12660,15 +15090,17 @@ function checkDashboard() {
   // Were these missed, the reading is broken, not the dashboard.
   for (const n of Object.keys(DASHBOARD_INSTRUMENT_LABELS)) if (!instruments.has(`${n}_count`)) { fail(SELF, `check 37 reads no ${n} from server-portable/'s code, in seconds — the reading is broken, or the instrument moved: the dashboard reads it`); return; }
   const composeText = readFileSync(join(ROOT, "deploy/compose.yaml"), "utf8");
-  const doc = Bun.YAML.parse(composeText);
-  const configs = isMapping(doc) && isMapping(doc.configs) ? doc.configs : {};
-  const lgtm = isMapping(doc) && isMapping(doc.services) && isMapping(doc.services.lgtm) ? doc.services.lgtm : {};
   let fileText: string;
   try { fileText = readFileSync(join(ROOT, DASHBOARD_FILE), "utf8"); } catch { fail(DASHBOARD_FILE, "missing — compose.yaml's lgtm loads it as the observability profile's dashboard (check 37, SMD-1849)"); return; }
   // The alert rules' file (check 38's), whose sha256 is lgtm's third label.
   let alertText: string | undefined;
   try { alertText = readFileSync(join(ROOT, ALERT_FILE), "utf8"); } catch { fail(ALERT_FILE, "missing — compose.yaml's lgtm loads it as the observability profile's alert rules (check 38, SMD-3050)"); }
-  // Missing, the label is left as it stands and the dashboard still held (review pass 2).
+  // Parsed after the dashboard and the alert rules are read, so a missing one is still said where compose.yaml does not parse (SMD-4888).
+  let doc: unknown;
+  try { doc = Bun.YAML.parse(composeText); } catch (e) { fail("deploy/compose.yaml", `does not parse, so check 37 cannot read its copy of the dashboard or lgtm's labels: ${(e as Error).message}`); return; }
+  const configs = isMapping(doc) && isMapping(doc.configs) ? doc.configs : {};
+  const lgtm = isMapping(doc) && isMapping(doc.services) && isMapping(doc.services.lgtm) ? doc.services.lgtm : {};
+  // The alert rules missing, the label is left as it stands and the dashboard still held (review pass 2).
   const standing: Record<string, string> = isMapping(lgtm.labels) && typeof lgtm.labels["ob1.grafana-alert-rules"] === "string" ? { "ob1.grafana-alert-rules": lgtm.labels["ob1.grafana-alert-rules"] } : {};
   const others: Record<string, string> = alertText === undefined ? standing : { "ob1.grafana-alert-rules": sha256Of(alertText) };
   // The generator the README and these messages name, run on the tree: where it can no longer write compose.yaml's copies, it says so here (review pass 5).
@@ -12697,13 +15129,13 @@ checkDashboard();
 // only those and the rule's values; and a `$` stands nowhere Grafana expands
 // one. What Grafana refuses outright is not copied: it refuses the file and
 // lgtm does not start, which CI's observability step sees — that step reads the
-// rules back, holds four normal and the provider rule pending after its
+// rules back, holds six normal and the provider rule pending after its
 // traffic, then the Postgres rule pending with pg-exporter stopped. This holds
 // what can be read without a running profile.
 /** The labels an alert may carry beside Grafana's own (alertname, grafana_folder): what a contact point sends with it. One added is a label every notification carries, on purpose. */
 const ALERT_LABELS = ["service_name", "deployment_environment_name", "gen_ai_operation_name", "error_type"];
 /** The rules, by uid: one dropped or added is a change here, and in deploy/README.md's list, on purpose. */
-const ALERT_RULE_UIDS = ["ob1-server-silent", "ob1-server-failures", "ob1-provider-failures", "ob1-postgres-unreached", "ob1-telemetry-lost"];
+const ALERT_RULE_UIDS = ["ob1-server-silent", "ob1-server-failures", "ob1-provider-failures", "ob1-postgres-unreached", "ob1-telemetry-lost", "ob1-listen-pass-unanswered", "ob1-listen-pass-grants-unanswered"];
 /** An annotation's template: a label (`{{ $labels.x }}`) or a value (`{{ $values.A.Value }}`), either through one of Grafana's humanizers, trim markers allowed. */
 const ALERT_TEMPLATE = /^\{\{-?\s*(?:(?:humanize|humanizePercentage|humanizeDuration)\s+)?\$(?:labels\.([A-Za-z_][A-Za-z0-9_]*)|values\.([A-Za-z0-9_]+)\.Value)\s*-?\}\}$/;
 /**
@@ -12915,8 +15347,9 @@ function checkAlertRules() {
   const extra = alertRulesProblems(held, { content: held.replace(/\$/g, "$$$$") }, DASHBOARD_PROBE_WRITTEN, ["probe", "ob1-other"]).map(([rule]) => rule);
   if (JSON.stringify(extra) !== JSON.stringify(["identity"])) fail(SELF, `check 38 no longer reports exactly ["identity"] for its probe "a rule dropped from the held list" (reported ${JSON.stringify(extra)})`);
   let fileText: string;
-  try { fileText = readFileSync(join(ROOT, ALERT_FILE), "utf8"); } catch { return; } // check 37 said it is missing
-  const doc = Bun.YAML.parse(readFileSync(join(ROOT, "deploy/compose.yaml"), "utf8"));
+  try { fileText = readFileSync(join(ROOT, ALERT_FILE), "utf8"); } catch { return; } // missing: check 37 says so, unless it returned before its own read of the file
+  let doc: unknown;
+  try { doc = Bun.YAML.parse(readFileSync(join(ROOT, "deploy/compose.yaml"), "utf8")); } catch (e) { fail("deploy/compose.yaml", `does not parse, so check 38 cannot read its copy of the alert rules: ${(e as Error).message}`); return; }
   const configs = isMapping(doc) && isMapping(doc.configs) ? doc.configs : {};
   const code = readdirSync(join(ROOT, "server-portable")).filter((f) => f.endsWith(".ts") && !f.startsWith("test-")).map((f) => readFileSync(join(ROOT, "server-portable", f), "utf8"));
   const written = new Map([...instrumentNamesIn(code), ...Object.entries(DASHBOARD_IMAGE_SERIES)]);
@@ -13139,6 +15572,1810 @@ function checkSetChanges() {
   for (const [, name, detail] of setChangeProblems(files)) fail(`db/migrations/${name}`, `${detail} (check 39, SMD-3160)`);
 }
 checkSetChanges();
+
+// ── 61: a migration after 161 names no retired --baseline (SMD-4737) ──
+//
+// SMD-3325 retired `migrate.ts --baseline`, which recorded every migration as
+// applied without running one; the migrator refuses it by name. Most
+// migrations open with a guard that refuses where the ledger records a file
+// whose objects the schema lacks, naming what the file needs, and
+// test-upgrade holds that refusal for each guarded one from 110 on, so the
+// guard stays. Its hint, pasted from file to file, asked "adopted with
+// --baseline?" through 161; a new one names --reapply alone. So a migration
+// numbered after 161 names the flag nowhere, a comment included: no new file
+// has a reason to. The files through 161 are hashed and stay as they are.
+const BASELINE_LAST = 161;
+const RETIRED_BASELINE = "--baseline";
+/** Each migration numbered after `after` (BASELINE_LAST unless a self-check asks) that names the retired flag, with the first line that does. */
+function retiredBaselineProblems(files: { name: string; text: string }[], after = BASELINE_LAST): [string, number][] {
+  const out: [string, number][] = [];
+  for (const { name, text } of files) {
+    const num = /^(\d+)_/.exec(name);
+    if (!num || Number(num[1]) <= after) continue;
+    const at = text.split("\n").findIndex((l) => l.includes(RETIRED_BASELINE));
+    if (at >= 0) out.push([name, at + 1]);
+  }
+  return out;
+}
+function checkRetiredBaseline() {
+  const OLD_HINT = "HINT = 'The ledger records the migrations but the schema is older (adopted with --baseline?). Re-apply every migration in one transaction: cd db && bun migrate.ts --url <url> --reapply',\n";
+  const NEW_HINT = OLD_HINT.replace(" (adopted with --baseline?)", "");
+  // [why, name, text, the line reported, or none]
+  const probes: [string, string, string, number[]][] = [
+    ["the old hint, after the last file that may carry it", "162_x.sql", `-- x\n${OLD_HINT}`, [2]],
+    ["the old hint deep in the file, as a guard's sits", "162_x.sql", `${"SELECT 1;\n".repeat(200)}${OLD_HINT}`, [201]],
+    ["the hint naming --reapply alone", "162_x.sql", `-- x\n${NEW_HINT}`, []],
+    ["the word baseline in its plain sense", "162_x.sql", "-- against the baseline count\nSELECT 1;\n", []],
+    ["the flag in a comment only", "162_x.sql", "-- unlike `migrate.ts --baseline`, this\nSELECT 1;\n", [1]],
+    ["the old hint well after the last file that may carry it", "200_x.sql", `-- x\n${OLD_HINT}`, [2]],
+    ["the flag on two lines, the first reported", "162_x.sql", `-- --baseline, once\n${OLD_HINT}`, [1]],
+    ["the old hint in the last file that may carry it", "161_x.sql", OLD_HINT, []],
+  ];
+  const wrong = probes.filter(([, name, text, lines]) => JSON.stringify(retiredBaselineProblems([{ name, text }]).map(([, l]) => l)) !== JSON.stringify(lines)).map(([why]) => why);
+  if (wrong.length) fail(SELF, `check 61 no longer reads these probes as written: ${wrong.join("; ")} (SMD-4737)`);
+  // Every file is read, not just the first that names the flag.
+  const both = retiredBaselineProblems([{ name: "162_a.sql", text: OLD_HINT }, { name: "163_b.sql", text: OLD_HINT }]).map(([name]) => name);
+  if (JSON.stringify(both) !== JSON.stringify(["162_a.sql", "163_b.sql"])) fail(SELF, `check 61 no longer reports each of two files that name the flag (reported ${JSON.stringify(both)}) (SMD-4737)`);
+  const files = MIGRATION_TEXTS.map(([name, text]) => ({ name, text }));
+  // The last file that may carry the hint does, read through the check's own reader one number lower: were it not found, the reading is broken, not the tree clean.
+  if (!retiredBaselineProblems(files, BASELINE_LAST - 1).some(([name]) => name.startsWith(`${BASELINE_LAST}_`))) fail(SELF, `check 61 does not find ${RETIRED_BASELINE} in migration ${BASELINE_LAST}, the last file whose guard's hint names it — the reading is broken, not the tree clean (SMD-4737)`);
+  for (const [name, line] of retiredBaselineProblems(files)) {
+    fail(`db/migrations/${name}:${line}`, `names ${RETIRED_BASELINE}, which migrate.ts refuses since SMD-3325; a migration after ${BASELINE_LAST} names it nowhere — a guard's hint names --reapply alone (db/README.md §4; check 61, SMD-4737)`);
+  }
+}
+checkRetiredBaseline();
+
+// ── 62: the claim rule's core is one text, its reference covers every code (SMD-5061) ──
+//
+// The claim rule (SMD-3596) lived in full in CLAUDE.md and AGENTS.md, about
+// 3,800 words each, kept in step by hand. Each now carries the same short
+// core, and docs/work-claims.md the rest, a section for each reply code a
+// session can meet. So the two cores are one text, and a code a claim tool
+// gains has a section before it ships.
+const CLAIM_CORE_FILES = ["CLAUDE.md", "AGENTS.md"] as const;
+const CLAIM_CORE_HEADING = "### Claim your work\n";
+const CLAIMS_REFERENCE = "docs/work-claims.md";
+const CLAIMS_CORE_TS = "server-portable/core/claims.ts";
+/**
+ * The "Claim your work" section of an agent file: its heading to the next heading of its level or above, or null when
+ * it has none. A `#` line inside a fenced block is no heading (review pass 1: a shell comment there ended the section,
+ * and the text after it went uncompared).
+ */
+function claimCore(text: string): string | null {
+  // The heading on a line of its own (review pass 2: an index search found it inside a `####` heading too).
+  const found = /^### Claim your work\n/m.exec(text);
+  if (!found) return null;
+  const lines = text.slice(found.index + CLAIM_CORE_HEADING.length).split("\n");
+  let fenced = false;
+  let end = lines.length;
+  for (let i = 0; i < lines.length; i++) {
+    if (/^\s*(```|~~~)/.test(lines[i])) fenced = !fenced;
+    else if (!fenced && /^#{1,3} /.test(lines[i])) { end = i; break; }
+  }
+  return CLAIM_CORE_HEADING + lines.slice(0, end).join("\n");
+}
+/** A reply code: capitals, digits and underscores, as claims.ts's codes are. */
+const CLAIM_CODE = /"([A-Z][A-Z0-9_]+)"/g;
+/**
+ * The reply codes a claim tool can give: every code an exported `…Code` type in claims.ts names, on one line or
+ * several, and every code anywhere inside an `Outcome<…>` there (list_claims' has no type of its own) (review pass 1:
+ * a union over several lines, a digit, or a generic first argument went unread).
+ */
+function claimCodes(ts: string): string[] {
+  const codes = new Set<string>();
+  for (const m of ts.matchAll(/^export type \w+Code\s*=\s*([^;]+);/gm)) for (const c of m[1].matchAll(CLAIM_CODE)) codes.add(c[1]);
+  // Every code anywhere inside an `Outcome<…>`, its brackets balanced and an arrow's `=>` no close (review pass 3: a
+  // pattern for its arguments missed a code beside a type name, `Outcome<R, ClaimWorkCode | "NEW">`, and a first
+  // argument nested two deep).
+  for (const m of ts.matchAll(/\bOutcome</g)) {
+    let depth = 0;
+    let end = m.index + "Outcome".length;
+    for (; end < ts.length; end++) {
+      if (ts[end] === "<") depth++;
+      else if (ts[end] === ">" && ts[end - 1] !== "=" && --depth === 0) break;
+    }
+    for (const c of ts.slice(m.index, end).matchAll(CLAIM_CODE)) codes.add(c[1]);
+  }
+  return [...codes].sort();
+}
+/** A Markdown text with its fenced blocks' lines dropped: a `#` line in a fence is no heading (review pass 3). */
+function unfencedLines(text: string): string {
+  let fenced = false;
+  return text.split("\n").filter((l) => {
+    if (/^\s*(```|~~~)/.test(l)) { fenced = !fenced; return false; }
+    return !fenced;
+  }).join("\n");
+}
+/** The codes with no heading of their own in the reference: a heading line holding the code alone, in backticks. */
+function claimCodesUncovered(codes: string[], reference: string): string[] {
+  const headed = new Set([...unfencedLines(reference).matchAll(/^#{2,4} `([A-Z][A-Z0-9_]+)`[ \t]*$/gm)].map((m) => m[1]));
+  return codes.filter((c) => !headed.has(c));
+}
+/** The render file whose replies point at the reference (SMD-5061 PR 2). */
+const CLAIMS_RENDER_TS = "server-portable/render.ts";
+/** The sections render.ts names by a literal: each `claimRulesPointer("…")` argument (a code's is r.code, read above). */
+function claimPointerSections(ts: string): string[] {
+  return [...new Set([...ts.matchAll(/\bclaimRulesPointer\(\s*"([^"\n]+)"\s*\)/g)].map((m) => m[1]))].sort();
+}
+/** Each claimRulesPointer argument that is neither a double-quoted literal nor `r.code`: a section check 62 can't read. */
+function claimPointersUnread(ts: string): string[] {
+  return [...ts.matchAll(/\bclaimRulesPointer\(([^)]*)\)/g)].map((m) => m[1].trim()).filter((a) => !/^"[^"\n]+"$/.test(a) && a !== "r.code");
+}
+/** The session hook keeps a pointer whole only for a section of 1 to 80 characters with no quote (its CLAIM_RULES_TAIL_RE). */
+const CLAIM_SECTION_SHAPE = /^[^"\n]{1,80}$/;
+/** The hook that measures a marker's words, and a refused stamp's, without a reply's pointers; and the text of its pattern's section class and bound, which CLAIM_SECTION_SHAPE copies, and of its two pointers at most. */
+const CLAIMS_HOOK_MJS = "recipes/session-capture-hook/lib/claims.mjs";
+const HOOK_TAIL_SHAPE = '"[^"\\n]{1,80}"\\)){1,2}$/';
+/** The sections with no heading of their own: a heading line holding the section alone, in backticks or plain. */
+function claimSectionsUncovered(sections: string[], reference: string): string[] {
+  const headed = new Set([...unfencedLines(reference).matchAll(/^#{2,4} (.+?)[ \t]*$/gm)].map((m) => m[1].replace(/^`([^`]+)`$/, "$1")));
+  return sections.filter((s) => !headed.has(s));
+}
+function checkClaimRule() {
+  // The readers, against probes: were one blind, the tree would pass for clean.
+  const ts = 'export type ACode = "X_ONE" | "X_TWO";\nexport type BCode = "X_TWO";\nexport async function f(): Promise<Outcome<R, "X_THREE">> {}\ntype NotACode = "X_FOUR";\n'
+    + 'export type CCode =\n  | "X_FIVE"\n  | "X_6";\nexport async function g(): Promise<Outcome<Page<Row>, "X_SEVEN">> {}\n'
+    + 'export async function h(): Promise<Outcome<Page<Row<X>>, BCode | "X_EIGHT">> { const k = "X_NINE"; }\n';
+  const read = JSON.stringify(claimCodes(ts));
+  if (read !== JSON.stringify(["X_6", "X_EIGHT", "X_FIVE", "X_ONE", "X_SEVEN", "X_THREE", "X_TWO"])) fail(SELF, `check 62 no longer reads a claim tool's codes as written — one line or several, a digit, a generic first argument at any depth, a code beside a type name, and nothing past the Outcome's close (read ${read}) (SMD-5061)`);
+  const ref = "## Reply codes\n### `X_ONE`\ntext naming `X_TWO`\n### `X_THREE` and more\n### `X_6`\n";
+  if (JSON.stringify(claimCodesUncovered(["X_ONE", "X_TWO", "X_THREE", "X_6"], ref)) !== JSON.stringify(["X_TWO", "X_THREE"])) fail(SELF, `check 62 no longer finds a code with no heading of its own (SMD-5061)`);
+  const doc = `# A\n## B\n${CLAIM_CORE_HEADING}core\n#### deeper\n\`\`\`sh\n# a shell comment\n\`\`\`\nmore\n### Next\nafter\n`;
+  if (claimCore(doc) !== `${CLAIM_CORE_HEADING}core\n#### deeper\n\`\`\`sh\n# a shell comment\n\`\`\`\nmore`) fail(SELF, `check 62 no longer cuts a "Claim your work" section at the next heading of its level, past a fenced block's # line (SMD-5061)`);
+  if (claimCore(`# A\n#${CLAIM_CORE_HEADING}demoted\n`) !== null) fail(SELF, `check 62 reads a "#### Claim your work" heading as the core's (SMD-5061)`);
+  const sections = JSON.stringify(claimPointerSections('a claimRulesPointer("A b") b claimRulesPointer(r.code) c claimRulesPointer( "x_y" ) d claimRulesPointer("A b")'));
+  if (sections !== JSON.stringify(["A b", "x_y"])) fail(SELF, `check 62 no longer reads the sections render.ts names by a literal, once each, a code's argument passed over (read ${sections}) (SMD-5061)`);
+  const unread = JSON.stringify(claimPointersUnread('claimRulesPointer("A b") claimRulesPointer(r.code) claimRulesPointer(LAPSE) claimRulesPointer(\'x\') claimRulesPointer(`y`)'));
+  if (unread !== JSON.stringify(["LAPSE", "'x'", "`y`"])) fail(SELF, `check 62 no longer finds a pointer whose section it can't read (read ${unread}) (SMD-5061)`);
+  if (CLAIM_SECTION_SHAPE.test("x".repeat(81)) || !CLAIM_SECTION_SHAPE.test("A lapse and its revival")) fail(SELF, `check 62's section shape no longer matches the hook's: 1 to 80 characters, no quote (SMD-5061)`);
+  if (JSON.stringify(claimSectionsUncovered(["F g"], "```markdown\n## F g\n```\n")) !== JSON.stringify(["F g"])) fail(SELF, `check 62 counts a heading inside a fenced block as a section's (SMD-5061)`);
+  if (!readFileSync(join(ROOT, CLAIMS_HOOK_MJS), "utf8").includes(HOOK_TAIL_SHAPE)) fail(CLAIMS_HOOK_MJS, `its CLAIM_RULES_TAIL_RE no longer reads a section of 1 to 80 characters with no quote, two pointers at most, as check 62's CLAIM_SECTION_SHAPE holds render.ts's sections to; change both (check 62, SMD-5061)`);
+  const unheaded = JSON.stringify(claimSectionsUncovered(["A b", "x_y", "C d", "e"], "## A b\n### `x_y`\n#### C d and more\ntext naming e\n"));
+  if (unheaded !== JSON.stringify(["C d", "e"])) fail(SELF, `check 62 no longer finds a section a pointer names with no heading of its own, plain or in backticks (read ${unheaded}) (SMD-5061)`);
+  const codes = claimCodes(readFileSync(join(ROOT, CLAIMS_CORE_TS), "utf8"));
+  for (const known of ["WORK_CLAIMED", "CLAIM_UNATTRIBUTED", "REFUSED_CURSOR"]) {
+    if (!codes.includes(known)) fail(SELF, `check 62 does not read ${known} from ${CLAIMS_CORE_TS} — the reading is broken, not the tree clean (SMD-5061)`);
+  }
+  const cores = CLAIM_CORE_FILES.map((f) => [f, claimCore(readFileSync(join(ROOT, f), "utf8"))] as const);
+  for (const [f, core] of cores) if (core === null) fail(f, `has no "Claim your work" section (${CLAIM_CORE_HEADING.trim()}); the claim rule's core lives here (check 62, SMD-5061)`);
+  const [[firstFile, first], ...rest] = cores;
+  for (const [f, core] of rest) {
+    if (first !== null && core !== null && core !== first) fail(f, `its "Claim your work" section differs from ${firstFile}'s; the two carry the same core, word for word — change both (check 62, SMD-5061)`);
+  }
+  if (!existsSync(join(ROOT, CLAIMS_REFERENCE))) { fail(CLAIMS_REFERENCE, `is missing; the claim rule's core points every code and marker here (check 62, SMD-5061)`); return; }
+  for (const code of claimCodesUncovered(codes, readFileSync(join(ROOT, CLAIMS_REFERENCE), "utf8"))) {
+    fail(CLAIMS_REFERENCE, `has no section for ${code}, a code ${CLAIMS_CORE_TS} gives a claim tool: add a heading "### \`${code}\`" under "Reply codes" saying what a session does on it (check 62, SMD-5061)`);
+  }
+  const renderTs = readFileSync(join(ROOT, CLAIMS_RENDER_TS), "utf8");
+  for (const arg of claimPointersUnread(renderTs)) {
+    fail(CLAIMS_RENDER_TS, `passes claimRulesPointer ${arg}, which check 62 can't read: name a section as a double-quoted literal (or r.code for a refusal's own), so its heading is held (check 62, SMD-5061)`);
+  }
+  const named = claimPointerSections(renderTs);
+  for (const section of named.filter((s) => !CLAIM_SECTION_SHAPE.test(s))) {
+    fail(CLAIMS_RENDER_TS, `names the section "${section}", which the session hook's marker cut can't keep whole: 1 to 80 characters, no quote (check 62, SMD-5061)`);
+  }
+  if (!named.includes("A lapse and its revival")) fail(SELF, `check 62 does not read "A lapse and its revival" from ${CLAIMS_RENDER_TS}'s pointers — the reading is broken, not the tree clean (SMD-5061)`);
+  for (const section of claimSectionsUncovered(named, readFileSync(join(ROOT, CLAIMS_REFERENCE), "utf8"))) {
+    fail(CLAIMS_REFERENCE, `has no section "${section}", which ${CLAIMS_RENDER_TS}'s replies point at: add its heading, or point those replies at a section that is there (check 62, SMD-5061)`);
+  }
+}
+checkClaimRule();
+
+// ── 63: the import runner's image copies every file its build step resolves (SMD-5062) ──
+//
+// deploy/orchestration/runner.Dockerfile copies its files by name, and its
+// `RUN bun build <entries>` step resolves every import of theirs. So a file
+// one of them comes to import needs a COPY above that step, and a `!` line in
+// the root .dockerignore where a rule keeps it out of the build's context.
+// Nothing run in a checkout said so: db/ci-parity.sh builds no image, and
+// only Brain Checks' "The import runner's image builds" failed, after a push.
+// Missed four times (SMD-3338, SMD-4112, SMD-3318 and SMD-5025).
+//
+// The graph is the bundler's own, the image's step run in the checkout:
+// Bun.build over the entries the Dockerfile's line names, in memory, with
+// `packages: "external"`, so no package is resolved and none fetched, and
+// with NODE_ENV and BUN_ENV as the bundler takes them where neither is set
+// (it folds a test of either by both, and neither the Dockerfile nor
+// oven/bun's image sets one). The files the step needs are the metafile's
+// inputs and every file an import of one resolved to. The second is no part
+// of the first: the bundler leaves out of its inputs a file that only code
+// it dropped reaches (an `import()` in a function nothing calls, or one whose
+// result nothing uses), with that file's own imports, and under a
+// package.json that says `sideEffects: false`, which the image has not, much
+// more; the step still fails with any of them gone. So each file resolved
+// and not listed is bundled again as an entry, until none is new. Where the
+// bundler resolves nothing, this asks for nothing: an import written with
+// `type`, one only a type uses or nothing uses, and one in a `try` whose file
+// the checkout lacks (measured on Bun 1.4.3 against the step's own
+// `bun build`; the probe trees below hold the reading).
+//
+// An import the bundler resolves by anything but a relative path is
+// refused: a package, since the image installs none, and a tsconfig path,
+// since the ignore file keeps every tsconfig.json out. So is a name written
+// in another case than git has it where the image may not find it. A folder's
+// name: a build of the image failed for one. A file's name with its ending
+// left off: a case-sensitive disk never found one alone, and found it in some
+// runs beside an importer that wrote the name as the file has it, on a Mac's
+// case-sensitive volume and on Linux alike. A Mac's own disk resolves both.
+// (A file's own name in full, where an import writes it, the bundler finds in
+// any case, on any disk, a build of the image among them, and that passes.
+// An entry's own name in another case it finds on a Mac and not on Linux.)
+// And so is a file found elsewhere than its name says: through a symbolic
+// link, which the bundler reads through and no COPY of the file it points at
+// brings, or through a folder's package.json. A file is where its name says
+// when its path is the name written, that name with one of the nine endings
+// the bundler puts on, that name with its ending changed as the bundler
+// changes one (`.js` for a `.ts`), or the index of the folder so named, by
+// one of the nine; each as measured.
+//
+// The image is read as laid out like the checkout: each COPY puts a file
+// where its path from the root says, under the step's WORKDIR. One written
+// form is read and a line in another is refused, not guessed at: check 57's
+// first form parsed every COPY and read a dozen shapes wrongly. The step is
+// read where `bun build` begins its RUN, the two words once in the file: its
+// entries, then `--target=bun` and an `--outdir`, up to an `&&`. What could
+// be read two ways is refused whole, at the cost of some that would build:
+// any `<<`, which may open a here-document; an ENV or ARG above the step with
+// a name that is not plain, a blank in a `NAME=value` word or a character
+// outside plain ASCII, since a quote, a variable or a blank Docker alone
+// parts words at can spell a name this would not know; a `# escape=` line
+// anywhere; a SHELL; the words `bun build` a second time in a RUN, an `echo`
+// of them among those; a flag on any COPY; and the step's own RUN with a
+// character outside plain ASCII anywhere in it, since this reader parts a
+// line's words at Docker's blanks and the shell that runs the step at a space
+// or a tab (review passes one to six each found a spelling a narrower test
+// let by). Outside those, a line that is not in the one form read is refused
+// though it may build: a COPY to a file's name, into any folder but its own
+// under the WORKDIR, by a destination that is relative or has no slash at its
+// end, or of a folder; another flag on the step.
+//
+// The ignore file's rules are read as moby/patternmatcher reads them, the
+// library BuildKit matches with: a rule matches a path or a folder above it,
+// the last rule to match decides, a `*` stops at a slash, and a `**/` at a
+// rule's start is any folders or none. A rule in any other shape is refused
+// too. Check 57 reads no rule; this one must, to say that a named file needs
+// its `!` line before a build does.
+//
+// Stricter than the build, knowingly. A file the checkout has, imported in
+// a `try` or with a `.catch`, is asked for, though the step passes without
+// it. A package is refused where the step passes: one that only a type uses
+// or nothing uses, one asked for in a `try` or with a `.catch`, and a name
+// Bun serves itself that node:module does not list (node-fetch among them).
+// An entry written without its ending, or by its folder, builds and is told
+// to be written in full. And a folder's rule repeated below the exception
+// for a file in it keeps the file out here, where BuildKit's walk (fsutil,
+// MatchesUsingParentResults) lets it in.
+//
+// Not held: a file the code reads at run time by a path it builds; an import
+// whose specifier is computed; a macro import, which the metafile lists as an
+// import nothing uses and which the bundler runs, here as in the step (the
+// graph has none); what any RUN but the step does, be it a second bundle run
+// some way this does not count or a file a COPY brought moved or removed; a
+// base image that sets NODE_ENV or BUN_ENV; BUN_OPTIONS, which check 60 holds
+// to `--no-install`; the emitters pipelines.json names, which the image's
+// own `--check-emitters` step holds, with whatever an emitter itself imports;
+// a folder's package.json, which the image has not, naming another index
+// than the one the bundler takes without it; a tsconfig.json's options, which
+// the checkout's bundle follows and the image's has none to follow (its `jsx`
+// ones change what a `.tsx` file imports); a bunfig.toml a COPY puts in the
+// step's folder, which the image's bundle follows and this one does not; and
+// a COPY whose `*` takes no file the context holds, which podman's build
+// fails for where no other name on its line brings one.
+const RUNNER_DOCKERFILE = "deploy/orchestration/runner.Dockerfile";
+const CHECK_63 = "(check 63, SMD-5062)";
+/** One instruction of a Dockerfile: its word in capitals, its arguments, its whole text, and the line it begins on. */
+type DockerInstruction = { word: string; args: string[]; text: string; line: number };
+/** The blanks Docker parts an instruction's words at (parser.go's reWhitespace). No other white space parts two: a no-break space stays in its word. */
+const DOCKER_BLANKS = /[\t\v\f\r ]+/;
+/**
+ * A Dockerfile's instructions, their lines joined as BuildKit's parser joins them (parser.go's Parse): a line ending in
+ * a backslash that no backslash stands before, with blanks after it or none, runs on into the next, with nothing put
+ * between the two; a comment line is dropped wherever it stands, and a blank line inside a run-on instruction with it;
+ * one still running on at the file's end is read as far as it got. A line ends at a line feed, a carriage return
+ * before it or none, and a byte-order mark before the first word is white space here, as Docker drops it.
+ */
+function dockerInstructions(text: string): DockerInstruction[] {
+  const out: DockerInstruction[] = [];
+  const lines = text.split(/\r?\n/);
+  let said = "";
+  let line = 0;
+  let open = false;
+  const end = () => {
+    const whole = said.replace(/^\s+/, "");
+    const words = whole.split(DOCKER_BLANKS).filter(Boolean);
+    if (words.length) out.push({ word: words[0].toUpperCase(), args: words.slice(1), text: whole, line });
+    said = "";
+  };
+  for (let i = 0; i < lines.length; i++) {
+    const body = lines[i].replace(/^\s+/, "");
+    if (body.startsWith("#") || (open && body === "")) continue;
+    if (!open) line = i + 1;
+    open = /(?:^|[^\\])\\[ \t]*$/.test(lines[i]);
+    said += open ? lines[i].replace(/\\[ \t]*$/, "") : lines[i];
+    if (!open) end();
+  }
+  end();
+  return out;
+}
+/**
+ * What check 63 reads of a Dockerfile: the entries of its one `bun build` step, as paths from the context's root, the
+ * line the step begins on and its WORKDIR; each COPY source, cleaned as Docker cleans it, with the folder it is copied
+ * into, its line and whether it stands above the step; and each thing not in the form read, in words. What could be
+ * read two ways is refused whole, as the comment above lists: any `<<`, an ENV or ARG above the step that is not
+ * plain, any `# escape=` line, a SHELL, the words `bun build` twice, a flag on a COPY, the step's own RUN outside plain
+ * ASCII.
+ */
+type ImageRead = { entries: string[]; buildLine: number; base: string; copies: { source: string; into: string; line: number; above: boolean }[]; unread: string[] };
+function imageBuildRead(dockerfile: string): ImageRead {
+  const ins = dockerInstructions(dockerfile);
+  const read: ImageRead = { entries: [], buildLine: 0, base: "", copies: [], unread: [] };
+  const froms = ins.filter((i) => i.word === "FROM").length;
+  if (froms !== 1) read.unread.push(`has ${froms} FROM lines: a Dockerfile of one stage is read`);
+  if (dockerfile.split(/\r?\n/).some((l) => /^#\s*escape\s*=/i.test(l.replace(/^\s+/, "")))) read.unread.push("has a `# escape=` line, which at a Dockerfile's head sets its escape character: a backslash is read as the character that runs a line on");
+  for (const i of ins) {
+    if (i.word === "ADD") read.unread.push(`line ${i.line} is an ADD: bring a file in with a COPY`);
+    if (i.word === "SHELL") read.unread.push(`line ${i.line} is a SHELL: a RUN is read as run by the image's own shell`);
+    if (i.text.includes("<<")) read.unread.push(`line ${i.line} holds \`<<\`: where that opens a here-document, Docker takes the lines under it for the instruction's own, and this check would read each as an instruction — write the line without one`);
+  }
+  /** How many times a RUN's text holds the words `bun build`, the one after the other, bun by its name or by a path to it. Words are parted at every character a path does not hold: a blank, a quote, a bracket or a shell's mark. A count of words, not of builds: an `echo` of the two is one. */
+  const builds = (i: DockerInstruction) => {
+    const words = i.word === "RUN" ? i.text.split(/[^\w.\/-]+/) : [];
+    return words.filter((w, n) => /(?:^|\/)bun$/.test(w) && words[n + 1] === "build").length;
+  };
+  const steps = ins.filter((i) => builds(i) > 0);
+  const count = steps.reduce((n, i) => n + builds(i), 0);
+  if (count !== 1) { read.unread.push(`holds the words \`bun build\` ${count} times in its RUN lines${count ? ` (line${steps.length === 1 ? "" : "s"} ${steps.map((s) => s.line).join(", ")})` : ""}: one step that resolves the image's imports is read, with every entry, and the two words nowhere else in a RUN`); return read; }
+  const build = steps[0];
+  read.buildLine = build.line;
+  if (build.args[0] !== "bun" || build.args[1] !== "build") { read.unread.push(`line ${build.line} does not begin \`bun build\`: the step is read where those two words begin its RUN, its entries from the WORKDIR`); return read; }
+  // This reader parts every instruction's words at Docker's blanks, and the shell that runs the step parts them at a space or a tab: the step's RUN is read where the two agree, and by the plainest test, in plain ASCII from end to end.
+  if (/[^\x21-\x7e \t]/.test(build.text)) read.unread.push(`line ${build.line}: the build step's line holds a character outside plain ASCII, or a blank that is no space or tab — this check parts a line's words at Docker's blanks and the shell that runs the step at a space or a tab, so the step is read where the two agree: write its RUN in plain ASCII, a space or a tab between its words`);
+  // The step's own words: its entries, then its flags, up to an `&&` or the RUN's end.
+  const and = build.args.indexOf("&&");
+  const step = build.args.slice(2, and < 0 ? undefined : and);
+  const flag = step.findIndex((a) => a.startsWith("-"));
+  const entries = step.slice(0, flag < 0 ? undefined : flag);
+  const flags = flag < 0 ? [] : step.slice(flag);
+  if (!entries.length) read.unread.push(`line ${build.line} names no entry between \`bun build\` and its first flag`);
+  for (const e of entries) {
+    if (/^[\w.\/-]+$/.test(e) && !e.startsWith("/") && !e.split("/").includes("..")) read.entries.push(posix.normalize(e));
+    else read.unread.push(`line ${build.line}: the build step's entry ${e} is no plain path from its WORKDIR (a wildcard, a variable or a path from the root is not read)`);
+  }
+  for (const f of flags) if (f !== "--target=bun" && !/^--outdir=[\w.\/-]+$/.test(f)) read.unread.push(`line ${build.line}: the build step's ${f} — after its entries the step is read with \`--target=bun\` and an \`--outdir=<folder>\`, up to an \`&&\` or its end: another flag changes what the step resolves, and an entry after a flag is not read`);
+  if (!flags.includes("--target=bun")) read.unread.push(`line ${build.line}: the build step has no \`--target=bun\`, and for another target the bundler resolves \`bun\` and Node's own modules otherwise`);
+  if (entries.length > 1 && !flags.some((f) => f.startsWith("--outdir="))) read.unread.push(`line ${build.line}: the build step has ${entries.length} entries and no \`--outdir=<folder>\`, without which the bundler takes one entry alone`);
+  const before = ins.slice(0, ins.indexOf(build));
+  for (const i of before) {
+    if (i.word !== "ENV" && i.word !== "ARG") continue;
+    // The names a line sets, where each is plain: an ARG's every word is a name, with a default or none; an ENV's words are each `NAME=value`, or in its old form a name and then its value. A `NAME=value` word may hold anything but a blank, and a line no character outside plain ASCII: Docker parts these words at blanks this reader does not, a no-break space among them.
+    const sets = /[^\x21-\x7e \t]/.test(i.text) ? null
+      : i.word === "ARG" ? (i.args.every((a) => /^[A-Za-z_]\w*(?:=|$)/.test(a)) ? i.args.map((a) => a.replace(/=.*$/, "")) : null)
+      : i.args.length > 0 && i.args.every((a) => /^[A-Za-z_]\w*=/.test(a)) ? i.args.map((a) => a.slice(0, a.indexOf("=")))
+      : i.args.length > 0 && /^[A-Za-z_]\w*$/.test(i.args[0]) ? [i.args[0]]
+      : null;
+    if (sets === null) read.unread.push(`line ${i.line}: an ${i.word} above the build step is read where each name it sets is plain, with no quote, backslash or variable in it, no \`NAME=value\` word holds a blank, in quotes or out, and no character is outside plain ASCII — one may set NODE_ENV or BUN_ENV, by which the bundler folds a test of either, in a spelling this check would not know: write the line so, or below the step if the step does not need it`);
+    else for (const name of sets) if (name === "NODE_ENV" || name === "BUN_ENV") read.unread.push(`line ${i.line} sets ${name} above the build step: the step is read as run with neither NODE_ENV nor BUN_ENV, since the bundler folds a test of either by both — set it below the step, if the image is to have it`);
+  }
+  const workdir = before.filter((i) => i.word === "WORKDIR").at(-1);
+  if (!workdir || !/^\/[\w.\/-]*$/.test(workdir.args.join(" "))) { read.unread.push(`the build step (line ${build.line}) has no WORKDIR above it that is one plain path from the root`); return read; }
+  read.base = workdir.args[0];
+  for (const i of ins) {
+    if (i.word !== "COPY") continue;
+    const odd = i.args.find((a) => a.startsWith("--") || !/^[\w.*\/-]+$/.test(a));
+    if (odd !== undefined || i.args.length < 2) { read.unread.push(`line ${i.line}: a COPY with ${odd ?? "no source"} — a flag, or a word that is more than a plain path (a quote, a bracket, a variable, a pattern beyond \`*\`, a letter or a space outside ASCII), is not read: write \`COPY <file>… /<folder>/\``); continue; }
+    const into = i.args[i.args.length - 1];
+    if (!into.startsWith("/") || !into.endsWith("/")) { read.unread.push(`line ${i.line}: a COPY into ${into} — its destination is read as a folder written from the root, with a slash at its end`); continue; }
+    const above = before.includes(i);
+    for (const said of i.args.slice(0, -1)) {
+      // The context's own root, written `.`, `./` or `/`, is the whole context.
+      const source = contextPath(said) || ".";
+      if (source === ".." || source.startsWith("../")) read.unread.push(`line ${i.line}: the COPY source ${said} is outside the build's context`);
+      else if (posix.dirname(source).includes("*")) read.unread.push(`line ${i.line}: the COPY source ${said} — a \`*\` is read in the file's name, and not in a folder's`);
+      else read.copies.push({ source, into, line: i.line, above });
+    }
+  }
+  return read;
+}
+/** A path with `*` in it as the pattern it is: any run of characters but a slash for each `*`, every other character itself. */
+const nameGlob = (path: string): string => path.replace(/[.+()|{}$]/g, "\\$&").replace(/\*/g, "[^/]*");
+/** Whether a COPY source takes a file: by its name, or by a `*` in it, as Go's filepath.Match reads one. */
+const copyTakes = (source: string): ((file: string) => boolean) => {
+  const pattern = new RegExp(`^${nameGlob(source)}$`);
+  return (file) => pattern.test(file);
+};
+/** The first folder a wildcard COPY source takes beside files, if any: a `*` finds a folder's name as it finds a file's, and Docker copies such a folder's files out of it, flat. */
+function folderTaken(source: string, tracked: ReadonlySet<string>): string | undefined {
+  const takes = copyTakes(source);
+  const under = source.slice(0, source.indexOf("*"));
+  const depth = source.split("/").length;
+  for (const file of tracked) {
+    if (!file.startsWith(under)) continue;
+    const parts = file.split("/");
+    if (parts.length > depth && takes(parts.slice(0, depth).join("/"))) return parts.slice(0, depth).join("/");
+  }
+  return undefined;
+}
+/** One rule of an ignore file: the line as written, trimmed, its number, whether it is an exception (a `!` line), and what its pattern matches. */
+type IgnoreRule = { said: string; line: number; except: boolean; test: RegExp };
+/** An ignore file as read: its rules in order, and each line not in the form read, in words. */
+type ImageIgnore = { rules: IgnoreRule[]; unread: string[] };
+/**
+ * An ignore file's rules as moby/patternmatcher reads them (ignorefile.ReadAll, then Pattern.compile): a line that
+ * begins with `#` is a comment, a byte-order mark before the first dropped; each rule is trimmed and its path cleaned;
+ * `*` is any run of characters but a slash, and a `**` followed by a slash at the rule's start is any folders or none.
+ * A rule with `?`, a bracket, a backslash, a caret or a `**` anywhere else is not read, nor is an indented `#` line,
+ * which Docker takes for a rule and a reader for a comment; each is listed in words.
+ */
+function ignoreRules(ignore: string): ImageIgnore {
+  const rules: IgnoreRule[] = [];
+  const unread: string[] = [];
+  // A byte-order mark first is dropped, as Docker drops it: with it on, a comment on the first line would read as an indented one.
+  (ignore.charCodeAt(0) === 0xfeff ? ignore.slice(1) : ignore).split("\n").forEach((raw, n) => {
+    const said = raw.trim();
+    if (raw.startsWith("#") || said === "") return;
+    const except = said.startsWith("!");
+    const path = contextPath((except ? said.slice(1) : said).trim());
+    const rest = path.replace(/^\*\*\//, "");
+    if (/[?[\]\\^]/.test(path) || rest.includes("**") || said.startsWith("#")) { unread.push(`line ${n + 1} (\`${said}\`) is no rule in the form read — a \`*\` within a name and a \`**/\` at the rule's start are read, and no \`?\`, bracket, backslash, caret or other \`**\`, nor an indented \`#\` line, which Docker takes for a rule: write it in those, with a rule for each name where one pattern will not do`); return; }
+    rules.push({ said, line: n + 1, except, test: new RegExp(`^${rest === path ? "" : "(?:.*/)?"}${nameGlob(rest)}$`) });
+  });
+  return { rules, unread };
+}
+/** The rule that decides a path: the last to match it or a folder above it (patternmatcher's MatchesOrParentMatches), or null when none does. A path is kept out of the context when the rule is no exception. */
+function ignoreDecides(rules: readonly IgnoreRule[], path: string): IgnoreRule | null {
+  const parts = path.split("/");
+  const paths = parts.map((_, n) => parts.slice(0, n + 1).join("/"));
+  let by: IgnoreRule | null = null;
+  for (const r of rules) if (paths.some((p) => r.test.test(p))) by = r;
+  return by;
+}
+/** One import of a file the bundler read: the specifier as written, and the file it resolved to, from the root, or null where the bundler left it external or the runtime serves it. */
+type ImageImport = { said: string; path: string | null };
+/** The files a build step reads, each with its imports. */
+type ImageGraph = Map<string, ImageImport[]>;
+/**
+ * The graph `bun build <entries> --target=bun` reads under `root`, or what the bundler said when it could not: Bun's
+ * own bundler, in memory, with every package left external and NODE_ENV and BUN_ENV as it takes them where neither is
+ * set. The metafile names a file by its path from the working directory; here each is from `root`. A file an import
+ * resolved to that the metafile does not list is given back as an entry, until each is listed: the bundler lists no
+ * file whose code it dropped, nor one a `require.resolve` names, and gives none of that file's own imports, which the
+ * step resolves all the same. A specifier the runtime serves (`bun:wrap`, which a `require.resolve` leaves) is no file,
+ * whatever path the metafile gives it. A build that fails gives no metafile, and its log says why; one the bundler
+ * throws for gives its words. `entries` holds one at least: the bundler throws for none.
+ */
+async function bundleGraph(root: string, entries: readonly string[]): Promise<ImageGraph | string[]> {
+  const real = realpathSync(root);
+  const rel = (p: string) => relative(real, resolve(p)).split(sep).join("/");
+  const all = [...entries];
+  for (;;) {
+    // The bundler throws, whatever `throw` says, where it cannot open the one folder its entries share: its words are a problem like any other.
+    let built: Awaited<ReturnType<typeof Bun.build>>;
+    try {
+      built = await Bun.build({ entrypoints: all.map((e) => join(real, e)), target: "bun", packages: "external", define: { "process.env.NODE_ENV": '"development"', "process.env.BUN_ENV": '"development"' }, metafile: true, throw: false });
+    } catch (thrown) {
+      return [String(thrown instanceof Error ? thrown.message : thrown).replaceAll(`${real}/`, "")];
+    }
+    if (!built.metafile) return built.logs.map((l) => `${l.position ? `${rel(l.position.file)}:${l.position.line}: ` : ""}${l.message.replaceAll(`${real}/`, "")}`);
+    const graph: ImageGraph = new Map(Object.entries(built.metafile.inputs).map(([file, { imports }]) => [rel(file), imports.map((i) => ({ said: i.original ?? i.path, path: i.external || isBuiltin(i.original ?? i.path) ? null : rel(i.path) }))]));
+    const unlisted = [...new Set([...graph.values()].flat().map((i) => i.path))].filter((p): p is string => p !== null && !graph.has(p) && !all.includes(p));
+    if (!unlisted.length) return graph;
+    all.push(...unlisted);
+  }
+}
+/** The endings the bundler changes: for a name written with the first, a file with one of the second (measured on Bun 1.4.3). */
+const BUNDLER_ENDINGS: Record<string, string[]> = { ".js": [".ts", ".tsx", ".mts"], ".jsx": [".ts", ".tsx", ".mts"], ".mjs": [".mts"], ".cjs": [".cts"] };
+/** The endings the bundler puts on a name written with none, and finds a folder's index by (measured on Bun 1.4.3). It uses no other: not a `.toml`, nor a `.d.ts`. */
+const BUNDLER_ADDS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".json"];
+/**
+ * Whether a file the bundler found is the name written, both from the root (the root itself is ""): the name itself,
+ * in any case of its last name's letters (the bundler looks a file's name up so on any disk, and a folder's as
+ * written); the name with one of the bundler's endings put on; the name with its ending changed as the bundler changes
+ * one; or the index of the folder so named. Any other file was found some other way: through a symbolic link, or a
+ * folder's package.json.
+ */
+function fits(found: string, written: string): boolean {
+  if (posix.dirname(found) === posix.dirname(written) && posix.basename(found).toLowerCase() === posix.basename(written).toLowerCase()) return true;
+  const under = written === "" ? "" : `${written}/`;
+  if (BUNDLER_ADDS.some((put) => found === `${written}${put}` || found === `${under}index${put}`)) return true;
+  const ending = /\.[^./]+$/.exec(written)?.[0];
+  return ending !== undefined && (BUNDLER_ENDINGS[ending] ?? []).some((to) => found === `${written.slice(0, -ending.length)}${to}`);
+}
+/** One problem of an image's copy list: the file it is filed under, the Dockerfile or the root ignore file, and its words. */
+type ImageProblem = [where: string, said: string];
+/**
+ * What is wrong with an image's copy list, given the Dockerfile's name and its reading, the root ignore file's rules,
+ * the files git tracks that the checkout holds, and the graph its build step reads (or the bundler's words). A thing
+ * not in the form read comes first and alone: nothing is judged on a reading that guessed.
+ */
+function imageCopyProblems(name: string, read: ImageRead, ignore: ImageIgnore, tracked: ReadonlySet<string>, graph: ImageGraph | string[]): ImageProblem[] {
+  if (tracked.has(`${name}.dockerignore`)) return [[name, `has an ignore file of its own, ${name}.dockerignore, which BuildKit reads in place of the root's: fold its rules into the root ${IGNORE_FILE}, the one this check reads ${CHECK_63}`]];
+  const unread: ImageProblem[] = [...read.unread.map((u): ImageProblem => [name, u]), ...ignore.unread.map((u): ImageProblem => [IGNORE_FILE, u])];
+  /** A folder with the slash a COPY's destination ends in: the root's is its own. */
+  const slashed = (folder: string) => (folder.endsWith("/") ? folder : `${folder}/`);
+  // One destination is one thing to put right: it is told of once for a line's files of one folder, where the first of them stands, and those refused for another reason are not among them.
+  const mislaid = new Map<string, { at: number; line: number; source: string; into: string; expected: string; more: number }>();
+  for (const c of read.copies) {
+    const expected = posix.join(read.base, posix.dirname(c.source));
+    const folder = c.source.includes("*") ? folderTaken(c.source, tracked) : undefined;
+    // A folder's files go into the destination itself, so its layout is not judged: the COPY is refused whole.
+    if (c.source === "." || (!tracked.has(c.source) && [...tracked].some((t) => t.startsWith(`${c.source}/`)))) unread.push([name, `the COPY on line ${c.line} names ${c.source === "." ? "the whole context" : `${c.source}, a folder`}: a folder's COPY takes whatever the context holds of it, so no build fails for a file missing from it — name its files`]);
+    else if (folder !== undefined) unread.push([name, `the COPY on line ${c.line} names ${c.source}, whose \`*\` takes the folder ${folder} beside files, and Docker copies a folder's files out of it, flat — give the name an ending no folder has, as \`*.ts\``]);
+    else if (posix.join(c.into, ".") !== expected) {
+      const key = `${c.line} ${posix.dirname(c.source)}`;
+      const group = mislaid.get(key);
+      if (group) group.more += 1;
+      else mislaid.set(key, { at: unread.push([name, ""]) - 1, line: c.line, source: c.source, into: c.into, expected, more: 0 });
+    }
+  }
+  for (const m of mislaid.values()) unread[m.at] = [name, `the COPY on line ${m.line} puts ${m.source}${m.more ? ` and ${m.more} more` : ""} into ${m.into}, not ${slashed(m.expected)} — the image is read as laid out like the checkout under ${read.base}`];
+  if (unread.length) return unread.map(([where, u]) => [where, `${u} — check 63 reads the Dockerfile and the root ${IGNORE_FILE} in one written form each, and refuses another rather than guess at it ${CHECK_63}`]);
+  const out: string[] = [];
+  const keptOut = (file: string) => { const by = ignoreDecides(ignore.rules, file); return by !== null && !by.except ? by : null; };
+  // A `!` line of the file's own. Where a later rule keeps the file out all the same, that line is to be moved, not written again.
+  const ownLet = (file: string) => ignore.rules.find((r) => r.except && r.test.test(file));
+  // A name git has in another case. A folder's name in another case, or a name the bundler completes, comes back from the bundler as written, and every file under it with it: each such file is told of once, at the entry or the import that leaves the tracked files, and is not judged itself.
+  let lower: Map<string, string> | undefined;
+  const twinOf = (file: string): string | undefined => {
+    if (tracked.has(file)) return undefined;
+    lower ??= new Map([...tracked].map((t) => [t.toLowerCase(), t]));
+    return lower.get(file.toLowerCase());
+  };
+  // The files in the image when the step runs, and the files a COPY above it names, held or not: a named file's own problem is said once.
+  const image = new Set<string>();
+  const named = new Set<string>();
+  for (const c of read.copies) {
+    if (c.source.includes("*")) {
+      const takes = copyTakes(c.source);
+      if (c.above) for (const file of tracked) if (takes(file) && !keptOut(file)) image.add(file);
+      continue;
+    }
+    if (c.above) named.add(c.source);
+    const by = keptOut(c.source);
+    const own = by ? ownLet(c.source) : undefined;
+    const twin = twinOf(c.source);
+    // The file git has is named too, in the other case: its own problem is this line's, said once.
+    if (twin !== undefined && c.above) named.add(twin);
+    if (twin !== undefined) out.push(`the COPY on line ${c.line} names ${c.source}, and git has the file as ${twin}: the case of the letters differs, which a Mac's disk forgives and the image's does not — write the name as git has it`);
+    else if (!tracked.has(c.source)) out.push(`the COPY on line ${c.line} names ${c.source}, which is no tracked file in the checkout: take the name off if the file was renamed or removed, and the line with it if it names no other, or git add it if it is new`);
+    else if (by) out.push(`the COPY on line ${c.line} names ${c.source}, which the root ${IGNORE_FILE} keeps out of the build's context (its line ${by.line}, \`${by.said}\`), so the image's build fails "not found": ${own ? `move its \`!\` line (line ${own.line}) below that one` : `add a \`!${c.source}\` line below that one`}`);
+    else if (c.above) image.add(c.source);
+  }
+  const filed = (): ImageProblem[] => out.map((said) => [name, `${said} ${CHECK_63}`]);
+  if (Array.isArray(graph)) { out.push(`its build step's entries do not bundle in the checkout, so they will not in the image: ${graph.join("; ")} — the bundler names what it met first, and more may follow`); return filed(); }
+  for (const e of read.entries) {
+    // A folder in another case comes back as written, so the entry is in the graph and is no file git has. (An entry whose own name alone is in another case a Mac's bundler finds, under the file's name; Linux's does not find it, and its words are the problem there.)
+    const twin = twinOf(e);
+    if (twin !== undefined && !fits(twin, e)) { out.push(`the build step (line ${read.buildLine}) names the entry ${e}, and git has the file as ${twin}: the case of the letters differs, which a Mac's disk forgives and the image's does not — write the name as git has it`); continue; }
+    if (graph.has(e)) continue;
+    // An entry the bundler found under a fuller name, or through a link, is in the graph by that name and not its own.
+    const full = [...graph.keys()].find((file) => fits(file, e));
+    out.push(full !== undefined ? `the build step (line ${read.buildLine}) names the entry ${e}, and the bundler finds ${twinOf(full) ?? full}: write the file's name as git has it, in full` : `the bundler's graph holds no ${e}, an entry of the build step (line ${read.buildLine}): a symbolic link, which the bundler reads through, or a reading that is broken — name the file itself`);
+  }
+  for (const [file, imports] of graph) {
+    if (twinOf(file) !== undefined) continue;
+    for (const i of imports) {
+      if (/^\.{1,2}(?:\/|$)/.test(i.said)) {
+        if (i.path === null) continue;
+        // The name as written, from the root, a slash at its end taken off; the root itself is "".
+        const joined = posix.join(posix.dirname(file), i.said).replace(/\/+$/, "");
+        const written = joined === "." ? "" : joined;
+        const twin = twinOf(i.path);
+        // The bundler gives a name it completes, with an ending or a folder's index, by one path to every importer, as the first wrote it; a name in full it gives each importer as that one wrote it. So an importer that wrote the name as git has it is not told of another's spelling.
+        if (twin !== undefined) { if (!fits(twin, written)) out.push(`${file} imports ${i.said}, and git has the file as ${twin}: the case of the letters differs, which a Mac's disk forgives and the image's may not — write the name as git has it`); }
+        else if (fits(i.path, written)) continue;
+        else if (fits(i.path.toLowerCase(), written.toLowerCase())) out.push(`${file} imports ${i.said}, and the file is ${i.path}: the case of the letters differs, and with its ending left off or changed the image's disk may not find the name, as a Mac's does — write the name as the file has it`);
+        else out.push(`${file} imports ${i.said}, and the bundler finds it at ${i.path}: a symbolic link leads there, or a folder's package.json, and the image holds the files its COPY lines name, each under its own name — import the file by its own path`);
+      } else if (i.path !== null) out.push(`${file} imports ${i.path} as ${i.said}, no relative path: a tsconfig path or the like resolves it in a checkout, and the image has no tsconfig.json (the root ${IGNORE_FILE} keeps each out) — write the import as a relative path`);
+      else if (!isBuiltin(i.said)) out.push(`${file} imports the package ${i.said}, and the image installs none: unless Bun serves the name itself, its build step (line ${read.buildLine}) fails to resolve it where anything uses it (unless the import is one the bundler lets fail, as in a \`try\`) — import a file by its relative path, write \`import type\` where a type is all that is used, or take the import off`);
+    }
+  }
+  // Every file the step needs: each the metafile lists and each an import resolved to, listed or not.
+  const needed = new Set([...graph.keys(), ...[...graph.values()].flat().map((i) => i.path).filter((p): p is string => p !== null)]);
+  for (const file of needed) {
+    if (image.has(file) || named.has(file) || twinOf(file) !== undefined) continue;
+    const importers = [...graph].filter(([, theirs]) => theirs.some((i) => i.path === file)).map(([from]) => from);
+    const who = importers.length ? `${importers.join(" and ")} import${importers.length === 1 ? "s" : ""} ${file}` : `${file} is an entry of the build step`;
+    const aside = importers.length ? " (unless the import is one the bundler lets fail, as in a `try`)" : "";
+    const by = keptOut(file);
+    const wild = by ? undefined : read.copies.find((c) => c.above && c.source.includes("*") && copyTakes(c.source)(file));
+    const below = read.copies.find((c) => !c.above && c.source === file);
+    const beside = read.copies.find((c) => c.above && !c.source.includes("*") && posix.dirname(c.source) === posix.dirname(file));
+    const copy = wild ? `git add ${file}, which git does not track: the COPY on line ${wild.line} takes it then`
+      : below ? `move its COPY (line ${below.line}) above the step`
+      : beside ? `add ${file} to the COPY on line ${beside.line}`
+      : `add a line \`COPY ${file} ${slashed(posix.join(read.base, posix.dirname(file)))}\` above the step`;
+    const own = by ? ownLet(file) : undefined;
+    const letIn = !by ? ""
+      : own ? `, and move its \`!\` line (line ${own.line} of the root ${IGNORE_FILE}) below line ${by.line} (\`${by.said}\`), which keeps the file out of the build's context`
+      : `, and a \`!${file}\` line to the root ${IGNORE_FILE} below its line ${by.line} (\`${by.said}\`), which keeps the file out of the build's context`;
+    const untracked = wild || tracked.has(file) ? "" : ` — and git does not track ${file} by that name: git add it`;
+    out.push(`${who}, which no COPY above the build step (line ${read.buildLine}) brings into the image, so the step's bun build fails there${aside}: ${copy}${letIn}${untracked}`);
+  }
+  return filed();
+}
+/**
+ * Each line an image's pass rests on, taken away in turn: a COPY above the step that alone brings a file of the graph,
+ * by name or by wildcard, and the `!` lines of a file of the graph or one a COPY names, which the ignore file keeps
+ * out without them. `copies` counts the files such a COPY stands behind and `lets` the files such `!` lines let in;
+ * `unheld` names each whose file the problems then do not name. A line the pass does not rest on is left: a name a
+ * wildcard takes too, and a `!` line for a file no rule keeps out.
+ */
+function imageLinesHeld(name: string, read: ImageRead, ignore: ImageIgnore, tracked: ReadonlySet<string>, graph: ImageGraph): { copies: number; lets: number; unheld: string[] } {
+  let copies = 0;
+  let lets = 0;
+  const unheld: string[] = [];
+  const above = read.copies.filter((c) => c.above).map((c) => ({ c, takes: copyTakes(c.source) }));
+  // A wildcard's COPY is the one line behind many files: its problems are found once.
+  const without = new Map<ImageRead["copies"][number], ImageProblem[]>();
+  for (const file of new Set([...graph.keys(), ...read.copies.filter((c) => !c.source.includes("*")).map((c) => c.source)])) {
+    const names = (found: ImageProblem[]) => found.some(([, p]) => p.includes(` ${file}, which `) || p.startsWith(`${file} is an entry of the build step, which `));
+    const brings = graph.has(file) ? above.filter((a) => a.takes(file)) : [];
+    if (brings.length === 1) {
+      copies++;
+      const taken = brings[0].c;
+      if (!without.has(taken)) without.set(taken, imageCopyProblems(name, { ...read, copies: read.copies.filter((c) => c !== taken) }, ignore, tracked, graph));
+      if (!names(without.get(taken) ?? [])) unheld.push(`${file}, without the COPY on line ${brings[0].c.line}`);
+    }
+    const rules = ignore.rules.filter((r) => !(r.except && r.test.test(file)));
+    const by = ignoreDecides(rules, file);
+    if (rules.length < ignore.rules.length && by !== null && !by.except) {
+      lets++;
+      if (!names(imageCopyProblems(name, read, { rules, unread: [] }, tracked, graph))) unheld.push(`${file}, without its \`!\` line`);
+    }
+  }
+  return { copies, lets, unheld };
+}
+async function checkRunnerImage() {
+  const NAME = "x/img.Dockerfile";
+  const DF = "FROM x\nENV BUN_OPTIONS=--no-install\nWORKDIR /app\n# COPY a/commented.ts /app/a/\nCOPY a/e.ts a/one.ts \\\n  # a comment inside the instruction\n     a/two.ts /app/a/\nCOPY b/*.ts /app/b/\nCOPY ./b/core//f.ts /app/b/core/\nRUN bun build a/e.ts ./a/two.ts --target=bun --outdir=/tmp/r \\\n && rm -rf /tmp/r\nCOPY a/late.ts /app/a/\n";
+  const IG = "# a comment\n**/test-*.ts\na/*.ts\n!a/e.ts\n!a/one.ts\n!a/two.ts\n!a/late.ts\nc\n\n";
+  const T = ["a/e.ts", "a/one.ts", "a/two.ts", "a/late.ts", "a/new.ts", "a/commented.ts", "b/x.ts", "b/y.ts", "b/test-x.ts", "b/latest-x.ts", "b/x.tsx", "b/wxts", "b/.ts", "b/index.ts", "b/Up.ts", "b/y.test.ts", "b/core/f.ts", "b/core/g.ts", "c/z.ts", "d/p.ts", "d/q.ts", "d/x.mts", "d/y.cts", "d/z.tsx", "z/b/w.ts", "test-root.ts"];
+  // A graph as written: each file with its specifiers. `x!` is one the bundler left external, `x=>y` one it resolved to y, and any other a relative path, resolved as written.
+  type Said = Record<string, string[]>;
+  const graphOf = (said: Said): ImageGraph => new Map(Object.entries(said).map(([file, specs]) => [file, specs.map((s) => (s.endsWith("!") ? { said: s.slice(0, -1), path: null } : s.includes("=>") ? { said: s.split("=>")[0], path: s.split("=>")[1] } : { said: s, path: posix.join(posix.dirname(file), s) }))]));
+  const G: Said = { "a/e.ts": ["./one.ts", "../b/x.ts", "node:fs!", "bun!", "bun:wrap!"], "a/one.ts": ["../b/core/f.ts"], "a/two.ts": [], "b/x.ts": ["./y.ts", "./unused.ts!"], "b/y.ts": [], "b/core/f.ts": [] };
+  /** G with one file under another name, as the bundler gives a file by the name its first importer wrote. */
+  const renamed = (from: string, to: string): Said => Object.fromEntries(Object.entries(G).map(([file, specs]) => [file === from ? to : file, specs]));
+  /** G with one more import in `from`, and the file it resolves to when `to` names one. */
+  const gains = (from: string, spec: string, to?: string): Said => ({ ...G, [from]: [...G[from], spec], ...(to === undefined ? {} : { [to]: [] }) });
+  const keptOutSays = (line: number, file: string, rule: number, said: string, remedy = `add a \`!${file}\` line below that one`) => `the COPY on line ${line} names ${file}, which the root .dockerignore keeps out of the build's context (its line ${rule}, \`${said}\`), so the image's build fails "not found": ${remedy} (check 63`;
+  const NBSP = String.fromCharCode(0xa0);
+  const VT = String.fromCharCode(11);
+  const FF = String.fromCharCode(12);
+  const STEP = "a/e.ts ./a/two.ts --target=bun --outdir=/tmp/r";
+  const BOM = String.fromCharCode(0xfeff);
+  const NO_WORKDIR = "the build step (line 10) has no WORKDIR above it";
+  // [why, the Dockerfile, the ignore file, the tracked files, the graph or the bundler's words, what each problem it reports says, in order]: none for a pass.
+  const cases: [string, string, string, string[], Said | string[], string[]][] = [
+    ["every file of the graph copied above the step — by name, on a run-on line past a comment, by a wildcard, by a path Docker cleans — and a builtin and an unused import asking for nothing", DF, IG, T, G, []],
+    ["a folder by its name, by `.` and by `..`, which is its index", DF, IG, T, { ...G, "a/e.ts": [...G["a/e.ts"], "../b=>b/index.ts"], "b/x.ts": [...G["b/x.ts"], ".=>b/index.ts"], "b/core/f.ts": ["..=>b/index.ts"], "b/index.ts": [] }, []],
+    ["…and the root's own index, by `..` from a folder under it", DF.replace("RUN bun build", "COPY index.ts /app/\nRUN bun build"), IG, [...T, "index.ts"], { ...G, "a/e.ts": [...G["a/e.ts"], "..=>index.ts"], "index.ts": [] }, []],
+    ["every instruction's word in small letters", DF.replace(/^(FROM|ENV|WORKDIR|COPY|RUN)/gm, (word) => word.toLowerCase()), IG, T, G, []],
+    ["a file the graph gained that no COPY names: its importer and its folder's COPY, with the `!` line it needs", DF, IG, T, gains("a/e.ts", "./new.ts", "a/new.ts"), ["a/e.ts imports a/new.ts, which no COPY above the build step (line 10) brings into the image, so the step's bun build fails there (unless the import is one the bundler lets fail, as in a `try`): add a/new.ts to the COPY on line 5, and a `!a/new.ts` line to the root .dockerignore below its line 3 (`a/*.ts`), which keeps the file out of the build's context (check 63, SMD-5062)"]],
+    ["a run-on line with blanks after its backslash, a blank line and a line of one backslash inside it, each of Docker's five blanks between words, a destination with a doubled slash and a dot, an instruction's word in small letters, a `bun build` in an instruction that is no RUN, and a WORKDIR above the last and one below the step", `${DF.replace("a/one.ts \\\n", "a/one.ts \\ \t\n\n\\\n").replace("COPY b/*.ts /app/b/", `copy${VT}b/*.ts\t\r${FF}/app//b/./`).replace("ENV BUN_OPTIONS=--no-install\n", "WORKDIR /tmp\n")}WORKDIR /srv\nCMD bun build a/late.ts\n`, IG, T, G, []],
+    ["another WORKDIR than /app and another --outdir, each with a dot and a hyphen, and the line to write under the one", DF.replaceAll("/app", "/srv/app-1.2").replace("--outdir=/tmp/r", "--outdir=/tmp/r-1.0"), IG, T, gains("a/e.ts", "../d/q.ts", "d/q.ts"), ["add a line `COPY d/q.ts /srv/app-1.2/d/` above the step "]],
+    ["an instruction still running on at the file's end is read", `${DF}ADD a/late.ts /app/a/ \\`, IG, T, G, ["line 13 is an ADD"]],
+    ["carriage returns before the line feeds, and a byte-order mark first, in both files", `${BOM}${DF.replaceAll("\n", "\r\n")}`, `${BOM}${IG.replaceAll("\n", "\r\n")}`, T, G, []],
+    ["two importers, both named", DF, IG, T, { ...gains("a/e.ts", "./new.ts", "a/new.ts"), "a/two.ts": ["./new.ts"] }, ["a/e.ts and a/two.ts import a/new.ts, which"]],
+    ["a file an import resolved to that the graph does not list", DF, IG, T, gains("a/e.ts", "./new.ts"), ["a/e.ts imports a/new.ts, which no COPY above the build step (line 10)"]],
+    ["a file in a folder no COPY takes, which a folder's rule keeps out", DF, IG, T, gains("a/e.ts", "../c/z.ts", "c/z.ts"), ["add a line `COPY c/z.ts /app/c/` above the step, and a `!c/z.ts` line to the root .dockerignore below its line 8 (`c`)"]],
+    ["a file copied below the step", DF, IG, T, gains("a/e.ts", "./late.ts", "a/late.ts"), ["move its COPY (line 12) above the step"]],
+    ["a file named in a comment alone", DF, IG, T, gains("a/e.ts", "./commented.ts", "a/commented.ts"), ["add a/commented.ts to the COPY on line 5"]],
+    ["an entry the graph does not hold", DF, IG, T, Object.fromEntries(Object.entries(G).filter(([file]) => file !== "a/two.ts")), ["the bundler's graph holds no a/two.ts, an entry of the build step (line 10)"]],
+    ["an entry no COPY names", DF.replace("     a/two.ts /app/a/", "     /app/a/"), IG, T, G, ["a/two.ts is an entry of the build step, which no COPY above the build step (line 10) brings into the image, so the step's bun build fails there: add a/two.ts to the COPY on line 5"]],
+    ["a wildcard takes its folder's files, and none of a folder below it", DF, IG, T, gains("a/one.ts", "../b/core/g.ts", "b/core/g.ts"), ["add b/core/g.ts to the COPY on line 9 "]],
+    ["a wildcard takes a name to its end and from its folder's start, and its dot is a dot: no b/x.tsx, no z/b/w.ts, no b/wxts", DF, IG, T, { ...gains("a/e.ts", "../b/x.tsx", "b/x.tsx"), "a/two.ts": ["../z/b/w.ts"], "z/b/w.ts": [], "b/y.ts": ["./wxts"], "b/wxts": [] }, ["add a line `COPY b/x.tsx /app/b/` above the step ", "add a line `COPY z/b/w.ts /app/z/b/` above the step ", "add a line `COPY b/wxts /app/b/` above the step "]],
+    ["a wildcard takes no file the ignore file keeps out", DF, IG, T, gains("b/x.ts", "./test-x.ts", "b/test-x.ts"), ["add a line `COPY b/test-x.ts /app/b/` above the step, and a `!b/test-x.ts` line to the root .dockerignore below its line 2 (`**/test-*.ts`)"]],
+    ["…and takes one a `**/` rule's name only ends like, and one its star finds nothing in: b/latest-x.ts is no test-*.ts, and b/.ts is a *.ts", DF, IG, T, { ...gains("b/x.ts", "./latest-x.ts", "b/latest-x.ts"), "b/y.ts": ["./.ts"], "b/.ts": [] }, []],
+    ["a wildcard below the step brings nothing into it", `${DF}COPY b/core/*.ts /app/b/core/\n`, IG, T, gains("a/one.ts", "../b/core/g.ts", "b/core/g.ts"), ["add b/core/g.ts to the COPY on line 9 "]],
+    ["a file whose folder only a COPY below the step names", `${DF}COPY d/p.ts /app/d/\n`, IG, T, gains("a/e.ts", "../d/q.ts", "d/q.ts"), ["add a line `COPY d/q.ts /app/d/` above the step "]],
+    ["a file git does not track, in a folder of named files", DF, IG, T, gains("a/e.ts", "./fresh.ts", "a/fresh.ts"), ["add a/fresh.ts to the COPY on line 5, and a `!a/fresh.ts` line to the root .dockerignore below its line 3 (`a/*.ts`), which keeps the file out of the build's context — and git does not track a/fresh.ts by that name: git add it (check 63"]],
+    ["…and in a wildcard's folder, where adding it to git is all there is to do", DF, IG, T, gains("b/x.ts", "./fresh.ts", "b/fresh.ts"), ["so the step's bun build fails there (unless the import is one the bundler lets fail, as in a `try`): git add b/fresh.ts, which git does not track: the COPY on line 8 takes it then (check 63"]],
+    ["a named file whose `!` line is gone: the COPY's problem, and the import's not said beside it", DF, IG.replace("!a/one.ts\n", ""), T, G, [keptOutSays(5, "a/one.ts", 3, "a/*.ts")]],
+    ["a `!` line above the rule that keeps its file out: the last rule to match decides, and the line is to be moved", DF, `!a/one.ts\n${IG.replace("!a/one.ts\n", "")}`, T, G, [keptOutSays(5, "a/one.ts", 4, "a/*.ts", "move its `!` line (line 1) below that one")]],
+    ["…and so it is at an import's problem, where the file has no COPY yet", DF, `!a/new.ts\n${IG}`, T, gains("a/e.ts", "./new.ts", "a/new.ts"), ["add a/new.ts to the COPY on line 5, and move its `!` line (line 1 of the root .dockerignore) below line 4 (`a/*.ts`), which keeps the file out of the build's context (check 63"]],
+    ["an indented `!` line, which Docker trims", DF, IG.replace("!a/one.ts\n", "  !a/one.ts\n"), T, G, []],
+    ["a COPY below the step is held to the ignore file too", DF, IG.replace("!a/late.ts\n", ""), T, G, [keptOutSays(12, "a/late.ts", 3, "a/*.ts")]],
+    ["a `**/` rule keeps out a file at the root", `${DF}COPY test-root.ts /app/\n`, IG, T, G, [keptOutSays(13, "test-root.ts", 2, "**/test-*.ts")]],
+    ["a name in a COPY in another case than git has it", `${DF}COPY a/Late.ts /app/a/\n`, IG, T, G, ["the COPY on line 13 names a/Late.ts, and git has the file as a/late.ts: the case of the letters differs"]],
+    ["…above the step, of a file the graph holds: said once, with no word to add the name", DF.replace("COPY a/e.ts a/one.ts", "COPY a/e.ts a/One.ts"), IG, T, G, ["the COPY on line 5 names a/One.ts, and git has the file as a/one.ts: "]],
+    ["…below the step, of a file the graph holds, which no COPY above it brings", DF.replace("COPY a/e.ts a/one.ts", "COPY a/e.ts").replace("COPY a/late.ts /app/a/", "COPY a/late.ts a/One.ts /app/a/"), IG, T, G, ["the COPY on line 12 names a/One.ts, and git has the file as a/one.ts: ", "a/e.ts imports a/one.ts, which no COPY above the build step (line 10)"]],
+    ["a name git does not track, under a rule that would keep it out: no tracked file, and no word of a `!` line", `${DF}COPY a/gone.ts /app/a/\n`, IG, T, G, ["the COPY on line 13 names a/gone.ts, which is no tracked file in the checkout: take the name off if the file was renamed or removed, and the line with it if it names no other, or git add it if it is new (check 63"]],
+    ["a rule for a folder under a folder keeps out what is under it", DF, `${IG}b/core\n`, T, G, [keptOutSays(9, "b/core/f.ts", 10, "b/core")]],
+    ["a named file git does not track", DF, IG, T.filter((f) => f !== "a/one.ts"), G, ["the COPY on line 5 names a/one.ts, which is no tracked file in the checkout: take the name off"]],
+    ["…one whose name only begins a folder's", `${DF}COPY b/cor /app/b/\n`, IG, T, G, ["the COPY on line 13 names b/cor, which is no tracked file in the checkout"]],
+    ["a rule matches from the root and to the path's end, and its characters are themselves: `one.ts`, `*.ts`, `a/on`, `a/on..ts`, `a/o+ne.ts`, `a/(one).ts`, `a/one.ts|zzz`, `a/on{1}e.ts` and `a/one.ts$` keep out no a/one.ts", DF, `${IG}one.ts\n*.ts\na/on\na/on..ts\na/o+ne.ts\na/(one).ts\na/one.ts|zzz\na/on{1}e.ts\na/one.ts$\n`, T, G, []],
+    ["a folder's rule keeps out what is under it, and an exception lets one file back", DF.replace("RUN bun build", "COPY c/z.ts /app/c/\nRUN bun build"), `${IG}!c/z.ts\n`, T, gains("a/e.ts", "../c/z.ts", "c/z.ts"), []],
+    ["…and the same without the exception", DF.replace("RUN bun build", "COPY c/z.ts /app/c/\nRUN bun build"), IG, T, gains("a/e.ts", "../c/z.ts", "c/z.ts"), [keptOutSays(10, "c/z.ts", 8, "c")]],
+    ["an exception as Docker cleans it: a space after the !, a ./ and a doubled slash", DF, IG.replace("!a/one.ts", "! ./a//one.ts"), T, G, []],
+    ["a package", DF, IG, T, gains("a/e.ts", "left-pad!"), ["a/e.ts imports the package left-pad, and the image installs none: unless Bun serves the name itself, its build step (line 10) fails to resolve it where anything uses it (unless the import is one the bundler lets fail, as in a `try`) — import a file by its relative path"]],
+    ["an import a tsconfig path resolves", DF, IG, T, gains("a/e.ts", "@b/x.ts=>b/x.ts"), ["a/e.ts imports b/x.ts as @b/x.ts, no relative path"]],
+    ["a file's name in full in another case, which the bundler finds on any disk", DF, IG, T, gains("a/e.ts", "./One.ts=>a/one.ts"), []],
+    ["…with its ending left off, which the bundler puts on the name as written, giving every importer that path: the two that wrote the name as git has it, in full and without its ending, are told of nothing", DF, IG, T, { ...renamed("a/one.ts", "a/One.ts"), "a/e.ts": ["./One=>a/One.ts", "../b/x.ts", "node:fs!", "bun!", "bun:wrap!"], "a/two.ts": ["./one.ts=>a/One.ts"], "b/x.ts": [...G["b/x.ts"], "../a/one=>a/One.ts"] }, ["a/e.ts imports ./One, and git has the file as a/one.ts: the case of the letters differs, which a Mac's disk forgives and the image's may not"]],
+    ["…the same where the bundler gives the file's own path, another importer having written it so first", DF, IG, T, { ...G, "a/e.ts": [...G["a/e.ts"], "./One=>a/one.ts"] }, ["a/e.ts imports ./One, and the file is a/one.ts: the case of the letters differs, and with its ending left off or changed the image's disk may not find the name"]],
+    ["a file with a capital in its name, imported by that name", DF, IG, T, gains("b/x.ts", "./Up.ts", "b/Up.ts"), []],
+    ["a folder imported with a slash at its end, by `./` and by `../`", DF, IG, T, { ...G, "a/e.ts": [...G["a/e.ts"], "../b/=>b/index.ts"], "b/x.ts": [...G["b/x.ts"], "./=>b/index.ts"], "b/core/f.ts": ["../=>b/index.ts"], "b/index.ts": [] }, []],
+    ["a folder written in another case, which the bundler gives back as written, with every file under it: told of once, where the import leaves the tracked files; and a file under it that no COPY takes said with the importer the bundler saw", DF, IG, T, { ...gains("a/e.ts", "../B/x.ts", "B/x.ts"), "B/x.ts": ["./y.ts", "../a/one.ts", "../a/new.ts"], "B/y.ts": [] }, ["a/e.ts imports ../B/x.ts, and git has the file as b/x.ts: the case of the letters differs, which a Mac's disk forgives and the image's may not — write the name as git has it (check 63", "B/x.ts imports a/new.ts, which no COPY above the build step (line 10)"]],
+    ["…and a file git has with a capital in its name, under a folder written in another case", DF, IG, T, gains("a/e.ts", "../B/Up.ts", "B/Up.ts"), ["a/e.ts imports ../B/Up.ts, and git has the file as b/Up.ts: "]],
+    ["a symbolic link, which the bundler reads through to the file it points at, under another name or its own in another folder", DF, IG, T, { ...G, "a/e.ts": [...G["a/e.ts"], "./link.ts=>b/x.ts", "./x.ts=>b/x.ts"] }, ["a/e.ts imports ./link.ts, and the bundler finds it at b/x.ts: a symbolic link leads there", "a/e.ts imports ./x.ts, and the bundler finds it at b/x.ts: "]],
+    ["…one whose name the file it points at begins with, written in full, without its ending, and with another", DF, IG, T, { ...G, "a/e.ts": [...G["a/e.ts"], "./on.ts=>a/one.ts", "./on=>a/one.ts", "./one.cfg=>a/one.ts", "./one.mjs=>a/one.ts", "./one.cjs=>a/one.ts", "./one.ts=>a/one.impl.ts", "./one=>a/one.impl.ts"], "a/one.impl.ts": [] }, ["a/e.ts imports ./on.ts, and the bundler finds it at a/one.ts: ", "a/e.ts imports ./on, and the bundler finds it at a/one.ts: ", "a/e.ts imports ./one.cfg, and the bundler finds it at a/one.ts: ", "a/e.ts imports ./one.mjs, and the bundler finds it at a/one.ts: ", "a/e.ts imports ./one.cjs, and the bundler finds it at a/one.ts: ", "a/e.ts imports ./one.ts, and the bundler finds it at a/one.impl.ts: ", "a/e.ts imports ./one, and the bundler finds it at a/one.impl.ts: ", "a/e.ts imports a/one.impl.ts, which no COPY above the build step (line 10)"]],
+    ["a name written with no ending, and each of the nine the bundler puts on", DF.replace("RUN bun build", "COPY d/n1.ts d/n2.tsx d/n3.mts d/n4.cts d/n5.js d/n6.jsx d/n7.mjs d/n8.cjs d/n9.json /app/d/\nRUN bun build"), IG, [...T, "d/n1.ts", "d/n2.tsx", "d/n3.mts", "d/n4.cts", "d/n5.js", "d/n6.jsx", "d/n7.mjs", "d/n8.cjs", "d/n9.json"], { ...G, "a/e.ts": [...G["a/e.ts"], "../d/n1=>d/n1.ts", "../d/n2=>d/n2.tsx", "../d/n3=>d/n3.mts", "../d/n4=>d/n4.cts", "../d/n5=>d/n5.js", "../d/n6=>d/n6.jsx", "../d/n7=>d/n7.mjs", "../d/n8=>d/n8.cjs", "../d/n9=>d/n9.json"], "d/n1.ts": [], "d/n2.tsx": [], "d/n3.mts": [], "d/n4.cts": [], "d/n5.js": [], "d/n6.jsx": [], "d/n7.mjs": [], "d/n8.cjs": [], "d/n9.json": [] }, []],
+    ["…a file with an ending the bundler puts on no name, a folder's index with one, an index with two endings, and endings the bundler does not change one for the other", DF.replace("RUN bun build", "COPY d/x.mts d/y.cts d/z.tsx d/cfg.toml d/index.toml d/index.impl.ts /app/d/\nRUN bun build"), IG, [...T, "d/cfg.toml", "d/index.toml", "d/index.impl.ts"], { ...G, "a/e.ts": [...G["a/e.ts"], "../d/cfg=>d/cfg.toml", "../d=>d/index.toml", "../d/=>d/index.impl.ts", "../d/y.js=>d/y.cts", "../d/z.ts=>d/z.tsx"], "d/cfg.toml": [], "d/index.toml": [], "d/index.impl.ts": [], "d/y.cts": [], "d/z.tsx": [] }, ["a/e.ts imports ../d/cfg, and the bundler finds it at d/cfg.toml: ", "a/e.ts imports ../d, and the bundler finds it at d/index.toml: ", "a/e.ts imports ../d/, and the bundler finds it at d/index.impl.ts: ", "a/e.ts imports ../d/y.js, and the bundler finds it at d/y.cts: ", "a/e.ts imports ../d/z.ts, and the bundler finds it at d/z.tsx: "]],
+    ["a folder found by its package.json's main, which no COPY brings", DF, IG, T, gains("a/e.ts", "../b/core=>b/core/f.ts"), ["a/e.ts imports ../b/core, and the bundler finds it at b/core/f.ts: a symbolic link leads there, or a folder's package.json"]],
+    ["…and a name written without its ending, or with one the bundler changes, which is no other case and no link", DF.replace("RUN bun build", "COPY d/x.mts d/y.cts d/z.tsx /app/d/\nRUN bun build"), IG, T, { ...G, "a/e.ts": [...G["a/e.ts"], "./two=>a/two.ts", "./two.js=>a/two.ts", "./two.jsx=>a/two.ts", "../d/x.mjs=>d/x.mts", "../d/x.js=>d/x.mts", "../d/x.jsx=>d/x.mts", "../d/y.cjs=>d/y.cts", "../d/z.js=>d/z.tsx", "../d/z.jsx=>d/z.tsx", "../b/y.test.js=>b/y.test.ts"], "d/x.mts": [], "d/y.cts": [], "d/z.tsx": [], "b/y.test.ts": [] }, []],
+    ["…a folder's index by another of the nine endings than `.ts`", DF.replace("RUN bun build", "COPY d/index.js /app/d/\nRUN bun build"), IG, [...T, "d/index.js"], { ...G, "a/e.ts": [...G["a/e.ts"], "../d=>d/index.js"], "d/index.js": [] }, []],
+    ["…and three endings the bundler changes for no such other, with a tenth ending it puts on no name", DF.replace("RUN bun build", "COPY d/x.mts d/y.cts d/z.tsx d/cfg.txt /app/d/\nRUN bun build"), IG, [...T, "d/cfg.txt"], { ...G, "a/e.ts": [...G["a/e.ts"], "../d/z.mjs=>d/z.tsx", "../d/x.cjs=>d/x.mts", "../d/y.jsx=>d/y.cts", "../d/cfg=>d/cfg.txt"], "d/z.tsx": [], "d/x.mts": [], "d/y.cts": [], "d/cfg.txt": [] }, ["a/e.ts imports ../d/z.mjs, and the bundler finds it at d/z.tsx: ", "a/e.ts imports ../d/x.cjs, and the bundler finds it at d/x.mts: ", "a/e.ts imports ../d/y.jsx, and the bundler finds it at d/y.cts: ", "a/e.ts imports ../d/cfg, and the bundler finds it at d/cfg.txt: "]],
+    ["the entries do not bundle in the checkout", DF, IG, T, ['a/e.ts:1: Could not resolve: "./gone.ts"'], ['its build step\'s entries do not bundle in the checkout, so they will not in the image: a/e.ts:1: Could not resolve: "./gone.ts"']],
+    ["…said after a COPY's own problem", DF, IG.replace("!a/late.ts\n", ""), T, ["x"], [keptOutSays(12, "a/late.ts", 3, "a/*.ts"), "do not bundle in the checkout"]],
+    ["an ignore file of the Dockerfile's own, which BuildKit reads in place of the root's", DF, IG, [...T, `${NAME}.dockerignore`], G, ["has an ignore file of its own, x/img.Dockerfile.dockerignore"]],
+    // The form read: a line outside it, each refused alone, and beside those the lines within it that pass or are told of for what they bring.
+    ["a COPY with a flag", `${DF}COPY --link a/late.ts /app/a/\n`, IG, T, G, ["line 13: a COPY with --link "]],
+    ["a COPY in the JSON form", `${DF}COPY ["a/late.ts", "/app/a/"]\n`, IG, T, G, ['line 13: a COPY with ["a/late.ts", ']],
+    ["a COPY with a quoted word", `${DF}COPY 'a/late.ts' /app/a/\n`, IG, T, G, ["line 13: a COPY with 'a/late.ts' "]],
+    ["a COPY with a variable", `${DF}COPY a/late.ts $DIR/\n`, IG, T, G, ["line 13: a COPY with $DIR/ "]],
+    ["a COPY from a here-document", `${DF}COPY <<EOF /app/x/\n`, IG, T, G, ["line 13 holds `<<`", "line 13: a COPY with <<EOF "]],
+    ["a RUN's here-document, plain, with a dash and a quote, and with a backslash, whose lines Docker reads as the RUN's own: a COPY among them is none", `${DF}RUN cat <<EOF\nx\nEOF\nRUN cat <<-'E'\nx\nE\nRUN cat <<\\E > /n\nCOPY a/late.ts /app/\nE\n`, IG, T, G, ["line 13 holds `<<`", "line 16 holds `<<`", "line 19 holds `<<`", "the COPY on line 20 puts a/late.ts into /app/, not /app/a/ "]],
+    ["…and any other `<<`, which is refused with them", `${DF}RUN echo $((1<<20))\n`, IG, T, G, ["line 13 holds `<<`"]],
+    ["an escape character of the file's own", `# escape=\`\n${DF}`, IG, T, G, ["has a `# escape=` line"]],
+    ["…in capitals with a blank before its =, after a byte-order mark", `${BOM}# ESCAPE =\`\n${DF}`, IG, T, G, ["has a `# escape=` line"]],
+    ["…indented, with no blank after its #, under another comment", `# syntax=docker/dockerfile:1\n  #escape=\`\n${DF}`, IG, T, G, ["has a `# escape=` line"]],
+    ["a SHELL", `${DF}SHELL ["/bin/sh", "-c"]\n`, IG, T, G, ["line 13 is a SHELL"]],
+    ["a no-break space between two names, which Docker parts no words at", `${DF}COPY a/late.ts${NBSP}a/new.ts /app/a/\n`, IG, T, G, ["line 13: a COPY with a/late.ts"]],
+    ["a COPY of the context's root by a slash", `${DF}COPY / /app/\n`, IG, T, G, ["the COPY on line 13 names the whole context: "]],
+    ["a COPY from above the context", `${DF}COPY ../a/late.ts /app/a/\n`, IG, T, G, ["line 13: the COPY source ../a/late.ts is outside the build's context"]],
+    ["…of the folder above it whole", `${DF}COPY .. /app/\n`, IG, T, G, ["line 13: the COPY source .. is outside the build's context"]],
+    ["a `<<` in an instruction for a later build", `${DF}ONBUILD RUN cat <<EOF\n`, IG, T, G, ["line 13 holds `<<`"]],
+    ["a wildcard that takes a folder beside files", DF.replace("COPY b/*.ts /app/b/", "COPY b/* /app/b/"), IG, T, G, ["the COPY on line 8 names b/*, whose `*` takes the folder b/core beside files"]],
+    ["a run-on line with no blank on either side of the break, which Docker joins into one word", DF.replace("a/one.ts \\\n  # a comment inside the instruction\n     a/two.ts", "a/one.ts\\\n  # a comment inside the instruction\na/two.ts"), IG, T, G, ["the COPY on line 5 puts a/one.tsa/two.ts into /app/a/, not /app/a/one.tsa/ "]],
+    ["a line ending in two backslashes, which runs on into nothing", `${DF}RUN echo x \\\\\nCOPY a/late.ts /app/\n`, IG, T, G, ["the COPY on line 14 puts a/late.ts into /app/, not /app/a/ "]],
+    ["a wildcard's COPY to another folder than the checkout's", DF.replace("COPY b/*.ts /app/b/", "COPY b/*.ts /app/"), IG, T, G, ["the COPY on line 8 puts b/*.ts into /app/, not /app/b/ "]],
+    ["a COPY with one word", `${DF}COPY /app/a/\n`, IG, T, G, ["line 13: a COPY with no source "]],
+    ["an ADD", `${DF}ADD a/late.ts /app/a/\n`, IG, T, G, ["line 13 is an ADD"]],
+    ["a second stage", `${DF}FROM y\n`, IG, T, G, ["has 2 FROM lines"]],
+    ["no stage", DF.replace("FROM x\n", "\n"), IG, T, G, ["has 0 FROM lines"]],
+    ["a COPY to a file's name", `${DF}COPY a/late.ts /app/a/late.ts\n`, IG, T, G, ["line 13: a COPY into /app/a/late.ts "]],
+    ["a COPY to a folder from the WORKDIR", `${DF}COPY a/late.ts ./a/\n`, IG, T, G, ["line 13: a COPY into ./a/ "]],
+    ["a COPY to another folder than the checkout's, above the step", DF.replace("//f.ts /app/b/core/", "//f.ts /app/b/"), IG, T, G, ["the COPY on line 9 puts b/core/f.ts into /app/b/, not /app/b/core/ "]],
+    ["…and below it", `${DF}COPY a/late.ts /app/\n`, IG, T, G, ["the COPY on line 13 puts a/late.ts into /app/, not /app/a/ "]],
+    ["a folder's COPY, to where Docker lays its files out as the checkout does", `${DF}COPY b/core /app/b/core/\n`, IG, T, G, ["the COPY on line 13 names b/core, a folder: a folder's COPY takes whatever the context holds of it"]],
+    ["…and to the folder above, where it does not", `${DF}COPY b/core /app/b/\n`, IG, T, G, ["the COPY on line 13 names b/core, a folder: "]],
+    ["a COPY of the whole context", `${DF}COPY . /app/\n`, IG, T, G, ["the COPY on line 13 names the whole context: "]],
+    ["a COPY source with a question mark", `${DF}COPY a/lat?.ts /app/a/\n`, IG, T, G, ["line 13: a COPY with a/lat?.ts "]],
+    ["a COPY source with a star in a folder's name", `${DF}COPY */late.ts /app/a/\n`, IG, T, G, ["line 13: the COPY source */late.ts "]],
+    ["…past the name's first letter", `${DF}COPY a*/late.ts /app/a/\n`, IG, T, G, ["line 13: the COPY source a*/late.ts "]],
+    ["no build step", DF.replace("bun build", "bun run"), IG, T, G, ["holds the words `bun build` 0 times in its RUN lines: one step"]],
+    ["the two words in a folder's name and a file's, and words that only begin or end as they do, which are no `bun build`", DF.replace("--outdir=/tmp/r", "--outdir=/tmp/bun/build").replace("rm -rf /tmp/r", "rm -rf /tmp/bun-build /tmp/bun.build /tmp/debun build bunx build bun builder BUN build"), IG, T, G, []],
+    ["…and after a mark no path holds a word apart by, each of sixteen, the step's own the seventeenth", DF.replace("rm -rf /tmp/r", "true \\bun build a =bun build b $bun build c :bun build d @bun build e +bun build f ~bun build g >bun build h <bun build i {bun build j [bun build k !bun build l )bun build m }bun build n &bun build o *bun build p"), IG, T, G, ["holds the words `bun build` 17 times in its RUN lines (line 10): one step"]],
+    ["…and after each of a shell's marks, each counted", DF.replace("rm -rf /tmp/r", "true|bun build x;bun build y&&(bun build z)&&`bun build w`"), IG, T, G, ["holds the words `bun build` 5 times in its RUN lines (line 10): one step"]],
+    ["…and in an echo, which is counted with the rest", `${DF}RUN echo "run bun build yourself"\n`, IG, T, G, ["holds the words `bun build` 2 times in its RUN lines (lines 10, 13): one step"]],
+    ["a tab between two of the step's entries, which the shell parts words at as Docker does", DF.replace("a/e.ts ./a/two.ts", "a/e.ts\t./a/two.ts"), IG, T, G, []],
+    ["a letter outside ASCII after the step's `&&`: its RUN is read in plain ASCII from end to end", DF.replace("rm -rf /tmp/r", `echo r${String.fromCharCode(0xe9)}solu`), IG, T, G, ["line 10: the build step's line holds a character outside plain ASCII"]],
+    ["a blank the shell parts no words at between two of the step's entries: a vertical tab", DF.replace("a/e.ts ./a/two.ts", `a/e.ts${VT}./a/two.ts`), IG, T, G, ["line 10: the build step's line holds a character outside plain ASCII, or a blank that is no space or tab — this check parts a line's words at Docker's blanks and the shell that runs the step at a space or a tab, so the step is read where the two agree: write its RUN in plain ASCII, a space or a tab between its words"]],
+    ["…a form feed", DF.replace("a/e.ts ./a/two.ts", `a/e.ts${FF}./a/two.ts`), IG, T, G, ["line 10: the build step's line holds a character"]],
+    ["…a carriage return", DF.replace("a/e.ts ./a/two.ts", "a/e.ts\r./a/two.ts"), IG, T, G, ["line 10: the build step's line holds a character"]],
+    ["several entries and no --outdir", DF.replace(" --outdir=/tmp/r", ""), IG, T, G, ["line 10: the build step has 2 entries and no `--outdir=<folder>`"]],
+    ["two build steps", `${DF}RUN bun build a/e.ts --target=bun\n`, IG, T, G, ["holds the words `bun build` 2 times in its RUN lines"]],
+    ["…in one RUN", DF.replace(" && rm -rf /tmp/r", " && bun build a/late.ts --target=bun"), IG, T, G, ["holds the words `bun build` 2 times in its RUN lines"]],
+    ["…the second by a path to bun", DF.replace(" && rm -rf /tmp/r", " && /usr/local/bin/bun build a/late.ts --target=bun"), IG, T, G, ["holds the words `bun build` 2 times in its RUN lines (line 10)"]],
+    ["…the second in a shell's quotes", DF.replace(" && rm -rf /tmp/r", " && sh -c 'bun build a/late.ts'"), IG, T, G, ["holds the words `bun build` 2 times in its RUN lines (line 10)"]],
+    ["…the second in the JSON form", `${DF}RUN ["bun", "build", "a/late.ts"]\n`, IG, T, G, ["holds the words `bun build` 2 times in its RUN lines (lines 10, 13): one step"]],
+    ["the one step in the JSON form", DF.replace("RUN bun build a/e.ts ./a/two.ts --target=bun --outdir=/tmp/r \\\n && rm -rf /tmp/r", 'RUN ["bun", "build", "a/e.ts", "--target=bun"]'), IG, T, G, ["line 10 does not begin `bun build`"]],
+    ["a step that does not begin its RUN", DF.replace("RUN bun build", "RUN cd a && bun build"), IG, T, G, ["line 10 does not begin `bun build`"]],
+    ["…that follows another bun command", DF.replace("RUN bun build", "RUN bun run x && bun build"), IG, T, G, ["line 10 does not begin `bun build`"]],
+    ["…that runs bun by a path", DF.replace("RUN bun build", "RUN /usr/local/bin/bun build"), IG, T, G, ["line 10 does not begin `bun build`"]],
+    ["an entry by wildcard", DF.replace(STEP, "./*.ts --target=bun"), IG, T, G, ["line 10: the build step's entry ./*.ts is no plain path"]],
+    ["an entry by a variable", DF.replace(STEP, "$ENTRY --target=bun"), IG, T, G, ["line 10: the build step's entry $ENTRY is no plain path"]],
+    ["an entry from the root", DF.replace(STEP, "/app/a/e.ts --target=bun"), IG, T, G, ["line 10: the build step's entry /app/a/e.ts is no plain path"]],
+    ["an entry written without its ending, which the bundler puts on", DF.replace(STEP, "a/e ./a/two.ts --target=bun --outdir=/tmp/r"), IG, T, G, ["the build step (line 10) names the entry a/e, and the bundler finds a/e.ts: write the file's name as git has it, in full"]],
+    ["an entry written in another case than its file's, which a Mac's bundler finds by the file's own (Linux's does not find it, and says so)", DF.replace(STEP, "a/E.ts ./a/two.ts --target=bun --outdir=/tmp/r"), IG, T, G, ["the build step (line 10) names the entry a/E.ts, and the bundler finds a/e.ts: write the file's name as git has it, in full"]],
+    ["…in another case and without its ending, which comes back as written with one put on", DF.replace(STEP, "a/E ./a/two.ts --target=bun --outdir=/tmp/r"), IG, T, renamed("a/e.ts", "a/E.ts"), ["the build step (line 10) names the entry a/E, and the bundler finds a/e.ts: write the file's name as git has it, in full"]],
+    ["…with its folder in another case, which comes back as written, the files it imports with it", DF.replace(STEP, "A/e.ts ./a/two.ts --target=bun --outdir=/tmp/r"), IG, T, { "A/e.ts": G["a/e.ts"], "A/one.ts": ["../b/core/f.ts"], "a/two.ts": [], "b/x.ts": G["b/x.ts"], "b/y.ts": [], "b/core/f.ts": [] }, ["the build step (line 10) names the entry A/e.ts, and git has the file as a/e.ts: the case of the letters differs"]],
+    ["…with its folder and its own name both in another case, which comes back with the folder as written and the name the file's: told of once", DF.replace(STEP, "A/E.ts ./a/two.ts --target=bun --outdir=/tmp/r"), IG, T, { "A/e.ts": G["a/e.ts"], "A/one.ts": ["../b/core/f.ts"], "a/two.ts": [], "b/x.ts": G["b/x.ts"], "b/y.ts": [], "b/core/f.ts": [] }, ["the build step (line 10) names the entry A/E.ts, and git has the file as a/e.ts: the case of the letters differs"]],
+    ["an entry with a `..` past its start", DF.replace(STEP, "a/../../x.ts --target=bun"), IG, T, G, ["line 10: the build step's entry a/../../x.ts is no plain path"]],
+    ["a new entry not yet added to git: its own problem, once", DF.replace(STEP, "a/e.ts a/fresh.ts --target=bun --outdir=/tmp/r"), IG, T, { ...G, "a/fresh.ts": [] }, ["a/fresh.ts is an entry of the build step, which no COPY above the build step (line 10) brings into the image, so the step's bun build fails there: add a/fresh.ts to the COPY on line 5, and a `!a/fresh.ts` line to the root .dockerignore below its line 3 (`a/*.ts`), which keeps the file out of the build's context — and git does not track a/fresh.ts by that name: git add it (check 63"]],
+    ["an entry above the WORKDIR", DF.replace(STEP, "../a/e.ts --target=bun"), IG, T, G, ["line 10: the build step's entry ../a/e.ts is no plain path"]],
+    ["a flag before the entries, which are then no entries", DF.replace(STEP, "--target=bun a/e.ts"), IG, T, G, ["line 10 names no entry between `bun build` and its first flag", "line 10: the build step's a/e.ts — after its entries"]],
+    ["an entry after a flag", DF.replace(STEP, "a/e.ts --target=bun ./a/two.ts --outdir=/tmp/r"), IG, T, G, ["line 10: the build step's ./a/two.ts — after its entries"]],
+    ["another target", DF.replace("--target=bun", "--target=node"), IG, T, G, ["line 10: the build step's --target=node — after its entries", "line 10: the build step has no `--target=bun`"]],
+    ["no target, the entries running to the step's end", DF.replace(" --target=bun --outdir=/tmp/r", ""), IG, T, G, ["line 10: the build step has no `--target=bun`", "line 10: the build step has 2 entries and no `--outdir=<folder>`"]],
+    ["a flag that changes what the step resolves", DF.replace("--outdir=/tmp/r", "--outdir=/tmp/r --packages=external"), IG, T, G, ["line 10: the build step's --packages=external — after its entries"]],
+    ["an `&&` with no blank after it", DF.replace(" \\\n && rm -rf /tmp/r", " &&rm -rf /tmp/r"), IG, T, G, ["the build step's &&rm ", "the build step's -rf ", "the build step's /tmp/r "]],
+    ["an --outdir by a variable", DF.replace("--outdir=/tmp/r", "--outdir=$OUT"), IG, T, G, ["line 10: the build step's --outdir=$OUT — after its entries"]],
+    ["a flag of one dash, and an --outdir with its folder a word of its own", DF.replace(STEP, "a/e.ts -e ./a/two.ts --target=bun --outdir /tmp/r"), IG, T, G, ["the build step's -e ", "the build step's ./a/two.ts ", "the build step's --outdir ", "the build step's /tmp/r "]],
+    ["NODE_ENV set above the step by an ENV, in small letters, and BUN_ENV by an ARG", DF.replace("ENV BUN_OPTIONS=--no-install\n", "env BUN_OPTIONS=--no-install NODE_ENV=production\n").replace("WORKDIR /app\n", "WORKDIR /app\narg BUN_ENV\n"), IG, T, G, ["line 2 sets NODE_ENV above the build step", "line 4 sets BUN_ENV above the build step"]],
+    ["…by an ENV in the old form, the name and then its value", DF.replace("ENV BUN_OPTIONS=--no-install\n", "ENV NODE_ENV production\n"), IG, T, G, ["line 2 sets NODE_ENV above the build step"]],
+    ["an ENV above the step with a quote, a backslash or a variable in a name, any of which could spell the name", DF.replace("ENV BUN_OPTIONS=--no-install\n", 'ENV NODE_"ENV"=production\n').replace("WORKDIR /app\n", "WORKDIR /app\nENV NODE\\_ENV=production\nARG P=NODE_\nENV ${P}ENV=production\n"), IG, T, G, ["line 2: an ENV above the build step is read where each name it sets is plain", "line 4: an ENV above the build step is read where each name", "line 6: an ENV above the build step is read where each name"]],
+    ["…in its old form too, and in an ARG", DF.replace("ENV BUN_OPTIONS=--no-install\n", 'ENV "NODE_ENV" production\n').replace("WORKDIR /app\n", "WORKDIR /app\nENV $N production\nARG REVISION $N\n"), IG, T, G, ["line 2: an ENV above the build step is read where each name", "line 4: an ENV above the build step is read where each name", "line 5: an ARG above the build step is read where each name"]],
+    ["…or with a word that is no `NAME=value` after one that is", DF.replace("ENV BUN_OPTIONS=--no-install\n", "ENV A=1 NODE_ENV\n"), IG, T, G, ["line 2: an ENV above the build step is read where each name it sets is plain"]],
+    ["an ENV or an ARG whose second pair a no-break space parts off, which Docker reads as a blank", DF.replace("ENV BUN_OPTIONS=--no-install\n", `ENV TZ=UTC${NBSP}NODE_ENV=production\n`).replace("WORKDIR /app\n", `WORKDIR /app\nARG REVISION=1${NBSP}BUN_ENV=production\n`), IG, T, G, ["line 2: an ENV above the build step is read where each name", "line 4: an ARG above the build step is read where each name"]],
+    ["…or an em space parts off, a value holds a letter outside ASCII, a vertical tab stands between two pairs, or the line sets nothing", DF.replace("ENV BUN_OPTIONS=--no-install\n", `ENV TZ=UTC${String.fromCharCode(0x2003)}NODE_ENV=production\n`).replace("WORKDIR /app\n", `WORKDIR /app\nENV CITY=Z${String.fromCharCode(0xfc)}rich\nENV TZ=UTC${VT}A=1\nENV\n`), IG, T, G, ["line 2: an ENV above the build step is read where each name", "line 4: an ENV above the build step is read where each name", "line 5: an ENV above the build step is read where each name", "line 6: an ENV above the build step is read where each name"]],
+    ["a quoted value with a blank in it, and what to do", DF.replace("ENV BUN_OPTIONS=--no-install\n", 'ENV TITLE="import runner"\n'), IG, T, G, ["line 2: an ENV above the build step is read where each name it sets is plain, with no quote, backslash or variable in it, no `NAME=value` word holds a blank, in quotes or out, and no character is outside plain ASCII — one may set NODE_ENV or BUN_ENV, by which the bundler folds a test of either, in a spelling this check would not know: write the line so, or below the step if the step does not need it — check 63 reads"]],
+    ["a tab between an ENV's words, and a name in small letters, which is another name", DF.replace("ENV BUN_OPTIONS=--no-install\n", "ENV\tTZ=UTC\tA=1\nENV node_env=production bun_env=production\n"), IG, T, G, []],
+    ["an ARG's word that begins as a plain name and is none", DF.replace("ENV BUN_OPTIONS=--no-install\n", 'ARG NODE_"ENV"=production\n'), IG, T, G, ["line 2: an ARG above the build step is read where each name"]],
+    ["an ARG's second word, which is a name of its own, with a default and with none", DF.replace("ENV BUN_OPTIONS=--no-install\n", "ARG REVISION NODE_ENV=production\n").replace("WORKDIR /app\n", "WORKDIR /app\nARG REVISION BUN_ENV\n"), IG, T, G, ["line 2 sets NODE_ENV above the build step", "line 4 sets BUN_ENV above the build step"]],
+    ["an ENV's values, which may hold anything but a blank: a variable, a quote, an `=`, an `@`, a `~`; and an old form's value of several words", DF.replace("ENV BUN_OPTIONS=--no-install\n", 'ENV PATH=/app/bin:$PATH NODE_OPTIONS=--max-old-space-size=4096 M=ops@example.com C=~/.cache Q="x" E=\n').replace("WORKDIR /app\n", "WORKDIR /app\nENV GREETING hello NODE_ENV=production world\nARG A B=NODE_ENV C=\n"), IG, T, G, []],
+    ["…and below it, in an instruction that sets nothing, or within another name, which are no matter", `${DF.replace("ENV BUN_OPTIONS=--no-install\n", "LABEL note=NODE_ENV\nENV MY_NODE_ENV=1 NODE_ENVX=2\n")}ENV NODE_ENV=production\n`, IG, T, G, []],
+    ["no WORKDIR above the step", DF.replace("WORKDIR /app\n", "\n"), IG, T, G, [NO_WORKDIR]],
+    ["a WORKDIR from the folder before it", DF.replace("WORKDIR /app\n", "WORKDIR app\n"), IG, T, G, [NO_WORKDIR]],
+    ["a WORKDIR of two words", DF.replace("WORKDIR /app\n", "WORKDIR /app x\n"), IG, T, G, [NO_WORKDIR]],
+    ["a WORKDIR of the root itself, and the image laid out under it", DF.replace("WORKDIR /app\n", "WORKDIR /\n").replaceAll(" /app/", " /"), IG, T, G, []],
+    ["a WORKDIR with a variable", DF.replace("WORKDIR /app\n", "WORKDIR /app/$X\n"), IG, T, G, [NO_WORKDIR]],
+    ["an ignore rule with a question mark", DF, `${IG}a/on?.ts\n`, T, G, ["line 10 (`a/on?.ts`) is no rule in the form read"]],
+    ["…with a bracket that opens", DF, `${IG}a/[one.ts\n`, T, G, ["line 10 (`a/[one.ts`)"]],
+    ["…with one that closes", DF, `${IG}a/o]ne.ts\n`, T, G, ["line 10 (`a/o]ne.ts`)"]],
+    ["…with a caret", DF, `${IG}a/^one.ts\n`, T, G, ["line 10 (`a/^one.ts`)"]],
+    ["…an indented # line, which Docker takes for a rule", DF, `${IG}  # a/one.ts\n`, T, G, ["line 10 (`# a/one.ts`)"]],
+    ["…with a `**` past its start", DF, `${IG}a/**/one.ts\n`, T, G, ["line 10 (`a/**/one.ts`)"]],
+    ["…with a `**` at its end", DF, `${IG}a/**\n`, T, G, ["line 10 (`a/**`)"]],
+    ["…with a backslash, in an exception", DF, `${IG}!a\\one.ts\n`, T, G, ["line 10 (`!a\\one.ts`)"]],
+    ["a WORKDIR moved and the COPY lines left: one problem for each line's files of one folder, not one for each file", DF.replace("WORKDIR /app\n", "WORKDIR /srv\n"), IG, T, G, ["the COPY on line 5 puts a/e.ts and 2 more into /app/a/, not /srv/a/ ", "the COPY on line 8 puts b/*.ts into /app/b/, not /srv/b/ ", "the COPY on line 9 puts b/core/f.ts into /app/b/core/, not /srv/b/core/ ", "the COPY on line 12 puts a/late.ts into /app/a/, not /srv/a/ "]],
+    ["…and a line with files of two folders, one of them rightly put: the other is told of", `${DF}COPY a/late.ts b/x.ts /app/a/\n`, IG, T, G, ["the COPY on line 13 puts b/x.ts into /app/a/, not /app/b/ "]],
+    ["…a folder before a mislaid file of its own folder on one line, and a wildcard that takes a folder before one: the file is told of beside each, and counts no other", `${DF}COPY a/sub a/late.ts /app/x/\nCOPY b/* b/x.ts /app/y/\n`, IG, [...T, "a/sub/s.ts"], G, ["the COPY on line 13 names a/sub, a folder", "the COPY on line 13 puts a/late.ts into /app/x/, not /app/a/ ", "the COPY on line 14 names b/*, whose `*` takes the folder b/core", "the COPY on line 14 puts b/x.ts into /app/y/, not /app/b/ "]],
+    ["…and the folder after the file: the file is told of first, with no more counted", `${DF}COPY a/late.ts a/sub /app/x/\n`, IG, [...T, "a/sub/s.ts"], G, ["the COPY on line 13 puts a/late.ts into /app/x/, not /app/a/ ", "the COPY on line 13 names a/sub, a folder"]],
+    ["…and a line with mislaid files of two folders: each folder's is told of", `${DF}COPY a/late.ts b/x.ts b/y.ts /app/z/\n`, IG, T, G, ["the COPY on line 13 puts a/late.ts into /app/z/, not /app/a/ ", "the COPY on line 13 puts b/x.ts and 1 more into /app/z/, not /app/b/ "]],
+    ["a WORKDIR of the root: a file at the context's root belongs in `/`, written with one slash", `${DF.replace("WORKDIR /app\n", "WORKDIR /\n").replaceAll("/app/", "/")}COPY index.ts /x/\n`, IG, [...T, "index.ts"], G, ["the COPY on line 13 puts index.ts into /x/, not / — the image is read as laid out like the checkout under / "]],
+    ["…and the line to write for one", DF.replace("WORKDIR /app\n", "WORKDIR /\n").replaceAll("/app/", "/"), IG, [...T, "index.ts"], { ...G, "a/e.ts": [...G["a/e.ts"], "../index.ts"], "index.ts": [] }, ["add a line `COPY index.ts /` above the step "]],
+    ["two lines not in the form read and a COPY to another folder, each said, and nothing judged beside them", `${DF}ADD a/late.ts /app/a/\nCOPY a/late.ts /app/\n`, `${IG}a/on?.ts\n`, T, gains("a/e.ts", "./new.ts", "a/new.ts"), ["line 13 is an ADD", "line 10 (`a/on?.ts`)", "the COPY on line 14 puts a/late.ts into /app/, not /app/a/ "]],
+  ];
+  const wrong = cases.map(([why, dockerfile, ignore, tracked, graph, says]) => ({ why, says, got: imageCopyProblems(NAME, imageBuildRead(dockerfile), ignoreRules(ignore), new Set(tracked), Array.isArray(graph) ? graph : graphOf(graph)).map(([, said]) => said) }))
+    .filter((c) => c.got.length !== c.says.length || c.says.some((s, i) => !c.got[i].includes(s)) || c.got.some((g) => !g.endsWith(CHECK_63)));
+  if (wrong.length) fail(SELF, `check 63 no longer reads its probe as written: ${JSON.stringify(wrong)} — each case's why says what it holds (SMD-5062)`);
+  // Where each problem is filed: the ignore file's own lines under the ignore file, the rest under the Dockerfile.
+  const filedAt = [imageCopyProblems(NAME, imageBuildRead(`${DF}ADD a/late.ts /app/a/\n`), ignoreRules(`${IG}a/on?.ts\n`), new Set(T), graphOf(G)), imageCopyProblems(NAME, imageBuildRead(DF), ignoreRules(IG), new Set(T), graphOf(gains("a/e.ts", "./new.ts")))].map((found) => found.map(([where]) => where));
+  if (JSON.stringify(filedAt) !== JSON.stringify([[NAME, IGNORE_FILE], [NAME]])) fail(SELF, `check 63 no longer files an ignore rule it does not read under ${IGNORE_FILE}, and every other problem under the Dockerfile (filed ${JSON.stringify(filedAt)}) (SMD-5062)`);
+  // The lines a pass rests on, counted on the probe: three names, the wildcard for two files and a name under it, and four `!` lines, the fourth of a file a COPY below the step names; then with a name the wildcard takes too and a `!` line for a file no rule keeps out, which are not rested on; then with a COPY below the step that every reading refuses, so that no file is named and each line is told of.
+  const rests = (dockerfile: string, ignore: string) => JSON.stringify(imageLinesHeld(NAME, imageBuildRead(dockerfile), ignoreRules(ignore), new Set(T), graphOf(G)));
+  const rested = [rests(DF, IG), rests(DF.replace("RUN bun build", "COPY b/x.ts /app/b/\nRUN bun build"), `${IG}!b/y.ts\n`), rests(`${DF}COPY a/e.ts /app/\n`, IG)];
+  const untold = ["a/e.ts", "a/one.ts", "a/two.ts"].flatMap((f) => [`${f}, without the COPY on line 5`, `${f}, without its \`!\` line`]).concat("b/x.ts, without the COPY on line 8", "b/y.ts, without the COPY on line 8", "b/core/f.ts, without the COPY on line 9", "a/late.ts, without its `!` line");
+  if (JSON.stringify(rested) !== JSON.stringify(['{"copies":6,"lets":4,"unheld":[]}', '{"copies":5,"lets":4,"unheld":[]}', JSON.stringify({ copies: 6, lets: 4, unheld: untold })])) fail(SELF, `check 63 no longer takes away the lines its probe's pass rests on, and those alone, or no longer tells of one whose file the problems do not name: the COPY behind each of six files and 4 \`!\` lines, one of them a file's that a COPY below the step names; five and 4 with a name the wildcard takes too and a \`!\` line for a file no rule keeps out; and each of the ten told of where a refused COPY is all the problems say (took ${rested.join(" and ")}) (SMD-5062)`);
+  // The bundler's reading, on a tree of its own: what it asks a file for and what it does not, files it lists only once given back as entries, and its words for a file that is missing.
+  const dir = mkdtempSync(join(tmpdir(), "ob1-check63-"));
+  const linked = `${dir}-linked`;
+  try {
+    mkdirSync(join(dir, "a"));
+    mkdirSync(join(dir, "b"));
+    writeFileSync(join(dir, "a/e.ts"), 'import type { T } from "./type-only.ts";\nimport { unused } from "./unused.ts";\nimport { OnlyAType } from "./as-type.ts";\nimport { used } from "../b/used.ts";\nimport "./side.ts";\nexport { re } from "./re.ts";\nimport lp from "left-pad";\nimport { readFileSync } from "node:fs";\nconst d = await import("./dyn.ts");\ntry { await import("./tried.ts"); } catch {}\nif (process.env.NODE_ENV !== "production") require("./dev.ts");\nif (process.env.NODE_ENV === "development") require("./dev-is.ts");\nif (!process.browser) require("./no-browser.ts");\nif (process.env.BUN_ENV !== "production") require("./dev-bun.ts");\nif (process.env.BUN_ENV === "development") require("./dev-bun-is.ts");\nexport const where = require.resolve("./side.ts");\nconst x: T | OnlyAType = used;\nconsole.log(x, d, lp, readFileSync);\n');
+    writeFileSync(join(dir, "a/gone.ts"), 'import "./side.ts";\nimport "./not-there.ts";\n');
+    for (const f of ["b/used.ts", "a/re.ts", "a/dyn.ts"]) writeFileSync(join(dir, f), "export const used = 1, re = 2, d = 3;\n");
+    for (const f of ["a/side.ts", "a/dev.ts", "a/dev-is.ts", "a/dev-bun.ts", "a/dev-bun-is.ts", "a/no-browser.ts"]) writeFileSync(join(dir, f), "console.log(1);\n");
+    // The tree is read through a link to it, as a Mac's temporary folder is and a Linux one is not: the bundler names files by the folder itself.
+    symlinkSync(dir, linked);
+    const graph = await bundleGraph(linked, ["a/e.ts"]);
+    const got = Array.isArray(graph) ? graph : [...graph].map(([file, imports]) => `${file}: ${imports.map((i) => (i.path === null ? `${i.said}!` : `${i.said}=${i.path}`)).join(" ")}`).sort();
+    const want = ["a/dev-bun-is.ts: ", "a/dev-bun.ts: ", "a/dev-is.ts: ", "a/dev.ts: ", "a/dyn.ts: ", "a/e.ts: ./unused.ts! ./as-type.ts! ../b/used.ts=b/used.ts ./side.ts=a/side.ts ./re.ts=a/re.ts left-pad! node:fs! ./dyn.ts=a/dyn.ts ./tried.ts! ./dev.ts=a/dev.ts ./dev-is.ts=a/dev-is.ts ./no-browser.ts=a/no-browser.ts ./dev-bun.ts=a/dev-bun.ts ./dev-bun-is.ts=a/dev-bun-is.ts ./side.ts=a/side.ts bun:wrap!", "a/no-browser.ts: ", "a/re.ts: ", "a/side.ts: ", "b/used.ts: "];
+    if (JSON.stringify(got) !== JSON.stringify(want)) fail(SELF, `check 63's bundler no longer reads its probe tree as measured on Bun 1.4.3 — ten files, each from the root though the root is given by a link to it; an unused import, one only a type uses and one in a try left external; an import written with \`type\` not listed; a/dev.ts, a/dev-is.ts, a/dev-bun.ts and a/dev-bun-is.ts whatever NODE_ENV and BUN_ENV this ran with, and a/no-browser.ts for Bun's target (read ${JSON.stringify(got)}) (SMD-5062)`);
+    // A package.json that says its files have no effects, which the image has not: the bundler lists the entry alone, and each file under it only once given back.
+    mkdirSync(join(dir, "p"));
+    writeFileSync(join(dir, "p/package.json"), '{ "name": "p", "type": "module", "sideEffects": false }\n');
+    writeFileSync(join(dir, "p/e.ts"), 'import "./mid.ts";\nconsole.log(1);\n');
+    writeFileSync(join(dir, "p/mid.ts"), 'import "./leaf.ts";\nconsole.log(2);\n');
+    writeFileSync(join(dir, "p/leaf.ts"), "console.log(3);\n");
+    const quiet = await bundleGraph(join(dir, "p"), ["e.ts"]);
+    const listed = Array.isArray(quiet) ? quiet : [...quiet].map(([file, imports]) => `${file}: ${imports.map((i) => `${i.said}=${i.path}`).join(" ")}`).sort();
+    if (JSON.stringify(listed) !== JSON.stringify(["e.ts: ./mid.ts=mid.ts", "leaf.ts: ", "mid.ts: ./leaf.ts=leaf.ts"])) fail(SELF, `check 63's bundler no longer lists, under a package.json that says \`sideEffects: false\`, each file an import resolved to with its own imports (read ${JSON.stringify(listed)}) (SMD-5062)`);
+    const gone = await bundleGraph(linked, ["a/gone.ts"]);
+    if (!Array.isArray(gone) || gone.length !== 1 || !/^a\/gone\.ts:2: Could not resolve: "\.\/not-there\.ts"/.test(gone[0])) fail(SELF, `check 63's bundler no longer says which import it could not resolve, and where (said ${JSON.stringify(gone)}) (SMD-5062)`);
+    const nowhere = await bundleGraph(linked, ["nowhere/x.ts"]);
+    if (!Array.isArray(nowhere) || nowhere.length !== 1 || !nowhere[0].includes("nowhere") || nowhere[0].includes(dir)) fail(SELF, `check 63's bundler no longer gives its words, without the checkout's own path, for entries whose one folder is not there, which it throws for (said ${JSON.stringify(nowhere)}) (SMD-5062)`);
+    const none = await bundleGraph(linked, ["a/none.ts"]);
+    if (JSON.stringify(none) !== JSON.stringify(['ModuleNotFound resolving "a/none.ts" (entry point)'])) fail(SELF, `check 63's bundler no longer names an entry that is not there by its path from the root (said ${JSON.stringify(none)}) (SMD-5062)`);
+  } finally {
+    rmSync(linked, { force: true });
+    rmSync(dir, { recursive: true, force: true });
+  }
+  if (!existsSync(join(ROOT, RUNNER_DOCKERFILE)) || !existsSync(join(ROOT, IGNORE_FILE))) { fail(RUNNER_DOCKERFILE, `is missing, or the root ${IGNORE_FILE} is: check 63 holds the one's copy list to its build step's imports, by the other's rules (SMD-5062)`); return; }
+  // The files a build's context holds: those git tracks that are files in the checkout. One deleted or renamed and not yet staged is in git's index still, and in no build. A path that cannot be read, as one under a folder since made a file, is no file.
+  const isFileHere = (rel: string): boolean => { try { return statSync(join(ROOT, rel)).isFile(); } catch { return false; } };
+  const tracked = new Set(execFileSync("git", ["ls-files", "-z"], { cwd: ROOT, encoding: "utf8", maxBuffer: Infinity }).split("\0").filter((rel) => rel && isFileHere(rel)));
+  const read = imageBuildRead(readFileSync(join(ROOT, RUNNER_DOCKERFILE), "utf8"));
+  const rules = ignoreRules(readFileSync(join(ROOT, IGNORE_FILE), "utf8"));
+  // With no entry read there is no graph to ask for, and the reading's own problem is said in its place.
+  const graph = read.entries.length ? await bundleGraph(ROOT, read.entries) : [];
+  const problems = imageCopyProblems(RUNNER_DOCKERFILE, read, rules, tracked, graph);
+  for (const [where, said] of problems) fail(where, said);
+  // A graph that is the bundler's words is a problem above already: asking again here only tells the compiler that what is left is a graph.
+  if (problems.length || Array.isArray(graph)) return;
+  // The tree's own lines, held: each line the pass rests on is taken away in turn, and the problems must then name its file. Where they do not, the reading is broken, not the tree clean.
+  const held = imageLinesHeld(RUNNER_DOCKERFILE, read, rules, tracked, graph);
+  if (held.unheld.length) fail(SELF, `check 63 passes the tree and does not name a file with the line it rests on taken away: ${held.unheld.join("; ")} — the reading is broken, not the tree clean (SMD-5062)`);
+}
+await checkRunnerImage();
+
+// ── 64: a migration after 166 carries a function's grants through the helpers (SMD-4742) ──
+//
+// A migration that changes a function's argument list drops the old form and
+// creates the new one, which starts with the default grants. 18 files from
+// 020 to 148 kept an operator's grants by hand, each pasting the last: a CASE
+// ladder over the old signatures read them into an `ob1.acl_<fn>` setting,
+// and a DO block ran aclexplode over that text cast back to aclitem[]. A
+// signature mistyped in a ladder lost the grants with no error. Migration
+// 166's ob1_capture_function_acl raises on that, and ob1_replay_function_acl
+// is the DO block. So a migration numbered after 166, outside its `--`
+// comments and outside a redefinition of either helper:
+//   1. names no aclitem. A hand-written replay casts the captured text back
+//      to aclitem[], however it is spelt. An aclexplode over a catalog's own
+//      column, as the table-grant mirrors in 132 to 160 run, names none;
+//   2. sets an `ob1.acl_` setting only from a value that calls
+//      ob1_capture_function_acl. A setting set from anything else is the
+//      ladder's mark;
+//   3. passes the capture its own number, written as digits. The replay
+//      records the form it is called on under that number, and an
+//      earlier file's capture reads it to tell a re-apply from a mistyped
+//      list, so a number left behind by a renumber misleads it. A statement
+//      that names the function (CREATE, DROP [IF EXISTS], COMMENT ON, GRANT
+//      or REVOKE … FUNCTION) is no call;
+//   4. replays a capture only as read back from an `ob1.acl_` setting that a
+//      capture earlier in the same file set. A setting another file's capture
+//      left in the session would carry that file's grants and record the
+//      form under its number, and a capture written into the replay's call
+//      runs after the CREATE;
+//   5. captures a function before it drops or creates it: after either, the
+//      old form is gone or the new one stands, and the capture carries
+//      nothing. The rule reads by name, not by overload, so DDL of another
+//      form of the name before the capture is reported too: a file captures
+//      at its top.
+// The files through 166 are hashed and stay as written; 166 is the helpers'
+// own.
+const ACL_HELPERS_AT = 166;
+type AclRule = "replay" | "ladder" | "number" | "orphan" | "order";
+/** Each migration numbered after `after` (ACL_HELPERS_AT unless a self-check asks) and each rule it breaks, with the line. */
+function handAclProblems(files: { name: string; text: string }[], after = ACL_HELPERS_AT): [string, number, AclRule][] {
+  const out: [string, number, AclRule][] = [];
+  for (const { name, text } of files) {
+    const num = /^(\d+)_/.exec(name);
+    if (!num || Number(num[1]) <= after) continue;
+    // Each line with its `--` comment cut, so offsets still map to lines.
+    const code = text.split("\n").map((l) => l.replace(/--.*$/, "")).join("\n");
+    const lineAt = (i: number) => code.slice(0, i).split("\n").length;
+    // A later file that redefines a helper is the helpers' own: from its CREATE to its body's closing tag, nothing is read.
+    const own: [number, number][] = [];
+    for (const m of code.matchAll(/\bCREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+(?:public\.)?ob1_(?:capture|replay)_function_acl\s*\(/gi)) {
+      const open = /\$([A-Za-z_]*)\$/.exec(code.slice(m.index ?? 0));
+      if (!open) continue;
+      const bodyAt = (m.index ?? 0) + open.index + open[0].length;
+      const close = code.indexOf(open[0], bodyAt);
+      own.push([m.index ?? 0, close < 0 ? code.length : close + open[0].length]);
+    }
+    const mine = (i: number) => own.some(([a, b]) => i >= a && i < b);
+    for (const m of code.matchAll(/\baclitem\b/gi)) if (!mine(m.index ?? 0)) out.push([name, lineAt(m.index ?? 0), "replay"]);
+    for (const m of code.matchAll(/\bset_config\s*\(\s*'ob1\.acl_[^']*'\s*,/gi)) {
+      const from = (m.index ?? 0) + m[0].length;
+      const end = code.indexOf(";", from);
+      if (!/\bob1_capture_function_acl\s*\(/i.test(code.slice(from, end < 0 ? undefined : end))) out.push([name, lineAt(m.index ?? 0), "ladder"]);
+    }
+    for (const m of code.matchAll(/\bob1_capture_function_acl\s*\(\s*([^,)]*)/gi)) {
+      // A statement naming the function (CREATE, DROP [IF EXISTS], COMMENT ON, GRANT or REVOKE … FUNCTION) is no call.
+      if (mine(m.index ?? 0) || /\bFUNCTION\s+(?:IF\s+EXISTS\s+)?(?:public\.)?$/i.test(code.slice(Math.max(0, (m.index ?? 0) - 60), m.index ?? 0))) continue;
+      const arg = m[1].trim();
+      if (!/^\d+$/.test(arg) || Number(arg) !== Number(num[1])) out.push([name, lineAt(m.index ?? 0), "number"]);
+    }
+    // Rule 4: a replay reads a setting that a capture earlier in this file set. One that another file's capture left in
+    // the session would carry that file's grants and record the form under its number.
+    for (const m of code.matchAll(/\bob1_replay_function_acl\s*\(/gi)) {
+      const at = m.index ?? 0;
+      if (mine(at) || /\bFUNCTION\s+(?:IF\s+EXISTS\s+)?(?:public\.)?$/i.test(code.slice(Math.max(0, at - 60), at))) continue;
+      const end = code.indexOf(";", at);
+      const read = /\bcurrent_setting\s*\(\s*'(ob1\.acl_[^']*)'/i.exec(code.slice(at, end < 0 ? undefined : end));
+      // A capture written into the call, which runs after the CREATE, or a literal reads back no setting.
+      if (!read) { out.push([name, lineAt(at), "orphan"]); continue; }
+      const setting = read[1].replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      if (!new RegExp(`\\bset_config\\s*\\(\\s*'${setting}'\\s*,`, "i").test(code.slice(0, at))) out.push([name, lineAt(at), "orphan"]);
+    }
+    // Rule 5: a capture runs before the file drops or creates the function. After either, it finds the old form gone
+    // or the new one standing, and carries nothing. Read by name, not by overload, so DDL of another form of the name
+    // before the capture is reported too. (A statement naming a helper has no quoted second argument, so this pattern
+    // never reads one as a call.)
+    for (const m of code.matchAll(/\bob1_capture_function_acl\s*\(\s*[^,)]*,\s*'([a-z_][a-z0-9_]*)'/gi)) {
+      const at = m.index ?? 0;
+      if (mine(at)) continue;
+      const ddl = new RegExp(`\\b(?:DROP\\s+FUNCTION(?:\\s+IF\\s+EXISTS)?|CREATE\\s+(?:OR\\s+REPLACE\\s+)?FUNCTION)\\s+(?:public\\.)?${m[1]}\\s*\\(`, "i");
+      if (ddl.test(code.slice(0, at))) out.push([name, lineAt(at), "order"]);
+    }
+  }
+  return out.sort((a, b) => a[0].localeCompare(b[0]) || a[1] - b[1]);
+}
+const ACL_RULE_SAID: Record<AclRule, string> = {
+  replay: "names aclitem, the mark of a captured ACL replayed by hand: call ob1_replay_function_acl",
+  ladder: "sets an ob1.acl_ setting from something other than ob1_capture_function_acl: a hand-written capture loses the grants unsaid on a mistyped signature",
+  number: "passes ob1_capture_function_acl another first argument than its own number, written as digits: the replay records the form under it, and the capture of an earlier file reads it to tell a re-apply from a mistyped list",
+  orphan: "replays a capture not read back from an ob1.acl_ setting a capture earlier in the file set: a setting another file's capture left in the session would carry that file's grants and number, and a capture written into the replay's call runs after the CREATE",
+  order: "captures a function after dropping or creating it: the old form is gone, or the new one stands, so the capture carries nothing and the grants are lost",
+};
+function checkHandAcl() {
+  const REPLAY = "  FOR v_item IN SELECT grantee, privilege_type, is_grantable FROM aclexplode(v_acl::aclitem[]) LOOP\n";
+  const LADDER = "SELECT set_config('ob1.acl_f',\n  CASE WHEN to_regprocedure('f(int, text)') IS NOT NULL THEN ''\n  ELSE COALESCE((SELECT p.proacl::text FROM pg_proc p WHERE p.oid = to_regprocedure('f(int)')), '') END,\n  false);\n";
+  const capture = (n: string) => `SELECT set_config('ob1.acl_f', ob1_capture_function_acl(${n}, 'f', ARRAY['int, text', 'int']), false);\n`;
+  const MIRROR = "  FOR v_item IN SELECT DISTINCT a.grantee FROM pg_class c, aclexplode(c.relacl) AS a WHERE c.oid = 'x'::regclass LOOP\n";
+  const HELPERS = MIGRATION_TEXTS.find(([n]) => n.startsWith(`${ACL_HELPERS_AT}_`))?.[1] ?? "";
+  // [why, name, text, the lines and rules reported, or none]
+  const probes: [string, string, string, string[]][] = [
+    ["148's replay, after the helpers' file", "167_x.sql", `DO $acl$\nBEGIN\n${REPLAY}END\n$acl$;\n`, ["3 replay"]],
+    ["148's ladder with the helper's replay", "167_x.sql", `${LADDER}SELECT ob1_replay_function_acl('f(int, text)'::regprocedure, current_setting('ob1.acl_f', true));\n`, ["1 ladder"]],
+    ["the helpers, called with the file's number", "167_x.sql", `${capture("167")}SELECT ob1_replay_function_acl('f(int, text)'::regprocedure, current_setting('ob1.acl_f', true));\n`, []],
+    ["the capture called with another file's number", "168_x.sql", capture("167"), ["1 number"]],
+    ["the capture called with a number as text", "167_x.sql", capture("'164'"), ["1 number"]],
+    ["the capture called with the number in a leading-zero spelling", "167_x.sql", capture("0167"), []],
+    ["a table's grants mirrored, as 160 does", "167_x.sql", MIRROR, []],
+    ["a function's grants read from the catalog, as 144 does", "167_x.sql", "SELECT a.grantee FROM pg_proc p, aclexplode(p.proacl) AS a;\n", []],
+    ["another case and spacing in the replay", "167_x.sql", "SELECT * FROM ACLEXPLODE ( x :: ACLITEM [ ] );\n", ["1 replay"]],
+    ["the replay over the setting itself", "167_x.sql", "SELECT aclexplode(current_setting('ob1.acl_f', true)::aclitem[]);\n", ["1 replay"]],
+    ["the replay through CAST", "167_x.sql", "SELECT aclexplode(CAST(v_acl AS aclitem[]));\n", ["1 replay"]],
+    ["the capture wrapped in COALESCE", "167_x.sql", "SELECT set_config('ob1.acl_f', COALESCE(ob1_capture_function_acl(167, 'f', ARRAY['int']), ''), false);\n", []],
+    ["a statement naming the capture, not calling it", "167_x.sql", "COMMENT ON FUNCTION ob1_capture_function_acl(integer, text, text[]) IS 'x';\nREVOKE ALL ON FUNCTION public.ob1_capture_function_acl(integer, text, text[]) FROM PUBLIC;\n", []],
+    ["166's helpers redefined by a later file", "170_x.sql", HELPERS, []],
+    ["the capture's old form dropped by a later file", "170_x.sql", "DROP FUNCTION IF EXISTS ob1_capture_function_acl(integer, text, text[]);\nDROP FUNCTION IF EXISTS public.ob1_replay_function_acl(regprocedure, text);\n", []],
+    ["a replay of a setting the file never captured", "167_x.sql", "SELECT ob1_replay_function_acl('f(int, text)'::regprocedure, current_setting('ob1.acl_f', true));\n", ["1 orphan"]],
+    ["a replay before its capture", "167_x.sql", `SELECT ob1_replay_function_acl('f(int, text)'::regprocedure, current_setting('ob1.acl_f', true));\n${capture("167")}`, ["1 orphan"]],
+    ["a replay of another function's setting than the one captured", "167_x.sql", `${capture("167")}SELECT ob1_replay_function_acl('g(int)'::regprocedure, current_setting('ob1.acl_g', true));\n`, ["2 orphan"]],
+    ["the recipe in order", "167_x.sql", `${capture("167")}DROP FUNCTION IF EXISTS f(int);\nCREATE OR REPLACE FUNCTION f(a int, b text) RETURNS int LANGUAGE sql AS 'SELECT 1';\nSELECT ob1_replay_function_acl('f(int, text)'::regprocedure, current_setting('ob1.acl_f', true));\n`, []],
+    ["the capture after the DROP", "167_x.sql", `DROP FUNCTION IF EXISTS f(int);\n${capture("167")}`, ["2 order"]],
+    ["the capture after the CREATE", "167_x.sql", `CREATE OR REPLACE FUNCTION public.f(a int, b text) RETURNS int LANGUAGE sql AS 'SELECT 1';\n${capture("167")}`, ["2 order"]],
+    ["another function created before the capture", "167_x.sql", `CREATE OR REPLACE FUNCTION g(a int) RETURNS int LANGUAGE sql AS 'SELECT 1';\n${capture("167")}`, []],
+    ["functions whose names hold the captured one, created before it", "167_x.sql", `CREATE FUNCTION f_old(a int) RETURNS int LANGUAGE sql AS 'SELECT 1';\nCREATE FUNCTION xf(a int) RETURNS int LANGUAGE sql AS 'SELECT 1';\n${capture("167")}`, []],
+    ["the capture after a plain DROP", "167_x.sql", `DROP FUNCTION f(int);\n${capture("167")}`, ["2 order"]],
+    ["the capture after a plain CREATE", "167_x.sql", `CREATE FUNCTION f(a int, b text) RETURNS int LANGUAGE sql AS 'SELECT 1';\n${capture("167")}`, ["2 order"]],
+    ["the capture after another overload's CREATE, which the rule reads by name", "167_x.sql", `CREATE OR REPLACE FUNCTION f(a text) RETURNS int LANGUAGE sql AS 'SELECT 1';\n${capture("167")}`, ["2 order"]],
+    ["the capture written into the replay's call", "167_x.sql", "SELECT ob1_replay_function_acl('f(int, text)'::regprocedure, ob1_capture_function_acl(167, 'f', ARRAY['int, text', 'int']));\n", ["1 orphan"]],
+    ["a ladder for one setting, then a capture into another", "167_x.sql", `${LADDER}SELECT set_config('ob1.acl_g', ob1_capture_function_acl(167, 'g', ARRAY['int']), false);\n`, ["1 ladder"]],
+    ["a replay beside a later file's redefinition of the helpers", "170_x.sql", `${HELPERS}${REPLAY}`, [`${HELPERS.split("\n").length} replay`]],
+    ["the replay in a comment only", "167_x.sql", "-- 148 ran aclexplode(v_acl::aclitem[]) by hand\nSELECT 1;\n", []],
+    ["the ladder after code on a line, in its comment", "167_x.sql", "SELECT 1; -- set_config('ob1.acl_f', CASE ...\n", []],
+    ["the replay in the helpers' own file", "166_x.sql", REPLAY, []],
+    ["the replay well after the helpers' file", "300_x.sql", REPLAY, ["1 replay"]],
+  ];
+  if (!/\bCREATE OR REPLACE FUNCTION ob1_replay_function_acl\(/.test(HELPERS) || !/\baclitem\b/.test(HELPERS)) fail(SELF, `check 64 finds no migration ${ACL_HELPERS_AT} defining the helpers, so its redefinition probes read nothing (SMD-4742)`);
+  const wrong = probes.filter(([, name, text, want]) => JSON.stringify(handAclProblems([{ name, text }]).map(([, l, r]) => `${l} ${r}`)) !== JSON.stringify(want)).map(([why]) => why);
+  if (wrong.length) fail(SELF, `check 64 no longer reads these probes as written: ${wrong.join("; ")} (SMD-4742)`);
+  // Every file is read, not just the first that breaks a rule.
+  const both = handAclProblems([{ name: "167_a.sql", text: REPLAY }, { name: "168_b.sql", text: LADDER }]).map(([name]) => name);
+  if (JSON.stringify(both) !== JSON.stringify(["167_a.sql", "168_b.sql"])) fail(SELF, `check 64 no longer reports each of two files that break its rules (reported ${JSON.stringify(both)}) (SMD-4742)`);
+  const files = MIGRATION_TEXTS.map(([name, text]) => ({ name, text }));
+  // 148 holds the last hand-written ladder and replay. Read from 147 on through the check's own reader, it must show both: were either missing, the reading is broken, not the tree clean.
+  const at148 = handAclProblems(files, 147).filter(([name]) => name.startsWith("148_")).map(([, , rule]) => rule);
+  if (!at148.includes("replay") || !at148.includes("ladder")) fail(SELF, `check 64 does not find both the ladder and the replay in migration 148, the last hand-written pair (found ${JSON.stringify(at148)}) — the reading is broken, not the tree clean (SMD-4742)`);
+  for (const [name, line, rule] of handAclProblems(files)) {
+    fail(`db/migrations/${name}:${line}`, `${ACL_RULE_SAID[rule]}. A migration after ${ACL_HELPERS_AT} carries a function's grants across a change of its signature through ob1_capture_function_acl and ob1_replay_function_acl (db/README.md §4; check 64, SMD-4742)`);
+  }
+}
+checkHandAcl();
+
+// ── 65: test-schema compares no last definer, and no restore's file list, with a file (SMD-5232) ──
+//
+// lastDefinerOf(fn) in db/test-schema/support.ts reads the migration files, not the database, and so does the list of
+// files restoreShipped re-applied. A row that compares either with a file name fails whenever a later migration
+// redefines the function, whatever the new body does, and says nothing of the body meanwhile. SMD-5022 took 139 such
+// terms out of the suite; five sections brought sixteen back within four days (SMD-5232).
+// Both halves are held by types: restoreShipped answers a Restored (SMD-5232) and lastDefinerOf a LastDefiner
+// (SMD-4732), each of which prints its file or files in a message and is no string or array itself. So
+// `lastDefinerOf(fn) === file`, `.startsWith` on it, its file read by name, its use where a string is typed,
+// `restored.at(-1) === file` and their like fail the db typecheck, under whatever name the function or its answer is
+// bound to. support.ts's `_refusals` holds that in the typecheck itself: each of its lines must fail it, so a type made
+// string-like leaves a `@ts-expect-error` unused, which fails it too. This check holds the two signatures, read as code
+// (a comment's copy holds nothing), and `_refusals` whole, its lines as REFUSALS lists them. Not held: a conversion to
+// a string first (String(…), a template, `+ ""`, `.toString()`, `.toJSON()`, JSON.stringify), a loose type (`any`,
+// `unknown`, a cast), and two answers compared with each other, each of which says what it does ([31] converts on
+// purpose, to compare two readers of the files with each other); and a pin through definedIn, reapply's answer,
+// `files`, ownedFunctionsIn, or lastDefinerText's text.
+const DEFINER_HELPERS = "db/test-schema/support.ts";
+/** The signatures check 65 holds, as code, with the function each belongs to: two whose answers only print, and `_refusals`'. */
+const DEFINER_SIGNATURES: [string, string][] = [
+  ["restoreShipped", "async function restoreShipped(...fns: string[]): Promise<Restored> {"],
+  ["lastDefinerOf", "export function lastDefinerOf(fn: string): LastDefiner {"],
+  ["_refusals", "function _refusals(d: LastDefiner, r: Restored, file: string): void {"],
+];
+/**
+ * `_refusals`' lines after its signature, trimmed, to its closing brace: each `@ts-expect-error` and the line it
+ * expects to fail. A line dropped or emptied would leave a refusal unheld with the typecheck passing, so the body is
+ * held as written; a refusal added goes here too.
+ */
+const REFUSALS: readonly string[] = [
+  "// @ts-expect-error a last definer compared with a file's name", "void (d === file);",
+  "// @ts-expect-error a last definer read as a string", "void d.startsWith(file);",
+  "// @ts-expect-error a last definer where a string is typed", "void [file].includes(d);",
+  "// @ts-expect-error a last definer's file read by name", "void d[\"file\"];",
+  "// @ts-expect-error a restore's files read as an array", "void (r.at(-1) === file);",
+  "// @ts-expect-error a restore's files read by name", "void r[\"files\"];",
+  "}",
+];
+/**
+ * `_refusals`' body in `text`, its trimmed lines from below its signature to its closing brace; null with no signature.
+ * The signature is found as code (`blanked`'s reading), so a commented-out copy above the real one is not the one read.
+ */
+function refusalsBody(text: string): string[] | null {
+  const lines = text.split("\n").map((l) => l.trim());
+  const sig = DEFINER_SIGNATURES.find(([fn]) => fn === "_refusals")![1];
+  const at = blanked(text, true).split("\n").findIndex((l) => l.trim() === sig);
+  if (at < 0) return null;
+  const end = lines.indexOf("}", at);
+  return end < 0 ? lines.slice(at + 1) : lines.slice(at + 1, end + 1);
+}
+/** Whether `text` holds `signature` as a line of code: `blanked`'s reading, so a comment's copy holds nothing. */
+function signatureIn(text: string, signature: string): boolean {
+  return blanked(text, true).split("\n").some((l) => l.trim() === signature);
+}
+function checkDefinerPins() {
+  const sig = DEFINER_SIGNATURES.find(([fn]) => fn === "lastDefinerOf")![1];
+  // [why, a text, whether it holds the signature]
+  const probes: [string, string, boolean][] = [
+    ["the signature under a docblock", `/** x */\n${sig}\n}`, true],
+    ["the signature indented, inside a function", `function f() {\n  ${sig}\n  }\n}`, true],
+    ["a copy in a block comment", `/*\n${sig}\n*/`, false],
+    ["a copy in a line comment", `// ${sig}`, false],
+    ["another answer", sig.replace("LastDefiner", "string"), false],
+  ];
+  const wrong = probes.filter(([, text, want]) => signatureIn(text, sig) !== want).map(([why]) => why);
+  if (wrong.length) fail(SELF, `check 65 no longer reads these probes as written: ${wrong.join("; ")} (SMD-4732)`);
+  const helpers = existsSync(join(ROOT, DEFINER_HELPERS)) ? readFileSync(join(ROOT, DEFINER_HELPERS), "utf8") : "";
+  for (const [fn, signature] of DEFINER_SIGNATURES) {
+    if (!signatureIn(helpers, signature)) fail(DEFINER_HELPERS, `${fn} is no longer \`${signature}\`, in code. A last definer and a restore's files read the migration files, so their answers must be no string the typecheck lets a row compare with a file (SMD-5022), and _refusals holds that in the typecheck; print an answer in a message, \`\${…}\` (check 65, SMD-5232, SMD-4732)`);
+  }
+  // `_refusals` whole: its body as REFUSALS lists it. Probed on a copy with one refusal dropped, and on an emptied body
+  // below a commented-out copy of the whole function.
+  const refusalsSig = DEFINER_SIGNATURES.find(([fn]) => fn === "_refusals")![1];
+  const whole = `${refusalsSig}\n${REFUSALS.join("\n")}\n`;
+  const matches = (t: string) => JSON.stringify(refusalsBody(t)) === JSON.stringify(REFUSALS);
+  if (!matches(whole) || matches(whole.replace(`${REFUSALS[1]}\n`, "")) || matches(`/*\n${whole}*/\n${refusalsSig}\n}\n`)) fail(SELF, "check 65 no longer reads _refusals' body as written, or no longer tells one with a refusal dropped, or reads a commented-out copy for the real one (SMD-4732)");
+  const body = refusalsBody(helpers);
+  if (body && JSON.stringify(body) !== JSON.stringify(REFUSALS)) fail(DEFINER_HELPERS, `_refusals' body is no longer as check 65's REFUSALS lists it: each \`@ts-expect-error\` line and the line it expects to fail hold LastDefiner and Restored to no string and no array; a line dropped or emptied leaves one unheld while the typecheck passes. Keep them, or change both together (check 65, SMD-4732)`);
+}
+checkDefinerPins();
+
+// ── 66: scripts/ imports a package only where RUNNER_PACKAGES says (SMD-5376) ──
+//
+// The scripts ran on Bun's and Node's own modules and this repository's
+// files alone, and so did the agent runner among them: its install was a
+// bare checkout, and nine of its commands refuse a start that could fetch a
+// package (`--no-install`, SMD-5376 PRs 1 and 2b). scripts/package.json
+// pins run-time packages in its `dependencies`, which `setup.ts checkout`
+// installs into the runner's install from the frozen lockfile, and a run
+// checks against the record of what was put
+// (scripts/agent-runner/install-packages.ts). A package there can be
+// imported by any file under scripts/, since module resolution finds
+// scripts/node_modules from each of them. So which files may import which
+// package is a list here, RUNNER_PACKAGES, and a pull request that widens
+// it shows the widening in this file.
+//
+// The files read are the plain files git tracks or would track under
+// scripts/ that are code, by their ending or, whatever their name, by a
+// first line that starts Bun, so a new file is read before its `git add`.
+// Each one's imports are read by Bun's own parser (Bun.Transpiler's
+// scanImports and scan, which between them list an `import`, an
+// `export … from`, an `import()` and a `require()` of a written name, and
+// a `require.resolve` of one; an import written as a type's is none, as at
+// run time), under its hashbang line, and a file the parser refuses fails.
+// A name is a package's unless it is a relative or an absolute path or a
+// module Bun or Node serves itself (node:module's isBuiltin); a path that
+// goes through a `node_modules` is the package it reaches.
+//   - A file imports a package only when RUNNER_PACKAGES lists the file
+//     under it, and each file listed is read and imports its package.
+//   - No other file under scripts/ (this one aside, whose probes do) writes
+//     a listed package's name, or a path inside it, as a string in its
+//     code: the parser does not list `import.meta.require("x")`,
+//     `import.meta.resolve`, `module.require`, a `createRequire`,
+//     `Bun.resolveSync` or a `new Worker`, and each takes the name written
+//     so. An `import type` from the package writes it too: another file
+//     takes the types it needs from the listed file, by an `import type`,
+//     which loads nothing. A sentence that holds the word passes.
+//   - The files outside scripts/ that the scripts reach by a relative
+//     import, however far, import no package: they would resolve one from
+//     a directory no install of the runner's holds.
+//   - scripts/package.json is one `setup.ts checkout` takes (its own
+//     reading, pinsOf: each pin exact, no key beside its six); its
+//     `dependencies` are RUNNER_PACKAGES' packages, no more and no fewer;
+//     and no pin's name is a devDependency too.
+//   - scripts/bun.lock, read as JSON once its trailing commas are cut (so
+//     a comment fails it), has no key at its top beside the four Bun
+//     writes; names each pin once, in one form: at its version, from the
+//     default registry (a lockfile's address for a tarball is fetched from
+//     as written), bringing no package of its own (the install refuses what
+//     a pin brings), with a sha512 checksum; and its workspace's
+//     dependencies are the pins.
+//   - scripts/tsconfig.json is there, has no `paths`, `baseUrl`,
+//     `rootDirs` or `extends`, and is the one tsconfig or jsconfig under
+//     scripts/; and scripts/package.json is the one package.json there. Bun
+//     reads the nearest tsconfig's `paths` at run time, and resolves a
+//     package's own name by the nearest package.json that bears it: the two
+//     under scripts/ are the nearest to every script, so nothing further up
+//     is read while they are there (measured), and neither turns a name.
+//   - git ignores scripts/node_modules and `.DS_Store`, which a run's
+//     reading of the install lets be, and tracks no path under
+//     scripts/node_modules, which a put replaces whole. And no git
+//     attribute applies to the package.json or the lockfile: one that
+//     rewrites a file as it is written out would make the install's
+//     lockfile another than the commit's.
+//   - A file the list names is loaded through loadPackaged alone
+//     (scripts/agent-runner/install.ts), which asks a run's check of the
+//     install's packages and then loads it. So no file but another the
+//     list names imports it, in any form the parser lists and by its name
+//     with an ending or without, in either case of its letters, from
+//     scripts/ or from a file the scripts reach; none under scripts/ writes
+//     its relative path as a string in its code, once Bun's transpiler has
+//     cut the types (a `new Worker(new URL("./x.ts", import.meta.url))`, an
+//     `import.meta.require` and a `createRequire` take a path written so,
+//     and the parser lists none of them); and a listed file is a `.ts` file
+//     of scripts/agent-runner/ itself, by a name loadPackaged takes, that
+//     names no `import.meta.main` and begins with no hashbang: a module,
+//     never a command. A name that is another file under scripts/, the
+//     listed file's with another ending, is that file. An import of it
+//     written anywhere else can run the package's code before the check (at
+//     a module's top, in a file's main block, under a condition, in step 0
+//     of the tick, which runs before a run's own check), and with the
+//     package gone a file launchd starts would not load. A rule on the form
+//     of such an import held neither way, and loading the runner with no
+//     package beside it (install-packages-check.ts) shows what loads with a
+//     file and not what a started one does (review passes 1 to 4), so the
+//     import is refused whole and the one load is loadPackaged's, by a name
+//     computed there.
+// Not held: a name computed at run time (`require("a" + "b")`), or spelled
+// with an escape where the string rule reads it; a listed file loaded by a
+// path computed at run time, as loadPackaged's own load is, by an absolute
+// path, by one from the working directory, by its name alone given to a
+// `new URL(…, import.meta.url)`, or by starting it; in a file the scripts
+// reach outside scripts/, a listed file's path written as a string, and
+// there a file of its name with another ending is read as the listed one,
+// which fails an honest import of it; a relative import written without its
+// file's ending, which the reach outside scripts/ does not follow; a load
+// by one of the forms the parser does not list of a package that is not
+// pinned, which fails at its start for want of the package; and this file's
+// own code, for the string rule alone. A devDependency is a tool and is not
+// read here: the install leaves them out (`bun install --production`), and
+// an import of one from a script fails this check as any package's does.
+const RUNNER_PACKAGES: Record<string, string[]> = {
+  // SMD-5373's state machine (SMD-5374): the run's machine and its fold, and the machine walked as a graph with
+  // `xstate/graph`, which the self-check alone loads (run-machine-check.ts).
+  xstate: ["scripts/agent-runner/run-machine.ts", "scripts/agent-runner/run-machine-graph.ts"],
+};
+const SCRIPTS_MANIFEST = "scripts/package.json";
+const SCRIPTS_LOCK = "scripts/bun.lock";
+const SCRIPTS_TSCONFIG = "scripts/tsconfig.json";
+const SCRIPT_CODE = /\.(?:[cm]?[jt]s|[jt]sx)$/;
+/** The keys Bun writes at a lockfile's top. Another (`overrides`, `patchedDependencies`, `trustedDependencies`) changes what an install puts. */
+const LOCK_KEYS = ["lockfileVersion", "configVersion", "workspaces", "packages"];
+
+/** The package a written name is of, or null: a relative or an absolute path that goes through no node_modules, or a module Bun or Node serves itself. */
+function packageNamed(spec: string): string | null {
+  const parts = spec.split("/");
+  const through = parts.lastIndexOf("node_modules");
+  const rest = through >= 0 ? parts.slice(through + 1) : parts;
+  if (through < 0 && (spec.startsWith(".") || spec.startsWith("/") || isBuiltin(spec))) return null;
+  return (rest[0] ?? "").startsWith("@") ? rest.slice(0, 2).join("/") : rest[0] || "node_modules";
+}
+
+/** A code file's imports as Bun's parser reads them, each written name with how it is imported; null when the parser refuses the text. */
+function importsRead(file: string, text: string): { path: string; kind: string }[] | null {
+  const loader = /\.[cm]?js$/.test(file) ? "js" : file.endsWith(".jsx") ? "jsx" : file.endsWith(".tsx") ? "tsx" : "ts";
+  const code = text.replace(/^#![^\n]*/, "");
+  try {
+    const transpiler = new Bun.Transpiler({ loader });
+    const seen = new Set<string>();
+    return [...transpiler.scanImports(code), ...transpiler.scan(code).imports].map((i) => ({ path: i.path, kind: i.kind })).filter((i) => !seen.has(`${i.kind} ${i.path}`) && seen.add(`${i.kind} ${i.path}`));
+  } catch {
+    return null;
+  }
+}
+
+/** The packages a code file's text imports at run time, in order of name; null when the parser refuses it. */
+function packagesImported(file: string, text: string): string[] | null {
+  const read = importsRead(file, text);
+  if (read === null) return null;
+  return [...new Set(read.map((i) => packageNamed(i.path)).filter((n): n is string => n !== null))].sort();
+}
+
+/** Where a relative import written in `file` leads, as a path from the repository's root; null for any other name. */
+function importTarget(file: string, spec: string): string | null {
+  // A `?query` after the name is the same file to Bun (measured: `./m.ts?x=1` loads m.ts); a `#fragment` it does not load, and is read here as the file all the same.
+  return spec.startsWith(".") ? posix.normalize(posix.join(posix.dirname(file), spec.replace(/[?#].*$/, ""))) : null;
+}
+
+/** A path with a code file's ending cut: `./m`, `./m.ts` and `./m.js` are one file to Bun. */
+const withoutEnding = (rel: string): string => rel.replace(SCRIPT_CODE, "");
+
+/** The file `packages` lists, with its package, that the path `target` is, by its name with an ending or without; null for any other. */
+function listedFile(target: string | null, packages: Record<string, string[]>): { file: string; name: string } | null {
+  if (target === null) return null;
+  for (const [name, listed] of Object.entries(packages)) {
+    // In either case of its letters: a disk that folds case loads the file by a name written in another.
+    const file = listed.find((f) => withoutEnding(f).toLowerCase() === withoutEnding(target).toLowerCase());
+    if (file !== undefined) return { file, name };
+  }
+  return null;
+}
+/** What a listed file is: a `.ts` file of the runner's own directory, where loadPackaged loads from, by a name it takes (install.ts PACKAGED_FILE). */
+const LISTED_FILE = /^scripts\/agent-runner\/[A-Za-z0-9][A-Za-z0-9._-]*\.ts$/;
+
+/**
+ * The relative paths a code file writes as strings in its run-time code: read from what Bun's own transpiler makes of
+ * it, its types and comments cut, so a path only a type names (`import type`, `typeof import()`) is none.
+ */
+function pathStrings(file: string, text: string): string[] {
+  const loader = /\.[cm]?js$/.test(file) ? "js" : file.endsWith(".jsx") ? "jsx" : file.endsWith(".tsx") ? "tsx" : "ts";
+  try {
+    const js = new Bun.Transpiler({ loader }).transformSync(text.replace(/^#![^\n]*/, ""));
+    return [...new Set([...js.matchAll(/(["'`])(\.{1,2}\/[^"'`\n\\$]*)\1/g)].map((m) => m[2] as string))];
+  } catch {
+    return [];
+  }
+}
+
+/** Whether `text`'s code, its comments cut and its strings kept, writes `name` or a path inside it as a string. */
+function namesPackage(text: string, name: string): boolean {
+  const quoted = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(["'\`])${quoted}(?:/[^"'\`\\n]*)?\\1`).test(blanked(text, false));
+}
+
+/** What is wrong with a lockfile's text for `pins`: each as a sentence. */
+function lockProblems(lock: string, pins: Record<string, string>): string[] {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(lock.replace(/,(\s*[}\]])/g, "$1"));
+  } catch {
+    return ["is not JSON once its trailing commas are cut: a comment, say, which Bun reads past and this check can't read around"];
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return ["is not an object"];
+  const top = parsed as Record<string, unknown>;
+  const out: string[] = [];
+  const other = Object.keys(top).filter((k) => !LOCK_KEYS.includes(k));
+  if (other.length) out.push(`has ${other.join(", ")} at its top, beside ${LOCK_KEYS.join(", ")}: such a key changes what an install puts`);
+  const packages = (typeof top.packages === "object" && top.packages !== null ? top.packages : {}) as Record<string, unknown>;
+  for (const [name, version] of Object.entries(pins)) {
+    const entry = Object.hasOwn(packages, name) ? packages[name] : undefined;
+    const asked = `"${name}": ["${name}@${version}", "", {}, "sha512-…"]`;
+    const good = Array.isArray(entry) && entry.length === 4 && entry[0] === `${name}@${version}` && entry[1] === "" && typeof entry[2] === "object" && entry[2] !== null && !Array.isArray(entry[2]) && Object.keys(entry[2]).length === 0 && typeof entry[3] === "string" && /^sha512-[A-Za-z0-9+/]{86}==$/.test(entry[3]);
+    if (!good) out.push(`does not name ${name} as \`${asked}\`: at the version ${SCRIPTS_MANIFEST} pins, from the default registry (the empty address; any other is fetched from as written), bringing no package of its own (the empty braces; setup.ts checkout refuses what a pin brings, since no record would cover it), with its checksum. It has ${JSON.stringify(entry ?? null).slice(0, 160)}`);
+    const entries = lock.match(new RegExp(`"${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"\\s*:\\s*\\[`, "g"))?.length ?? 0;
+    if (entries !== 1) out.push(`opens an entry for "${name}" ${entries} times, not once: a second entry, however it is spaced, is another package under the pin's name (Bun refuses such a lockfile, and so no checkout could take the commit)`);
+  }
+  const workspaces = (typeof top.workspaces === "object" && top.workspaces !== null ? top.workspaces : {}) as Record<string, unknown>;
+  const root = (typeof workspaces[""] === "object" && workspaces[""] !== null ? workspaces[""] : {}) as Record<string, unknown>;
+  const sorted = (v: unknown): string => JSON.stringify(Object.entries(typeof v === "object" && v !== null ? v : {}).sort());
+  if (Object.keys(workspaces).join() !== "" || sorted(root.dependencies) !== sorted(pins)) out.push(`names as its one workspace's dependencies ${JSON.stringify(root.dependencies ?? null)}, not the pins ${JSON.stringify(pins)}, or has a second workspace`);
+  return out;
+}
+
+/**
+ * What is wrong with the imports of `texts`, each code file under scripts/ with its text, given which file may import
+ * which package: each as where and what. And each file's imports as read, for the reach outside scripts/.
+ */
+function scriptImportProblems(texts: Map<string, string>, packages: Record<string, string[]>, self: string): { problems: [string, string][]; imports: Map<string, { path: string; kind: string }[]> } {
+  const problems: [string, string][] = [];
+  const imports = new Map<string, { path: string; kind: string }[]>();
+  const importers = new Map<string, Set<string>>();
+  const everyListed = new Set(Object.values(packages).flat());
+  for (const [file, text] of texts) {
+    const read = importsRead(file, text);
+    if (read === null) {
+      problems.push([file, `Bun's parser refuses this file, so check 66 cannot read what it imports; mend its syntax (SMD-5376)`]);
+      continue;
+    }
+    imports.set(file, read);
+    // A file the list names is loaded through loadPackaged alone: an import of it the parser lists, or its relative
+    // path written as a string, in a file the list does not name, fails. A name that is another file under scripts/
+    // (the listed file's, with another ending) is that file.
+    if (!everyListed.has(file) && everyListed.size > 0) {
+      const listedBy = (spec: string): { file: string; name: string } | null => {
+        const written = importTarget(file, spec);
+        return written !== null && texts.has(written) && !everyListed.has(written) ? null : listedFile(written, packages);
+      };
+      const imported = new Set(read.map((i) => i.path));
+      for (const path of file === self ? [] : pathStrings(file, text)) {
+        const to = imported.has(path) ? null : listedBy(path);
+        if (to !== null) problems.push([file, `writes the path of ${to.file} as a string in its code (${JSON.stringify(path)}), and RUNNER_PACKAGES in ${self} lists that file as importing ${to.name}. A path written so is what a load Bun's parser does not list takes (a Worker, import.meta.require, a createRequire, a resolve and then an import()), and such a load runs the package's code with no check of the install's packages: load the file through loadPackaged (scripts/agent-runner/install.ts), which takes its name alone, or write the path some other way if nothing loads it (check 66, SMD-5376)`]);
+      }
+      for (const i of read) {
+        const to = listedBy(i.path);
+        if (to !== null) problems.push([file, `imports ${to.file} (${i.kind}), which RUNNER_PACKAGES in ${self} lists as importing ${to.name}. A listed file is loaded through loadPackaged alone (scripts/agent-runner/install.ts), which asks the run's check of the install's packages and then loads it: an import written here, in a function even or under a condition, can run the package's code before that check, and with the package gone a file launchd starts would not load. Call loadPackaged where the module is needed, and take its types by \`import type\` (check 66, SMD-5376)`]);
+      }
+    }
+    for (const name of new Set(read.map((i) => packageNamed(i.path)).filter((n): n is string => n !== null))) {
+      const listed = Object.hasOwn(packages, name) ? packages[name] : undefined;
+      if (listed === undefined) problems.push([file, `imports the package ${name}. The scripts run on Bun's and Node's own modules and this repository's files; the one exception is a run-time package of the agent runner's, pinned in ${SCRIPTS_MANIFEST}'s dependencies and listed in RUNNER_PACKAGES in ${self} with the files that may import it (${Object.keys(packages).sort().join(", ")} today). Do without the package, or add it there with its reason (check 66, SMD-5376)`]);
+      else if (!listed.includes(file)) problems.push([file, `imports ${name}, and RUNNER_PACKAGES in ${self} does not list this file under it (it lists ${listed.length ? listed.join(", ") : "none"}). The agent runner's install holds the package for those files alone: import it there, or add this file to the entry with its reason (a file that is started is never listed: it takes what it needs from a listed module, loaded through loadPackaged) (check 66, SMD-5376)`]);
+      importers.set(name, (importers.get(name) ?? new Set()).add(file));
+    }
+    for (const name of Object.keys(packages)) {
+      // Said where the import rule above has not already named this file for the same package.
+      if (file !== self && !packages[name].includes(file) && !importers.get(name)?.has(file) && namesPackage(text, name)) problems.push([file, `writes the package ${name}'s name as a string in its code, and RUNNER_PACKAGES in ${self} does not list this file under it. If this is an \`import type\` from the package, take the type from the listed file instead: re-export it there (\`export type { … } from "${name}"\`) and \`import type\` it from that file; a file of types alone imports nothing and cannot be listed. Otherwise a call Bun's parser does not list (import.meta.require, import.meta.resolve, a createRequire, Bun.resolveSync, a Worker) takes a name written so and loads the package where the list cannot see it: load the package by a written import in a listed file, or write the name some other way if this is no such call (check 66, SMD-5376)`]);
+    }
+  }
+  for (const [name, listed] of Object.entries(packages)) {
+    for (const file of listed) {
+      if (!importers.get(name)?.has(file)) problems.push([self, `RUNNER_PACKAGES lists ${file} as importing ${name}, which it ${texts.has(file) ? "does not" : "cannot, being no code file git tracks or would track under scripts/"}; take it off the entry (check 66, SMD-5376)`]);
+      const text = texts.get(file) ?? "";
+      const asCommand = [LISTED_FILE.test(file) ? "" : "is not a .ts file of scripts/agent-runner/ itself", text.includes("import.meta.main") ? "names `import.meta.main`" : "", text.startsWith("#!") ? "begins with a hashbang line" : ""].filter((w) => w !== "");
+      if (asCommand.length) problems.push([file, `is listed in RUNNER_PACKAGES in ${self} as importing ${name}, and ${asCommand.join(", and ")}. A listed file is a module of the runner's own directory that loadPackaged loads (scripts/agent-runner/install.ts), after the run's check of the install's packages: started as a command, or kept where loadPackaged does not load from, its package would load with no check or not at all. Keep the package's use in such a module, and what is started in a file of its own that calls loadPackaged (check 66, SMD-5376)`]);
+    }
+  }
+  return { problems, imports };
+}
+
+/**
+ * What is wrong with the scripts' package.json, by its text, given the packages that may be pinned: each as a sentence;
+ * and its pins, when `setup.ts checkout` would take it.
+ */
+function pinProblems(manifestText: string, packages: Record<string, string[]>, self: string): { problems: string[]; pins: Record<string, string> | null } {
+  const taken = pinsOf(manifestText);
+  if (!taken.ok) return { problems: [`setup.ts checkout would refuse a commit with this file, and leave the agent runner's install where it was: ${taken.problem} (check 66, SMD-5376)`], pins: null };
+  const pins = taken.pins;
+  const problems: string[] = [];
+  for (const name of Object.keys(packages)) {
+    if (!Object.hasOwn(pins, name)) problems.push(`its dependencies lack ${name}, which RUNNER_PACKAGES in ${self} lists: pin it at one exact version and run bun install in scripts/, or take it off the list (check 66, SMD-5376)`);
+  }
+  const tools = (JSON.parse(manifestText) as { devDependencies?: unknown }).devDependencies;
+  for (const name of Object.keys(pins)) {
+    if (!Object.hasOwn(packages, name)) problems.push(`its dependencies name ${name}, which RUNNER_PACKAGES in ${self} does not list. A dependency here is installed into the agent runner's install: list it there with the files that may import it and its reason, or move a tool to devDependencies (check 66, SMD-5376)`);
+    if (typeof tools === "object" && tools !== null && Object.hasOwn(tools, name)) problems.push(`names ${name} in devDependencies too. A pin is in dependencies alone, at its one version: a second entry is another say in what an install puts (check 66, SMD-5376)`);
+  }
+  return { problems, pins };
+}
+
+function checkRunnerPackages() {
+  // The reading, held on small texts: what the parser lists and what it leaves.
+  const probes: [string, string, string, string[] | null][] = [
+    ["an import of a value", "a.ts", 'import { createMachine } from "xstate";\ncreateMachine({});', ["xstate"]],
+    ["an import nothing uses", "a.ts", 'import { createMachine } from "xstate";', ["xstate"]],
+    ["an import for its effect", "a.ts", 'import "xstate";', ["xstate"]],
+    ["an export from", "a.ts", 'export { createMachine } from "xstate";', ["xstate"]],
+    ["an import() of a written name, by a path inside the package", "a.ts", 'const m = await import("xstate/actors");', ["xstate"]],
+    ["an import() of a template with nothing put in", "a.ts", "const m = await import(`xstate`);", ["xstate"]],
+    ["a require", "a.ts", 'const m = require("xstate");', ["xstate"]],
+    ["an import = require", "a.ts", 'import m = require("xstate");\nm;', ["xstate"]],
+    ["a require.resolve", "a.ts", 'const p = require.resolve("xstate");', ["xstate"]],
+    ["a scoped package by a path inside it", "a.ts", 'export * from "@scope/pkg/sub";', ["@scope/pkg"]],
+    ["two packages, in order of name", "a.ts", 'import "zod";\nimport "xstate";\nimport "zod/v4";', ["xstate", "zod"]],
+    ["under a hashbang", "a.ts", '#!/usr/bin/env bun\nimport "xstate";', ["xstate"]],
+    ["in a .mjs file", "a.mjs", 'import { createMachine } from "xstate";', ["xstate"]],
+    ["in a .cjs file", "a.cjs", 'const m = require("xstate");', ["xstate"]],
+    ["a relative path into a node_modules is the package it reaches", "a.ts", 'import "../node_modules/xstate/dist/xstate.cjs.mjs";\nimport "./node_modules/@scope/pkg/index.js";', ["@scope/pkg", "xstate"]],
+    ["a path through two node_modules is the package of the last", "a.ts", 'import "../node_modules/a/node_modules/@scope/pkg/x.js";', ["@scope/pkg"]],
+    ["in a .jsx file, read as one: its element brings React's runtime, a package too", "a.jsx", 'import "xstate";\nexport const e = <div />;', ["react", "xstate"]],
+    ["an import only a type uses is none", "a.ts", 'import type { Actor } from "xstate";\nimport { type Snapshot } from "xstate";\nlet a: Actor<never> | Snapshot<unknown>;', []],
+    ["a relative path, an absolute one and a module Bun or Node serves are none", "a.ts", 'import "./guard.ts";\nimport "../changes-index.ts";\nimport "/tmp/x.ts";\nimport "node:fs";\nimport "fs";\nimport "bun";\nimport "bun:sqlite";', []],
+    ["a name in a string or a comment is none", "a.ts", 'const s = `import x from "xstate"`; // import "xstate"\n/* require("xstate") */', []],
+    ["a name computed at run time is not read", "a.ts", 'const n = "xstate";\nconst m = await import(n);\nconst r = require("xst" + "ate");', []],
+    ["the forms the parser does not list, which the string rule takes", "a.ts", 'const a = import.meta.require("xstate");\nconst b = import.meta.resolve("xstate");\nconst c = Bun.resolveSync("xstate", ".");\nconst d = new Worker("xstate/worker.js");', []],
+    ["a text the parser refuses", "a.ts", "import { from 'xstate'", null],
+  ];
+  const wrong = probes.filter(([, file, text, want]) => JSON.stringify(packagesImported(file, text)) !== JSON.stringify(want)).map(([why]) => why);
+  if (wrong.length) fail(SELF, `check 66 no longer reads these probes as written: ${wrong.join("; ")} (SMD-5376)`);
+  // The string rule's reading: a name or a path inside it, written whole as a string in code.
+  const named: [string, string, boolean][] = [
+    ["a call the parser does not list", 'const a = import.meta.require("xstate");', true],
+    ["a path inside the package, in single quotes", "const w = new Worker('xstate/worker.js');", true],
+    ["a template with nothing put in", "const p = import.meta.resolve(`xstate`);", true],
+    ["a comment", '// import.meta.require("xstate")\n/* "xstate" */', false],
+    ["a longer name", 'const a = "xstate-tools"; const b = "my-xstate";', false],
+    ["a sentence that holds the word", 'const why = "the xstate machine of stage 2";', false],
+  ];
+  const misnamed = named.filter(([, text, want]) => namesPackage(text, "xstate") !== want).map(([why]) => why);
+  if (misnamed.length) fail(SELF, `check 66's string rule no longer reads these probes as written: ${misnamed.join("; ")} (SMD-5376)`);
+  // The lockfile's reading, on small lockfiles.
+  const sum = `sha512-${"A".repeat(86)}==`;
+  const lockOf = (packages: string, more = "", deps = '"a-package": "1.0.0",'): string => `{\n  "lockfileVersion": 1,\n  "configVersion": 1,${more}\n  "workspaces": {\n    "": {\n      "name": "t",\n      "dependencies": {\n        ${deps}\n      },\n    },\n  },\n  "packages": {\n${packages}\n  }\n}\n`;
+  const entry = (address = "", brought = "{}", version = "1.0.0", checksum = sum): string => `    "a-package": ["a-package@${version}", "${address}", ${brought}, "${checksum}"],`;
+  const locks: [string, string, number][] = [
+    ["a lockfile as Bun writes one", lockOf(entry()), 0],
+    ["a comment in the lockfile, which is then no JSON: the entry in force is never read", lockOf(`    // ${entry().trim()}\n${entry("https://example.invalid/a.tgz")}`), 1],
+    ["the entry twice, the second at another address", lockOf(`${entry()}\n${entry("https://example.invalid/a.tgz")}`), 2],
+    ["the entry twice, the first at another address and spaced otherwise", lockOf(`${entry("https://example.invalid/a.tgz").replace('": [', '" :[')}\n${entry()}`), 1],
+    ["another address", lockOf(entry("https://example.invalid/a.tgz")), 1],
+    ["a package of its own", lockOf(entry("", '{ "dependencies": { "b-package": "1.0.0" } }')), 1],
+    ["another version", lockOf(entry("", "{}", "1.0.1")), 1],
+    ["a checksum that is none", lockOf(entry("", "{}", "1.0.0", "sha512-")), 1],
+    ["a checksum two characters short", lockOf(entry("", "{}", "1.0.0", `sha512-${"A".repeat(84)}==`)), 1],
+    ["no entry", lockOf('    "b-package": ["b-package@1.0.0", "", {}, "x"],'), 2],
+    ["a key Bun does not write there", lockOf(entry(), '\n  "overrides": { "a-package": "npm:b-package@1.0.0" },'), 1],
+    ["the workspace's dependencies at another version", lockOf(entry(), "", '"a-package": "1.0.1",'), 1],
+    ["an entry with a fifth part", lockOf(entry().replace('"],', '", "more"],')), 1],
+    ["a second workspace", lockOf(entry()).replace('    },\n  },\n  "packages"', '    },\n    "tools/x": { "name": "x" },\n  },\n  "packages"'), 1],
+  ];
+  const mislocked = locks.filter(([, text, want]) => lockProblems(text, { "a-package": "1.0.0" }).length !== want).map(([why, text]) => `${why} (${lockProblems(text, { "a-package": "1.0.0" }).length})`);
+  if (mislocked.length) fail(SELF, `check 66's reading of a lockfile no longer finds as many problems as written in: ${mislocked.join("; ")} (SMD-5376)`);
+
+  // The rules themselves, on made-up trees: the real tree breaks none, so a rule that stopped firing would show nowhere else.
+  const M = "scripts/agent-runner/machine.ts";
+  const uses = 'import { createMachine } from "xstate";\ncreateMachine({});';
+  const trees: [string, Record<string, string>, Record<string, string[]>, string[]][] = [
+    ["scripts that import their own files alone", { "scripts/a.ts": 'import "./b.ts";\nimport "node:fs";', "scripts/b.ts": "export {};" }, { xstate: [] }, []],
+    ["the listed file imports its package, and another takes its types, names its module's type and is given a loader", { [M]: uses, "scripts/agent-runner/a.ts": 'import type { Next } from "./machine.ts";\nexport type Machine = typeof import("./machine.ts");\nexport const m = (load: (file: string) => Promise<Next>) => load("machine.ts");' }, { xstate: [M] }, []],
+    ["an import() of the listed file, in a function even", { [M]: uses, "scripts/a.ts": 'export const m = () => import("./agent-runner/machine.ts");' }, { xstate: [M] }, [`scripts/a.ts: imports ${M} (dynamic-import), which RUNNER_PACKAGES`]],
+    ["the listed file imported at a module's top, by its name with no ending, with another, with a query, and by a require under a condition", { [M]: uses, "scripts/agent-runner/a.ts": 'import "./machine";', "scripts/agent-runner/b.ts": 'export * from "./machine.js";', "scripts/agent-runner/c.ts": 'if (import.meta.main) await import("./machine.ts?x=1");', "scripts/agent-runner/d.ts": 'export const m = () => (process.argv.length > 9 ? require("./machine.ts") : null);' }, { xstate: [M] }, ["a", "b", "c", "d"].map((n) => `scripts/agent-runner/${n}.ts: imports ${M} (`)],
+    ["a listed file imports another listed file", { [M]: uses, "scripts/agent-runner/paths.ts": 'import "./machine.ts";\nimport "xstate/graph";' }, { xstate: [M, "scripts/agent-runner/paths.ts"] }, []],
+    ["a listed file that names import.meta.main", { [M]: `${uses}\nif (import.meta.main) createMachine({});` }, { xstate: [M] }, [`${M}: is listed in RUNNER_PACKAGES in ${SELF} as importing xstate, and names \`import.meta.main\`. A listed file is a module`]],
+    ["a listed file that begins with a hashbang, outside the runner's own directory", { "scripts/machine.ts": `#!/usr/bin/env bun\n${uses}` }, { xstate: ["scripts/machine.ts"] }, ["scripts/machine.ts: is listed in RUNNER_PACKAGES in scripts/check-consistency.ts as importing xstate, and is not a .ts file of scripts/agent-runner/ itself, and begins with a hashbang line. A listed file"]],
+    ["a listed file in a directory under the runner's, one that is no .ts file, and one by a name the loader does not take", { "scripts/agent-runner/lib/machine.ts": uses, "scripts/agent-runner/machine.mjs": uses, "scripts/agent-runner/_machine.ts": uses }, { xstate: ["scripts/agent-runner/lib/machine.ts", "scripts/agent-runner/machine.mjs", "scripts/agent-runner/_machine.ts"] }, ["scripts/agent-runner/lib/machine.ts: is listed in RUNNER_PACKAGES", "scripts/agent-runner/machine.mjs: is listed in RUNNER_PACKAGES", "scripts/agent-runner/_machine.ts: is listed in RUNNER_PACKAGES"]],
+    ["the listed file's path written as a string, for a load the parser does not list: a Worker, a guarded import.meta.require by its name with no ending, a path in another case, and a template that goes up a directory", { [M]: uses, "scripts/agent-runner/a.ts": 'export const w = () => new Worker(new URL("./machine.ts", import.meta.url));', "scripts/agent-runner/b.ts": 'try { import.meta.require("./machine"); } catch { /* none */ }', "scripts/c.ts": 'export const where = "./agent-runner/Machine.ts";', "scripts/agent-runner/sub/d.ts": "export const w = () => new Worker(new URL(`../machine.ts`, import.meta.url));" }, { xstate: [M] }, [`scripts/agent-runner/a.ts: writes the path of ${M} as a string in its code ("./machine.ts"), and RUNNER_PACKAGES`, `scripts/agent-runner/b.ts: writes the path of ${M} as a string in its code ("./machine")`, `scripts/c.ts: writes the path of ${M} as a string in its code ("./agent-runner/Machine.ts")`, `scripts/agent-runner/sub/d.ts: writes the path of ${M} as a string in its code ("../machine.ts")`]],
+    ["the listed file's name alone, as the loader takes it, its path in a sentence, in a comment, in a type and from the repository's top are none", { [M]: uses, "scripts/agent-runner/a.ts": 'export type Machine = typeof import("./machine.ts");\n// "./machine.ts"\nexport const name = "machine.ts";\nexport const said = "see ./machine.ts for the machine";\nexport const where = "scripts/agent-runner/machine.ts";' }, { xstate: [M] }, []],
+    ["a file of the listed file's name with another ending, imported and written by its own name, is that file", { [M]: uses, "scripts/agent-runner/machine.mjs": "export {};", "scripts/agent-runner/a.ts": 'import "./machine.mjs";\nexport const w = () => new Worker(new URL("./machine.mjs", import.meta.url));' }, { xstate: [M] }, []],
+    ["a listed file that loads its package by a call the parser does not list is none to the list", { [M]: 'export const m = import.meta.require("xstate");' }, { xstate: [M] }, [`${SELF}: RUNNER_PACKAGES lists ${M} as importing xstate, which it does not`]],
+    ["a file imports a package no list holds", { "scripts/a.ts": 'import "zod";' }, { xstate: [] }, ["scripts/a.ts: imports the package zod."]],
+    ["a file imports a listed package and is not listed", { [M]: uses, "scripts/a.ts": uses }, { xstate: [M] }, ["scripts/a.ts: imports xstate, and RUNNER_PACKAGES"]],
+    ["a listed file that imports nothing", { [M]: "export {};" }, { xstate: [M] }, [`${SELF}: RUNNER_PACKAGES lists ${M} as importing xstate, which it does not`]],
+    ["a listed file that is not there", { "scripts/a.ts": "export {};" }, { xstate: [M] }, [`${SELF}: RUNNER_PACKAGES lists ${M} as importing xstate, which it cannot`]],
+    ["a file writes the package's name for a call the parser does not list", { [M]: uses, "scripts/a.ts": 'export const m = import.meta.require("xstate");' }, { xstate: [M] }, ["scripts/a.ts: writes the package xstate's name as a string"]],
+    ["a file takes a type from the package itself", { [M]: uses, "scripts/a.ts": 'import type { Actor } from "xstate";\nexport type A = Actor<never>;' }, { xstate: [M] }, ["scripts/a.ts: writes the package xstate's name as a string"]],
+    ["this file writes the name, in its probes", { [M]: uses, [SELF]: 'const probe = "xstate";' }, { xstate: [M] }, []],
+    ["a file the parser refuses", { "scripts/a.ts": "import { from 'x'" }, { xstate: [] }, ["scripts/a.ts: Bun's parser refuses this file"]],
+  ];
+  const mistreed = trees.filter(([, texts, packages, want]) => {
+    const got = scriptImportProblems(new Map(Object.entries(texts)), packages, SELF).problems.map(([where, msg]) => `${where}: ${msg}`);
+    return got.length !== want.length || want.some((w, k) => !got[k].startsWith(w));
+  }).map(([why]) => why);
+  if (mistreed.length) fail(SELF, `check 66's rules on the scripts' imports no longer find what is written in these made-up trees: ${mistreed.join("; ")} (SMD-5376)`);
+  // What two of its messages say to do, held to their words: each once sent a developer to a fix the check then refuses.
+  const told = scriptImportProblems(new Map([[M, uses], ["scripts/a.ts", 'export const m = import.meta.require("xstate");'], ["scripts/b.ts", 'import "xstate/graph";']]), { xstate: [M] }, SELF).problems.map(([, msg]) => msg);
+  if (told.length !== 2 || !told[0].includes("load the package by a written import in a listed file, or write the name some other way") || told[0].includes("or list the file") || !told[1].includes("a file that is started is never listed")) fail(SELF, `check 66's messages for a load the parser does not list, and for an import in a file the list does not name, no longer say what mends each (SMD-5376)`);
+  const manifestOf = (dependencies: Record<string, string>, more: Record<string, unknown> = {}): string => JSON.stringify({ name: "t", dependencies, devDependencies: { "a-tool": "1.0.0" }, ...more });
+  const manifests: [string, string, Record<string, string[]>, string[]][] = [
+    ["the list's package, pinned", manifestOf({ xstate: "5.33.5" }), { xstate: [] }, []],
+    ["a range", manifestOf({ xstate: "^5.33.5" }), { xstate: [] }, ["setup.ts checkout would refuse"]],
+    ["a key beside the six", manifestOf({ xstate: "5.33.5" }, { overrides: {} }), { xstate: [] }, ["setup.ts checkout would refuse"]],
+    ["the list's package not pinned", manifestOf({}), { xstate: [] }, ["its dependencies lack xstate"]],
+    ["a dependency the list does not hold", manifestOf({ xstate: "5.33.5", zod: "3.25.0" }), { xstate: [] }, ["its dependencies name zod"]],
+    ["a pin that is a development tool too", manifestOf({ xstate: "5.33.5" }, { devDependencies: { xstate: "^5.0.0" } }), { xstate: [] }, ["names xstate in devDependencies too"]],
+  ];
+  const mispinned = manifests.filter(([, text, packages, want]) => {
+    const got = pinProblems(text, packages, SELF).problems;
+    return got.length !== want.length || want.some((w, k) => !got[k].startsWith(w));
+  }).map(([why]) => why);
+  if (mispinned.length) fail(SELF, `check 66's rules on the scripts' package.json no longer find what is written in these made-up ones: ${mispinned.join("; ")} (SMD-5376)`);
+
+  let tracked: string[];
+  try {
+    // Plain files alone: git lists a link too, and one to a directory can't be read as a file.
+    tracked = execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "scripts"], { cwd: ROOT, encoding: "utf8", maxBuffer: Infinity }).split("\0").filter((rel) => {
+      try {
+        return rel !== "" && lstatSync(join(ROOT, rel)).isFile();
+      } catch {
+        return false;
+      }
+    }).sort();
+  } catch (e) {
+    return fail(SELF, `git ls-files failed — ${(e as Error).message.split("\n")[0]} — so check 66 cannot list the scripts' code (SMD-5376)`);
+  }
+  const texts = new Map<string, string>();
+  const textOf = (rel: string): string => {
+    let text = texts.get(rel);
+    if (text === undefined) {
+      text = readFileSync(join(ROOT, rel), "utf8");
+      texts.set(rel, text);
+    }
+    return text;
+  };
+  // A code file by its ending, or, whatever its name, by a first line that starts Bun.
+  const files = tracked.filter((rel) => SCRIPT_CODE.test(rel) || /^#![^\n]*\bbun\b/.test(textOf(rel)));
+  // The listing found the files this check is for: the runner's own, and this one.
+  if (!files.includes(SELF) || !files.includes("scripts/agent-runner/install-packages.ts")) fail(SELF, `check 66's listing of scripts/ holds ${files.length} code file(s) and lacks this file or scripts/agent-runner/install-packages.ts, so it reads too little; fix the listing (SMD-5376)`);
+  const scriptsRead = scriptImportProblems(new Map(files.map((f) => [f, textOf(f)])), RUNNER_PACKAGES, SELF);
+  for (const [where, msg] of scriptsRead.problems) fail(where, msg);
+  const outside = new Map<string, string>();
+  for (const [file, read] of scriptsRead.imports) {
+    for (const i of read) {
+      const target = importTarget(file, i.path);
+      // Followed where it is a code file: a JSON, a SQL or a markdown file a script imports is no code to read.
+      if (target !== null && !target.startsWith("scripts/") && SCRIPT_CODE.test(target) && !outside.has(target) && existsSync(join(ROOT, target))) outside.set(target, file);
+    }
+  }
+  // The files outside scripts/ the scripts reach by relative imports, however far: none imports a package.
+  const queue = [...outside.keys()];
+  for (let at = 0; at < queue.length; at++) {
+    const file = queue[at];
+    const read = importsRead(file, readFileSync(join(ROOT, file), "utf8"));
+    if (read === null) {
+      fail(file, `Bun's parser refuses this file, which ${outside.get(file)} reaches from scripts/, so check 66 cannot read what it imports (SMD-5376)`);
+      continue;
+    }
+    const packages = [...new Set(read.map((i) => packageNamed(i.path)).filter((n): n is string => n !== null))].sort();
+    if (packages.length) fail(file, `imports the package ${packages.join(", ")} and is reached from scripts/ by a relative import (through ${outside.get(file)}). The agent runner loads it from its install, where a package named here would resolve from a directory nothing installs into and nothing checks: do without the package, or keep the file out of the scripts' reach (check 66, SMD-5376)`);
+    for (const i of read) {
+      const target = importTarget(file, i.path);
+      if (target === null) continue;
+      const to = listedFile(target, RUNNER_PACKAGES);
+      if (to !== null) fail(file, `imports ${to.file}, which RUNNER_PACKAGES lists as importing ${to.name}, and is reached from scripts/ by a relative import (through ${outside.get(file)}). A listed file is loaded through loadPackaged alone (scripts/agent-runner/install.ts), after the run's check of the install's packages: call it where the module is needed (check 66, SMD-5376)`);
+      if (!target.startsWith("scripts/") && SCRIPT_CODE.test(target) && !outside.has(target) && existsSync(join(ROOT, target))) {
+        outside.set(target, file);
+        queue.push(target);
+      }
+    }
+  }
+  // Each file found is read in its turn: one found and not read would hide what it reaches.
+  if (queue.length !== outside.size) fail(SELF, `check 66 found ${outside.size} file(s) outside scripts/ that the scripts reach and read ${queue.length} of them, so what the others import, and reach in turn, is unread; fix the reading (SMD-5376)`);
+  // The reach found what the runner is known to load from elsewhere: its Linear client, and a file reached only through
+  // another outside scripts/.
+  const REACHED = ["db/linear-api.ts", "recipes/session-capture-hook/lib/secrets.mjs"];
+  if (REACHED.some((f) => !outside.has(f))) fail(SELF, `check 66's reading of what the scripts reach outside scripts/ holds ${outside.size} file(s) and lacks one of ${REACHED.join(" and ")}: the agent runner imports the first, and reaches the second only through another file outside scripts/, so the reading reads too little or stops at its first step; fix it, or name here what the runner reaches now (SMD-5376)`);
+
+  // The pins: a package.json `setup.ts checkout` takes, whose dependencies are the list's packages.
+  let manifestText: string;
+  let lock: string;
+  try {
+    manifestText = readFileSync(join(ROOT, SCRIPTS_MANIFEST), "utf8");
+    lock = readFileSync(join(ROOT, SCRIPTS_LOCK), "utf8");
+  } catch (e) {
+    return fail(SCRIPTS_MANIFEST, `it or ${SCRIPTS_LOCK} can't be read (${(e as Error).message.split("\n")[0]}), so check 66 cannot hold the agent runner's pins (SMD-5376)`);
+  }
+  const pinned = pinProblems(manifestText, RUNNER_PACKAGES, SELF);
+  for (const problem of pinned.problems) fail(SCRIPTS_MANIFEST, problem);
+  if (pinned.pins === null) return;
+  const pins = pinned.pins;
+  for (const problem of lockProblems(lock, pins)) fail(SCRIPTS_LOCK, `${problem}. Run bun install in scripts/ and commit the lockfile, which setup.ts checkout installs from as committed (check 66, SMD-5376)`);
+  // The nearest tsconfig to every script is scripts/'s own: with it gone, Bun reads the next one up, in the install's
+  // top or above the install, where nothing holds what it says (measured, review pass 3).
+  if (!tracked.includes(SCRIPTS_TSCONFIG)) fail(SCRIPTS_TSCONFIG, `is not there. Bun reads the nearest tsconfig.json's \`paths\` at run time, and with this one gone the nearest to the agent runner's files is one above scripts/, in the install or above it, which no check reads: keep it, with no \`paths\` (check 66, SMD-5376)`);
+  // Nothing under scripts/ turns a package's name elsewhere: Bun reads a tsconfig's or a jsconfig's `paths` at run time.
+  for (const rel of tracked.filter((r) => /^(?:ts|js)config[^/]*\.json$/.test(posix.basename(r)))) {
+    if (rel !== SCRIPTS_TSCONFIG) {
+      fail(rel, `is a tsconfig or a jsconfig under scripts/ beside ${SCRIPTS_TSCONFIG}. Bun reads one's \`paths\` at run time, where it can turn a package's name to another file: keep the one (check 66, SMD-5376)`);
+      continue;
+    }
+    let config: unknown;
+    try {
+      config = JSON.parse(textOf(rel));
+    } catch {
+      fail(rel, `is not plain JSON, so check 66 cannot read that it has no \`paths\`; write it without comments or trailing commas (SMD-5376)`);
+      continue;
+    }
+    const options = (typeof config === "object" && config !== null ? (config as Record<string, unknown>).compilerOptions : null) as Record<string, unknown> | null;
+    const turns = [...["paths", "baseUrl", "rootDirs"].filter((k) => typeof options === "object" && options !== null && Object.hasOwn(options, k)), ...(typeof config === "object" && config !== null && Object.hasOwn(config, "extends") ? ["extends"] : [])];
+    if (turns.length) fail(rel, `has ${turns.join(", ")}. Bun reads a tsconfig's \`paths\` at run time, where it can turn a package's name to another file, and \`extends\` can bring one in: the agent runner's packages are the ones its install put, by their own names (check 66, SMD-5376)`);
+  }
+  for (const rel of tracked.filter((r) => posix.basename(r) === "package.json" && r !== SCRIPTS_MANIFEST)) {
+    fail(rel, `is a package.json under scripts/ beside ${SCRIPTS_MANIFEST}. Bun resolves a package's own name by the nearest package.json that bears it, so one here named for a pin turns an import of the pin to itself, past what the agent runner's install put: keep the one (check 66, SMD-5376)`);
+  }
+  // git writes the two files out as committed: a line-ending or an ident rule on either would make the install's
+  // file another than the commit's, and, where it is the lockfile, `setup.ts checkout` then stages the packages and
+  // refuses to put them.
+  try {
+    const attrs = execFileSync("git", ["check-attr", "-a", "--", SCRIPTS_LOCK, SCRIPTS_MANIFEST], { cwd: ROOT, encoding: "utf8" }).trim();
+    if (attrs !== "") fail(".gitattributes", `a git attribute applies to ${SCRIPTS_LOCK} or ${SCRIPTS_MANIFEST} (${attrs.split("\n").slice(0, 3).join("; ")}). One that rewrites a file as it is written out (text, eol, ident, a filter) makes the agent runner's install hold another lockfile than the commit's, and setup.ts checkout refuses to put packages under it: leave these two files out of the rule (check 66, SMD-5376)`);
+  } catch (e) {
+    fail(SELF, `git check-attr failed — ${(e as Error).message.split("\n")[0]} — so check 66 cannot tell whether git rewrites ${SCRIPTS_LOCK} (SMD-5376)`);
+  }
+  // What a run's reading of the install lets be (install.ts scriptsProblem) is what git ignores: Finder's file too.
+  try {
+    execFileSync("git", ["check-ignore", "-q", "scripts/agent-runner/.DS_Store"], { cwd: ROOT, stdio: "ignore" });
+  } catch {
+    fail(".gitignore", `git does not ignore .DS_Store under scripts/. A run of the agent runner lets Finder's file be only as a path git ignores: listed as added, it would refuse every run and every move of the install. Keep the \`.DS_Store\` line (check 66, SMD-5376)`);
+  }
+  // A put replaces the install's scripts/node_modules whole: a path git tracks there would be a change of the install's own after it.
+  const trackedModules = execFileSync("git", ["ls-files", "--", "scripts/node_modules"], { cwd: ROOT, encoding: "utf8" }).trim();
+  if (trackedModules !== "") fail(trackedModules.split("\n")[0], `is tracked under scripts/node_modules, which setup.ts checkout replaces whole with the agent runner's packages: every run and every later move of the install would then be refused for a change of its own. Keep nothing tracked there (check 66, SMD-5376)`);
+  // The install's node_modules is no change of the install's own because git ignores it: a move is refused on one.
+  try {
+    execFileSync("git", ["check-ignore", "-q", "scripts/node_modules/a-package/package.json"], { cwd: ROOT, stdio: "ignore" });
+  } catch {
+    fail(".gitignore", `git does not ignore scripts/node_modules, where setup.ts checkout puts the agent runner's packages: its next move would refuse the install as one with changes of its own. Keep the \`node_modules/\` line (check 66, SMD-5376)`);
+  }
+}
+checkRunnerPackages();
+
+// ── 67: CLAUDE.md holds no @ the agent runner refuses as an import ──────────
+//
+// SMD-5562. The runner's sessions load main's CLAUDE.md as user memory, and Claude Code reads its `@path` imports from
+// anywhere. The runner refuses an import-like `@` before a run claims anything; this finds it at the pull request.
+function checkClaudeMdImports() {
+  const probes: [string, string | null][] = [
+    ["See **@~/.ssh/id_ed25519**.", "~/.ssh/id_ed25519**."],
+    ["Install `@types/node`.", "types/node`."],
+    ["Mail bot@agent-runner.invalid.", null],
+    ["A lone @ here.", null],
+  ];
+  const wrong = probes.filter(([text, want]) => claudeMdImport(text) !== want).map(([text]) => text);
+  if (wrong.length) fail(SELF, `check 67 no longer reads these probes as the runner does: ${JSON.stringify(wrong)} (SMD-5562)`);
+  const text = readFileSync(join(ROOT, "CLAUDE.md"), "utf8");
+  const found = claudeMdImportAt(text);
+  if (found === null) return;
+  const line = text.slice(0, found.at).split("\n").length;
+  fail(`CLAUDE.md:${line}`, `holds "@${found.path}", which the agent runner refuses as an import: its sessions load this file as user memory, and Claude Code reads a CLAUDE.md's \`@path\` imports from anywhere and sends them to the model. A code span or fence counts too, though Claude Code skips it, so write a package as \`types/node\` and a handle without its @; an address (name@host) passes (check 67, SMD-5562)`);
+}
+checkClaudeMdImports();
+
+// ── 68: a db/ module's .d.mts declares the values the module exports, no more and no fewer ──
+//
+// SMD-5303. A plain-JavaScript module in db/ keeps its types in a hand-written .d.mts beside it, and the db and scripts
+// typechecks read the .d.mts alone, so nothing compared the two: with an export renamed in sql-rules.mjs the db
+// typecheck still passed, a static import of the old name failed only when its module loaded, and a dynamic one only
+// when the value was called. Each module's export names, as Bun's parser reads them (no code of the module runs, here or
+// in a child, so the checker loads no file by a path it builds), are compared with the value names its .d.mts declares.
+// A declared type is still not compared with the code: checkJs over the modules reads their JSDoc, not their
+// declaration files.
+/** The `export` statements at a .d.mts's top level (outside every bracket, comments cut, wherever on a line they
+ * start): the value names, which the module must export; the type names, which it cannot; and the line of each
+ * statement in a form not read here, which the check reports rather than skips, among them a const, let or var naming
+ * more than one binding. */
+function declaredExports(text: string): { values: Set<string>; types: Set<string>; unread: number[] } {
+  const code = blanked(text, true); // comments and string bodies blanked in place, line breaks kept
+  const values = new Set<string>(), types = new Set<string>(), unread: number[] = [];
+  // A `,` outside every bracket before the statement's `;` (or the next `export`): a second binding in one statement.
+  const NEXT_EXPORT = /\s*export\b/y;
+  const moreThanOne = (from: number) => {
+    let depth = 0;
+    for (let k = from; k < code.length; k++) {
+      const c = code[k];
+      if (c === "=" && code[k + 1] === ">") { k++; continue; }
+      if ("([{<".includes(c)) depth++;
+      else if (")]}>".includes(c)) depth--;
+      else if (depth === 0 && c === ";") return false;
+      else if (depth === 0 && c === ",") return true;
+      else if (depth === 0 && c === "\n") { NEXT_EXPORT.lastIndex = k + 1; if (NEXT_EXPORT.test(code)) return false; }
+    }
+    return false;
+  };
+  const VALUE = /export\s+(?:declare\s+)?(?:(?:async\s+)?function\s*\*?|(const|let|var)(?!\s+enum\b)|(?:abstract\s+)?class)\s+([A-Za-z_$][\w$]*)/y;
+  const TYPE = /export\s+(?:declare\s+)?(?:interface|type)\s+([A-Za-z_$][\w$]*)/y;
+  // Every `export` word outside every bracket is a top-level statement, indented, after a block comment or after
+  // another statement on its line alike; one inside a namespace's or a class's braces is not.
+  let depth = 0;
+  for (let k = 0; k < code.length; k++) {
+    const c = code[k];
+    if ("([{".includes(c)) { depth++; continue; }
+    if (")]}".includes(c)) { depth--; continue; }
+    if (depth !== 0 || !code.startsWith("export", k) || /[\w$.]/.test(code[k - 1] ?? "") || /[\w$]/.test(code[k + 6] ?? "")) continue;
+    VALUE.lastIndex = k;
+    TYPE.lastIndex = k;
+    const value = VALUE.exec(code), type = TYPE.exec(code);
+    if (value && !(value[1] && moreThanOne(VALUE.lastIndex))) values.add(value[2]);
+    else if (type) types.add(type[1]);
+    else unread.push(code.slice(0, k).split("\n").length);
+  }
+  return { values, types, unread };
+}
+const MODULE_EXPORTS = new Bun.Transpiler({ loader: "js" });
+/** A module's export names as Bun's parser reads them, none of its code run; `export * from`, whose names the parser
+ * does not list, is the line of each such statement in `unread`. */
+function moduleExports(text: string): { names: string[]; unread: number[] } {
+  const code = blanked(text, true);
+  const unread = [...code.matchAll(/(?<![\w$.])export\s*\*\s*from\b/g)].map((m) => code.slice(0, m.index).split("\n").length);
+  return { names: [...MODULE_EXPORTS.scan(text).exports], unread };
+}
+function checkDeclarationFiles() {
+  const probes: [string, string, string, string][] = [
+    // [why, text, the value names, the unread lines]
+    ["each form read, overloads once, a comment's and an indented export skipped",
+      "/**\nexport const InDoc: string;\n */\nexport const A: string;\nexport declare const B: Record<string, number>;\nexport function f(a: string, b: number): void;\nexport function f(a: string): void;\nexport async function g(): Promise<void>;\nexport function* h(): Generator<number>;\nexport class C { m(a: string, b: string): void }\nexport abstract class D {}\nexport let E: number;\nexport var F: number;\nexport const G: (a: string, b: number) => Map<string, number>;\nexport const H: { a: string; b: number };\nexport const I: \"a, b\";\nexport const J: {\n  a: string,\n  b: number,\n}\nexport interface K { a: string; b: number }\nexport type L = \"a,b\" | { x: string, y: number };\n// export const InLine: string;\nnamespace N {\n  export const Nested: string;\n}\n",
+      "A,B,f,g,h,C,D,E,F,G,H,I,J", ""],
+    ["a top-level export not at column 0: indented, after an inline block comment, a second on its line",
+      "  export const Indented: string;\n/** doc */ export const AfterDoc: string;\nexport const First: string; export const Second: string;\nexport function f(): void; export type T = string;\n",
+      "Indented,AfterDoc,First,Second,f", ""],
+    ["each form not read, at column 0 and not",
+      "export const X: string, Y: number;\nexport { Z };\nexport * from \"./x.mjs\";\nexport default Z;\nexport enum K { a }\nexport = Z;\nexport type { T } from \"./t.mjs\";\nexport const enum E { a }\nexport namespace M {}\nexport const Q: string; export { R };\n  export default R;\n/** doc */ export { S };\n",
+      "Q", "1,2,3,4,5,6,7,8,9,10,11,12"],
+  ];
+  const wrong = probes.filter(([, text, values, unread]) => {
+    const got = declaredExports(text);
+    return [...got.values].join(",") !== values || got.unread.join(",") !== unread;
+  }).map(([why]) => why);
+  if (wrong.length) fail(SELF, `check 68 no longer reads these probes as written: ${JSON.stringify(wrong)} (SMD-5303)`);
+  if ([...declaredExports(probes[0][1]).types].join(",") !== "K,L") fail(SELF, "check 68 no longer reads its probe's interface and type as types (SMD-5303)");
+  // The module side: Bun's parser lists each name, a re-export's and a default too; `export * from` lists none, so it is read as unread.
+  const moduleProbe = moduleExports("export const a = 1, b = 2;\nexport function f() {}\nconst c = 1;\nexport { c as d };\nexport default 1;\n  export * from \"./x.mjs\";\n");
+  if ([...moduleProbe.names].sort().join(",") !== "a,b,d,default,f" || moduleProbe.unread.join(",") !== "6") fail(SELF, `check 68 no longer reads its module probe as written: ${JSON.stringify(moduleProbe)} (SMD-5303)`);
+
+  // Tracked or would-be tracked, as check 21 lists its files, so a new pair joins before its first commit.
+  const declarations = citationFiles().filter((rel) => /^db\/[^/]+\.d\.mts$/.test(rel)).sort();
+  if (declarations.length === 0) fail(SELF, "check 68 found no .d.mts in db/ — the listing or its filter is broken, and the check would pass everything (SMD-5303)");
+  for (const decl of declarations) {
+    const rel = decl.replace(/\.d\.mts$/, ".mjs");
+    if (!existsSync(join(ROOT, rel))) { fail(decl, `declares types for ${rel}, which is not there: rename it with its module, or remove it with the module (check 68, SMD-5303)`); continue; }
+    const { values, unread } = declaredExports(readFileSync(join(ROOT, decl), "utf8"));
+    for (const line of unread) fail(`${decl}:${line}`, `an \`export\` in a form check 68 does not read, so the names it declares go uncompared with ${rel}'s: write it as one \`export const|let|var|function|class\` per name, or an \`export interface|type\` (check 68, SMD-5303)`);
+    let exported: string[];
+    try {
+      const read = moduleExports(readFileSync(join(ROOT, rel), "utf8"));
+      exported = read.names;
+      for (const line of read.unread) fail(`${rel}:${line}`, `an \`export * from\`, whose names check 68 cannot list, so they go uncompared with ${decl}'s: export each name it should carry (check 68, SMD-5303)`);
+    } catch (e) {
+      fail(rel, `does not parse, so check 68 cannot compare its exports with ${decl}'s: ${(e as Error).message.split("\n")[0]} (SMD-5303)`);
+      continue;
+    }
+    for (const name of exported) {
+      if (!values.has(name)) fail(decl, `does not declare ${name}, which ${rel} exports: a TypeScript caller cannot import it, and a renamed export leaves its old name declared here. Declare it, or take the export out (check 68, SMD-5303)`);
+    }
+    for (const name of values) {
+      if (!exported.includes(name)) fail(decl, `declares ${name}, which ${rel} does not export: the typecheck passes a caller of it, a static import fails when its module loads and a dynamic one when the value is used. Export it, or take the declaration out (check 68, SMD-5303)`);
+    }
+  }
+}
+checkDeclarationFiles();
 
 // No display-time filter. One excused `_template` violations, for a placeholder
 // link that contributionDirs() has skipped since the filter was written — so

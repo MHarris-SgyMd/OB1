@@ -9,10 +9,21 @@
 // its own (server-portable/oauth-token.ts), and names its caller by the
 // connector, `oauth:operator+<client>` (SMD-3064).
 //
-// - Before the trade, the token's claims are read unverified and only to
-//   refuse: another issuer, any audience but exactly `<origin>/mcp`, or an
-//   expired or exp-less token is invalid without a call. The authorization
-//   server verifies the signature, the audience and the subject itself.
+// - Before the trade, the token's claims are read unverified, to refuse:
+//   another issuer, any audience but exactly `<origin>/mcp`, or an expired
+//   or exp-less token is invalid without a call. The authorization server
+//   verifies the signature, the audience and the subject itself.
+// - Two claims are read to be believed, and only once the trade has
+//   succeeded (SMD-4493, decision 5). The first is `ob1_grant`, the grant
+//   the token was issued under, by a digest; the second is `exp`, below.
+//   The authorization server checks the token's
+//   signature as it trades, so a token it traded says what that server
+//   wrote. The grant is given with the exchanged token, and kept with a
+//   listen stream the caller opens (app.ts), so that the grant's end can
+//   end the stream. It decides nothing of a call. The token's lapse, its
+//   `exp`, is given the same way, and for the same use: a stream opened
+//   under a token that names no grant is ended once that token has lapsed
+//   (listen-pass.ts).
 // - Each trade is cached by a digest of the incoming token — never by its
 //   subject: one operator can hold a read connector and a write connector,
 //   and a cache by subject would hand the read one the write token (the
@@ -30,12 +41,17 @@
 //   grant: a grant revoked there is refused once the client's access token
 //   expires (at most 600 s), when its refresh fails and it signs in again;
 //   a trade kept here lives no longer than that token (review pass 2,
-//   measured against deploy/auth). A subject revoked in the registry is
-//   refused at the next call, as the REST core checks every one.
+//   measured against deploy/auth). That is of its calls: its listen streams
+//   are ended by the pass that asks the authorization server which grants
+//   have ended (listen-pass.ts, SMD-4493): at the pass after a revocation,
+//   and at the pass after a client's own sign-out is listed, ten minutes on.
+//   A subject revoked in the
+//   registry is refused at the next call, as the REST core checks every one.
 // - The endpoint is plain HTTP by its mesh name: inside the stack's network,
 //   as the authorization server's health probe is, and nowhere else.
 
 import { createHash } from "node:crypto";
+import { isRecord } from "../server-portable/is-record.ts";
 
 /** The authorization server's token endpoint by its mesh name, rooted as oauth-edge.ts's AUTH_HEALTH_URL is. */
 export const AUTH_TOKEN_URL = "http://auth.ob1.internal.:3000/auth/token";
@@ -51,9 +67,20 @@ export const EXPIRY_MARGIN_S = 5;
 export const MAX_ENTRIES = 1_024;
 
 export type ExchangeSettings = { tokenUrl: string; clientId: string; secret: string; issuer: string; mcpAudience: string; apiResource: string };
-/** `why` is for the log alone, built from this server's own words and a status, never the answer's text. */
-export type Exchanged = { status: "ok"; token: string } | { status: "invalid" } | { status: "scope" } | { status: "unavailable"; why: string };
-export type Exchanger = { exchange(token: string): Promise<Exchanged>; size(): number };
+/** A trade's own answer, before what the client's token says of itself is put beside it. */
+type Traded = { status: "ok"; token: string } | { status: "invalid" } | { status: "scope" } | { status: "unavailable"; why: string };
+/**
+ * `why` is for the log alone, built from this server's own words and a status, never the answer's text. `grant` is
+ * the grant the client's token names (`grantOf`), given only with a trade that succeeded, and absent where the token
+ * names none. `exp` is when the client's token lapses, in seconds, as the token says: given with such a trade too.
+ */
+export type Exchanged = { status: "ok"; token: string; exp: number; grant?: string } | Exclude<Traded, { status: "ok" }>;
+/**
+ * `granted` says when a token that names a grant was last traded at the authorization server, by the exchanger's
+ * clock in milliseconds, or null where none has been: a trade made there, and not one answered from those kept. It
+ * is this server's sign that its authorization server issues tokens with the claim (listen-pass.ts).
+ */
+export type Exchanger = { exchange(token: string): Promise<Exchanged>; size(): number; granted(): number | null };
 
 const EXCHANGE_HINT = "set OB1_AUTH_SECRET_MCP to the `mcp` client's secret in deploy/.env (deploy/auth/provision.ts --init writes it), and run the authorization server from this release's deploy/auth, whose `mcp` client may trade for the REST core";
 
@@ -79,13 +106,38 @@ export function exchangeSettings(origin: string | null, secret: string | undefin
   return { tokenUrl, clientId: EXCHANGE_CLIENT_ID, secret: s, issuer: `${origin}/auth`, mcpAudience: `${origin}/mcp`, apiResource: `${origin}/api` };
 }
 
-/** A token's claims, read without verifying it, or null when it is no JWT's shape: to refuse with, never to accept. */
+/**
+ * The shape of the grant a token names: the SHA-256 of the grant's id in base64url with no padding, 43 characters,
+ * the last one of the sixteen such a digest can end in. It is deploy/auth/layout.ts's GRANT_DIGEST, written out, this
+ * server's image holding no deploy/auth: a row of the suite holds the two to each other. The authorization server's
+ * route of ended grants takes nothing of another shape, and refuses whole a question with one such member.
+ */
+export const GRANT_DIGEST = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
+
+/** The claim an access token for `/mcp` names its grant in (deploy/auth/layout.ts, SMD-4493 PR 4b-1). */
+export const GRANT_CLAIM = "ob1_grant";
+
+/**
+ * The grant a token's claims name, or undefined where they name none: a token from an authorization server built
+ * before the claim, or a claim that is not a digest's shape, which names no grant that server could list. The claim
+ * is the payload's own member, and nothing it inherits.
+ */
+export function grantOf(claims: Record<string, unknown> | null): string | undefined {
+  const grant = claims !== null && Object.hasOwn(claims, GRANT_CLAIM) ? claims[GRANT_CLAIM] : undefined;
+  return typeof grant === "string" && GRANT_DIGEST.test(grant) ? grant : undefined;
+}
+
+/**
+ * A token's claims, read without verifying it, or null when it is no JWT's shape: to refuse with, and never to
+ * accept a token by. The two claims believed, the grant (`grantOf`) and the lapse (`exp`), are believed of a token the
+ * authorization server has traded.
+ */
 function claimsOf(token: string): Record<string, unknown> | null {
   const parts = token.split(".");
   if (parts.length !== 3) return null;
   try {
     const payload = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8")) as unknown;
-    return payload !== null && typeof payload === "object" && !Array.isArray(payload) ? (payload as Record<string, unknown>) : null;
+    return isRecord(payload) ? payload : null;
   } catch {
     return null;
   }
@@ -104,7 +156,8 @@ export function createExchanger(s: ExchangeSettings, opts: { fetch?: (req: Reque
   const send = opts.fetch ?? ((req: Request) => globalThis.fetch(req));
   const now = opts.now ?? Date.now;
   const kept = new Map<string, { token: string; until: number }>();
-  const inflight = new Map<string, Promise<Exchanged>>();
+  const inflight = new Map<string, Promise<Traded>>();
+  let grantedAt: number | null = null;
   const basic = `Basic ${Buffer.from(`${encodeURIComponent(s.clientId)}:${encodeURIComponent(s.secret)}`).toString("base64")}`;
 
   const keep = (digest: string, token: string, expiresInS: number) => {
@@ -118,7 +171,7 @@ export function createExchanger(s: ExchangeSettings, opts: { fetch?: (req: Reque
     kept.set(digest, { token, until });
   };
 
-  const trade = async (digest: string, subject: string): Promise<Exchanged> => {
+  const trade = async (digest: string, subject: string): Promise<Traded> => {
     let r: Response;
     try {
       r = await send(new Request(s.tokenUrl, {
@@ -155,17 +208,31 @@ export function createExchanger(s: ExchangeSettings, opts: { fetch?: (req: Reque
 
   return {
     async exchange(token) {
-      if (!couldBeOurs(claimsOf(token), s, Math.floor(now() / 1000))) return { status: "invalid" };
+      const claims = claimsOf(token);
+      if (!couldBeOurs(claims, s, Math.floor(now() / 1000))) return { status: "invalid" };
+      // Read before the trade, and given only with one that succeeded, of this very token: a trade is kept and
+      // awaited by a digest of the whole token, its signature with it, so no other token's trade answers for it.
+      const grant = grantOf(claims);
+      // The lapse is the token's own `exp`, a number where the token could be ours at all.
+      const exp = claims!.exp as number;
+      const named = (traded: Traded): Exchanged => (traded.status === "ok" ? { ...traded, exp, ...(grant !== undefined ? { grant } : {}) } : traded);
       const digest = createHash("sha256").update(token).digest("hex");
       const hit = kept.get(digest);
-      if (hit && hit.until > now()) return { status: "ok", token: hit.token };
+      if (hit && hit.until > now()) return named({ status: "ok", token: hit.token });
       if (hit) kept.delete(digest);
       const running = inflight.get(digest);
-      if (running) return running;
-      const p = trade(digest, token).finally(() => inflight.delete(digest));
+      if (running) return running.then(named);
+      const p = trade(digest, token)
+        .then((traded) => {
+          // A token that names a grant, traded there now: noted once for the trade, whoever awaits it.
+          if (traded.status === "ok" && grant !== undefined) grantedAt = now();
+          return traded;
+        })
+        .finally(() => inflight.delete(digest));
       inflight.set(digest, p);
-      return p;
+      return p.then(named);
     },
     size: () => kept.size,
+    granted: () => grantedAt,
   };
 }

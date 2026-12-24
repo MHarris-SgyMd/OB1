@@ -24,7 +24,7 @@
  */
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { loadEnv } from "./env.ts";
-import { EVAL_BASE, EVAL_HEADERS, applyPrompt, parseSpec } from "./lib.ts";
+import { embedMany, parseSpec } from "./lib.ts";
 
 loadEnv();
 const CORPUS = process.env.OB1_CORPUS ?? "/tmp/linear-corpus-full.json";
@@ -44,27 +44,14 @@ const qs = (raw.questions ?? raw) as { id?: string; type: string; question: stri
 const usable = qs.filter((q) => q.expected.every((e) => corpusIds.has(e)));
 console.log(`corpus ${docs.length} docs; questions ${qs.length}, usable ${usable.length} (dropped ${qs.length - usable.length})`);
 
-async function embedMany(texts: string[], isQuery: boolean): Promise<number[][]> {
-  const out: number[][] = [];
-  for (let i = 0; i < texts.length; i += 32) {
-    const slice = texts.slice(i, i + 32).map((t) => applyPrompt(SPEC, t.slice(0, 8000), isQuery));
-    const r = await fetch(`${EVAL_BASE}/embeddings`, { method: "POST", headers: EVAL_HEADERS,
-      body: JSON.stringify({ model: SPEC.name, input: slice, ...(SPEC.dims ? { dimensions: SPEC.dims } : {}) }) });
-    if (!r.ok) throw new Error(`${r.status} ${(await r.text()).slice(0, 200)}`);
-    const data = (await r.json()) as { data: { index: number; embedding: number[] }[] };
-    for (const d of data.data) if (d.embedding.length !== DIM) throw new Error(`provider returned ${d.embedding.length}-wide vectors`);
-    out.push(...[...data.data].sort((a, b) => a.index - b.index).map((d) => d.embedding));
-  }
-  return out;
-}
 const dot = (a: number[], b: number[]) => { let s = 0; for (let i = 0; i < a.length; i++) s += a[i] * b[i]; return s; };
 const cos = (a: number[], b: number[]) => dot(a, b) / (Math.sqrt(dot(a, a) * dot(b, b)) || 1);
 const strictAt = (r: string[], g: string[], k: number) => g.every((x) => r.slice(0, k).includes(x));
 
 console.log("embedding docs + questions...");
 const docIds = docs.map((d) => d.id);
-const docEmb = await embedMany(docIds.map((id) => docText.get(id)!), false);
-const qEmb = await embedMany(usable.map((q) => q.question), true);
+const docEmb = await embedMany(SPEC, docIds.map((id) => docText.get(id)!), { isQuery: false, expectDim: DIM, maxChars: 8000 });
+const qEmb = await embedMany(SPEC, usable.map((q) => q.question), { isQuery: true, expectDim: DIM, maxChars: 8000 });
 
 const dump: any[] = [];
 const agg: Record<string, { s5: number; s10: number; oracle: number; n: number }> = {};

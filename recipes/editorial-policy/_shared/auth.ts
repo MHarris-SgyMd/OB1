@@ -43,16 +43,28 @@
  *   operators to keep the key out of the extensions' env was the only guard).
  *   Migration 049 lets the agent registry record the scope.
  *
- *   A fourth, `forward` (SMD-2284), grants nothing by itself. It is the MCP
+ *   A fourth, `forward` (SMD-2284), is no caller's scope. It is the MCP
  *   server's own key when it forwards a client's key to the REST core: the
  *   client's key decides what the request may do, and the forwarder's names
  *   who carried it. No server admits it as a caller — the core servers admit
- *   CLIENT_SCOPES, and the vendored copies DEFAULT_ADMIT — so alone it is
- *   refused like an unknown key everywhere, and read in one place: the REST
- *   core's forwarder slot (`x-brain-forwarder`, rest/app.ts), which records
- *   it as the request's `act`. The registry records it with no scope
+ *   CLIENT_SCOPES, and the vendored copies DEFAULT_ADMIT — so as a caller's
+ *   key it is refused like an unknown one everywhere. It is read in one
+ *   place: the REST core's forwarder slot (`x-brain-forwarder`, rest/app.ts),
+ *   which records it as the request's `act`, and where, alone, it may ask
+ *   whether callers still stand (SMD-4493). The registry records it with no scope
  *   (agents.ts, recordedScope): 049's CHECK does not hold `forward`, and no
  *   migration widens it.
+ *
+ *   Two more are no caller's either, for the run path the coordinator's record
+ *   draws (docs/brain-coordinator.md, "Credentials"; SMD-3477, SMD-5499): `run`,
+ *   the key n8n will hold, one per plugin (SMD-5535), which alone will grant
+ *   nothing and with an open run's id will be that run's bounded caller; and
+ *   `coordinate`, the coordinator's, which will open runs of declared tasks and
+ *   report a run's end. Nothing reads either yet: no server admits them, so
+ *   each is refused like an unknown key everywhere, and the registry, asked
+ *   only of an admitted key, holds no row for either. Once the run path admits
+ *   one, recordedScope sends its scope as none, as a forwarder's.
+ *   SERVICE_SCOPES names the three.
  *
  *   Named keys, revocable independently. One per client, so retiring the key you
  *   pasted into a laptop does not break the rest.
@@ -83,9 +95,10 @@
  * supabase/functions/, one level under which every function sits, and
  * `_shared/` beside it is the one place a shared module can live — so a
  * byte-for-byte copy of this file sits in every directory that holds a
- * function directory: recipes/editorial-policy/_shared/, integrations/_shared/
- * and integrations/consolidation-workers/_shared/ (extensions/_shared/ went
- * with the extension servers — SMD-2311, SMD-3747 — recipes/_shared/ with
+ * function directory: recipes/editorial-policy/_shared/ and integrations/_shared/
+ * (extensions/_shared/ went with the extension servers — SMD-2311, SMD-3747 —
+ * integrations/consolidation-workers/_shared/ with the consolidation workers —
+ * SMD-3319 — recipes/_shared/ with
  * ob-graph and work-operating-model-activation — SMD-2920 — and the cost
  * recipe's examples/_shared/ with that recipe — SMD-1800).
  * `bun run sync-auth` in integrations/ rewrites them all from this file;
@@ -97,15 +110,26 @@
 import { Buffer } from "node:buffer";
 import { createHash, timingSafeEqual } from "node:crypto";
 
-export type Scope = "read" | "write" | "capture" | "forward";
+/** A scope a caller may hold: what the core servers admit, and what an operation or a tool group needs. */
+export type ClientScope = "read" | "write" | "capture";
+/** A scope no caller holds: a key one of the stack's own services holds, refused as a caller's everywhere. */
+export type ServiceScope = "forward" | "run" | "coordinate";
+export type Scope = ClientScope | ServiceScope;
 /** Every scope keygen.ts mints and parseKeyRecords accepts, in the order the docs list them. */
-export const SCOPES: readonly Scope[] = Object.freeze(["read", "write", "capture", "forward"]);
+export const SCOPES: readonly Scope[] = Object.freeze(["read", "write", "capture", "forward", "run", "coordinate"]);
 /**
- * The scopes a caller may hold: every one but `forward`, which grants nothing
- * and is read in the REST core's forwarder slot alone (SMD-2284). What the core
- * servers admit.
+ * The scopes a caller may hold: every one but the services' (SERVICE_SCOPES).
+ * What the core servers admit.
  */
-export const CLIENT_SCOPES: readonly Scope[] = Object.freeze(["read", "write", "capture"]);
+export const CLIENT_SCOPES: readonly ClientScope[] = Object.freeze(["read", "write", "capture"]);
+/**
+ * The scopes no caller holds: `forward`, read in the REST core's forwarder
+ * slot alone (SMD-2284), and `run` and `coordinate`, which nothing reads yet
+ * (SMD-5499). The registry records each it is asked of with no scope (agents.ts, recordedScope).
+ */
+export const SERVICE_SCOPES: readonly ServiceScope[] = Object.freeze(["forward", "run", "coordinate"]);
+/** True for a scope a caller may hold, false for a service's. */
+export const isClientScope = (s: Scope): s is ClientScope => (CLIENT_SCOPES as readonly Scope[]).includes(s);
 /**
  * The scopes a consumer admits when it does not say: the two every consumer
  * knew before SMD-1298. A server that registers a tool group for a capture key
@@ -177,7 +201,7 @@ export function parseKeyRecords(spec: string): { keys: KeyRecord[]; problems: st
     }
     const [name, scope, sha] = parts.map((p) => p.trim());
     if (!name) problems.push(`an entry has no name`);
-    if (!isScope(scope)) problems.push(`key "${name}" has scope "${scope}" — expected read, write, capture or forward`);
+    if (!isScope(scope)) problems.push(`key "${name}" has scope "${scope}" — expected ${SCOPES.join(", ")}`);
     if (!SHA256_HEX.test(sha)) {
       problems.push(
         `key "${name}" does not carry a SHA-256 hex digest. Store the HASH, not the key — mint one with: bun keygen.ts --name ${name || "client"} --scope ${scope || "read"}`
@@ -291,7 +315,7 @@ export function canWrite(p: Principal): boolean {
   return p.scope === "write";
 }
 
-/** True when the principal may use the tools that read — every scope but capture. */
+/** True when the principal may use the tools that read — read and write scope; not capture, and no service's. */
 export function canRead(p: Principal): boolean {
   return p.scope === "read" || p.scope === "write";
 }
@@ -424,6 +448,30 @@ export function listenOn(raw: string | undefined): { hostname?: string } {
   return hostname ? { hostname } : {};
 }
 
+/** The headers a key may come in, in the order they are read: `x-brain-key`, then `x-access-key`. */
+export const KEY_HEADERS = ["x-brain-key", "x-access-key"] as const;
+
+/** The token of an `Authorization: Bearer` header, or undefined. Another scheme (`Basic`) carries no key. */
+export function bearerOf(req: Request): string | undefined {
+  return req.headers.get("authorization")?.match(/^Bearer\s+(\S+)\s*$/i)?.[1];
+}
+
+/** The forms that hold a value, each once, in the order given. */
+const distinctKeys = (forms: (string | null | undefined)[]): string[] =>
+  [...new Set(forms.filter((k): k is string => Boolean(k)))];
+
+/**
+ * The keys a request presents in its headers alone: each of KEY_HEADERS, then
+ * a bearer token, empty values and repeats dropped. Never `?key=`. The REST
+ * core reads keys this way: nothing that calls the REST core needs the URL
+ * form, and a key in a URL reaches access logs and history. The MCP server
+ * reads `?key=` too, through presentedKeys. So does the vendored
+ * editorial-policy auditor, through authenticateRequest.
+ */
+export function headerKeys(req: Request): string[] {
+  return distinctKeys([...KEY_HEADERS.map((h) => req.headers.get(h)), bearerOf(req)]);
+}
+
 /**
  * Every key a request presents, wherever a client can put one: the `x-brain-key`
  * header (the core server's), `x-access-key` (the extensions'), `?key=` — the
@@ -434,13 +482,11 @@ export function listenOn(raw: string | undefined): { hostname?: string } {
  * `Authorization` beside the `?key=` the client means, and a reader that took
  * the first form present would hash the gateway's token and refuse the request.
  * One spelling for the core server and the extensions, so where a key may come
- * from is decided here and nowhere else.
+ * from is decided here and nowhere else. These are headerKeys' forms with
+ * `?key=` placed before the bearer token.
  */
 export function presentedKeys(req: Request): string[] {
-  const bearer = req.headers.get("authorization")?.match(/^Bearer\s+(\S+)\s*$/i)?.[1];
-  const forms = [req.headers.get("x-brain-key"), req.headers.get("x-access-key"),
-    queryOf(req.url).get("key"), bearer];
-  return [...new Set(forms.filter((k): k is string => Boolean(k)))];
+  return distinctKeys([...KEY_HEADERS.map((h) => req.headers.get(h)), queryOf(req.url).get("key"), bearerOf(req)]);
 }
 
 /**

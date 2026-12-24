@@ -95,6 +95,10 @@ export function issueAt(issue: LinearIssue, history: readonly HistoryEntry[], at
   const t = Date.parse(at);
   if (Date.parse(issue.createdAt) > t) return null;
   const was: LinearIssue = { ...issue };
+  // Today's sub-issues: a parent's history does not record them, so they cannot be undone, and a child made or moved
+  // since would be planted under the parent (SMD-5218 review pass 1). Left out: each replayed child's own parent,
+  // undone from its history, still links the pair; a child the replay holds no row for is no neighbour.
+  delete was.children;
   const rel = relationSet(issue);
   const labels = new Set(issue.labels.nodes.map((l) => l.name));
   for (const h of [...history].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))) {
@@ -409,6 +413,9 @@ async function selfCheck(): Promise<void> {
     "an entry with every field null, as Linear sends one that changed nothing the replay reads, leaves the issue as it is");
   ok(JSON.stringify(issueAt(base, [...history].reverse(), AT)) === JSON.stringify(was), "a history given oldest first undoes to the same issue");
   ok(issueAt(base, history, "2026-09-30T00:00:00Z") === null, "an issue created after the moment is not on the board");
+  const withKids = issueAt({ ...base, children: { nodes: [{ identifier: "ZQ-9" }] } }, history, AT)!;
+  ok(withKids.children === undefined && !issueLinks(withKids).some((l) => l.relation === "parent_of"),
+    "today's sub-issues are left out of a past board: no parent_of a child made or moved since (SMD-5218)");
   const atNow = issueAt(base, history, "2026-11-08T00:00:00Z")!;
   ok(atNow.state.type === "completed" && atNow.priorityLabel === "Medium" && atNow.title === "Now", "with no change after the moment the issue is today's");
   ok(issueAt(base, [entry("2026-11-05T00:00:00Z", { fromPriority: 0, toPriority: 2 })], "2026-11-02T00:00:00Z")!.priorityLabel === "No priority", "priority 0 is No priority, not a missing value");

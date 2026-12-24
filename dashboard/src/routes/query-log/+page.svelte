@@ -21,9 +21,12 @@
 
 	<div class="bg-bg-card border border-white/10 rounded-xl p-5 space-y-3">
 		{#if data.searches.length === 0}
-			<p class="text-sm text-text-muted" data-testid="empty">No search is logged{data.q.since ? ' after that time' : ''}. Searches are logged where the operator has turned query_log on (<code>OB1_QUERY_LOG</code>).</p>
+			<p class="text-sm text-text-muted" data-testid="empty">No search {data.own ? "of this key's " : ''}is logged{data.q.since ? ' after that time' : ''}. Searches are logged where the operator has turned query_log on (<code>OB1_QUERY_LOG</code>).</p>
 		{:else}
-			<p class="text-sm text-text-muted">Most recent first: what each key searched, and how. Every key's searches show here to any key that can read.</p>
+			<p class="text-sm text-text-muted">Most recent first: what {data.own ? 'this key' : 'each key'} searched, and how.</p>
+		{/if}
+		<p class="text-sm text-text-muted" data-testid="whose">{data.own ? "Only this key's own searches show here: a key the operator classified operator sees every key's." : "Every key's searches show here: this key is one the operator classified operator."}</p>
+		{#if data.searches.length > 0}
 			<ol class="divide-y divide-white/5" data-testid="searches">
 				{#each data.searches as s, i (i)}
 					<li class="py-2 text-sm min-w-0 [overflow-wrap:anywhere]">

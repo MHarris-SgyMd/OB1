@@ -34,7 +34,8 @@
 
 import { SQL } from "bun";
 import { readFileSync } from "node:fs";
-import { requireDatabaseUrl, resetSchema } from "./test-support.ts";
+import { requireDatabaseUrl, resetSchema, seededRandom } from "./test-support.ts";
+import { change, describePlan, fmtMs, median } from "./bench-common.ts";
 import { commandLine } from "./cli.ts";
 import { openSql } from "./connect.ts";
 
@@ -130,17 +131,9 @@ function buildModel(texts: string[]) {
   return { chain, starts, lengths };
 }
 
-/** Deterministic PRNG, so two runs of this script are comparable to each other. */
-function rng(seed: number): () => number {
-  let s = seed >>> 0;
-  return () => {
-    s = (s * 1664525 + 1013904223) >>> 0;
-    return s / 4294967296;
-  };
-}
-
 function generate(model: ReturnType<typeof buildModel>, n: number, seed = 42): string[] {
-  const rand = rng(seed);
+  // Seeded, so two runs of this script are comparable to each other.
+  const rand = seededRandom(seed).rnd;
   const pick = <T,>(a: T[]): T => a[Math.floor(rand() * a.length)];
   const out: string[] = [];
   for (let i = 0; i < n; i++) {
@@ -215,20 +208,7 @@ async function timeProbe(sql: SQL, pattern: string): Promise<Timing> {
     plan = describePlan(node);
     rows = Number(node["Actual Rows"] ?? 0);
   }
-  runs.sort((a, b) => a - b);
-  return { ms: runs[Math.floor(runs.length / 2)], plan, rows };
-}
-
-/** The node type that did the work, which is the answer to "did it use the index". */
-function describePlan(node: Record<string, unknown>): string {
-  const t = String(node["Node Type"] ?? "?");
-  if (t === "Bitmap Heap Scan" || t === "Index Scan" || t === "Seq Scan") return t;
-  const kids = (node.Plans ?? []) as Array<Record<string, unknown>>;
-  for (const k of kids) {
-    const d = describePlan(k);
-    if (d !== "?") return d;
-  }
-  return t;
+  return { ms: median(runs), plan, rows };
 }
 
 /**
@@ -290,25 +270,6 @@ function fmtBytes(b: number): string {
   if (b < 1024) return `${b} B`;
   if (b < 1024 ** 2) return `${(b / 1024).toFixed(0)} KB`;
   return `${(b / 1024 ** 2).toFixed(1)} MB`;
-}
-
-function fmtMs(ms: number): string {
-  return ms < 10 ? `${ms.toFixed(2)} ms` : `${ms.toFixed(0)} ms`;
-}
-
-/**
- * Before/after as a ratio, with a dead band.
- *
- * Anything inside ±5% is reported as no change rather than as a number: at these
- * durations that band is measurement noise, and "1.03x faster" invites a reader
- * to believe a difference that a second run would reverse.
- */
-function change(before: number, after: number): string {
-  if (!Number.isFinite(before) || !Number.isFinite(after) || after <= 0 || before <= 0) return "n/a";
-  const r = before / after;
-  if (r >= 1.05) return `${r.toFixed(1)}x faster`;
-  if (r <= 0.95) return `${(1 / r).toFixed(1)}x slower`;
-  return "no change";
 }
 
 // ── Run ──────────────────────────────────────────────────────────────────────

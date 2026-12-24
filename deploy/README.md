@@ -311,10 +311,15 @@ there.
 - **Any 502 becomes a bare 404 on that brain's host alone.** That covers a
   brain that is down, and also a running brain whose own proxy answers 502,
   such as while its server restarts. An unknown host gets the edge's 404.
-- **The edge deletes `X-Brain-Forwarder` and `X-OB1-Legacy-Route`** from each
-  request. A brain's proxy treats the first as its own, and a v1.x brain's
-  server read the second as its legacy route's (a v2.0.0 brain ignores it);
-  the edge deletes it for the older brains it can front.
+- **The edge deletes `X-Brain-Forwarder`, `X-Brain-Run` and
+  `X-OB1-Legacy-Route`** from each request. A brain's proxy treats the first
+  as its own. The second is a run's id, which only n8n inside a brain's stack
+  presents (SMD-5497). A v1.x brain's server read the third as its legacy
+  route's (a v2.0.0 brain ignores it); the edge deletes it for the older
+  brains it can front.
+- **The edge does not route `/api/v1/run-input`** or anything under it, on
+  any brain's host: that is the fetch of a run's input, served inside a
+  brain's stack only (SMD-5497). Such a request gets the edge's 404.
 - **Sign-in (OAuth) is not served through the edge yet. Keys are.** Each
   brain's host on the edge would be its origin, with its challenge, its
   discovery documents and its authorization server its own. But MCP SDK v2
@@ -390,18 +395,494 @@ free:
   others. Each has about half for calls well under five minutes. A call is
   never cut short, so a brain of minute-long calls has a little more (0.54
   of the time for 71 s calls beside 50 ms ones).
+- **A model that isn't loaded waits its turn** (SMD-3379 PR 3c-1), on a
+  server whose registry entry names `ps`, its list of loaded models. A model
+  server holds only so many models at once. A call for one that isn't loaded
+  may put another out, and that waits for every call on the other to end,
+  with each later load queued behind it. Measured before this rule: a load
+  waited 24 minutes for a model background calls kept busy, and live
+  embeddings queued behind it. So, for background calls only:
+  - **A call for a loaded model** goes as above.
+  - **A call for a model that isn't loaded** is taken at once where the
+    server has no model loaded, and granted once no background runs there.
+    Otherwise it first waits out `stay_s` (60 s unset) from the end of the
+    server's last background load, which is when the list first names that
+    load's model. So a model that background loaded stays at least that
+    long, whatever another brain's asks say.
+    After that it goes when either holds:
+    - the loaded models are idle: no background call for 5 s and no live
+      call for two minutes;
+    - it has waited its `max_wait_s` (the pass's `--max-wait`, 60 s unset)
+      and no live call is running on the server at that moment.
+  - **The drain.** The broker then grants the server's other models no
+    background calls. Once those running have ended, it grants the waiting
+    call, and the others stay paused until the list names its model. One
+    model loads at a time.
+  - **A live call for a model that isn't loaded** is granted at once, as
+    every live call is, and pauses the server's other background calls the
+    same way until its model is loaded.
+  - **Two bounds, 120 s each.**
+    - A drain that isn't done by then (a background call that long, or one
+      never given back) is given up. The other models' background goes on,
+      and the broker begins no drain for another 120 s. It never grants a
+      load while background still runs on a model the load may put out.
+    - A load holds the server's other background that long. Past it the
+      model is left out of the rule for 120 s, then held to again while its
+      calls still run, turn about, and the log says so. So a load waiting
+      on a model that live calls keep busy has the server's background out
+      of its way half the time. The other half is the loaded models': no
+      load for another model begins while a load is left out and its calls
+      still run. The model's own waiting asks are not granted either until
+      the load ends, and its time left out ends with the load.
+  - **A load whose calls all end without the list ever naming its model**
+    is judged once, by the list as the load began and as it is at the next
+    read after its last call ends, whether or not it was left out at its
+    120 s bound meanwhile. Once one of its calls has ended, or it has
+    been left out at that bound, no more of that model's asks join the
+    load. Until it is judged the model takes no background, so one failed
+    read of the list delays its next load and nothing else.
+    - **A model a brain was using is gone from the list, and none has
+      come** (but ones some brain asks for by name): the load put that
+      model out and loaded nothing. The model's next load waits 60 s more
+      for each such load in a row, up to ten minutes, and the log says so.
+      None of its background asks is granted meanwhile. Such a load begins
+      no stay, and what it put out is taken for due for the next two
+      minutes, whatever its asks' age. A model no brain had used in the
+      two minutes before the load doesn't count: the server's own idle
+      timer may have unloaded it. Nor is anything held against a load
+      that began while another model's was under way or not yet judged.
+    - **Otherwise** nothing is held against it, and that count starts
+      again.
 
-**No brain asks it yet.** SMD-3379 PR 3b has each brain's coordinator ask it,
-and fall back to the brain's own share while it is down.
+    Either way the model stays under the rule. A model the list never
+    names is a misconfiguration: the server lists it under another name,
+    or doesn't know it. Each call to it waits its turn as a load, so it
+    runs slowly (see the costs below).
+    From its third such load the log says so, with any model the server
+    lists that no brain asks for. Name the model in the brain's settings
+    as the server lists it.
+  - **A live call running two minutes or more** on a listed model holds
+    back no load. A brain gives a model call up at `OB1_LLM_TIMEOUT` (120 s
+    unset), so one older is taken for lost. A brain with that setting
+    raised has its longer live calls taken for lost too. A live call to a
+    model the list doesn't name is a load, with the bounds above.
+
+  What this costs:
+  - Where the loaded models can't share the server's memory, the next live
+    call after a background load waits for that model's running call to
+    end, then for its own to load.
+  - Two backlogs on models that can't share memory take turns of `stay_s`,
+    so each has part of the server's time, not all of it, and each turn
+    costs a load.
+  - A brain's call to a model that isn't listed pauses the server's other
+    background: up to 120 s a load, or until the list's next read where the
+    call ends first. A call that runs on unlisted for longer (one never
+    given back, say) pauses it every other 120 s until `lease_s`, and no
+    other model is loaded for background in all that time. The broker logs
+    each load at most once a minute a brain, with the count since, and
+    doesn't cap it, as with a brain's live calls.
+    An ask's age and `max_wait_s` are its brain's own word too: they order
+    the loads between brains, and `stay_s` keeps the turns.
+  - After one call to a model that put another out, that other's backlog
+    waits out `stay_s` before it is loaded again, even if the first has no
+    more work.
+  - A model named another way than the server lists it runs at a fraction
+    of its speed. It has one batch of calls a turn, and each turn waits
+    out `stay_s`, or its ask's `max_wait_s` where live calls leave no
+    quiet. Its turn begins no stay, so the model it put out waits the same
+    way to be loaded again, with nothing running meanwhile. In simulations
+    it had a tenth of the calls it had under the right name, and the
+    server sat idle a third of the time. Another brain's backlog on a
+    rightly named model was not slowed.
+  - A model that takes longer to load than its callers wait
+    (`OB1_LLM_TIMEOUT`, 120 s unset) reads as one that doesn't load. Its
+    callers give up, the broker backs it off and loads what it put out,
+    and the load, finished too late, is put out in turn. In a simulation
+    of two such models with 150 s loads, the brains had 47 and 24 calls in
+    half an hour, against 415 and 131 with no rule. For scale: 1,670
+    loads on one Mac (Ollama 0.33.3) took 4.6 s on average and 50 s at
+    most. Raise the timeout above the load time.
+  - Models that would all fit still load one per `stay_s`, since the broker
+    can't see the server's memory. After a server unloaded three idle
+    models, they came back with work waiting at 8, 68 and 136 s in a
+    simulation.
+  - While live calls overlap without a gap, no background load begins on
+    that server, so a backlog on a model that isn't loaded waits them out.
+  - Background calls longer than two minutes, running back to back on the
+    loaded model, can hold off another model's load for as long as they
+    keep coming: each drain is given up before the call ends. One long
+    call delays the other model by its own length, or by up to four
+    minutes where the drain was given up first.
+  - A background slot a brain never gives back holds off every drain on
+    that server until the broker takes it back at `lease_s` (900 s unset):
+    the broker can't tell it from a long call, and never loads a model
+    beside one. The loaded models' background goes on meanwhile, less the
+    120 s of each drain tried.
+
+  Measured on one Mac's Ollama 0.33.3 (SMD-3379 PR 3c-2). Each run below
+  was made once. The Mac has 64 GiB, and Ollama keeps at most two models
+  loaded there (`OLLAMA_MAX_LOADED_MODELS=2`) where three were in use:
+  the embedder and the metadata model, which every capture calls
+  (extraction calls the metadata model too), and a 22 GiB judge model,
+  which the sleep's later passes call (here the subject sweep alone). One
+  brain's background asked for the metadata model and the judge model at
+  once, extraction with three workers and the sweep with its one. That
+  took loading its notes in two parts: a backlog that is there when the
+  sleep's period begins is extracted before the judge model's passes
+  start, so it asks for one model at a time, and notes that arrive during
+  those passes make it ask for both. Another brain, with no background of
+  its own, took a live capture and a search every 30 s for 20 minutes,
+  each timed to its answer (and from minute 12 a burst of 60 timed calls
+  was made on each brain):
+
+  | Run | Capture, median | 90th percentile | Over 60 s | Saved without a vector or tags | Backlogged brain: thoughts extracted | Its judge-model calls ended |
+  |---|---|---|---|---|---|---|
+  | `ps`, no backlog (6 minutes) | 3.3 s | 4.4 s | 0 of 12 | 0 | | |
+  | no `ps` | 53 s | 99 s | 17 of 40 | 3 | 8 | 10 |
+  | `ps` | 8.8 s | 65 s | 6 of 40 | 0 | 47 | 8 |
+  | `ps`, the backlogged brain's `OB1_SLEEP_MAX_WAIT=600` | 4.1 s | 7.9 s | 0 of 40 | 0 | 97 | 2 |
+
+  - **With `ps` and the wait unset, a live call still waits** when it
+    arrives while the judge model runs a call and a model it needs isn't
+    loaded: 16 of the 40 captures took over 30 s, 33 to 86 s. Fifteen
+    waited out what was left of the judge model's call in hand (71 s a
+    call on average there); the last waited behind a load of the judge
+    model that waited 46 s for room.
+  - **With the wait at 600 s** the judge model loaded twice, 607 and
+    611 s after it was asked for, and one capture took over 30 s. The
+    price is the backlogged brain's: its judge model ended 2 calls in the
+    20 minutes, not 8. That run differed in another way too, not
+    explained: after both of the judge model's loads the metadata model
+    loaded next and fitted beside it, where in the run with `ps` and the
+    wait unset the embedder always loaded next and the metadata model then
+    waited for room. Whether the order or the memory free at those moments
+    made the difference was not established, so the last row owes to that
+    as well as to the wait.
+  - Without `ps`, two of the 40 searches were answered by exact matches
+    alone, the embedder not answering in time.
+
+  Two brains backlogged at once, on the same Mac (SMD-3379 PR 3c-3 to
+  3c-6). Each brain had the share `chat=1,embed=1` with no broker, or
+  both were on the broker with `ps`. A run is 20 minutes. Except in the
+  sixth bullet's runs, no live write reached either brain in a run's
+  first 12 minutes, since a live write pauses its own brain's sleep. In
+  those 12 minutes a probe sent each brain a search every 30 s, and sent
+  the model server, from outside any brain and any broker, the metadata
+  call a capture makes. A search not answered by its embedding in 120 s
+  is answered by exact matches alone. From minute 12 a harness timed
+  captures on both brains at once; in the sixth bullet's runs captures
+  arrived throughout instead. The first four rows show one run each on
+  this Mac's usual model server, which its other brains use too, on the
+  build before a sleep's judge-model passes yielded to extraction
+  (SMD-4495, the sleep's `yield:` line). The two on one model were made
+  twice, the first pair disturbed, and the second is shown. The last
+  four rows are the runs on two models made again on a model server of
+  their own, on two builds: the last build before the yield (the first
+  rows' build and one unrelated change) and the first build with it. The
+  yield applies where the judge's model is not extraction's, as in these
+  brains. Those four rows are the runs on a calm machine, as the fourth
+  bullet says, and their broker cells give the range over four runs. No
+  row shows a build with the yield on the usual server: the two broker
+  runs of that kind are in the fourth bullet. Nor does a row show a run
+  with captures arriving throughout: six of those are in the sixth
+  bullet. The table is of the first 12 minutes, and its medians are of
+  every call the probe sent:
+
+  | Background asks for | Shares | Search, median | Metadata call, median | Judge model listed, of 720 s | Thoughts extracted, the two brains |
+  |---|---|---|---|---|---|
+  | one model, before the yield, usual server | fixed | 0.1 s | 3.2 s | not asked for | 68 |
+  | one model, before the yield, usual server | broker | 0.1 s | 3.2 s | not asked for | 104 |
+  | two models, before the yield, usual server | fixed | 46 of 48 not answered by their embedding | 3.2 s | 0 | 72 |
+  | two models, before the yield, usual server | broker | 18.9 s | 15.0 s | 438 | 27 |
+  | two models, before the yield, server of their own | fixed | 44 of 48 not answered by their embedding | 22 of 24 timed out | 673 | 4 |
+  | two models, before the yield, server of their own | broker, four runs | 9.3 to 18.1 s | 9.0 to 21.8 s | 435 to 459 | 24 to 29 |
+  | two models, with the yield, server of their own | fixed | 46 of 48 not answered by their embedding | 3.3 s | 0 | 83 |
+  | two models, with the yield, server of their own | broker, four runs | 4.9 to 12.0 s | 4.8 to 11.8 s | 355 to 439 | 38 to 44 |
+
+  - **On one model, fixed shares and the broker were alike.** Each
+    brain's background held one of the server's three slots
+    (`OLLAMA_NUM_PARALLEL=3`) and the probe's calls found another:
+    beside both backlogs the metadata call took 3.2 s, and 1.9 s with no
+    background at work. From minute 12 the captures paused both sleeps,
+    which ended the thoughts they had in hand over the next minute:
+    captures timed beside those took 2.8 to 7.0 s, and captures after
+    them 2.3 to 3.7 s. Why the broker's brains extracted more was not
+    established: the model server generated a fifth faster in that run
+    than in the fixed-shares one, and between two fixed-shares runs on
+    two models on that server, the table's and a later one, its speed
+    differed by more. All of this held while no other caller asked for
+    another model. In the first run under fixed shares a third brain on
+    the server asked for the judge model after minute 12, and 24 of the
+    next 32 searches waited 120 s and were answered by exact matches
+    alone; in the first run on the broker no third brain asked.
+  - **On two models on the usual server, fixed shares left the judge
+    model and the embedder unloaded.** A share is per model, so both
+    brains kept the metadata model busy while each also asked for the
+    judge model. Ollama decided the judge model's load 21 s in and began
+    it 19 minutes 30 s later, two minutes after the first capture's
+    write, a warm-up's, had paused both sleeps for 20 s; what released
+    it was not established. The embedder left Ollama's list as that load
+    was decided, so every search sent in the rest of the 12 minutes
+    waited 120 s and was answered by exact matches alone, and the timed
+    captures began only after the judge model's load. The notes' own
+    load before the run took three times as long as on the broker, and
+    16 of each brain's 150 notes were saved without a vector or without
+    tags.
+  - **On two models the broker kept all three in turn, at a price.** The
+    judge model loaded four times in the 12 minutes and every call the
+    probe sent was answered, half the searches after 18.9 s or more: 18
+    of 48 took over 30 s. Extraction did 27 thoughts where fixed shares
+    did 72. From minute 12, four of 30 timed captures were saved without
+    tags after 120 s, each sent seconds after the judge model was
+    granted. The probe's metadata call is not a brain's: the broker
+    never saw it, and it was itself a third caller asking for the
+    metadata model every 30 s, so neither its 15.0 s nor its part in the
+    other figures is a brain's own. The next two bullets have the
+    two-model runs made again.
+  - **With no capture arriving, on the broker the yield moved work from
+    the judge model to extraction.** The yield makes a brain's
+    consolidation and sweep calls wait while one of its own extraction
+    calls is asked for or running, 60 s at most in one stretch unless
+    `OB1_SLEEP_MAX_WAIT` says otherwise; it does not see another brain's
+    extraction. To tell its effect from the rest, the two-model runs
+    were made again on two builds one pull request apart, the one before
+    the yield and the one with it. They ran on a model server no other
+    caller used, with the background of this Mac's other brains stopped,
+    and with no note going in until both sleeps' first period had ended
+    and the model server had been idle for a minute. Fourteen runs were
+    made and ten are called calm: the load average of the machine, which
+    has 18 cores, had a median under 8 through their 12 minutes, a cut
+    set after the sixth run with six runs' figures in view. Other work
+    loaded the machine during the other four. Eight calm runs were on
+    the broker, four a build, in pairs back to back, two pairs in each
+    order:
+    - Extraction ended 38 to 44 thoughts with the yield and 24 to 29
+      before it, and the two brains' sweeps ended 6 calls of the judge
+      model where they had ended 8, in every calm run. Of the 12 loads
+      of the judge model the broker granted with the yield, after each
+      run's first, 11 were asked for 9 to 60 s after the sweep's last
+      call ended; before the yield all 14 were asked for at once.
+      Consolidation had no pair to judge in these runs, so the pass that
+      yielded is the sweep.
+    - A search took 4.9 to 12.0 s at the median with the yield and 9.3
+      to 18.1 s before it: less with the yield in each pair, by 2.6 to
+      6.1 s, though the two ranges overlap. A tenth of a run's searches
+      took longer than 66 to 88 s, on either build.
+    - None of the probe's searches was answered by exact matches alone
+      and none of its metadata calls failed, on either build. From
+      minute 12 all 120 timed captures were saved with their vector and
+      tags with the yield, and 114 of 120 before it.
+
+    That gain is of runs that all began one way. A fifth run with the
+    yield ended 25 thoughts in its 12 minutes, as runs before the yield
+    did, with a search at 20.6 s at the median. Loading the notes is a
+    live write, and in that run the pause cut off a call one brain's
+    sweep had in hand. The brain asked for the judge model again the
+    moment its sleep resumed, and the run's turns ran about two minutes
+    out of step with the other four from there. Four minutes in it had
+    ended 2 thoughts where they had ended 11 to 14, and ten minutes in
+    25 where they had ended 28 to 31; the 12-minute mark then fell after
+    one of its judge-model turns and one of their extraction turns.
+    Other work also made the machine busy from the run's sixth minute (a
+    load average of up to 15; hence not calm). The run was behind before
+    that, and from minute 4 the brain whose call was cut off ended 8
+    thoughts and the other 15. A capture's pause cuts off a call that
+    has held its slot for over a minute, however short the pause, a
+    sweep's or consolidation's no more than three times an hour: the
+    sixth bullet has runs with captures arriving. A run before the yield
+    under a load average of 26 to 88 had a search at 112.4 s at the
+    median, 24 of 48 answered by exact matches alone and 12 of 24
+    metadata calls timed out. Two earlier runs with the yield (PR 3c-4),
+    on the usual server and a machine at a load average of 3 to 18, had
+    searches at 51.2 and 22.4 s at the median, 12 and 4 of 48 answered
+    by exact matches alone, and 17 and 40 thoughts where the run before
+    the yield there had 27. Which condition made each of those figures
+    is not shown. In those two earlier runs the 30 notes that go in
+    before a run's 150 took six to nine times as long to load as they
+    had before the yield. With no note going in before both sleeps'
+    first period had ended, they loaded in 75 to 104 s, every note with
+    its vector and tags, in all fourteen runs on either build.
+  - **Under fixed shares on two models, with no capture arriving, one
+    side went without in every run.** With the yield, on a calm machine,
+    the metadata model was listed for all 720 s and the judge model for
+    none: Ollama decided the judge model's load 20 s in and began it
+    over 18 minutes later. Extraction ended 83 thoughts, the metadata
+    call took 3.3 s, and the sweeps ended no call: each one's single
+    call timed out after 15 minutes. Before the yield, on a calm
+    machine, it was the other way: the judge model's load began 22 s
+    after it was decided and the model was listed for 673 s, 22 of 24
+    metadata calls timed out at 120 s, extraction ended 4 thoughts, and
+    the notes' own load before the run took half as long again as with
+    the yield, with 8 of each brain's 150 saved without a vector or
+    without tags against 4. A second run of each, on a busy machine,
+    went the same way. The embedder went unlisted either way, so 44 to
+    46 of 48 searches were answered by exact matches alone. Counting two
+    runs on the usual server, the table's third row and one with the
+    yield (PR 3c-4): with the yield the metadata model kept the server
+    in three runs of three, and before it the judge model did in two of
+    three. In these runs the judge model's load began only at an instant
+    with no call on the metadata model: both brains between calls and
+    the probe's call not running. Before the yield such an instant came
+    42 s into one run and 47 s into the other, the two brains, which
+    hold the same notes, ending a thought within 11 ms of each other.
+    With the yield it first came 16 minutes into one run; in the other
+    none came until the first capture paused both sleeps, and the load
+    began 19 minutes in. The two sleeps had resumed within 0.2 s of each
+    other before the yield and 0.8 and 2.5 s apart with it, by the same
+    code. Nothing shows the yield setting when such an instant comes,
+    brains that hold different notes were not tried, and a brain taking
+    captures calls the metadata model too.
+  - **With captures arriving, most captures waited for a model.** Six
+    more runs had a capture and a search reach each brain every 60 s
+    through the run's 20 minutes, the second brain 30 s after the first.
+    They were held as the calm runs above were: the two builds, a model
+    server no other caller used, the background of this Mac's other
+    brains stopped, and a calm machine at the start. The probe's
+    searches and metadata call ran on beside the captures to the end. A
+    capture with no background at work took 2.7 s at the median on the
+    usual server. The figures are of the 20 minutes:
+    - On the broker, two runs a build: a capture took 30.1 and 27.3 s at
+      the median with the yield and 26.4 and 47.7 s before it, in each
+      run a tenth took 93 s or more, and 157 of the 160 were saved with
+      their vector and tags. By the code a live call passes its brain's
+      shares and the broker at once; the wait was at the model server. A
+      capture sent with the metadata model and the embedder listed took
+      about 4 s at the median. One sent with the judge model listed
+      alone, as over half were, took about a minute at the median: it
+      waited until that model's call ended and the server changed
+      models. The broker's lines also show live calls queued for the
+      server's three slots 12 to 14 times a run, mostly embedding calls
+      for an embedder not loaded, and 2 to 3 times beside extraction
+      calls the broker had granted with a capture's own load of the
+      metadata model.
+    - The yield, on the broker: extraction ended 50 and 54 thoughts with
+      it and 37 and 37 before it, and the sweeps got answers to 10 and
+      12 calls against 12 and 14. With the yield the sweep no longer
+      asked for the judge model as its call ended: none of 11 asks came
+      then, where 11 of 12 had before the yield. Two runs a build do not
+      size what extraction gained. One run with the yield was level with
+      one before it at 12 minutes (28 and 28 thoughts), the two brains
+      of a run differed by more than the builds did (43 and 11 in one
+      run), and the probe's searches were no quicker, though those sent
+      with the captures were (5.5 and 1.3 s at the median against 9.0
+      and 12.6). Captures' pauses cut off 12 to 15 calls a run, nearly
+      all of them extraction's, on either build.
+    - Under fixed shares, one run a build, the run with the yield first
+      in each pair of figures: both chat models were listed, the
+      metadata model for 1,093 and 804 s of the 1,200 and the judge
+      model for 232 and 381 s, though the sweeps got answers to only 1
+      and 4 calls and had 6 and 4 cut off. The embedder was listed for
+      108 and 48 s. So 13 and 16 of each run's 40 captures were saved
+      without a vector, each after 120 s; a capture took 89.0 and 98.3 s
+      at the median; and 24 and 34 of the probe's 80 searches were
+      answered by exact matches alone (5 of its 320 on the broker).
+      Extraction ended 125 and 97 thoughts.
+
+    One rate of captures was tried, on a model server nothing else
+    called, and under fixed shares one run a build was made. One model
+    with captures arriving, and a server that keeps all three models
+    loaded, were not tried.
+  - **Fixed shares bound the slots a brain's background takes, not which
+    models stay loaded.** Three models were in use here, the embedder
+    with the two the background asked for, on a server that did not keep
+    all three loaded: its limit was two, and it also put models out for
+    memory, so a higher limit alone may not keep all three. Brains whose
+    calls between them, live and background, use more models than the
+    server keeps loaded belong on the broker with `ps`. The case for the
+    broker is the live calls. Before any capture, under fixed shares 44
+    to 46 of 48 searches were answered by exact matches alone, in six
+    runs of six; on the broker no search was answered that way on a calm
+    machine with a model server of its own, and up to 24 of 48 were on a
+    busy machine or the usual server. Before any capture, fixed shares
+    also let one chat model's work run and gave the other's nothing.
+    Where the metadata model kept the server, in all three runs with the
+    yield and one of three before it, the metadata call took 3.2 to 3.9
+    s and extraction did about twice the broker's, with no judge-model
+    work and nearly no search embedding; from minute 12 in those runs
+    the harness could time no capture for five to eight minutes, in the
+    three where that was read. Where the judge model kept it, in two
+    runs before the yield, 22 of 24 metadata calls timed out. Nothing
+    here shows which side a given pair of brains will get. With captures
+    arriving, under fixed shares 24 and 34 of 80 searches were answered
+    by exact matches alone and 13 and 16 of 40 captures were saved
+    without a vector; on the broker 5 of 320 searches were, and 157 of
+    160 captures were saved with their vector and tags. The broker's
+    price against fixed shares is extraction: with captures arriving
+    extraction on the broker ended 37 to 54 thoughts in the 20 minutes
+    where under fixed shares it ended 125 and 97, though the broker's
+    sweeps got answers to 10 to 14 calls where the sweeps under fixed
+    shares got 1 and 4. Neither setup kept a capture quick: 26 to 48 s
+    at the median on the broker, a tenth of a run's captures at 93 s or
+    more, and 89 and 98 s under fixed shares, where a capture with no
+    background at work takes 2.7 s. Not tried: a server that keeps all
+    three models loaded, one model for both passes with captures
+    arriving, and a raised `OB1_SLEEP_MAX_WAIT` with two brains. That
+    setting cost live calls least in the runs above with one brain
+    backlogged, before the yield; since the yield it also caps how long
+    a brain's judge-model passes wait behind its own extraction, so
+    raising it changes two things.
+
+**A brain asks it through its coordinator** (SMD-3379 PR 3b), with
+`OB1_SLOT_BROKER_URL` and `OB1_SLOT_BROKER_KEY` set in its `deploy/.env`: the
+coordinator holds the brain's one connection, and its passes ask through it,
+as does the api where `OB1_SLOT_RELAY_KEY` is set (below).
+While the broker is away, a call waits a few seconds for it, then runs on the
+brain's own share (`OB1_BACKGROUND_SLOTS`), counted at the broker once it is
+back. The URL is `ws://host.containers.internal:<broker.port>/v1/slots`
+(`host.docker.internal` under Docker Engine on Linux).
+
+- **One coordinator per key.** A second coordinator on the same key — one run
+  by hand from a checkout with the brain's environment, say — makes the
+  broker log "two relays speak on its key at once", and each reconnect may
+  count a call twice for a moment.
+- **Where to look.** The coordinator's `slot relay:` lines say when the broker
+  answers, is lost, or refused the key (a 401, naming `OB1_SLOT_BROKER_KEY`);
+  the broker's log says each brain's connections, a socket ended for not
+  answering, and a server over its slots.
+- **The api's calls** (SMD-3379 PR 3b-2) join with `OB1_SLOT_RELAY_KEY` set
+  in the same `deploy/.env` (16 printable ASCII characters or more, no
+  spaces: `openssl rand -hex 32`), then `up -d api coordinator`. The api
+  reads the key, and so does the coordinator, which hands it to no pass. The
+  coordinator then listens at `coordinator:8096`, published nowhere. The api
+  reaches it on the brain's `data` network, and the services on its `egress`
+  network can reach the port too, so it refuses any socket without the key.
+  The api asks it for every model call:
+  - **A live call** (a capture's, a search's) is counted at the broker as it
+    runs and never waits.
+  - **A background call** (the vector mender's, a detached job's) waits its
+    turn, as a pass's does.
+
+  When the api's socket is lost (a link cut, a coordinator recreated), and
+  at its start, its waiting calls wait 2 s for the next socket and are asked
+  again there, then take the api's own share. Within those 2 s the api dials
+  every tenth of a second, then every second, and counts its calls still
+  running once a socket is back. A coordinator that stays keeps the api's
+  running calls counted 5 s after its socket closes, for the next socket to
+  take back. A recreated coordinator leaves them counted at the broker until
+  the api's socket is back, so their slots aren't handed to another brain
+  while they run. The broker keeps them 5 s from the old coordinator's
+  close, so this holds for a recreate that brings the new one up within
+  about 4 s. A slower one hands their slots on until the api is back, within
+  a second of the new coordinator listening. With the key set and no
+  coordinator listening, the api dials every second for 10 s, then every
+  5 s. Without the key, only each server's `reserve` keeps room for live
+  calls.
+- **Checking it.** Preflight's `slot relay` row reads the key beside the
+  coordinator's row: whether the coordinator listens for the api, and since
+  when the broker has answered or been away. `brain_info`'s tasks say the
+  same on the coordinator's line. The api's `background slots:` lines say
+  when it reaches the coordinator, loses it, or is refused: a key that
+  differs between the two (one of them recreated alone) is a 401, naming
+  `OB1_SLOT_RELAY_KEY`.
 
 The broker is a compose project of its own, `ob1-federated`
 (`deploy/federated/`), as the edge is. It joins no brain's network: a brain's
 container reaches it at the host alias, as it reaches the host's Ollama, and
-its port is published on the host's loopback alone.
+its port is published only where that alias lands (below).
 
 ```bash
 cp deploy/federated/federation.example.yaml deploy/federated/federation.local.yaml   # ignored by git
-bun deploy/federated/federated.ts key --brain stable    # a key, shown once (for stable's deploy/.env as OB1_SLOT_BROKER_KEY, read from 3b), and its registry line
+bun deploy/federated/federated.ts key --brain stable    # a key, shown once (stable's deploy/.env: OB1_SLOT_BROKER_KEY), and its registry line
 # deploy/federated/federation.local.yaml: the shared servers (their bases, slots, reserve), each brain's key hash
 bun --no-env-file deploy/federated/federated.ts check   # the registry, the runtime, the port; starts nothing
 bun --no-env-file deploy/federated/federated.ts up
@@ -419,14 +900,109 @@ bun --no-env-file deploy/federated/federated.ts down
   `per_model: false`, and its slots are counted together. `reserve` (1 unless
   set) is kept for live calls, but background keeps at least one slot, so with
   `slots: 1` background and live share it.
+- **`ps` is where the server lists its loaded models**, read by the broker's
+  own container: `http://host.containers.internal:11434/api/ps` for the
+  host's Ollama (`host.docker.internal` under Docker Engine on Linux).
+  Optional, and for a `per_model` server only.
+  - **It is the broker that dials it,** from inside its container, so
+    write the address a brain reaches the server by, not the host's own
+    `127.0.0.1`. `check` and `up` warn about a loopback address, a host
+    that is none of the server's `bases`, a `ps` that is one of the bases,
+    and a path that isn't `/api/ps`.
+  - **Under podman machine** an Ollama listening on the host's loopback
+    answers at `host.containers.internal`. **Under Docker Engine on Linux**
+    Ollama must listen on the bridge's address (see "Local models"), and a
+    firewall must let the `ob1-federated` network reach its port. `up`
+    doesn't test this: the broker's log says within seconds whether the
+    list read.
+  - **What it must answer:** a 200 with `{"models": [{"name": …}, …]}`,
+    each entry a `name` or a `model`, as Ollama's `/api/ps` does. Ollama's
+    `/api/tags` has the same shape and lists every model on disk, which
+    would make every model look loaded.
+  - **The rule takes the list to name a model only once it has loaded.**
+    Ollama 0.33.3 does (probed, SMD-3379 PR 3c-2): over 187 loads on one
+    Mac, read every 15 ms, the list first named the model within 0.7 s of
+    Ollama logging `loaded runners`, 13 ms after at the median, and never
+    while it loaded. A model put out for another is gone from the list as
+    the other begins to load, so the list can be empty for a whole load.
+    The broker doesn't take that for a server with nothing loaded: it
+    grants background to no other model while a load it counts is under
+    way, and begins no other load even once that load is past its 120 s
+    bound. A load by a caller it doesn't count (a brain not keyed to it,
+    another client of the server) does read that way while the list is
+    empty. None of 254,000 reads during loads and evictions failed; the
+    slowest took 0.7 s, while a 22 GiB model was put out, inside the
+    broker's 2 s limit on a read. A server that lists a model from the
+    start of its load ends the hold on the others early, counts `stay_s`
+    from the load's start, and has its failed loads go unpaced. A server
+    that doesn't answer during a load reads as unreadable: past 10 s the
+    rule is off until the load ends.
+  - The broker reads it every 3 s, and every second while a model loads.
+    Unreadable for 10 s, the server has no residency rule until it reads
+    again. The log says `its loaded models could not be read (<why>): no
+    residency rule there until they can` when that begins and each hour
+    it lasts. The reasons are `no answer`, `no answer in 2 s`, `HTTP
+    <status>`, `a redirect, not followed`, `a list over 1 MiB` and `not a
+    list of models`.
+  - A model's name is matched as Ollama lists it: lower-cased, with
+    `:latest` where a brain names no tag. Where the two spellings differ
+    the log gives both: `ollama/Foo (foo:latest)`.
+- **`stay_s` is how long a model that background loaded stays** before
+  background loads another on that server (60 unset, 0 to 86400, fractions
+  allowed, with `ps` only), busy or idle. 0 means no stay. A turn costs a
+  load, so set it to several times the slowest model's load time. A
+  brain's `max_wait_s` decides when its own ask is due. `stay_s` is the
+  host's, so one brain asking with a small `max_wait_s` can't shorten
+  another brain's turn. A live call's load doesn't count: it is never held
+  back, and begins no stay.
+- **`max_wait_s` is each brain's own,** not the registry's: the sleep
+  scheduler's `OB1_SLEEP_MAX_WAIT` (60 s unset; the api's background calls
+  use 60). On a server with `ps` it is how long that brain's background
+  ask for a model that isn't loaded waits before the broker drains for
+  it. To keep one brain's background from putting out models another
+  brain's live calls use, raise the first brain's `OB1_SLEEP_MAX_WAIT`: its
+  sleep's loads then wait until the server has had no background call for
+  5 s and no live call for two minutes, or until the ask is that old.
+  Then they wait for a moment with no live call running, and for the
+  running background calls to end: 607 and 611 s in the run at 600 s
+  under "Measured" above, which also says what it cost that brain. While
+  live calls overlap without a gap they don't go at all. That brain's
+  board-sync and api background still ask with 60 s. The setting also
+  orders that brain's own passes: see `OB1_SLEEP_MAX_WAIT` under the
+  sleep's settings. No registry setting protects a model that only live
+  calls loaded, beyond the two-minute quiet.
 - **`bases` lists every base URL a brain reaches the server by**, such as
-  `http://host.containers.internal:11434/v1`. A call to any other base isn't
-  brokered.
-- **Only podman machine is measured.** There, a container dials
-  `host.containers.internal:<port>` and the loopback port answers. On Docker
-  Engine on Linux a container reaches the host at the bridge's gateway, which
-  a loopback port doesn't answer, so `federated.ts` refuses it until a shape
-  is measured there.
+  `http://host.containers.internal:11434/v1` (`host.docker.internal` for a
+  brain under Docker Engine on Linux). A call to any other base isn't
+  brokered: it runs on the brain's own share, unsaid.
+- **Two runtimes are measured, a shape each** (SMD-3379 PR 3b-3a):
+  - **podman machine (macOS, rootful):** a container dials
+    `host.containers.internal:<port>`, which reaches the host's loopback, so
+    the port is published on `127.0.0.1`.
+  - **Docker Engine on Linux (rootful):** a container dials
+    `host.docker.internal:<port>`, the default bridge's gateway, which a
+    loopback port doesn't answer (Docker documents a port published on
+    `127.0.0.1` as reached from the host alone). So the port is published on
+    that gateway address, read from Docker at each `check` and `up`. The host
+    and its containers reach it, and so can a machine beside the host that
+    routes the bridge's subnet through it (Docker's own caveat), so the brain
+    keys are the guard there: an unknown key is refused before any upgrade.
+    `up` then has a container on the default bridge dial the broker at the
+    alias, and fails naming why where none answers: a firewall dropping the
+    bridge's traffic to the host, a daemon whose `host-gateway-ip` isn't the
+    bridge's gateway, or an alias that resolves to IPv6 first. A brain dials
+    from its own network, which a firewall may treat apart (a rule for
+    `docker0` alone), so allow the brains' bridges too. CI measures this
+    shape: the stack's own coordinator container is granted a slot there. A
+    daemon of another host (a `DOCKER_HOST` or a Docker context pointing
+    elsewhere) is refused: it names another host, or its gateway is no address
+    of this host's. So is `federated.ts` run in a container. A daemon
+    restarted with another bridge address leaves the broker's old address
+    unbound: run `up` again. Where podman is installed beside Docker, pass
+    `--runtime docker` to each command: `federated.ts` takes podman first.
+
+  `federated.ts` refuses any other runtime: Docker Desktop, rootless podman
+  or Docker, podman on Linux.
 - **The broker keeps nothing across a restart.** A brain re-registers the
   slots it holds when it reconnects. For `warm_s` (10 unless set) after a
   start, background calls wait while that happens.
@@ -437,7 +1013,39 @@ bun --no-env-file deploy/federated/federated.ts down
 - **Is it working:** `curl -s 127.0.0.1:8095/health` answers `ok`, and the
   broker's log (`bun --no-env-file deploy/federated/federated.ts logs`) says
   each brain's connections, and any server over its slots, at most once a
-  minute.
+  minute. `logs` shows each line's time. For a server with `ps`, the start
+  line says where its loaded models are to be read, and the broker says
+  `its loaded models read (N loaded): the residency rule is on` once they
+  read (`read again` after a failure, the broker starting before the model
+  server included). It says each load at most once a minute a brain:
+  - `not loaded, and brain <name>'s ask is N s old` as a drain begins that
+    has running background to wait for;
+  - `not loaded, and granted to brain <name> after N s` as background's
+    load is granted. A wait behind another model's turn shows only here,
+    in the N;
+  - `brain <name>'s live call to a model not loaded` for a live call;
+  - `re-registers a call to a model not loaded` for one a brain says it
+    already holds.
+
+  Once a minute a server it says `given up` for a drain not done in 120 s,
+  with the brain and model of the oldest call it waited on, and `listed
+  now, and under the residency rule again`. A line said once a minute
+  names one model. The next time it is said, a minute or more later, it
+  counts the ones it left unsaid (`and N more since the last said`).
+  Three lines are worth a look:
+  - `loads of it have ended and the server's loaded models never named
+    it`: the model's name in a brain's settings differs from the server's,
+    or the server doesn't know the model. The line names any model the
+    server lists that no brain asks for. Until the name is fixed each call
+    to it waits its turn as a load, so the line, said at the model's third
+    load, can take several minutes to appear.
+  - `left out of the residency rule 120 s`: a load waited two minutes on a
+    model that calls kept busy, or a call to it was never given back.
+  - `a model that does not load`: its load ended with a model that a brain
+    was using gone from the list, named in the line, and itself never
+    listed. The server may lack the memory for it. A call never given
+    back, taken back at `lease_s`, can print it too, where idle models
+    unloaded meanwhile.
 
 ## What is reachable from where
 
@@ -499,7 +1107,7 @@ network of its own, `postgres-port`, for its loopback port, and
 | `orchestration-runner` (`--profile orchestration`) | `orchestration-runner:8090` on `egress`, which n8n's import templates dial with `OB1_RUNNER_KEY`; it dials `postgres:5432` on `data` as its own role, `ob1_orchestration_runner`, and the model provider, and for a live-API emitter the hosts its pipeline names. Its emitters dial nothing (SMD-2289) | Nothing | Nothing |
 | `lgtm` (`--profile observability`) | `lgtm.ob1.internal` on the `mesh` network: the MCP server and the REST core send their OTLP to `:4318` there, and with `compose.grafana-public.yaml` the proxy dials its Grafana at `:3000` for `/grafana`. On the internal `telemetry` network its collector scrapes `pg-exporter` every 30 s. Its Prometheus, Tempo, Loki and Pyroscope listen on its own loopback. It dials nothing else by itself — a data source its admin adds reaches any name on `mesh` or `telemetry` ("The observability profile" below) — and shares no network with Postgres or the model providers | Nothing by default. `compose.grafana-port.yaml` publishes its Grafana on `${GRAFANA_BIND:-127.0.0.1}:${GRAFANA_PORT:-3000}`, an origin of its own; `compose.grafana-public.yaml` routes `/grafana` on the proxy's port | Grafana's own sign-in, anonymous access off: through a TLS proxy to the loopback port (`GRAFANA_ORIGIN` its https origin), or at `/grafana` with `compose.grafana-public.yaml`, which shares the stack's origin ("The observability profile" below) |
 | `pg-exporter` (`--profile observability`) | `pg-exporter.ob1.internal:9187` on the internal `telemetry` network, where lgtm's collector scrapes it at `/cgi-bin/metrics`, the one path that answers; nothing on `data` reaches that port, and the exporter itself listens on the container's loopback (SMD-3023). It dials `postgres:5432` on `data` as `ob1_monitor` (a member of `pg_monitor` alone). It shares no network with the model providers or the mesh | Nothing | Nothing |
-| `auth` (`--profile auth`) | `auth.ob1.internal:3000` on the `mesh` network, which the proxy dials for `/auth` and the discovery paths ("One origin" below), and the MCP server for its `/healthz` probe (SMD-2382); its admin listener, `auth.ob1.internal:3001`, which the operator GUI's page of grants dials and no proxy rule routes to (SMD-3307 PR 3); it dials client metadata documents outward on `auth-egress`, its own, through its fetch guard. It shares no network with Postgres, Ollama, Jev, n8n or the workers, and holds no Postgres credential | Nothing of its own: `/auth` and the discovery paths on the proxy's port. `compose exec auth …` for the backup below | Through the proxy, as the server |
+| `auth` (`--profile auth`) | `auth.ob1.internal:3000` on the `mesh` network, which the proxy dials for `/auth` and the discovery paths ("One origin" below), and the MCP server for its `/healthz` probe (SMD-2382); its admin listener, `auth.ob1.internal:3001`, which the operator GUI's page of grants dials and no proxy rule routes to (SMD-3307 PR 3), and which the MCP server asks of ended grants, once a minute while a listen stream names one (SMD-4493); it dials client metadata documents outward on `auth-egress`, its own, through its fetch guard. It shares no network with Postgres, Ollama, Jev, n8n or the workers, and holds no Postgres credential | Nothing of its own: `/auth` and the discovery paths on the proxy's port. `compose exec auth …` for the backup below | Through the proxy, as the server |
 
 A canary stood beside this
 stack (`deploy/canary.sh`, "A canary beside the stack" below) is this file
@@ -553,10 +1161,11 @@ paths today:
 | Path | Answered by |
 | --- | --- |
 | `/auth` and everything under it, `/.well-known/oauth-authorization-server/auth`, `/.well-known/openid-configuration/auth`, the bare `/.well-known/oauth-authorization-server` | `auth` (`--profile auth`), as `auth.ob1.internal` on the `mesh` network — the issuer, sign-in, registration and the three discovery documents outside the issuer's path (the bare one is the only one Claude Code reads). Only while it answers: with the profile off, the server stopped or still starting, the proxy's own bodiless 404, so an origin without it says "no OAuth here" as before. Its own answers pass through untouched, the registration cap's 503 and `Retry-After` included |
-| `/api` and everything under it | the proxy's bodiless 404 by default. With `compose.api-public.yaml` named (below), `api` — the REST core, as `api.ob1.internal` on the `mesh` network — with `/api` stripped: `/api/v1/stats` reaches it as `/v1/stats`, and the links it answers carry `/api` back |
+| `/api` and everything under it | the proxy's bodiless 404 by default. With `compose.api-public.yaml` named (below), `api` — the REST core, as `api.ob1.internal` on the `mesh` network — with `/api` stripped: `/api/v1/stats` reaches it as `/v1/stats`, and the links it answers carry `/api` back. The one exception is the next row's path |
+| `/api/v1/run-input` and everything under it | the proxy's bodiless 404, whether `compose.api-public.yaml` is named or not: its router leaves this path out. It is the fetch of a run's input, which the REST core serves inside the stack only (SMD-5497; the route is SMD-5501's) |
 | `/hooks` and everything under it | the proxy's bodiless 404 by default. With `compose.hooks-public.yaml` named ("Plugins' webhooks" below), `api` — the REST core — path kept: `/hooks/<plugin>/<name>` is a plugin's inbound webhook, served only for a plugin `OB1_HOOKS` names (SMD-2310) |
 | `/mcp` and everything under it | `mcp` — the MCP server built on the REST core (SMD-2287), as `mcp.ob1.internal` on the `mesh` network: the MCP endpoint (POST), `GET /mcp/health`, `/mcp/worker-status`, `/mcp/jobs/<id>`; `GET /mcp` is its 405. Every tool is a call on the REST core, the caller's key beside this server's own forward key |
-| `/dashboard` and everything under it | `app` — the operator GUI (SMD-2280), as `app.ob1.internal` on the `mesh` network, path kept: sign in with a read or write access key, then the brain's counts and newest thoughts, every thought a page at a time by its filters, search by meaning or by exact text, what changed, supersession proposals, the worker queue and the query log, its status (`brain_info`), any thought and an enabled plugin's pages, each read from the REST core under that key. Key sign-in is off here while `COMPOSE_PROFILES` names `auth`, and on only at the break-glass port (`dashboard/README.md`). While `app` is stopped or starting, the proxy's own 502 |
+| `/dashboard` and everything under it | `app` — the operator GUI (SMD-2280), as `app.ob1.internal` on the `mesh` network, path kept: sign in with a read or write access key, then the brain's counts and newest thoughts, every thought a page at a time by its filters, search by meaning or by exact text, what changed, supersession proposals, settled parts, the worker queue and the query log, its status (`brain_info`), any thought and an enabled plugin's pages, each read from the REST core under that key. Key sign-in is off here while `COMPOSE_PROFILES` names `auth`, and on only at the break-glass port (`dashboard/README.md`). While `app` is stopped or starting, the proxy's own 502 |
 | `/grafana` and everything under it | the proxy's bodiless 404 by default. With `compose.grafana-public.yaml` named ("The observability profile" below), `lgtm` (`--profile observability`), as `lgtm.ob1.internal` on the `mesh` network — its Grafana, serving from `/grafana`, path kept, behind its own sign-in. With the profile off, or the container stopped or still starting, the proxy's bodiless 404 too, and so is a 502 of Grafana's own (a data source it cannot reach) |
 | every path starting with `/canary` or `/working`, in any letter case | the proxy's own 404 (SMD-2874: a canary or a working tier is a brain of its own on its own port, and this stack routes none; from SMD-2294 to v2.0.0 a tier answered at `/canary/mcp` here, deprecated by SMD-3057 for a release before it went). No router matches them, so a client still given a tier's URL here reaches nothing; until v2.0.0 `tier-off` kept them off the legacy route, and went with it (SMD-2532) |
 | `GET`/`HEAD`/`OPTIONS /health` | `mcp` — liveness for a GET-only probe at the origin root: `ok`, or the brain's record with a read key; OPTIONS for a browser's CORS preflight |
@@ -611,6 +1220,172 @@ an `up` after a route changed recreates it: compose does not recreate a
 container for a changed inline config alone (docker/compose#11900, measured on
 5.5).
 
+**Upgrading a stack, and what a connected client sees of it** (SMD-4347). The
+MCP server holds the listen stream of each connected client that asks for
+one, as Claude Code does, and a stream's end is what has a client list its
+tools again. Claude Code asks for its stream again 6, 8 and 12 seconds after
+the end and then stops asking (measured): an MCP server that is back, with
+the REST core serving behind it, inside those seconds is listed again with
+no reconnect, and one that is not leaves the session with the list it had,
+its calls still served, for as long as one was watched (160 seconds at the
+most); a new session lists afresh. So the schema is migrated first, and the
+servers are replaced once it is ready.
+
+What follows is for an upgrade between two releases that each have `api`,
+`mcp` and `coordinator`. The paragraphs after it are each for one past
+change, to a stack from before one of those services, and each keeps its own
+commands: such a stack's MCP server holds no stream, and what reads and
+writes its database goes by other names. The upgrade onto the first release
+whose MCP server holds streams is as upgrades were for a connected session:
+it holds no stream on the old server, and keeps the list it had until it
+next connects.
+
+What it costs: everything the REST core serves fails from the REST core's
+stop, in the second command, until the last command has it back. That is
+tool calls, the GUI, and `/api` and webhook deliveries where their overlays
+are on, for the length of the migration. The second command can itself take
+up to 120 seconds where the coordinator is in a pass, which is what compose
+gives it to end one; the REST core is stopped after it. The last command
+also takes `/mcp` away for the seconds between the MCP server's stop and its
+start, and recreates the GUI, which signs its visitors out. One command, `up
+-d --build`, upgrades the stack too, with calls failing as long, and takes
+the MCP server away for the whole of the migration: with a migration of 20
+seconds it was away 23, Claude Code's three attempts were each answered 502,
+and the session kept the list it had (measured once, in SMD-4347's PR 2b-1,
+on a server the suite's switch had hold streams, and not run again since
+the server holds them by itself: `docs/mcp-client-refresh.md`).
+
+Before the commands:
+
+- **A backup, where a way back is wanted.** This page gives no way back from
+  a migration that fails part of the way (step 3), and describes no restore.
+  The `postgres` row of "What is reachable from where" has a dump's command;
+  write it outside the checkout, to a new name, under `umask 077`, with the
+  stack's `-p` and env file, and check its exit status. A backup taken
+  before the second command lacks what is written until the REST core stops;
+  one taken after it lengthens the outage by its own time.
+- **What else writes to the database.** The second command stops the two
+  services that do, on a stack with no profile on. Any other writer is
+  stopped before the third command:
+  - with `--profile orchestration`, `orchestration-runner`, the import
+    runner, which has a login of its own: name it on the second command.
+    `deploy/canary.sh` refuses to migrate the canary while it runs, and no
+    upgrade was run with that profile on;
+  - a one-off of the coordinator (`compose run … coordinator …`, as this page
+    starts a backlog's extraction), which `stop` does not reach: stop it by
+    its container's name. The last command does not bring it back;
+  - whatever else is connected to the database: a tool on the host through
+    the host-ports file, a `psql` left open in the `postgres` container, a
+    canary's refresh or a tier's run copying from this stack. A lock one
+    holds on a table a migration changes fails the migrator after 10 seconds.
+
+  The observability profile's `pg-exporter` only reads, and was left running
+  in the upgrades measured, whose migration changed no table.
+- **With `--profile jev`,** the REST core's start waits for `jev` to be
+  healthy, and the MCP server's for the REST core's container. Where a
+  release changes `jev`, the last command replaces it with the rest, and its
+  start, a model's load, is inside the client's 12 seconds: expect a
+  connected session to keep the list it had.
+- **With `--profile auth`,** a token caller's stream, asked for again, needs
+  the authorization server too, which the last command replaces where the
+  build changed it. Not measured.
+
+From the new checkout, in `deploy/`, each command with the `-f` files, the
+profiles, the env file and the `-p` the stack was started with. (A release
+install has no checkout: the new tag's `compose.yaml` and
+`compose.release.yaml` are downloaded over the old ones first, "Pinning a
+release", above, and `pull` stands where `build` does; that was not run.)
+Run them one at a time, and stop at the first that fails:
+
+```bash
+OB1_GIT_SHA=$(git describe --always --dirty --abbrev=8) docker compose build
+docker compose stop api coordinator
+docker compose run --rm --no-deps migrate
+docker compose up -d --wait
+```
+
+1. `build` makes the new images, and replaces no container.
+2. `stop api coordinator` stops the REST core, which is the servers' one door
+   to the database, and the coordinator, which runs the passes, so that no
+   server of the old release meets the new schema. The MCP server stays up
+   and keeps its streams. A request at `/mcp` from here until the last
+   command has the REST core back is answered 500: the MCP server
+   cannot reach the REST core, and its log says so, at most once
+   a minute (`POST a route failed`, with the REST core's address).
+   Claude Code gave such a call as failed, "Error POSTing to endpoint:
+   Internal Server Error", and its calls after the upgrade were served
+   (measured). A keyed `/health` is answered 200 with no record, its
+   line `error`, `FAILED`, and the log's line for it is `the caller
+   could not be found`. Where the MCP server's once-a-minute pass
+   falls in that time, it writes its line that the REST core was not
+   reached, and ends no stream for it. With the observability profile on, the
+   MCP server is up to report what an upgrade in one command hides: a
+   migration of more than three minutes, with a stream held, can raise "The
+   listen pass is not answered" (pending once its gauge has passed 180 s,
+   firing two minutes on), and each failed call counts toward "The server
+   failed requests", as each keyed `/health` reading in that time may, its
+   line being `error` too. Neither rule's state was read in the upgrade
+   measured.
+3. `run --rm --no-deps migrate` applies the new migrations with the new
+   migrator, which the `build` before it made: with no image built, `run`
+   uses the old one. A migrator that fails leaves the REST core and the
+   coordinator stopped, and every call failing: mend what its output names,
+   and run it again. The migrations before the one that failed stay applied,
+   each file being its own transaction. So do not start the old servers
+   (`start api coordinator`) on that schema, part of the way to the new one,
+   which nothing here has run: the old servers are for a database restored
+   from a backup.
+4. `up -d --wait` recreates what the new images and the env file change: the
+   migrator, the REST core, the MCP server, the GUI and the coordinator (and,
+   with the observability profile on, its one-shot `pg-monitor-role`). It
+   stops every one of them before it starts any, on each run here; compose's
+   documentation promises the replacing and not the order. The MCP server's
+   stop sends each stream its closing frame, and the client's 12 seconds run
+   from that frame. What has to fit inside them, or the session keeps the
+   list it had: the replacing of any other container that outlasts the MCP
+   server's, the migrator's second run, which has nothing left to apply, and
+   the REST core's start. The MCP server starts as soon as the REST core's
+   container has, beside the REST core's preflight and not after it, so a
+   listen that arrives before the REST core serves is answered 500, and uses
+   up one of the three attempts. No commit is named on this command: the
+   image the `build` made carries it. Where the release changes a route,
+   this command recreates the proxy too; what a connected client meets
+   then was not measured ("What the servers log" has the proxy recreated by
+   itself). Where the REST core's preflight refuses a setting, the command
+   ends with exit 1 about 10 seconds after it began and names the container
+   (`container …-api-1 exited (1)`), with a `--wait-timeout` and with none
+   (measured once each, under podman, on a stack whose MCP server the
+   command did not replace): `logs api` has the preflight's row, which says
+   why, and compose restarts the REST core over and over until the setting
+   is put right and the command run again. A container that starts and
+   never comes healthy was not run. Every upgrade measured gave the command
+   `--wait-timeout 300`, which bounds its wait and may be given here.
+   Where the upgrade also replaces the observability profile's collector, as
+   one that changes the dashboard or a rule does, compose stops it at the
+   same time as the MCP server: that server's stop then waits out its flush,
+   5 seconds, before it closes the streams, and its count of streams stands
+   for five minutes beside the new server's (measured; "As a metric", under
+   "What the servers log").
+
+Measured once, with a migration that only sleeps 20 seconds and changes no
+table, on a scratch stack under podman, whose brain was empty and whose
+model endpoint was a stub (SMD-4347, `docs/mcp-client-refresh.md`): the
+session's stream was held through the build and the migrator's 21 seconds,
+and ended with its closing frame as the `up` began; the new MCP process
+started 1.1 seconds after that end; and Claude Code opened its stream again
+6.05 seconds after it, and listed. The REST core's start, its preflight
+included, is inside those 12 seconds. On the two brains this project runs
+for itself, each with more than five thousand thoughts and a local model
+server, the REST core was 1.3 and 2.9 seconds from its container's start to
+its serving line, read once each from their logs. Replacing the REST core by
+itself before the last command (`up -d --wait --no-deps api`) takes it out
+of those 12 seconds, and was measured once too: it is not among the steps,
+because from then to the last command an old MCP server stands in front of
+a new REST core, and this stack otherwise keeps its servers on one build
+(`docs/mcp-listen-streams.md`, "As built in PR 2b-2"). Each upgrade is one
+of a client's reopens in the hour ("A listen refused at a bound", under
+"What the servers log", has what five of them cost).
+
 **Upgrading a stack from before SMD-2287 PR 5b**, where `/mcp` moves to the
 `mcp` service: first mint the MCP server's forward key and give it to the
 stack's env file — its hash line added to `MCP_ACCESS_KEYS` and the raw key as
@@ -654,9 +1429,9 @@ first start marks lost any job the old server left running (door
 carried to `index.ts`, reaches no server now: no header carries it to the REST
 core (`rest-client/README.md`), and `/mcp` has refused it since PR 5b. Mint
 its client a new key (`keygen.ts`) and drop the old one from
-`MCP_ACCESS_KEYS`. `canary.sh up` removes a canary's old `server` container
-itself. **Rolling back** to a release from before it is the old
-`compose.yaml`, which builds and runs `server` again.
+`MCP_ACCESS_KEYS`. `canary.sh down` removes a canary's old `server` container
+(its `--remove-orphans`). **Rolling back** to a release from before it is
+the old `compose.yaml`, which builds and runs `server` again.
 
 **Upgrading a stack from before SMD-2583's forwarder** is one plain `compose
 up -d` (with its `-f` files and profiles): compose recreates the proxy without
@@ -809,8 +1584,17 @@ a stack with the `auth` profile also carries the authorization server's tokens:
 "Tokens at the REST core", SMD-2286), never from `?key=`, so a client of `/api` needs a header; a URL-only connector stays
 on `/mcp`. The proxy deletes `x-brain-forwarder` on the way in: a request's
 carrier (SMD-2284) is named only from inside the stack, where the MCP server
-names itself when it forwards a key (SMD-2287's `mcp-server/`). Its writes record their door as
-`open-brain-api`
+names itself when it forwards a key (SMD-2287's `mcp-server/`). For the same
+reason the one route a forwarder's key reaches alone,
+`POST /v1/callers/standing` (SMD-4493), is not reached through `/api`: it
+reads that header. Inside the stack whoever holds the forwarder's key can ask
+it of any key's digest whether that key is revoked or still listed, and of any
+caller's name whether, and when, an operator has ordered that name's listen
+streams ended, so the forwarder's key is guarded as the stack's env file is.
+The proxy also deletes `x-brain-run`, a run's id, and does not route
+`/api/v1/run-input`, the fetch of a run's input: both stay inside the stack,
+where n8n presents the one and makes the other (SMD-5497).
+The REST core's writes record their door as `open-brain-api`
 (`thought_audit.origin`), the MCP server's at `/mcp` among them, carried by it,
 and the jobs it
 starts are its own (migration 078): its start marks its own unfinished jobs
@@ -866,8 +1650,9 @@ sent to `/api/hooks/…` is the REST core's 404.
   signature is over the bytes. It takes POST alone. A plugin with no secret
   set is answered 503 before its handler runs, and a handler's fault is
   `FAILED` to the sender, its message in the REST core's log alone.
-- **The proxy.** It deletes `x-brain-forwarder` on the way in, as `/api`'s
-  route does.
+- **The proxy.** It deletes `x-brain-forwarder` and `x-brain-run` on the way
+  in, as `/api`'s route does. The path is kept, so nothing under `/hooks`
+  reaches the fetch of a run's input (SMD-5497).
 - **No rate limit.** Nothing limits the rate of deliveries: a sender that
   floods a webhook is the plugin's to refuse.
 - **Turning it off.** Keep naming the file on every `up` that names the proxy,
@@ -960,7 +1745,8 @@ with `--remove-orphans`.
 
 `migrate` exits 0 having applied every migration under `db/migrations/` (its image,
 `db/Dockerfile`, carries the runner and the migrations and installs nothing —
-`migrate.ts` imports only Bun and `node:` built-ins). `api` logs `preflight OK`
+`migrate.ts` imports only Bun and `node:` built-ins, and the db/ modules the image
+copies beside it). `api` logs `preflight OK`
 followed by `Started server`, and `proxy` turns healthy. `smoke.sh` ends with
 `0 failed` and exits 0 (its checks are the numbered comments in the script; the
 summary line counts them).
@@ -1174,6 +1960,160 @@ podman compose -f deploy/compose.yaml ps -a
 curl -fsS "http://127.0.0.1:${SERVER_PORT:-8000}/health"
 ```
 
+## A fresh network that forwards nothing (podman machine)
+
+On a podman machine, a compose network made fresh can come up unable to
+reach the host and with its published ports answering nothing, while `up -d`
+exits 0 and every container is healthy inside. The server's preflight then
+warns ("nothing answers at … yet") and it starts degraded: keyed `/health`
+says the provider is unreachable. The proxy's port gives no answer. Networks
+that have stood for weeks are not affected, which is why it shows after an
+upgrade that adds a network, and on scratch stacks.
+
+**The cause** is netavark's
+([netavark#1497](https://github.com/containers/netavark/issues/1497), open;
+measured here on netavark 2.0.0, SMD-2929). For an internal network it
+writes `/run/sysctl.d/10-netavark-<bridge>.conf` with `forwarding = 0`, and
+leaves the file behind when the network is removed. A later outward network
+that is given the same bridge name (`podmanN`) inherits it. Every `down` of
+this stack leaks a file for each of its internal networks. `/run` is a
+tmpfs, so left alone one goes at a restart of the machine, or when an
+outward network that took its name is torn down. netavark's main branch
+removes an internal network's file at teardown (its pull request 1522); no
+release holds that as of v2.1.0. The issue has the fault on rootful Linux
+hosts too; the script below reads a podman machine and nothing else. Docker
+Engine on Linux has not shown the fault.
+
+`scripts/podman-forwarding.ts` reads the fault and mends it. Run it from the
+repository's root, as yourself and not under `sudo` (root has no podman
+machine):
+
+```bash
+bun scripts/podman-forwarding.ts check --project open-brain   # reads only
+bun scripts/podman-forwarding.ts clean --dry-run              # what clean would do
+bun scripts/podman-forwarding.ts clean                        # writes inside the machine
+bun scripts/podman-forwarding.ts before-up                    # what a launcher runs before its up
+bun scripts/podman-forwarding.ts after-up --project open-brain  # and after it
+bun scripts/podman-forwarding.ts probe --project open-brain \
+  --image open-brain-server --reach host.containers.internal:11434 --port 8000  # what the stack sees
+```
+
+- **`check`** lists each outward bridge network (of the compose project
+  `--project` names, or every one), its bridge and whether it forwards. It
+  exits 1 naming a network whose bridge does not, and one not yet up whose
+  bridge name carries a no-forwarding file. An internal network is not
+  listed: 0 is right for it. A project name no network carries is exit 1
+  too, with the projects there are (a canary's is `<stable's>-canary`), so a
+  misspelt name is no pass.
+- **`clean`** removes the netavark files of bridge names no network holds.
+  On a bridge that outward networks alone name it removes a no-forwarding
+  file, and where the bridge is up and does not forward it sets forwarding
+  back to 1. By what it read, it touches neither the file nor the forwarding
+  of a bridge an internal network names. It writes as root inside the
+  machine, which every stack on it shares, then reads again and exits 1 if
+  anything is left: what it meant to do, an outward network that still does
+  not forward, or a file another stack's `down` has leaked since its read.
+  Where the read after the write finds that an internal network has taken a
+  bridge whose forwarding this run set to 1, and it reads 1 still, a second
+  write sets it back to 0: exit 1. Exit 1 means run it again, unless it
+  names a bridge an internal network names too (one of the two networks has
+  to go) or a file that will not go. A dry run is exit 0 whatever it names.
+- **What it reads** is the machine's own: the networks, the files and each
+  bridge's forwarding, whatever connection the host's podman is set to. The
+  machine is podman's default one, or the one `--machine NAME` names. The
+  script is written for podman 5.5 and later: before it a rootful machine
+  can be taken for a rootless one.
+- **When:** `clean` before an `up` that makes a network (a first `up`, an
+  upgrade that adds one, any `up` after a `down`), and `check` after it.
+  Where the check fails after an `up`, `clean` and check again. Setting the
+  bridge back by hand has brought a running stack's reach to the host back
+  at once, with nothing taken down. On a machine several stacks share, run
+  `clean` again while it exits 1, a few times at most: where stacks come and
+  go all the time it may not settle, and a file can leak between the last
+  `clean` and the `up` in any case. So it is the `check` that holds. A
+  network whose bridge is not up yet passes it unless a leaked file sits on
+  that name, so run it once the stack's containers are up.
+- **`before-up` and `after-up --project NAME`** are that rule as two
+  commands, for a launcher. `before-up` is `clean`, run again while it exits
+  1, three times at most. `after-up` is `check` for the stack just brought
+  up and, where it fails, one `clean` and the check again, whatever the
+  clean's own status. That second check decides. Where it passes, exit 0.
+  Where it does not, exit 3: a network of that stack still forwards
+  nothing, or the check could not be made (the machine not read, nothing
+  there to read any more, the stack's networks gone) and the first one
+  stands. That is 3 and not 1, which is also what bun gives a script it
+  could not run. Where the first check could not be made it is exit 2, and
+  so too where it finds no network on the machine carrying NAME, the stack
+  being on another engine than that machine's: it says so and writes
+  nothing.
+- **`probe --project NAME`** is what the stack itself would see, beside the
+  read: a network can read as forwarding and still not carry a packet. With
+  `--image IMAGE --reach HOST:PORT`, a throwaway container on each outward
+  network of the project, from an image the machine already holds (the
+  stack's own server image, which has `bun`), opens one connection to
+  HOST:PORT. A connection that opens reaches. One refused at once passes
+  too, so a provider that is down fails no probe: a network that forwards
+  nothing gives no answer at all, not a refusal. Five seconds with no
+  answer says the network does not reach. bun 1.4.3 gives a connection with
+  no route the code of a refusal, so at a refusal the container reads its
+  own route table: where that holds no route to the address the network was
+  not probed, since a sound network can be made with no default route. A
+  name the container could not look up says nothing of the network either:
+  that probe was not made. HOST is one outside the container: `localhost`
+  and the 127 addresses are refused. With
+  `--port N`, this host asks `127.0.0.1:N` for a byte, three times at most:
+  a port that takes the connection and sends nothing back in seven seconds
+  is what a published port gives where its network forwards nothing (seven:
+  past either five-second deadline of `deploy/forwarder.ts`, and short of
+  the ten at which a podman machine gives a connection up). Each of the two
+  is made whatever became of the other. Exit 1 where a network does not
+  reach or the port is silent; exit 2 where a probe could not be made and
+  none failed (the image is not there, a name did not resolve, nothing
+  listens on the port yet).
+  The script writes nothing: each container is removed as it ends, and the
+  engine makes and removes what a run needs (the bridge of a network not
+  yet up, and its file). `after-up` takes the same options and probes once
+  a check has read the stack's networks forwarding: a probe that fails is
+  its exit 3 too, and one that could not be made is said and is no stop.
+  Where its check had nothing to read, it makes no probe.
+- **Who runs them:** `deploy/canary.sh up` (through `deploy/forwarding.sh`)
+  and the eval kit's `--up`, where their engine is podman's: podman itself,
+  under its own name or as a `docker` that lists podman's machines (a link
+  to it, or a shim), or the docker CLI pointed at a podman machine. The
+  canary's `up` goes on whatever `before-up` finds. Where `after-up` exits
+  3 it stops the canary's servers and exits 1, before its wait for the
+  canary's answer, which would give up after minutes. A transient failure of
+  the machine at the check after the clean also stops a canary whose network
+  was mended, and the lines above the stop say which it was. A first check
+  that was not made is said, and that wait is what holds. Both hand
+  `after-up` a probe: the stack's server image, the host, and the stack's
+  published port. `canary.sh` reaches for the host as its REST core dials
+  it: the provider's own port where the provider is on the host, a port
+  nothing listens on where it is elsewhere, since a provider out on the
+  internet is no measure of the network. The eval kit reaches for
+  `host.docker.internal:11434`, as its own env file is first written. A
+  probe that fails stops the run as the check does. Neither launcher can
+  name a machine: where podman's default one is stopped and another runs, each
+  run says so and makes no check. A stack brought up by hand, stable's
+  included, has the two run by hand.
+
+Every verb exits 0, saying why, where there is nothing for it to read:
+podman is not installed, podman is run as root, the machine is neither
+running nor starting, or its login is not root and it holds no netavark file
+(netavark writes none for a rootless engine). For the check
+`after-up` makes after its clean, nothing to read is no pass: the
+check before it read a network that failed. Podman or the machine
+failing is exit 2 at any point of a run (3 from `after-up` once its
+first check has failed), never a pass: a call that fails, or is
+killed for giving no answer in two minutes; a machine that stops after the
+write; a machine podman calls starting that is not up yet; the default
+machine stopped while another runs (name the one to read). A network list
+the script cannot place is refused: exit 2 too, as are a usage error and a
+fault of the script's own. One exception: the probe `after-up` makes once
+its check has passed. Podman or the machine failing there, or a fault of
+the script's own, is a probe not made, which is said and is no stop. And
+the verb `probe` asks its port of this host whatever became of the machine.
+
 ## Using smoke.sh against a real deployment
 
 It only needs a URL and a key, so the same check covers every target:
@@ -1217,7 +2157,9 @@ Each server writes one JSON line to stdout per request — the MCP server at `/m
 server's keyed `/health`, worker mirrors and `/jobs/`, its 405s, CORS
 preflights and `/.well-known/` answers, and every REST route — when the
 request ends: as its answer goes, or for a stream (an MCP answer, a job
-stream) at the stream's end. A request in flight when the stop cuts it is
+stream) at the stream's end. A listen stream the MCP server holds open is the
+one exception: its line is written as the stream opens, and its end has a
+line of its own (`listen_end`, below). A request in flight when the stop cuts it is
 written then, as `cut` (or `abandoned`, its client already gone), before the
 process exits. A request Bun's own HTTP parser refuses — a path past its
 limit (431), `OPTIONS *`, a method it does not know — never reaches a route
@@ -1227,7 +2169,7 @@ health path that presents no key, on the REST core a GET or HEAD of `/health`
 — known as it arrives, and not written whatever it answers.
 
 ```
-{"ts":"2026-10-08T16:36:17.603Z","door":"mcp","method":"POST","rpc":"tools/call","tool":"capture_thought","agent":"laptop","status":200,"outcome":"ok","ms":7480,"bytes":612}
+{"ts":"2026-10-08T16:36:17.603Z","door":"mcp","method":"POST","rpc":"tools/call","rev":"2026-07-28","tool":"capture_thought","agent":"laptop","status":200,"outcome":"ok","ms":7480,"bytes":612}
 ```
 
 These keys, and no other, each held to its rule as the line is written — a
@@ -1239,18 +2181,20 @@ value that fails its rule is `?`, and a key with nothing to say is left out:
 | `door` | `mcp` (the MCP server) or `api` (the REST core) |
 | `method` | the HTTP method |
 | `route` | the route as a template, never the path it was given: the REST core's (`/v1/thoughts/:id`), or an MCP server mirror's (`/health`, `/worker-status`, `/worker-run`, `/jobs/:id/stream` — under whatever prefix it came); the MCP endpoint, the MCP server's preflights, `/.well-known/` answers and 405s, the REST core's 404s and 405s, and an unmatched path have none |
-| `rpc` | the MCP JSON-RPC method (`tools/call`), or `batch` for a body of several messages; one outside the 2025-06-18 schema's client methods is `other` — so a newer client's (2025-11-25's `tasks/*`) is too |
+| `rpc` | the MCP JSON-RPC method (`tools/call`), or `batch` for a body of several messages; one outside the 2025-06-18 schema's client methods and the 2026-07-28 revision's `server/discover` and `subscriptions/listen` is `other` — so another newer method (2025-11-25's `tasks/*`) is too |
+| `rev` | the MCP revision a request to the MCP endpoint named: its 2026-07-28 envelope's, else what an `initialize` offers, else its `MCP-Protocol-Version` header's; `unnamed` where it named none (a request with no such header that is no `initialize`: a client on 2025-03-26 or earlier sending what its revision defines, which is no header, though the SDK's client sends the revision it negotiated whichever that is; a later client that omits it; a batch, or a body unread or not JSON, with no header); `other` for a string that is no revision this server serves. What the request said, not what the server did: a refused request has it too, one refused at its key among them, which is answered 200 and may name any revision; and an offer negotiated down is the offer. So to count the clients on a revision, count the `agent`s of its lines with `status` 200, an `outcome` other than `refused` and an `rpc` other than `initialize`; a client that sends no header shows its revision on its `initialize` line alone. Absent on every other route, and on a request gone before the route read it or whose key check threw (SMD-4363) |
 | `tool` | the tool an MCP tool call names, a REST route runs or a mirror mirrors (the job routes' is `job_status`), from the manifest (`tools.ts`); a batch names none |
 | `agent` | the configured name of the key that authenticated — never the key; the single legacy `MCP_ACCESS_KEY` is named `MCP_ACCESS_KEY` |
 | `status` | the HTTP status (an MCP tool call is a 200 whatever the tool said). At the MCP endpoint, 0 when the client left before there was an answer — during the key check, the registry's answer, the body read or the transport's parse — and 408 when it was gone before the route ran; on an `abandoned` line from anywhere else, the status of the answer no one received (a REST body read the client cut off is the 500 it became), or 0 when the stop came before any answer |
-| `outcome` | on every line. A request the MCP server refuses at its key is `refused`, whatever its method and status — at its MCP endpoint with the refusal's code, at a keyed mirror (a 200 that shows the caller nothing — the keyless probe at `/health` aside, which is not logged) with `REVOKED` or `BUSY` where the registry said which, and none for a key missing, wrong or out of scope. An MCP tool call says the tool's: `ok`; `refused` (a refusal as a value); `error` (the tool threw, or the route did — a 500); `unrun` (a call that never ran to an end — the transport refused the request, the SDK its input, the key's scope does not hold the tool, or it was sent as a notification, with no `id`); a batch its worst call's (error, refused, unrun, ok). Any other request, and every REST request, says its answer's: `error` for a fault (a 5xx `FAILED` or `STORE_UNAVAILABLE`, or one with no code), `refused` for any other 4xx or 5xx (a 503 `BUSY` is a refusal for now, on both doors), else `ok` — so a JSON-RPC error inside a 200, an unknown method, is `ok`. A key whose scope lacks the tool, or an input the schema refuses, is `unrun` with no code on the MCP server, where the tool is not registered or the SDK refuses it, and `refused` with `FORBIDDEN` or `REFUSED_INPUT` on the REST core. `abandoned` is a client gone before a stream ended (an MCP answer, either job stream) — by its abort, or by letting go of the body — or before any other answer was handed over (one that leaves after keeps that answer's outcome); `cut` is a request the stop closed while its client was still there, on either server (status 0 where no answer had begun, 200 for a stream the server had begun — Bun sends its status line with the stream's first bytes, so a client cut before them received nothing), and one whose client had already left is `abandoned`; `stalled` a stream still running at the keepalive's ten minutes — written then, and its own end writes no second line. An abandoned or stalled call runs on to its end; whether a capture landed is `thought_audit`'s to say |
-| `code` | a refusal's or a fault's code (`NOT_FOUND`, `FAILED`) — the MCP server's from the tool's reply, from a worker action's refusal (`RUN_WORKER_DRAIN_NOT_AVAILABLE`, `REFUSED_EMPTY_WORK_TYPE`), from a mirror's store fault (`FAILED`), or at the key, `UNAUTHORIZED`, `REVOKED`, `BUSY` or `AUTH_UNREACHABLE` (at a keyed mirror, `REVOKED` or `BUSY` where the registry said which); the REST core's from its 4xx or 5xx answer |
-| `ms` | milliseconds from arrival to the line: a stream (an MCP answer, either server's job stream) to its end, including the time a slow reader takes to drain it; any other answer to its handing over, before its body is sent |
+| `outcome` | on every request's line. A request the MCP server refuses at its key is `refused`, whatever its method and status — at its MCP endpoint with the refusal's code, at a keyed mirror (a 200 that shows the caller nothing — the keyless probe at `/health` aside, which is not logged) with `REVOKED` or `BUSY` where the registry said which, and none for a key missing, wrong or out of scope. An MCP tool call says the tool's: `ok`; `refused` (a refusal as a value); `error` (the tool threw, or the route did — a 500 — or its refusal is the brain's own embedding provider failing, `EMBEDDING_PROVIDER_ERROR`, SMD-2892); `unrun` (a call that never ran to an end — the transport refused the request, the SDK its input, the key's scope does not hold the tool, or it was sent as a notification, with no `id`); a batch its worst call's (error, refused, unrun, ok). Any other request, and every REST request, says its answer's: `error` for a fault (a 5xx `FAILED`, `STORE_UNAVAILABLE` or `EMBEDDING_PROVIDER_ERROR`, or one with no code), `refused` for any other 4xx or 5xx (a 503 `BUSY` is a refusal for now, on both doors), else `ok` — so a JSON-RPC error inside a 200, an unknown method, is `ok` (but a listen refused at a bound or for its grant, on a server that holds listen streams, is `refused` with its code, though it too is a 200, or the 202 of a notification). A key whose scope lacks the tool, or an input the schema refuses, is `unrun` with no code on the MCP server, where the tool is not registered or the SDK refuses it, and `refused` with `FORBIDDEN` or `REFUSED_INPUT` on the REST core. `abandoned` is a client gone before a stream ended (an MCP answer, either job stream) — by its abort, or by letting go of the body — or before any other answer was handed over (one that leaves after keeps that answer's outcome); `cut` is a request the stop closed while its client was still there, on either server (status 0 where no answer had begun, 200 for a stream the server had begun — Bun sends its status line with the stream's first bytes, so a client cut before them received nothing), and one whose client had already left is `abandoned`; on the MCP server `cut` is also a request that arrived once the stop's drain had ended and was never served, with no `agent`, its key never checked; `stalled` a stream still running at the keepalive's ten minutes — written then, and its own end writes no second line. A listen stream the MCP server holds open is none of the three: its line was written `ok` as it opened, and how it ended is its end's own line (`listen_end`, below). An abandoned or stalled call runs on to its end; whether a capture landed is `thought_audit`'s to say |
+| `code` | a refusal's or a fault's code (`NOT_FOUND`, `FAILED`) — the MCP server's from the tool's reply, from a worker action's refusal (`RUN_WORKER_DRAIN_NOT_AVAILABLE`, `REFUSED_EMPTY_WORK_TYPE`), from a mirror's store fault (`FAILED`), or at the key, `UNAUTHORIZED`, `REVOKED`, `BUSY` or `AUTH_UNREACHABLE` (at a keyed mirror, `REVOKED` or `BUSY` where the registry said which), or at a bound on listen streams, `LISTEN_SERVER_FULL` or `LISTEN_CALLER_FULL`, or for a listen under a grant that has ended, `LISTEN_GRANT_ENDED` (each the MCP server's, which holds them: SMD-4347); the REST core's from its 4xx or 5xx answer |
+| `ms` | milliseconds from arrival to the line: a stream (an MCP answer, either server's job stream) to its end, including the time a slow reader takes to drain it; any other answer to its handing over, before its body is sent. A listen stream a server holds open is written at its opening: its `ms` is the time to open it, it has no `bytes`, and its end's line has `held_ms` (below) |
 | `bytes` | the bytes of a stream that ran to its end — an MCP answer's, either server's job stream's — the server's own keepalive frames apart (the MCP SDK transport's, every 15 s of a long call, are in the stream it writes, and counted) |
 | `trace` | the W3C trace id of the request's span (below): its own, or with `OB1_OTEL_TRUST_TRACEPARENT=1` — or at the REST core, for a request its forwarder carried — an incoming `traceparent`'s, continued — and with no collector set, a trusted incoming `traceparent`'s alone, so a line can still be found beside a trusted proxy's; absent otherwise. 32 hex digits, checked like any value |
 
 A line never holds the URL, its query string, a header (but an incoming
-`traceparent`'s trace id, the `trace` key), a key, a body, a tool's arguments
+`traceparent`'s trace id, the `trace` key; an `MCP-Protocol-Version` naming a
+revision served, the `rev` key), a key, a body, a tool's arguments
 or a thought's or a search's text. Search text has its own
 home, the query log (migration 034), behind its own switch and retention; this
 is not a second copy. `test-server.ts` [21] sends a key in `?key=`, planted
@@ -1279,7 +2223,10 @@ to stderr, as before; their method and tool are the caller's strings, cut to
 64 printable characters. Stdout carries lines that are not JSON as well —
 preflight's report at every start (each check, then `preflight OK`), Bun's
 `Started server: …`, and a stop's `SIGTERM: …` or `SIGINT: …` lines (two, and one more for each further signal) — so select
-the JSON lines before handing them to `jq`.
+the JSON lines before handing them to `jq`. And one kind of JSON line is no
+request's: a listen stream's end, which has `event` where a request's line has
+`outcome` (below, under "Traces, metrics and log records", after the count of
+open streams, though the line needs no telemetry).
 
 The `agent` is a key's name as the operator wrote it in `MCP_ACCESS_KEYS`: name
 keys after the client or device they are for (`laptop`, `claude-desktop`), not
@@ -1288,9 +2235,22 @@ after a person, so the log stays free of names and addresses.
 ```bash
 # every request that did not end `ok`, on each server (the default project's
 # containers; another brain's are <project>-mcp-1 and -api-1): /mcp's in the
-# MCP server's; the REST core's own, n8n's among them, in the REST core's
-docker logs open-brain-mcp-1 2>/dev/null | grep '^{"ts"' | jq -c 'select(.outcome != "ok")'
-docker logs open-brain-api-1 2>/dev/null | grep '^{"ts"' | jq -c 'select(.outcome != "ok")'
+# MCP server's; the REST core's own, n8n's among them, in the REST core's.
+# `has("outcome")` keeps to requests: a listen stream's end is a line with none
+docker logs open-brain-mcp-1 2>/dev/null | grep '^{"ts"' | jq -c 'select(has("outcome") and .outcome != "ok")'
+docker logs open-brain-api-1 2>/dev/null | grep '^{"ts"' | jq -c 'select(has("outcome") and .outcome != "ok")'
+# the listen streams that ended, on a server that holds them
+docker logs open-brain-mcp-1 2>/dev/null | grep '^{"ts"' | jq -c 'select(.event == "listen_end")'
+# the same, counted by caller and by how they ended, with when the first and
+# the last were and the shortest, the median and the longest hold
+docker logs open-brain-mcp-1 2>/dev/null | grep '^{"ts"' | jq -sc 'map(select(.event == "listen_end")) | group_by([.agent, .end])[] | {agent: .[0].agent, end: .[0].end, ends: length, first: .[0].ts, last: .[-1].ts, shortest_ms: (map(.held_ms) | min), median_ms: (map(.held_ms) | sort | .[length / 2 | floor]), longest_ms: (map(.held_ms) | max)}'
+# every `subscriptions/listen` request: the openings, and beside them the
+# listens that opened nothing (one refused at a bound is `refused`, with its
+# code; one the SDK refused inside a 200 reads `ok`, like an opening)
+docker logs open-brain-mcp-1 2>/dev/null | grep '^{"ts"' | jq -c 'select(.rpc == "subscriptions/listen")'
+# the server's starts and stops in order, which the filters above drop: a
+# start with no stop since the start before it is a life that ended without one
+docker logs open-brain-mcp-1 2>/dev/null | grep -E '^(Started server:|SIG(TERM|INT): )'
 ```
 
 **Every service in `deploy/`'s stacks has a bounded log**: the json-file driver,
@@ -1415,7 +2375,10 @@ that answers in a second or two gets the stop's telemetry when the drain has
 left the time (a drain cut at its bound leaves about a second; an export
 already on its way can need its answer time twice: the log batch and the
 metric reader wait for it first); one that is down adds at most 5 s to the
-stop, which then says what it did not send. Nothing orders
+stop, which then says what it did not send. Where the MCP server has a
+listen stream open as its drain finishes, 0.2 s of what the grace leaves the
+flush is kept back, for closing the streams after it (SMD-4347): at an
+`OB1_STOP_GRACE` of 3 the flush has 1.8 s where it would have 2. Nothing orders
 the observability profile's collector after the servers, so a `compose down`
 or an upgrade can stop it first.
 
@@ -1428,7 +2391,13 @@ request), `http.response.body.size`, `mcp.method.name` (with
 tool that ran — not one refused at its key, nor one that never ran), and
 `ob1.door`, `ob1.tool`, `ob1.agent`, `ob1.outcome` and `ob1.code` as the line
 has them, `ob1.rpc` only for what `mcp.method.name` cannot say (`batch`, or a
-method outside the schema's). No `url.*`: the path is a key's or an id's, and
+method the `rpc` field writes `other`), and the line's `rev` as
+`mcp.protocol.version` where it is a revision, as `ob1.rev` where it is
+`unnamed` or `other`, and as neither for a request refused at its key, which
+used no revision and may name any (what the request named, as on the line: the
+revision used where it was served, the one asked for on a 400 or an
+`initialize`; on the span alone: the duration histogram carries
+neither, so its series are not multiplied by the revisions served). No `url.*`: the path is a key's or an id's, and
 behind the proxy the scheme is not the server's to know. A tool call's span is
 `execute_tool <tool>` with `gen_ai.tool.name`, its outcome and its code — the
 operation's name is its request's alone, so a backend counts a single MCP call once (a REST operation's and a batch's calls carry none). A
@@ -1457,7 +2426,7 @@ takes several and a stream can take minutes, to the keepalive's 600 s ceiling. I
 `error.type`, `mcp.method.name`, `ob1.door`, `ob1.rpc`, `ob1.tool` and
 `ob1.outcome`, each from a set the server's own words bound: never
 `ob1.agent` or `ob1.code`, an `error.type` that is a fault's code (`FAILED`,
-`STORE_UNAVAILABLE`) or else the outcome, and no `ob1.tool` for a request
+`STORE_UNAVAILABLE`, `EMBEDDING_PROVIDER_ERROR`) or else the outcome, and no `ob1.tool` for a request
 refused at its key on either door — that refusal is the key's, not the
 tool's — so a backend holds a series per route, tool and outcome, not per
 key, and a keyless caller cannot raise a tool's refusal rate. A request's
@@ -1557,6 +2526,823 @@ passes (entity extraction, the consolidation judge, the re-embeds) make the
 heaviest provider and database calls, and install no OpenTelemetry, so a
 provider-latency panel shows the servers' calls alone (SMD-2910).
 
+A server that holds listen streams (the MCP server, since SMD-4347's last PR
+turned them on) says how many are open, in two places (SMD-4458).
+A server that holds none, as the REST core, sends no such series and has no
+such field. A stream
+is open from the answer that holds it until its connection ends, the server
+stops, or the server ends it: because its caller no longer stands, because an
+operator orders its caller's streams ended, because the grant its caller's
+token was issued under has ended, or because that token named no grant and
+has lapsed, once `auth` issues tokens that name one (each below).
+Whether its client still reads it is not asked. A client that is frozen keeps
+its place. A client that has vanished keeps it until whatever faces it gives
+up on it: a quarter of an hour where that was a Linux kernel or a podman
+machine's network proxy, and not measured for a tunnel or a TLS proxy (below).
+
+Whether each caller that holds a stream still stands is asked once a minute
+(SMD-4493), on a server that holds streams: the MCP server asks the REST core,
+under its own forwarder key, by each caller's name and a digest of its key. A
+caller whose key the agent registry has revoked (`revoke_agent_key`), whose
+line has gone from `MCP_ACCESS_KEYS`, or whose key was rotated has the streams
+opened under that key ended at the next pass: a minute at most, and that
+pass's requests, which have ten seconds each. A pass is one request, unless the
+callers' names are long enough to need more; the streams are ended once
+every request of the pass has its answer or its ten seconds. Each stream is
+sent a closing frame, its place comes back, and its end is `revoked` (below).
+A token caller's streams are ended when the registry revokes it, or when the
+grant its token was issued under ends (the pass's second question, below),
+and not when its token lapses, but for a stream whose token named no grant
+(below). A caller renamed, or one whose scope changed, keeps its
+streams, and so its client keeps the list of tools it had (measured with
+Claude Code, SMD-4347: a session held 67 tools where its key's new scope
+listed 35). Its calls are held to the new scope all the same: the MCP server
+reads a key's scope from the REST core at each request, by the code.
+Recreating `mcp` after such an edit (`up -d --force-recreate --no-deps mcp`,
+with the `-f` files, the profiles, the env file and the `-p` the stack was
+started with) ends every stream with its closing frame, and a connected
+Claude Code session listed again 6 seconds on (one session, once), one of its
+reopens in the hour (below). An operator's order on that one name
+(`end_listen_streams`, below) ends that caller's streams alone, and Claude
+Code opened its stream again and listed after one; an order was not run for a
+scope edit. A caller whose streams were ended and that asks again is refused,
+but for two cases in which it is admitted once more and ended at the pass
+after: a lookup of its key already in flight, and a registry that cannot be
+reached at that request. A key's line dropped by mistake and put back ends
+that caller's streams all the same, where a pass was answered while it was
+gone; and a client that is then refused its
+stream might not ask again (Claude Code asks three times and no more,
+measured): a caller refused by mistake has no stream until its session
+restarts.
+
+With no answer no stream is ended as a revoked caller's or under an
+operator's order. What the pass's second question ends, below, it ends all
+the same.
+The MCP server writes one line as that begins, on its stderr (`docker logs` of
+`mcp`), and none while it lasts:
+
+```
+listen pass: the REST core did not say which callers stand (<cause>): no listen stream is ended as a revoked caller's or under an operator's order meanwhile, and it is asked again every 60 s
+```
+
+and one as it ends, `listen pass: answered again, N s after it first had no
+answer`. The cause is one of:
+
+| `<cause>` | What it is, and what to do |
+| -- | -- |
+| `the REST core was not reached`, `no answer within 10 s` | `api` is away, starting or slow: its own log says why |
+| `503: the agent registry not read` | The database is away, or the registry's tables are held by a lock. Behind a pooler in statement mode the read never answers, being a transaction: give `api` a pooler in session or transaction mode, or none |
+| `401: the forwarder's key refused, …` | `OB1_FORWARDER_KEY` is no forward key of `api`'s `MCP_ACCESS_KEYS`, or was revoked in the registry. Every caller's request is refused meanwhile too: mend the key |
+| `404: this REST core has no such route, …` | `api` is a release from before SMD-4493: upgrade it with `mcp` |
+| `413: …`, or `a 200 that does not give each caller asked back with its standing` | Not the stack's own answer to this server: something between `mcp` and `api`. A 413 is also one caller's name past the route's bound on a body, and that caller's streams are never ended by a pass |
+| a bare status, as `500` | `api`'s own answer of that status. A 500 is a fault in `api`, an unreadable key list among them: its log says which. A 400, 403 or 405 is a request the route does not take, as `mcp` and `api` of two releases may make |
+
+Each of these lines is also a log record where log records are sent:
+`ob1.listen_pass`, at `WARN`, and at `INFO` for the line that says a pass was
+answered again; under no span. Its body is the line as `message` and what it
+says as fields: `door`, `event` (`listen_pass`), `state`, and, by the state,
+`cause`, `requests` and `unanswered`, or `after_s`, or `streams`, or `error`.
+The two lines of an operator's orders unread (below) are such records too:
+`state` is `orders_unread`, with `cause`, `requests` and `unread`, and
+`orders_read`, at `INFO`, with `after_s`.
+So are the four lines of the pass's second question (below):
+`grants_unanswered`, with `cause`, `requests` and `unanswered`;
+`grants_answered`, at `INFO`, with `after_s`; `ungranted`, with `streams`;
+and `grant_listed`, at `INFO`, with `grant` and `streams`.
+Loki carries no label for a record's name, so the body's
+`"event":"listen_pass"` is what finds one. On the container's own stderr a
+line is lost when the container is recreated.
+
+An outage lasts until a pass is answered whole, every request of it: one
+answered in part keeps it open. Its cause is the first one met, and
+is not said again if it changes, so the cause named may no longer be the
+cause. While one is open the server goes on asking once a minute even when no
+stream is held (then of no caller), so that the outage ends when the REST core
+answers again and not whenever a stream is next held. That asking has no end
+of its own: where the cause does not clear, it goes on for as long as `mcp`
+runs, until the cause is mended or `mcp` is restarted, which then holds no
+stream and no outage. Of `api`'s own answers to it, a 503 whose code is
+`STORE_UNAVAILABLE` (the read of the callers failed) is a failed request,
+`error` by its outcome, and counts toward the REST core's failed requests
+("Alerts", below); a 503 `BUSY` (the forwarder's own key could not be looked
+up), a 401 and a 404 are refusals, and do not. The server's line gives both
+503s the one cause. With the database stopped, each of the route's 25 answers
+was `STORE_UNAVAILABLE`, and the REST core's own rule fired some 8 minutes in
+(measured on a scratch stack); which of the two a lock on the registry's
+tables answers was not read. `listen`'s `pass` says since when (below), where
+keyed `/health` shows `listen` at all: with the REST core away, or the
+forwarder's key refused, it answers `ok` with no record.
+
+Where the server sends metrics, one says how long in every case:
+`ob1.mcp.listen_pass.unanswered`, a gauge in seconds with no label
+(`ob1_mcp_listen_pass_unanswered_seconds` in the profile's Prometheus,
+measured on a scratch stack). It is the outage's age, counted from the pass
+that first had no answer, and read while a caller holds a stream. It reads 0
+once a pass is answered whole, while no caller holds a stream (one held for a
+caller with no digest is not asked of, and does not count), and from the end
+of the stop's drain; a server restarted while the REST core is away holds no
+stream, and reads 0. It is not one stream's age: a stream opened late in an
+outage reads the whole of it, and one opened in the minute after the REST
+core is well again reads it until the next pass is answered. A server that
+ends without a last export, a killed one among them, leaves its last reading
+for Prometheus's lookback, five minutes, as its stream count is left
+(below). A pass that throws is said by its line and its record, and not by
+the gauge. An alert rule reads it ("Alerts", below), and a panel of the
+dashboard's Requests row shows it.
+
+Where a pass asks in more than one request and only some have no answer, the
+line says so: `listen pass: the REST core did not say whether some callers
+stand, in N of its M requests (<cause>): none of their listen streams is
+ended as a revoked caller's or under an operator's order meanwhile, …`. Another line, `listen pass: failed, <an error's name>; made
+again in 60 s`, is a fault of this server's own, written at each pass that
+throws. A stream held for a caller that the REST core's `whoami` gave no
+digest for, as a REST core from before SMD-4493 gives none, is never asked of
+the REST core, and is not ended as a revoked caller's or under an order: one
+line says so, written once for as long as any is held (`listen pass: N listen
+streams held for a caller …`). Where its token names a grant, the second
+question (below) is asked of that grant all the same. Each of these lines is a
+log record too, as the outage's own two
+are.
+
+The same pass asks a second question, of the authorization server: which of
+the grants its listen streams were opened under have ended (SMD-4493). It is
+asked where the stack runs that server (`--profile auth`). A stream opened
+under an OAuth token
+keeps the grant that token names ("Authorization server", below). The MCP
+server asks the authorization server's admin listener, `POST /ended-grants`
+on port 3001 of the mesh, as the `mcp` client (`OB1_AUTH_SECRET_MCP`). It asks
+of the grants its streams name, in one request: the server holds 256 streams
+at most and the route takes 256 grants. The route takes a tier's credentials
+too (`mcp-canary`, `mcp-working`), and no MCP server asks under them. While no
+stream names a grant nothing is asked, but for a time with no answer (below).
+So against an `auth` built before SMD-4493, whose tokens name no grant, the
+question is never asked, and the line to look for is the one for streams whose
+token named no grant (below).
+
+A grant the authorization server lists as ended has its streams ended at
+the pass that is told of it: each is sent a closing frame, its place comes
+back, and its end is `grant_ended` (below). When a grant is listed depends
+on how it ended:
+
+| How the grant ended | When its streams are ended |
+| -- | -- |
+| You revoked it on the GUI's page of grants | At the next pass: a minute at most, and that pass's requests, which have ten seconds each |
+| The authorization server ended it, for a refresh token or an authorization code used twice | The same |
+| Its client signed out of it | At the first pass 600 s or more after the sign-out, when the grant is listed and its last token has lapsed |
+
+The pass writes a line for each grant it is told is listed, by the grant's
+digest ("The line for a listed grant", below).
+
+The two questions are sent side by side, and the pass ends streams once both
+have their answers or their ten seconds. Neither depends on the other's
+answer: with the REST core away a listed grant's streams are ended all the
+same, and with the authorization server away a revoked caller's are. With
+either away, that pass's ends come up to ten seconds later. A stream whose
+caller is revoked and whose grant is listed at one pass is ended `revoked`.
+
+**What the server remembers.** For 11 minutes after it is told that a grant
+is listed, a minute past the ten an access token lasts, the MCP server
+refuses a listen under a token of that grant, `LISTEN_GRANT_ENDED` (below),
+and asks of the grant no more. It learns only at a pass, and only of a grant
+that a held stream names; it does not ask as a listen arrives. So a listen
+under a grant that ended since the last pass is admitted, and its stream
+ended at the next. `mcp` restarted has forgotten what it was told, so a token
+of an ended grant, still good, opens a stream once more, which the
+next pass ends (seen twice on a scratch stack). It remembers 1,024 grants at
+most, the one told longest ago forgotten first, and a grant forgotten is
+asked of again where a stream names it.
+
+**With no answer from the authorization server,** no stream is ended for its
+grant. The MCP server writes one line as that begins, and none while it
+lasts:
+
+```
+listen pass: the authorization server did not say which grants have ended (<cause>): no listen stream is ended for its grant meanwhile, and it is asked again every 60 s
+```
+
+and one as it ends, `listen pass: the authorization server says again which
+grants have ended, N s after it first did not`. The cause is one of:
+
+| `<cause>` | What it is, and what to do |
+| -- | -- |
+| `the authorization server was not reached`, `no answer within 10 s` | `auth` is away, starting or slow: its own log says why |
+| `503: the list of ended grants not read` | The authorization server could not read its list of ended grants. Its log has a line for each such answer, `the list of ended grants could not be read for the admin listener: …`, which names what failed. A revocation on the page of grants and a client's sign-out fail with it, each `grant <id> was not ended: …`; with the list alone damaged, sign-ins and refreshes went on (run in process, SMD-4493). Mend the store ("Custody and backups", below) |
+| `401: this server's credentials refused there, …` | `auth` holds another `OB1_AUTH_SECRET_MCP` than `mcp` was started with, as when the secret changed in `deploy/.env` and `auth` alone was recreated. The trade of a caller's token is made with the same secret, so token callers' requests fail too, each once the trade kept for its token has lapsed: recreate `mcp` and `auth` from the one env file. Or `auth` was rolled back to a build with no such route while streams name grants: rebuild it ("Upgrades", under "Authorization server" below) |
+| `429: this server's address turned away for a while, …` | The admin listener turns an address away for the rest of 15 minutes after twenty requests whose credentials it refused. A pass a minute makes fifteen in that time, so a wrong secret alone reads 401 at every pass and never this (40 passes, run in process): for a 429, something else at `mcp`'s address was refused there too |
+| `400: …` or `413: …` | A question the route does not take: `mcp` and `auth` of two builds |
+| `a 200 that does not give each grant asked back, listed or not` | Not the authorization server's own answer to this question: something between `mcp` and `auth`, or the two of two builds |
+| a bare status, as `500` | The authorization server's own answer of that status, whose log says why; or a redirect's, which is not its own, and which this server does not follow |
+
+This outage and the REST core's are two: each has its own lines, and either
+may be open without the other. This one lasts until its question is answered
+whole. Its cause is the first one met, and is not said again if it changes.
+While it is open the server goes on asking once a minute, of no grant where
+no stream names one, so that it ends when the authorization server answers
+again; `mcp` restarted holds no outage. A grant that ends meanwhile is listed
+all the same: its streams are ended at the first pass that is answered, and
+until then `end_listen_streams` ends them, by their caller's name.
+Where the server sends metrics, two series of their own tell of this
+outage (SMD-5037). The first is a gauge of how long:
+`ob1.mcp.listen_pass.grants_unanswered`, in seconds with no label. It is
+this outage's age, counted from the pass that first had no answer. It
+reads 0 once this question is answered whole at a pass, and from the end
+of the stop's drain. Unlike the gauge above, it reads on whether or not a
+held stream names a grant (the maintainer's choice of 2026-12-15). Such an
+outage can only begin while one does; once the last has gone the server
+asks on, of no grant, and the gauge reads until that is answered. The
+second is a count of the streams that such an answer could end:
+`ob1.mcp.listen_streams.granted`, how many held streams name a grant, an
+up-down counter with no label, and a part of the count of all the streams
+(below). Two streams of one grant are two. A key caller's stream, and one
+under a token that names no grant, are none. The count reads 0 from the end
+of the stop's drain too. So this gauge, when it is above 0, says that the
+authorization server is not answering this server, and the count above 0
+beside it says that streams are kept meanwhile that an answer might end.
+In the profile's Prometheus the two are
+`ob1_mcp_listen_pass_grants_unanswered_seconds` and
+`ob1_mcp_listen_streams_granted`, each with its server's `job` and
+`instance` (read on a scratch stack, SMD-5037). A server that ends without
+a last export leaves its last readings for Prometheus's lookback, five
+minutes (measured: a server killed in an outage, its gauge at 675 s and
+its count at 1, was read so until between 296 and 301 s after the kill). A
+server restarted while the authorization server is away reads 0 until a pass
+of its own has no answer, which needs a stream that names a grant: where it
+can trade no token, `auth` unreachable or refusing its secret, none opens, and
+it reads 0 for the rest of the outage. A pass that throws is said by its line
+and its record, and not by the gauge: one that throws before it has kept all of
+its answers, or as it writes the line that says an outage is over, can
+leave an outage open by the gauge while passes throw, whatever the
+authorization server answered. With the machine's clock set back past the
+outage's start, this gauge reads 0 until the clock passes that start
+again, as the gauge above does of its own. A server that trades no OAuth
+token has no such question, and sends neither series.
+`listen`'s `pass` on keyed `/health` says since when, under `grants`
+(below). An alert rule reads the two together ("Alerts", below), and the
+dashboard shows each in its Requests row: the count as **Listen streams
+naming a grant**, and the gauge beside it as **Listen pass unanswered by
+the authorization server**. With `auth` stopped for four and a half
+minutes on a scratch stack, the cause read `no answer within 10 s`, every
+stream was kept, and the line that ended it read 300 s (measured once,
+SMD-4493). Stopped for eight minutes with one stream held under a grant,
+the first pass with no answer began 23 s after the stop, `grants`'
+`unanswered_since` was that pass's start, the gauge read above 0 at the
+export after it, and the line at the outage's end read 480 s (measured once,
+SMD-5037). With `auth` away no token is traded anew: one traded before is
+served until it lapses; a listen under a token that had lapsed was
+answered 503, and no stream opened (measured once, 640 s into such an
+outage). With the list alone unreadable a sign-in went through, and its
+stream was counted.
+
+**Ended grants that no listing reaches.** For each of these the question is
+answered, "not listed": the streams are kept, and no line says so.
+`end_listen_streams` ends them, by their caller's name.
+- A grant that lapses at its 30 days is not listed.
+- A grant ended while `auth` was a build with no list is not listed after the
+  rebuild either.
+- A grant whose end the list could not be written for ("Authorization
+  server", below: `grant <id> was not ended: …`) is not listed until you
+  revoke it on the page of grants.
+- After the store is wiped, no grant is listed, and every grant is gone: a
+  client's token is good for no more than its ten minutes, and its stream
+  stays.
+- After the store is restored from a copy, a grant ended since the copy was
+  taken is live again, and no longer listed: revoke it on the page of grants,
+  which lists it and ends its streams. A grant made since the copy is gone,
+  and not listed.
+
+A restore has one case the other way. A grant it brings back live, whose end
+this server had been told of, is refused its listens for what is left of the
+11 minutes, each a `LISTEN_GRANT_ENDED` line; its client, refused three
+times, may ask no more until its session restarts.
+
+**The line for a listed grant.** At each pass that is told a grant is listed,
+the MCP server writes one line for that grant (`1 listen stream` where N is
+1):
+
+```
+listen pass: the authorization server lists grant <digest> as ended: N listen streams ended for it
+```
+
+The digest is the one in the authorization server's own line for the grant's
+end ("Authorization server", below: `(digest <digest>)`), and it is what joins
+the two logs: from this line, the digest leads to the grant's id, its client
+and how it ended. N is how many streams were ended for that grant at that
+pass. It is 0 where none was left to end for it: its caller was revoked too,
+and the stream ended `revoked` at that pass; or its client closed it while
+the pass waited for its answers. No other line of the MCP server's names a
+grant. This one puts a grant's digest in the MCP server's log, and in the log
+records sent to the collector, for whoever reads either.
+
+The line is on `mcp`'s stderr, straight after the end lines of its pass,
+which are on `mcp`'s stdout. It carries no time of its own:
+`docker logs -t open-brain-mcp-1` gives it the container's, beside the
+ends', and its log record has one, found by `"state":"grant_listed"` or by
+the digest.
+
+The line joins a grant to a count, and not each end to its grant. It names no
+caller and no stream, and a `grant_ended` end's line names no grant:
+
+- **One grant listed at a pass:** the `grant_ended` ends of that pass are its
+  streams, but for the last case here.
+- **Grants of different clients listed at one pass:** each line's digest
+  leads to its client, in the authorization server's line, and each end
+  names its caller by that client.
+- **Two grants of one client listed at one pass:** the lines say how many
+  streams each grant lost, and not which stream was whose. The ends name the
+  one caller for both.
+- **A `grant_ended` end with no such line at its pass:** a stream found under
+  a grant the server still remembers. The line is at the earlier pass that
+  was told of the grant. The server refuses a listen under a remembered
+  grant, so no such stream should come to be held.
+
+No line for a grant that ended means that no pass was told of it. The pass
+asks only of the grants its held streams name, so the usual reason is that no
+stream was held under the grant. The others:
+
+- the authorization server gave no answer, which has its own line (above);
+- the grant is one that no listing reaches (above);
+- the stream's token named no grant (below);
+- its client signed out, and the ten minutes are not up;
+- `mcp` was restarted or recreated before its next pass: its streams ended
+  with it, and a recreated container's log is gone.
+
+The line is written again where the server is told of a grant again: a
+stream names it after the server has forgotten it. Its count is then of the
+streams opened since.
+
+**A stream whose token named no grant.** An `auth` built before SMD-4493
+issues tokens that name no grant. A stream opened under one has no grant to
+ask of, and no grant's end reaches it. The MCP server says so in one line,
+written once for as long as any such stream is held: `listen pass: N listen
+streams held under a token that names no grant, …`. It counts them and names
+no caller. What to do is rebuild `auth` ("Upgrades", under "Authorization
+server" below). Once `auth` issues tokens that name a grant, the MCP server
+ends such a stream itself, `ungranted` (below), at the first pass at which
+two things hold: the stream's own token has lapsed, and a token that names a
+grant, any caller's, has been traded since the stream was opened. Its
+client's token has lapsed by then: a request under it is refused, and a
+client that refreshes first has none refused. Claude Code had none refused
+in two runs at 2.1.345, headless: idle in one, it refreshed as it went to
+ask again; in the other it had refreshed for a call 13 seconds before.
+Each time its stream was open again 6 seconds after the end. The stream it
+then opens names its grant.
+- Until `auth` is rebuilt no such token is traded, and no stream is ended so:
+  `end_listen_streams` ends one, by its caller's name. Keyed `/health` names
+  the callers that hold streams (`listen`'s `callers`, below), a token
+  caller as `oauth:…`. It does not say which of them holds such a stream:
+  until the rebuild, every token caller's is one.
+- After the rebuild, a stream whose client asks nothing more is kept until
+  some token caller's token is next traded, as at a sign-in or at the first
+  request under a refreshed token. On a server whose one session is idle,
+  that may be never.
+- If `auth` alone is rolled back to a build before SMD-4493, tokens that
+  name a grant are still traded for up to ten minutes. A stream opened under
+  a token that names none, before the last such trade, is ended once, at its
+  token's lapse, and the one its client opens next names no grant either.
+
+A key caller's stream is under no token, and is none of these.
+
+An operator can order one caller's streams ended (SMD-4493): the lever short
+of restarting `mcp`,
+for streams whose clients are gone. It is the REST core's
+`end_listen_streams`, a tool and `POST /v1/listen-streams/orders`, for a key
+classified `operator` alone, with the caller's whole name as `listen` shows it
+on keyed `/health` (below) and a reason; `server-portable/README.md` has the
+operation whole.
+
+In short, with a caller at its bound and its clients gone: read the caller's
+name under `listen` on keyed `/health`, and call the tool with the operator's
+key, from an MCP client that holds it or by hand:
+
+```bash
+curl -s -H "x-brain-key: $KEY" -H 'content-type: application/json' -H 'accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"end_listen_streams","arguments":{"name":"<the name under listen>","reason":"<why>"}}}' \
+  http://127.0.0.1:${SERVER_PORT:-8000}/mcp
+```
+
+Within about a minute `mcp` writes a `listen_end` line whose `end` is
+`ordered` for each stream it ended, and the caller's count under `listen`
+falls. If nothing has happened two minutes on: hold the name against `listen`,
+letter for letter; look in `mcp`'s log for a `listen pass:` line; and the
+restart is the other lever. What follows is each of those at length.
+
+The order is a row in the database. The MCP server reads it on the same
+once-a-minute asking, and ends the streams held under that name that were
+opened before the order, whatever key each was opened under: a minute at most,
+and that pass's requests. A caller whose streams are all held under no digest,
+as a REST core from before SMD-4493 gives none, is not asked of, and no order
+reaches it. Each stream the order ends is sent a closing frame, its place
+comes back, and its end is `ordered` (below). That end is the one record that
+an order was applied: the operation's answer says the order was made, not what
+it ended, and an order for a name that holds no stream ends none. A stream the
+caller opens after the order is kept, a clock set back aside (below). The
+order keeps no caller out: a client that is still there opens its stream again
+at once, one of its reopens in the hour, and to keep a caller out its key is
+revoked.
+
+What an order costs: the caller's live streams go with the dead, and each live
+client opens its stream again, one of the five reopens in an hour after which
+Claude Code's documentation has it wait about six hours for a new list of
+tools, its calls going on meanwhile (below). So a second order on one name is
+refused for 20 minutes, which holds a name to four in any hour. Any key
+classified `operator` can give the order against any caller, whose name every
+key that may call `brain_info` reads on keyed `/health`; a default install's
+one key is the coding client's and is of that kind (`docs/work-claims.md`,
+"Keys", has the steps that give sessions a key of the agent's kind).
+
+Each order is applied once. The server remembers the order it last applied to
+a name, and places an order in time by its age as the database read it,
+counted back from when the pass asked. That is no later than it was made, so a
+stream opened after an order is not ended by it. One opened in the moment
+before it, less than the pass's request took, can be missed, and the order is
+then spent: the next may be made once the 20 minutes have passed, and the
+restart is the other lever. The machine's clock set back around an order, or
+set either way while a pass is asking, can misplace the order by up to what
+it was set: a stream opened after the order is ended, or one opened before
+it is missed (`docs/mcp-listen-streams.md`, decision 4, "Why
+that clock", has each case). An order made before `mcp` last started ends
+nothing: every stream that server holds was opened after it. A caller that no
+longer stands and is ordered too has the streams under its key ended as
+`revoked`, and any other under its name as `ordered`.
+
+An order reaches `mcp` only on a pass that is answered. While the REST core
+does not say which callers stand (above), no order is applied, and the lever
+is the restart again. Where an answer says that and does not give the
+orders, a revoked caller's streams are ended all the same, no order is
+applied from that answer, and the server writes one line as that begins:
+
+```
+listen pass: the REST core said which callers stand and not which an operator has ordered ended, in N of the pass's M requests (<cause>): an order ends no listen stream meanwhile, and is applied by the first pass that reads it
+```
+
+and one as it ends, `listen pass: an operator's orders are read again, N s
+after an answer first gave none`. The cause is one of:
+
+| `<cause>` | What it is, and what to do |
+| -- | -- |
+| `the REST core could not read them` | `api` could not read the orders, and its own log has a line for it (`callers/standing: an operator's orders to end listen streams could not be read (…)`): the database away for that read, the orders' table held by a lock, or migration 160 not applied |
+| `its answer says nothing of them, …` | `api` is a release from before the orders: upgrade it with `mcp` |
+| `an order that is not of the route's shape` | Not the stack's own answer to this server: something between `mcp` and `api`, or the two of different releases |
+
+Both lines are log records, as the pass's others are. No metric and no alert
+reads them, and keyed `/health` does not say them: an order that has ended
+nothing two minutes on is looked for in `mcp`'s log. The cause named is the
+first one met, and is not said again if it changes. With no stream held
+nothing is asked for the orders' sake, where through an outage the server goes
+on asking. A time of orders unread is over, with no line, at a pass that has
+no caller to ask of: no stream held, or only streams held under no digest. The
+first line is written again if a caller is asked of again and the orders are
+still not given. So the second line, where there is one, counts a time through
+which a caller was asked of at every pass.
+
+An order that was read and ended nothing writes nothing at all: no `ordered`
+end, and neither of the two lines. The name is taken as given, so a name
+mistyped, or one that holds no stream opened before the order, reads the same
+in the log as an order made a moment ago. `listen` on keyed `/health` has
+each name whole, to hold the order's against.
+
+No operation lists the orders. They are read in the database:
+
+```bash
+podman compose -f deploy/compose.yaml exec postgres psql -U postgres openbrain -c "SELECT id, name, ordered_by, ordered_at FROM listen_stream_orders ORDER BY ordered_at DESC LIMIT 5"
+```
+
+An `ordered` end whose name and time fit no row there (a line's `agent` is
+the name's first 64 characters) is not the stack's own doing: whatever
+answers `mcp` in `api`'s place, at its `OB1_REST_URL`, can end streams by
+name, as it could already by saying `revoked` of a caller.
+
+As a metric, `ob1.mcp.listen_streams`: the total, with no label of its own, an
+up-down counter, `ob1_mcp_listen_streams` in the profile's Prometheus (measured
+on its image). It carries neither bound: `listen`, below, says both. It is a
+sample: the first one export interval after the start, then at each export
+(every 60 s unless `OTEL_METRIC_EXPORT_INTERVAL` says), and once more at the
+stop's flush. From the end of the stop's drain it reads 0, so that the series
+ends on 0: the stop then serves nothing new and is about to close every stream,
+after its flush where the drain finished, which a collector that is slow to
+answer can make 5 s. Each start is a new series, told from the last by
+`service.instance.id` (and, across an upgrade, the version). Three things
+follow. After a restart a sum over servers reads 0 until the new server's first
+export, though its clients may be back in seconds. A server that stops inside
+its first interval sends that 0 and nothing else, so one that restarts more
+often than it exports reads 0, or nothing, however many streams each life held.
+And a stop whose flush does not get its last export out (a collector that does
+not answer, or is still answering the export before it when the flush's bound
+runs out; a kill) leaves the count before it as its series' last. Prometheus
+goes on reading that for its lookback, five minutes unless set otherwise, and a
+sum over servers is too high for as long (measured on the image: three streams
+open at a kill were still counted beside the next server's one 286 s on, and no
+longer at 302 s; and at an upgrade that changed the dashboard, where compose
+replaced the collector along with the MCP server, two streams the old server had
+closed were still counted beside the new server's one 296 s on, and no longer
+at 317 s, SMD-4347). The observability profile's dashboard shows that sum, as
+**Listen streams open** in its Requests row (below), and the panel's
+description says the same.
+
+On its keyed `/health`, as `listen`, read as the route answers: `open`, the two
+bounds (`max` for the server and `perCaller` for one caller) and `callers`, one
+`{ name, open }` for each caller that holds a stream, the most first and equal
+counts in name order; `open` is their sum. And `pass`, of the asking above:
+`answered`, when the REST core last answered a request of a pass, and
+`unanswered_since`, when the pass was made that first had a request with no
+answer, set until a pass is answered whole. `answered` is null until a pass
+has been answered, which a server that has held no stream has never had, and
+`unanswered_since` whenever no outage is open.
+It stands through a time with no stream held, the REST core still
+being asked then, of no caller. Where the server trades OAuth
+tokens, `pass` has `grants` too (SMD-5037): the same two, of the pass's
+second question ("The same pass asks a second question", above). There
+`answered` is when the authorization server last answered a request of that
+question, and `unanswered_since` when the pass was made that first had one
+with no answer. A pass with no grant to ask of and no such outage open asks
+nothing, and leaves both as they were, so `answered` is null on a server
+none of whose streams has named a grant. A server that trades none has no
+`grants`. `listen` rides on the brain's record,
+so where the route answers `ok` there is no count, and the metric is the only
+reading: with the REST core away (that request's line is `error`, `FAILED`),
+with the key not cleared within the deadline, and for a key that may not read
+the record (each of those a line `refused`, with no code). Any key that may
+call `brain_info`, a read key included, sees every caller's name. A token is
+shown `ok` there and never the record, and so is a capture key, whose own
+streams are listed all the same. A caller is a name, and every session of one
+key is one caller: a key's is the name it has in `MCP_ACCESS_KEYS`; a token's is
+`oauth:` and its subject, with `+` and its client where it signed in through
+one, and that client may be an https URL. A line's `agent` is that name as a
+log line carries one, its first 64 characters with anything outside printable
+ASCII as `?`, so a long name is matched by its start.
+
+A listen refused at a bound is a line whose `outcome` is `refused` and whose
+`code` is `LISTEN_SERVER_FULL` or `LISTEN_CALLER_FULL`. A request's client was
+told "Subscription limit reached" in a JSON-RPC error; a notification's was
+told nothing, its answer a 202. The server's bound is asked first, so a caller
+at its own bound on a full server is `LISTEN_SERVER_FULL`. `listen` is what to
+read the line against, as it is when asked, not as it was at the refusal. No
+setting changes the bounds. A place comes back when a client closes its
+stream, its connection ends, or the server ends the stream, of a caller
+that no longer stands, under an operator's order, of a grant that has
+ended or under a lapsed token that named no grant, and not before: a
+caller at its bound has that many streams open, or left open. Recreating
+`mcp` (`up -d --force-recreate --no-deps mcp`) ends every stream, and is no
+lever to pull twice. What a client
+does when its stream ends is its own: Claude Code
+asks again 6, 8 and 12 seconds on and then stops asking (measured, SMD-4347),
+its documentation says five reopens in an hour make it wait about six hours,
+and no other client has been measured. Of what the documentation says,
+measured against a probe (SMD-4493): with its stream ended every 15 seconds,
+and in another session every 20, Claude Code opened a stream again five
+times, and after the sixth end made no attempt in the 75 and the 90 seconds
+watched. The six hours were not watched.
+
+A listen refused for its grant is a line whose `outcome` is `refused` and
+whose `code` is `LISTEN_GRANT_ENDED` (SMD-4493): its caller came by an OAuth
+token, and the grant that token was issued under has ended at the
+authorization server. A request's client was told so in a JSON-RPC error,
+with the code a refused key has (-32001), and to sign in again; a
+notification's was told nothing, its answer a 202. The grant is asked before
+either bound, so a listen refused for it keeps no place, and its line's code
+is the same at a bound. The refusal is of the listen alone: the same token's
+calls are served until the token lapses, where its client still sends it
+(below, of what Claude Code does). The server knows a grant as ended
+from its pass, and only of a grant a held stream names (the pass's second
+question, above): a listen under a grant that ended while no stream named it
+is admitted, and its stream ended at the first pass that finds it held. A
+holder that closes its streams before each pass is not learned of ("For a
+leaked token", under "Authorization server", below).
+
+On a server that holds listen streams, a stream's end writes a line of its own
+(SMD-4459), where the request lines go:
+
+```
+{"ts":"2026-11-21T09:12:44.118Z","door":"mcp","event":"listen_end","agent":"laptop","end":"client","held_ms":8043117,"trace":"5b8aa5a2d2c872e8321cf37308d69df2"}
+```
+
+It is no request's line. It has `event`, and no `method`, `status` or
+`outcome`: a filter for requests asks that a line have an `outcome`, as the
+one above does, since `jq` takes a missing key for one that is not `ok`. The
+stream's request has its own line, `ok`, written when the stream opened.
+`agent` is the caller's name as that line has it, and `trace` that line's
+`trace`, where it has one, so the two are found together. A line has a `trace`
+where the server sends spans or trusts a proxy's `traceparent`; a default
+install does neither, and there an end's opening is the `subscriptions/listen`
+line under its `agent` whose `ts` is the end's `ts` less `held_ms`, to a few
+milliseconds (2 at the most, in each run measured). So it is ambiguous only
+between streams one name opened in the same few milliseconds, as a key's
+sessions do when they ask again after a restart. `held_ms` is the milliseconds
+from the stream's opening to its end. `end` says how it ended.
+
+| `end` | What ended the stream |
+| -- | -- |
+| `client` | Its client's side went: its client closed it, or its connection dropped. The server is told the same of both (measured on Bun 1.4.3 on macOS and in a Linux container, on loopback: a request aborted, its reader's cancel, the client's exit, its kill, and a socket half-closed, destroyed or reset each reach the server as "The connection was closed"), so they are one kind here. That was measured with the client at the server. Through the stack's published port from the machine it runs on (the engine's own port relay, a podman machine's, then the forwarder and the proxy), a client's close and a killed client's leaving each reached the server within 0.2 s; from a container on the forwarder's own network, 7 ms and within 0.2 s; through a quick tunnel, 40 ms and within 0.2 s (measured, each once, SMD-4493). That tunnel ran as a container on the forwarder's network; on the host, as `docs/01-getting-started.md` runs it, it dials the published port, and that path whole was not run. The proxy's access log, which writes a line for a request at `/mcp`, was not measured: what that line holds for a stream held open, and of how it ended |
+| `stop` | The server's stop closed it, or was about to: a stream still open as the stop's drain ends is the stop's, though its client may leave in the moment before it is closed. The line is written as the stop's drain ends, before its flush, so that a collector has it; the stream itself is closed after that flush where the drain finished. So `held_ms` is short of the real close by the flush: milliseconds as a rule, and up to 5 s where a collector is slow to answer |
+| `server` | The server ended it itself: a listen that asks for nothing this server sends is acknowledged and closed at once |
+| `revoked` | The server ended it because its caller no longer stands (SMD-4493): its key revoked in the registry, its line gone from the key list, or the key rotated, as the once-a-minute asking found. It is sent a closing frame, as at a stop, and ended. What its client does next is its own: refused when it asks again, Claude Code stops asking. |
+| `ordered` | The server ended it because an operator ordered its caller's streams ended (`end_listen_streams`, SMD-4493), and it was opened before that order, as the once-a-minute asking read it. It is sent a closing frame and ended, as a `revoked` one is. Its caller may stand, and its client then opens a stream again at once, one of its reopens in the hour. This end is the one record that an order was applied. |
+| `grant_ended` | The server ended it because the grant its caller's token was issued under has ended at the authorization server (SMD-4493): a stream opened under an OAuth token keeps the grant that token names, for as long as it is held. It is sent a closing frame and ended, as a `revoked` one is. Its caller stands: its calls are served until its token lapses, where its client still sends the token, and a sign-in again is a new grant. A listen it asks for under a token of the ended grant is refused, `LISTEN_GRANT_ENDED`. |
+| `ungranted` | The server ended it because it was opened under an OAuth token that named no grant, that token has lapsed, and the server has since traded a token that names one (SMD-4493): an authorization server built before the claim issued its token, and has been rebuilt since. It is sent a closing frame and ended, as a `revoked` one is. Its caller stands, and its client's next stream names its grant, where `auth` is still the rebuilt one. |
+
+None of the seven says a failure by itself, and none is in the alert for
+failed requests ("Alerts" below): a `client` end is a client done and a
+connection dropped alike, and what follows it tells which.
+
+A stream that keeps dropping (a tunnel that cuts streams, a proxy's timeout, a
+client that reopens in a loop) is `client` ends under one name, each a short
+`held_ms` after an `ok` line, for as long as its client asks again, where the
+drop reaches the server (a client's close and its kill do, above, and so did
+a quick tunnel taken down, once; a proxy's timeout was not measured); a healthy
+stream is held until its client goes or the server restarts. Sessions that
+come and go on one key are `client` ends under one name too, and a line has no
+session to tell them by. What marks a cut on a timer is `held_ms` near one
+value, the counting filter's `shortest_ms`, `median_ms` and `longest_ms` close
+together, with an `ok` line the client's wait after each end: a stream cut
+every 1.5 s read 1471, 1499 and 1504 where two sessions opening and closing
+by hand read 517, 3959 and 7078. A drop that keeps no rhythm cannot be told
+from sessions ending.
+
+A connection that goes silent, with no close and no reset, ends late, so an
+end's `held_ms` can run past its client's leaving (measured, SMD-4493). A
+client that vanishes (its machine asleep, its network gone) acknowledges
+nothing, and its stream ends when whatever faces it gives up retransmitting.
+A Linux kernel at its default took 16 minutes (16 min 0 s with the client on
+the forwarder's network, 16 min 4 s on the MCP server's), and the network
+proxy of a podman machine's VM 13 min 28 s. What faces a real client is
+seldom the stack: a client on the stack's machine cannot vanish apart from
+it, and a remote one is faced by the TLS proxy or the tunnel in front, whose
+own time decides. A tunnel vendor's was not measured. Nothing in the stack
+shortens it: a vanished client is accepted, as a frozen one is. A client that
+is frozen still acknowledges what it is sent, and has no end while it is
+frozen: one was still held after 21 min, and when thawed it read its stream
+again, still held.
+
+Until such a stream ends it keeps its place: at most 32 for each caller's
+name, and the server's 256 across names. Nothing on the server tells it from
+a live stream that is idle, and a healthy caller's count in `listen` does not
+fall either while its sessions are open. What tells is a count above the
+sessions that caller is known to have, or a count that climbs to its bound, as
+follows. A caller whose sessions vanish and ask again by another path
+holds an old stream's place beside each new one, and at its bound is
+refused: `ok` lines under one name with no end between them, `listen`'s
+count for that name climbing, then a `LISTEN_CALLER_FULL` for each further
+ask. With a relay that hid a client's leaving from the server altogether, a
+caller reached its bound of 32 in 22 s (SMD-4459's third review); a close
+and a kill were hidden by none of a podman machine's port relay, the stack's
+forwarder, its proxy and a quick tunnel, each tried once. There are two
+levers. An operator's order ends that one caller's streams, the live with the
+dead (above), and is refused a second time on that name for 20 minutes; it
+needs the REST core, its registry and its database answering, and a pass that
+is answered. Recreating `mcp` ends every stream and needs none of them: each
+session's client is left to open its stream again, one of its reopens in the
+hour, and it is no lever to pull twice (above).
+
+A client that has stopped asking (above) leaves a `client` end with no
+`subscriptions/listen` line after it under its name, where its key has one
+session; another session of that key asks under the same name. A client that
+closed its stream and left reads the same, and its other requests tell the
+two apart: one that gave up and works on still writes lines under its name
+with no listen among them, and one that left writes none. Two cases of a
+caller whose grant ended read otherwise (below). A session of Claude Code
+that has cleared its tokens works on under no name: its requests are 401
+lines that nothing joins to it. And one that answers its own tool calls,
+sending the server nothing, writes no line at all, though it is still
+there: its last lines are the 401 lines by which it came to that state.
+Against a probe,
+the requests a client that had given up went on sending were its
+`tools/call`s, and no `tools/list` (measured, SMD-4493).
+
+A caller whose streams the server ended (SMD-4493) leaves another picture: a
+`revoked` end for each stream; then, if its client asks again, listen lines
+whose `outcome` is `refused`, three at most from Claude Code and none after;
+and its other requests refused the same way. A caller refused by mistake
+reads the same, and has no stream until its session restarts. A caller an
+operator ordered ended leaves an `ordered` end for each stream it had opened
+before the order; then, where its client is still there, an `ok` listen line
+as it opens its stream again; and its other requests go on as they were. A
+caller whose grant you revoked, or the authorization server ended, leaves a
+`grant_ended` end for each stream opened under that grant; then, if its
+client asks again under a token of it, listen lines whose `outcome` is
+`refused` and whose `code` is `LISTEN_GRANT_ENDED`; and its other requests
+served until that token lapses, where its client still sends it.
+
+What Claude Code does then was measured headless, at 2.1.345 and 2.1.346
+(`../docs/mcp-client-refresh.md`, its section of 2026-12-11, which has how
+the client comes to each picture below). An interactive session, and what
+its `/mcp` does, was not run. Whichever picture below a session leaves,
+tell its user the same: sign in again with `claude mcp login`, completing
+it within five minutes, and then start a new session. A sign-in again made
+before any call was refused was not run.
+
+What a session leaves after the `grant_ended` end, by how long its token
+had left at that end:
+
+| The token at the stream's end | The session's listens after it | Its calls |
+| --- | --- | --- |
+| Eight minutes or more left (four sessions) | Three, refused, `LISTEN_GRANT_ENDED`, under its name, and none after | Served, under its name, while more than five minutes are left on the token (two sessions). The first call after that is served too where the token is still good, and each later one is a 401 under no name (one session). Where the token has lapsed by that call, it is a 401 under no name, and the session sends no call after it (two sessions; below) |
+| Under five minutes left (one session) | One refused, `LISTEN_GRANT_ENDED`, under its name, then two answered 401, under no name | Each a 401 under no name from the stream's end on, though the token is still good |
+| Lapsed: an idle session does not refresh (one session) | Three answered 401, under no name, and no `LISTEN_GRANT_ENDED` line | Each a 401 under no name |
+
+A token with between five and eight minutes left at the end was not run.
+How long a session's token had left is not in any line: which row a
+session is in is told by the lines it leaves. A 401 line under no name has
+nothing that joins it to a caller, and with more than one client it is
+placed by its time alone.
+
+After a sign-in again from another terminal, a session whose calls were
+401 lines had them served again, under its name, and had no stream (three
+sessions, and a fourth whose tokens a sign-in had cleared); a call sent
+within some seconds of its last refused one was still refused. One case
+did not come back while watched, as in the first row's last case. It is
+where a session sends nothing in its token's last five minutes, and its first
+request after the lapse is a tool call, which then finds the client's own
+request for a new token refused. From then on the session answers its
+calls itself, "needs authentication", and sends the server nothing: three
+sessions, one of them watched 21 minutes after the sign-in again. The last
+lines such a session writes are a `tools/call` answered 401 and a
+`server/discover` answered 401, each followed by a `GET` line with no
+`rpc` answered 200, the four within a tenth of a second and under no name.
+That state is not this refusal's doing: a revoked grant's session came to
+it against a server that holds no stream (once). A new session, after the
+sign-in again, had its stream at once (four sessions) and its call served
+(two): none that followed a session in that state, on a server that holds
+streams, was sent a call.
+
+A `claude mcp login` leaves lines of its own as it starts, under no name:
+from an install with no token stored, a `server/discover` answered 401 and
+three `GET` lines with no `rpc` answered 200; from one still signed in,
+two such `GET` lines (seen once). They are no refusal of the sign-in. Left
+open five minutes, that login gave up (seen once, with `--no-browser`),
+having signed out as it began: the install is then signed out, and the
+sign-in's pages, completed later, sign nobody in and leave a row on the
+page of grants that no client holds.
+
+A caller whose client signed out
+leaves its `grant_ended` ends ten minutes on, and no refusal for the grant:
+its last token has lapsed by then, and a listen under it is refused as any
+lapsed token is, a 401. A session started after a sign-in again opens its
+stream under the new grant, an `ok` line. None of these lines names the
+grant. The
+pass's line for the listing does, by its digest. It is written at
+the pass that was told of the grant, which is the pass of those ends
+unless the server already remembered the grant ("The
+same pass asks a second question", above); the authorization server's own
+line for the grant's end has the same digest, with the grant's id, its client
+and how it ended ("Authorization server", below). A caller whose stream was
+ended `ungranted` leaves that end. Its token has lapsed by then, so a
+request under it is refused as a lapsed token's is (a probe's listen so
+refused, a 401, was seen once on a scratch stack). Claude Code left no
+refused line in two runs, holding a refreshed token each time: the stream
+it opened, 6 seconds after the end, is an `ok` line. All of that was
+measured on scratch stacks, before SMD-4347's last pull request had any
+server hold a stream.
+
+A stop writes a `stop` line for each stream that was open, in the log of the
+container that stopped; its own two lines count them too, as it began ("N
+streams held open, not waited on") and as it ended ("N held streams closed").
+That is a stop of `mcp` itself: `stop mcp`, a recreating (`up -d
+--force-recreate --no-deps mcp`), an upgrade's `up`. A `restart` of the
+container is another thing: under podman it was seen to end the held
+streams with no closing frame, and with no line of the stop in the log
+(SMD-5034). A stop of the whole stack reads otherwise too (measured,
+SMD-4347; a `down` stops in the same order, and was not run): compose
+stops the forwarder and the proxy before the MCP server, each stream is
+dropped with no closing frame within a second, and the server records
+each as `client`, with no stream left to count at its own stop. The
+proxy recreated by itself, as an overlay's route added or dropped has
+it, drops the streams the same way, about 10 seconds after the command,
+and Claude Code asked again a second after (measured once).
+`docker logs` reads the container that is there: an upgrade's `up -d`
+recreates the container, and the old one's log goes with it, so after an
+upgrade those lines are a collector's or no one's.
+
+A server that is killed, or dies some other way, writes no line for the streams
+it drops, and no `SIGTERM:` line. That is its sign, in the log read whole: a
+`Started server:` line with no `SIGTERM: …` or `SIGINT: …` line since the one
+before it (the last filter above). The streams it dropped are that life's
+`subscriptions/listen` lines that are `ok`, with `status` 200, `rev`
+`2026-07-28` and no `bytes`, and have no end before the next
+`Started server:`. Their count is a ceiling: a listen the SDK refuses inside
+a 200 for its filter reads the same and never has an end. Other `ok` listens
+open nothing and are told apart: one sent as a notification is a 202; one on
+an older revision, or naming none, has its `rev`, and `bytes`; and on a server
+that holds no streams, as every MCP server was before SMD-4347's last pull
+request, every listen has `bytes` and
+none has an end. The last life in the log is the running one, with no stop
+yet. A log that has lost its beginning to its bound shows ends with no
+opening, and hides what a kill before that dropped.
+
+Where the server sends telemetry, an end is also a log record named
+`ob1.listen_end`, at `INFO`, its body the line's fields, under no span (the
+stream's request ended its span when the stream opened); and one point on
+`ob1.mcp.listen_stream.duration`, a histogram of the seconds held, from one
+second to a day, labelled `ob1.end` and nothing else. Its count is the ends,
+by how they ended. An end adds nothing that alert counts, and nothing to
+`http.server.request.duration`, which has the stream's request once, at its
+opening. The stop's ends are sent by its flush; where that flush
+does not get out, stdout has them alone. A kill sends nothing: the points of
+every end since the last export (the export interval, 60 s unless set
+otherwise) and the records of its last second or so are on stdout alone (seen:
+of two ends 4.9 s and 0.17 s before a kill, the collector had the first's
+record, not the second's, and neither's point). No panel of the dashboard
+reads either yet.
+
 `bun preflight.ts --deep` makes each provider probe a span and a point under
 the same names, marked `ob1.probe` (`preflight`) so a backend tells them from
 the server's calls — a probe's time is to the answer's headers, its error the
@@ -1589,8 +3375,8 @@ Where the signals go is the operator's decision: the brain is personal data,
 and a collector off this machine is a place it then goes; the `observability`
 profile below keeps them on it. What leaves is usage metadata:
 per request `http.request.method`, `http.route`, `http.response.status_code`,
-`http.response.body.size`, `mcp.method.name`, `gen_ai.operation.name`,
-`gen_ai.tool.name`, `ob1.door`, `ob1.rpc`, `ob1.tool`, `ob1.agent`,
+`http.response.body.size`, `mcp.method.name`, `mcp.protocol.version`,
+`gen_ai.operation.name`, `gen_ai.tool.name`, `ob1.door`, `ob1.rpc`, `ob1.rev`, `ob1.tool`, `ob1.agent`,
 `ob1.outcome`, `ob1.code` and `error.type`, a fault's `exception.type` and
 `ob1.fault.code`, and the line's fields again in its log record; per tool call
 `gen_ai.tool.name`, `ob1.outcome`, `ob1.code` and `error.type`; per provider
@@ -1730,9 +3516,26 @@ What it holds, from the servers (the workers send nothing, SMD-2910):
   a classic histogram (`_bucket`, `_count`, `_sum`), each label the attribute
   underscored (`ob1_tool`, `gen_ai_request_model`, `error_type`); `job` is the
   service's name, `instance` its `service.instance.id`, new at each start, and
-  a pipeline tier's `deployment_environment_name` its tier.
+  a pipeline tier's `deployment_environment_name` its tier. Five more are
+  single series with no label of their own: `process_uptime_seconds`, which
+  every server sends from its start; `ob1_mcp_listen_streams`, which a
+  server sends only where it holds listen streams, as the MCP server does
+  (SMD-4458, SMD-4347); `ob1_mcp_listen_pass_unanswered_seconds`, which such a
+  server sends too (SMD-4493), its name measured on a scratch stack; and
+  `ob1_mcp_listen_pass_grants_unanswered_seconds` and
+  `ob1_mcp_listen_streams_granted`, which such a server sends where it
+  trades OAuth tokens (SMD-5037), their names read on a scratch stack. A
+  server that holds listen streams
+  also sends one more histogram (`ob1.mcp.listen_stream.duration`,
+  SMD-4459), the seconds each stream was held, by how it ended. Neither its
+  name here nor its label's was measured: by the rule the six above follow,
+  and as check 37 reads the name, `ob1_mcp_listen_stream_duration_seconds`
+  and `ob1_end`.
 - **Log records** in Loki: each request's, its body the line's fields, under
-  `service_name`.
+  `service_name`; and, from a server that holds listen streams, each stream's
+  end (`ob1.listen_end`) and each line of its pass (`ob1.listen_pass`,
+  SMD-4493). Neither has an `outcome`, so the dashboard's panel of records
+  that are not `ok` shows neither.
 - **The database's own numbers** in Prometheus under `job` `postgres`, from
   `pg-exporter` (postgres_exporter, pinned by digest) every 30 s:
   `pg_stat_statements_calls_total`, `_seconds_total`, `_rows_total` and the
@@ -1804,8 +3607,26 @@ panel saying what it counts:
 - **Requests**, every server: per second by door and the tool each ran (an
   MCP tool call's, a REST route's operation, a mirror's; a keyed `/health` is
   `brain_info`'s), latency p50 and p99 by tool, by outcome, the share the
-  server failed (`error`, `stalled`, `cut`; a refusal is the caller's), and
-  those failures by fault code or outcome.
+  server failed (`error`, `stalled`, `cut`; a refusal is the caller's),
+  those failures by fault code or outcome, and the listen streams the MCP
+  server holds open (`ob1_mcp_listen_streams`, summed over the servers picked;
+  SMD-4458). That last panel reads no data where no server picked sends the
+  count: the REST core never does, and an MCP server does from the release
+  that has it hold streams (SMD-4347). So its 0 is a server's own word that
+  it holds none, and an MCP server of that release or later that shows
+  nothing has not reported. What the count is, and when a sum of
+  it is too high or too low, is under "Traces, metrics and log records" above.
+  Beside it, how long that server's pass has had no answer
+  (`ob1_mcp_listen_pass_unanswered_seconds`, the most over the servers
+  picked; SMD-4493), which reads no data in the same case, and 0 while the
+  pass is answered. And, since
+  SMD-5037, a line of two more under those, for the pass's second question:
+  how many of the open streams name a grant
+  (`ob1_mcp_listen_streams_granted`), and how long the authorization server
+  has left that question without an answer
+  (`ob1_mcp_listen_pass_grants_unanswered_seconds`, the most over the
+  servers picked). Each reads 0 where no server picked sends it, which an MCP
+  server does only where it trades OAuth tokens.
 - **Model provider**: calls per second by model, latency p50 and p99 by
   operation, and failures by status or kind.
 - **Store**: operations per second and p99 by the store's method, and its
@@ -1850,7 +3671,7 @@ so. The records sent meanwhile are lost; free room (`compose exec lgtm sh -c
 (whether Loki takes records again by itself once under 90% is unmeasured).
 Nothing on the dashboard shows the disk itself.
 
-**Alerts** (SMD-3050): Grafana also loads five alert rules from
+**Alerts** (SMD-3050): Grafana also loads seven alert rules from
 `deploy/observability/alert-rules.yaml` at each start, into the Daemonic Brain
 folder, each evaluated every 30 s:
 - **A server stopped sending metrics**: a server that sent `process.uptime`
@@ -1888,6 +3709,141 @@ folder, each evaluated every 30 s:
   after the loss begins and firing 10 after that (measured: Loki stopped, the
   first failure counted 4.6 minutes on, the rule pending 2.7 minutes after
   that).
+- **The listen pass is not answered** (SMD-4493): a server's pass has had
+  no answer from the REST core for more than 3 minutes and a stream is held,
+  at each reading for 2 minutes. The streams of the callers it had no answer
+  for are not ended as a revoked caller's or under an operator's order
+  meanwhile; the server's own line names the cause ("Traces, metrics and log
+  records" above), and until the REST core answers, what ends one is its
+  client's leaving, a restart of `mcp`, or the pass's second question, which
+  ends a listed grant's streams and those whose token named no grant as it
+  does at any pass ("The same pass asks a second question", above). The
+  rule's own description in Grafana, and the panel's, say the same since
+  SMD-5037 (they had said such streams "are kept meanwhile"). It fires about 5
+  minutes into an outage with a stream held throughout, and in one already
+  past 3 minutes, 2 minutes after a stream is held. A reading of 0, which is
+  every reading while no stream is held, starts the 2 minutes again: streams
+  each held under about 2 minutes do not fire it, however long the outage,
+  and the server's line and its record are then the only word of it. It is
+  normal at the first reading after a pass is answered. It reads the gauge as
+  last exported (`OTEL_METRIC_EXPORT_INTERVAL`, a minute as it comes): with
+  exports more than about 2 minutes apart one reading stands long enough to
+  fire it, and past 5 minutes apart it reads nothing. A server killed in an
+  outage leaves its last reading for 5 minutes, and the rule can fire on that
+  for a server that holds no stream. Measured on scratch stacks that exported
+  every 5 s. With the registry's key table held under a lock for 7 minutes
+  and a stream held throughout: pending when the gauge read between 200 and 215 s,
+  firing between 320 and 335 s, and normal again within about 40 s of the
+  pass that was answered. With a stream opened a second after a lock of
+  255 s was let go, none having been held through most of it: six readings
+  of the gauge from 200 to 230 s over 33 s before the next pass, the rule
+  pending at the last three of them, its summary "… has had no answer for
+  3m 40s", and once more 6 s after that pass was answered, normal 24 s after
+  it, and never firing. With the database stopped for 25 minutes, so that
+  streams still opened: a stream held four minutes fired it between 112 and
+  140 s after it was opened, twice, and each time it was normal again within
+  about 30 s of the stream's end; streams held 105 and 108 s left it
+  pending, and one held 128 s fired it. At a minute's export each can come a
+  minute later. Where no server sends the gauge, as with the MCP server
+  stopped, the rule reads normal. A rollback to the release before this rule leaves it
+  in Grafana, as any rule taken out of the file is left (below).
+- **The listen pass's question of ended grants is not answered**
+  (SMD-5037): a server's pass has had no answer from the authorization
+  server for more than 3 minutes while it holds a stream that names a grant,
+  at each reading for 2 minutes.
+  - **What it means.** Until the question is answered, no listen stream is
+    ended because its grant ended. Revoked callers' streams, and those under an
+    operator's order, are ended as ever: they are the first question's. What a
+    revocation on the page of grants does meanwhile depends on the cause ("With
+    no answer from the authorization server", above). Where `mcp`'s secret
+    is refused, the revocation is made, and the grant's streams are kept
+    until the question is answered (measured once: kept through three
+    passes, and ended, `grant_ended`, at the first that was answered).
+    Where the list of ended grants cannot be read, the revocation itself
+    fails: make it again once the list is read. Where `auth` is stopped,
+    the page of grants cannot reach it to make one.
+  - **What it does not see.** A stream under a token that names no grant is
+    not counted. So with an `auth` built before SMD-4493, whose tokens name
+    none, the count is 0 and this rule cannot fire, though no grant's end
+    reaches those streams ("A stream whose token named no grant", above:
+    rebuild `auth`).
+  - **What to do.** Read the cause in `mcp`'s own line, `listen pass: the
+    authorization server did not say …`, and mend it by the table of causes
+    under that line, above: the alert clears once a pass is answered. To end a
+    revoked grant's streams sooner, wait ten minutes after the revocation,
+    so that no token of the grant is still good, then order them ended with
+    `end_listen_streams`, by their caller's name as keyed `/health` gives
+    it under `listen` (above). The order ends every stream under that name,
+    at the next pass that the REST core answers. Made sooner, it is
+    answered by a client that is still there opening another stream under
+    its token, and a second order on that name is refused for 20 minutes.
+    A restart of `mcp` ends every stream too, and forgets the outage. It has
+    a cost where `auth` cannot be reached, or refuses `mcp`'s secret: the
+    restarted server can trade no token, so every token caller is refused
+    at once and until that is mended, where without the restart each is
+    served until the trade kept for its token lapses; and with no stream
+    naming a grant this alert clears while the cause stands.
+  - **When it fires and clears.**
+    - It fires 5 to about 7.5 minutes after the authorization server stops
+      answering, with a stream that names a grant held throughout: up to a
+      minute to the pass that first has no answer, 3 minutes of the gauge, an
+      export and an evaluation, and its 2 minutes. The summary's time is the
+      gauge's, counted from that pass.
+    - It is normal within about an export and an evaluation of the end of
+      the pass that is answered: 35 s where exports are 5 s apart, 90 s at
+      a minute's. That pass is up to a minute after the authorization
+      server answers again, and one made just after it is back can still
+      have no answer (measured once, 9 s after `auth` was healthy again;
+      why is not known).
+    - It also clears, the question still unanswered, when the last stream
+      that names a grant goes, within about an export and an evaluation.
+      The rule reads the gauge only where the same server's count of such
+      streams is above 0, the two paired by `job` and `instance`; with none
+      it reads nothing, however long the gauge has read. A reading that
+      catches the count at 0 starts the 2 minutes again.
+    - A stream that names a grant, opened with the gauge already past 3
+      minutes, makes the rule pending within about an export and an
+      evaluation, and firing 2 minutes on.
+    - A server that ends without a last export, killed or stopped while the
+      collector is away, leaves its last readings of both series for 5
+      minutes. Where it held a stream that names a grant, and its gauge was
+      past 3 minutes, the rule can fire, or go on firing, for a server that is
+      gone. A server started after it is read by its own two series alone.
+    - It reads both series as last exported, as the rule above reads its
+      gauge: the times above hold for exports a minute apart or less, and what
+      that rule's entry says of exports minutes apart holds of this rule too.
+  - **Measured** on scratch stacks, one stream held under a grant, seven
+    runs, each a single case of the times above. Exporting every 5 s, five
+    runs, each with `auth` stopped, or its list of ended grants unreadable, or
+    `auth` holding another secret for `mcp`: pending at a reading of the gauge
+    between 185 and 196 s, firing between 305 and 316 s, which was 5.3 to
+    6.1 minutes after the outage was made, and normal 7 to 18 s after the
+    answered pass in the three that had one. Exporting every minute, as a
+    server does unless set otherwise, one run: pending at 180.1 s, firing
+    at 300.1 s, which was 329 to 335 s after the outage was made, its
+    summary "… has had no answer for 5m 0s", and normal 61 to 67 s after
+    the answered pass. The last such stream closed in an outage: normal
+    within 7 s once and between 24 and 30 s once, the gauge reading on, to
+    875 s. A new sign-in's stream opened with the gauge at 466 s: pending
+    23 to 29 s after, firing about 2 minutes on. `mcp` killed while the
+    rule fired: firing until 324 to 330 s after the kill. `mcp` killed with
+    its gauge at 295 s and no such stream, and started at once with a new
+    sign-in's stream: for the 4 minutes 45 s that the old server's readings
+    stood beside the new one's, the rule read the new server's own gauge,
+    from 0, and was pending only when that passed 3 minutes; the same
+    query paired by `job` alone read 295 s throughout. Not run: an order
+    in an outage, a restart of `mcp` where no token trades, a server
+    killed before the rule fired, a rollback.
+  - **Upgrade and rollback.** The release that adds this rule changes the
+    dashboard and the rules' file, so the upgrade to it recreates `lgtm`.
+    A rollback to the release before leaves the rule in Grafana, still
+    evaluating, as any rule taken out of the file is left (below). Either
+    remove every rule by the folder command (below) before the rollback's
+    `up -d`, so that the older file's six load as `lgtm` is recreated; or,
+    after it, take this one out as "below" says of any rule: name
+    `ob1-listen-pass-grants-unanswered` under `deleteRules:` in that
+    release's file, run `bun scripts/inline-grafana.ts` and `up -d`, and
+    then take the entry out again.
 
 No contact point ships, so nothing leaves the machine: Grafana 13's default
 notification policy sends to `empty`, which has none, and a rule that fires
@@ -2025,7 +3981,7 @@ profile's next start.
 or `lgtm` and `pg-exporter` run on as orphans, `lgtm` on `mesh` and its port,
 `pg-exporter` on `data` signed in to Postgres; `ob1_monitor` stays either way
 (`DROP ROLE ob1_monitor`, as above). Rolling back to a release with the profile
-but before its alert rules (SMD-3050) leaves the five rules in `lgtm-data`,
+but before its alert rules (SMD-3050) leaves the seven rules in `lgtm-data`,
 still evaluating and sending to any contact point, with no file to delete them
 from (measured): remove them first, or after, with the folder command under
 "Alerts" above.
@@ -2227,8 +4183,9 @@ them with the rest: the coordinator is one of the stack's default services.
   a thought still held is not lost: its lease lapses after 900 s and the next
   run takes it (a thought whose lease lapses three times is recorded failed).
 - **Refusals.** A configuration refusal exits 2: no key, a key
-  `MCP_ACCESS_KEYS` does not hold, a revoked key or one whose scope grants
-  nothing (`forward`), a setting that is not a number the CLI takes, an egress
+  `MCP_ACCESS_KEYS` does not hold, a revoked key or one whose scope is no
+  caller's (`forward`, `run`, `coordinate`), a setting that is not a number
+  the CLI takes, an egress
   policy that would refuse every call (`OB1_LLM_LOCAL` unset against a host
   Ollama), or (`extract`) a model or prompt version other than the one the
   brain's extraction key records. So does a provider that refuses the
@@ -2279,11 +4236,22 @@ podman compose -f deploy/compose.yaml up -d api coordinator
 ```
 
 The switch re-extracts every thought that has no row under the new key — all
-of them, for a key the brain has never used. **Going back to a model or
-prompt version used before re-extracts nothing**: every thought still has
-its finished row under that key, so the graph stays the other model's while
-`--status` reads done (SMD-2607 fixes this). Until then, judge a new model on
-a working copy (`db/tier.ts`) rather than switching the brain to it and back.
+of them, for a key the brain has never used. Going back to a model or prompt
+version used before returns the rows that key cannot vouch for to the pool as
+it records the key (SMD-2607): the failed ones, the leases no worker holds,
+the thoughts the other key read since, and the thoughts edited meanwhile or
+whose reading named nothing. The run says how many, and `--status` and
+`--dry-run` under that key count them first. A thought the other key never
+read keeps its row, so a trial over a few thoughts sends only those again.
+Even so, judge a new model on a working copy (`db/tier.ts`) rather than
+switching the brain to it and back: the trial's thoughts are read twice more.
+
+A brain whose key was moved back before this rule, or by hand, holds the
+other model's entities under rows that read done. Its next run returns the
+finished rows another key's pool read since, with no flag and behind what is
+pending; `--status` counts them. A thought another model was run over
+outside the pools is not among them: its entities stand until a
+`--switch-key` (SMD-4579).
 
 Consolidation's key follows its judge model (`OB1_JUDGE_MODEL`, else the
 metadata model) and prompt version, with no switch to refuse: a new one is a
@@ -2317,7 +4285,8 @@ supersede which"):
 reviewer: a person, or an agent's write key through the
 `review_supersession_proposal` tool (SMD-3338), the proposal recording
 the key (its kind too, once you classify it). One whose text moved under
-it (a stale row) is judged again by the next pass, which settles it
+it, or that an operator asked for with `consolidate.ts --rejudge <id>`
+(a stale row), is judged again by the next pass, which settles it
 unless the conflict still stands, when it waits for a reviewer again
 (067). `--list` shows the queue. `--accept <id>` or `--reject <id>`
 decides one, with `--note` giving your reason; the tool takes the same
@@ -2382,18 +4351,60 @@ the key. Accepting unattended waits on a judge that can tell conflicts apart
 
 `sleep` in `OB1_PASSES` runs `db/sleep.ts --follow`, the sleep scheduler
 (SMD-1794, SMD-2678), as the coordinator's child. It runs the `workers`
-pass's two followers' work, and re-embed, in work periods: a period begins once
-a pass has work and no live call has landed for `OB1_SLEEP_CAPTURE` seconds
-(unset, 20), and runs the re-derive sweep, then re-embed when the brain has
+pass's two followers' work, re-embed and re-tag, in work periods: a period
+begins once a pass has work and no live call has landed for
+`OB1_SLEEP_CAPTURE` seconds (unset, 20), and runs the re-derive sweep, then
+re-embed when the brain has
 vectors not at `OB1_EMBEDDING_MODEL`, or thoughts with none (SMD-2679; none
-on a brain the server embeds at its own model, so no embedding call), then
+on a brain the server embeds at its own model, so no embedding call) — alone
+until its pool drains, or for `OB1_SLEEP_REEMBED_SHARE` seconds while
+extraction or consolidation has work (unset, 120; SMD-4384), the two then
+taking turns in the period as long each — then
 extraction, and
-consolidation beside it once extraction's pool is drained, so the backlog
-order above is built in. Beside consolidation runs the subject sweep
+consolidation beside it once the thoughts captured before the period began are
+extracted, so the backlog order above is built in: a thought captured since is
+judged against neighbours captured on an earlier UTC date, and every one of
+them not yet extracted is in that backlog, except across 00:00 UTC. Writes
+that pause nothing (an `ingested` key's, board-sync's among them) no longer
+keep consolidation out of a period for as long as they come, as they did while
+it waited for extraction's whole pool to drain (SMD-4468). Board-sync's
+observation of the day, dated 00:00 UTC, and a ticket it re-renders (which
+keeps its entities until it is extracted again) hold nothing back. A ticket
+created on an earlier day that it first writes during the period is backlog
+until extracted, as it should be — if it lands before consolidation joins; one
+landing after is judged without a wait, and a thought judged before it misses
+its pair with it. A backlog thought a pause has taken goes behind the newer
+writes, and the join waits until extraction reaches it, which, while writes
+outpace extraction, comes only once they slow, as before. A thought whose
+entities are only an older extraction key's, after a model's switch, holds the
+join too, until extraction re-extracts it. Consolidation's judge calls now run
+while such writes arrive. Where they would take extraction's turn — on a local
+model server the judge's model (`OB1_JUDGE_MODEL`) is not extraction's, so
+each turn between them can load the other model, or extraction's background
+share of its model is one slot (on a local server `OB1_MODEL_SLOTS` 1 or 2;
+on any, `OB1_BACKGROUND_SLOTS`'s `chat=1` or an override for its model) —
+consolidation and a model subject sweep yield to extraction from the start of
+either to the period's end (SMD-4495): they wait between calls while an
+extraction call is asked for or running, and a second after,
+`OB1_SLEEP_MAX_WAIT` at most in one stretch of extraction's calls (calls less
+than a second apart), then go on for a second before waiting again. The start
+says `yield:` and why, and the period says so as the yield first holds them
+back. On one Ollama, a 7B extracting and a 27B judging under a capture every
+6 s: extraction's median wait 23 s against 122 s without it, consolidation's
+599 s against 394 s. There is no switch of its own: one judge model with
+extraction's and a share of two or more turns it off. With one model, or on a
+hosted provider, and slots to spare, the judge runs beside extraction. The
+rule reads the brain's own count: an Ollama on the host answering one call at
+a time per model (its `OLLAMA_NUM_PARALLEL` unset) while the brain counts four
+is not seen — raise the host's to `OB1_MODEL_SLOTS`, 2 or more, as above.
+Under a steady inflow the period can run on until the writes stop.
+Beside consolidation runs the subject sweep
 (`extract-entities.ts --subjects`'s following run, SMD-3306 PR 6b-2), each
 thought in the subject pool given its own subject, the rules' or the judge
-model's: started once a period, its claims bounded by the period's start plus
-30 days, so a thought it sets back waits for a later period. On a brain with
+model's: started once a period, once extraction's whole pool has drained or
+been joined past (not the backlog consolidation joins on, SMD-4468), its
+claims bounded by the period's start plus 30 days, so a thought it sets back
+waits for a later period. On a brain with
 no pool named, the first period names one and pools every thought with no
 current subject, the rules keying what they can and the judge model asked the
 rest, one call at a time — a median of 71 s for the 27B with its reasoning
@@ -2433,7 +4444,39 @@ each call starts: on a model server of one slot a call of consolidation's
 waits out the sweep's call in hand, which its 120 s alone could time out. So a
 hung judgement takes that long a pair to notice, and a hung provider up to
 twice that, the probe after the call getting the same, until SMD-3379 PR 2b
-keeps a slot's wait out of the limit. A
+keeps a slot's wait out of the limit.
+Beside them runs re-tag (`db/retag.ts`'s following run, SMD-2298): each
+thought whose tags are behind its text or the recorded key's recipe is tagged
+again as a capture is, one call to `OB1_METADATA_MODEL` a thought. It starts
+where the subject sweep does, once a period, and yields to extraction's calls
+where the judge's passes do; where the judge's model is another on one local
+model server, it also waits while a judge call is in flight, so the two
+models take turns rather than each loading the other. The period stays open
+until what is behind is re-tagged. **Upgrading to the release that brings
+it:** where `ob1_config.retag_key` records no key, the first period records
+this stack's (the metadata model and the tree's tag prompt version) and
+re-tags the corpus behind it — on a brain tagged at capture under that model,
+the thoughts tagged before migration 061 and the captures that fell back.
+Count it first in the stack: `podman compose -f deploy/compose.yaml run --rm
+--no-deps coordinator db/coordinator.ts run sleep --dry-run`, with the -f files
+and -p the stack was started with, whose `retag` line is the number. A
+`retag.ts --follow` run by hand keeps the scheduler down while it runs re-tag,
+as a re-embed follower does: stop it and retire its row as preflight's
+`workers` row says, or set `OB1_SLEEP_RETAG=off` (below) to keep running it by
+hand. The scheduler never switches a key: while `ob1_config.retag_key` records
+another — `OB1_METADATA_MODEL` changed, a new tag prompt version — re-tag is
+held (`key`), the other passes running on, and its log and preflight's `sleep`
+row give the ways out: `cd db && OB1_METADATA_MODEL=<the stack's model> bun
+retag.ts --url $DATABASE_URL --switch-key --limit 1` from a checkout at the
+stack's release, the scheduler's runs taking the rest; or, where the recorded
+key is another model's at this prompt version, that model set back in
+`deploy/.env` and `api` and the coordinator recreated (`up -d api
+coordinator`), since the api tags each capture under it too. A key recorded
+while re-tag runs stops it after the thought in hand. Anything else that ends
+it sets it down for the period alone, said on `heartbeat:sleep`, the others
+running on. `OB1_SLEEP_RETAG=off` keeps re-tag out of the scheduler, as does a
+metadata model name its row cannot carry; a `db/retag.ts` run by hand is then
+its runner. A
 migration run beside the scheduler — `migrate.ts`' lock held
 at two polls, or the ledger moved — stops its passes and ends it with exit
 75, and the coordinator starts it again at once to wait the migration out
@@ -2441,10 +4484,14 @@ at two polls, or the ledger moved — stops its passes and ends it with exit
 re-embed — the embedding key, credit, the model not served — or its endpoint
 down sets it down for
 that period, said in its log and on `heartbeat:sleep`, and the other passes
-run on; the next period tries again. **Upgrading a
+run on; the next period tries again, an outage's sooner at the end of
+extraction and consolidation's turn (`OB1_SLEEP_REEMBED_SHARE`, below).
+**Upgrading a
 brain from before migration 021:** its unlabelled vectors are re-embedded and
-labelled by the first periods, one embedding call a row, before extraction;
-`bun db/reembed.ts --dry-run` says how many first. A brain recording another
+labelled by the first periods, one embedding call a row,
+`OB1_SLEEP_REEMBED_SHARE` (120 s) at a time in turns with extraction while it
+has work (0 re-embeds them all first); `bun db/reembed.ts --dry-run` says how
+many first. A brain recording another
 embedding model than the stack's sets re-embed aside, said in its log and on
 `heartbeat:sleep` (preflight's `sleep` row says it, with both ways out where
 it can print the model names), and the others run on: run
@@ -2487,13 +4534,34 @@ podman compose -f deploy/compose.yaml logs -f coordinator
 ```
 
 The log says `working:` when a period begins, `extraction drained — consolidating
-beside it`, `paused:` with the live call that paused it and `resumed:` once
-the capture has passed, and `the pools drained — the period ends`; `budget:`
+beside it` (or `extraction has done the thoughts captured before the period
+began — consolidating beside it while it extracts the writes since` while
+newer writes keep coming, SMD-4468), `consolidation and a model subject sweep
+now yield to extraction's calls, for the rest of the period` as the yield first
+holds them back (SMD-4495), `paused:` with the live call that paused
+it and `resumed:` once the capture has passed, and
+`the pools drained — the period ends`; `share:`
+at its start names the turns, `re-embed has had its share — 120 s alone — N
+thought(s) left for its next turn …` when re-embed gives way to extraction,
+and `the claim passes have had their turn — 120 s — with N thought(s) waiting
+for re-embed: they wait between thoughts while re-embed runs alone again`
+when it takes its next turn — `caught up` in place of `had its share` or
+`had their turn` when a side hands over sooner, and `re-embed, set down
+earlier in this period (outage), is tried again at the claim passes' turn's
+end` (SMD-4384); `budget:`
 at its start names the session settings in force, and a statement past its
 timeout says `<pass>: a statement passed the pass's statement_timeout (300 s)`
-and `<pass> held until a restart`. Each period begins with the re-derive
+and `<pass> held until a restart`; re-tag's hold says `re-tag held (key):`
+with its ways out, and a set-down `re-tag set down … (<kind>)` with its cause.
+Each period begins with the re-derive
 sweep, which says `re-derive: N orphaned lineage row(s) swept` when it deletes
-any.
+any. A period that says `working:` and no consolidating line while writes keep
+arriving still has backlog to extract: a thought captured before the period
+began that extraction has not reached, such as one a pause took, behind the
+newer writes. `extract-entities.ts --status` counts extraction's whole pool,
+not that backlog: while writes arrive faster than extraction takes them it
+grows, and the join waits until they slow (the limit above). `sleep.ts
+--dry-run` names a thought held back across stops.
 The settings go out as startup parameters, which a transaction pooler
 (PgBouncer, a managed host's pooled endpoint) refuses: the scheduler connects to
 Postgres directly, as the stack's own does. `extract-entities.ts
@@ -2533,14 +4601,40 @@ its work whole, beside the claims each poll reads), `OB1_SLEEP_ABORT_AFTER`
 (60–86400, unset 60: how long a model call in hand may have run, counted from
 its start, when a pause aborts it, its thought set back; at least
 extraction's stall floor, so each abort counts as a long stop),
-`OB1_SLEEP_MAX_WAIT` (1–86400, unset 60: among the scheduler's own calls
+`OB1_SLEEP_REEMBED_SHARE` (0–86400, unset 120: each turn's length as re-embed
+and extraction with consolidation take turns in a period — re-embed alone
+first, at most this long while they have work, then they run as long while
+re-embed has work, waiting between thoughts in its turns as at a live call's
+pause, either side handing over sooner once caught up, after the followers'
+15 s poll — a pause and re-embed's isolation of an outage not counted; a
+re-embed set down in the period for an outage is tried again at their whole
+turn's end; the period ends, as before, once extraction and consolidation
+drain, and what re-embed left, if they drained within 15 s of its
+giving way, begins the next once the brain is quiet. Under a steady inflow of
+thoughts with no vector — an egress policy keeping captures from a remote
+embedding provider, a slow provider, a bulk import — neither pool drains:
+without the share nothing was extracted, and with a share one way only no
+vector came until the inflow stopped. A backlog longer than the share, a
+model switch's, is re-embedded across turns, consolidation judging some
+neighbours on the old vectors meanwhile. Raise it, or set 0 — no share, no
+turns, re-embed alone until its pool drains, as before — to finish a model
+switch before consolidation judges on the new vectors; lower it to start
+extraction sooner under such an inflow; SMD-4384), `OB1_SLEEP_MAX_WAIT`
+(1–86400, unset 60: among the scheduler's own calls
 waiting for a share of a model server's slots, consolidation's go first, and
 one queued this long goes first at the next turn — as the call ahead of it
 takes its slot — after older ones that go first; not a timeout. It orders, and
-the share is the same; the order matters once the scheduler's calls queue —
-consolidation's workers two or more past the share hold the other passes to
+each pass's slots are the same; the order matters once the scheduler's calls queue —
+consolidation's workers two or more past its slots hold the other passes to
 about a call a worker a max-wait — and a lower value gives them more turns;
-SMD-3379 PR 2c-2),
+SMD-3379 PR 2c-2. Where the host's slot broker reads a model server's loaded
+models (its registry's `ps`, PR 3c-1) it also decides when one of these calls
+for a model that isn't loaded is due a drain of the server: sooner where the
+server is idle, later while another model's stay runs, and a higher value
+leaves the loaded models to other brains for longer. It is also the most one
+stretch of extraction's calls holds consolidation and a model subject sweep
+back where they yield to it, SMD-4495: there a lower value gives the judge
+more turns, at extraction's expense),
 `OB1_SLEEP_POLL` (1–60, the most a pass goes on claiming beside a live call
 before it pauses; a call in hand runs on, to that bound once paused) and
 `OB1_SLEEP_WORKERS` (each claim pass's workers, unset 1; the subject sweep
@@ -2552,7 +4646,10 @@ role's or the database's own: a statement past it holds its pass until a
 restart, the others going on), `OB1_SLEEP_WORK_MEM` and
 `OB1_SLEEP_MAINTENANCE_WORK_MEM` in MB
 (1–2097151, unset 4 and 64). Preflight's `sleep` row says the budget and any
-pass a statement holds. **Upgrading to 2.0.0:** `OB1_SLEEP_QUIET` and
+pass a statement holds. `OB1_SLEEP_RETAG` (`on` or `off`, unset on; SMD-2298)
+keeps re-tag in the periods or out of them; any other word the scheduler
+refuses at its start (exit 2) and runs no pass at all, which preflight's
+`sleep` row warns of. **Upgrading to 2.0.0:** `OB1_SLEEP_QUIET` and
 `OB1_SLEEP_BUDGET` were removed — the coordinator no longer reads them, so
 delete them from `deploy/.env`. A period now begins on work rather than after
 a quiet, and runs until its pools drain rather than to a clock, so a backlog
@@ -2585,15 +4682,24 @@ new key — is the scheduler's first period once the coordinator is back,
 its start reading the work whole. An embedding model change
 (`OB1_EMBEDDING_MODEL`) is `reembed.ts --switch-model`'s, run the same way:
 until it records the new model, `sleep` sets its re-embed pass aside and says
-so, and once it has, a period re-embeds whatever the switch left unfinished
-(SMD-2679) — unless the new name is one its heartbeat row cannot carry (ASCII
-letters, digits and `. _ : @ / + -`, `<name>@<width>` at most 120 characters),
-which keeps re-embed out of sleep: then `reembed.ts` run by hand finishes it
-(SMD-3486).
+so, and once it has, the periods re-embed whatever the switch left unfinished
+(SMD-2679), `OB1_SLEEP_REEMBED_SHARE` (120 s) at a time in turns with
+extraction and consolidation while they have work (SMD-4384), so consolidation
+judges some neighbours on the old model's vectors until the backlog is done;
+`OB1_SLEEP_REEMBED_SHARE=0` re-embeds it all first. A new name its heartbeat
+row cannot carry (ASCII letters, digits and `. _ : @ / + -`, `<name>@<width>`
+at most 120 characters) keeps re-embed out of sleep: then `reembed.ts` run by
+hand finishes it (SMD-3486). A new `OB1_METADATA_MODEL` names another re-tag
+key as well: once the coordinator is back, the scheduler holds re-tag (`key`)
+until `retag.ts --switch-key --limit 1`, under the new model, records it, its
+periods then re-tagging the rest, one call a thought (the re-tag paragraph
+above).
 
 Since SMD-2752 it checks each claim pass's start
 once, before its first period — not re-embed's, which each period with work
-starts and whatever refuses it sets down for that period (SMD-2679): a bad
+starts and whatever refuses it sets down for that period (SMD-2679), nor
+re-tag's, whose refusal at the check or a period's start sets it down for that
+period alone (SMD-2298): a bad
 `OB1_WORKER_KEY`, a model not served (the judge's too) or an extraction key
 recorded under another model ends each
 start at once (exit 2, `heartbeat:sleep` ended failed), and its supervisor
@@ -2676,6 +4782,11 @@ A `--diff` or `--replay` replays what stable logged on both brains, so:
 - stable must run with `OB1_QUERY_LOG=on`, which is off by default;
 - the window is the most recent searches stable logged after `--since` (or at
   all), at most a page of them (`list_logged_searches`, 200);
+- stable lists every key's searches only to a key it classifies `operator`, and
+  any other key's own alone (SMD-5056): read with an agent key, as a connector's
+  usually is, the report says "this key's own searches only", in its source and
+  under the counts. To replay every key's, pass the operator's key as
+  `--from-key`;
 - each brain embeds its own query, so every arm replays with no model here.
   A search both brains refuse is skipped; one that only one brain fails, the
   other answering, fails the run (exit 1 on both verbs), naming that brain;
@@ -2719,6 +4830,11 @@ brain holds and the other does not, via `list_thought_ids`, SMD-2244); and, with
 `--replay`, the two search tools over a query set that is either supplied
 (`--query`/`--queries-file`) or drawn from a brain's own `query_log`
 (`--from-log`, SMD-2245 — each logged search replayed on the arm that ran it).
+`--from-log` reads the log with that brain's own key, its connector's or a
+URL's `?key=` (else `OB1_COMPARE_KEY`), and takes no key flag of its own. A
+brain lists every key's searches only to a key it classifies `operator`, and
+any other key's own alone, which the report then says (SMD-5056). To replay
+every key's, name the brain by a URL that carries the operator's key.
 The vector arm needs no local model — each brain embeds its own query. It never
 prints a key and prints a one-line verdict ("current with each other" / "canary
 is 1 migration behind; 407 vs 597 thoughts"), and exits non-zero when anything
@@ -2920,27 +5036,36 @@ in-place migration would keep as the canary's. `--no-refresh` is still
 accepted: it keeps, as a plain `up` does, and is refused on a canary with no
 database to keep (no volume, changing nothing; or one whose database holds
 no relations), where a plain `up` would stand one up. Either form
-builds its images while the canary serves, then stops its writers before its
-Postgres is touched, its servers and its coordinator, and removes any
-container of the services the coordinator replaced (SMD-3476). Once the smoke
-has passed it recreates the coordinator on the new build, running the passes
-its env file's `OB1_PASSES` names (the canary's own, never stable's), board-sync
-as step 5 below says; a `sleep` or `workers` pass with no `OB1_WORKER_KEY` in
-the file is held, and `up` says so and exits 1. The first `up` after the
-coordinator came writes into the file the passes its old running containers
-ran, where it names none. A run that fails after the stop says what it left
-stopped and how to go on. A running writer of another profile (the import
-runner, the database monitor) is refused before anything changes: stop it
-first.
+builds its images while the canary serves, then, before its Postgres is
+touched, stops its writers: its servers and its coordinator (SMD-3476). Once
+the smoke has passed it recreates the coordinator on the new build, running
+the passes its env file's `OB1_PASSES` names (the canary's own, never
+stable's), board-sync as step 5 below says; a `sleep` or `workers` pass with
+no `OB1_WORKER_KEY` in the file is held, and `up` says so and exits 1. A run
+that fails after the stop says what it left stopped and how to go on. A
+running writer of another profile (the import runner, the database monitor)
+is refused before anything changes: stop it first.
 
 The canary is `compose.yaml` again under the project `<stable>-canary` (SMD-2873):
 `open-brain-canary` beside the default stable, `ob1b-canary` beside a brain whose
 env file names `COMPOSE_PROJECT_NAME=ob1b`. Stable's project is the one its env
 file names, as compose reads it, unless `--stable-project` names another.
 `canary.sh names` prints stable's project, the canary's, the connector and the
-canary's env file, and changes nothing. The read sees `COMPOSE_PROJECT_NAME`
-(the env file's, or the shell's, which wins); a stable brought up with `-p`, or
-with a `COMPOSE_FILE` overlay carrying a `name:` of its own, needs
+canary's env file, and changes nothing. A read compose fails is refused
+without compose's words, which can quote a value of the file, a password among
+them (SMD-3033): the refusal names the `compose --env-file … config --quiet`
+command that shows them in your own terminal, as `tier.sh`'s does. So does
+`up`'s read of the canary's configuration, and so does `down`, which first
+renders the canary's `compose.yaml`, so a value in the file that compose
+cannot use (a `POSTGRES_SHM_SIZE`, an `OB1_STOP_GRACE`) is refused without
+being quoted. Such a file is refused even where compose would still have gone
+down, falling back to the project the file names. That fallback ignores `-p`,
+so `down` also names the canary's project in its own shell, which compose
+takes over the file's, and the fallback lands on the canary. The read of
+stable's project sees
+`COMPOSE_PROJECT_NAME` (the env file's, or the shell's, which wins); a stable
+brought up with `-p`, or with a `COMPOSE_FILE` overlay carrying a `name:` of
+its own, needs
 `--stable-project`. A canary stood beside such a stable before SMD-2873 is
 `open-brain-canary`, whatever `--stable-project` said: take it down first with
 `--stable-project open-brain down`, since the next `up` stands `<stable>-canary`
@@ -3088,8 +5213,8 @@ on it needs `--port`.
 Its networks are its own project's: it joins none of stable's, so it cannot
 reach stable's database, stable's servers, or a service a compose profile
 runs there, and no name inside it resolves to stable. The refresh runs one
-half on each project's database network (SMD-2875), stable's read off its
-Postgres container: `data`, or `default` for a stable from before SMD-2583.
+half on each project's database network (SMD-2875): stable's `data`
+(SMD-2583), which its Postgres container must be on.
 Stable's half takes stable's password from stable's env file, and the
 canary's half the canary's from the canary's (`tier.sh --from-env-file`);
 neither holds the other's. With no profiles the canary advertises no OAuth.
@@ -3149,8 +5274,8 @@ stable is redeployed:
      stamped `canary` or `working`, or carries a
      refresh's mark (`canary`, `working`): that is a copy, not the record.
      A mark of `stable` or `off`, an operator's protection, is not one;
-   - stable's Postgres is on neither `<stable>_data` nor `<stable>_default`,
-     where the refresh would reach it (SMD-2583);
+   - stable's Postgres is not on `<stable>_data`, where the refresh would
+     reach it (SMD-2583);
    - the canary's env file, when it has one, holds no `POSTGRES_PASSWORD` of
      its own, or one built from the shell or spanning lines, or holds
      stable's database password anywhere (above), or names a project other
@@ -3264,8 +5389,9 @@ stable is redeployed:
 own networks. It
 deregisters the connector only when `claude` has it at user scope and at a
 URL of the canary's: one of its ports on loopback (`127.0.0.1`,
-`localhost`), with any path and any `?key=`. A connector at stable's own
-`/mcp`, or at `/canary/mcp` on stable's origin, is never the canary's. An
+`localhost`), with any path and any `?key=`. A connector on stable's port
+at `127.0.0.1` or `localhost`, whatever its path (stable's own `/mcp`, or
+`/canary/mcp`), is never the canary's, and `down` names it as stable's. An
 `up` that moves the canary to another port without `--connect` leaves the
 connector where it was, and says how to move it: that old port is no longer
 the canary's from the next run, so remove the connector first, then
@@ -3274,9 +5400,8 @@ One at the root of the canary's port, the URL from before `/mcp`, is one
 the canary no longer answers since v2.0.0, when the root became the proxy's
 404 (SMD-2532); `up` says so, and `--connect` moves it to `/mcp`.
 The canary's ports are `--port`, its env file's `SERVER_PORT`, and the one
-its forwarder publishes (its proxy's before SMD-2583), read from the
-container running or stopped (a reboot can leave it stopped: "After a
-reboot" above).
+its forwarder publishes, read from the container running or stopped (a
+reboot can leave it stopped: "After a reboot" above).
 `claude mcp get` shows the
 entry that wins for the current directory, so a local entry by the name
 hides a user one behind it. One by that name anywhere else, or in local or
@@ -3297,8 +5422,10 @@ On every PR, the deploy-stack-brains CI job runs `canary.sh` beside its stack, i
 two steps. The first is every refusal above, each with exit 2 and nothing
 started, stamped or registered: no port, a canary file naming stable's port,
 stable's port given, an empty `--port`, a `--stable-project` no project
-could be named, and a connector left at `/canary/mcp` among them. The second
-is the canary's life, in four `up`s:
+could be named, a stable env file compose cannot read and a canary one at
+`down` (the value compose's error would quote printed nowhere), and a connector
+left at `/canary/mcp` among them. The second is the canary's life, in four
+`up`s:
 - `up --port 8011 --connect` over a stable carrying the protective mark
   `stable`. The canary must answer at `127.0.0.1:8011/mcp` with tier
   `canary` and OAuth not configured, its env file must hold its own port,
@@ -3339,6 +5466,144 @@ checked unchanged. A stand-in `claude` on PATH answers `mcp get` there. The
 provider stub embeds by bag of words, and the probe thoughts are seeded with
 its vectors, so a thought is near its own text and far from the others. Its
 wrong-model mode scores a thought's own text at about 30%.
+
+### Upgrading the canary to a newer commit of main
+
+A plain `up` brings the canary level with the checkout it is run from. When
+that checkout is to be a newer commit of main, `canary-upgrade.sh` (SMD-4605)
+does what goes around the `up`:
+
+```bash
+deploy/canary-upgrade.sh --env-file ~/OB1/deploy/.env --plan main      # read and say only: what main's head brings
+deploy/canary-upgrade.sh --env-file ~/OB1/deploy/.env 9ba376633        # upgrade to that commit
+deploy/canary-upgrade.sh --env-file ~/OB1/deploy/.env --from 0d9509268 9ba376633   # …only if the canary runs 0d9509268 now
+deploy/canary-upgrade.sh --env-file ~/OB1/deploy/.env --redo 9ba376633 # run that commit's up again, after one that failed
+```
+
+In order. Steps 1 to 3 fetch main's remote, and otherwise make nothing and
+change nothing; a refusal there says "nothing was changed", meaning the
+canary, the trees and the dumps, and exits 2:
+
+1. **Finds the canary** as `canary.sh names` gives it for the env file, reads
+   what it runs (its api's commit stamp), fetches main's remote and resolves
+   the target: a sha, any name git resolves in the script's checkout, or
+   `main` for main's head as fetched. Where the api, the MCP server, the
+   coordinator and the GUI (where the canary has one) all run the target from
+   a clean tree, there is nothing to upgrade: step 7's checks are made of it,
+   and that is all. An api at the target beside a service that is not, or
+   that is stopped, is an upgrade that did not finish, and is gone on with.
+2. **Refuses** a target that does not contain the commit the api's stamp
+   names, or any other service's (a rollback; a service other than the api
+   whose stamp names no commit there is not held), one that `origin/main`
+   does not contain (`--main` names another branch), and, with `--from`, a
+   canary that runs something else. `--from` takes the canary's
+   commit (a sha, full or short, or a tag on it) or its whole stamp, and is
+   for a command written at one time and run at another: on a host where
+   several sessions work, the canary may have moved between the two. A
+   canary whose api already runs a clean build of the target is taken for
+   that command's own work, and is not held to it.
+3. **Says what the target brings** (the first-parent commits between the
+   two, the migrations added, how much changed under `deploy/`) and reads
+   what the upgrade needs. A tree already there for the target must be this
+   repository's worktree at the target, without changes, and readable by
+   others in all that git does not ignore. The canary's Postgres must
+   answer, and its ledger must not be past the target's last migration:
+   `canary.sh` migrates before it recreates the api, so an upgrade to a
+   newer commit that failed between the two leaves the api's stamp old and
+   the database new, and the older tree would run on the newer schema.
+   `--plan` ends here, at the first refusal or with none, and runs no census.
+4. **Makes the tree** the canary is built from: a detached worktree at the
+   target, `canary-<first 7 of the commit>`, beside the tree the canary runs
+   from now (`--trees DIR` names another place). It is made under umask 022
+   whatever the caller's, since the images copy its modes and their
+   processes read it as another user.
+5. **Dumps the canary's database** (`pg_dump -Fc`, mode 0600) to
+   `~/.local/share/open-brain/backups` (`--backups DIR`, or under
+   `XDG_DATA_HOME` where that is set); a directory this makes for it is
+   0700, and one already there keeps its mode. The canary still serves then:
+   what it writes between the dump and `canary.sh` stopping its writers is
+   not in the dump. Then the canary's stamp is read again, and a canary
+   another session moved meanwhile is left alone.
+6. **Runs that tree's `canary.sh up --no-refresh`** with the env file, under
+   umask 022: the canary's own rows are kept. The shell's `OB1_GIT_SHA` is
+   not handed on, so the stamp is the tree's own.
+7. **Checks:** the api, the MCP server, the coordinator and the GUI (where
+   the canary has one) are each in the running state, which a container
+   between two restarts is not, each built from the target's clean tree; the
+   ledger's highest migration is the target's last; there are no fewer
+   thoughts than before; and the coordinator has stamped its row
+   (`heartbeat:coordinator`) as this container. Where that row says it holds
+   a relay to the host's slot broker, the broker must answer it. The row is
+   one not ended and under three minutes old, past which the brain itself
+   calls it stale, read up to thirty times two seconds apart, and once where
+   the canary was already there or the `up` failed. A canary already there
+   has no earlier count of thoughts to compare.
+
+- **Where it stops, it says what it left.** From step 4 until the `up`, a
+  stop (git will not make the tree, the dump fails, the canary moved) says
+  "This run changed nothing of the canary's", names a tree this run made
+  and a dump it wrote, and exits 1; a dump that failed or came out empty is
+  removed. A check of step 7 that does not hold is named, and the exit is 1:
+  of a canary already there too, with `--plan` or without.
+- **A `canary.sh up` that fails** is said with its status, the tree and the
+  dump. Step 7's checks still run, to say where the canary stands, and the
+  exit is 1 whatever `canary.sh`'s was (130 aside). `canary.sh`'s own lines
+  say how to go on. Where they say to re-run `up`, that is this command with
+  `--redo` and the same commit as the target (`main` may have moved since).
+  With `--redo` the tree is checked and the database dumped again first, so
+  the canary's api container must still be there and its Postgres up;
+  without them, the way is the target tree's own `canary.sh up --no-refresh`,
+  with the same `--env-file`, under umask 022. Without `--redo`, a canary
+  whose services already run the target has nothing to upgrade.
+- **A Ctrl-C, a TERM or a HUP** is said, before and during the `up` with the
+  tree and the dump this run left, and exits 130. Before the `up` this run
+  has changed nothing of the canary's, and a dump half written is removed.
+  During the `up`, `canary.sh` answers a Ctrl-C itself and its lines say
+  what it left; no check is made after. During the checks, they are cut
+  short, and the message says whether the `up` had ended well. The script
+  answers once the command in hand has ended: for a signal sent to the
+  script alone, not to its process group as a terminal's Ctrl-C is, that is
+  the end of a whole `canary.sh up`, and the message says whether it ended
+  well. Where it did, the same command again makes the checks.
+- **A census.** `--sql FILE` runs FILE on the canary's database before the
+  upgrade and after it, and shows its output: the rows this upgrade's
+  migration or pass touches, counted. `--sql-var NAME=VALUE` hands it a psql
+  variable. The session is read-only (`default_transaction_read_only`), which
+  FILE itself could turn off. A census that fails says so and stops nothing.
+  None is run for a plan, or of a canary already there.
+- **The canary is `canary.sh`'s.** Its project comes from `canary.sh names`.
+  `--runtime` is handed on, and so are `--stable-project` and
+  `--canary-env-file`, for a canary stood up with them. Its containers are
+  found by `deploy/lib.sh`'s `containers_of`: a stopped one too, and never a
+  one-off `compose run`. Of a container's environment the script prints the
+  commit stamp alone.
+- **One upgrade at a time.** `canary.sh up` holds no lock: two sessions that
+  upgrade one canary at once are not kept apart by this script either, past
+  the second read of the stamp in step 5.
+- **Left to each upgrade:** the census, and a look at `.env.example` between
+  the two commits for a setting the canary's own env file should gain. Step 3
+  says whether `deploy/` changed.
+- **The tree the canary ran from before is left where it is.** Where it is a
+  worktree made for the canary, remove it with `git worktree remove` once
+  nothing uses it; a tree deleted by hand stays registered until
+  `git worktree prune`.
+
+`deploy/test-canary-upgrade.ts` runs it against a stub runtime, in two
+parts. With a stub git that answers only calls of the exact shape it knows:
+the refusals of steps 1 to 3 with nothing made, the stops after them with
+exactly what was left, the tree's and the dump's modes under a caller's
+umask of 077 and of 022, the order of the fetch, the reads, the tree, the
+dump and the `up`, a `canary.sh up` that fails and a re-run after it, a
+signal during the fetch, while git makes the tree, during the dump, during
+the `up` (to the process group, and to the script alone) and during the
+checks, and each check after. With the git on PATH, on a scratch
+repository made there: a stamp of seven digits, a stamp that is a bare tag,
+a migration renamed between the two commits, a side branch, a plain
+directory inside the repository's own checkout where the tree would be, a
+tree reached by a link, a tree git refuses to make. The real
+`canary.sh names` runs in every run past the argument checks but one, and
+in the first case the real `canary.sh` is handed the arguments the script
+gives the target tree's.
 
 ## The typed-decision tier
 
@@ -3739,10 +6004,12 @@ recipe, its conversion ships the pieces (SMD-2147–2150, SMD-2021):
 
 Then rebuild the runner (`compose up -d --build orchestration-runner`),
 classify the runner if it is not yet (above), provision, and put the
-export in `imports/<pipeline>/`. A line whose emitter the
-image lacks fails that build, naming the two files. An image started with
-such a line refuses to start, which stops every pipeline, not just that
-one: every door answers 502 until it is fixed.
+export in `imports/<pipeline>/`. A `COPY` of a file `.dockerignore` keeps
+out (step 2 without step 3) fails that build, and
+`scripts/check-consistency.ts` check 63 reports it in a checkout. A line
+whose emitter the image lacks fails the build too, naming the two files. An
+image started with such a line refuses to start, which stops every
+pipeline, not just that one: every door answers 502 until it is fixed.
 
 **Removing a pipeline.** Take its line out, recreate the runner (`compose up
 -d --force-recreate orchestration-runner`; a plain `up -d` sees no change
@@ -3837,10 +6104,88 @@ the confidential `gui` client, code and PKCE with a refresh token, with
 `OB1_AUTH_SECRET_GUI` (SMD-3307, `dashboard/README.md`), and lists and
 revokes grants on its page of grants through the server's admin listener:
 port 3001 on the mesh, which no proxy rule routes to, taking the `gui`
-client's credentials alone (`auth/admin.ts`). The
+client's credentials and no other's for the page's two routes
+(`auth/admin.ts`). The listener has one more route, which takes the MCP
+server's credentials instead: the question of ended grants, below. The
 MCP server sends clients to it (SMD-2382): at the public origin, while
 this server answers its probe on the mesh, it serves the protected-resource
 document and answers a keyless `/mcp` with the 401 challenge naming it.
+
+Each access token the authorization server issues for an MCP server under a
+grant names that grant in a claim, `ob1_grant`: a digest of the grant's id,
+the same in a first token and in each refreshed one (SMD-4493,
+`auth/layout.ts`). A token for a REST core carries none. No setting governs
+the claim. It is there once `auth` is rebuilt ("Upgrades", below), and a
+token issued before that names no grant for its ten minutes. The MCP server
+reads the claim, and keeps it with a listen stream opened under the token, so
+that the grant's end ends the stream: once a minute, on a server that holds
+streams, it asks which of the grants it keeps are listed as ended (below;
+"The same pass asks a second question", above). A stream opened under a
+token that names no grant names none for as long as it is held, and no
+grant's end reaches it. The MCP server says in one line that such a stream
+is held, and ends it itself, `ungranted`, at a pass once its token has
+lapsed, where it has traded a token that names a grant since the stream
+was opened: against an `auth` that is not rebuilt it ends none, and
+`end_listen_streams` ends one, by its caller's name. An order made
+within ten minutes of `auth`'s rebuild can be answered by a stream opened
+again under such a token, and a second order on that name is refused for 20
+minutes; that stream is the pass's to end, once its token has lapsed and a
+token that names a grant has been traded since it was opened
+(`../docs/mcp-listen-streams.md`, decision 5).
+
+The server keeps a list of ended grants in its store, each under that digest
+(SMD-4493, `auth/store.ts`). Four things end a grant, and it is listed for
+each:
+- you revoke it on the GUI's page of grants;
+- its client signs out of it, which is the client revoking its refresh token;
+- the server ends it for a refresh token used twice;
+- the server ends it for an authorization code used twice.
+
+A grant stays listed 30 days. A signed-out grant is listed 600 s after its
+sign-out, when the last access token issued under it has lapsed, and the
+others at once. Each end is one line in the server's log, naming the grant's id,
+its client and the digest:
+
+```text
+grant <id> of client "<client>" revoked on the operator's page of grants; listed as ended (digest <digest>)
+grant <id> of client "<client>" ended by its client's sign-out; listed as ended from <time> (digest <digest>)
+grant <id> of client "<client>" ended by the server: a refresh token of it was used twice; listed as ended (digest <digest>)
+grant <id> of client "<client>" ended by the server: an authorization code of it was used twice; listed as ended (digest <digest>)
+```
+
+The MCP server's line for a grant it is told is listed gives the same digest
+("The same pass asks a second question", above): it joins the two logs.
+The operator GUI's own sign-outs are listed as any client's are. A grant that
+lapses at its 30 days is not listed, and neither is one ended while an `auth`
+built before the list ran. No setting governs the list.
+
+The admin listener answers one question of the list (SMD-4493,
+`auth/admin.ts`): `POST /ended-grants`, with a JSON body `{"digests": [...]}`
+of up to 256 digests, says of each whether its grant is listed now:
+`{"grants": [{"digest": "…", "listed": true}, …]}`. It says listed or not, and
+nothing of how a grant ended, when, or whose it was. A grant that was never
+ended, one signed out of less than 600 s ago, and one whose 30 days are over
+are all not listed. The route only reads. It takes the credentials of a
+tier's MCP server and no other's: the `mcp` client's, with
+`OB1_AUTH_SECRET_MCP`, and `mcp-canary`'s and `mcp-working`'s where
+`OB1_AUTH_TIERS` names those tiers. The GUI's credentials are refused there,
+as the MCP server's are on the page of grants' routes. A request the
+listener refuses for its credentials, one that carries none included, counts
+toward its limit, twenty failures from one address in 15 minutes, after
+which that address is answered 429 for the rest of them; a question it
+refuses for its shape (400, or 413 past 16 KiB) does not. No setting governs
+the route. The MCP server asks it once a minute, where it holds listen
+streams, of the grants they are held under. It ends a listed grant's streams
+and refuses a listen under one ("The same pass asks a second question", above;
+`../docs/mcp-listen-streams.md`, decision 5).
+
+If the list cannot be written as a grant ends (the store's disk full, or its
+file damaged), the log says so with the grant's id:
+`grant <id> was not ended: …`. Your own revocation is then answered 500 and
+has changed nothing. A client's sign-out, or an end of the server's own,
+leaves the grant's row on the page of grants with its refresh tokens gone,
+and a client that signs out again is answered as done. Once the store can be
+written, revoke that grant on the page of grants, which lists it.
 
 Below, `compose` stands for `podman compose -f deploy/compose.yaml --profile
 auth`, or docker compose, with whatever other `-f` files the stack was
@@ -3853,7 +6198,7 @@ started with. It assumes the stack of step 1: compose reads the whole of
 #              COMPOSE_PROFILES=auth   (with any other profiles, comma-separated)
 bun deploy/auth/provision.ts --init   # once: the profile's secrets into deploy/.env (it keeps every value it finds)
 bun deploy/auth/provision.ts          # what the server would refuse, read from deploy/.env
-compose up -d --wait --wait-timeout 60 auth api mcp app proxy breakglass   # builds and starts it, recreates the REST core, the MCP server and the GUI on the new .env (each reads the switch; the GUI signs in through it, and its sessions start again), starts the GUI's break-glass port on 127.0.0.1:${BREAKGLASS_PORT:-8001}, and waits
+compose up -d --wait --wait-timeout 60 auth api mcp app proxy breakglass   # builds and starts it, recreates the REST core, the MCP server and the GUI on the new .env (each reads the switch; the GUI signs in through it, and its sessions start again; the MCP server's recreating ends every listen stream it holds, and a client that finds it back within 12 seconds lists again; not run for this command), starts the GUI's break-glass port on 127.0.0.1:${BREAKGLASS_PORT:-8001}, and waits
 ```
 
 `COMPOSE_PROFILES=auth` in `deploy/.env` is the switch (ADR decision 16): the
@@ -3954,7 +6299,8 @@ refused there; it reaches the REST core only exchanged by the MCP server.
   carry the kind `said_by` reads (and `SELECT backfill_thought_audit_events()`
   for their audit rows). A name can be classified before its first sign-in.
   A client registered afresh is a new name, unclassified until you classify
-  it.
+  it. Until the GUI's name is classified `operator`, its query-log page lists
+  only the searches made through it (SMD-5056).
 - **Revoking one in the registry bans that client for good.** Its digest
   is fixed, so no new sign-in through that client escapes it: every token
   of it is refused 401 `REVOKED` (`credential: "token"`), and there is no
@@ -3970,7 +6316,25 @@ refused there; it reaches the REST core only exchanged by the MCP server.
   the GUI's sign-out does its own. The operator revokes any client's on the
   GUI's page of grants (`/dashboard/grants`, SMD-3307 PR 3): its refresh
   tokens are refused at once, and the access token it holds lapses within
-  ten minutes (the maintainer's choice of 2026-10-26: no revocation list).
+  ten minutes (the maintainer's choice of 2026-10-26: no revocation list for
+  calls). A listen stream held under the grant is ended by the MCP server,
+  on a server that holds streams (SMD-4493; "The same pass asks a second
+  question", above). After your revocation that is at its next pass, a
+  minute and that pass's requests at most, before the token lapses. After a
+  client's own it is at the pass after the grant is listed, ten minutes on,
+  when its last token has lapsed. A listen under a grant you revoked is
+  refused, `LISTEN_GRANT_ENDED`, from the pass that ended a stream of it,
+  while its token is good; where no stream of the grant is held at a pass,
+  a listen under it is admitted, and its stream ended at the first pass
+  that finds it held. So a holder of the token that closes its streams
+  before each pass is not learned of, and can go on opening them until the
+  token lapses, up to its name's 32 places, which the sessions you have
+  signed in with that client share; and a restart of `mcp` forgets what a
+  pass had learned (by the code, and not run). After a
+  client's own, a listen under a token still good, in the ten minutes
+  before the listing, is admitted, and its stream ended with the rest at
+  that pass; by then no token of the grant is good, and a listen under
+  one is refused as a lapsed token is, a 401.
   The compromise steps under "Custody and backups" below end every grant.
 - **Upgrading past SMD-3064:** the one name `oauth:operator` is gone, and
   nothing that named it binds a client now. A ban on it in the registry no
@@ -3996,16 +6360,17 @@ refused there; it reaches the REST core only exchanged by the MCP server.
   it, so a connector signs in again at least monthly. A replaced token used
   again within 10 s is honoured, as often as it comes, since MCP clients
   refresh several times at once; each use gets a new token. Used again
-  later, it is taken as stolen: the grant is revoked, and the client signs in
-  again. The price of the 10 s: a stolen token replayed inside them forks the
-  chain undetected.
+  later, it is taken as stolen: the grant is revoked, with a line in the
+  server's log, and the client signs in again. The price of the 10 s: a
+  stolen token replayed inside them forks the chain undetected.
 
-**Its state** — sessions, grants, refresh tokens and dynamically registered
-clients — is one SQLite file in the `auth-data` volume, so a restart keeps
-it, and so does an upgrade, which rebuilds and recreates the container. The server holds
-no Postgres credential and shares no network with Postgres (SMD-2583). On a stop it finishes
-what is in flight, closes the store and exits. The library's in-memory store,
-which the proof of concept first ran on, forgot all of it at every restart.
+**Its state** — sessions, grants, the list of ended grants, refresh tokens and
+dynamically registered clients — is one SQLite file in the `auth-data` volume,
+so a restart keeps it, and so does an upgrade, which rebuilds and recreates
+the container. The server holds no Postgres credential and shares no network
+with Postgres (SMD-2583). On a stop it finishes what is in flight, closes the
+store and exits. The library's in-memory store, which the proof of concept
+first ran on, forgot all of it at every restart.
 
 **Registration** is open, as MCP clients expect: claude.ai and Claude Code
 register themselves before anyone signs in. It is bounded two ways:
@@ -4120,14 +6485,19 @@ compose up -d --wait --no-deps auth
 ```
 
 A restored store brings back every grant and refresh token as it was when
-the copy was taken, including any revoked since. After a compromise, remove
+the copy was taken, including any revoked since. The list of ended grants is
+in the same file and comes back as it was then too: a grant ended since the
+copy is live again, and not listed, and a grant made since the copy is gone,
+and not listed either. After a compromise, remove
 every `OB1_AUTH_*` line from `deploy/.env` but `OB1_AUTH_TIERS` and
 `OB1_AUTH_SERVICES` (the signing key, the cookie keys, the password, its hash
 and the client secrets; a kept password would be hashed again as it was),
 run `--init` for new ones, hand each client its new secret, and drop the store
 (`compose rm -sf auth`, then `podman volume rm <project>_auth-data`, or
 `docker volume rm`; `open-brain_auth-data` for the stack of step 1) before
-`compose up -d --wait auth api mcp app`, which hands the MCP server and the
+`compose up -d --wait auth api mcp app`, which ends every listen stream the
+MCP server holds as it recreates `mcp` ("Upgrading a stack, and what a
+connected client sees of it", above; not run for this command), hands the MCP server and the
 GUI their new secrets (without them every GUI sign-in is refused, the GUI's
 log saying `invalid_client`) and has the REST core drop the old signing key at
 once (it keeps a key set ten minutes, and ten more while the AS is away):
@@ -4137,7 +6507,16 @@ with its registration token, and the fresh volume alone does not.
 
 **Upgrades.** The service is built from the checkout, so after pulling a new
 one rebuild it: `compose up -d --build --wait auth`. A plain `up` keeps the
-old image. oidc-provider is pinned exactly (`auth/package.json`). A bump
+old image. The MCP server holds listen streams (SMD-4347), so rebuild
+`auth` no later than `mcp` is upgraded to a release with SMD-4493's second
+question. With that rebuild first, only tokens the old build issued in its
+last ten minutes name no grant. With `mcp` upgraded first, every token
+caller's stream names no grant until `auth` is rebuilt, and is then ended
+once, `ungranted`, when a token that names a grant is next traded and its own
+has lapsed ("The same pass asks a second question", above). A release's own
+steps move `mcp` and not `auth`, which ships as source: on a brain that runs a
+release, `mcp` first is what happens unless you rebuild `auth` before.
+oidc-provider is pinned exactly (`auth/package.json`). A bump
 re-runs the proof of concept against the new image
 (`bun evals/eval-auth.ts --up oidc-provider`, then `--verify`); CI's auth-poc
 job does the same.

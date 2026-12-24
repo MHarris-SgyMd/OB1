@@ -19,9 +19,9 @@ Copy this block into a text editor and fill it in as you go.
 SCHEMA NAME -- CREDENTIAL TRACKER
 --------------------------------------
 
-SUPABASE (from your Open Brain setup)
-  Project URL:           ____________
-  Secret key:            ____________
+FROM YOUR DAEMONIC BRAIN SETUP
+  Postgres URL:          ____________  (DATABASE_URL — for psql and migrate.ts)
+  Your server's role:    ____________  (the <role> for migrate.ts --grant)
 
 --------------------------------------
 ```
@@ -29,7 +29,7 @@ SUPABASE (from your Open Brain setup)
 ## Steps
 
 1. Apply the SQL migration below: `psql "$DATABASE_URL" -f schema.sql` (or paste it into your SQL console).
-2. From `db/`, run `bun migrate.ts --url "$DATABASE_URL" --grant <role>` so the role your server connects as can use what the file creates. Grant nothing to Supabase's roles in the file itself, and enable no RLS: `scripts/check-consistency.ts` check 12 refuses both, and `db/config.mjs` ROLE_GRANTS' `community` group is where a new table's grant goes (Daemonic Brain, SMD-1796).
+2. From `db/`, run `bun migrate.ts --url "$DATABASE_URL" --grant <role>` so the role your server connects as can use what the file creates. Grant nothing to Supabase's roles in the file itself, and enable no RLS: `scripts/check-consistency.ts` check 12 refuses both. A new table's grant goes in the `community` group of ROLE_GRANTS in `db/grants.mjs` (Daemonic Brain, SMD-1796).
 
    ```sql
    -- Paste the SQL here or reference the file
