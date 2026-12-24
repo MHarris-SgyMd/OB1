@@ -1381,6 +1381,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/run-input": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * A run's input, once per handle
+         * @description A workflow's first node fetches its run's input with its plugin's `run` key and the handle its trigger was sent, in the body (SMD-5501). Answered once per handle: the input, and `run`, the value every later call of this execution sends in `x-brain-run` beside the same key (the run's id and, after a dot, the execution the handle began). The handle is then spent. Served inside the stack only: no public route reaches it.
+         */
+        post: operations["run_input"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/plugins": {
         parameters: {
             query?: never;
@@ -10311,6 +10331,118 @@ export interface operations {
                 };
             };
             /** @description Retry, after Retry-After: the agent registry could not be read (STORE_UNAVAILABLE; a table held by a lock ends the read at 250 ms), or was busy on the forwarder's own lookup, which meets a held table first where the forwarder is not remembered (BUSY, `credential: "forwarder"`, after that lookup's retries, some two seconds). */
+            503: {
+                headers: {
+                    /** @description Seconds to wait before retrying. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+        };
+    };
+    run_input: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    handle: string;
+                };
+            };
+        };
+        responses: {
+            /** @description The run's input and its pair's value. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        run: string;
+                        input: unknown;
+                    };
+                };
+            };
+            /** @description The body is not JSON, or not the handle alone (REFUSED_INPUT). */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description No `run` key (UNAUTHORIZED, `credential: "run"`), a revoked one (REVOKED), a run past its deadline (RUN_PAST_DEADLINE), or one whose caller's key the agent registry has revoked (RUN_CALLER_REVOKED). Nothing is spent. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The `run` key's agent names no plugin in the registry (RUN_KEY_NO_PLUGIN), or another plugin than the run's (RUN_WRONG_PLUGIN). Nothing is spent. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description No open run holds the handle: none, a replaced one, or one whose run closed (NO_SUCH_HANDLE). */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A method this path does not take (METHOD_NOT_ALLOWED); `Allow` names those it does. */
+            405: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The handle was spent by an earlier fetch (HANDLE_SPENT). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The body is larger than 4 KiB (REFUSED_INPUT). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A fault (FAILED, with its message; no retryable until SMD-2461). */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description Retry, after Retry-After: the agent registry is busy (BUSY, naming the caller's key as `name` to a forwarder; with `credential: "forwarder"` on the forwarder's lookup), capture's store fault (STORE_UNAVAILABLE), a bearer token while the authorization server's keys cannot be read (BUSY with `credential: "token"`, Retry-After 30), or EMBEDDING_PROVIDER_UNAVAILABLE, EMBEDDING_PROVIDER_ERROR, SUPERSEDES_UNJUDGED, REPLAYING, THOUGHT_EVIDENCE_BUSY, THOUGHT_MENTIONS_BUSY, CLAIM_UNATTRIBUTED, CLAIM_CAP_UNATTRIBUTED, SUBJECT_REPO_UNATTRIBUTED, RELEASE_HOLDER_UNATTRIBUTED, LISTEN_ORDER_UNATTRIBUTED, LOGGED_SEARCHES_UNATTRIBUTED, PRIORITY_UNATTRIBUTED, ITEM_UNATTRIBUTED, APPROVAL_UNATTRIBUTED, PROVENANCE_UNATTRIBUTED, CLAIMS_UNREADABLE, ORDER_UNAVAILABLE — CLAIM_UNATTRIBUTED, PRIORITY_UNATTRIBUTED, ITEM_UNATTRIBUTED, CLAIM_CAP_UNATTRIBUTED, RELEASE_HOLDER_UNATTRIBUTED, SUBJECT_REPO_UNATTRIBUTED, LISTEN_ORDER_UNATTRIBUTED, LOGGED_SEARCHES_UNATTRIBUTED, APPROVAL_UNATTRIBUTED and PROVENANCE_UNATTRIBUTED with Retry-After for `registry_away` alone, and EMBEDDING_PROVIDER_ERROR while the embedding provider does not answer; their other causes, EMBEDDING_PROVIDER_ERROR's provider answering an error (its key, its model, its address, a gateway's body, or a setting it will not take), and CLAIMS_UNREADABLE (the database role lacks the claims group) and ORDER_UNAVAILABLE (order due on a brain before migration 129), wait on an operator and carry none. */
             503: {
                 headers: {
                     /** @description Seconds to wait before retrying. */

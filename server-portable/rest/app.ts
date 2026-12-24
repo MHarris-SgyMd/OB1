@@ -17,6 +17,7 @@ import { mayCall, scopeOf, unlocks, visibleToolNames, type ToolName } from "../t
 import { JWT_SHAPE, UNREACHABLE_RETRY_AFTER_SECONDS } from "../oauth-edge.ts";
 import type { TokenCheck } from "../oauth-token.ts";
 import { asLive, runHook, runOperation, type LoadedHook, type LoadedOp, type LoadedPlugin } from "../core/index.ts";
+import { boundAllows, parseRunHeader, runBound, runDeclaration, runHeaderValue, runPrincipal, runRefusalOf, RUN_SECRET_RE, type Bound, type RunRefusalCode } from "../core/index.ts";
 import { subscribe as subscribeJob } from "../jobs.ts";
 import { labelPart, withSseKeepalive } from "../sse.ts";
 import { honoPath, pathFields, readsQuery, REFUSAL_STATUS, ROUTES, type CallOptions, type Method } from "./routes.ts";
@@ -27,7 +28,11 @@ import { beginRequest, endsWithStream, knowTools, logRequest, outcomeOf, request
 import { isRecord } from "../is-record.ts";
 
 /** The codes the REST core answers on its own, before or around an operation. */
-export type TransportCode = "UNAUTHORIZED" | "REVOKED" | "BUSY" | "FORBIDDEN" | "REFUSED_INPUT" | "NO_ROUTE" | "METHOD_NOT_ALLOWED" | "FAILED" | "STORE_UNAVAILABLE";
+export type TransportCode = "UNAUTHORIZED" | "REVOKED" | "BUSY" | "FORBIDDEN" | "REFUSED_INPUT" | "NO_ROUTE" | "METHOD_NOT_ALLOWED" | "FAILED" | "STORE_UNAVAILABLE"
+  // A run's pair (SMD-5501): a `run` key with no run id, a run id with no `run` key, a refusal of the run (core/runs.ts's
+  // RunRefusalCode), its declaration no longer enabled, a call the run's declaration does not list; and the fetch's own,
+  // a handle no open run holds and one spent.
+  | "RUN_KEY_ALONE" | "RUN_ID_ALONE" | RunRefusalCode | "RUN_DECLARATION_GONE" | "CALL_NOT_DECLARED" | "NO_SUCH_HANDLE" | "HANDLE_SPENT";
 
 export interface RestDeps {
   core: Core;
@@ -151,7 +156,20 @@ function traced<O extends { ok: boolean }>(tool: string, faultCode: string, call
 }
 
 /** The transport's refusals of a caller's key: none or a wrong one, a revoked one, the registry busy, a scope that lacks the route. */
-const KEY_REFUSALS: ReadonlySet<string> = new Set(["UNAUTHORIZED", "REVOKED", "BUSY", "FORBIDDEN"]);
+const KEY_REFUSALS: ReadonlySet<string> = new Set(["UNAUTHORIZED", "REVOKED", "BUSY", "FORBIDDEN",
+  // A run's pair refused is the credential's refusal, as a key's is (SMD-5501).
+  "RUN_KEY_ALONE", "RUN_ID_ALONE", "NO_SUCH_RUN", "RUN_KEY_NO_PLUGIN", "RUN_WRONG_PLUGIN", "RUN_PAST_DEADLINE", "RUN_SUPERSEDED", "RUN_CALLER_REVOKED", "RUN_DECLARATION_GONE"]);
+
+/** The status each refusal of a run's pair answers: 401 for the pair that names no run it may act as now, 403 for a key or a declaration an operator must set right. */
+const RUN_REFUSAL_STATUS: Record<RunRefusalCode | "RUN_DECLARATION_GONE", 401 | 403> = {
+  NO_SUCH_RUN: 401, RUN_PAST_DEADLINE: 401, RUN_SUPERSEDED: 401, RUN_CALLER_REVOKED: 401,
+  RUN_KEY_NO_PLUGIN: 403, RUN_WRONG_PLUGIN: 403, RUN_DECLARATION_GONE: 403,
+};
+
+/** The most a fetch's body may be: its one handle, and room for white space. */
+const RUN_INPUT_BODY_LIMIT = 4 * 1024;
+/** The fetch's body: the handle alone, never in an address or a header (docs/brain-coordinator.md, "Identity"). */
+const RUN_INPUT_BODY = z.object({ handle: z.string().regex(RUN_SECRET_RE, "not 32 lower-case hex digits") }).strict();
 
 /** The `Retry-After` header for each 503 marked retryable, set to core/refusal.ts's RETRY_AFTER_SECONDS, whose docblock lists those 503s. */
 const RETRY_AFTER = { "Retry-After": String(RETRY_AFTER_SECONDS) };
@@ -171,8 +189,8 @@ export const FORWARDER_HEADER = "x-brain-forwarder";
 
 /**
  * A run's id, as n8n presents it beside its plugin's `run` key (docs/brain-coordinator.md, "Identity"), and the
- * route of the fetch of a run's input (its decisions' row 15). Neither is read or served yet: SMD-5501 builds both,
- * here, through these two names. Both are inside the stack only (row 16), so every public route to the REST core
+ * route of the fetch of a run's input (its decisions' row 15). Both are read and served here (SMD-5501): the header
+ * by caller()'s runCaller, the route below. Both are inside the stack only (row 16), so every public route to the REST core
  * deletes the header, and none reaches the path: the /api overlay and the edge leave it out, and the /hooks overlay
  * keeps its own prefix (SMD-5497). Checks 28, 28c and 36 read both names from this file and hold the tables to them,
  * so renaming the header or moving the route moves the tables too.
@@ -251,7 +269,7 @@ const issuesOf = (error: z.ZodError) => error.issues.map((i) => ({ path: i.path.
  */
 const ROUTE_METHODS: [RegExp, Method | "GET"][] = [
   ...Object.values(ROUTES).map((r) => [new RegExp(`^${r.path.replace(/\{[a-z_]+\}/g, "[^/]+")}$`), r.method] as [RegExp, Method]),
-  [/^\/v1\/whoami$/, "GET"], [/^\/v1\/callers\/standing$/, "POST"], [/^\/v1\/plugins$/, "GET"], [/^\/v1\/jobs\/[^/]+\/stream$/, "GET"], [/^\/health$/, "GET"], [/^\/openapi\.json$/, "GET"],
+  [/^\/v1\/whoami$/, "GET"], [/^\/v1\/callers\/standing$/, "POST"], [/^\/v1\/run-input$/, "POST"], [/^\/v1\/plugins$/, "GET"], [/^\/v1\/jobs\/[^/]+\/stream$/, "GET"], [/^\/health$/, "GET"], [/^\/openapi\.json$/, "GET"],
 ];
 const allowedOn = (path: string, plugins: readonly [RegExp, Method][]): string[] => {
   const methods = new Set<string>([...ROUTE_METHODS, ...plugins].filter(([re]) => re.test(path)).map(([, m]) => m));
@@ -263,7 +281,14 @@ const allowedOn = (path: string, plugins: readonly [RegExp, Method][]): string[]
  * `template`: a plugin operation's route, for the request line — its Hono route is the one catch-all parameter.
  * `carrier`: the forwarder slot's forward-scope key, or null for none — checked once, by the first middleware (carrierOf).
  */
-type RestEnv = { Variables: { template?: string; carrier?: Principal | null } };
+type RestEnv = { Variables: { template?: string; carrier?: Principal | null; run?: RunCall } };
+
+/**
+ * A call made with a run's pair (SMD-5501), as caller() resolved it: the run's id and the execution the pair carries,
+ * the `run` key's digest, and the run's bound for this call. The route makes the call with the run's row held
+ * (core.runs.held) and the run read again under that hold.
+ */
+type RunCall = { runId: string; execution: number; keyHash: string; bound: Bound };
 
 export function createRestApp(deps: RestDeps): Hono<RestEnv> {
   const app = new Hono<RestEnv>();
@@ -472,9 +497,20 @@ export function createRestApp(deps: RestDeps): Hono<RestEnv> {
    * key the registry stands by (the refusal says `credential: "forwarder"`), and
    * otherwise names its carrier as `act`; the client's key still decides what
    * the request may do.
+   *
+   * A `run` key, or `x-brain-run`, makes the request a run's (SMD-5501): `run`
+   * routes (a core operation's) resolve the pair to the run's caller
+   * (runCaller); every other route refuses it, CALL_NOT_DECLARED, reading
+   * nothing, since no declaration lists one.
    */
-  async function caller(c: Context): Promise<Principal | Response> {
+  async function caller(c: Context, opts: { run?: boolean } = {}): Promise<Principal | Response> {
     const keys = deps.keys();
+    const runKey = runKeyOf(c.req.raw, keys);
+    const runHeader = c.req.raw.headers.get(RUN_HEADER);
+    if (runKey || runHeader !== null) {
+      if (!opts.run) return refuse(c, 403, { code: "CALL_NOT_DECLARED" });
+      return await runCaller(c, runKey, runHeader);
+    }
     let principal: Principal | null = null;
     for (const key of headerKeys(c.req.raw)) {
       principal = authenticate(key, keys, { admit: CLIENT_SCOPES });
@@ -536,6 +572,52 @@ export function createRestApp(deps: RestDeps): Hono<RestEnv> {
       // checked above, only says the forwarder's traceparent may be continued.
       principal.act ??= { name: carrier.name, ...(carried.agentId ? { agentId: carried.agentId } : {}) };
     }
+    return principal;
+  }
+
+  /** The first `run` key among the request's keys (auth.ts headerKeys), or null. */
+  function runKeyOf(req: Request, keys: AuthConfig): Principal | null {
+    for (const key of headerKeys(req)) {
+      const p = authenticate(key, keys, { admit: ["run"] });
+      if (p) return p;
+    }
+    return null;
+  }
+
+  /**
+   * A run's pair resolved to the run's caller (SMD-5501; docs/brain-coordinator.md, "Identity"), or the answer that
+   * refuses it, each with its own code: the run id alone (RUN_ID_ALONE), the `run` key alone (RUN_KEY_ALONE), an id
+   * that names no open run (NO_SUCH_RUN, a value of another shape among them), and core/runs.ts's runRefusalOf's
+   * others, read fresh from the store; then a declaration its plugin no longer has (RUN_DECLARATION_GONE). The `run`
+   * key itself is the registry's to stand by, as any key is. A forwarder's slot is refused beside it: a run's call is
+   * made inside the stack by n8n, never forwarded. The route reads the run again with its row held, so this read
+   * decides only who the caller is and what its bound is.
+   */
+  async function runCaller(c: Context, runKey: Principal | null, header: string | null): Promise<Principal | Response> {
+    if (!runKey) return refuse(c, 401, { code: "RUN_ID_ALONE", credential: "run" }, { "WWW-Authenticate": "Bearer" });
+    if (header === null) return refuse(c, 401, { code: "RUN_KEY_ALONE", credential: "run" }, { "WWW-Authenticate": "Bearer" });
+    if (c.req.raw.headers.get(FORWARDER_HEADER) !== null) return refuse(c, 401, { code: "UNAUTHORIZED", credential: "forwarder" }, { "WWW-Authenticate": "Bearer" });
+    const trace = traceOf(c.req.raw);
+    const parsed = parseRunHeader(header);
+    if (!parsed) return refuse(c, 401, { code: "NO_SUCH_RUN" });
+    const identity = await deps.resolve(runKey);
+    if (identity.status === "revoked") return refuse(c, 401, { code: "REVOKED", credential: "run" }, { "WWW-Authenticate": "Bearer" });
+    if (identity.status === "busy") return refuse(c, 503, { code: "BUSY", retryable: true, credential: "run" }, RETRY_AFTER);
+    runKey.agentId = identity.agentId;
+    let standing;
+    try {
+      standing = await deps.core.runs.standing(parsed.runId, runKey.keyHash);
+    } catch (err) {
+      trace?.fault(err);
+      return refuse(c, 503, { code: "STORE_UNAVAILABLE", retryable: true }, RETRY_AFTER);
+    }
+    const why = runRefusalOf(standing, parsed.execution);
+    if (why) return refuse(c, RUN_REFUSAL_STATUS[why], { code: why });
+    const declared = runDeclaration(deps.plugins?.() ?? [], standing!);
+    if (!declared) return refuse(c, 403, { code: "RUN_DECLARATION_GONE" });
+    const principal = runPrincipal(standing!, runKey, parsed.runId);
+    if (trace) trace.agent = principal.name;
+    c.set("run", { runId: parsed.runId, execution: parsed.execution, keyHash: runKey.keyHash, bound: runBound(standing!, declared) });
     return principal;
   }
 
@@ -704,6 +786,58 @@ export function createRestApp(deps: RestDeps): Hono<RestEnv> {
     });
   });
 
+  // The fetch of a run's input (SMD-5501; docs/brain-coordinator.md, row 15): a
+  // workflow's first node, with its plugin's `run` key and the handle the
+  // trigger was sent, in the body, never in an address or a header. Answered
+  // once per handle, with the input and `run`, what every later call of this
+  // execution sends in `x-brain-run`: the run's id and the execution the handle
+  // began (its count of handles). It is the one call no declaration lists.
+  // Refused, and the handle not spent: no `run` key (UNAUTHORIZED, credential
+  // "run"), a revoked one (REVOKED), a body that is not the handle alone
+  // (REFUSED_INPUT), a handle no open run holds (NO_SUCH_HANDLE: none, a
+  // replaced one, or one whose run closed and its input with it), a key whose
+  // agent names no plugin or another plugin than the run's (RUN_KEY_NO_PLUGIN,
+  // RUN_WRONG_PLUGIN), a run past its deadline (RUN_PAST_DEADLINE), or one
+  // whose caller is revoked (RUN_CALLER_REVOKED). A spent handle is
+  // HANDLE_SPENT. Inside the stack only (row 16): the /api overlay and the
+  // edge leave the route out, and the hooks overlay keeps its prefix (SMD-5497).
+  app.post(RUN_INPUT_PATH, async (c) => {
+    const named = traceOf(c.req.raw);
+    if (named) named.route = c.req.routePath;
+    const runKey = runKeyOf(c.req.raw, deps.keys());
+    if (!runKey) return refuse(c, 401, { code: "UNAUTHORIZED", credential: "run" }, { "WWW-Authenticate": "Bearer" });
+    if (named) named.agent = runKey.name;
+    const identity = await deps.resolve(runKey);
+    if (identity.status === "revoked") return refuse(c, 401, { code: "REVOKED", credential: "run" }, { "WWW-Authenticate": "Bearer" });
+    if (identity.status === "busy") return refuse(c, 503, { code: "BUSY", retryable: true, credential: "run" }, RETRY_AFTER);
+    const raw = await boundedBody(c.req.raw, RUN_INPUT_BODY_LIMIT);
+    if (raw === null) return answerError(c, { code: "REFUSED_INPUT", retryable: false }, 413);
+    let body: unknown;
+    try {
+      body = JSON.parse(new TextDecoder().decode(raw));
+    } catch {
+      return refuse(c, 400, { code: "REFUSED_INPUT", issues: [{ path: "", message: "the body is not JSON" }] });
+    }
+    const parsed = RUN_INPUT_BODY.safeParse(body);
+    if (!parsed.success) return refuse(c, 400, { code: "REFUSED_INPUT", issues: issuesOf(parsed.error) });
+    let got;
+    try {
+      got = await deps.core.runs.fetchInput(parsed.data.handle, runKey.keyHash);
+    } catch (err) {
+      named?.fault(err);
+      return refuse(c, 503, { code: "STORE_UNAVAILABLE", retryable: true }, RETRY_AFTER);
+    }
+    switch (got.status) {
+      case "ok": return c.json({ run: runHeaderValue(got.runId, got.execution), input: got.input });
+      case "no_handle": return refuse(c, 404, { code: "NO_SUCH_HANDLE" });
+      case "spent": return answerError(c, { code: "HANDLE_SPENT", retryable: false }, 409);
+      case "key_no_plugin": return refuse(c, 403, { code: "RUN_KEY_NO_PLUGIN" });
+      case "wrong_plugin": return refuse(c, 403, { code: "RUN_WRONG_PLUGIN" });
+      case "past_deadline": return refuse(c, 401, { code: "RUN_PAST_DEADLINE" });
+      case "caller_revoked": return refuse(c, 401, { code: "RUN_CALLER_REVOKED" });
+    }
+  });
+
   // A job's event stream (SMD-2273): its progress and its end as SSE, kept
   // alive while it runs. Its owner alone reads it, as the poll (job_status).
   app.get("/v1/jobs/:job_id/stream", async (c) => {
@@ -783,8 +917,16 @@ export function createRestApp(deps: RestDeps): Hono<RestEnv> {
         trace.tool = name;
         trace.route = c.req.routePath;
       }
-      const p = await caller(c);
+      const p = await caller(c, { run: true });
       if (p instanceof Response) return p;
+      // A run's call (SMD-5501): one its declaration lists, within its bound's scope (core/bound.ts, the bound a
+      // handler's ctx.call is held to), so swapping a handler for a workflow changes nothing a caller can do.
+      const run = c.get("run");
+      if (run) {
+        const allowed = boundAllows(run.bound, name);
+        if (allowed === "undeclared") return refuse(c, 403, { code: "CALL_NOT_DECLARED", call: name });
+        if (allowed === "scope") return refuse(c, 403, { code: "FORBIDDEN", needs: scopeOf(name) });
+      }
       if (!mayCall(p, name)) return refuse(c, 403, { code: "FORBIDDEN", needs: scopeOf(name) });
       const read = await inputFor(c, route.method, SPECS[name].inputSchema, Object.fromEntries(fields.map((f) => [f, c.req.param(f)!])));
       if (read instanceof Response) return read;
@@ -793,7 +935,21 @@ export function createRestApp(deps: RestDeps): Hono<RestEnv> {
 
       let outcome;
       try {
-        outcome = await traced(name, route.fault ?? "FAILED", () => route.call(deps.core, p, read.input as never, { track: deps.track }));
+        const call = () => traced(name, route.fault ?? "FAILED", () => route.call(deps.core, p, read.input as never, { track: deps.track }));
+        if (run) {
+          // With the run's row held, and the run read again under the hold (row 16: nothing the REST core accepted for
+          // a run commits after the run closes): a close waits for this call to end, and a call after a close, past
+          // the deadline, or after a newer handle or a revocation is refused here, its operation never begun.
+          type Held = { why: RunRefusalCode } | { outcome: Awaited<ReturnType<typeof call>> };
+          const held = await deps.core.runs.held<Held>(run.runId, run.keyHash, async (standing) => {
+            const why = runRefusalOf(standing, run.execution);
+            return why ? { why } : { outcome: await call() };
+          });
+          if ("why" in held) return refuse(c, RUN_REFUSAL_STATUS[held.why], { code: held.why });
+          outcome = held.outcome;
+        } else {
+          outcome = await call();
+        }
       } catch (err) {
         // A fault: FAILED with what was thrown, as the MCP tool's text says it
         // to the same key; no `retryable` until SMD-2461 classifies faults —

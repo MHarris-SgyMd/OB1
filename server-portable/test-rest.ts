@@ -185,13 +185,16 @@ console.log("\n[5] The authorization ladder: a wrong key 401, a revoked one 401,
   r = await json(await hit("/v1/stats?key=read-raw"));
   assert(r.status === 401, `a key in the query string is no key (${r.status})`);
   // A forwarder key (SMD-2284) is no caller's: alone in a caller's slot it is
-  // refused, whatever it asks for, and the operation never runs. So are the run
-  // path's two keys, which nothing reads yet (SMD-5499).
+  // refused, whatever it asks for, and the operation never runs. So is the
+  // coordinator's key, which nothing reads yet (SMD-5499). A run key alone is
+  // half of a run's pair (SMD-5501): a core operation's route says so
+  // (RUN_KEY_ALONE), and any other route refuses it as no declaration's call.
   calls.length = 0;
   for (const [what, key] of [["a forwarder key", "fwd-raw"], ["a run key", "run-raw"], ["a coordinate key", "coord-raw"]] as const) {
     for (const [path, init] of [["/v1/stats", {}], ["/v1/whoami", {}], ["/v1/thoughts", { method: "POST", body: JSON.stringify({ content: "x" }) }]] as const) {
       r = await json(await hit(path, { key, ...init }));
-      assert(r.status === 401 && r.body.code === "UNAUTHORIZED", `${what} alone → 401 UNAUTHORIZED at ${"method" in init ? "POST " : "GET "}${path} (${r.status} ${r.body.code})`);
+      const [status, code] = key !== "run-raw" ? [401, "UNAUTHORIZED"] : path === "/v1/whoami" ? [403, "CALL_NOT_DECLARED"] : [401, "RUN_KEY_ALONE"];
+      assert(r.status === status && r.body.code === code, `${what} alone → ${status} ${code} at ${"method" in init ? "POST " : "GET "}${path} (${r.status} ${r.body.code})`);
     }
   }
   assert(calls.length === 0, `…and no operation ran (${calls.length})`);

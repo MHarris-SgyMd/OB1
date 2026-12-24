@@ -497,9 +497,11 @@ export const ROLE_GRANTS = Object.freeze({
   // four DML verbs on both. No other group grants either table, so no other
   // role reads a run's input. A plain `--grant` leaves this group out
   // (NAMED_ONLY_GRANT_GROUPS): the REST core's role is granted it by
-  // `--groups … ,runs`. Nothing is carried to a role granted before 180: no
-  // server calls these tables yet, and SMD-5501's preflight row will name the
-  // group. The identity `seq` needs no sequence grant.
+  // `--groups … ,runs`. Nothing is carried to a role granted before 180: the
+  // REST core reads them only for a run's fetch and its pair's calls
+  // (SMD-5501), and nothing opens a run outside the suites until SMD-5503;
+  // SMD-5501's PR 2 adds preflight's row naming the group. The identity `seq`
+  // needs no sequence grant.
   runs: Object.freeze([
     Object.freeze({ table: "coordinator_runs",       privileges: Object.freeze(["SELECT", "INSERT", "UPDATE", "DELETE"]), since: "180" }),
     Object.freeze({ table: "coordinator_run_inputs", privileges: Object.freeze(["SELECT", "INSERT", "UPDATE", "DELETE"]), since: "180" }),

@@ -103,7 +103,9 @@ else console.log(answer.status, answer.body); // { code, retryable, …facts }, 
   leave out included, so the MCP server words it exactly as it always has. One
   operation is the forwarder's alone: `call("callers_standing", { callers }, {})`,
   with no key and no token, asks the REST core whether callers still stand
-  (SMD-4493), and a call of it with a caller's key is a 403.
+  (SMD-4493), and a call of it with a caller's key is a 403. Another, `run_input`,
+  is a workflow's alone (SMD-5501): it takes a plugin's `run` key, which this package
+  never sends, and no client of it calls it.
 - **`headers()`** adds headers to each request as it is sent, such as the calling
   span's `traceparent`. It may not set a key's header (`x-brain-key`, `x-access-key`,
   `authorization`) or the forwarder slot; any it names are left out.

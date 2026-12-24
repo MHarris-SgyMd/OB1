@@ -46,6 +46,10 @@ import { ClaimRefused, claimProblemOf, normaliseWaitingAnswer, normaliseAgenda, 
 import type {
   Actor,
   AgentResolution,
+  RunFetch,
+  RunOpen,
+  RunOpened,
+  RunStanding,
   VersionAsk,
   VersionsRead,
   ThoughtWindow,
@@ -337,6 +341,39 @@ export function poolSizeFrom(raw: string | undefined, fallback = DEFAULT_PG_POOL
 /** Connections in each plugin's own pool (SMD-2310): its handlers' transactions queue past two. */
 const PLUGIN_POOL_SIZE = 2;
 
+/**
+ * A run as its pair's next call finds it (SMD-5501): $1 the run's id (32 hex digits), $2 the presenting `run` key's
+ * digest. The caller's revocation and the key's plugin are read here, fresh, not from the registry's cache: a
+ * revocation stops a run at its next call. withRunHeld adds `FOR SHARE OF r`; the input's row is read unlocked,
+ * which a close takes first, so the hold never waits on it.
+ */
+const RUN_STANDING_SQL = `
+  SELECT r.plugin, r.declaration_kind, r.declaration, r.caller_name, r.caller_scope, r.caller_key_sha256,
+         r.caller_agent_id::text AS caller_agent_id, r.caller_act_name, r.caller_act_agent_id::text AS caller_act_agent_id,
+         r.bound, r.state = 'open' AS open, r.deadline > clock_timestamp() AS within, i.handles_made,
+         (r.caller_key_sha256 IS NOT NULL AND EXISTS (SELECT 1 FROM ob1_agent_keys k WHERE k.key_hash = r.caller_key_sha256 AND k.revoked_at IS NOT NULL)) AS caller_revoked,
+         (SELECT a.metadata->>'plugin' FROM ob1_agent_keys k JOIN ob1_agents a ON a.canonical_agent_id = k.canonical_agent_id WHERE k.key_hash = $2::text) AS key_plugin
+    FROM coordinator_runs r LEFT JOIN coordinator_run_inputs i ON i.run_sha256 = r.id_sha256
+   WHERE r.id_sha256 = sha256(decode($1::text, 'hex'))`;
+
+const runStandingOf = (r: Record<string, unknown>): RunStanding => ({
+  plugin: String(r.plugin),
+  declarationKind: r.declaration_kind as RunStanding["declarationKind"],
+  declaration: String(r.declaration),
+  callerName: String(r.caller_name),
+  callerScope: r.caller_scope as RunStanding["callerScope"],
+  callerKeyHash: r.caller_key_sha256 == null ? null : String(r.caller_key_sha256),
+  callerAgentId: r.caller_agent_id == null ? null : String(r.caller_agent_id),
+  actName: r.caller_act_name == null ? null : String(r.caller_act_name),
+  actAgentId: r.caller_act_agent_id == null ? null : String(r.caller_act_agent_id),
+  bound: r.bound as RunStanding["bound"],
+  open: r.open === true,
+  withinDeadline: r.within === true,
+  handlesMade: r.handles_made == null ? null : Number(r.handles_made),
+  callerRevoked: r.caller_revoked === true,
+  keyPlugin: r.key_plugin == null ? null : String(r.key_plugin),
+});
+
 /** The longest the read of an operator's orders may run (SMD-4493 PR 3a): a second, in an answer the MCP server's pass waits ten for. */
 export const LISTEN_ORDERS_READ_TIMEOUT_MS = 1_000;
 
@@ -450,6 +487,8 @@ export class SqlStore implements ThoughtStore {
   private lockSql: SQL | null = null;
   /** How often that connection has closed: an unlock on a new session after one is no pooler's doing. */
   private lockCloses = 0;
+  /** The pool that holds a run's row through each of its calls (SMD-5501, withRunHeld): opened at the first, never the store's own. */
+  private runSql: SQL | null = null;
 
   /**
    * When 158's state of a claim was last found readable here (SMD-4596): remembered a minute, so a brain that can
@@ -2263,6 +2302,73 @@ export class SqlStore implements ThoughtStore {
     }) as LatestListenOrder[];
   }
 
+  // Runs (SMD-5501; migration 180). An id and a handle arrive as 32 lower-case hex digits (core/runs.ts checks them)
+  // and reach the tables through decode(…, 'hex'), a digest as sha256 of the bytes, as 180's CHECK reads it. Each
+  // transaction is READ COMMITTED by name: 180's guards refuse an input's write and a close under a stricter one.
+
+  async openRun(run: RunOpen): Promise<RunOpened> {
+    // The run's row, then its input's, in one transaction: the input's guard needs the run open and inside its
+    // deadline, and no run is ever open without its input.
+    const deadline = await this.sql.begin("isolation level read committed", async (tx) => {
+      const [r] = await tx`
+        INSERT INTO coordinator_runs (id_sha256, caller_name, caller_scope, caller_key_sha256, caller_agent_id, caller_act_name, caller_act_agent_id,
+                                      plugin, declaration_kind, declaration, bound, class, deadline)
+        VALUES (sha256(decode(${run.runId}::text, 'hex')), ${run.caller.name}::text, ${run.caller.scope}::text, ${run.caller.keyHash}::text,
+                ${run.caller.agentId}::uuid, ${run.caller.actName}::text, ${run.caller.actAgentId}::uuid,
+                ${run.plugin}::text, ${run.declarationKind}::text, ${run.declaration}::text, ${run.bound}::text, ${run.class}::text,
+                clock_timestamp() + make_interval(secs => ${run.deadlineSeconds}::float8))
+        RETURNING deadline`;
+      // The input as JSON text, cast through text: a string bound straight to jsonb is sent as a JSON string, so the
+      // input would be kept as one string of its JSON (SMD-5501's first run of [7b]).
+      await tx`
+        INSERT INTO coordinator_run_inputs (run_sha256, run_id, input, handle_sha256)
+        VALUES (sha256(decode(${run.runId}::text, 'hex')), decode(${run.runId}::text, 'hex'), ${JSON.stringify(run.input)}::text::jsonb, sha256(decode(${run.handle}::text, 'hex')))`;
+      return r.deadline;
+    });
+    return { deadline: isoTimestamp(deadline) };
+  }
+
+  async fetchRunInput(handle: string, runKeyHash: string): Promise<RunFetch> {
+    // The input's row first, FOR UPDATE, as a close takes it (180's lock order: the input's row, then the run's); its
+    // guard takes the run's row FOR SHARE as the spend is written. Every refusal is decided before the spend, so a
+    // refused fetch spends nothing: the key's plugin before anything of the run, so another plugin's key learns no more.
+    return await this.sql.begin("isolation level read committed", async (tx) => {
+      const [r] = await tx`
+        SELECT i.run_sha256, encode(i.run_id, 'hex') AS run_id, i.input::text AS input, i.handle_spent_at IS NOT NULL AS spent, i.handles_made,
+               r.plugin, r.deadline > clock_timestamp() AS within,
+               (r.caller_key_sha256 IS NOT NULL AND EXISTS (SELECT 1 FROM ob1_agent_keys k WHERE k.key_hash = r.caller_key_sha256 AND k.revoked_at IS NOT NULL)) AS caller_revoked,
+               (SELECT a.metadata->>'plugin' FROM ob1_agent_keys k JOIN ob1_agents a ON a.canonical_agent_id = k.canonical_agent_id WHERE k.key_hash = ${runKeyHash}::text) AS key_plugin
+          FROM coordinator_run_inputs i JOIN coordinator_runs r ON r.id_sha256 = i.run_sha256
+         WHERE i.handle_sha256 = sha256(decode(${handle}::text, 'hex'))
+           FOR UPDATE OF i`;
+      if (!r) return { status: "no_handle" } as const;
+      if (r.key_plugin === null || r.key_plugin === undefined) return { status: "key_no_plugin" } as const;
+      if (r.key_plugin !== r.plugin) return { status: "wrong_plugin" } as const;
+      if (r.spent === true) return { status: "spent" } as const;
+      if (r.within !== true) return { status: "past_deadline" } as const;
+      if (r.caller_revoked === true) return { status: "caller_revoked" } as const;
+      await tx`UPDATE coordinator_run_inputs SET handle_spent_at = clock_timestamp() WHERE run_sha256 = ${r.run_sha256}`;
+      return { status: "ok", runId: String(r.run_id), execution: Number(r.handles_made), input: JSON.parse(String(r.input)) } as const;
+    }) as RunFetch;
+  }
+
+  async runStanding(runId: string, runKeyHash: string): Promise<RunStanding | null> {
+    const rows = await this.sql.unsafe(RUN_STANDING_SQL, [runId, runKeyHash]);
+    return rows[0] ? runStandingOf(rows[0]) : null;
+  }
+
+  async withRunHeld<T>(runId: string, runKeyHash: string, fn: (standing: RunStanding | null) => Promise<T>): Promise<T> {
+    // A pool of its own, as large as the store's: a call held here makes its writes through the store's pool, so
+    // were the hold one of its connections, a burst of held calls as large as the pool would wait for connections
+    // they hold themselves. The transaction sits idle while `fn` runs; a role whose
+    // idle_in_transaction_session_timeout is shorter than a call ends the hold, and the call, early.
+    this.runSql ??= new SQL({ url: this.url, max: poolSizeFrom(process.env.OB1_PG_POOL) });
+    return await this.runSql.begin("isolation level read committed", async (tx) => {
+      const rows = await tx.unsafe(`${RUN_STANDING_SQL} FOR SHARE OF r`, [runId, runKeyHash]);
+      return await fn(rows[0] ? runStandingOf(rows[0]) : null);
+    }) as T;
+  }
+
   async captureActorOf(id: string): Promise<{ actorName: string | null; agentId: string | null } | null> {
     if (!UUID_RE.test(id)) return null;
     // The FIRST capture row: a re-capture of the same text by another key
@@ -3466,6 +3572,6 @@ export class SqlStore implements ThoughtStore {
   }
 
   async close(): Promise<void> {
-    await Promise.all([this.sql.close(), ...(this.lockSql ? [this.lockSql.close()] : []), ...[...this.pluginPools.values()].map((pool) => pool.close())]);
+    await Promise.all([this.sql.close(), ...(this.lockSql ? [this.lockSql.close()] : []), ...(this.runSql ? [this.runSql.close()] : []), ...[...this.pluginPools.values()].map((pool) => pool.close())]);
   }
 }
