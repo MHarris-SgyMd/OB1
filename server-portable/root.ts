@@ -55,6 +55,18 @@ export type Env = {
    */
   OB1_LISTEN_HOST?: string;
   /**
+   * The REST core's run listener (SMD-5670, run-listener.ts): a name this
+   * container answers to on the `runs` network, or an IP address, where a
+   * second listener serves run calls alone, the calls n8n makes for a run.
+   * The main listener refuses them. Unset or blank, no run listener. A name
+   * that does not resolve, or resolves to no address or to more than one of
+   * this host's, stops the server before it serves, exit 2. compose sets it
+   * to `run.ob1.internal`, the REST core's alias on `runs` alone.
+   */
+  OB1_RUN_LISTEN_HOST?: string;
+  /** The run listener's port: 8001 unless set. One that is no port, or the main listener's PORT, stops the server before it serves, exit 2 (SMD-5670). */
+  OB1_RUN_PORT?: string;
+  /**
    * Seconds between the vector mender's ticks (core/mend.ts, SMD-2889): the
    * REST core gives the thoughts saved without a vector theirs once the
    * provider answers and the egress gate allows. Whole seconds from 1 to

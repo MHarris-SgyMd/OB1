@@ -2706,7 +2706,7 @@ jobs:
             | jq -e "$members"' (on("default") == []) and ((.services.postgres.networks | keys) == ["data"]) and .networks.data.internal == true
               and (on("data") == ["api", "coordinator", "migrate", "orchestration-runner", "orchestration-runner-role", "pg-exporter", "pg-monitor-role", "postgres"])
               and (on("egress") == ["api", "coordinator", "jev", "n8n", "ollama", "ollama-pull", "orchestration-runner"])
-              and (on("auth-egress") == ["auth"]) and (on("edge") == ["breakglass", "forwarder"]) and (on("front") == ["breakglass", "forwarder", "proxy"]) and .networks.front.internal == true and (on("mesh") == ["api", "app", "auth", "lgtm", "mcp", "proxy"]) and (on("telemetry") == ["lgtm", "pg-exporter"]) and .networks.telemetry.internal == true
+              and (on("auth-egress") == ["auth"]) and (on("edge") == ["breakglass", "forwarder"]) and (on("front") == ["breakglass", "forwarder", "proxy"]) and .networks.front.internal == true and (on("mesh") == ["api", "app", "auth", "lgtm", "mcp", "proxy"]) and (on("runs") == ["api", "n8n"]) and .networks.runs.internal == true and (on("telemetry") == ["lgtm", "pg-exporter"]) and .networks.telemetry.internal == true
               and ([.services | to_entries[] | select((.value.environment // {}) | keys | any(startswith("OTEL_"))) | .key] == ["api", "mcp"])'
           docker compose -f compose.yaml -f compose.host-ports.yaml "${all[@]}" config --format json \
             | jq -e "$members"' (on("default") == []) and ((.services.postgres.networks | keys) == ["data", "postgres-port"]) and (on("postgres-port") == ["postgres"])'
@@ -3429,6 +3429,31 @@ jobs:
           LOG="$(docker compose -f compose.yaml logs --no-color api proxy)"
           if grep -qF -e "$OB1_SMOKE_KEY" -e "$OB1_SMOKE_FORWARD_KEY" <<<"$LOG"; then echo "the REST core's or the proxy's log holds the smoke key or the forwarder's" >&2; exit 1; fi
           grep -qE '\{"ts":"[^"]+","door":"api","method":"GET","route":"/v1/whoami","agent":"[^"]+","status":200,"outcome":"ok","ms":[0-9]+(,"trace":"[0-9a-f]{32}")?\}$' <<<"$LOG" || { echo "no REST core log line for the whoami, so the absence of the key proves nothing" >&2; exit 1; }
+
+      # SMD-5670: run calls are n8n's alone. The REST core's run listener
+      # answers on `runs` alone: a container there, from the stack's server
+      # image (standing in for n8n, which this job does not run), reaches it
+      # as run.ob1.internal; the proxy on `mesh` and the coordinator on
+      # `egress` reach neither its port at the REST core's address on their
+      # network nor its name; and the main listener refuses a run call.
+      - name: The REST core's run listener answers on the runs network alone
+        working-directory: deploy
+        run: |
+          IMAGE="$(docker compose -f compose.yaml config --format json | jq -r .services.api.image)"
+          # shellcheck disable=SC2016 # a script for bun, not the shell
+          ask='const r = await fetch(process.argv[1], { signal: AbortSignal.timeout(5000) }).then(async (r) => `${r.status} ${await r.text()}`, (e) => `refused ${e.code ?? e.name}`); console.log(r);'
+          on_runs=$(docker run --rm --network open-brain_runs --entrypoint bun "$IMAGE" -e "$ask" http://run.ob1.internal.:8001/health)
+          [ "$on_runs" = '200 {"status":"ok"}' ] || { echo "a container on runs did not reach the run listener: $on_runs" >&2; exit 1; }
+          for target in http://api:8001/health http://run.ob1.internal.:8001/health; do
+            got=$(docker compose -f compose.yaml exec -T coordinator bun -e "$ask" "$target")
+            case "$got" in refused*) ;; *) echo "the coordinator, on egress, reached $target: $got" >&2; exit 1;; esac
+          done
+          for target in http://api.ob1.internal.:8001/health http://run.ob1.internal.:8001/health; do
+            if docker compose -f compose.yaml exec -T proxy wget -qO- -T 5 "$target" > /dev/null 2>&1; then echo "the proxy, on mesh, reached $target" >&2; exit 1; fi
+          done
+          said=$(docker compose -f compose.yaml exec -T proxy wget -qO- -T 5 --header "x-brain-key: $OB1_SMOKE_KEY" --header 'x-brain-run: a run id' http://api.ob1.internal.:8000/v1/whoami 2>&1 || true)
+          grep -q '403' <<<"$said" || { echo "the main listener did not refuse a run call 403: ${said:0:200}" >&2; exit 1; }
+          docker compose -f compose.yaml logs --no-color api | grep -F 'the run listener serves run calls alone' > /dev/null || { echo "the REST core did not say its run listener started" >&2; exit 1; }
 
       # SMD-2310: a plugin's webhook reaches the REST core only through the
       # /hooks overlay, and only for a plugin OB1_HOOKS names. The example

@@ -6,6 +6,7 @@
 // reached as api.ob1.internal on the mesh, and at /api only where the operator
 // names deploy/compose.api-public.yaml.
 
+import { lookup } from "node:dns/promises";
 import { networkInterfaces } from "node:os";
 import { agents, closeStore, db, env, hooks, initEnv, plugins, serveHere } from "./root.ts";
 import { listenHostFrom, routable } from "./auth.ts";
@@ -14,6 +15,7 @@ import { createCallCount, drainBoundFrom, drainOnSignal, isStoppable, type Stopp
 import { markRunningLost } from "./jobs.ts";
 import { createRestApp } from "./rest/app.ts";
 import { remoteChecker, tokenSettings, type TokenCheck } from "./oauth-token.ts";
+import { runListenFrom } from "./run-listener.ts";
 import { cutOpenRequests, cutTelemetry, flushTelemetry, markTelemetry, startTelemetry } from "./telemetry.ts";
 
 /**
@@ -74,13 +76,40 @@ export const app = restApp();
 // imports it.
 const SERVES_ON_BUN = typeof Bun !== "undefined" && import.meta.main === true;
 let bunServer: Stoppable | undefined;
+/** The run listener, where OB1_RUN_LISTEN_HOST asks for one (SMD-5670): started below, beside the main server. */
+let runServer: Stoppable | undefined;
+/** This host's addresses, each interface's. */
+const ADDRESSES = Object.values(networkInterfaces()).flatMap((list) => (list ?? []).map((a) => a.address));
 // Every address, or the one OB1_LISTEN_HOST names (SMD-3323): one that is no
 // IP address, a link-local IPv6 one, or none this host has, stops the server
 // before it starts, in words, as the MCP server's settings do.
-const listen = listenHostFrom(process.env.OB1_LISTEN_HOST, Object.values(networkInterfaces()).flatMap((list) => (list ?? []).map((a) => a.address)));
+const listen = listenHostFrom(process.env.OB1_LISTEN_HOST, ADDRESSES);
 if (SERVES_ON_BUN && listen.problem) {
   console.error(listen.problem);
   process.exit(2);
+}
+// The run listener (SMD-5670; run-listener.ts): run calls are n8n's alone, served on this second listener, bound to the
+// REST core's own address on the `runs` network, which compose names in OB1_RUN_LISTEN_HOST. A value that will not
+// serve stops the server before it starts, in words, as OB1_LISTEN_HOST's does.
+const runListen = SERVES_ON_BUN
+  ? await runListenFrom(process.env.OB1_RUN_LISTEN_HOST, process.env.OB1_RUN_PORT, async (name) => (await lookup(name, { all: true })).map((a) => a.address), ADDRESSES, Number(process.env.PORT || 8000))
+  : null;
+if (runListen && "problem" in runListen) {
+  console.error(runListen.problem);
+  process.exit(2);
+}
+/** What the stop stops: the main server and, where it listens, the run listener, as one. */
+function serving(): Stoppable | undefined {
+  const all = [bunServer, runServer].filter((s): s is Stoppable => s !== undefined);
+  if (all.length < 2) return all[0];
+  return {
+    stop: async (closeActive?: boolean) => {
+      await Promise.all(all.map((s) => s.stop(closeActive)));
+    },
+    get pendingRequests() {
+      return all.reduce((n, s) => n + s.pendingRequests, 0);
+    },
+  };
 }
 if (SERVES_ON_BUN) {
   // The store's first build wires the durable job store for this server: its
@@ -116,7 +145,7 @@ if (SERVES_ON_BUN) {
   drainOnSignal({
     drainBoundMs: grace.drainBoundMs,
     graceMs: grace.graceS * 1000,
-    server: () => bunServer,
+    server: serving,
     calls,
     close: closeStore,
     // The telemetry still batched goes beside the pool's close, under a bound of its own, said on its own; cut short,
@@ -145,6 +174,18 @@ if (SERVES_ON_BUN) {
 
 /** The server's idle timeout, in seconds: Bun's ceiling. */
 export const IDLE_TIMEOUT_S = 255;
+
+// Started here, below IDLE_TIMEOUT_S, which it shares with the main server. Each request goes to the same app through
+// the run door (rest/app.ts), which serves run calls alone; the main server's door refuses them.
+if (runListen && "host" in runListen) {
+  runServer = Bun.serve({
+    hostname: runListen.host,
+    port: runListen.port,
+    idleTimeout: IDLE_TIMEOUT_S,
+    fetch: (req: Request) => calls.track(() => app.fetch(routable(req), { door: "run" })),
+  });
+  console.log(`the run listener serves run calls alone on the runs network's address, port ${runListen.port} (SMD-5670)`);
+}
 
 export default {
   // An empty PORT is unset, not port 0 (SMD-1799).
