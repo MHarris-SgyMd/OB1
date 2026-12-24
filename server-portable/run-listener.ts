@@ -20,16 +20,16 @@ export type RunListen = { host: string; port: number } | { problem: string } | n
  * (`rawPort`). Null where the host is unset or blank: no run listener, as outside compose (compose itself puts its
  * default in for a blank value). The name must resolve (`lookup`, every address it has) to addresses of this host
  * (`mine`, each with its interface), link-local IPv6 aside, all on one interface: one network, as Docker and podman
- * give each network a container joins an interface of its own. Where that interface has an IPv4 and IPv6 addresses
+ * give each network a container joins an interface of its own. Where that interface has IPv4 and IPv6 addresses
  * (a network with IPv6 on), its one IPv4 address is taken; several addresses there with no one IPv4 address among
  * them are refused, as not one address to bind. A name on no network of this container's would not bind, and one on
  * several would not be one network's alone (review pass 2: pass 1's IPv4 preference took a `mesh` IPv4 address
  * beside a `runs` IPv6 one). An address the name has that is no address of this host is passed over: another
- * replica's, were the REST core scaled. A literal IPv6 address is spelt as this host spells it first. Whether that network is `runs` is the name's
- * to say: an address on `mesh` or `egress` given here
- * would put run calls where every container there reaches them, and nothing here can tell. The port must be digits,
- * 1 to 65535, and not the main listener's (`mainPort`, unless 0, which the runtime picks). A problem stops the server at start, in
- * words that show no value, as OB1_LISTEN_HOST's do (auth.ts listenHostFrom).
+ * replica's, were the REST core scaled. A literal IPv6 address is spelt as this host spells it first. Whether that
+ * network is `runs` is the name's to say: an address on `mesh` or `egress` given here would put run calls where every
+ * container there reaches them, and nothing here can tell. The port must be digits, 1 to 65535, and not the main
+ * listener's (`mainPort`, unless 0, which the runtime picks). A problem stops the server at start, in words that show
+ * no value, as OB1_LISTEN_HOST's do (auth.ts listenHostFrom).
  */
 export async function runListenFrom(
   rawHost: string | undefined,

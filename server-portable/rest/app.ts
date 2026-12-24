@@ -262,6 +262,7 @@ const allowedOn = (path: string, plugins: readonly [RegExp, Method][]): string[]
 /**
  * `template`: a plugin operation's route, for the request line — its Hono route is the one catch-all parameter.
  * `carrier`: the forwarder slot's forward-scope key, or null for none — checked once, by the first middleware (carrierOf).
+ * `Bindings`: the listener the request came in on (RestDoor), as its server hands it; none for the main listener.
  */
 type RestEnv = { Variables: { template?: string; carrier?: Principal | null }; Bindings: RestDoor | undefined };
 
@@ -364,13 +365,14 @@ export function createRestApp(deps: RestDeps): Hono<RestEnv> {
   // stack means n8n alone"): the run listener, on the `runs` network that the
   // REST core and n8n alone join, serves them and nothing else but its keyless
   // liveness (a GET or HEAD of /health), and the main listener, which every
-  // other container reaches, refuses them before any caller's key is checked. A key of the `run` scope sent alone is refused there too, by
-  // the caller check as no caller (401, as a wrong key, so a leaked one is told
-  // nothing); SMD-5501 admits it through this run door alone (review pass 1).
-  // After the request's line begins, so a refusal has one, a keyless /health's
-  // aside (that middleware lets it pass unrecorded). SMD-5501 serves the run
-  // calls themselves; until then one passed here is answered as any unbuilt
-  // route is.
+  // other container reaches, refuses them before any caller's key is checked.
+  // A key of the `run` scope sent alone is refused there too, by the caller
+  // check as no caller (401, as a wrong key, so a leaked one is told nothing);
+  // SMD-5501 admits it through this run door alone (review pass 1). It runs
+  // after the request's line begins, so a refusal has one (a keyless /health
+  // aside, which that middleware lets pass unrecorded). SMD-5501 serves the
+  // run calls themselves; until then one passed here is answered as any
+  // unbuilt route is.
   app.use("*", async (c, next) => {
     const onRun = c.env?.door === "run";
     const runCall = isRunCall(c.req.raw, c.req.path);

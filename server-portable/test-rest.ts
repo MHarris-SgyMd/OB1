@@ -2117,7 +2117,7 @@ console.log("\n[16] The served idle timeout is Bun's ceiling: its 10 s default c
   assert(/^cut: .*ECONNRESET|^cut: .*closed/i.test(cut), `…where Bun's default cuts it, the connection reset — the setting's reason, still true on this runtime; if this fails after a Bun bump, revisit IDLE_TIMEOUT_S (api.ts, mcp-server/index.ts) and sse.ts's comment (${cut})`);
 }
 
-console.log("\n[17] Run calls are n8n's alone (SMD-5670): the run listener serves run calls and its liveness alone, on the one address OB1_RUN_LISTEN_HOST names; the main listener refuses run calls; a run listener that cannot serve stops the server at start, never said");
+console.log("\n[17] Run calls are n8n's alone (SMD-5670): the run listener serves run calls and its liveness alone, on the one address OB1_RUN_LISTEN_HOST names; the main listener refuses run calls; a run listener that cannot serve stops the server at start, the value never said");
 {
   // In process, the door as api.ts's run server hands it: the fetch's second argument.
   const RUN = { door: "run" as const };
@@ -2126,7 +2126,7 @@ console.log("\n[17] Run calls are n8n's alone (SMD-5670): the run listener serve
   let r = await call("/v1/whoami", { headers: { ...read, [RUN_HEADER]: "a run's id" } });
   assert(r.status === 403 && r.body.code === "RUN_LISTENER_ONLY", `the main listener refuses a call carrying a run's id, whatever key beside it (${JSON.stringify(r)})`);
   r = await call(RUN_INPUT_PATH, { method: "POST", headers: { "x-brain-key": "run-raw", "content-type": "application/json" }, body: "{}" });
-  assert(r.status === 403 && r.body.code === "RUN_LISTENER_ONLY", `the main listener refuses the fetch of a run's input, before any key is read (${JSON.stringify(r)})`);
+  assert(r.status === 403 && r.body.code === "RUN_LISTENER_ONLY", `the main listener refuses the fetch of a run's input, before the caller's key is checked (${JSON.stringify(r)})`);
   r = await call(`${RUN_INPUT_PATH}/x`, { method: "POST" });
   assert(r.status === 404 && r.body.code === "NO_ROUTE", `…and only that path: one under it is no run call, so the main listener answers it as any unrouted path (${JSON.stringify(r)})`);
   r = await call("/v1/whoami", { headers: read });

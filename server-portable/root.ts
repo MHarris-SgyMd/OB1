@@ -63,11 +63,15 @@ export type Env = {
    * resolves to no address of this host's, to addresses on more than one of
    * its interfaces, or to several on one with no one IPv4 address among them,
    * stops the server before it serves, exit 2; on one interface with IPv6 on,
-   * its IPv4 address is taken. compose sets it to
-   * `run.ob1.internal`, the REST core's alias on `runs` alone.
+   * its IPv4 address is taken. compose sets it to `run.ob1.internal`, the
+   * REST core's alias on `runs` alone.
    */
   OB1_RUN_LISTEN_HOST?: string;
-  /** The run listener's port: 8001 unless set. One that is no port, or the main listener's PORT, stops the server before it serves, exit 2 (SMD-5670). */
+  /**
+   * The run listener's port (SMD-5670): 8001 where unset or blank. One that is
+   * no port, or the main listener's PORT, stops the server before it serves,
+   * exit 2.
+   */
   OB1_RUN_PORT?: string;
   /**
    * Seconds between the vector mender's ticks (core/mend.ts, SMD-2889): the
