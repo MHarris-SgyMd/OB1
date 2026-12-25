@@ -35,7 +35,11 @@ import { quoteIdent } from "./plan-config.mjs";
  * `migrate.ts --grant` issues every group but NAMED_ONLY_GRANT_GROUPS through
  * grantStatements(), and db/README.md's "Grants for a capturing role" is kept
  * to the same groups — a check-consistency check asserts the README names each
- * table.
+ * table. Check 69 holds each `since` to the files (SMD-2378): a migration's
+ * number is a file there, never before the first migration creating the row's
+ * object, and a later one names the object outside its comments; a table
+ * migrate.ts makes before any migration is "001"; a recipes/ or schemas/
+ * directory holds a .sql file creating it.
  *
  * Privileges are the DML a group's functions actually run, no more: SELECT where
  * a function reads, and only the write verbs its statements use.
