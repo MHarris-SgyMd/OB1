@@ -875,6 +875,17 @@
  *      a line a statement starts; an `export` in a form this check does not
  *      read fails, on either side, and so does a `.d.mts` with no module
  *      beside it. A declared type is not compared with the code
+ *  69. a db/grants.mjs ROLE_GRANTS row's `since` names a migration that can
+ *      hold its object (SMD-2378): `db/migrations/<since>_*.sql` is there, the
+ *      first migration creating the object (CREATE TABLE, VIEW or SEQUENCE, a
+ *      serial or identity column's sequence, CREATE FUNCTION by its argument
+ *      types; comments cut) is not later, and a later `since` names the object
+ *      outside its comments. A table db/migrate.ts creates before any
+ *      migration is held to "001"; a `recipes/…` or `schemas/…` since is a
+ *      directory one of whose .sql files (tracked, or untracked and not
+ *      ignored, as check 21 lists them) creates the object. Read as text, no
+ *      database, each file once, and no row excepted by name. Its probes pin
+ *      the reader
  *
  * Run: bun scripts/check-consistency.ts   (a Bun script — TypeScript, type-checked in CI
  * beside its run (SMD-1870); checks 13, 14, 18, 20, 23, 28, 29, 32, 33, 34, 35, 36, 37, 38, 40, 44, 48, 50, 51, 55, 56 and 60 parse YAML with Bun.YAML,
@@ -907,6 +918,7 @@ import { pinsOf } from "./agent-runner/install-packages.ts";
 import { CATEGORIES, contributionDirs } from "./contributions.ts";
 import { LISTED as WORKFLOW_LISTS, RUN_INPUT_PATH as WORKFLOW_RUN_INPUT_PATH, WORKFLOW_FILE, leastFacts, plantedFailures, problemText, workflowFileProblems, workflowSetProblems } from "../deploy/orchestration/workflow-rules.ts";
 import type { ContribDir } from "./contributions.ts";
+import type { GrantObject as GrantedObject } from "../db/grants.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -17567,6 +17579,245 @@ function checkDeclarationFiles() {
   }
 }
 checkDeclarationFiles();
+
+// ── 69: a ROLE_GRANTS row's `since` names a migration that can hold its object ──
+//
+// SMD-2378. db/grants.mjs dates each row by what introduced the need: a migration's three digits, or the directory of a
+// recipe or community schema. Nothing compared a migration's number with the files: SMD-2302's review set the jobs row's
+// `since` to "068", a migration before the one creating its table, and every suite passed, test-schema reading `since`
+// for its shape alone. `migrate.ts --grant` issues by presence, so a wrong `since` misleads the docs and test-schema's
+// grouping, not a grant. Read as text, no database: the first migration creating the row's object must not be later than
+// `since`, and a later `since` (a need a later migration brought, 046's for ob1_agents) must name the object outside its
+// comments. A table db/migrate.ts creates before any migration is held to "001"; a directory's .sql file (one git tracks
+// or would track, as check 21 lists them) creates its object. No row is excepted by name. Each file is read and scanned
+// once, whatever the rows that name it.
+
+/**
+ * The aliases Postgres reads as one type, by the name a signature's key uses: these, and no others. `float(p)` is read
+ * by its precision before this (float4 to 24, float8 above), and a bare `float` is float8.
+ */
+const SQL_TYPE_ALIASES: Record<string, string> = {
+  int: "integer", int4: "integer", int8: "bigint", int2: "smallint", bool: "boolean", decimal: "numeric",
+  float: "float8", "double precision": "float8", real: "float4",
+  "character varying": "varchar", character: "char",
+  "timestamp with time zone": "timestamptz", "timestamp without time zone": "timestamp",
+  "time with time zone": "timetz", "time without time zone": "time",
+};
+/** A type as a signature's key: lower case, unquoted, `public.` and type modifiers cut, aliases read as one, `[]` kept. */
+function sqlTypeKey(type: string): string {
+  let t = type.trim().toLowerCase().replace(/"/g, "").replace(/\s+/g, " ").replace(/^public\s*\.\s*/, "");
+  const dims = (/(?:\s*\[\s*\d*\s*\])+$/.exec(t)?.[0].match(/\[/g) ?? []).length;
+  t = t.replace(/(?:\s*\[\s*\d*\s*\])+$/, "");
+  const precision = /^float\s*\(\s*(\d+)\s*\)$/.exec(t);
+  if (precision) t = Number(precision[1]) <= 24 ? "float4" : "float8";
+  t = t.replace(/\s*\([^)]*\)/g, "").trim();
+  return (SQL_TYPE_ALIASES[t] ?? t) + "[]".repeat(dims);
+}
+/** `text` split at its commas outside every bracket. */
+function topLevelCommas(text: string): string[] {
+  const parts: string[] = [];
+  let depth = 0, from = 0;
+  for (let k = 0; k < text.length; k++) {
+    const c = text[k];
+    if (c === "(" || c === "[") depth++;
+    else if (c === ")" || c === "]") depth--;
+    else if (c === "," && depth === 0) { parts.push(text.slice(from, k)); from = k + 1; }
+  }
+  parts.push(text.slice(from));
+  return parts.map((p) => p.trim()).filter((p) => p !== "");
+}
+/** The text inside the bracket opening at `text[open]` (a `(`), to its match; null when it never closes. */
+function parenBody(text: string, open: number): string | null {
+  let depth = 0;
+  for (let k = open; k < text.length; k++) {
+    if (text[k] === "(") depth++;
+    else if (text[k] === ")" && --depth === 0) return text.slice(open + 1, k);
+  }
+  return null;
+}
+/** A declared argument's type key, or null for an OUT argument (no part of the signature). */
+function declaredArgType(arg: string): string | null {
+  let a = arg.replace(/\s+DEFAULT\s[\s\S]*$/i, "").replace(/\s*=[\s\S]*$/, "").trim();
+  const mode = /^(IN|OUT|INOUT|VARIADIC)\s+/i.exec(a);
+  if (mode) { if (mode[1].toUpperCase() === "OUT") return null; a = a.slice(mode[0].length); }
+  const words = a.split(/\s+/);
+  const whole = sqlTypeKey(a);
+  // One word, or a type of several words (double precision): no name before it. Else the first word is the name.
+  return words.length === 1 || Object.values(SQL_TYPE_ALIASES).includes(whole) && /\s/.test(a.replace(/\([^)]*\)/g, "").replace(/\[[^\]]*\]/g, "").trim())
+    ? whole : sqlTypeKey(words.slice(1).join(" "));
+}
+/** A function's key, `name(type,type)`, from a ROLE_GRANTS row's spelling `name(type, type)`; null when unreadable. */
+function functionKeyOf(spelled: string): string | null {
+  const m = /^\s*([A-Za-z_][\w$]*)\s*\(([\s\S]*)\)\s*$/.exec(spelled);
+  return m ? `${m[1].toLowerCase()}(${topLevelCommas(m[2]).map(sqlTypeKey).join(",")})` : null;
+}
+const GRANT_SQL_NAME = String.raw`((?:"?[A-Za-z_][\w$]*"?\s*\.\s*)?"?[A-Za-z_][\w$]*"?)`;
+/** A matched name in `public` (or unqualified), lower case and unquoted; null for another schema's. */
+function publicName(raw: string): string | null {
+  const parts = raw.replace(/"/g, "").split(/\s*\.\s*/).map((p) => p.toLowerCase());
+  return parts.length === 1 ? parts[0] : parts[0] === "public" ? parts[1] : null;
+}
+/**
+ * The objects SQL code creates, as `kind:name` keys (a function's name with its argument types): CREATE TABLE, VIEW and
+ * SEQUENCE (a temporary one not), a serial or identity column's sequence (serial, smallserial, bigserial, serial2,
+ * serial4, serial8, or GENERATED … AS IDENTITY), made in a CREATE TABLE or by ALTER TABLE … ADD, and CREATE [OR
+ * REPLACE] FUNCTION. `code` has its comments cut already (readSql's stripSqlComments, which reads into dollar-quoted
+ * bodies), so a CREATE in a DO block or an EXECUTE's literal counts, and one in a comment does not.
+ */
+function sqlCreates(code: string): Set<string> {
+  const out = new Set<string>();
+  const IDENTITY_COLUMN = /^"?([A-Za-z_][\w$]*)"?\s+(?:(?:(?:small|big)?serial|serial[248])\b|[\s\S]*\bGENERATED\s+(?:ALWAYS|BY\s+DEFAULT)\s+AS\s+IDENTITY\b)/i;
+  const NOT_COLUMN = /^(CONSTRAINT|PRIMARY|UNIQUE|CHECK|FOREIGN|EXCLUDE|LIKE)\b/i;
+  for (const m of code.matchAll(new RegExp(String.raw`\bCREATE\s+(?:(?:GLOBAL|LOCAL)\s+)?(?:(TEMP|TEMPORARY)\s+|UNLOGGED\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?${GRANT_SQL_NAME}\s*(\()?`, "gi"))) {
+    const table = publicName(m[2]);
+    if (m[1] || table === null) continue;
+    out.add(`table:${table}`);
+    if (!m[3]) continue;
+    const body = parenBody(code, m.index + m[0].length - 1) ?? "";
+    for (const element of topLevelCommas(body)) {
+      const col = NOT_COLUMN.test(element) ? null : IDENTITY_COLUMN.exec(element);
+      if (col) out.add(`sequence:${table}_${col[1].toLowerCase()}_seq`);
+    }
+  }
+  for (const m of code.matchAll(new RegExp(String.raw`\bALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?${GRANT_SQL_NAME}([^;]*)`, "gi"))) {
+    const table = publicName(m[1]);
+    if (table === null) continue;
+    for (const action of topLevelCommas(m[2])) {
+      const added = /^ADD\s+(?:COLUMN\s+)?(?:IF\s+NOT\s+EXISTS\s+)?([\s\S]*)$/i.exec(action);
+      const altered = /^ALTER\s+(?:COLUMN\s+)?"?([A-Za-z_][\w$]*)"?\s+ADD\s+GENERATED\s+(?:ALWAYS|BY\s+DEFAULT)\s+AS\s+IDENTITY\b/i.exec(action);
+      const col = altered ?? (added && !NOT_COLUMN.test(added[1]) ? IDENTITY_COLUMN.exec(added[1]) : null);
+      if (col) out.add(`sequence:${table}_${col[1].toLowerCase()}_seq`);
+    }
+  }
+  for (const m of code.matchAll(new RegExp(String.raw`\bCREATE\s+(?:OR\s+REPLACE\s+)?(?:(TEMP|TEMPORARY)\s+)?(?:MATERIALIZED\s+|RECURSIVE\s+)?VIEW\s+(?:IF\s+NOT\s+EXISTS\s+)?${GRANT_SQL_NAME}`, "gi"))) {
+    const view = publicName(m[2]);
+    if (!m[1] && view !== null) out.add(`view:${view}`);
+  }
+  for (const m of code.matchAll(new RegExp(String.raw`\bCREATE\s+(?:(TEMP|TEMPORARY)\s+|UNLOGGED\s+)?SEQUENCE\s+(?:IF\s+NOT\s+EXISTS\s+)?${GRANT_SQL_NAME}`, "gi"))) {
+    const sequence = publicName(m[2]);
+    if (!m[1] && sequence !== null) out.add(`sequence:${sequence}`);
+  }
+  for (const m of code.matchAll(new RegExp(String.raw`\bCREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+${GRANT_SQL_NAME}\s*\(`, "gi"))) {
+    const fn = publicName(m[1]);
+    const args = parenBody(code, m.index + m[0].length - 1);
+    if (fn === null || args === null) continue;
+    const types = topLevelCommas(args).map(declaredArgType).filter((t): t is string => t !== null);
+    out.add(`function:${fn}(${types.join(",")})`);
+  }
+  return out;
+}
+/** A row's object as sqlCreates keys it; null for a function spelled in a way not read here. */
+function grantedObjectKey(o: GrantedObject): string | null {
+  if (o.kind !== "function") return `${o.kind}:${o.name.toLowerCase()}`;
+  const key = functionKeyOf(o.name);
+  return key === null ? null : `function:${key}`;
+}
+/** A SQL file as check 69 reads it, once: its path, its migration number ("" off db/migrations), its code with comments
+ * cut, and what that code creates. */
+type ReadSql = { file: string; num: string; code: string; creates: ReadonlySet<string> };
+function readSql(file: string, text: string, num = ""): ReadSql {
+  const code = stripSqlComments(text);
+  return { file, num, code, creates: sqlCreates(code) };
+}
+/** Whether SQL code (comments cut) names `name` (a bare identifier, any case): in its code or its literals. */
+function sqlNames(code: string, name: string): boolean {
+  return new RegExp(`(?<![\\w$])${name.replace(/[$]/g, "\\$")}(?![\\w$])`, "i").test(code);
+}
+/**
+ * What is wrong with one row's `since`, or null. `migrations` is each migration read once, in order; `migrator` the
+ * objects db/migrate.ts creates before any migration; `dirSql` a directory's .sql files, read once each.
+ */
+function grantSinceProblem(
+  o: GrantedObject, since: string,
+  migrations: readonly ReadSql[], migrator: ReadonlySet<string>, dirSql: (dir: string) => readonly ReadSql[],
+): string | null {
+  const key = grantedObjectKey(o);
+  if (key === null) return `names the function \`${o.name}\` in a form check 69 does not read: write it as name(type, type), as GRANT takes it`;
+  const bare = o.kind === "function" ? o.name.replace(/\s*\([\s\S]*$/, "") : o.name;
+  if (/^(recipes|schemas)\/[^/]+$/.test(since)) {
+    const files = dirSql(since);
+    if (files.length === 0) return `dates it by ${since}, which holds no .sql file (tracked, or untracked and not ignored) to create it`;
+    if (!files.some((f) => f.creates.has(key))) return `dates it by ${since}, and none of its .sql files (${files.map((f) => f.file).join(", ")}) creates the ${o.kind} \`${o.name}\``;
+    return null;
+  }
+  if (!/^\d{3}$/.test(since)) return `has the since "${since}", which is neither a migration's three digits nor a recipe's or a schema's directory`;
+  const at = migrations.filter((m) => m.num === since);
+  if (at.length === 0) return `dates it by migration ${since}, and no db/migrations/${since}_*.sql is there`;
+  if (migrator.has(key)) {
+    return since === "001" ? null : `dates it by migration ${since}, but db/migrate.ts creates the ${o.kind} \`${o.name}\` before any migration runs: its since is "001"`;
+  }
+  const first = migrations.find((m) => m.creates.has(key));
+  if (!first) return `dates it by migration ${since}, and no migration creates the ${o.kind} \`${o.name}\`${o.kind === "function" ? " with those argument types" : ""}: a grant no migrated brain can hold`;
+  if (since < first.num) return `dates it by migration ${since}, before ${first.file}, the first to create the ${o.kind} \`${o.name}\`: the row would claim a grant on brains that cannot hold it. Its since is ${first.num}, or a later migration that names it`;
+  if (since === first.num) return null;
+  if (!at.some((m) => sqlNames(m.code, bare))) return `dates it by migration ${since}, later than ${first.file}, which creates the ${o.kind} \`${o.name}\`, and ${at.map((m) => m.file).join(", ")} does not name \`${bare}\` outside its comments: a later since names the migration that brought the need, which names the object. Its since is ${first.num}, or the later migration that brought the need`;
+  return null;
+}
+async function checkGrantSince() {
+  const grants = await import("../db/grants.mjs");
+  type Probe = [string, GrantedObject, string, boolean];
+  const probeMigrations = ([
+    ["001","CREATE TABLE IF NOT EXISTS public.t (id bigserial PRIMARY KEY, n int);\n-- CREATE TABLE in_comment (id int);\nCREATE TEMP TABLE scratch (id int) ON COMMIT DROP;\nCREATE TABLE s (k serial4);"],
+    ["002", "CREATE OR REPLACE FUNCTION f(p_a uuid, OUT o text, p_b timestamp with time zone DEFAULT now(), VARIADIC p_c text[] = '{}') RETURNS text LANGUAGE sql AS $$ SELECT 'x' $$;\nDO $do$ BEGIN EXECUTE 'CREATE VIEW v AS SELECT 1'; END $do$;\nCREATE FUNCTION g(p_r real, p_f float(10), p_d float, p_i int4) RETURNS void LANGUAGE sql AS $$ SELECT $$;"],
+    // 003 names u, which 004 creates: a since there is before its table, however it names it.
+    ["003", "-- t is named in this comment alone\nSELECT 1;\nGRANT SELECT ON u TO r;"],
+    ["004", "GRANT SELECT ON t TO r;\nCREATE TABLE u (seq bigint GENERATED ALWAYS AS IDENTITY UNIQUE, CONSTRAINT k CHECK (seq > 0));\nALTER TABLE t ADD COLUMN IF NOT EXISTS n2 smallserial;"],
+  ] as [string, string][]).map(([num, text]) => readSql(`${num}_probe.sql`, text, num));
+  const probes: Probe[] = [
+    ["the creating migration", { kind: "table", name: "t" }, "001", true],
+    ["an earlier migration naming it, before the one creating it", { kind: "table", name: "u" }, "003", false],
+    ["a later migration naming it", { kind: "table", name: "t" }, "004", true],
+    ["a later migration naming it in a comment alone", { kind: "table", name: "t" }, "003", false],
+    ["a migration not there", { kind: "table", name: "t" }, "005", false],
+    ["a table created in a comment alone", { kind: "table", name: "in_comment" }, "001", false],
+    ["a temporary table", { kind: "table", name: "scratch" }, "001", false],
+    ["a bigserial's sequence", { kind: "sequence", name: "t_id_seq" }, "001", true],
+    ["an identity's sequence", { kind: "sequence", name: "u_seq_seq" }, "004", true],
+    ["an added smallserial's sequence", { kind: "sequence", name: "t_n2_seq" }, "004", true],
+    ["a serial4's sequence", { kind: "sequence", name: "s_k_seq" }, "001", true],
+    ["a function's aliases read as one: real, float(10), float, int4", { kind: "function", name: "g(float4, real, double precision, integer)" }, "002", true],
+    ["float(10) is no float8", { kind: "function", name: "g(float4, float8, float8, integer)" }, "002", false],
+    ["no sequence for a plain column", { kind: "sequence", name: "t_n_seq" }, "001", false],
+    ["a function by its types, OUT left out", { kind: "function", name: "f(uuid, timestamptz, text[])" }, "002", true],
+    ["a function by other types", { kind: "function", name: "f(uuid, timestamptz)" }, "002", false],
+    ["a view in a DO block's literal", { kind: "view", name: "v" }, "002", true],
+    ["a table the migrator makes, at 001", { kind: "table", name: "ledger" }, "001", true],
+    ["a table the migrator makes, later", { kind: "table", name: "ledger" }, "002", false],
+    ["a directory creating it", { kind: "table", name: "w" }, "recipes/r", true],
+    ["a directory not creating it", { kind: "table", name: "t" }, "recipes/r", false],
+    ["a directory holding no .sql", { kind: "table", name: "w" }, "schemas/none", false],
+    ["neither shape", { kind: "table", name: "t" }, "1", false],
+  ];
+  const probeDir = (dir: string) => dir === "recipes/r" ? [readSql("recipes/r/schema.sql", "CREATE TABLE IF NOT EXISTS w (id uuid);")] : [];
+  const wrong = probes.filter(([, o, since, passes]) => (grantSinceProblem(o, since, probeMigrations, new Set(["table:ledger"]), probeDir) === null) !== passes).map(([why]) => why);
+  if (wrong.length) fail(SELF, `check 69 no longer reads these probes as written: ${JSON.stringify(wrong)} (SMD-2378)`);
+
+  // Files git tracks or would track (untracked and not ignored), as check 21 lists them; each read and scanned once.
+  const files = citationFiles();
+  const migrations = files.filter((rel) => /^db\/migrations\/\d{3}_[^/]+\.sql$/.test(rel)).sort()
+    .map((rel) => readSql(rel, readFileSync(join(ROOT, rel), "utf8"), rel.slice("db/migrations/".length, "db/migrations/".length + 3)));
+  if (migrations.length === 0) fail(SELF, "check 69 found no migration under db/migrations — the listing or its filter is broken, and every row would fail (SMD-2378)");
+  // The migrator's own tables, made before 001: a CREATE TABLE in its code, its TypeScript comments blanked.
+  const migrator = new Set([...sqlCreates(blanked(readFileSync(join(ROOT, "db/migrate.ts"), "utf8"), false))].filter((k) => k.startsWith("table:")));
+  if (!migrator.has("table:schema_migrations")) fail("db/migrate.ts", "check 69 reads no CREATE TABLE schema_migrations here, the migrator's ledger, so it cannot hold the worker group's row for it to 001: the reading or the ledger's DDL moved (SMD-2378)");
+  const byDir = new Map<string, ReadSql[]>();
+  const dirSql = (dir: string) => {
+    let read = byDir.get(dir);
+    if (read === undefined) {
+      read = files.filter((rel) => rel.startsWith(`${dir}/`) && rel.endsWith(".sql")).sort().map((rel) => readSql(rel, readFileSync(join(ROOT, rel), "utf8")));
+      byDir.set(dir, read);
+    }
+    return read;
+  };
+  for (const [group, rows] of Object.entries(grants.ROLE_GRANTS)) {
+    for (const row of rows) {
+      const o = grants.grantObjectOf(row);
+      const problem = grantSinceProblem(o, String(row.since), migrations, migrator, dirSql);
+      if (problem !== null) fail("db/grants.mjs", `ROLE_GRANTS.${group}'s row for the ${o.kind} \`${o.name}\` ${problem} (check 69, SMD-2378)`);
+    }
+  }
+}
+await checkGrantSince();
 
 // No display-time filter. One excused `_template` violations, for a placeholder
 // link that contributionDirs() has skipped since the filter was written — so
