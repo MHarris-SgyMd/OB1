@@ -57,24 +57,25 @@
 --        longer supports the text's trust (the maintainer's decision of
 --        2026-12-22), so a decider whose agent withdrew such a record, or
 --        never recorded the text, passes this word, and the operator's record
---        is what keeps outside text out; a record another key withdrew counts
---        for nothing either;
+--        is what keeps outside text out; a record another agent's key
+--        withdrew (only an operator key may) counts for nothing either;
 --      * `cited_ticket_breaks_rule`: a ticket any counted open record of the
---        text cites (a writer holding a key not revoked, whoever it is) has
---        copied text that breaks this rule itself, for the same decider: no
---        copy, or, unless the operator vouched for it, no open record by an
+--        text cites (a writer holding a key not revoked, whoever it is) fails
+--        the cited-ticket test for the same decider
+--        (ob1_agent_decider_ticket_passes, one test for this word and for
+--        the tickets the second word's closed records cite): no copy, or,
+--        unless the operator vouched for it, no open record by an
 --        operator-kind key whose agent holds a key not revoked, or one of the
 --        decider's agent's that the second word counts, read one level down:
 --        there a ticket its closed records cite counts as outside, as 176
 --        reads a ticket a cited ticket cites, so a closed record citing even a
 --        vouched ticket bars the decider through a ticket that cites its text,
---        though not as the text it approves (ob1_agent_decider_ticket_passes,
---        one test for this word and the closed records' tickets). The text trusted by its sources, each such ticket's
---        text is trusted already, as 176 reads a cited ticket's, one level
---        down: so this reads the two records alone, with no class read and no
---        recursion (review pass 2: read again for each cited ticket, the
---        class doubled the cost of an approvals listing an agent's records
---        can make slow).
+--        though not as the text it approves. The text trusted by its sources,
+--        each such ticket's text is trusted already, as 176 reads a cited
+--        ticket's, one level down: so the test reads those records alone,
+--        with no ticket classed again and no recursion (review pass 2: read
+--        again for each cited ticket, the class doubled the cost of an
+--        approvals listing an agent's records can make slow).
 --      With them `records`, the ids of the decider's agent's records the
 --      second word counts, the first 10 in the order written (176 keeps one
 --      open record per text and writer; the closed ones may be more), and
@@ -100,7 +101,8 @@
 --      breaks the rule, suspends the approval until the rule holds again.
 --      Preflight's approvals row matches each body's call to the rule
 --      exactly, so a later file that carries either body keeps that call's
---      text, or updates the row.
+--      text, or updates the row; since review pass 4 the row also fails
+--      when either of the rule's two helpers is missing.
 --
 -- WHAT IT DOES NOT DO
 --   It does not tie a source to the text it is cited for, or check that an
@@ -117,8 +119,8 @@
 --   already read, ticket_text_provenance (the claims group's SELECT),
 --   ob1_agent_keys (the server group's SELECT), ob1_agents through
 --   ob1_registry_kind (the capture group's) and a cited ticket's copy
---   through ob1_approval_copy. PUBLIC's EXECUTE on the new function, as on
---   174's and 176's.
+--   through ob1_approval_copy. PUBLIC's EXECUTE on the three new functions,
+--   as on 174's and 176's.
 --
 -- SAFETY
 --   Three new functions; two of 176's replaced, carried whole with the rule
@@ -136,8 +138,8 @@
 -- Prerequisites
 --   115 (ob1_work_claim_issue), 174 (ticket_approvals and approve_ticket's
 --   helpers), 176 (ticket_text_provenance, ob1_text_class,
---   ob1_text_writer_kind). Applied by `bun db/migrate.ts`. Re-applied: the
---   functions replaced as they were.
+--   ob1_text_source_class, ob1_text_writer_kind). Applied by
+--   `bun db/migrate.ts`. Re-applied: the functions replaced as they were.
 -- =============================================================================
 
 DO $qc$
@@ -177,11 +179,14 @@ $qc$;
 
 -- Whether a ticket a text cites passes the agent decider's rule for this
 -- decider, its copied text read: one the operator vouched for (the vouch 176
--- reads: citing nothing, by an operator-kind key holding a key not revoked)
--- passes; else it needs an open record by such a key, and none of the
--- decider's agent's that ob1_agent_decider_own_records counts, read nested (a
--- ticket its closed records cite counts as outside, as 176 reads a ticket one
--- level down). No copy, or a key 115 does not read, fails: fail closed.
+-- reads: citing nothing, by an operator-kind key whose agent holds a key not
+-- revoked) passes; else it needs an open record by such a key, and none of
+-- the decider's agent's that ob1_agent_decider_own_records counts, read
+-- nested (a ticket its closed records cite counts as outside, as 176 reads a
+-- ticket one level down). It reads no class: an open record's ticket is
+-- trusted already, the caller's text trusted by its sources; a closed
+-- record's ticket is read by this test alone (review pass 4). No copy, or a
+-- key 115 does not read, fails: fail closed.
 CREATE OR REPLACE FUNCTION ob1_agent_decider_ticket_passes(p_ticket text, p_decider uuid)
 RETURNS boolean
 LANGUAGE plpgsql
@@ -228,8 +233,8 @@ COMMENT ON FUNCTION ob1_agent_decider_ticket_passes(text, uuid) IS
 -- kind stored and the kind now, neither operator nor agent; an agent's record
 -- citing nothing; or a source outside, a ticket by the cited-ticket test
 -- itself (ob1_agent_decider_ticket_passes), read now, or, nested, every ticket
--- (one level down, as 176). A record another key withdrew, the operator's
--- withdrawal among them, is not the decider's to clear and counts for nothing.
+-- (one level down, as 176). A record another agent's key withdrew (only an
+-- operator key may) is not the decider's to clear and counts for nothing.
 CREATE OR REPLACE FUNCTION ob1_agent_decider_own_records(p_issue text, p_title_sha256 text, p_description_sha256 text, p_decider uuid, p_nested boolean)
 RETURNS TABLE (id uuid, seq bigint)
 LANGUAGE sql
@@ -255,7 +260,7 @@ COMMENT ON FUNCTION ob1_agent_decider_own_records(text, text, text, uuid, boolea
 -- as ob1_text_class read it, so the class is read once. A cited ticket is not
 -- classed again: the text trusted by its sources, each ticket a counted record
 -- cites is trusted at 176's depth already, in the read's one snapshot. In
--- approve_ticket's, the class and the rule are two statements; a cited
+-- approve_ticket, the class and the rule are two statements; a cited
 -- ticket's records changed between them are read again by the approvals' read,
 -- which reclasses, so an approval written then reads not live at once.
 CREATE OR REPLACE FUNCTION ob1_agent_decider_rule(p_issue text, p_title_sha256 text, p_description_sha256 text, p_decider uuid, p_class jsonb)

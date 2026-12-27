@@ -535,6 +535,7 @@ const FUNCTIONS = [
   "ob1_text_pins(text, text, text)",
   "ob1_text_writer_named(jsonb, text)",
   "ob1_text_writer_kind(text, text)",
+  // 185 (SMD-5605): the agent decider's rule and its two helpers.
   "ob1_agent_decider_rule(text, text, text, uuid, jsonb)",
   "ob1_agent_decider_own_records(text, text, text, uuid, boolean)",
   "ob1_agent_decider_ticket_passes(text, uuid)",

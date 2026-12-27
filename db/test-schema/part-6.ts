@@ -7592,7 +7592,7 @@ console.log("\n[168] Migration 185: the agent decider's rule (SMD-5605) — ob1_
     const approvalBy = async (issue: string, decider: { name: string }) =>
       (await db.query<{ r: { approvals: Approval[] } }>(`SELECT ticket_approvals($1) AS r`, [issue])).rows[0].r.approvals.find((a) => a.decider.name === decider.name)!;
 
-    // The shape: the rule commented naming 185, and 176's two carried naming it.
+    // The shape: the rule and its two helpers commented naming 185, and 176's two carried naming it.
     const named = (await db.query<{ n: string }>(`SELECT p.proname AS n FROM pg_proc p JOIN pg_namespace s ON s.oid = p.pronamespace
        WHERE s.nspname = 'public' AND obj_description(p.oid, 'pg_proc') ILIKE '%185 / SMD-5605%' ORDER BY 1`)).rows.map((r) => r.n);
     assert(J(named) === J(["approve_ticket", "ob1_agent_decider_own_records", "ob1_agent_decider_rule", "ob1_agent_decider_ticket_passes", "ob1_approval_read"]),
@@ -7796,7 +7796,7 @@ console.log("\n[168] Migration 185: the agent decider's rule (SMD-5605) — ob1_
         && J(three44.not_live) === J(["not_a_decider", "no_operator_record", "decider_recorded_text"]),
       `the read gives two of the rule's words at once, after 174's not_a_decider (${J(two44.not_live)}, ${J(three44.not_live)})`);
 
-    // The cited tickets are read from open records alone: a record citing a breaking ticket, withdrawn, cites nothing.
+    // The third word reads open records alone: a worker's record citing a breaking ticket, withdrawn, cites nothing.
     await ticket("SMD-9345", "A withdrawn record cited a worker-trusted ticket");
     await record(OP2, "SMD-9345", [{ kind: "thought", ref: opThought }]);
     const w45 = await record(WORKER, "SMD-9345", [{ kind: "ticket", ref: "SMD-9313" }]);
@@ -7826,8 +7826,8 @@ console.log("\n[168] Migration 185: the agent decider's rule (SMD-5605) — ob1_
       `one agent approval read: its text classed once and the rule read once (${J(calls)})`);
 
     // Review pass 3 (the maintainer's decision of 2026-12-23): a record the decider's agent wrote citing a source outside
-    // and closed itself, withdrawn or replaced, still bars it; one the operator withdrew, or one of trusted sources it
-    // withdrew, does not. The same for a ticket the text's records cite.
+    // and closed itself, withdrawn or replaced, still bars it; one the operator withdrew does not (nor one of trusted
+    // sources it withdrew: the read's rows above). The same for a ticket the text's records cite.
     const URL = [{ kind: "url", ref: "https://example.com/outside-words" }];
     for (const [k, title] of [["SMD-9351", "The decider withdrew its own outside record"], ["SMD-9352", "The decider replaced its outside record"],
       ["SMD-9353", "The operator withdrew the decider's outside record"], ["SMD-9354", "Cited: the decider withdrew its outside record"],

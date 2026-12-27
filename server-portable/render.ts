@@ -5300,7 +5300,9 @@ const approvalRefusal = (r: Refusal) =>
          r.rules.includes("cited_ticket_breaks_rule") ? `a ticket it cites breaks the rule (${r.tickets.slice(0, 10).map((k) => oneLine(snipText(k, 40))).join(", ")})` : ""].filter(Boolean).join(", and ")
       + ". Unless the operator vouched for it, an agent decider approves only text an operator key recorded with its sources, none of it recorded by its own agent, and citing no ticket whose text breaks either (SMD-5605). "
       // What the operator can do: a record of the sources mends no_operator_record alone; a vouch or the operator's own
-      // approval mends any word (review pass 1: a record asked for where the operator's stood already changed nothing).
+      // approval mends any word (review pass 1: a record asked for where the operator's stood already changed nothing);
+      // cited_ticket_breaks_rule without the other two is mended too by a vouch for each ticket named, or a record of
+      // its sources where none stands and the decider's agent has none (review passes 2 and 4).
       + (r.rules.length === 1 && r.rules[0] === "no_operator_record"
         ? "Ask the operator to record the text's sources (record_ticket_text by an operator key), to vouch for it, or to approve the ticket."
         : r.rules.includes("cited_ticket_breaks_rule") && !r.rules.includes("decider_recorded_text")

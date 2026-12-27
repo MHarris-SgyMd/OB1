@@ -16448,8 +16448,8 @@ console.log("\n[46] Ticket approvals in the core and the words (SMD-5000 PR 1b, 
     `176's UNTRUSTED_TEXT is REFUSED_UNTRUSTED_TEXT 403 with the class, why, the outside records and sources and the unchecked ones; its words quote each of the first three outside entries and send the decider to the operator; over MCP the value keeps a ref of a shape 176 checks and a writer's key name, and nulls any other ref and the reason; one without its facts a fault; an approval carries the class as provenance (null with none); the read's untrusted_text, text_class and text_unchecked read, a class not 176's a fault (${ut?.code}, ${REFUSAL_STATUS.REFUSED_UNTRUSTED_TEXT}, ${untrustedText.slice(0, 80)})`);
 
   // 185 (SMD-5605): an agent decider's approval of text trusted by its sources that breaks the rule is
-  // REFUSED_AGENT_DECIDER_RULE 403, with the rule's words, the decider's agent's record and the cited tickets that break
-  // it; each fact required (review pass 1); the words by rule, ids and keys quoted; the read's three words read.
+  // REFUSED_AGENT_DECIDER_RULE 403, with the rule's words, the decider's agent's records and the cited tickets that
+  // break it; each fact required (review pass 1); the words by rule, ids and keys quoted; the read's three words read.
   const trustedJ = { ...classJ, class: "trusted", why: "every source trusted", outside: [], unchecked: [] };
   const ruled = (over: Record<string, unknown>, ticket = "SMD-7") => caught(approveTicket(core(refused("AGENT_DECIDER_RULE", { provenance: trustedJ, copy: copyJ, ...over })) as never, P, { ticket } as never));
   const [noOpRec, ownRec, citedRec, allRec] = await Promise.all([

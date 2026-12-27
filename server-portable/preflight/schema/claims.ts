@@ -515,7 +515,8 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "SIG_SQL" |
    * puts back a body that holds an agent decider to no operator record, every function still present (review pass 1).
    * Each body is matched on its own call, exactly, with no LIKE wildcard: a body that names the rule in a comment, or
    * calls it and drops the answer, is not 185's (review pass 2). So a later migration that carries either body keeps
-   * that call's text, or updates the two strings here (review pass 3).
+   * that call's text, or updates the two strings here (review pass 3). The rule's two helpers must stand beside it, or
+   * an agent decider's approval or read of text trusted by its sources raises (review pass 4).
    */
   {
     const APPROVAL_FNS = ["approve_ticket(text,text,text,text,text,jsonb)", "withdraw_ticket_approval(text,jsonb)", "ticket_approvals(text,bigint)"];
@@ -553,7 +554,8 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "SIG_SQL" |
             ? "Apply db/migrations/174_ticket_approvals.sql, then 176_ticket_text_provenance.sql (176 the last definer of approve_ticket and ob1_approval_read)."
             : "Apply db/migrations/174_ticket_approvals.sql."));
     } else if (ap.has_rule && ap.helpers_missing.length) {
-      // The rule calls its two helpers: without them every agent decider's approval and read raises (review pass 4).
+      // The rule calls its two helpers: without them an agent decider's approval or read of text trusted by its sources
+      // raises (review pass 4).
       add("approvals", "fail", `migration 185's ${ap.helpers_missing.join(" and ")} missing beside its ob1_agent_decider_rule, which calls them: every approval and read of an agent decider's fails`,
           ledgerRemedy("185", "Apply db/migrations/185_agent_decider_rule.sql."));
     } else if (ap.has_rule && ap.unruled.length) {

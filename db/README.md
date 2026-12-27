@@ -3470,27 +3470,29 @@ it, or replaced it with its own; `ob1_agent_decider_own_records`), with those
 records' ids; and `cited_ticket_breaks_rule` when a ticket any counted record
 of the text cites has copied text that breaks the rule itself for the same
 decider (no copy; or, not vouched for by the operator, no open operator-kind
-record or one by the decider's agent), with the tickets' keys. The text
-trusted by its sources, each such ticket is trusted already, so the rule
-reads those two records alone, with no class read and no recursion. None applies to a text the operator
-vouched for, whose vouch stands whatever another record says, nor to one not
-trusted, which `untrusted_text` already covers. A record of trusted sources
-the decider's agent withdrew counts for nothing, nor one another key withdrew:
-the operator's record is what keeps outside text out. 185
-carries 176's `approve_ticket` and `ob1_approval_read` whole with the rule
-added, for a decider not of operator kind alone: such a decider's approval of
-text trusted by its sources that breaks the rule is refused
-`AGENT_DECIDER_RULE`, with the words as `rules`, its agent's record, the cited
-tickets and the class, asked after `UNTRUSTED_TEXT`; and its approval is not
-live, the words in `not_live`, while the rule does not hold, so an operator's
-record withdrawn, a record by the decider's agent made after the approval, or
-a cited ticket's text that stops passing suspends it. An operator's approval
-reads no provenance, as before. A rule that an operator wrote a cited source
-would close nothing, an operator-trust thought being an operator key's by
-definition. Once 185 is applied, an open agent approval of text trusted by its
-sources reads not live unless the rule holds for it. Three new functions: the rule, that helper and the cited-ticket test they share. Needs 115, 174 and 176;
-no grant is new; a re-apply is a no-op. test-schema [168], test-upgrade
-[20di].
+record, or one by the decider's agent that the second word counts), with the
+tickets' keys. Since the text is trusted by its sources, each such ticket is
+trusted already, so the rule reads only the ticket's records of two kinds, the
+operator's and the decider's agent's, with no class read and no recursion.
+None applies to a text the operator vouched for, whose vouch stands whatever
+another record says, nor to one not trusted, which `untrusted_text` already
+covers. A record of trusted sources the decider's agent withdrew counts for
+nothing, nor one another key withdrew: the operator's record is what keeps
+outside text out. 185 carries 176's `approve_ticket` and `ob1_approval_read`
+whole with the rule added, only for a decider not of operator kind: such a
+decider's approval of text trusted by its sources that breaks the rule is
+refused `AGENT_DECIDER_RULE`, with the words as `rules`, its agent's records,
+the cited tickets and the class, asked after `UNTRUSTED_TEXT`; and its
+approval is not live, the words in `not_live`, while the rule does not hold,
+so an operator's record withdrawn, a record by the decider's agent made after
+the approval, or a cited ticket's text that stops passing suspends it. An
+operator's approval reads no provenance, as before. A rule that an operator
+wrote a cited source would close nothing, an operator-trust thought being an
+operator key's by definition. Once 185 is applied, an open agent approval of
+text trusted by its sources reads not live unless the rule holds for it. Three
+new functions: the rule, the own-records helper and the cited-ticket test both
+call. Needs 115, 174 and 176; no grant is new; a re-apply is a no-op.
+test-schema [168], test-upgrade [20di].
 
 Migration 157 has the agenda name a blocked item at or above its first row's
 level (SMD-4594's second PR). A blocks link takes the blocked item off the
