@@ -500,11 +500,11 @@ const ROUTE_JS = [
 /**
  * What the probe's container runs: it looks HOST up, opens one TCP connection to it at PORT, and prints one word
  * for how that went. `connected` is a connection made; `timeout` is REACH_WAIT_MS with nothing, which is what a
- * network that forwards nothing gives. bun 1.4.3 gives nearly every connection that fails at once the code of a
- * refusal, one with no route among them (measured in a container with no network; its source has nine other
- * codes, none of them a route's). So at a refusal it reads its own route table: `noroute` where the table was
- * read and holds no route to the address, `refused` otherwise, which is then a refusal or another failure that
- * came at once, and no silence either way. A name that could not be looked up, or took REACH_WAIT_MS, is
+ * network that forwards nothing gives. A connection that failed another way is `error:CODE`, the kernel's
+ * own from bun 1.5 (SMD-5689: ENETUNREACH in a container with no network, EHOSTUNREACH for a host that is off).
+ * bun 1.4.3 gave nearly every such failure the code of a refusal, one with no route among them, so at a refusal
+ * it reads its own route table: `noroute` where the table was read and holds no route to the address, `refused`
+ * otherwise. Whether that reading can go is SMD-4834's. A name that could not be looked up, or took REACH_WAIT_MS, is
  * `lookup:CODE`: no word on the network, and kept apart from the connection's own wait. A third word, where
  * given, is a file to read in place of /proc/net/route: the self-check's. The program holds no quote of the
  * single kind and no dollar sign: it travels as one single-quoted word of the script the machine runs.
@@ -609,8 +609,10 @@ function probe(opts: Opts, say: (line: string) => void): number {
       if (word === "connected") say(`${on}: a container on it reaches ${to} (connected)`);
       // No silence, which is what a network that forwards nothing gives: a refusal, or another failure that came at once.
       else if (word === "refused") say(`${on}: a container on it is refused at ${to} at once, where a network that forwards nothing gives no answer at all`);
-      // The three codes are of no answer and of no way there. bun 1.4.3 prints none of them, a refusal in their place: they are read for a bun that does.
-      else if (word === "timeout" || /^error:(EHOSTUNREACH|ETIMEDOUT|ENETDOWN)$/.test(word)) { fails++; say(`${on}: a container on it does not reach ${to} (${word === "timeout" ? `no answer in ${REACH_WAIT_MS / 1000} s` : word.slice(6)})`); }
+      // A host that is off, or a reject on the way: something said so, about 3 s on for a neighbour that answers no ARP, which is no silence either. bun 1.4.3 called it a refusal (SMD-5689, review pass 1).
+      else if (word === "error:EHOSTUNREACH") say(`${on}: a container on it is told ${to} can't be reached (EHOSTUNREACH), where a network that forwards nothing gives no answer at all`);
+      // Of no answer, and of an interface that is down. bun 1.4.3 printed neither.
+      else if (word === "timeout" || /^error:(ETIMEDOUT|ENETDOWN)$/.test(word)) { fails++; say(`${on}: a container on it does not reach ${to} (${word === "timeout" ? `no answer in ${REACH_WAIT_MS / 1000} s` : word.slice(6)})`); }
       // No route in the container is no fault of forwarding, and a sound network may have none: one made with no default route, or with IPv6 alone.
       else if (word === "noroute" || word === "error:ENETUNREACH") not(`${on}: the container has no route to ${to}, so this network was not probed (one with no default route of its own reaches the host by another)`);
       else if (word.startsWith("lookup:")) not(`${on}: the container could not look ${reach.host} up (${plain(word.slice(7))})${word === "lookup:timeout" ? "; where the lookup itself must cross this network, a network that forwards nothing gives that too" : ""}`);
@@ -1335,7 +1337,11 @@ function selfCheck(): number {
     reach("p_edge", "refused");
     r = go(...probing);
     ok(r.code === 0 && r.out.includes(`p_edge: a container on it is refused at ${TO} at once, where a network that forwards nothing gives no answer at all`), "a connection refused at once is no silence, which is what the fault gives: it passes, said as what it was");
-    for (const [word, says] of [["timeout", "no answer in 5 s"], ["error:EHOSTUNREACH", "EHOSTUNREACH"], ["error:ETIMEDOUT", "ETIMEDOUT"], ["error:ENETDOWN", "ENETDOWN"]]) {
+    machine(P, {}, UP_P);
+    reach("p_edge", "error:EHOSTUNREACH");
+    r = go(...probing);
+    ok(r.code === 0 && r.out.includes(`p_edge: a container on it is told ${TO} can't be reached (EHOSTUNREACH), where a network that forwards nothing gives no answer at all`) && !r.out.includes("does not reach"), "…and so is a host that is off, which the kernel says and bun 1.4.3 called a refusal: a provider that is down fails no probe (SMD-5689)");
+    for (const [word, says] of [["timeout", "no answer in 5 s"], ["error:ETIMEDOUT", "ETIMEDOUT"], ["error:ENETDOWN", "ENETDOWN"]]) {
       machine(P, {}, UP_P);
       reach("p_edge", word);
       r = go(...probing);

@@ -2055,12 +2055,13 @@ bun scripts/podman-forwarding.ts probe --project open-brain \
   network of the project, from an image the machine already holds (the
   stack's own server image, which has `bun`), opens one connection to
   HOST:PORT. A connection that opens reaches. One refused at once passes
-  too, so a provider that is down fails no probe: a network that forwards
-  nothing gives no answer at all, not a refusal. Five seconds with no
-  answer says the network does not reach. bun 1.4.3 gives a connection with
-  no route the code of a refusal, so at a refusal the container reads its
-  own route table: where that holds no route to the address the network was
-  not probed, since a sound network can be made with no default route. A
+  too, and so does one told that the host can't be reached, so a provider
+  that is down, or its machine off, fails no probe: a network that forwards
+  nothing gives no answer at all. Five seconds with no answer says the
+  network does not reach. Where the container has no route to the address
+  the network was not probed, since a sound network can be made with no
+  default route: bun 1.5 gives that its own code, and bun 1.4.3 a refusal's,
+  so at a refusal the container reads its own route table too. A
   name the container could not look up says nothing of the network either:
   that probe was not made. HOST is one outside the container: `localhost`
   and the 127 addresses are refused. With

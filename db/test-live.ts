@@ -40725,14 +40725,20 @@ if (want("51")) {
       // On Bun 1.4.3 a search of the whole misses the key in each text checked by `spent4714`, so it is the windows' to
       // find; 1.5.0 has no budget 48 MB spends (SMD-5689) and finds it in the whole. `budget4714` says which this Bun is,
       // and on every Bun the windows are held by `capped4714`, a rule that finds nothing in a text longer than a window's
-      // read, as one whose budget is spent does (the hook's suite reads them so too).
+      // read, as one whose budget is spent does (the hook's suite reads them so too), and `spending4714` reads a whole text's
+      // tier with the credential rule so, by its `exec`: a rule tested without searchFrom passed on 1.5.0 (review pass 1).
       const rule4714 = brain4714.SECRET_SHAPES.find(([name]) => name === "credential assignment")![1];
       const spent4714 = (t: string) => new RegExp(rule4714.source, `${rule4714.flags}g`).exec(t) === null;
       const budget4714 = spent4714(`OB1_API_KEY=${Array.from({ length: 4000 }, (_, i) => "abcdefghijklmnopqrstuvwxyz"[i % 26]).join(".")}\n`.repeat(250) + "SVC_TOKEN=Ab3dE5fG7hI9jK1lM3nO\n");
       const capped4714 = (g: RegExp) => ({ get lastIndex() { return g.lastIndex; }, set lastIndex(v: number) { g.lastIndex = v; }, exec: (t: string) => (t.length > brain4714.SEARCH_LEAD + brain4714.SEARCH_WINDOW + brain4714.SEARCH_TAIL ? null : g.exec(t)) }) as RegExp;
+      const spending4714 = <T>(run: () => T): T => {
+        const exec = RegExp.prototype.exec, most = brain4714.SEARCH_LEAD + brain4714.SEARCH_WINDOW + brain4714.SEARCH_TAIL;
+        RegExp.prototype.exec = function (this: RegExp, t: string) { return this.source === rule4714.source && !this.sticky && t.length > most ? null : exec.call(this, t); };
+        try { return run(); } finally { RegExp.prototype.exec = exec; }
+      };
       const after4714 = ["api_key=", "\"api_key\"=", "\"api_key\": ", "auth-token: ", "bearer=", "secret=", "x-brain-key: ", "MCP_ACCESS_KEY=", "OB1_A_B_KEY="]
         .map((name) => `${name}a.b.c.d.e.f.g.h\n`).concat(`secret=${"a.".repeat(5000)}a\n`, `OB1_API_KEY=${"abcdefghijklmnopqrstuvwxyz".repeat(3).split("").join(".")}\n`).map((unit) => {
-          const t = unit.repeat(Math.ceil(3e6 / unit.length)) + "SVC_TOKEN=Ab3dE5fG7hI9jK1lM3nO\n", r = sensitivityOf(t);
+          const t = unit.repeat(Math.ceil(3e6 / unit.length)) + "SVC_TOKEN=Ab3dE5fG7hI9jK1lM3nO\n", r = spending4714(() => sensitivityOf(t));
           return { unit: unit.slice(0, 16), ok: spent4714(t) === budget4714 && r.tier === "restricted" && r.labels.join() === "credential assignment" };
         });
       // The copy reads as the hook's does: the same window, and the same match at each of its edges, through four small

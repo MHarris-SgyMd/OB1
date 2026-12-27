@@ -16639,7 +16639,7 @@ async function checkRunnerImage() {
     const graph = await bundleGraph(linked, ["a/e.ts"]);
     const got = Array.isArray(graph) ? graph : [...graph].map(([file, imports]) => `${file}: ${imports.map((i) => (i.path === null ? `${i.said}!` : `${i.said}=${i.path}`)).join(" ")}`).sort();
     const want = ["a/dev-bun-is.ts: ", "a/dev-bun.ts: ", "a/dev-is.ts: ", "a/dev.ts: ", "a/dyn.ts: ", "a/e.ts: ./unused.ts! ./as-type.ts! ../b/used.ts=b/used.ts ./side.ts=a/side.ts ./re.ts=a/re.ts left-pad! node:fs! ./dyn.ts=a/dyn.ts ./tried.ts! ./dev.ts=a/dev.ts ./dev-is.ts=a/dev-is.ts ./no-browser.ts=a/no-browser.ts ./dev-bun.ts=a/dev-bun.ts ./dev-bun-is.ts=a/dev-bun-is.ts ./side.ts=a/side.ts bun:wrap!", "a/no-browser.ts: ", "a/re.ts: ", "a/side.ts: ", "b/used.ts: "];
-    if (JSON.stringify(got) !== JSON.stringify(want)) fail(SELF, `check 63's bundler no longer reads its probe tree as measured on Bun 1.4.3 — ten files, each from the root though the root is given by a link to it; an unused import, one only a type uses and one in a try left external; an import written with \`type\` not listed; a/dev.ts, a/dev-is.ts, a/dev-bun.ts and a/dev-bun-is.ts whatever NODE_ENV and BUN_ENV this ran with, and a/no-browser.ts for Bun's target (read ${JSON.stringify(got)}) (SMD-5062)`);
+    if (JSON.stringify(got) !== JSON.stringify(want)) fail(SELF, `check 63's bundler no longer reads its probe tree as measured on Bun 1.4.3 and 1.5.0 — ten files, each from the root though the root is given by a link to it; an unused import, one only a type uses and one in a try left external; an import written with \`type\` not listed; a/dev.ts, a/dev-is.ts, a/dev-bun.ts and a/dev-bun-is.ts whatever NODE_ENV and BUN_ENV this ran with, and a/no-browser.ts for Bun's target (read ${JSON.stringify(got)}) (SMD-5062)`);
     // A package.json that says its files have no effects, which the image has not: the bundler lists the entry alone, and each file under it only once given back.
     mkdirSync(join(dir, "p"));
     writeFileSync(join(dir, "p/package.json"), '{ "name": "p", "type": "module", "sideEffects": false }\n');
@@ -16654,7 +16654,7 @@ async function checkRunnerImage() {
     const nowhere = await bundleGraph(linked, ["nowhere/x.ts"]);
     if (!Array.isArray(nowhere) || nowhere.length !== 1 || !nowhere[0].includes("nowhere") || nowhere[0].includes(dir)) fail(SELF, `check 63's bundler no longer gives its words, without the checkout's own path, for entries whose one folder is not there, which it throws for (said ${JSON.stringify(nowhere)}) (SMD-5062)`);
     const none = await bundleGraph(linked, ["a/none.ts"]);
-    if (JSON.stringify(none) !== JSON.stringify(['Could not find the entry point "a/none.ts"'])) fail(SELF, `check 63's bundler no longer names an entry that is not there by its path from the root (said ${JSON.stringify(none)}) (SMD-5062)`);
+    if (JSON.stringify(none) !== JSON.stringify(['Could not find the entry point "a/none.ts"'])) fail(SELF, `check 63's bundler no longer names an entry that is not there by its path from the root, in the words of Bun 1.5 (this is ${Bun.version}; said ${JSON.stringify(none)}) (SMD-5062)`);
   } finally {
     rmSync(linked, { force: true });
     rmSync(dir, { recursive: true, force: true });

@@ -2261,10 +2261,12 @@ console.log("\n[20] A running store's reads of a set-returning function survive 
   // One connection, so each read's second call meets the plan its first prepared. Each function is widened as a
   // migration would (110 added page_key and remaining): the real one renamed aside, one under its name and arguments
   // returning its columns and one more. A raw connection that prepared `SELECT *` first is the control: it fails 0A000,
-  // so the widening is the kind that breaks a running server's `*` (a tagged template, which Bun prepares). It is read in
-  // a transaction, where every Bun fails it: outside one, Bun 1.5 prepares the statement again by itself (SMD-5689), so
-  // there the store's own reads would answer with a `*` too, and it is 1.4 that they are held against.
+  // so the widening is the kind that breaks a running server's `*` (a tagged template, which Bun prepares). Both it and
+  // the store's own read are read in a transaction, where every Bun fails a `*`: outside one, Bun 1.5 prepares the
+  // statement again by itself, so there a store's read gone back to `*` answered (SMD-5689, review pass 1). The store's
+  // one connection is put in it by hand, as its reads open none.
   const one = new SqlStore(URL_, { max: 1 });
+  const own = (one as unknown as { sql: SQL }).sql;
   const raw = new SQL({ url: URL_, max: 1 });
   const admin = new SQL({ url: URL_, max: 1 });
   const older = await store.captureThought({ content: "smd-3302 the older side", payload: { metadata: {} }, embedding: unit(20) });
@@ -2297,9 +2299,12 @@ console.log("\n[20] A running store's reads of a set-returning function survive 
       END $$`);
       let after = -1, err = "", control = "";
       try {
+        await own.unsafe("BEGIN");
         after = await read();
       } catch (e) {
         err = (e as Error).message;
+      } finally {
+        await own.unsafe("ROLLBACK");
       }
       try { await raw.begin((tx) => star(tx as unknown as typeof raw)); } catch (e) { control = String((e as { errno?: unknown }).errno); }
       await admin.unsafe(`DROP FUNCTION ${sig}; ALTER FUNCTION ${sig.replace(`${name}(`, `${name}_smd3302(`)} RENAME TO ${name}`);
