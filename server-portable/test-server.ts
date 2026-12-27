@@ -16410,6 +16410,29 @@ console.log("\n[46] Ticket approvals in the core and the words (SMD-5000 PR 1b, 
   assert(/approve_ticket answered an outcome this server does not read/.test(unread) && !cursorWithTicket.ok && cursorWithTicket.refusal.code === "REFUSED_APPROVAL_INPUT"
       && (cursorWithTicket.refusal as { problem?: string }).problem === "cursor" && asked.length === beforeRead,
     `a TEXT_DIFFERS without its facts is a fault, never a refusal missing them; a cursor with a ticket is refused before the store (${unread})`);
+  // SMD-5658: include_text names one ticket, refused before the store without one; with one, the store is asked for the
+  // text, and only then. The reader holds the copy's text to the copy's hashes: a text another hash is of is a fault,
+  // never shown; a null description hashes as the empty string; a copy problem carries no text.
+  const textNoTicket = await ticketApprovals(core({}) as never, P, { include_text: true } as never);
+  const textAsked = asked.length;
+  await ticketApprovals(core({ ticket: "SMD-7", copy: { problem: "none", problemCode: "no_copy" }, approvals: [], historyTruncated: false, closedMore: 0 }) as never, P, { ticket: "SMD-7", include_text: true } as never);
+  await ticketApprovals(core({ ticket: "SMD-7", copy: { problem: "none", problemCode: "no_copy" }, approvals: [], historyTruncated: false, closedMore: 0 }) as never, P, { ticket: "SMD-7" } as never);
+  const sha = (s: string) => new Bun.CryptoHasher("sha256").update(s).digest("hex");
+  const copyTextJ = (title: string, description: string | null) => ({ title_sha256: sha(title), description_sha256: sha(description ?? ""), copied_at: "2026-12-23T10:00:00.000Z", linear_updated_at: "2026-12-23T09:59:00.000Z" });
+  const readJ = (copy: unknown, copyText: unknown) => ({ issue: "SMD-1", copy, copy_text: copyText, approvals: [], history_truncated: false, closed_more: 0 });
+  const withText = normaliseApprovalsRead(readJ(copyTextJ("Café ✓", "## Body\n"), { title: "Café ✓", description: "## Body\n" }), "t", true) as { copy: Record<string, unknown> };
+  const nullDesc = normaliseApprovalsRead(readJ(copyTextJ("A title", null), { title: "A title", description: null }), "t", true) as { copy: Record<string, unknown> };
+  const notAsked = normaliseApprovalsRead(readJ(copyTextJ("A title", null), { title: "A title", description: null }), "t") as { copy: Record<string, unknown> };
+  const problemText = normaliseApprovalsRead(readJ({ problem: "none", problem_code: "no_copy" }, null), "t", true) as { copy: Record<string, unknown> };
+  assert(!textNoTicket.ok && textNoTicket.refusal.code === "REFUSED_APPROVAL_INPUT" && (textNoTicket.refusal as { problem?: string }).problem === "include_text" && textAsked === beforeRead
+      && (asked[textAsked] as { includeText?: boolean }).includeText === true && (asked[textAsked + 1] as { includeText?: boolean }).includeText === false
+      && withText.copy.title === "Café ✓" && withText.copy.description === "## Body\n" && nullDesc.copy.description === null && nullDesc.copy.title === "A title"
+      && !("title" in notAsked.copy) && !("title" in problemText.copy)
+      && /a copy's text that is not the text its hashes are of/.test(throws(() => normaliseApprovalsRead(readJ(copyTextJ("A title", "body"), { title: "A title", description: "another body" }), "t", true)))
+      && /a copy's text that is not the text its hashes are of/.test(throws(() => normaliseApprovalsRead(readJ(copyTextJ("A title", ""), { title: "A title!", description: null }), "t", true)))
+      && /a copy's text this server cannot read/.test(throws(() => normaliseApprovalsRead(readJ(copyTextJ("A title", null), null), "t", true)))
+      && /a copy's text this server cannot read/.test(throws(() => normaliseApprovalsRead(readJ(copyTextJ("A title", null), { title: "A title", description: 3 }), "t", true))),
+    `include_text without a ticket is refused before the store; with one the store is asked for the text, and not otherwise; the copy's text read beside the hashes (UTF-8, a null description as ""), absent when not asked or no copy; a text another hash is of, none where a copy is, or a description neither text nor null, a fault (${JSON.stringify([withText.copy.title, nullDesc.copy.description])})`);
 
   // 176 (SMD-5001): an agent decider's approval of text not trusted is REFUSED_UNTRUSTED_TEXT 403, carrying the class;
   // an approval carries the text's class as provenance; the read's untrusted_text, text_class and text_unchecked read.
@@ -16440,12 +16463,74 @@ console.log("\n[46] Ticket approvals in the core and the words (SMD-5000 PR 1b, 
       && read.textClass === null && read.textUnchecked === null && /text_class/.test(badClass)
       && untrustedText.startsWith("Refused: SMD-7's text is outside, and only an operator key approves text that is not trusted. What is outside: ")
       && untrustedText.includes(JSON.stringify(`${INJECTED}: a source of kind comment counts as outside`)) && untrustedText.includes(JSON.stringify("https://x: a source of kind url counts as outside"))
-      && !untrustedText.includes("more, each with its record id") && untrustedText.endsWith("Ask the operator to approve the ticket, or to vouch for its text (record_ticket_text citing no source, by an operator key).")
+      && !untrustedText.includes("more, each with its record id") && untrustedText.endsWith("Ask the operator to approve the ticket, or to vouch for its text (record_ticket_text citing no source, by an operator key). A record of it by your own agent never lets you approve it (SMD-5605).")
       && !/record it with its sources/.test(untrustedText)
       && sc.unchecked?.[0]?.ref === "12" && sc.unchecked[1]?.ref === "605899f11" && sc.outside?.[0]?.record === REC && sc.outside[0].writer === "claude-code@laptop"
       && sc.outside[0].ref === null && sc.outside[1]?.ref === null && sc.why === null
-      && /No record of where its text came from counts/.test(unknownWords) && unknownWords.endsWith("Ask the operator to approve the ticket, or to vouch for its text (record_ticket_text citing no source, by an operator key)."),
+      && /No record of where its text came from counts/.test(unknownWords) && unknownWords.endsWith("Ask the operator to approve the ticket, or to vouch for its text (record_ticket_text citing no source, by an operator key). A record of it by your own agent never lets you approve it (SMD-5605)."),
     `176's UNTRUSTED_TEXT is REFUSED_UNTRUSTED_TEXT 403 with the class, why, the outside records and sources and the unchecked ones; its words quote each of the first three outside entries and send the decider to the operator; over MCP the value keeps a ref of a shape 176 checks and a writer's key name, and nulls any other ref and the reason; one without its facts a fault; an approval carries the class as provenance (null with none); the read's untrusted_text, text_class and text_unchecked read, a class not 176's a fault (${ut?.code}, ${REFUSAL_STATUS.REFUSED_UNTRUSTED_TEXT}, ${untrustedText.slice(0, 80)})`);
+
+  // 185 (SMD-5605): an agent decider's approval of text trusted by its sources that breaks the rule is
+  // REFUSED_AGENT_DECIDER_RULE 403, with the rule's words, the decider's agent's records and the cited tickets that
+  // break it; each fact required (review pass 1); the words by rule, ids and keys quoted; the read's three words read.
+  const trustedJ = { ...classJ, class: "trusted", why: "every source trusted", outside: [], unchecked: [] };
+  const ruled = (over: Record<string, unknown>, ticket = "SMD-7") => caught(approveTicket(core(refused("AGENT_DECIDER_RULE", { provenance: trustedJ, copy: copyJ, ...over })) as never, P, { ticket } as never));
+  const [noOpRec, ownRec, citedRec, allRec] = await Promise.all([
+    ruled({ rules: ["no_operator_record"], records: [], tickets: [] }, "smd-7"),
+    ruled({ rules: ["no_operator_record", "decider_recorded_text"], records: [REC], tickets: [] }),
+    ruled({ rules: ["cited_ticket_breaks_rule"], records: [], tickets: ["SMD-8", "SMD-9"] }),
+    ruled({ rules: ["no_operator_record", "decider_recorded_text", "cited_ticket_breaks_rule"], records: [REC], tickets: ["SMD-8"] }),
+  ]);
+  const fault = (over: Record<string, unknown>) => approveTicket(core(refused("AGENT_DECIDER_RULE", { provenance: trustedJ, ...over })) as never, P, { ticket: "SMD-7" } as never).then(() => "", (e: Error) => e.message);
+  // An answer missing any fact, or with no word, is a fault, never a refusal missing it.
+  const faults = await Promise.all([fault({}), fault({ rules: ["no_operator_record"], records: null, tickets: [] }), fault({ records: [], tickets: [] }),
+    fault({ rules: [], records: [], tickets: [] }), fault({ rules: ["no_operator_record"], records: [] }),
+    // A word whose list is empty, or a list with no word (review pass 3).
+    fault({ rules: ["decider_recorded_text"], records: [], tickets: [] }), fault({ rules: ["cited_ticket_breaks_rule"], records: [], tickets: [] }),
+    fault({ rules: ["no_operator_record"], records: [REC], tickets: [] }), fault({ rules: ["no_operator_record"], records: [], tickets: ["SMD-8"] })]);
+  const badRule = await fault({ rules: ["probably"], records: [], tickets: [] });
+  // A not-live word that is no rule word (review pass 2: RULES built from NOT_LIVE_REASONS passed it).
+  const notARule = await fault({ rules: ["untrusted_text"], records: [], tickets: [] });
+  const badTickets = await fault({ rules: ["cited_ticket_breaks_rule"], records: [], tickets: [8] });
+  const readRule = normaliseApproval({ ...approvalJ(), live: false, not_live: ["no_operator_record", "decider_recorded_text", "cited_ticket_breaks_rule"], matches_copy: true, text_class: "trusted", text_unchecked: [] }, "t");
+  type RuleRefusal = { code: string; ticket?: string; rules?: string[]; recordIds?: string[]; tickets?: string[] };
+  const nr = noOpRec.ok ? undefined : (noOpRec.refusal as RuleRefusal);
+  const or = ownRec.ok ? undefined : (ownRec.refusal as RuleRefusal);
+  const cr = citedRec.ok ? undefined : (citedRec.refusal as RuleRefusal);
+  const words = (o: typeof noOpRec) => (o.ok ? "" : text(say.renderApproveTicket(o as never)));
+  const noOpWords = words(noOpRec), ownWords = words(ownRec), citedWords = words(citedRec), allWords = words(allRec);
+  // The other combinations' asks (review pass 2): each word alone and with the cited one.
+  const [noOpCited, ownOnly, ownCited] = await Promise.all([
+    ruled({ rules: ["no_operator_record", "cited_ticket_breaks_rule"], records: [], tickets: ["SMD-8"] }),
+    ruled({ rules: ["decider_recorded_text"], records: [REC], tickets: [] }),
+    ruled({ rules: ["decider_recorded_text", "cited_ticket_breaks_rule"], records: [REC], tickets: ["SMD-8"] }),
+  ]).then((os) => os.map(words));
+  const allSc = (allRec.ok ? {} : say.renderApproveTicket(allRec as never).structuredContent) as { rules?: string[]; recordIds?: string[]; tickets?: string[] };
+  const RULE = "Unless the operator vouched for it, an agent decider approves only text an operator key recorded with its sources, none of it recorded by its own agent, and citing no ticket whose text breaks either (SMD-5605). ";
+  assert(nr?.code === "REFUSED_AGENT_DECIDER_RULE" && nr.ticket === "SMD-7" && JSON.stringify(nr.rules) === '["no_operator_record"]' && JSON.stringify(nr.recordIds) === "[]" && JSON.stringify(nr.tickets) === "[]"
+      && JSON.stringify(or?.rules) === '["no_operator_record","decider_recorded_text"]' && JSON.stringify(or?.recordIds) === JSON.stringify([REC])
+      && JSON.stringify(cr?.tickets) === '["SMD-8","SMD-9"]'
+      && REFUSAL_STATUS.REFUSED_AGENT_DECIDER_RULE === 403
+      && faults.every((m) => /approve_ticket answered an outcome this server does not read/.test(m)) && /an agent decider's rules/.test(badRule) && /an agent decider's rules/.test(notARule) && /an agent decider's cited tickets/.test(badTickets)
+      && noOpCited.endsWith("a ticket it cites breaks the rule (SMD-8). " + RULE + "Ask the operator to vouch for this text or approve the ticket.")
+      && ownOnly.endsWith(`your agent recorded it (record ${REC}). ${RULE}Ask the operator to vouch for the text, or to approve the ticket.`)
+      && ownCited.endsWith(`and a ticket it cites breaks the rule (SMD-8). ${RULE}Ask the operator to vouch for the text, or to approve the ticket.`)
+      && readRule.live === false && JSON.stringify(readRule.notLive) === '["no_operator_record","decider_recorded_text","cited_ticket_breaks_rule"]'
+      && noOpWords === `Refused: SMD-7's text is trusted by its sources, but no operator key has recorded it. ${RULE}Ask the operator to record the text's sources (record_ticket_text by an operator key), to vouch for it, or to approve the ticket.`
+      && ownWords === `Refused: SMD-7's text is trusted by its sources, but no operator key has recorded it, and your agent recorded it (record ${REC}). ${RULE}Ask the operator to vouch for the text, or to approve the ticket.`
+      && citedWords === `Refused: SMD-7's text is trusted by its sources, but a ticket it cites breaks the rule (SMD-8, SMD-9). ${RULE}Ask the operator to vouch for this text or approve the ticket, or to vouch for the text of each ticket named (or, where no operator key has recorded it and your agent has no record of it, to record its sources).`
+      && allWords.includes(`your agent recorded it (record ${REC}), and a ticket it cites breaks the rule (SMD-8). `) && allWords.endsWith("Ask the operator to vouch for the text, or to approve the ticket.")
+      && JSON.stringify(allSc.rules) === '["no_operator_record","decider_recorded_text","cited_ticket_breaks_rule"]' && JSON.stringify(allSc.recordIds) === JSON.stringify([REC]) && JSON.stringify(allSc.tickets) === '["SMD-8"]',
+    `185's AGENT_DECIDER_RULE is REFUSED_AGENT_DECIDER_RULE 403 with the rule's words, the decider's agent's record and the cited tickets; its words name each, with the record's id and the tickets, and ask the operator for what mends those words, in each of the seven combinations; the MCP value keeps all three; an answer missing a fact, or with no word, a fault, as is a word or a ticket not 185's; the read's three words read (${nr?.code}, ${faults.map((m) => (m ? "fault" : "refusal")).join(" ")}, ${noOpWords.slice(0, 60)} | ${citedWords.slice(-90)})`);
+
+  // The approve reply says what the approval rests on (review passes 3 and 4): for a text trusted by its sources, the
+  // operator's record and the rest of the rule; for a vouched text, its trust alone.
+  const bySources = await approveTicket(core({ outcome: "approved", code: null, approval: approvalJ(), replaced: null, copy: copyJ, provenance: { ...classJ, class: "trusted", outside: [] } }) as never, P, { ticket: "SMD-3379" } as never);
+  const byVouch = await approveTicket(core({ outcome: "approved", code: null, approval: approvalJ(), replaced: null, copy: copyJ, provenance: { ...classJ, class: "trusted", by: "operator", records: null, outside: [], unchecked: [] } }) as never, P, { ticket: "SMD-3379" } as never);
+  const sourcesWords = text(say.renderApproveTicket(bySources)), vouchWords = text(say.renderApproveTicket(byVouch));
+  assert(sourcesWords.includes("the approval holds while the text stays trusted and an operator key's record of it stands, none by your agent, and each ticket its records cite passes the same (SMD-5605). ")
+      && vouchWords.includes("the approval holds while the text stays trusted. ") && !vouchWords.includes("operator key's record"),
+    `an agent decider's approval says what it rests on: the operator's record and the rule for a text trusted by its sources, its trust alone for a vouched one (${sourcesWords.slice(0, 60)})`);
 
   // The words: what each says and asks, a reason quoted on one line.
   const approvedText = text(say.renderApproveTicket(approved));
@@ -17032,6 +17117,126 @@ console.log("\n[50] The valid window on each result (SMD-2011 PR 2a, migration 1
       && /never before `from`/.test(d("search_thoughts")) && /with sleep off it never closes/.test(d("search_thoughts")) && /`⚠ Valid until` for an end still to come/.test(d("search_thoughts")) && /Each item carries its valid `window`/.test(d("list_thoughts"))
       && /and `window` as search_thoughts' hits do; a closed window marks its title `\[expired <when>\]`/.test(d("fetch")) && /validity carries its valid window/.test(d("validity")) && /it moves no state/.test(d("validity")),
     "the descriptions say what `window` holds, its Expired and Valid until lines, that it lags its pointer and with sleep off never closes, and that keyword's hits carry no supersededBy, on the four reads and the validity read");
+}
+
+console.log("\n[51] valid_now and valid_at in the core and the words (SMD-2011 PR 2b): a window holds from its start to its end, an undated one taken to have begun, one of no length at no instant; the split keeps order and faults on a row with no window; the window read a fault, not a quiet page, for a call that asked; valid_at's input refused unless a time with its zone or a date; the reply's validAt read by its shape, its note and the `⚠ Not valid at` line; the fields only where the value carries them; the guard keeping the instant a time; the descriptions");
+{
+  const { windowHolds, splitByWindow, windowsFor } = await import("./core/windows.ts");
+  const say = await import("./render.ts");
+  const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+  const A = "20110000-0000-4000-8000-0000000002a1", B = "20110000-0000-4000-8000-0000000002b2", C = "20110000-0000-4000-8000-0000000002c3";
+  const t = (s: string) => Date.parse(s);
+  const W = { from: "2026-01-01T00:00:00.000Z", until: "2026-02-01T00:00:00.000Z", closedBy: B };
+  const at = "2026-01-15T00:00:00.000Z";
+
+  // The rule: from inclusive, until exclusive; open holds after its start; undated taken to have begun; no length never.
+  assert(!windowHolds(W, t("2025-12-31T23:59:59Z")) && windowHolds(W, t("2026-01-01T00:00:00Z")) && windowHolds(W, t("2026-01-31T23:59:59Z")) && !windowHolds(W, t("2026-02-01T00:00:00Z"))
+      && windowHolds({ ...W, until: null, closedBy: null }, t("2099-01-01T00:00:00Z")) && windowHolds({ from: null, until: null, closedBy: null }, t("1990-01-01T00:00:00Z"))
+      && !windowHolds({ from: null, until: W.until, closedBy: B }, t("2026-03-01T00:00:00Z"))
+      && !windowHolds({ from: W.from, until: W.from, closedBy: B }, t(W.from)) && !windowHolds({ from: W.from, until: W.from, closedBy: B }, t("2025-12-31T00:00:00Z")),
+    "a window holds from its start (inclusive) to its end (exclusive), an open one after its start, an undated one taken to have begun, and one of no length at no instant");
+  // Review pass 1: infinite bounds, which created_at allows and so a window can carry, read as the infinities.
+  assert(windowHolds({ from: "-infinity", until: null, closedBy: null }, t("2026-01-01T00:00:00Z")) && windowHolds({ from: W.from, until: "infinity", closedBy: B }, t("2099-01-01T00:00:00Z"))
+      && !windowHolds({ from: "infinity", until: null, closedBy: null }, t("2099-01-01T00:00:00Z")) && !windowHolds({ from: "-infinity", until: "-infinity", closedBy: B }, t("2026-01-01T00:00:00Z")),
+    "a window from -infinity has begun, one until infinity has not ended, one from infinity never begins, and one until -infinity has always ended");
+  // Review pass 2: a bound JavaScript cannot read (Bun gives "Invalid Date" past year 275760) reads as PR 2a's
+  // windowEnded reads it: a start as begun, an end as open.
+  assert(windowHolds({ from: "Invalid Date", until: null, closedBy: null }, t("2026-01-01T00:00:00Z")) && windowHolds({ from: W.from, until: "Invalid Date", closedBy: B }, t("2099-01-01T00:00:00Z")),
+    "an unreadable start reads as begun and an unreadable end as open, as the Expired line reads them");
+
+  // The split keeps order; a row with no window is a fault.
+  const wins = { [A.toLowerCase()]: W, [B.toLowerCase()]: { from: "2026-02-01T00:00:00.000Z", until: null, closedBy: null }, [C.toLowerCase()]: { from: "2026-03-01T00:00:00.000Z", until: null, closedBy: null } };
+  const split = splitByWindow([{ id: C }, { id: A }, { id: B }], wins, at);
+  let noWindow = "";
+  try { splitByWindow([{ id: "20110000-0000-4000-8000-0000000002d4" }], wins, at); } catch (e) { noWindow = (e as Error).message; }
+  assert(same(split.holding.map((r) => r.id), [A]) && same(split.outside.map((r) => r.id), [C, B]) && /no valid window for/.test(noWindow),
+    `the split keeps the read's order on both sides, and a row with no window is a fault (${noWindow})`);
+
+  // The read for a call that asked: a failed read, or a row it did not answer, a fault, never a quiet page.
+  const realError = console.error;
+  console.error = () => {};
+  let failed = "", went = "";
+  try {
+    try { await windowsFor({ windowsAmong: async () => { throw Object.assign(new Error("function ob1_windows_of(uuid[]) does not exist"), { errno: "42883" }); } } as never, [{ id: A }]); } catch (e) { failed = (e as Error).message; }
+    try { await windowsFor({ windowsAmong: async () => ({}) } as never, [{ id: A }]); } catch (e) { went = (e as Error).message; }
+  } finally { console.error = realError; }
+  assert(/that read failed \(the brain needs migration 183/.test(failed) && /answered no window for/.test(went),
+    `a call that asked for valid_now or valid_at faults where the window read fails or a row went, never judging a page by nothing (${failed.slice(0, 60)} | ${went.slice(0, 60)})`);
+
+  // The input: a time with its zone or a date; a clock with no zone, an abbreviation, nonsense refused.
+  const { SPECS } = await import("./core/schemas.ts");
+  const { z } = await import("zod");
+  const takes = (tool: "search_thoughts" | "list_thoughts", v: string) => z.object(SPECS[tool].inputSchema).safeParse(tool === "search_thoughts" ? { query: "q", valid_at: v } : { valid_at: v }).success;
+  const given = ["2026-01-15T10:00:00Z", "2026-01-15T10:00:00+05:30", "2026-01-15", "2026-01-15T10:00", "2026-01-15 10:00 EST", "2026-01-15T10:00:00EST", "last week", ""];
+  const answers = given.map((v) => takes("search_thoughts", v)), listAnswers = given.map((v) => takes("list_thoughts", v));
+  assert(same(answers, [true, true, true, false, false, false, false, false]) && same(listAnswers, answers),
+    `valid_at takes a time with its zone or a date, on both reads, and refuses a clock with no zone, a zone's abbreviation, or no time (${answers.join(",")})`);
+
+  // The reply: validAt read by its shape; the note in each mode; the field only where carried; the line.
+  const notes = [
+    say.validAtNote({ validAt: { at, read: 3, notValidAt: 2 } }), say.validAtNote({ validAt: { at, read: 3, notValidAt: 0 } }),
+    say.validAtNote({ validAt: { at, read: 3, hidden: 1 } }), say.validAtNote({ validAt: { at, read: 3, hidden: 0 } }), say.validAtNote({ validAt: { at, read: 0, hidden: 0 } }),
+    say.validAtNote({}),
+  ];
+  const labelledEmpty = say.validAtNote({ validAt: { at, read: 0, notValidAt: 0 } });
+  // Review pass 2: the window said only where it filled (read its size, under 100);
+  // what held beyond the limit's cut said.
+  const filled = say.validAtNote({ validAt: { at, read: 8, hidden: 1, window: 8 } }, true, 2), ranOut = say.validAtNote({ validAt: { at, read: 5, hidden: 1, window: 8 } }, true, 4);
+  const full100 = say.validAtNote({ validAt: { at, read: 100, hidden: 1, window: 100 } }, true, 99), withEligible = say.validAtNote({ validAt: { at, read: 8, hidden: 1, window: 8 }, leftOut: { read: 7, kept: 7, total: 0, reasons: [] } }, true, 2);
+  assert(notes[0] === `Valid at ${at}: by their valid windows, 2 of the 3 shown did not hold then, each marked \`⚠ Not valid at\`.` && notes[1] === `Valid at ${at}: by their valid windows, every one of the 3 shown held then.`
+      && notes[2] === `Valid at ${at}: by their valid windows, 1 of the 3 read did not hold then (not begun, or ended) and is left out.` && notes[3] === `Valid at ${at}: by their valid windows, every one of the 3 read held then.`
+      && notes[4] === `Valid at ${at}: nothing was read.` && notes[5] === null
+      // Review pass 1: valid_at alone on a page another filter emptied has nothing to mark, which is not "nothing was
+      // read"; and a search's note says the window it read and that a higher limit reads more.
+      && labelledEmpty === `Valid at ${at}: no result to mark.`
+      && filled === `Valid at ${at}: by their valid windows, 1 of the 8 read did not hold then (not begun, or ended) and is left out. 7 held; the first 2 are shown (limit). The search read its top 8 matches, the window for this limit; a higher limit reads more, up to 100.`
+      && ranOut === `Valid at ${at}: by their valid windows, 1 of the 5 read did not hold then (not begun, or ended) and is left out.` && !/higher limit/.test(full100 ?? "x") && !/held; the first/.test(withEligible ?? "x"),
+    `the note says what valid_at marked or valid_now left out of what was read, a read of nothing, a page with nothing to mark, nothing with neither, and a search's window and limit cut only where they apply (${notes.join(" | ")})`);
+  const badShapes = [{ at, read: 3 }, { at, read: 3, hidden: 1, notValidAt: 1 }, { at, read: 2, hidden: 3 }, { at: "yesterday", read: 3, hidden: 1 }, { at, read: -1, hidden: 0 }, { at, read: 3, hidden: 1, window: 2 }, "x", null];
+  assert(badShapes.every((b) => say.validAtNote({ validAt: b }) === "Valid time: what it judged could not be read."),
+    "a validAt of no shape (neither count or both, a count above what was read, an instant that is no time, a negative read, a window below what was read, not an object) is said as not read");
+  // Review pass 2: the mark says which side of its window the instant fell on; a result that held says so; the lag is
+  // said under either flag; nothing with neither.
+  const marked = { at, read: 3, notValidAt: 1 }, hiding = { at, read: 3, hidden: 1 };
+  const begun = say.validLines({ notValidAt: true, window: { from: "2026-02-01T00:00:00.000Z", until: null, closedBy: null } }, marked);
+  const ended = say.validLines({ notValidAt: true, window: { from: "2025-12-01T00:00:00.000Z", until: "2026-01-10T00:00:00.000Z", closedBy: B } }, marked);
+  const unknown = say.validLines({ notValidAt: true }, marked), heldLines = say.validLines({ notValidAt: false, window: { from: "2025-12-01T00:00:00.000Z", until: null, closedBy: null } }, marked);
+  const lagging = say.validLines({ supersededBy: B, window: { from: "2025-12-01T00:00:00.000Z", until: null, closedBy: null } }, hiding);
+  const closed = say.validLines({ supersededBy: B, window: { from: "2025-12-01T00:00:00.000Z", until: "2026-01-10T00:00:00.000Z", closedBy: B } }, hiding);
+  assert(same(begun, [`⚠ Not valid at ${at}: its valid window had not begun (it holds from 2026-02-01T00:00:00.000Z)`]) && same(ended, [`⚠ Not valid at ${at}: its valid window had ended (at 2026-01-10T00:00:00.000Z)`])
+      && same(unknown, [`⚠ Not valid at ${at}: its valid window had not begun or had ended then`]) && same(heldLines, [`✓ Held at ${at} by its valid window (the ⚠ lines say what holds now)`])
+      && same(lagging, ["⚠ Its pointer says superseded, but its valid window is not closed yet: sleep's window pass has not run since, so it counts as holding"]) && same(closed, [])
+      && same(say.validLines({ notValidAt: true, supersededBy: B }, null), []),
+    `the lines: which side of its window a marked result's instant fell on, a held one said, the lag said, nothing with neither flag (${JSON.stringify([begun, ended, heldLines, lagging])})`);
+
+  // The pages: list's mark and note; search's; the fields only where the value carries them; the guard keeps the instant.
+  const base = { content: "the lease runs a week", metadata: { type: "note" }, created_at: "2026-12-19T00:00:00.000Z", supersededBy: null };
+  const listed = say.renderListThoughts({ ok: true, value: { thoughts: [{ ...base, id: A, notValidAt: false }, { ...base, id: B, notValidAt: true }], sort: "newest", cursor: null, validAt: { at, read: 2, notValidAt: 1 } } } as never);
+  const lt = listed.content[0].text, lsc = listed.structuredContent as { thoughts: Record<string, unknown>[]; validAt?: unknown };
+  assert(lt.includes(`Valid at ${at}: by their valid windows, 1 of the 2 shown did not hold then`) && (lt.match(/⚠ Not valid at 2026/g) ?? []).length === 1 && lt.indexOf(`ID: ${B}`) < lt.indexOf(`⚠ Not valid at ${at}`)
+      && lsc.thoughts[0]?.notValidAt === false && lsc.thoughts[1]?.notValidAt === true && same(lsc.validAt, { at, read: 2, notValidAt: 1 }),
+    `list_thoughts: the note under the header, the mark on the one that did not hold, the fields in the value (${lt.split("\n").filter((l) => l.includes("Valid at") || l.includes("Not valid")).join(" | ")})`);
+  const emptied = say.renderListThoughts({ ok: true, value: { thoughts: [], sort: "newest", cursor: "c", validAt: { at, read: 3, hidden: 3 } } } as never).content[0].text;
+  assert(emptied.startsWith(`No thoughts in this page held at ${at}.`) && emptied.includes("by their valid windows, 3 of the 3 read did not hold then"),
+    `list_thoughts: a page valid_now emptied says so, and what it left out (${emptied.split("\n")[0]})`);
+  const NO_FACTS = { needles: [], needleCounts: [], commonNeedles: [], literalOnly: false };
+  const hit = (id: string, extra: Record<string, unknown>) => ({ ...base, id, similarity: 0.9, matchedNeedles: [], score: 0.01, fused: 0.01, demoted: [], moved: [], movedNotRead: 0, ...extra });
+  const searched = say.renderSearchThoughts({ ok: true, value: { query: "q", preferCurrent: false, hits: [hit(A, { notValidAt: true }), hit(B, {})], facts: NO_FACTS, window: null, priority: null, validAt: { at, read: 2, notValidAt: 1 } } } as never, false);
+  const st = searched.content[0].text, ssc = searched.structuredContent as { hits: Record<string, unknown>[]; validAt?: unknown };
+  const plain = say.renderSearchThoughts({ ok: true, value: { query: "q", preferCurrent: false, hits: [hit(A, {})], facts: NO_FACTS, window: null, priority: null } } as never, false);
+  assert(st.includes(`⚠ Not valid at ${at}`) && st.includes(`Valid at ${at}: by their valid windows, 1 of the 2 shown`) && ssc.hits[0]?.notValidAt === true && !("notValidAt" in (ssc.hits[1] ?? {})) && same(ssc.validAt, { at, read: 2, notValidAt: 1 })
+      && !("validAt" in (plain.structuredContent as object)) && !plain.content[0].text.includes("Valid at"),
+    "search_thoughts: the line and the note, the fields where carried, and a default read's value and text as they were");
+  const emptySearch = say.renderSearchThoughts({ ok: true, value: { query: "q", preferCurrent: false, hits: [], facts: NO_FACTS, window: null, priority: null, validAt: { at, read: 4, hidden: 4, window: 4 } } } as never, false).content[0].text;
+  assert(emptySearch.includes(`Valid at ${at}: by their valid windows, 4 of the 4 read did not hold then`) && emptySearch.includes("The search read its top 4 matches"),
+    `search_thoughts: an empty page says what valid_now left out (${emptySearch.slice(0, 120)})`);
+
+  // The descriptions.
+  const d = (n: keyof typeof SPECS) => String(SPECS[n].description);
+  assert(/`valid_at` \(an ISO-8601 time with its zone, or a date: the start of that day, UTC; give a time for the day's end\)/.test(d("search_thoughts")) && /`valid_now` leaves those out instead/.test(d("list_thoughts"))
+      && /This is valid time, judged by the windows and pointers as the brain holds them now/.test(d("search_thoughts")) && /It is not what the brain believed at that time/.test(d("list_thoughts"))
+      && /the start of that day, UTC/.test(d("search_thoughts")) && /pass the first page's `validAt.at` as `valid_at`/.test(d("list_thoughts")) && /never a page judged by nothing/.test(d("list_thoughts")) && /min\(100, 4 × limit\)/.test(d("search_thoughts")),
+    "the descriptions of both reads say what valid_at and valid_now do, that it is valid time with its lag, and that a call gets it or an error");
 }
 
 report();

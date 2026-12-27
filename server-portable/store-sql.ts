@@ -2081,7 +2081,25 @@ export class SqlStore implements ThoughtStore {
       SELECT withdraw_ticket_approval(${opts.ticket}::text, ${itemEnvelope(opts.actor, "write", undefined)}::jsonb) AS r`, normaliseWithdrawAnswer, approvalRefused);
   }
 
-  async ticketApprovals(opts: { ticket?: string; beforeSeq?: number }): Promise<ApprovalsRead> {
+  async ticketApprovals(opts: { ticket?: string; beforeSeq?: number; includeText?: boolean }): Promise<ApprovalsRead> {
+    // SMD-5658: the copy's text, from the row 174's ob1_approval_copy hashed (board-sync's canonical of the issue in
+    // thought_sources, the server group's SELECT since 059), in the same statement, so the same snapshot as the
+    // hashes: ticket_approvals is STABLE and reads the calling statement's. Read only where the read found a copy,
+    // which the CASE settles before the cast is tried, so a copy 174 found not JSON is never cast here. The reader
+    // holds the text to the hashes.
+    if (opts.ticket !== undefined && opts.includeText) {
+      // MATERIALIZED: q.r is read three times, and a STABLE call in a subquery the planner flattens is made once a
+      // read. The cursor goes as given, so 174 refuses one with a ticket here too (22023), as on the read without text
+      // (review pass 1).
+      return ticketCall("ticket_approvals", () => this.sql`
+        WITH q AS MATERIALIZED (SELECT ticket_approvals(${opts.ticket}::text, ${opts.beforeSeq ?? null}::bigint) AS r)
+        SELECT q.r || jsonb_build_object('copy_text', CASE WHEN q.r->'copy' ? 'title_sha256' THEN (
+                 SELECT jsonb_build_object('title', x.j->>'title', 'description', x.j->'description')
+                   FROM (SELECT s.canonical::jsonb AS j FROM thought_sources s
+                          WHERE s.system = 'linear' AND s.identity = q.r->>'issue'
+                            AND s.media_type = 'application/vnd.linear.issue+json') x) END) AS r
+          FROM q`, (r, what) => normaliseApprovalsRead(r, what, true), approvalRefused);
+    }
     return ticketCall("ticket_approvals", () => this.sql`
       SELECT ticket_approvals(${opts.ticket ?? null}::text, ${opts.beforeSeq ?? null}::bigint) AS r`, normaliseApprovalsRead, approvalRefused);
   }
@@ -2516,8 +2534,18 @@ export class SqlStore implements ThoughtStore {
     // SMD-2011 PR 2a: 183's rule, which thought_validity writes out too (test-schema [166] holds the two to one
     // answer), so a label and the validity read agree. It throws on a brain before 183: core/windows.ts says so once
     // and labels every row not read.
+    // Each bound is read rounded up to the next whole millisecond (SMD-2011 PR 2b review pass 3): a Date keeps
+    // milliseconds alone, and a capture's now() carries microseconds, so a bound cut down would hold a thought begun
+    // at …30.023391 at …30.023, where the row says it had not begun. Rounded up, the bound is the first millisecond
+    // at which the window holds (from) or no longer holds (until), so every valid_at, a whole millisecond, is judged
+    // as the stored row would judge it, and the label says the same. ±infinity and NULL pass through.
     const rows = await this.sql`
-      SELECT w.thought_id::text AS id, w.valid_from, w.valid_until, w.closed_by::text AS closed_by
+      SELECT w.thought_id::text AS id,
+             date_trunc('milliseconds', w.valid_from)
+               + CASE WHEN w.valid_from > date_trunc('milliseconds', w.valid_from) THEN interval '1 millisecond' ELSE interval '0' END AS valid_from,
+             date_trunc('milliseconds', w.valid_until)
+               + CASE WHEN w.valid_until > date_trunc('milliseconds', w.valid_until) THEN interval '1 millisecond' ELSE interval '0' END AS valid_until,
+             w.closed_by::text AS closed_by
         FROM ob1_windows_of(${this.sql.array(valid, "TEXT")}::uuid[]) w`;
     const out: Record<string, ThoughtWindow> = {};
     for (const r of rows as Record<string, unknown>[]) {
