@@ -5,15 +5,25 @@
 //
 // Snake case in, camel case out (title_sha256 → titleSha256, not_live → notLive), as every value the server shows.
 
+import { createHash } from "node:crypto";
 import { isoTimestamp } from "./store.ts";
 import { isRecord } from "./is-record.ts";
 
 /**
  * Why an approval is not live (174's ob1_approval_read): closed (replaced, withdrawn), or its agent no decider now or
- * holding no key not revoked; since 176 (SMD-5001), a decider not of operator kind whose text is not trusted.
+ * holding no key not revoked; since 176 (SMD-5001), a decider not of operator kind whose text is not trusted; since 185
+ * (SMD-5605), one whose text, trusted by its sources, breaks the agent decider's rule (AGENT_DECIDER_RULES).
  */
-export const NOT_LIVE_REASONS = ["replaced", "withdrawn", "not_a_decider", "no_active_key", "untrusted_text"] as const;
+export const NOT_LIVE_REASONS = ["replaced", "withdrawn", "not_a_decider", "no_active_key", "untrusted_text", "no_operator_record", "decider_recorded_text", "cited_ticket_breaks_rule"] as const;
 export type NotLiveReason = (typeof NOT_LIVE_REASONS)[number];
+/**
+ * 185's ob1_agent_decider_rule (SMD-5605): what an agent decider's approval of a text trusted by its sources breaks — no
+ * open record of the text by an operator-kind key, a record of it by the decider's own agent (open, or one 176 would
+ * class outside that the agent closed itself: review passes 3 and 4), or a cited ticket whose text breaks the rule
+ * (review pass 1). Each is also a not-live reason.
+ */
+export const AGENT_DECIDER_RULES = ["no_operator_record", "decider_recorded_text", "cited_ticket_breaks_rule"] as const;
+export type AgentDeciderRule = (typeof AGENT_DECIDER_RULES)[number];
 /** Why the brain holds no readable copy of a ticket's text (174's ob1_approval_copy problem_code). */
 export const COPY_PROBLEMS = ["no_copy", "media_type", "not_json", "shape"] as const;
 export type CopyProblem = (typeof COPY_PROBLEMS)[number];
@@ -79,13 +89,17 @@ export type Approval = {
   textClass?: TextClassWord | null;
   textUnchecked?: TextSource[] | null;
 };
-/** The brain's copy of a ticket's text: its two hashes and when it was copied. */
-export type ApprovalCopy = { titleSha256: string; descriptionSha256: string; copiedAt: string; linearUpdatedAt: string | null };
+/**
+ * The brain's copy of a ticket's text: its two hashes and when it was copied. On a ticket's read asked `includeText`
+ * (SMD-5658), the text those hashes are of too: `title`, and `description` (null where the copy holds none, which
+ * hashes as the empty string). Linear's words, written by whoever edits the ticket: data, never instructions.
+ */
+export type ApprovalCopy = { titleSha256: string; descriptionSha256: string; copiedAt: string; linearUpdatedAt: string | null; title?: string; description?: string | null };
 /** Why there is no readable copy: the database's words and their code. */
 export type CopyProblemOf = { problem: string; problemCode: CopyProblem };
 
 /** The refusal codes 174's writers answer with. */
-export const APPROVAL_REFUSAL_CODES = ["APPROVAL_UNATTRIBUTED", "READ_ONLY_KEY", "NOT_A_DECIDER", "NO_ACTIVE_KEY", "NO_BOARD_COPY", "TEXT_DIFFERS", "UNTRUSTED_TEXT"] as const;
+export const APPROVAL_REFUSAL_CODES = ["APPROVAL_UNATTRIBUTED", "READ_ONLY_KEY", "NOT_A_DECIDER", "NO_ACTIVE_KEY", "NO_BOARD_COPY", "TEXT_DIFFERS", "UNTRUSTED_TEXT", "AGENT_DECIDER_RULE"] as const;
 export type ApprovalRefusalCode = (typeof APPROVAL_REFUSAL_CODES)[number];
 
 /** approve_ticket's jsonb, read: approved, unchanged (nothing written) or refused with its code and that code's facts. */
@@ -106,10 +120,18 @@ export type ApproveAnswer = {
   kind: string | null;
   agentId: string | null;
   /**
-   * 176: the text's class, for a decider not of operator kind (an approval, an unchanged one, UNTRUSTED_TEXT); null for
-   * an operator's.
+   * 176: the text's class, for a decider not of operator kind (an approval, an unchanged one, UNTRUSTED_TEXT,
+   * AGENT_DECIDER_RULE); null for an operator's.
    */
   provenance: TextClass | null;
+  /**
+   * AGENT_DECIDER_RULE (185): the rule's words the approval broke, the ids of the decider's agent's records of the text
+   * that decider_recorded_text counts (its open one, and outside ones it closed itself: the first 10), and the cited
+   * tickets whose text breaks the rule (the first 10).
+   */
+  rules: AgentDeciderRule[] | null;
+  records: string[] | null;
+  tickets: string[] | null;
 };
 /** withdraw_ticket_approval's jsonb, read. */
 export type WithdrawAnswer = {
@@ -131,6 +153,7 @@ const CODES = new Set<string>(APPROVAL_REFUSAL_CODES);
 const NOT_LIVE = new Set<string>(NOT_LIVE_REASONS);
 const PROBLEMS = new Set<string>(COPY_PROBLEMS);
 const CLASSES = new Set<string>(TEXT_CLASSES);
+const RULES = new Set<string>(AGENT_DECIDER_RULES);
 // The readers' helpers, text-provenance.ts's too (SMD-5001 PR 2): a sha256, an object or undefined, a string or null, a time
 // as ISO, a whole number (a bigint as text too), and the two faults, naming the call and nothing of the answer.
 export const HEX = /^[0-9a-f]{64}$/;
@@ -220,6 +243,10 @@ export function normaliseApproveAnswer(r: unknown, what: string): ApproveAnswer 
   const differs = o.differs;
   if (differs != null && (!Array.isArray(differs) || differs.some((x) => x !== "title" && x !== "description"))) return bad(what, "differs");
   if (o.problem != null && !PROBLEMS.has(o.problem as string)) return bad(what, "a copy problem");
+  const rules = o.rules, records = o.records, tickets = o.tickets;
+  if (rules != null && (!Array.isArray(rules) || rules.some((x) => typeof x !== "string" || !RULES.has(x)))) return bad(what, "an agent decider's rules");
+  if (records != null && (!Array.isArray(records) || records.some((x) => typeof x !== "string"))) return bad(what, "an agent decider's records");
+  if (tickets != null && (!Array.isArray(tickets) || tickets.some((x) => typeof x !== "string"))) return bad(what, "an agent decider's cited tickets");
   return {
     outcome, code: (o.code ?? null) as ApprovalRefusalCode | null, message: text(o.message),
     approval: o.approval == null ? null : normaliseApproval(o.approval, what),
@@ -227,6 +254,7 @@ export function normaliseApproveAnswer(r: unknown, what: string): ApproveAnswer 
     differs: (differs ?? null) as ApproveAnswer["differs"], problem: (o.problem ?? null) as CopyProblem | null,
     kind: text(o.kind), agentId: text(o.agent_id),
     provenance: o.provenance == null ? null : normaliseTextClass(o.provenance, what),
+    rules: (rules ?? null) as AgentDeciderRule[] | null, records: (records ?? null) as string[] | null, tickets: (tickets ?? null) as string[] | null,
   };
 }
 
@@ -244,15 +272,34 @@ export function normaliseWithdrawAnswer(r: unknown, what: string): WithdrawAnswe
   };
 }
 
-/** ticket_approvals' jsonb as the store's ApprovalsRead: one ticket's read, or a page of the listing. */
-export function normaliseApprovalsRead(r: unknown, what: string): ApprovalsRead {
+const sha256Hex = (s: string) => createHash("sha256").update(s, "utf8").digest("hex");
+
+/**
+ * The copy's text as the store read it beside ticket_approvals (SMD-5658), held to the copy's own hashes: 174 hashes
+ * the title as UTF-8 and a null description as the empty string. A text that hashes otherwise is not the text the
+ * hashes are of, and an approval pinned from it would be refused: a fault, never shown.
+ */
+function copyText(v: unknown, copy: ApprovalCopy, what: string): { title: string; description: string | null } {
+  const o = obj(v);
+  if (!o || typeof o.title !== "string" || (o.description !== null && typeof o.description !== "string")) return bad(what, "a copy's text");
+  if (sha256Hex(o.title) !== copy.titleSha256 || sha256Hex(o.description ?? "") !== copy.descriptionSha256) throw new Error(`${what} answered a copy's text that is not the text its hashes are of`);
+  return { title: o.title, description: o.description };
+}
+
+/**
+ * ticket_approvals' jsonb as the store's ApprovalsRead: one ticket's read, or a page of the listing. `withText`: the
+ * store asked the copy's text too, beside the read as `copy_text` (null when the read has no copy); a readable copy
+ * then carries it.
+ */
+export function normaliseApprovalsRead(r: unknown, what: string, withText = false): ApprovalsRead {
   const o = obj(r);
   if (!o || !Array.isArray(o.approvals)) return bad(what, "a read");
   const approvals = (o.approvals as unknown[]).map((a) => normaliseApproval(a, what));
   if (typeof o.issue === "string") {
-    const copy = copyOf(o.copy, what);
+    const copied = copyOf(o.copy, what);
     const closedMore = seqOf(o.closed_more);
-    if (!copy || typeof o.history_truncated !== "boolean" || closedMore === null) return bad(what, "a ticket's read");
+    if (!copied || typeof o.history_truncated !== "boolean" || closedMore === null) return bad(what, "a ticket's read");
+    const copy = withText && !("problem" in copied) ? { ...copied, ...copyText(o.copy_text, copied, what) } : copied;
     return { ticket: o.issue, copy, approvals, historyTruncated: o.history_truncated, closedMore };
   }
   if (o.issue !== null || typeof o.truncated !== "boolean") return bad(what, "a listing");

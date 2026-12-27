@@ -618,10 +618,15 @@ console.log("\n[7b] Runs (SMD-5501): a run opened as its caller, its input fetch
   const { hookPrincipal } = await import("./core/plugins.ts");
   const { plugins: enabledPlugins } = await import("./root.ts");
   const store = new SqlStore(URL_, { max: 2 });
+  // The run listener (SMD-5670): the same app through its run door, as api.ts's run server serves it. Run calls are
+  // made there; the main listener refuses them.
+  const { app: restCore } = await import("./api.ts");
+  const runListener = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (req: Request) => restCore.fetch(req, { door: "run" }) });
+  const RUN_API = `http://127.0.0.1:${runListener.port}`;
   try {
     type Answer = { status: number; body: Record<string, unknown> };
-    const call = async (method: string, path: string, body: unknown, headers: Record<string, string>): Promise<Answer> => {
-      const r = await fetch(`${API}${path}`, { method, headers: { ...headers, ...(body === undefined ? {} : { "content-type": "application/json" }) }, body: body === undefined ? undefined : JSON.stringify(body) });
+    const call = async (method: string, path: string, body: unknown, headers: Record<string, string>, base = RUN_API): Promise<Answer> => {
+      const r = await fetch(`${base}${path}`, { method, headers: { ...headers, ...(body === undefined ? {} : { "content-type": "application/json" }) }, body: body === undefined ? undefined : JSON.stringify(body) });
       return { status: r.status, body: (await r.json()) as Record<string, unknown> };
     };
     const pairOf = (key: string | null, run?: string): Record<string, string> => ({ ...(key ? { "x-brain-key": key } : {}), ...(run !== undefined ? { "x-brain-run": run } : {}) });
@@ -700,9 +705,17 @@ console.log("\n[7b] Runs (SMD-5501): a run opened as its caller, its input fetch
     // Each half alone, and a pair that names no run it may act as.
     const idAlone = await call("GET", "/v1/thoughts?limit=1", undefined, pairOf(null, pair));
     const idWithCaller = await call("GET", "/v1/thoughts?limit=1", undefined, pairOf(KEYS.writer, pair));
+    // The run key alone is no run call: the run listener refuses it as one (RUN_CALLS_ONLY), and the main listener
+    // reads it as no caller, as a wrong key (SMD-5670).
     const keyAlone = await call("GET", "/v1/thoughts?limit=1", undefined, pairOf(KEYS.runExample));
-    assert(idAlone.status === 401 && idAlone.body.code === "RUN_ID_ALONE" && idWithCaller.status === 401 && idWithCaller.body.code === "RUN_ID_ALONE" && keyAlone.status === 401 && keyAlone.body.code === "RUN_KEY_ALONE",
-      `the run id alone, or beside a caller's key, is RUN_ID_ALONE; the run key alone, RUN_KEY_ALONE (${said(idAlone)}; ${said(idWithCaller)}; ${said(keyAlone)})`);
+    const keyAloneMain = await call("GET", "/v1/thoughts?limit=1", undefined, pairOf(KEYS.runExample), API);
+    assert(idAlone.status === 401 && idAlone.body.code === "RUN_ID_ALONE" && idWithCaller.status === 401 && idWithCaller.body.code === "RUN_ID_ALONE"
+      && keyAlone.status === 404 && keyAlone.body.code === "RUN_CALLS_ONLY" && keyAloneMain.status === 401 && keyAloneMain.body.code === "UNAUTHORIZED",
+      `the run id alone, or beside a caller's key, is RUN_ID_ALONE; the run key alone is no run call: RUN_CALLS_ONLY on the run listener, UNAUTHORIZED on the main one (${said(idAlone)}; ${said(idWithCaller)}; ${said(keyAlone)}; ${said(keyAloneMain)})`);
+    const onMain = await call("GET", "/v1/thoughts?limit=1", undefined, pairOf(KEYS.runExample, pair), API);
+    const fetchOnMain = await call("POST", "/v1/run-input", { handle: "0".repeat(32) }, pairOf(KEYS.runExample), API);
+    assert(onMain.status === 403 && onMain.body.code === "RUN_LISTENER_ONLY" && fetchOnMain.status === 403 && fetchOnMain.body.code === "RUN_LISTENER_ONLY",
+      `the main listener refuses a run's pair and a fetch, RUN_LISTENER_ONLY (${said(onMain)}; ${said(fetchOnMain)})`);
     const shapes = await Promise.all([a.runId, `${a.runId}.0`, `${a.runId.toUpperCase()}.1`, `${"e".repeat(32)}.1`].map((v) => call("GET", "/v1/thoughts?limit=1", undefined, pairOf(KEYS.runExample, v))));
     assert(shapes.every((s) => s.status === 401 && s.body.code === "NO_SUCH_RUN"), `a value of another shape, or an id that names no run: 401 NO_SUCH_RUN (${shapes.map(said).join("; ")})`);
     const otherKey = await call("GET", "/v1/thoughts?limit=1", undefined, pairOf(KEYS.runOther, pair));
@@ -870,6 +883,7 @@ console.log("\n[7b] Runs (SMD-5501): a run opened as its caller, its input fetch
     const afterClose = await call("GET", "/v1/thoughts?limit=1", undefined, pairOf(KEYS.runExample, ePair));
     assert(afterClose.status === 401 && afterClose.body.code === "NO_SUCH_RUN", `once the hold ends the close lands, and the next call is refused (${said(afterClose)})`);
   } finally {
+    runListener.stop(true);
     await store.close();
   }
 }

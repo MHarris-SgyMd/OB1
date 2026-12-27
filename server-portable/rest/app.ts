@@ -28,11 +28,11 @@ import { beginRequest, endsWithStream, knowTools, logRequest, outcomeOf, request
 import { isRecord } from "../is-record.ts";
 
 /** The codes the REST core answers on its own, before or around an operation. */
-export type TransportCode = "UNAUTHORIZED" | "REVOKED" | "BUSY" | "FORBIDDEN" | "REFUSED_INPUT" | "NO_ROUTE" | "METHOD_NOT_ALLOWED" | "FAILED" | "STORE_UNAVAILABLE"
-  // A run's pair (SMD-5501): a `run` key with no run id, a run id with no `run` key, a refusal of the run (core/runs.ts's
-  // RunRefusalCode), its declaration no longer enabled, a call the run's declaration does not list; and the fetch's own,
-  // a handle no open run holds and one spent.
-  | "RUN_KEY_ALONE" | "RUN_ID_ALONE" | RunRefusalCode | "RUN_DECLARATION_GONE" | "CALL_NOT_DECLARED" | "NO_SUCH_HANDLE" | "HANDLE_SPENT"
+export type TransportCode = "UNAUTHORIZED" | "REVOKED" | "BUSY" | "FORBIDDEN" | "REFUSED_INPUT" | "NO_ROUTE" | "METHOD_NOT_ALLOWED" | "FAILED" | "STORE_UNAVAILABLE" | "RUN_LISTENER_ONLY" | "RUN_CALLS_ONLY"
+  // A run's pair (SMD-5501), on the run listener alone (SMD-5670): a run id with no `run` key, a refusal of the run
+  // (core/runs.ts's RunRefusalCode), its declaration no longer enabled, a call the run's declaration does not list; and
+  // the fetch's own, a handle no open run holds and one spent.
+  | "RUN_ID_ALONE" | RunRefusalCode | "RUN_DECLARATION_GONE" | "CALL_NOT_DECLARED" | "NO_SUCH_HANDLE" | "HANDLE_SPENT"
   // A run's call whose hold ended while the call ran: answered as no retry, since it may have acted.
   | "RUN_HOLD_LOST";
 
@@ -170,7 +170,7 @@ function traced<O extends { ok: boolean }>(tool: string, faultCode: string, call
 /** The transport's refusals of a caller's key: none or a wrong one, a revoked one, the registry busy, a scope that lacks the route. */
 const KEY_REFUSALS: ReadonlySet<string> = new Set(["UNAUTHORIZED", "REVOKED", "BUSY", "FORBIDDEN",
   // A run's pair refused is the credential's refusal, as a key's is (SMD-5501).
-  "RUN_KEY_ALONE", "RUN_ID_ALONE", "NO_SUCH_RUN", "RUN_KEY_NO_PLUGIN", "RUN_WRONG_PLUGIN", "RUN_PAST_DEADLINE", "RUN_SUPERSEDED", "RUN_CALLER_REVOKED", "RUN_DECLARATION_GONE"]);
+  "RUN_ID_ALONE", "NO_SUCH_RUN", "RUN_KEY_NO_PLUGIN", "RUN_WRONG_PLUGIN", "RUN_PAST_DEADLINE", "RUN_SUPERSEDED", "RUN_CALLER_REVOKED", "RUN_DECLARATION_GONE"]);
 
 /** The status each refusal of a run's pair answers: 401 for the pair that names no run it may act as now, 403 for a key or a declaration an operator must set right. */
 const RUN_REFUSAL_STATUS: Record<RunRefusalCode | "RUN_DECLARATION_GONE", 401 | 403> = {
@@ -292,8 +292,18 @@ const allowedOn = (path: string, plugins: readonly [RegExp, Method][]): string[]
 /**
  * `template`: a plugin operation's route, for the request line — its Hono route is the one catch-all parameter.
  * `carrier`: the forwarder slot's forward-scope key, or null for none — checked once, by the first middleware (carrierOf).
+ * `Bindings`: the listener the request came in on (RestDoor), as its server hands it; none for the main listener.
  */
-type RestEnv = { Variables: { template?: string; carrier?: Principal | null; run?: RunCall } };
+type RestEnv = { Variables: { template?: string; carrier?: Principal | null; run?: RunCall }; Bindings: RestDoor | undefined };
+
+/**
+ * The listener a request came in on (SMD-5670): `run`, the REST core's run listener on the `runs` network (api.ts,
+ * run-listener.ts), whose server hands it as the fetch's second argument; anything else is the main listener.
+ */
+export type RestDoor = { door?: "run" };
+
+/** Whether a request is a run call: the fetch of a run's input, or a call carrying a run's id (docs/brain-coordinator.md, "Identity"). */
+export const isRunCall = (req: Request, path: string) => path === RUN_INPUT_PATH || req.headers.has(RUN_HEADER);
 
 /**
  * A call made with a run's pair (SMD-5501), as caller() resolved it: the run's id and the execution the pair carries,
@@ -386,6 +396,27 @@ export function createRestApp(deps: RestDeps): Hono<RestEnv> {
     const code = gone ? undefined : trace.code;
     const outcome = gone ? "abandoned" : trace.outcome ?? outcomeOf(c.res.status, code);
     trace.end({ status: c.res.status, outcome, code }, at);
+  });
+
+  // Run calls are n8n's alone (SMD-5670; docs/brain-coordinator.md, "Inside the
+  // stack means n8n alone"): the run listener, on the `runs` network that the
+  // REST core and n8n alone join, serves them and nothing else but its keyless
+  // liveness (a GET or HEAD of /health), and the main listener, which every
+  // other container reaches, refuses them before any caller's key is checked.
+  // A key of the `run` scope sent alone is refused there too, by the caller
+  // check as no caller (401, as a wrong key, so a leaked one is told nothing);
+  // SMD-5501 admits it through this run door alone (review pass 1). It runs
+  // after the request's line begins, so a refusal has one (a keyless /health
+  // aside, which that middleware lets pass unrecorded). The run calls passed
+  // here are SMD-5501's: the fetch's route (RUN_INPUT_PATH) and caller()'s
+  // runCaller.
+  app.use("*", async (c, next) => {
+    const onRun = c.env?.door === "run";
+    const runCall = isRunCall(c.req.raw, c.req.path);
+    const liveness = c.req.path === "/health" && (c.req.method === "GET" || c.req.method === "HEAD") && headerKeys(c.req.raw).length === 0;
+    if (onRun && !runCall && !liveness) return refuse(c, 404, { code: "RUN_CALLS_ONLY" });
+    if (!onRun && runCall) return refuse(c, 403, { code: "RUN_LISTENER_ONLY" });
+    return next();
   });
 
   // Liveness, for the container's healthcheck: no key, no store, no answer
@@ -529,18 +560,19 @@ export function createRestApp(deps: RestDeps): Hono<RestEnv> {
    * otherwise names its carrier as `act`; the client's key still decides what
    * the request may do.
    *
-   * A `run` key, or `x-brain-run`, makes the request a run's (SMD-5501): `run`
-   * routes (a core operation's) resolve the pair to the run's caller
-   * (runCaller); every other route refuses it, CALL_NOT_DECLARED, reading
-   * nothing, since no declaration lists one.
+   * A run's id in `x-brain-run` makes the request a run's (SMD-5501), which
+   * only the run listener lets through (SMD-5670's door, above): `run` routes
+   * (a core operation's) resolve the pair to the run's caller (runCaller);
+   * every other route refuses it, CALL_NOT_DECLARED, reading nothing, since no
+   * declaration lists one. A `run` key with no run's id is no caller here, as
+   * a wrong key is (401): it is read beside a run's id and at the fetch alone.
    */
   async function caller(c: Context, opts: { run?: boolean } = {}): Promise<Principal | Response> {
     const keys = deps.keys();
-    const runKey = runKeyOf(c.req.raw, keys);
     const runHeader = c.req.raw.headers.get(RUN_HEADER);
-    if (runKey || runHeader !== null) {
+    if (runHeader !== null) {
       if (!opts.run) return refuse(c, 403, { code: "CALL_NOT_DECLARED" });
-      return await runCaller(c, runKey, runHeader);
+      return await runCaller(c, runKeyOf(c.req.raw, keys), runHeader);
     }
     let principal: Principal | null = null;
     for (const key of headerKeys(c.req.raw)) {
@@ -617,16 +649,16 @@ export function createRestApp(deps: RestDeps): Hono<RestEnv> {
 
   /**
    * A run's pair resolved to the run's caller (SMD-5501; docs/brain-coordinator.md, "Identity"), or the answer that
-   * refuses it, each with its own code: the run id alone (RUN_ID_ALONE), the `run` key alone (RUN_KEY_ALONE), an id
+   * refuses it, each with its own code: the run id alone (RUN_ID_ALONE; the `run` key alone is no run call, which the
+   * run listener refuses, RUN_CALLS_ONLY, and the main listener reads as no caller), an id
    * that names no open run (NO_SUCH_RUN, a value of another shape among them), and core/runs.ts's runRefusalOf's
    * others, read fresh from the store; then a declaration its plugin no longer has (RUN_DECLARATION_GONE). The `run`
    * key itself is the registry's to stand by, as any key is. A forwarder's slot is refused beside it: a run's call is
    * made inside the stack by n8n, never forwarded. The route reads the run again with its row held, so this read
    * decides only who the caller is and what its bound is.
    */
-  async function runCaller(c: Context, runKey: Principal | null, header: string | null): Promise<Principal | Response> {
+  async function runCaller(c: Context, runKey: Principal | null, header: string): Promise<Principal | Response> {
     if (!runKey) return refuse(c, 401, { code: "RUN_ID_ALONE", credential: "run" }, { "WWW-Authenticate": "Bearer" });
-    if (header === null) return refuse(c, 401, { code: "RUN_KEY_ALONE", credential: "run" }, { "WWW-Authenticate": "Bearer" });
     if (c.req.raw.headers.get(FORWARDER_HEADER) !== null) return refuse(c, 401, { code: "UNAUTHORIZED", credential: "forwarder" }, { "WWW-Authenticate": "Bearer" });
     const trace = traceOf(c.req.raw);
     // The key's own standing first, so a revoked `run` key is told so whatever it sends beside it (review pass 1).
