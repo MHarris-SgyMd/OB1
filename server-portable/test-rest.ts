@@ -2270,6 +2270,7 @@ console.log("\n[18] A run's pair over a stub core (SMD-5501 review pass 1), thro
   let standing: Standing = base;
   let heldStanding: Standing | null = base;
   let heldThrowsAfterCall = false;
+  let heldThrowsBefore = false;
   let opScope: "read" | "capture" | "write" = "read";
   const runCalls: { name: string; principal: Principal; opts: unknown }[] = [];
   let runAnswer: () => Promise<unknown> = async () => ok({ thoughts: [] });
@@ -2279,6 +2280,7 @@ console.log("\n[18] A run's pair over a stub core (SMD-5501 review pass 1), thro
         return {
           standing: async () => standing,
           held: async (_id: string, _key: string, fn: (s: Standing | null) => Promise<unknown>) => {
+            if (heldThrowsBefore) throw new Error("the hold's pool could not connect");
             const out = await fn(heldStanding);
             if (heldThrowsAfterCall) throw new Error("the hold's connection was ended");
             return out;
@@ -2291,13 +2293,13 @@ console.log("\n[18] A run's pair over a stub core (SMD-5501 review pass 1), thro
   const plugins = () => [{ name: "example", title: "", description: "", pages: [], hooks: [], operations: [{ key: "op", scope: opScope, calls: ["capture_thought", "list_thoughts"] }] }] as never;
   const runApp = createRestApp({
     core: runCore, init: () => {}, plugins,
-    keys: () => ({ MCP_ACCESS_KEYS: `r:read:${hashKey("read-raw")},w:write:${W},u:run:${hashKey("run-raw")}` }),
+    keys: () => ({ MCP_ACCESS_KEYS: `r:read:${hashKey("read-raw")},w:write:${W},u:run:${hashKey("run-raw")}`, MCP_ACCESS_KEY: "legacy-raw" }),
     resolve: async (p) => ({ status: "ok", agentId: p.name === "u" ? "agent-u" : "agent-x" }),
     revoked: async () => [], track: (run) => run(), log: () => {},
   });
   // Through the run listener's door (SMD-5670), as api.ts's run server hands it: the main listener refuses a run call.
   const pairHit = async (path: string, init: RequestInit = {}) => json(await runApp.fetch(new Request(`http://api${path}`, { ...init, headers: { "x-brain-key": "run-raw", "x-brain-run": `${RUN}.1`, ...(init.body ? { "content-type": "application/json" } : {}) } }), { door: "run" }));
-  const reset = () => { standing = base; heldStanding = base; heldThrowsAfterCall = false; opScope = "read"; runCalls.length = 0; runAnswer = async () => ok({ thoughts: [] }); };
+  const reset = () => { standing = base; heldStanding = base; heldThrowsAfterCall = false; heldThrowsBefore = false; opScope = "read"; runCalls.length = 0; runAnswer = async () => ok({ thoughts: [] }); };
 
   reset();
   let r = await pairHit("/v1/thoughts?limit=1");
@@ -2338,6 +2340,12 @@ console.log("\n[18] A run's pair over a stub core (SMD-5501 review pass 1), thro
     r = await pairHit("/v1/thoughts?limit=1");
     assert(r.status === 401 && r.body.code === "RUN_CALLER_REVOKED" && runCalls.length === 0, `${label}: RUN_CALLER_REVOKED (${r.status} ${r.body.code})`);
   }
+  // The old single key is a write caller the key list stands by, as authenticate reads it (review pass 2).
+  reset();
+  standing = { ...base, callerName: "MCP_ACCESS_KEY", callerKeyHash: hashKey("legacy-raw") };
+  heldStanding = standing;
+  r = await pairHit("/v1/thoughts?limit=1");
+  assert(r.status === 200, `a run whose caller is the old single key acts (${r.status} ${r.body.code})`);
   reset();
   standing = { ...base, callerName: "oauth:sub+client", callerKeyHash: "b".repeat(64) };
   heldStanding = standing;
@@ -2363,6 +2371,34 @@ console.log("\n[18] A run's pair over a stub core (SMD-5501 review pass 1), thro
   heldThrowsAfterCall = true;
   r = await pairHit("/v1/thoughts?limit=1");
   assert(r.status === 500 && r.body.code === "RUN_HOLD_LOST" && r.body.retryable === false && runCalls.length === 1, `a hold lost while its call ran: 500 RUN_HOLD_LOST, no retry, the call made once (${r.status} ${JSON.stringify(r.body)})`);
+
+  // The operation's own fault inside the hold is its own, answered as a key's call's would be, never RUN_HOLD_LOST
+  // (review pass 2): a read's FAILED, and a capture's retryable 503, its route's fault.
+  reset();
+  runAnswer = async () => { throw new Error("the store threw mid-read"); };
+  r = await pairHit("/v1/thoughts?limit=1");
+  assert(r.status === 500 && r.body.code === "FAILED" && runCalls.length === 1, `a read that throws inside the hold is answered FAILED, as for a key (${r.status} ${JSON.stringify(r.body)})`);
+  reset();
+  standing = { ...base, bound: "capture", callerScope: "capture" };
+  heldStanding = standing;
+  opScope = "capture";
+  runAnswer = async () => { throw new Error("the provider did not answer"); };
+  r = await pairHit("/v1/thoughts", { method: "POST", body: JSON.stringify({ content: "x" }) });
+  assert(r.status === 503 && r.body.code === "STORE_UNAVAILABLE" && r.body.retryable === true, `a capture that throws inside the hold is answered as its route's fault, retryable, as for a key (${r.status} ${JSON.stringify(r.body)})`);
+
+  // The run listener serves a run's id only where a caller is read (review pass 2): a route that reads none would
+  // ignore it and answer as it does anywhere, so the run door refuses those.
+  for (const [path, init] of [["/health", { headers: { "x-brain-key": "read-raw" } }], ["/openapi.json", {}], ["/hooks/example/capture", { method: "POST" }], ["/v1/callers/standing", { method: "POST" }]] as [string, RequestInit][]) {
+    const got = json(await runApp.fetch(new Request(`http://api${path}`, { ...init, headers: { ...(init.headers as Record<string, string> | undefined), "x-brain-run": `${RUN}.1` } }), { door: "run" }));
+    const g = await got;
+    assert(g.status === 404 && g.body.code === "RUN_CALLS_ONLY", `the run listener refuses a run's id at ${path}, a route that reads no caller (${g.status} ${JSON.stringify(g.body)})`);
+  }
+
+  // A hold that could not be taken: nothing began, so a retry is safe (review pass 2).
+  reset();
+  heldThrowsBefore = true;
+  r = await pairHit("/v1/thoughts?limit=1");
+  assert(r.status === 503 && r.body.code === "STORE_UNAVAILABLE" && r.body.retryable === true && runCalls.length === 0, `a hold that could not be taken: 503 STORE_UNAVAILABLE, retryable, the operation never run (${r.status} ${JSON.stringify(r.body)})`);
 }
 
 report();

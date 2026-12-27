@@ -414,7 +414,11 @@ export function createRestApp(deps: RestDeps): Hono<RestEnv> {
     const onRun = c.env?.door === "run";
     const runCall = isRunCall(c.req.raw, c.req.path);
     const liveness = c.req.path === "/health" && (c.req.method === "GET" || c.req.method === "HEAD") && headerKeys(c.req.raw).length === 0;
-    if (onRun && !runCall && !liveness) return refuse(c, 404, { code: "RUN_CALLS_ONLY" });
+    // What the run listener serves is narrower than what the main one refuses (SMD-5501 review pass 2): a run's id
+    // reaches a route that reads a caller, under /v1/, and no other. A route that reads none (a keyed /health,
+    // /openapi.json, a webhook, the standing route) would ignore the id and serve its own answer there.
+    const served = c.req.path === RUN_INPUT_PATH || (runCall && c.req.path.startsWith("/v1/") && c.req.path !== "/v1/callers/standing");
+    if (onRun && !served && !liveness) return refuse(c, 404, { code: "RUN_CALLS_ONLY" });
     if (!onRun && runCall) return refuse(c, 403, { code: "RUN_LISTENER_ONLY" });
     return next();
   });
@@ -563,8 +567,11 @@ export function createRestApp(deps: RestDeps): Hono<RestEnv> {
    * A run's id in `x-brain-run` makes the request a run's (SMD-5501), which
    * only the run listener lets through (SMD-5670's door, above): `run` routes
    * (a core operation's) resolve the pair to the run's caller (runCaller);
-   * every other route refuses it, CALL_NOT_DECLARED, reading nothing, since no
-   * declaration lists one. A `run` key with no run's id is no caller here, as
+   * every other route that reads a caller (whoami, the plugins' list and
+   * operations, a job's stream) refuses it, CALL_NOT_DECLARED, reading nothing,
+   * since no declaration lists one. Routes that read no caller (/health,
+   * /openapi.json, a webhook, the standing route) read no run's id either, and
+   * answer as they do anywhere (review pass 2). A `run` key with no run's id is no caller here, as
    * a wrong key is (401): it is read beside a run's id and at the fetch alone.
    */
   async function caller(c: Context, opts: { run?: boolean } = {}): Promise<Principal | Response> {
@@ -1012,39 +1019,49 @@ export function createRestApp(deps: RestDeps): Hono<RestEnv> {
       const call = () => traced(name, route.fault ?? "FAILED", () => route.call(deps.core, p, read.input as never, { track: deps.track, ...(run ? { plugin: run.plugin } : {}) }));
       // The call begun under a hold, so a hold lost while it runs is waited out and answered as the call's (below).
       let begun: Promise<unknown> | null = null;
+      // A fault: FAILED with what was thrown, as the MCP tool's text says it
+      // to the same key; no `retryable` until SMD-2461 classifies faults —
+      // but capture's, the transient the session hook retries, as the tool
+      // gives it (SMD-1978). A run's call's own fault is answered so too.
+      const faulted = (err: unknown) => (route.fault ? answerError(c, { code: route.fault, retryable: true, message: failure(err).message }, 503, RETRY_AFTER) : answerError(c, failure(err), 500));
       try {
         if (run) {
           // With the run's row held, and the run read again under the hold (row 16: nothing the REST core accepted for
           // a run commits after the run closes): a close waits for this call to end, and a call after a close, past
           // the deadline, or after a newer handle or a revocation is refused here, its operation never begun.
-          type Held = { why: RunRefusalCode } | { outcome: Awaited<ReturnType<typeof call>> };
+          type Held = { why: RunRefusalCode } | { outcome: Awaited<ReturnType<typeof call>> } | { fault: unknown };
           const held = await deps.core.runs.held<Held>(run.runId, run.keyHash, async (standing) => {
             const why = runRefusalOf(standing, run.execution) ?? (standing && !callerStands(standing) ? "RUN_CALLER_REVOKED" : null);
             if (why) return { why };
             const going = call();
             begun = going;
-            return { outcome: await going };
+            // The operation's own fault is kept apart from the hold's (review pass 2): returned, so the hold ends as
+            // any does, and answered below as the same call's fault would be for a key.
+            try {
+              return { outcome: await going };
+            } catch (fault) {
+              return { fault };
+            }
           });
           if ("why" in held) return refuse(c, RUN_REFUSAL_STATUS[held.why], { code: held.why });
+          if ("fault" in held) return faulted(held.fault);
           outcome = held.outcome;
         } else {
           outcome = await call();
         }
       } catch (err) {
-        // The hold ended under a call already begun (its session ended, or its commit failed): the call's own writes go
-        // through the store's pool, not the hold's connection, so they may commit, and after a close that the lost hold
-        // no longer kept waiting. So the call is waited out and answered as no retry: whether it acted is not known
-        // here (row 16's first invariant). What a hold cannot stop is SMD-5501's record's to say (review pass 1).
-        if (begun) {
+        if (run && begun) {
+          // The hold ended under a call already begun (its session ended, or its commit failed): the call's own writes
+          // go through the store's pool, not the hold's connection, so they may commit, and after a close that the lost
+          // hold no longer kept waiting. So the call is waited out and answered as no retry: whether it acted is not
+          // known here (row 16's first invariant). What a hold cannot stop is SMD-5501's record's to say (review pass 1).
           await Promise.resolve(begun).catch(() => {});
           return answerError(c, { code: "RUN_HOLD_LOST", retryable: false, message: failure(err).message }, 500);
         }
-        // A fault: FAILED with what was thrown, as the MCP tool's text says it
-        // to the same key; no `retryable` until SMD-2461 classifies faults —
-        // but capture's, the transient the session hook retries, as the tool
-        // gives it (SMD-1978).
-        if (route.fault) return answerError(c, { code: route.fault, retryable: true, message: failure(err).message }, 503, RETRY_AFTER);
-        return answerError(c, failure(err), 500);
+        // The hold could not be taken (no connection, its read failed): no operation began, so a retry is safe, as
+        // runCaller answers the same store failure a step earlier (review pass 2).
+        if (run) return refuse(c, 503, { code: "STORE_UNAVAILABLE", retryable: true }, RETRY_AFTER);
+        return faulted(err);
       }
       if (outcome.ok) return answered(c, name, route.ok, outcome.value, p);
       const r = outcome.refusal as Refusal;

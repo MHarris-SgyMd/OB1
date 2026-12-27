@@ -196,7 +196,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = String(input instanceof Request ? input.url : input);
   if (url.startsWith(STUB_BASE)) {
     // [7b]'s lost hold (SMD-5501 review pass 1): a capture marked so waits, so its hold can be ended while it runs.
-    if (String(init?.body ?? "").includes("[slow-5501]")) await Bun.sleep(1_500);
+    if (String(init?.body ?? "").includes("[slow-5501]")) await Bun.sleep(3_000);
     if (url.endsWith("/embeddings")) {
       const v = new Array(EMBEDDING_DIM).fill(0);
       v[0] = 1;
@@ -792,7 +792,7 @@ console.log("\n[7b] Runs (SMD-5501): a run opened as its caller, its input fetch
     assert(!("tags" in captured.body) && !("embeddings" in captured.body) && "embeddingCall" in captured.body,
       `a capture through a capture-bound run is answered as a capture key's, trimmed (${Object.keys(captured.body).join(", ")})`);
     // What the example's hook handler captures, its run captures too. The example reserves no source (core/index.ts's
-    // LABEL_FREE_PLUGINS), so that its plugin rides with the call is test-rest [17]'s to show.
+    // LABEL_FREE_PLUGINS), so that its plugin rides with the call is test-rest [18]'s to show.
     const owned = await call("POST", "/v1/thoughts", { content: "a capture under the example hook's source", source: "example-hook", trust: "ingested" }, pairOf(KEYS.runExample, hPair));
     assert(owned.status === 201, `the hook's run captures as its handler does, under its source and trust (${said(owned)})`);
 
@@ -825,29 +825,76 @@ console.log("\n[7b] Runs (SMD-5501): a run opened as its caller, its input fetch
       await tx`UPDATE coordinator_runs SET state = 'succeeded', closed_at = clock_timestamp() WHERE id_sha256 = sha256(decode(${f.runId}, 'hex'))`;
       await closeGate;
     });
-    await Bun.sleep(100);
+    // Waited on what the database says, not a fixed time (review pass 2): the close holds the run's row, and the call
+    // has passed the first read and waits at the hold, before the close is let go.
+    const seen = async (q: () => Promise<{ n: number }>, ms = 10_000) => {
+      for (const until = Date.now() + ms; Date.now() < until; await Bun.sleep(25)) if ((await q()).n > 0) return true;
+      return false;
+    };
+    const closeHeld = await seen(() => one<{ n: number }>(sql`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND state = 'idle in transaction' AND query LIKE 'UPDATE coordinator_runs SET state%'`));
     const racingCall = call("POST", "/v1/thoughts", { content: "a capture racing its run's close" }, pairOf(KEYS.runExample, fPair));
-    await Bun.sleep(500);
+    const waitedAtHold = await seen(() => one<{ n: number }>(sql`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%FOR SHARE OF r%'`));
     releaseClose();
     await closing;
     const racedCall = await racingCall;
     const racedRows = await one<{ n: number }>(sql`SELECT count(*)::int AS n FROM thoughts WHERE content = 'a capture racing its run''s close'`);
-    assert(racedCall.status === 401 && racedCall.body.code === "NO_SUCH_RUN" && racedRows.n === 0,
-      `a call that met its run's close at the hold is refused NO_SUCH_RUN, and writes nothing (${said(racedCall)}; ${racedRows.n} row(s))`);
+    assert(closeHeld && waitedAtHold && racedCall.status === 401 && racedCall.body.code === "NO_SUCH_RUN" && racedRows.n === 0,
+      `a call that met its run's close at the hold (seen waiting there: ${waitedAtHold}) is refused NO_SUCH_RUN, and writes nothing (${said(racedCall)}; ${racedRows.n} row(s))`);
 
     // A hold lost while its call runs (review pass 1): the call goes on and its write may land, so it is answered
     // RUN_HOLD_LOST, no retry. That the write lands is the limit a hold has, which the record says.
     const l = await open({ caller: hookPrincipal("example"), declarationKind: "hook", declaration: "capture", class: "background", input: {} });
     const lPair = String((await fetchInput(KEYS.runExample, l.handle)).body.run);
     const slow = call("POST", "/v1/thoughts", { content: "[slow-5501] a capture whose hold is lost" }, pairOf(KEYS.runExample, lPair));
-    await Bun.sleep(500);
+    // The hold idle while its call waits on the stubbed provider, seen before it is ended (review pass 2).
+    const holdIdle = await seen(() => one<{ n: number }>(sql`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND state = 'idle in transaction' AND query LIKE '%FOR SHARE OF r%'`));
     const ended = await one<{ n: number }>(sql`SELECT count(pg_terminate_backend(pid))::int AS n FROM pg_stat_activity
       WHERE datname = current_database() AND state = 'idle in transaction' AND query LIKE '%FOR SHARE OF r%'`);
     const lost = await slow;
     const lostRows = await one<{ n: number }>(sql`SELECT count(*)::int AS n FROM thoughts WHERE content = '[slow-5501] a capture whose hold is lost'`);
-    assert(ended.n === 1 && lost.status === 500 && lost.body.code === "RUN_HOLD_LOST" && lost.body.retryable === false,
+    assert(holdIdle && ended.n === 1 && lost.status === 500 && lost.body.code === "RUN_HOLD_LOST" && lost.body.retryable === false,
       `a call whose hold's session ends under it is answered 500 RUN_HOLD_LOST, no retry (${ended.n} hold ended; ${said(lost)})`);
     assert(lostRows.n === 1, `…once the call has ended: its write landed, unheld, which is why no retry is offered (${lostRows.n} row(s))`);
+
+    // The fetch's own refusals no other case reaches (review pass 2): a forwarder slot beside its key, a body past
+    // 4 KiB, and a revoked run key read before the shape of what it sends.
+    const fwdFetch = await call("POST", "/v1/run-input", { handle: "0".repeat(32) }, { ...pairOf(KEYS.runExample), "x-brain-forwarder": "anything" });
+    const bigFetch = await call("POST", "/v1/run-input", { handle: "0".repeat(32), pad: "x".repeat(5_000) }, pairOf(KEYS.runExample));
+    const goneMalformed = await call("GET", "/v1/thoughts?limit=1", undefined, pairOf(KEYS.runGone, "not a run's id"));
+    assert(fwdFetch.status === 401 && fwdFetch.body.credential === "forwarder" && bigFetch.status === 413 && goneMalformed.status === 401 && goneMalformed.body.code === "REVOKED",
+      `the fetch refuses a forwarder slot and a body past 4 KiB, and a revoked run key is told REVOKED whatever it sends beside it (${said(fwdFetch)}; ${said(bigFetch)}; ${said(goneMalformed)})`);
+
+    // The hold on a pool of its own, and its idle timeout off (review pass 2), each on a store made here, so its
+    // connections are new: a held call that reads through the store's own pool of one finishes, and a hold idle past a
+    // role's idle_in_transaction_session_timeout is not ended by it.
+    const pooled = await open({ caller: callerOf("writer", KEYS.writer, "write", writerAgent) });
+    const one1 = new SqlStore(URL_, { max: 1 });
+    let pooledRead = "";
+    try {
+      pooledRead = await Promise.race([
+        one1.withRunHeld(pooled.runId, hashKey(KEYS.runExample), async () => ((await one1.runStanding(pooled.runId, hashKey(KEYS.runExample)))?.open ? "read" : "unread")),
+        Bun.sleep(10_000).then(() => "waited past 10 s"),
+      ]);
+    } finally {
+      // A hold on the store's own pool would leave its one connection held for good, and closing it would wait for
+      // that: the case fails, rather than hang the suite, and leaves the deadlocked store to the process's exit.
+      if (pooledRead === "read") await one1.close();
+    }
+    assert(pooledRead === "read", `a held call reads through the store's own pool of one: the hold is on a pool of its own (${pooledRead})`);
+    const [{ db }] = (await sql`SELECT current_database() AS db`) as { db: string }[];
+    await sql.unsafe(`ALTER DATABASE "${db}" SET idle_in_transaction_session_timeout = '400ms'`);
+    const idleStore = new SqlStore(URL_, { max: 1 });
+    let idleHeld = "";
+    try {
+      await idleStore.withRunHeld(pooled.runId, hashKey(KEYS.runExample), async () => { await Bun.sleep(1_000); });
+      idleHeld = "held";
+    } catch (e) {
+      idleHeld = (e as Error).message.slice(0, 120);
+    } finally {
+      await idleStore.close();
+      await sql.unsafe(`ALTER DATABASE "${db}" RESET idle_in_transaction_session_timeout`);
+    }
+    assert(idleHeld === "held", `a hold idle for 1 s under a 400 ms idle_in_transaction_session_timeout is not ended by it (${idleHeld})`);
 
     // A closed run: its pair calls nothing, and an unspent handle no longer finds its input.
     const d = await open({ caller: callerOf("writer", KEYS.writer, "write", writerAgent) });
