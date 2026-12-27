@@ -7553,7 +7553,7 @@ console.log("\n[167] Migration 184: the grounding rule (SMD-1733) — validate_w
   }
 }
 
-console.log("\n[168] Migration 185: the agent decider's rule (SMD-5605) — ob1_agent_decider_rule commented naming 185 and 176's two carried naming it; an agent's record citing an unrelated operator-trust thought makes a text trusted by its sources, and a declared agent decider is refused AGENT_DECIDER_RULE (no_operator_record), so is one on a text an agent recorded from a vouched ticket; an operator-kind key's record of the sources lets it approve, a worker agent's record beside it counting for nothing against it; the decider's own agent's record refused (decider_recorded_text, naming the record), both words at once; a vouched text approved beside the decider's agent's record, citing a trusted source or an outside one; a text not trusted refused UNTRUSTED_TEXT (the rule NULL on it); an operator approving any text; the read: not live under the rule's words once the operator's record is withdrawn or the decider's agent records, live again once each is undone; an operator-kind writer whose keys are all revoked, or reclassified down, no operator record; a record of an earlier text neither counting nor stopping it; a ticket the operator's record cites held to the same rule (review pass 1): trusted by a worker agent's record alone, or recorded by the decider's own agent, refused cited_ticket_breaks_rule naming it, vouched or recorded by an operator approved, and an approval not live once a cited ticket's vouch is withdrawn and the decider's agent's record alone keeps it trusted; review pass 2: the first 10 breaking tickets in their records' order, after the decider's clause; an approval of text turned outside not live for untrusted_text alone; two of the rule's words in the read after 174's; a withdrawn citing record citing nothing; a cited ticket with no copy breaking the rule by a direct call; one class read and one rule read an approval; review pass 3: the decider's agent's outside record, withdrawn or replaced by it, still barring it, for the text and for a ticket it cites, and one the operator withdrew barring nothing; a re-apply a no-op");
+console.log("\n[168] Migration 185: the agent decider's rule (SMD-5605) — ob1_agent_decider_rule commented naming 185 and 176's two carried naming it; an agent's record citing an unrelated operator-trust thought makes a text trusted by its sources, and a declared agent decider is refused AGENT_DECIDER_RULE (no_operator_record), so is one on a text an agent recorded from a vouched ticket; an operator-kind key's record of the sources lets it approve, a worker agent's record beside it counting for nothing against it; the decider's own agent's record refused (decider_recorded_text, naming the record), both words at once; a vouched text approved beside the decider's agent's record, citing a trusted source or an outside one; a text not trusted refused UNTRUSTED_TEXT (the rule NULL on it); an operator approving any text; the read: not live under the rule's words once the operator's record is withdrawn or the decider's agent records, live again once each is undone; an operator-kind writer whose keys are all revoked, or reclassified down, no operator record; a record of an earlier text neither counting nor stopping it; a ticket the operator's record cites held to the same rule (review pass 1): trusted by a worker agent's record alone, or recorded by the decider's own agent, refused cited_ticket_breaks_rule naming it, vouched or recorded by an operator approved, and an approval not live once a cited ticket's vouch is withdrawn and the decider's agent's record alone keeps it trusted; review pass 2: the first 10 breaking tickets in their records' order, after the decider's clause; an approval of text turned outside not live for untrusted_text alone; two of the rule's words in the read after 174's; a withdrawn citing record citing nothing; a cited ticket with no copy breaking the rule by a direct call; one class read and one rule read an approval; review pass 3: the decider's agent's outside record, withdrawn or replaced by it, still barring it, for the text and for a ticket it cites, and one the operator withdrew barring nothing; review pass 4: a closed record outside as a record (an agent citing nothing, a kindless writer) still barring, a closed record's cited ticket read by the cited-ticket test now, so a later laundering clears nothing, and a closed record citing a vouched ticket barring through a ticket that cites its text but not on it; a re-apply a no-op");
 {
   type J = Record<string, unknown>;
   type Cls = { class: string; by: string | null; why: string };
@@ -7595,8 +7595,8 @@ console.log("\n[168] Migration 185: the agent decider's rule (SMD-5605) — ob1_
     // The shape: the rule commented naming 185, and 176's two carried naming it.
     const named = (await db.query<{ n: string }>(`SELECT p.proname AS n FROM pg_proc p JOIN pg_namespace s ON s.oid = p.pronamespace
        WHERE s.nspname = 'public' AND obj_description(p.oid, 'pg_proc') ILIKE '%185 / SMD-5605%' ORDER BY 1`)).rows.map((r) => r.n);
-    assert(J(named) === J(["approve_ticket", "ob1_agent_decider_own_records", "ob1_agent_decider_rule", "ob1_approval_read"]),
-      `the rule and its own-records helper commented naming 185, and 176's approve_ticket and ob1_approval_read carried naming it (${named.join(", ")})`);
+    assert(J(named) === J(["approve_ticket", "ob1_agent_decider_own_records", "ob1_agent_decider_rule", "ob1_agent_decider_ticket_passes", "ob1_approval_read"]),
+      `the rule and its two helpers commented naming 185, and 176's approve_ticket and ob1_approval_read carried naming it (${named.join(", ")})`);
 
     const opThought = await thought("[168] the maintainer's note on something else", OP);
     for (const [k, title] of [["SMD-9301", "Laundered through a thought"], ["SMD-9302", "The vouched ticket"], ["SMD-9303", "Laundered through a ticket"],
@@ -7859,6 +7859,56 @@ console.log("\n[168] Migration 185: the agent decider's rule (SMD-5605) — ob1_
     const citedCleared = await approve(BOT, "SMD-9355");
     assert(citedCleared.code === "AGENT_DECIDER_RULE" && J(citedCleared.rules) === J(["cited_ticket_breaks_rule"]) && J(citedCleared.tickets) === J(["SMD-9354"]),
       `a cited ticket whose outside record the decider's agent withdrew itself breaks the rule for that decider (${citedCleared.code} ${J(citedCleared.rules)} ${J(citedCleared.tickets)})`);
+
+    // Review pass 4: a closed record counts where 176 classes it outside as a record, not only by a source: an agent's
+    // record citing nothing, a decider of no kind; and its ticket sources by the cited-ticket test, read now, so a
+    // ticket laundered after the withdrawal does not clear it. A closed record citing a vouched ticket bars the decider
+    // through a ticket citing its text, though not as the text it approves.
+    await db.exec(`INSERT INTO ob1_agents (label, kind) VALUES ('[168] nokind', NULL)`);
+    await db.query(`INSERT INTO ob1_agent_keys (key_hash, canonical_agent_id) VALUES ($1, $2::uuid)`, [hex("[168] key nokind"), await idOf("[168] nokind")]);
+    const NOKIND = await as("[168] nokind");
+    await db.query(`SELECT declare_approval_decider('[168] nokind')`);
+    for (const [k, title] of [["SMD-9361", "The decider's agent cited nothing, then withdrew"], ["SMD-9362", "A decider of no kind recorded it, then withdrew"],
+      ["SMD-9363", "The decider cited an unrecorded ticket, then withdrew"], ["SMD-9364", "Cited, unrecorded, laundered by the decider later"],
+      ["SMD-9365", "The decider cited an unrecorded ticket, a worker laundered it"], ["SMD-9366", "Cited, unrecorded, laundered by a worker later"],
+      ["SMD-9367", "The decider's closed record cites a vouched ticket"], ["SMD-9368", "Cites the ticket that closed record is on"]] as const) {
+      await ticket(k, title);
+    }
+    await record(OP2, "SMD-9361", [{ kind: "thought", ref: opThought }]);
+    const none61 = await record(BOT, "SMD-9361", []);
+    const refused61 = await approve(BOT, "SMD-9361");
+    await withdraw(BOT, none61.record!.id);
+    const after61 = await approve(BOT, "SMD-9361");
+    await record(OP2, "SMD-9362", [{ kind: "thought", ref: opThought }]);
+    const kindless = await record(NOKIND, "SMD-9362", [{ kind: "thought", ref: opThought }]);
+    const refused62 = await approve(NOKIND, "SMD-9362");
+    await withdraw(NOKIND, kindless.record!.id);
+    const after62 = await approve(NOKIND, "SMD-9362");
+    assert(refused61.code === "UNTRUSTED_TEXT" && after61.code === "AGENT_DECIDER_RULE" && J(after61.rules) === J(["decider_recorded_text"]) && J(after61.records) === J([none61.record!.id])
+        && refused62.code === "UNTRUSTED_TEXT" && after62.code === "AGENT_DECIDER_RULE" && J(after62.rules) === J(["decider_recorded_text"]),
+      `the decider's agent's record citing nothing, and a kindless decider's own record, each outside as a record, still bar it once withdrawn by it (${refused61.code} ${after61.code} ${J(after61.rules)}, ${refused62.code} ${after62.code})`);
+    await record(OP2, "SMD-9363", [{ kind: "thought", ref: opThought }]);
+    const c63 = await record(BOT, "SMD-9363", [{ kind: "ticket", ref: "SMD-9364" }]);
+    const refused63 = await approve(BOT, "SMD-9363");
+    await withdraw(BOT, c63.record!.id);
+    await record(BOT, "SMD-9364", [{ kind: "thought", ref: opThought }]);
+    const laundered63 = await approve(BOT, "SMD-9363");
+    await record(OP2, "SMD-9365", [{ kind: "thought", ref: opThought }]);
+    const c65 = await record(BOT, "SMD-9365", [{ kind: "ticket", ref: "SMD-9366" }]);
+    await withdraw(BOT, c65.record!.id);
+    await record(WORKER, "SMD-9366", [{ kind: "thought", ref: opThought }]);
+    const laundered65 = await approve(BOT, "SMD-9365");
+    assert(refused63.code === "UNTRUSTED_TEXT" && laundered63.code === "AGENT_DECIDER_RULE" && J(laundered63.records) === J([c63.record!.id])
+        && laundered65.code === "AGENT_DECIDER_RULE" && J(laundered65.rules) === J(["decider_recorded_text"]) && J(laundered65.records) === J([c65.record!.id]),
+      `a withdrawn record citing a ticket no operator recorded still bars the decider once the ticket is made trusted after, by its own agent or a worker's (${laundered63.code} ${J(laundered63.records)}, ${laundered65.code} ${J(laundered65.rules)})`);
+    await record(OP2, "SMD-9367", [{ kind: "thought", ref: opThought }]);
+    const c67 = await record(BOT, "SMD-9367", [{ kind: "ticket", ref: "SMD-9302" }]);
+    await withdraw(BOT, c67.record!.id);
+    const direct67 = await approve(BOT, "SMD-9367");
+    await record(OP2, "SMD-9368", [{ kind: "ticket", ref: "SMD-9367" }]);
+    const viaCite = await approve(BOT, "SMD-9368");
+    assert(direct67.outcome === "approved" && viaCite.code === "AGENT_DECIDER_RULE" && J(viaCite.rules) === J(["cited_ticket_breaks_rule"]) && J(viaCite.tickets) === J(["SMD-9367"]),
+      `a withdrawn record citing a vouched ticket bars nothing on its own text, but bars the decider through a ticket citing that text, read one level down (${direct67.outcome} ${direct67.code ?? ""}, ${viaCite.code} ${J(viaCite.tickets)})`);
 
     // A re-apply is a no-op: every approval reads as it did.
     const snapshot = async () => J((await db.query<{ r: unknown }>(`SELECT ticket_approvals(NULL) AS r`)).rows[0].r);

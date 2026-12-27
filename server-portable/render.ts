@@ -5304,13 +5304,13 @@ const approvalRefusal = (r: Refusal) =>
       + (r.rules.length === 1 && r.rules[0] === "no_operator_record"
         ? "Ask the operator to record the text's sources (record_ticket_text by an operator key), to vouch for it, or to approve the ticket."
         : r.rules.includes("cited_ticket_breaks_rule") && !r.rules.includes("decider_recorded_text")
-        ? `Ask the operator to vouch for this text or approve the ticket${r.rules.includes("no_operator_record") ? "" : ", or to vouch for the text of each ticket named (or, where no operator key has recorded it, to record its sources)"}.`
+        ? `Ask the operator to vouch for this text or approve the ticket${r.rules.includes("no_operator_record") ? "" : ", or to vouch for the text of each ticket named (or, where no operator key has recorded it and your agent has no record of it, to record its sources)"}.`
         : "Ask the operator to vouch for the text, or to approve the ticket.")
   : `Refused (${r.code}).`;
 
 export const renderApproveTicket = (o: Outcome<ApproveTicketResult, ApproveTicketCode>): Reply => render(o, (v) =>
   `${v.outcome === "unchanged" ? "Already approved, unchanged" : v.replaced ? `Approved, replacing your earlier approval ${v.replaced}` : "Approved"}: ${approvalLine(v.approval)}. `
-  + (v.provenance ? `Its text is ${v.provenance.class}${v.provenance.unchecked.length ? `, resting on ${uncheckedSources(v.provenance.unchecked.length)}` : ""}; the approval holds while the text stays trusted and, unless the operator vouched for it, an operator key's record of it stands, none by your agent, and each ticket its records cite passes the same (SMD-5605). ` : "")
+  + (v.provenance ? `Its text is ${v.provenance.class}${v.provenance.unchecked.length ? `, resting on ${uncheckedSources(v.provenance.unchecked.length)}` : ""}; the approval holds while the text stays trusted${v.provenance.by === "sources" ? " and an operator key's record of it stands, none by your agent, and each ticket its records cite passes the same (SMD-5605)" : ""}. ` : "")
   + "The runner takes it while the approval is live and the ticket's text in Linear still hashes the same; an edit to the title or description voids it, "
   + (v.approval.linearUpdatedAt
     ? "and so does one made before board-sync copied it: if the ticket's updatedAt in Linear is later than the one above, approve again once board-sync has copied it."

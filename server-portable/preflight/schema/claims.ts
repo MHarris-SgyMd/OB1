@@ -529,11 +529,13 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "SIG_SQL" |
                                     WHERE CASE WHEN to_regclass('public.' || g.o) IS NULL THEN true
                                                ELSE NOT has_table_privilege('public.' || g.o, g.p) END) END AS ungranted,
                    to_regprocedure('public.ob1_agent_decider_rule(text,text,text,uuid,jsonb)') IS NOT NULL AS has_rule,
+                   ARRAY(SELECT f FROM unnest(ARRAY['ob1_agent_decider_own_records(text,text,text,uuid,boolean)', 'ob1_agent_decider_ticket_passes(text,uuid)']) f
+                          WHERE to_regprocedure('public.' || f) IS NULL) AS helpers_missing,
                    ARRAY(SELECT c.f FROM (VALUES ('approve_ticket(text,text,text,text,text,jsonb)', 'v_rule := ob1_agent_decider_rule(v_issue, v_copy.title_sha256, v_copy.description_sha256, v_who.agent_id, v_class)'),
                                                  ('ob1_approval_read(ticket_approvals,text,text)', 'ob1_agent_decider_rule(a.issue, a.title_sha256, a.description_sha256, a.decider_agent_id, c.cls)')) c(f, call)
                           WHERE to_regprocedure('public.' || c.f) IS NOT NULL
                             AND strpos((SELECT p.prosrc FROM pg_proc p WHERE p.oid = to_regprocedure('public.' || c.f)), c.call) = 0) AS unruled`)
-      .then((r) => r as (GrantsRow & { has_rule: boolean; unruled: string[] })[], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
+      .then((r) => r as (GrantsRow & { has_rule: boolean; helpers_missing: string[]; unruled: string[] })[], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
     const ap = Array.isArray(aRows) ? aRows[0] : null;
     if (!ap) {
       add("approvals", "warn", `could not verify: ${(aRows as Error).message}`, "The check reads ticket_approvals and 174's functions in public; the message says why it failed.");
@@ -550,6 +552,10 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "SIG_SQL" |
             : with176
             ? "Apply db/migrations/174_ticket_approvals.sql, then 176_ticket_text_provenance.sql (176 the last definer of approve_ticket and ob1_approval_read)."
             : "Apply db/migrations/174_ticket_approvals.sql."));
+    } else if (ap.has_rule && ap.helpers_missing.length) {
+      // The rule calls its two helpers: without them every agent decider's approval and read raises (review pass 4).
+      add("approvals", "fail", `migration 185's ${ap.helpers_missing.join(" and ")} missing beside its ob1_agent_decider_rule, which calls them: every approval and read of an agent decider's fails`,
+          ledgerRemedy("185", "Apply db/migrations/185_agent_decider_rule.sql."));
     } else if (ap.has_rule && ap.unruled.length) {
       // The grants said too, so a role short of them is not found only at the next start (review pass 3).
       add("approvals", "fail", `${ap.unruled.join(" and ")} ${ap.unruled.length > 1 ? "do" : "does"} not call migration 185's ob1_agent_decider_rule: an agent decider's approval is not held to an operator's record of its text (174 or 176 applied by hand over 185, or a later file that carries the body without 185's call)`

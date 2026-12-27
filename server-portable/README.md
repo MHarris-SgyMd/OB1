@@ -2720,15 +2720,17 @@ reach it, each over REST and MCP alike:
   whatever they cite, never make a text an agent decider may approve: an agent
   manipulated by outside text could otherwise cite any trusted thought or ticket. A text
   the operator vouched for is approved as before. The second half counts the decider's
-  agent's open record, and a record it wrote citing a source outside and closed itself
+  agent's open record, and a record it wrote that 176 would class outside and closed itself
   (withdrew, or replaced with its own): it cannot clear its own agent's finding and
   approve. A record of trusted sources it withdrew counts for nothing, nor one another
   key withdrew. What the operator does for each word: `no_operator_record`, record the
   text's sources with an operator key, vouch for it, or approve the ticket;
-  `decider_recorded_text`, vouch for the text or approve the ticket; and
-  `cited_ticket_breaks_rule`, record or vouch for each ticket named, vouch for this
-  text, or approve the ticket. A decider meant to approve tickets sessions file is best
-  an agent of its own: each record a session makes with the decider's agent bars it.
+  `decider_recorded_text`, vouch for the text, approve the ticket, or, where the
+  decider's record is open, withdraw it; and `cited_ticket_breaks_rule`, vouch for each
+  ticket named (recording it mends it only where the decider's own agent has no record
+  of it), vouch for this text, or approve the ticket. A decider meant to approve
+  tickets sessions file is best an agent of its own: a session's open record made with
+  the decider's agent bars it.
 
 Their refusals:
 

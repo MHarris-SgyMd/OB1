@@ -16495,10 +16495,19 @@ console.log("\n[46] Ticket approvals in the core and the words (SMD-5000 PR 1b, 
       && readRule.live === false && JSON.stringify(readRule.notLive) === '["no_operator_record","decider_recorded_text","cited_ticket_breaks_rule"]'
       && noOpWords === `Refused: SMD-7's text is trusted by its sources, but no operator key has recorded it. ${RULE}Ask the operator to record the text's sources (record_ticket_text by an operator key), to vouch for it, or to approve the ticket.`
       && ownWords === `Refused: SMD-7's text is trusted by its sources, but no operator key has recorded it, and your agent recorded it (record ${REC}). ${RULE}Ask the operator to vouch for the text, or to approve the ticket.`
-      && citedWords === `Refused: SMD-7's text is trusted by its sources, but a ticket it cites breaks the rule (SMD-8, SMD-9). ${RULE}Ask the operator to vouch for this text or approve the ticket, or to vouch for the text of each ticket named (or, where no operator key has recorded it, to record its sources).`
+      && citedWords === `Refused: SMD-7's text is trusted by its sources, but a ticket it cites breaks the rule (SMD-8, SMD-9). ${RULE}Ask the operator to vouch for this text or approve the ticket, or to vouch for the text of each ticket named (or, where no operator key has recorded it and your agent has no record of it, to record its sources).`
       && allWords.includes(`your agent recorded it (record ${REC}), and a ticket it cites breaks the rule (SMD-8). `) && allWords.endsWith("Ask the operator to vouch for the text, or to approve the ticket.")
       && JSON.stringify(allSc.rules) === '["no_operator_record","decider_recorded_text","cited_ticket_breaks_rule"]' && JSON.stringify(allSc.recordIds) === JSON.stringify([REC]) && JSON.stringify(allSc.tickets) === '["SMD-8"]',
     `185's AGENT_DECIDER_RULE is REFUSED_AGENT_DECIDER_RULE 403 with the rule's words, the decider's agent's record and the cited tickets; its words name each, with the record's id and the tickets, and ask the operator for what mends those words, in each of the seven combinations; the MCP value keeps all three; an answer missing a fact, or with no word, a fault, as is a word or a ticket not 185's; the read's three words read (${nr?.code}, ${faults.map((m) => (m ? "fault" : "refusal")).join(" ")}, ${noOpWords.slice(0, 60)} | ${citedWords.slice(-90)})`);
+
+  // The approve reply says what the approval rests on (review passes 3 and 4): for a text trusted by its sources, the
+  // operator's record and the rest of the rule; for a vouched text, its trust alone.
+  const bySources = await approveTicket(core({ outcome: "approved", code: null, approval: approvalJ(), replaced: null, copy: copyJ, provenance: { ...classJ, class: "trusted", outside: [] } }) as never, P, { ticket: "SMD-3379" } as never);
+  const byVouch = await approveTicket(core({ outcome: "approved", code: null, approval: approvalJ(), replaced: null, copy: copyJ, provenance: { ...classJ, class: "trusted", by: "operator", records: null, outside: [], unchecked: [] } }) as never, P, { ticket: "SMD-3379" } as never);
+  const sourcesWords = text(say.renderApproveTicket(bySources)), vouchWords = text(say.renderApproveTicket(byVouch));
+  assert(sourcesWords.includes("the approval holds while the text stays trusted and an operator key's record of it stands, none by your agent, and each ticket its records cite passes the same (SMD-5605). ")
+      && vouchWords.includes("the approval holds while the text stays trusted. ") && !vouchWords.includes("operator key's record"),
+    `an agent decider's approval says what it rests on: the operator's record and the rule for a text trusted by its sources, its trust alone for a vouched one (${sourcesWords.slice(0, 60)})`);
 
   // The words: what each says and asks, a reason quoted on one line.
   const approvedText = text(say.renderApproveTicket(approved));

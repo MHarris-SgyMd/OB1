@@ -1024,6 +1024,13 @@ else {
       assert(/→ Apply db\/migrations\/174_ticket_approvals\.sql, then 176_ticket_text_provenance\.sql and 185_agent_decider_rule\.sql \(185 the last definer of approve_ticket and ob1_approval_read\)\./.test(at185)
              && /→ Apply db\/migrations\/176_ticket_text_provenance\.sql, then 185_agent_decider_rule\.sql \(185 the last definer of approve_ticket and ob1_approval_read\)\./.test(at185prov),
              `a ledger recording 185 has each remedy name it: 174 then 176 and 185, 176 then 185 (${at185.trim()} | ${at185prov.trim()})`);
+      // A helper the rule calls missing (review pass 4): the row fails, naming it and 185.
+      await ticket.unsafe("ALTER FUNCTION ob1_agent_decider_ticket_passes(text, uuid) RENAME TO ob1_agent_decider_ticket_passes_away");
+      let noHelper: { code: number; out: string };
+      try { noHelper = await run({ ...BASE_OK, ...NO_DB, OB1_STORE: "sql", DATABASE_URL: LIVE }); } finally { await ticket.unsafe("ALTER FUNCTION ob1_agent_decider_ticket_passes_away(text, uuid) RENAME TO ob1_agent_decider_ticket_passes"); }
+      assert(noHelper.code === 1 && /✗  approvals\s+migration 185's ob1_agent_decider_ticket_passes\(text,uuid\) missing beside its ob1_agent_decider_rule, which calls them/.test(noHelper.out)
+             && /→ Apply db\/migrations\/185_agent_decider_rule\.sql\./.test(fix(noHelper.out, "approvals")),
+             `a helper of 185's rule missing: does not start, naming it and 185 (exit ${noHelper.code}; ${noHelper.out.split("\n").find((l) => /\bapprovals\s/.test(l))?.trim().slice(0, 200)})`);
       // 176 applied by hand over 185 (SMD-5605 review pass 1): every function present, but approve_ticket and
       // ob1_approval_read are 176's, holding an agent decider to no operator record; a fail naming them and 185, and 185
       // applied again makes the row green.
