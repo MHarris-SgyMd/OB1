@@ -50,7 +50,12 @@ export type MainRead = { ok: true; sha: string; kept?: boolean; detail?: string 
 
 /**
  * What a round reads of GitHub and how it runs round.ts's git (run.ts `RunDeps.round`): the App's read of the branch,
- * its fetch of a commit and of `main` (github.ts `appClient`), and round.ts's spawner with git's HOME.
+ * its fetch of a commit and of `main` (github.ts `appClient`), and round.ts's spawner with git's HOME. Nothing here
+ * tests their assembly, which PR 2d's `live-run --rework` makes and must test through its own code, with one row running
+ * a round end to end over it (SMD-5327 PR 2c-1 review pass 5): the App client's `bareRepo` the very path of
+ * `RunInput.bareRepo` (else every round is an environment end that keeps its label and counts toward no cap, retried
+ * each tick, silently), `home` an empty git HOME, `github.fetchMain` the client's own (optional on its type), and the
+ * bare repository's lock held across `ensureBareRepo`, `run()` and the push.
  */
 export type RoundDeps = {
   github: Pick<RoundGitHub, "branchHead" | "fetchCommit"> & { fetchMain: () => Promise<MainRead> };
@@ -158,8 +163,9 @@ export type RoundBase = { base: string; main: string; merged: boolean };
  *      that failed is an environment end; the branch gone, or at another commit, ends the round short;
  *   2. that commit fetched (`fetchCommit`, which writes no ref), then held as `refs/heads/<branch>`, a ref the sweep
  *      keeps (live-run.ts BARE_REFS_KEPT), so no sweep drops it before the merge: a fetch that fails for good (`final`:
- *      FETCH_HEAD another commit, or GitHub saying it has no such commit) ends the round short, any other an
- *      environment end, as does a hold that fails;
+ *      FETCH_HEAD left at another commit, or a bare repository whose config was tampered with) ends the round short;
+ *      any other, GitHub saying it has no such commit among them (git's fetch exiting non-zero, which a retry may
+ *      mend), is an environment end, as is a hold that fails;
  *   3. `main` as GitHub has it (`fetchMain`): a read that failed, or one not kept as `refs/runner/github-main`, which the
  *      gate proves the round's `main` by, is an environment end;
  *   4. `main` merged into the head (round.ts `mergeMain`): a conflict ends the round short, naming its paths;
