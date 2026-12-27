@@ -5296,7 +5296,7 @@ const approvalRefusal = (r: Refusal) =>
   : r.code === "REFUSED_AGENT_DECIDER_RULE"
     ? `Refused: ${oneLine(snipText(r.ticket, 40))}'s text is trusted by its sources, but `
       + [r.rules.includes("no_operator_record") ? "no operator key has recorded it" : "",
-         r.rules.includes("decider_recorded_text") ? `your agent recorded it (record ${r.recordIds.map((id) => oneLine(snipText(id, 40))).join(", ")})` : "",
+         r.rules.includes("decider_recorded_text") ? `your agent recorded it (record${r.recordIds.length === 1 ? "" : "s"} ${r.recordIds.map((id) => oneLine(snipText(id, 40))).join(", ")})` : "",
          r.rules.includes("cited_ticket_breaks_rule") ? `a ticket it cites breaks the rule (${r.tickets.slice(0, 10).map((k) => oneLine(snipText(k, 40))).join(", ")})` : ""].filter(Boolean).join(", and ")
       + ". Unless the operator vouched for it, an agent decider approves only text an operator key recorded with its sources, none of it recorded by its own agent, and citing no ticket whose text breaks either (SMD-5605). "
       // What the operator can do: a record of the sources mends no_operator_record alone; a vouch or the operator's own

@@ -556,7 +556,7 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "SIG_SQL" |
     } else if (ap.has_rule && ap.helpers_missing.length) {
       // The rule calls its two helpers: without them an agent decider's approval or read of text trusted by its sources
       // raises (review pass 4).
-      add("approvals", "fail", `migration 185's ${ap.helpers_missing.join(" and ")} missing beside its ob1_agent_decider_rule, which calls them: every approval and read of an agent decider's fails`,
+      add("approvals", "fail", `migration 185's ${ap.helpers_missing.join(" and ")} missing beside its ob1_agent_decider_rule, which calls them: an agent decider's approval and read of text trusted by its sources fail`,
           ledgerRemedy("185", "Apply db/migrations/185_agent_decider_rule.sql."));
     } else if (ap.has_rule && ap.unruled.length) {
       // The grants said too, so a role short of them is not found only at the next start (review pass 3).

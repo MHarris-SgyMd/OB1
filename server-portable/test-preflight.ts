@@ -1028,7 +1028,7 @@ else {
       await ticket.unsafe("ALTER FUNCTION ob1_agent_decider_ticket_passes(text, uuid) RENAME TO ob1_agent_decider_ticket_passes_away");
       let noHelper: { code: number; out: string };
       try { noHelper = await run({ ...BASE_OK, ...NO_DB, OB1_STORE: "sql", DATABASE_URL: LIVE }); } finally { await ticket.unsafe("ALTER FUNCTION ob1_agent_decider_ticket_passes_away(text, uuid) RENAME TO ob1_agent_decider_ticket_passes"); }
-      assert(noHelper.code === 1 && /✗  approvals\s+migration 185's ob1_agent_decider_ticket_passes\(text,uuid\) missing beside its ob1_agent_decider_rule, which calls them/.test(noHelper.out)
+      assert(noHelper.code === 1 && /✗  approvals\s+migration 185's ob1_agent_decider_ticket_passes\(text,uuid\) missing beside its ob1_agent_decider_rule, which calls them: an agent decider's approval and read of text trusted by its sources fail/.test(noHelper.out)
              && /→ Apply db\/migrations\/185_agent_decider_rule\.sql\./.test(fix(noHelper.out, "approvals")),
              `a helper of 185's rule missing: does not start, naming it and 185 (exit ${noHelper.code}; ${noHelper.out.split("\n").find((l) => /\bapprovals\s/.test(l))?.trim().slice(0, 200)})`);
       // 176 applied by hand over 185 (SMD-5605 review pass 1): every function present, but approve_ticket and
