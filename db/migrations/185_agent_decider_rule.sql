@@ -50,8 +50,8 @@
 --        its own agent's finding that the text holds outside words, then
 --        approve). Outside as 176 reads a record (review pass 4): a writer of
 --        neither operator nor agent kind, an agent's record citing nothing,
---        or a source outside, a cited ticket by the cited-ticket test below,
---        all read now. The decider's agent holds a key not revoked whenever its
+--        or a source outside, a cited ticket by 176's class of it and by the
+--        cited-ticket test below, all read now. The decider's agent holds a key not revoked whenever its
 --        approval could count, so its open record is one the class counts.
 --        A record of trusted sources it withdrew counts for nothing: it no
 --        longer supports the text's trust (the maintainer's decision of
@@ -231,9 +231,9 @@ COMMENT ON FUNCTION ob1_agent_decider_ticket_passes(text, uuid) IS
 -- cleared a taint the decider's agent had found). Outside as a record, as
 -- ob1_text_class reads one (review pass 4): its writer's kind, the lower of the
 -- kind stored and the kind now, neither operator nor agent; an agent's record
--- citing nothing; or a source outside, a ticket by the cited-ticket test
--- itself (ob1_agent_decider_ticket_passes), read now, or, nested, every ticket
--- (one level down, as 176). A record another agent's key withdrew (only an
+-- citing nothing; or a source outside, a ticket by 176's class of it and by
+-- the cited-ticket test (ob1_agent_decider_ticket_passes), read now, or,
+-- nested, every ticket (one level down, as 176). A record another agent's key withdrew (only an
 -- operator key may) is not the decider's to clear and counts for nothing.
 CREATE OR REPLACE FUNCTION ob1_agent_decider_own_records(p_issue text, p_title_sha256 text, p_description_sha256 text, p_decider uuid, p_nested boolean)
 RETURNS TABLE (id uuid, seq bigint)
@@ -248,11 +248,16 @@ AS $$
               AND (COALESCE(ob1_text_writer_kind(p.writer_kind, ob1_registry_kind(p.writer_agent_id, NULL)), '') NOT IN ('operator', 'agent')
                    OR (jsonb_array_length(p.sources) = 0 AND ob1_text_writer_kind(p.writer_kind, ob1_registry_kind(p.writer_agent_id, NULL)) = 'agent')
                    OR EXISTS (SELECT 1 FROM jsonb_array_elements(p.sources) AS s
-                               WHERE CASE WHEN s->>'kind' = 'ticket' THEN p_nested OR NOT ob1_agent_decider_ticket_passes(s->>'ref', p_decider)
+                               WHERE CASE WHEN s->>'kind' = 'ticket'
+                                          -- 176's class of the cited ticket, as it reads one an open record cites,
+                                          -- and the cited-ticket test beside it (the tidy read: a ticket an operator
+                                          -- recorded and a worker's outside record taints passed the test alone)
+                                          THEN p_nested OR ob1_text_source_class('ticket', s->>'ref', 1)->>'class' IS DISTINCT FROM 'trusted'
+                                               OR NOT ob1_agent_decider_ticket_passes(s->>'ref', p_decider)
                                           ELSE ob1_text_source_class(s->>'kind', s->>'ref', 0)->>'class' = 'outside' END))))
 $$;
 COMMENT ON FUNCTION ob1_agent_decider_own_records(text, text, text, uuid, boolean) IS
-  'The decider''s agent''s records of one text of a ticket that bar it from approving it (SMD-5605): its open record, and each record of the text it wrote and closed itself, withdrawn by its own agent or replaced by its own later record (review pass 3, the maintainer''s decision of 2026-12-23), that 176 would class outside as a record (review pass 4): its writer''s kind, the lower of the kind stored and the kind now, neither operator nor agent; an agent''s record citing nothing; or a source ob1_text_source_class classes outside, a ticket by ob1_agent_decider_ticket_passes read now, or, with p_nested, every ticket. A record another key withdrew counts for nothing. Read by ob1_agent_decider_rule for the text, and nested for each ticket it cites. Migration 185 / SMD-5605.';
+  'The decider''s agent''s records of one text of a ticket that bar it from approving it (SMD-5605): its open record, and each record of the text it wrote and closed itself, withdrawn by its own agent or replaced by its own later record (review pass 3, the maintainer''s decision of 2026-12-23), that 176 would class outside as a record (review pass 4): its writer''s kind, the lower of the kind stored and the kind now, neither operator nor agent; an agent''s record citing nothing; or a source ob1_text_source_class classes outside, a ticket by that class of it (176''s, one level down) and by ob1_agent_decider_ticket_passes, read now, or, with p_nested, every ticket. A record another agent''s key withdrew counts for nothing. Read by ob1_agent_decider_rule for the text, and nested for each ticket it cites. Migration 185 / SMD-5605.';
 
 -- What an agent decider's approval of a text trusted by its sources breaks:
 -- {rules, records, tickets}, or NULL when nothing does, the text is not
