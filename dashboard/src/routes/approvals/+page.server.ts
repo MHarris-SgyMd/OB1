@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { fail, redirect, type RequestEvent } from '@sveltejs/kit';
 import type { Actions, PageServerLoad } from './$types';
 import { base } from '$app/paths';
-import { approvalDone, approvalRefusal, approvalRefused, approvalReread, approvalsInput, approvalsPage, approveFlash, approveFormOf, readApprovals, ticketHref, withdrawFlash, withdrawFormOf } from '$lib/approvals';
+import { approvalDone, approvalRefusal, approvalRefused, approvalsInput, approvalsPage, approveFlash, approveFormOf, readApprovals, ticketHref, withdrawFlash, withdrawFormOf } from '$lib/approvals';
 import { codeOf, may, read, write } from '$lib/server/rest';
 import { cookieOptions } from '$lib/server/session';
 import { approvalsCookie, FLASH_MAX_AGE, flashAs, flashOf, notAnswered, notYours } from '$lib/server/writes';
@@ -48,7 +48,7 @@ function landed(event: RequestEvent, value: string, ticket: string): never {
 }
 
 /** A refusal's words: the page's for the code where it has them, a write not answered's, the session's, or the status's. */
-function refusalOf(answer: { status: number; body: unknown }, verb: 'approve' | 'withdraw', ticket: string): { code: string | undefined; error: string } {
+function refusalOf(answer: { status: number; body: unknown }, verb: 'approve' | 'withdraw', ticket: string): { error: string } {
 	const code = codeOf(answer.body);
 	if (answer.status >= 500) console.error(`[dashboard] ${verb === 'approve' ? 'approve_ticket' : 'withdraw_ticket_approval'}: ${answer.status} ${code ?? ''}`.trimEnd());
 	const facts = (answer.body ?? {}) as Record<string, unknown>;
@@ -56,7 +56,7 @@ function refusalOf(answer: { status: number; body: unknown }, verb: 'approve' | 
 		?? (code === 'WRITE_SCOPE_REQUIRED' || code === 'FORBIDDEN' || answer.status === 403 ? notYours(verb)
 		: answer.status >= 500 ? `The brain could not ${verb === 'approve' ? 'approve the ticket' : 'withdraw its approvals'}${code ? ` (${code})` : ''}.`
 		: `The brain refused the ${verb}${code ? ` (${code})` : ''}.`);
-	return { code, error };
+	return { error };
 }
 
 export const actions: Actions = {
@@ -68,8 +68,8 @@ export const actions: Actions = {
 		if (!asked.ok) return fail(400, approvalRefused({ ticket: asked.ticket, ...asked.typed, error: asked.error }));
 		const answer = await write(event, session, 'approve_ticket', asked.input);
 		if (answer.ok) landed(event, approveFlash((answer.body as ApproveTicketResult).outcome, asked.input.ticket), asked.input.ticket);
-		const { code, error } = refusalOf(answer, 'approve', asked.input.ticket);
-		return fail(answer.status, approvalRefused({ ticket: asked.input.ticket, ...asked.typed, error, reread: approvalReread(code) }));
+		// After a refusal the load runs again, so a copy board-sync replaced meanwhile is the one the page shows.
+		return fail(answer.status, approvalRefused({ ticket: asked.input.ticket, ...asked.typed, error: refusalOf(answer, 'approve', asked.input.ticket).error }));
 	},
 	withdraw: async (event) => {
 		const session = event.locals.session!;

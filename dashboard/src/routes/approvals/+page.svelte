@@ -16,7 +16,7 @@
 <section class="space-y-6">
 	<h1 class="text-xl font-semibold">Approvals</h1>
 	<p class="text-sm text-text-muted">
-		The agent runner takes a ticket only on a live approval in the brain whose text Linear still holds (SMD-5000).
+		The agent runner takes a ticket only on a live approval in the brain, by an operator key, whose text Linear still holds (SMD-5000).
 		This page reads the brain alone: not Linear, and not the runner’s run records.
 	</p>
 
@@ -96,7 +96,7 @@
 			<p class="text-sm text-amber-300" data-testid="copy-problem">{view.copy.words}</p>
 		{/if}
 		{#if !data.canApprove}
-			<p class="text-sm text-text-muted" data-testid="read-only">This session’s key cannot approve: approving is an operator key’s, through a session that may write.</p>
+			<p class="text-sm text-text-muted" data-testid="read-only">This session’s key cannot approve: approving is an operator key’s, or one the operator named a decider, through a session that may write.</p>
 		{/if}
 
 		<h3 class="font-semibold">History</h3>

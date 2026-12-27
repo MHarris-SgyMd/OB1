@@ -42,7 +42,8 @@ export function readApprovals(params: URLSearchParams): ApprovalsQuery {
 		if (!TICKET_KEY.test(raw)) return { ticket: null, before: null, bad: 'That is not a ticket key: a team key of letters and digits, a hyphen and a number, such as SMD-5658.' };
 		return { ticket: raw.toUpperCase(), before: null, bad: null };
 	}
-	if (cursor && !/^[1-9][0-9]{0,15}$/.test(cursor)) return { ticket: null, before: null, bad: 'That page link is not one the brain reads. Start the list again from its first page.' };
+	// At most 15 digits, so the number is the one the address gave (review pass 1: 16 passed 2^53, and Number() rounded).
+	if (cursor && !/^[1-9][0-9]{0,14}$/.test(cursor)) return { ticket: null, before: null, bad: 'That page link is not one the brain reads. Start the list again from its first page.' };
 	return { ticket: null, before: cursor ? Number(cursor) : null, bad: null };
 }
 
@@ -54,29 +55,50 @@ export const approvalsInput = (q: ApprovalsQuery): { ticket: string; include_tex
 export const ticketHref = (base: string, ticket: string) => `${base}?ticket=${encodeURIComponent(ticket)}`;
 
 // ── The text as the hash covers it ─────────────────────────────────────────────────────────────────────────────
-// The copy's text is hashed whole, every code point. A character a reader cannot see (a control, a bidirectional
-// override, a zero-width mark, an unassigned or private-use code point, a line or paragraph separator) is shown in
-// its place as <U+XXXX>, as approve.ts shows one, so the person approving sees what is approved. A line break and a
-// tab are shown as themselves; a carriage return is marked, as it is hashed and shows as nothing. A zero-width joiner
-// between two pictographs is part of one emoji, and is left.
-const HIDDEN = /[\p{Cc}\p{Cf}\p{Co}\p{Cn}\u2028\u2029]/gu;
+// The copy's text is hashed whole, every code point. A code point a reader cannot see is shown in its place as
+// <U+XXXX>, so the person approving sees what is approved. The set is the agent runner's own (scripts/agent-runner/
+// select.ts HIDDEN_TEXT, which approve.ts and the dry run show the same way): controls, format characters (bidi among
+// them), line and paragraph separators, default-ignorable ones (zero-width spaces, variation selectors, fillers, tag
+// characters), private-use and unassigned ones, and U+2800, the braille blank. The GUI's build cannot import the
+// runner's file, so the set is written here, and test-approvals-page.ts holds it to the runner's over every code
+// point (review pass 1: it missed the default-ignorable ones and U+2800, so text hidden in variation selectors showed
+// as nothing).
+//
+// Three are shown as themselves: a newline and a tab, which a reader sees as such, and the two that make one emoji of
+// several (review pass 1: every emoji with a joiner said the text held a hidden character): a zero-width joiner
+// between two parts of an emoji (a pictograph, or one with its skin-tone modifier or its presentation selector,
+// joined to a pictograph), and a single U+FE0F right after a pictograph. A carriage return is marked: it is hashed
+// and shows as nothing.
+const HIDDEN = new RegExp(String.raw`[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Co}\p{Cn}\p{Default_Ignorable_Code_Point}` + String.fromCodePoint(0x2800) + ']', 'u');
 const PICTOGRAPH = /\p{Extended_Pictographic}/u;
+const SKIN_TONE = /[\u{1F3FB}-\u{1F3FF}]/u;
 const codePoint = (c: string) => `<U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}>`;
 
-/** A text with each hidden code point marked, and how many were. */
+/**
+ * A text with each hidden code point marked, and how many were. One pass over its code points, each looking at the
+ * one before and the one after alone (review pass 1: a joiner copied the whole text before it, and a description of
+ * 40,000 joined emoji held the GUI's server for 48 seconds).
+ */
 export function shownText(text: string): { text: string; hidden: number } {
+	const points = Array.from(text);
+	/** The code point at `i` ends a part of an emoji: a pictograph, its skin-tone modifier, or its U+FE0F. */
+	const endsEmojiPart = (i: number): boolean =>
+		i >= 0 && (PICTOGRAPH.test(points[i]) || SKIN_TONE.test(points[i]) || (points[i] === '\uFE0F' && i > 0 && PICTOGRAPH.test(points[i - 1])));
 	let hidden = 0;
-	const shown = text.replace(HIDDEN, (c: string, at: number, whole: string) => {
-		if (c === '\n' || c === '\t') return c;
-		if (c === '\u200D') {
-			const before = [...whole.slice(0, at)].filter((p) => p !== '\uFE0F').pop() ?? '';
-			const after = [...whole.slice(at + 1)][0] ?? '';
-			if (PICTOGRAPH.test(before) && PICTOGRAPH.test(after)) return c;
+	let out = '';
+	for (let i = 0; i < points.length; i++) {
+		const c = points[i];
+		const shown =
+			c === '\n' || c === '\t' || !HIDDEN.test(c)
+			|| (c === '\uFE0F' && i > 0 && PICTOGRAPH.test(points[i - 1]))
+			|| (c === '\u200D' && endsEmojiPart(i - 1) && i + 1 < points.length && PICTOGRAPH.test(points[i + 1]));
+		if (shown) out += c;
+		else {
+			hidden++;
+			out += codePoint(c);
 		}
-		hidden++;
-		return codePoint(c);
-	});
-	return { text: shown, hidden };
+	}
+	return { text: out, hidden };
 }
 
 // ── What the page renders ───────────────────────────────────────────────────────────────────────────────────────
@@ -137,7 +159,8 @@ const NOT_LIVE: Record<string, string> = {
 };
 
 function lineOf(a: Approval, base: string): ApprovalLine {
-	const kind = a.decider.declared ? 'a declared decider' : a.decider.kind ?? 'of no kind';
+	// Its kind, and whether the operator named it a decider (review pass 1: "a declared decider" hid the kind).
+	const kind = `${a.decider.kind === null ? 'of no kind' : oneLine(a.decider.kind)}${a.decider.declared ? ', a declared decider' : ''}`;
 	const decider = `${oneLine(a.decider.name)} (${kind})`;
 	const state: ApprovalLine['state'] = a.closedAt ? 'closed' : a.live === false ? 'not-live' : 'live';
 	const stateWords =
@@ -145,7 +168,7 @@ function lineOf(a: Approval, base: string): ApprovalLine {
 			? `closed ${a.closedAt}, ${a.closeReason === 'withdrawn' ? `withdrawn${a.withdrawnBy ? ` by ${oneLine(a.withdrawnBy.name)}` : ''}` : 'replaced by a later approval'}`
 			: a.live === false
 				? `open, not live: ${(a.notLive ?? []).map((r) => NOT_LIVE[r] ?? oneLine(r)).join('; ') || 'the brain gives no reason'}`
-				: `open and live${a.matchesCopy === false ? ', but the brain’s copy has changed since: this approval is of an older text, which the runner no longer finds in Linear' : ''}`;
+				: `open and live in the brain${a.matchesCopy === false ? ', but the brain’s copy has changed since: this approval is of an older text, which the runner no longer finds in Linear' : ''}${a.decider.kind === 'operator' ? '' : '; the runner counts an operator key’s approval alone until SMD-5002, so not this one'}`;
 	return {
 		id: a.id,
 		ticket: a.ticket,
@@ -222,9 +245,9 @@ export const defaultReasons = (now: Date) => `Approved in the operator GUI at ${
 const codePoints = (s: string) => [...s].length;
 
 /** What a refused form hands the page back: the ticket, what was typed, and the words. */
-export type ApprovalRefused = { ticket: string; policy: string; reasons: string; error: string; reread: boolean };
+export type ApprovalRefused = { ticket: string; policy: string; reasons: string; error: string };
 export const approvalRefused = (r: Partial<ApprovalRefused> & { error: string }): ApprovalRefused =>
-	({ ticket: r.ticket ?? '', policy: r.policy ?? '', reasons: r.reasons ?? '', error: r.error, reread: r.reread ?? false });
+	({ ticket: r.ticket ?? '', policy: r.policy ?? '', reasons: r.reasons ?? '', error: r.error });
 
 /**
  * An approve form as posted: the ticket, the two pins the page carried, and the policy and reasons typed (a blank one
@@ -265,7 +288,7 @@ export function approvalDone(flash: string): string | null {
 	if (!m) return null;
 	if (m[1]) {
 		return m[2] === 'approved'
-			? `Approved ${m[3]}: the text shown below, as board-sync copied it. The runner takes the ticket while the approval is live and the ticket’s text in Linear still hashes the same, and counts an approval only if it was made after its last run on the ticket.`
+			? `Approved ${m[3]}: the text shown below, as board-sync copied it. The runner counts it while it is live and the ticket’s text in Linear still hashes the same, if its key is of operator kind (until SMD-5002) and not the runner’s own; and only if it was made after the runner’s last run on the ticket ended, past a margin for the clocks. While that run’s draft PR is open, no approval counts.`
 			: `${m[3]} was already approved with this text, policy and reasons by this key: nothing was written, and the approval keeps its first time. To approve it again with a new time, give other reasons, or leave them blank.`;
 	}
 	const n = Number(m[5]);
@@ -308,6 +331,3 @@ export function approvalRefusal(code: string | undefined, facts: Record<string, 
 			return null;
 	}
 }
-
-/** A refusal after which the page shows the ticket's copy afresh: the copy moved, or there is none. */
-export const approvalReread = (code: string | undefined) => code === 'APPROVAL_TEXT_DIFFERS' || code === 'APPROVAL_NO_BOARD_COPY';
