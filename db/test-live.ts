@@ -40722,20 +40722,25 @@ if (want("51")) {
       // own api_key rule wants `token` as a word), so the label says which rule found it.
       const brain4714 = await import("./sensitivity.ts");
       const hook4714 = (await import(join(HERE, "..", "recipes", "session-capture-hook", "lib", "secrets.mjs"))) as Pick<typeof brain4714, "searchFrom" | "SEARCH_WINDOW" | "SEARCH_LEAD" | "SEARCH_TAIL">;
-      // Each text checked by `spent4714` is one that a search of the whole misses, so its key is the windows' to find.
+      // On Bun 1.4.3 a search of the whole misses the key in each text checked by `spent4714`, so it is the windows' to
+      // find; 1.5.0 has no budget 48 MB spends (SMD-5689) and finds it in the whole. `budget4714` says which this Bun is,
+      // and on every Bun the windows are held by `capped4714`, a rule that finds nothing in a text longer than a window's
+      // read, as one whose budget is spent does (the hook's suite reads them so too).
       const rule4714 = brain4714.SECRET_SHAPES.find(([name]) => name === "credential assignment")![1];
       const spent4714 = (t: string) => new RegExp(rule4714.source, `${rule4714.flags}g`).exec(t) === null;
+      const budget4714 = spent4714(`OB1_API_KEY=${Array.from({ length: 4000 }, (_, i) => "abcdefghijklmnopqrstuvwxyz"[i % 26]).join(".")}\n`.repeat(250) + "SVC_TOKEN=Ab3dE5fG7hI9jK1lM3nO\n");
+      const capped4714 = (g: RegExp) => ({ get lastIndex() { return g.lastIndex; }, set lastIndex(v: number) { g.lastIndex = v; }, exec: (t: string) => (t.length > brain4714.SEARCH_LEAD + brain4714.SEARCH_WINDOW + brain4714.SEARCH_TAIL ? null : g.exec(t)) }) as RegExp;
       const after4714 = ["api_key=", "\"api_key\"=", "\"api_key\": ", "auth-token: ", "bearer=", "secret=", "x-brain-key: ", "MCP_ACCESS_KEY=", "OB1_A_B_KEY="]
         .map((name) => `${name}a.b.c.d.e.f.g.h\n`).concat(`secret=${"a.".repeat(5000)}a\n`, `OB1_API_KEY=${"abcdefghijklmnopqrstuvwxyz".repeat(3).split("").join(".")}\n`).map((unit) => {
           const t = unit.repeat(Math.ceil(3e6 / unit.length)) + "SVC_TOKEN=Ab3dE5fG7hI9jK1lM3nO\n", r = sensitivityOf(t);
-          return { unit: unit.slice(0, 16), ok: spent4714(t) && r.tier === "restricted" && r.labels.join() === "credential assignment" };
+          return { unit: unit.slice(0, 16), ok: spent4714(t) === budget4714 && r.tier === "restricted" && r.labels.join() === "credential assignment" };
         });
       // The copy reads as the hook's does: the same window, and the same match at each of its edges, through four small
-      // rules whose guard spends the budget as the credential rule's does (the hook's suite reads them so too): a
+      // rules shaped as the credential rule is, each capped (the hook's suite reads them so too): a
       // lookbehind that reads before the window, a lookahead that reads past it, a start only the window's edge made, a
       // start that windows stepping on past their tails would skip, and a start inside one the whole text turns down.
       const edge4714 = (search: typeof brain4714.searchFrom, src: string, before: string, after: string, at = Math.ceil(4.2e6 / brain4714.SEARCH_WINDOW) * brain4714.SEARCH_WINDOW) => {
-        const g = new RegExp(src, "g"), y = new RegExp(src, "y"), unit = `k=${"a.".repeat(300)}a\n`;
+        const g = capped4714(new RegExp(src, "g")), y = new RegExp(src, "y"), unit = `k=${"a.".repeat(300)}a\n`;
         const head = unit.repeat(Math.floor((at - before.length) / unit.length)), t = head + " ".repeat(at - before.length - head.length) + before + after;
         g.lastIndex = 0;
         const spent = g.exec(t) === null, m = search(t, g, y, 0);
@@ -40750,15 +40755,15 @@ if (want("51")) {
       ].join());
       // …and the same match as the hook's, where a search of the whole text finds one (SMD-4713's chain of names, from its
       // first name) and where a window finds one that runs on past it (a 200,000-character key after 3 MB of dotted lines,
-      // a text a search of the whole misses).
+      // through the capped rule, which misses it in the whole).
       const longKey4714 = "api_key=a.b.c.d.e.f.g.h\n".repeat(125_000) + "SVC_TOKEN=" + "Ab3dE5fG7h".repeat(20_000) + " end";
-      const spans4714 = [hook4714.searchFrom, brain4714.searchFrom].map((search) => ["api_key=".repeat(50_000) + "zq8pw1234abcdefg end", longKey4714].map((t) => {
-        const m = search(t, new RegExp(rule4714.source, `${rule4714.flags}g`), new RegExp(rule4714.source, `${rule4714.flags}y`), 0);
+      const spans4714 = [hook4714.searchFrom, brain4714.searchFrom].map((search) => ["api_key=".repeat(50_000) + "zq8pw1234abcdefg end", longKey4714].map((t, i) => {
+        const g = new RegExp(rule4714.source, `${rule4714.flags}g`), m = search(t, i === 0 ? g : capped4714(g), new RegExp(rule4714.source, `${rule4714.flags}y`), 0);
         return m ? `${m.index}-${m.index + m[0].length}` : "none";
       }).join());
       const window4714 = [hook4714.SEARCH_WINDOW, hook4714.SEARCH_LEAD, hook4714.SEARCH_TAIL].join() === [brain4714.SEARCH_WINDOW, brain4714.SEARCH_LEAD, brain4714.SEARCH_TAIL].join();
-      assert(after4714.every((x) => x.ok) && window4714 && edges4714.every((e) => e === "0,-3,7,0,3") && spent4714(longKey4714) && spans4714.every((e) => e === "0-400016,3000000-3200010"),
-        `a key after 3 MB of lines of each name SMD-4663's review measured, with a dotted value, of one long dotted value, or of \`OB1_API_KEY=\` and 78 dotted letters, restricts its text by the copied credential rule, each a text one search of the whole misses, and the copied search reads as the hook's: the same window, and past the budget a match whose lookbehind reads before its window, whose lookahead reads past it, one after a start only the window's edge made, one where windows that stepped past their tails would leave a gap, and one inside a start the whole text turns down, and the same match where a search of the whole text finds one and where a window finds one that runs past it (SMD-4714) (${JSON.stringify({ misread: after4714.filter((x) => !x.ok).map((x) => x.unit), window4714, edges4714, spans4714 })})`);
+      assert(after4714.every((x) => x.ok) && window4714 && edges4714.every((e) => e === "0,-3,7,0,3") && spent4714(longKey4714) === budget4714 && spans4714.every((e) => e === "0-400016,3000000-3200010"),
+        `a key after 3 MB of lines of each name SMD-4663's review measured, with a dotted value, of one long dotted value, or of \`OB1_API_KEY=\` and 78 dotted letters, restricts its text by the copied credential rule, each a text one search of the whole misses where Bun has a budget, and the copied search reads as the hook's: the same window, and past the budget a match whose lookbehind reads before its window, whose lookahead reads past it, one after a start only the window's edge made, one where windows that stepped past their tails would leave a gap, and one inside a start the whole text turns down, and the same match where a search of the whole text finds one and where a window finds one that runs past it (SMD-4714) (${JSON.stringify({ misread: after4714.filter((x) => !x.ok).map((x) => x.unit), window4714, edges4714, spans4714 })})`);
 
       await sql`DELETE FROM thoughts`;
       await sql`SELECT set_agent_kind('imp-3318', 'ingested')`;

@@ -2527,7 +2527,7 @@ console.log("\n[13d] SIGTERM stops the server once what is in flight has ended, 
         headers: { "content-type": "application/json", accept: "application/json, text/event-stream", "x-brain-key": KEY },
         signal: leaver.signal,
         body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "search_thoughts", arguments: { query: SLOW_QUERY } } }),
-      }).then(async (r) => { await r.text(); return "read"; }, () => "left");
+      }).then((r) => r.text()).then(() => "read", () => "left");
       const reached = await Promise.race([arrived.promise.then(() => true), Bun.sleep(5_000).then(() => false)]);
       leaver.abort();
       const leftCall = await waitedOn;
@@ -3097,7 +3097,7 @@ console.log("\n[13d] SIGTERM stops the server once what is in flight has ended, 
   const aborter = new AbortController();
   embedDelayMs = 700;
   const goneAt = performance.now();
-  const gone = fetch(BASE, { method: "POST", headers: AUTH, signal: aborter.signal, body: JSON.stringify({ jsonrpc: "2.0", id: 60, method: "tools/call", params: { name: "search_thoughts", arguments: { query: "a call whose client leaves" } } }) }).then(async (r) => { await r.text(); return "read"; }, () => "left");
+  const gone = fetch(BASE, { method: "POST", headers: AUTH, signal: aborter.signal, body: JSON.stringify({ jsonrpc: "2.0", id: 60, method: "tools/call", params: { name: "search_thoughts", arguments: { query: "a call whose client leaves" } } }) }).then((r) => r.text()).then(() => "read", () => "left");
   const quiet = console.warn;
   console.warn = () => {};
   try {

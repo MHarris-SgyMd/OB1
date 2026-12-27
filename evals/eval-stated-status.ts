@@ -181,7 +181,7 @@
  *
  *   podman run --rm --network <project>_data --env-file <0600 file> \
  *     -v <worktree>:/repo:ro -v <out dir>:/out -w /repo/evals \
- *     oven/bun:1.4.3-alpine bun eval-stated-status.ts [flags]
+ *     oven/bun:1.5.0-alpine bun eval-stated-status.ts [flags]
  *
  *   … --list-wrong                       each candidate's wrong graded labels
  *        under the pooled table

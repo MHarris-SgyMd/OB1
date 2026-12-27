@@ -19,12 +19,12 @@
   ],
   "restricted": [
     {
-      "pattern": "\\b\\d{3}[-\\u2010-\\u2015]\\d{2}[-\\u2010-\\u2015]\\d{4}\\b",
+      "pattern": "\\b\\d{3}[-‐-―]\\d{2}[-‐-―]\\d{4}\\b",
       "flags": "",
       "label": "ssn_pattern"
     },
     {
-      "pattern": "\\b(?:ssn|ss#|social security(?: number| no\\.?)?|i?tin|tax ?id)\\b[^\\n\\d]{0,20}\\b\\d{3}[-\\s.\\u2010-\\u2015]?\\d{2}[-\\s.\\u2010-\\u2015]?\\d{4}\\b",
+      "pattern": "\\b(?:ssn|ss#|social security(?: number| no\\.?)?|i?tin|tax ?id)\\b[^\\n\\d]{0,20}\\b\\d{3}[-\\s.‐-―]?\\d{2}[-\\s.‐-―]?\\d{4}\\b",
       "flags": "i",
       "label": "ssn_pattern"
     },
@@ -64,7 +64,7 @@
       "label": "password_value"
     },
     {
-      "pattern": "\\b(?:pass(?:word|wd|phrase|code)|pwd|passwort|contrase[n\\u00F1]a|mot de passe|wachtwoord|senha)\\b[^\\n:=|\\`]{0,30}?(?:[:=|]|\\b(?:is|was)\\b)[\\s*\"'\\`|]*(?![\\[<$%{\\`]|_{3,}|\\*{3,}|\\.{3}|x{3,}\\b)(?![A-Z]{2,}-\\d+\\b)(?=[^\\s\"'\\`*|]*[\\d!@#$%^&*])[^\\s\"'\\`*|]{4,}",
+      "pattern": "\\b(?:pass(?:word|wd|phrase|code)|pwd|passwort|contrase[nñ]a|mot de passe|wachtwoord|senha)\\b[^\\n:=|\\`]{0,30}?(?:[:=|]|\\b(?:is|was)\\b)[\\s*\"'\\`|]*(?![\\[<$%{\\`]|_{3,}|\\*{3,}|\\.{3}|x{3,}\\b)(?![A-Z]{2,}-\\d+\\b)(?=[^\\s\"'\\`*|]*[\\d!@#$%^&*])[^\\s\"'\\`*|]{4,}",
       "flags": "i",
       "label": "password_value"
     },

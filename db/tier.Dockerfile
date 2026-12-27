@@ -14,7 +14,7 @@
 # CMD here is only what a bare `run` does (tier.ts prints its usage). Not
 # published by release.yml — it is an operator's tool that runs a checkout, not
 # a release artifact.
-FROM oven/bun:1.4.3-alpine
+FROM oven/bun:1.5.0-alpine
 # Bun with auto-install off, as the server's image has it (SMD-4872; check 60).
 # The tree deploy/tier.sh copies in brings db/bunfig.toml, which turns it off
 # for a command run from /repo/db; this holds for one run from anywhere else.

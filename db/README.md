@@ -10105,7 +10105,7 @@ and a `pg_dump`/`pg_restore`, `pg_dump` at a major version of at least both
 servers' (the source's for the dump, `--to`'s for the probe), and
 no image the stack runs has both — the pgvector image has the client and no Bun,
 `oven/bun` the reverse. **`deploy/tier.sh` is the runnable form** (SMD-2036): it
-builds `db/tier.Dockerfile` (`oven/bun:1.4.3-alpine` + `postgresql16-client`, the
+builds `db/tier.Dockerfile` (`oven/bun:1.5.0-alpine` + `postgresql16-client`, the
 stack server's major) as `<project>-tier` and runs this checkout's `tier.ts` in
 it (the code as git lists it, copied in, never mounted), so a refresh migrates
 forward with the tree it was run from —
