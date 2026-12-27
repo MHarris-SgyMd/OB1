@@ -2932,7 +2932,7 @@ console.log("\n[13] A redirect is never followed: each call that sends brain tex
     ["db/linear-api.ts", { aliases: 1 }], // fetchImpl's default, whose every call is read above
     ["db/board-findings.ts", { aliases: 2 }], // handed to linearClient as its fetchImpl, whose calls are read above
     ["db/sync-linear.ts", { aliases: 4 }], // a local array named fetch (the identifiers to fetch), not the global
-    ["server-portable/api.ts", { calls: 1 }], // app.fetch: the REST core's own Hono app, in process
+    ["server-portable/api.ts", { calls: 2 }], // app.fetch twice: the REST core's own Hono app, in process, from the main server and the run listener (SMD-5670)
     ["mcp-server/index.ts", { calls: 1 }], // app.fetch: the MCP server's own app, in process
     ["mcp-server/app.ts", { calls: 1 }], // modern.fetch: the SDK's handler for the 2026-07-28 revision, in process (SMD-4345)
     ["mcp-server/stack.ts", { calls: 2 }], // restCore.fetch and app.fetch: the stack's servers, in process

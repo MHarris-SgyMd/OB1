@@ -27,7 +27,7 @@ import { beginRequest, endsWithStream, knowTools, logRequest, outcomeOf, request
 import { isRecord } from "../is-record.ts";
 
 /** The codes the REST core answers on its own, before or around an operation. */
-export type TransportCode = "UNAUTHORIZED" | "REVOKED" | "BUSY" | "FORBIDDEN" | "REFUSED_INPUT" | "NO_ROUTE" | "METHOD_NOT_ALLOWED" | "FAILED" | "STORE_UNAVAILABLE";
+export type TransportCode = "UNAUTHORIZED" | "REVOKED" | "BUSY" | "FORBIDDEN" | "REFUSED_INPUT" | "NO_ROUTE" | "METHOD_NOT_ALLOWED" | "FAILED" | "STORE_UNAVAILABLE" | "RUN_LISTENER_ONLY" | "RUN_CALLS_ONLY";
 
 export interface RestDeps {
   core: Core;
@@ -262,8 +262,18 @@ const allowedOn = (path: string, plugins: readonly [RegExp, Method][]): string[]
 /**
  * `template`: a plugin operation's route, for the request line — its Hono route is the one catch-all parameter.
  * `carrier`: the forwarder slot's forward-scope key, or null for none — checked once, by the first middleware (carrierOf).
+ * `Bindings`: the listener the request came in on (RestDoor), as its server hands it; none for the main listener.
  */
-type RestEnv = { Variables: { template?: string; carrier?: Principal | null } };
+type RestEnv = { Variables: { template?: string; carrier?: Principal | null }; Bindings: RestDoor | undefined };
+
+/**
+ * The listener a request came in on (SMD-5670): `run`, the REST core's run listener on the `runs` network (api.ts,
+ * run-listener.ts), whose server hands it as the fetch's second argument; anything else is the main listener.
+ */
+export type RestDoor = { door?: "run" };
+
+/** Whether a request is a run call: the fetch of a run's input, or a call carrying a run's id (docs/brain-coordinator.md, "Identity"). */
+export const isRunCall = (req: Request, path: string) => path === RUN_INPUT_PATH || req.headers.has(RUN_HEADER);
 
 export function createRestApp(deps: RestDeps): Hono<RestEnv> {
   const app = new Hono<RestEnv>();
@@ -349,6 +359,27 @@ export function createRestApp(deps: RestDeps): Hono<RestEnv> {
     const code = gone ? undefined : trace.code;
     const outcome = gone ? "abandoned" : trace.outcome ?? outcomeOf(c.res.status, code);
     trace.end({ status: c.res.status, outcome, code }, at);
+  });
+
+  // Run calls are n8n's alone (SMD-5670; docs/brain-coordinator.md, "Inside the
+  // stack means n8n alone"): the run listener, on the `runs` network that the
+  // REST core and n8n alone join, serves them and nothing else but its keyless
+  // liveness (a GET or HEAD of /health), and the main listener, which every
+  // other container reaches, refuses them before any caller's key is checked.
+  // A key of the `run` scope sent alone is refused there too, by the caller
+  // check as no caller (401, as a wrong key, so a leaked one is told nothing);
+  // SMD-5501 admits it through this run door alone (review pass 1). It runs
+  // after the request's line begins, so a refusal has one (a keyless /health
+  // aside, which that middleware lets pass unrecorded). SMD-5501 serves the
+  // run calls themselves; until then one passed here is answered as any
+  // unbuilt route is.
+  app.use("*", async (c, next) => {
+    const onRun = c.env?.door === "run";
+    const runCall = isRunCall(c.req.raw, c.req.path);
+    const liveness = c.req.path === "/health" && (c.req.method === "GET" || c.req.method === "HEAD") && headerKeys(c.req.raw).length === 0;
+    if (onRun && !runCall && !liveness) return refuse(c, 404, { code: "RUN_CALLS_ONLY" });
+    if (!onRun && runCall) return refuse(c, 403, { code: "RUN_LISTENER_ONLY" });
+    return next();
   });
 
   // Liveness, for the container's healthcheck: no key, no store, no answer
