@@ -247,7 +247,9 @@ function shapeOf(json: string, field: string, inner: string, deeper: string): { 
 }
 const toSignin = (r: { status: number; location: string }) => r.status === 303 && r.location === "/dashboard/signin";
 /** Every page the GUI renders, by its path under the base. */
-const PAGES = ["/", "/status", "/thoughts", "/search", "/changes", "/proposals", "/parts", "/workers", "/query-log", "/thoughts/00000000-0000-0000-0000-000000000000"];
+/** A ticket key no board-sync copies on CI's brain or a scratch one: the approvals page's rows read and post against it. */
+const NO_COPY_TICKET = "SMD-999999999";
+const PAGES = ["/", "/status", "/thoughts", "/search", "/changes", "/proposals", "/parts", "/approvals", "/workers", "/query-log", "/thoughts/00000000-0000-0000-0000-000000000000"];
 
 /** The thought ids a list page links to, in its order, within the element marked `testid`. */
 const listedIds = (html: string, testid: string) => {
@@ -794,6 +796,18 @@ let searchWord = "";
     const EMPTY = partsPage({ status: "rejected", parts: [], cursor: null, remaining: 0, pastCursor: false }, readParts(new URLSearchParams("status=rejected")), "/dashboard/parts").empty;
     assert(none.status === 200 && marked(none.html, "empty") === 1 && EMPTY !== null && asText(saidBy(none.html, "empty")) === EMPTY && marked(none.html, "parts") === 0, `…and a status that lists none says so (${none.status}: ${EMPTY})`);
   }
+  // The approvals page (SMD-5658 PR 2b): the open approvals or the empty words, the form that opens a ticket, and the
+  // nav naming the page; a ticket the brain holds no copy of said in the page's words, with nothing to approve. What it
+  // prints for a ticket with a copy, and its actions, are dashboard/test-approvals-page.ts's to hold, offline: CI's
+  // brain holds no board copy.
+  const approvalsList = await get("/approvals");
+  const approvalsListed = marked(approvalsList.html, "approvals") === 1;
+  assert(approvalsList.status === 200 && (approvalsListed || marked(approvalsList.html, "empty") === 1) && marked(approvalsList.html, "ticket-form") === 1
+      && navOf(home.html).includes('href="/dashboard/approvals"'),
+    `the approvals render, or say there are none, with the form that opens a ticket, and the nav names their page (${approvalsList.status}, ${approvalsListed ? "rows" : "empty"})`);
+  const noCopy = await get(`/approvals?ticket=${NO_COPY_TICKET}`);
+  assert(noCopy.status === 200 && saidBy(noCopy.html, "copy-problem").startsWith("The brain holds no copy of this ticket") && marked(noCopy.html, "approve") === 0 && marked(noCopy.html, "copy-title") === 0,
+    `…a ticket the brain holds no copy of is said so in the page's words, with nothing to approve (${noCopy.status})`);
   // A page of one, then Next: another part, by the core's cursor; the first page offers no First page, the second does
   // and it is the first page's address.
   const partOne = await get("/parts?status=all&limit=1");
@@ -908,8 +922,14 @@ if (READ_KEY) {
   assert(home.status === 200 && home.html.includes("read key"), `the overview renders for the read key and names its scope (${home.status})`);
   const [browse, search] = [await get("/thoughts"), await get(`/search?q=${encodeURIComponent(searchWord || "e")}&mode=text`)];
   assert(browse.status === 200 && search.status === 200, `…browses and searches by exact text (${browse.status}, ${search.status})`);
-  const views = await Promise.all(["/changes", "/workers", "/proposals", "/parts", "/query-log"].map(async (v) => (await get(v)).status));
-  assert(views.every((st) => st === 200), `…and reads the change feed, the workers, the proposals, the settled parts and the query log (${views.join(", ")})`);
+  const views = await Promise.all(["/changes", "/workers", "/proposals", "/parts", "/approvals", "/query-log"].map(async (v) => (await get(v)).status));
+  assert(views.every((st) => st === 200), `…and reads the change feed, the workers, the proposals, the settled parts, the approvals and the query log (${views.join(", ")})`);
+  // The approvals page (SMD-5658 PR 2b) offers a read key no form, and refuses its post before the brain is asked.
+  const readerTicket = await get(`/approvals?ticket=${NO_COPY_TICKET}`);
+  const readerApprove = await post(`/approvals?/approve&ticket=${NO_COPY_TICKET}`, { ticket: NO_COPY_TICKET, title_sha256: "0".repeat(64), description_sha256: "0".repeat(64) });
+  assert(readerTicket.status === 200 && !readerTicket.html.includes('data-testid="approve"') && !readerTicket.html.includes('data-testid="withdraw"') && readerTicket.html.includes('data-testid="read-only"')
+      && readerApprove.status === 403 && readerApprove.html.includes("This session cannot approve a ticket for the agent runner"),
+    `…is offered no approve or withdraw form on a ticket's page, and its approve is refused, 403 in words (${readerTicket.status}, ${readerApprove.status})`);
   const missing = await get("/thoughts/00000000-0000-0000-0000-000000000000");
   assert(missing.status === 404, `a thought the brain does not hold is a 404 (${missing.status})`);
   const out = await signOut();
@@ -960,6 +980,19 @@ async function writesArm() {
   if (!WRITES) {
     console.log("  ·  no --writes: the write verbs' arm skipped");
     return;
+  }
+
+  // The approvals page (SMD-5658 PR 2b): an approve posted to a ticket the brain holds no copy of reaches the brain under
+  // the write key and comes back refused in the page's words: the key no decider (a key not of operator kind), or no
+  // copy (an operator key). Nothing is approved either way, so the arm writes nothing to the brain here.
+  {
+    await signIn(WRITE_KEY!);
+    const approved = await post(`/approvals?/approve&ticket=${NO_COPY_TICKET}`, { ticket: NO_COPY_TICKET, title_sha256: "0".repeat(64), description_sha256: "0".repeat(64), policy: "", reasons: "" });
+    const error = (/<p [^<>]*data-testid="error"[^<>]*>([^<]*)</.exec(approved.html)?.[1] ?? "").replaceAll("&#39;", "'").replaceAll("&amp;", "&");
+    assert((approved.status === 403 && error.startsWith("This session’s key is of ") && error.includes("is not a decider")) || (approved.status === 422 && error.startsWith("The brain holds no copy of this ticket")),
+      `an approve from the approvals page reaches the brain under the write key and is refused in the page's words, no decider or no copy, and nothing is approved (${approved.status}: ${error.slice(0, 80)})`);
+    await signOut();
+    cookie = "";
   }
   const marker = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
 

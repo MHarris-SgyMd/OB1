@@ -784,6 +784,14 @@ jobs:
         working-directory: dashboard
         run: bun test-parts-page.ts
 
+      # The approvals page (SMD-5658 PR 2b), offline: its address, the marking
+      # of the characters a reader cannot see in a ticket's text, the listing
+      # and one ticket's page, and its approve and withdraw actions on posted
+      # forms, the pins the hashes of the text as the server received it.
+      - name: The operator GUI's approvals page, rendered offline
+        working-directory: dashboard
+        run: bun test-approvals-page.ts
+
       # The MCP server as a client of the REST core (SMD-2287): its own suite
       # over the real REST app with a stub core. server-portable's suites that
       # drive an MCP server run each through it, with the REST core behind it
