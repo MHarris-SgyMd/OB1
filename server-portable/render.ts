@@ -5291,12 +5291,28 @@ const approvalRefusal = (r: Refusal) =>
         ? "No record of where its text came from counts: there is none, or each was written by a key now revoked. "
         : `What is outside: ${r.outside.slice(0, 3).map((e) => quoted(`${e.ref ?? e.writer ?? "a record"}: ${e.why}`, 160)).join("; ")}`
           + (r.outside.length > 3 ? `; and ${r.outside.length - 3} more, each with its record id in the refusal's value` : "") + ". ")
-      + "Ask the operator to approve the ticket, or to vouch for its text (record_ticket_text citing no source, by an operator key)."
+      + "Ask the operator to approve the ticket, or to vouch for its text (record_ticket_text citing no source, by an operator key). "
+      + "A record of it by your own agent never lets you approve it (SMD-5605)."
+  : r.code === "REFUSED_AGENT_DECIDER_RULE"
+    ? `Refused: ${oneLine(snipText(r.ticket, 40))}'s text is trusted by its sources, but `
+      + [r.rules.includes("no_operator_record") ? "no operator key has recorded it" : "",
+         r.rules.includes("decider_recorded_text") ? `your agent recorded it (record${r.recordIds.length === 1 ? "" : "s"} ${r.recordIds.map((id) => oneLine(snipText(id, 40))).join(", ")})` : "",
+         r.rules.includes("cited_ticket_breaks_rule") ? `a ticket it cites breaks the rule (${r.tickets.slice(0, 10).map((k) => oneLine(snipText(k, 40))).join(", ")})` : ""].filter(Boolean).join(", and ")
+      + ". Unless the operator vouched for it, an agent decider approves only text an operator key recorded with its sources, none of it recorded by its own agent, and citing no ticket whose text breaks either (SMD-5605). "
+      // What the operator can do: a record of the sources mends no_operator_record alone; a vouch or the operator's own
+      // approval mends any word (review pass 1: a record asked for where the operator's stood already changed nothing);
+      // cited_ticket_breaks_rule without the other two is mended too by a vouch for each ticket named, or a record of
+      // its sources where none stands and the decider's agent has none (review passes 2 and 4).
+      + (r.rules.length === 1 && r.rules[0] === "no_operator_record"
+        ? "Ask the operator to record the text's sources (record_ticket_text by an operator key), to vouch for it, or to approve the ticket."
+        : r.rules.includes("cited_ticket_breaks_rule") && !r.rules.includes("decider_recorded_text")
+        ? `Ask the operator to vouch for this text or approve the ticket${r.rules.includes("no_operator_record") ? "" : ", or to vouch for the text of each ticket named (or, where no operator key has recorded it and your agent has no record of it, to record its sources)"}.`
+        : "Ask the operator to vouch for the text, or to approve the ticket.")
   : `Refused (${r.code}).`;
 
 export const renderApproveTicket = (o: Outcome<ApproveTicketResult, ApproveTicketCode>): Reply => render(o, (v) =>
   `${v.outcome === "unchanged" ? "Already approved, unchanged" : v.replaced ? `Approved, replacing your earlier approval ${v.replaced}` : "Approved"}: ${approvalLine(v.approval)}. `
-  + (v.provenance ? `Its text is ${v.provenance.class}${v.provenance.unchecked.length ? `, resting on ${uncheckedSources(v.provenance.unchecked.length)}` : ""}; the approval holds while the text stays trusted. ` : "")
+  + (v.provenance ? `Its text is ${v.provenance.class}${v.provenance.unchecked.length ? `, resting on ${uncheckedSources(v.provenance.unchecked.length)}` : ""}; the approval holds while the text stays trusted${v.provenance.by === "sources" ? " and an operator key's record of it stands, none by your agent, and each ticket its records cite passes the same (SMD-5605)" : ""}. ` : "")
   + "The runner takes it while the approval is live and the ticket's text in Linear still hashes the same; an edit to the title or description voids it, "
   + (v.approval.linearUpdatedAt
     ? "and so does one made before board-sync copied it: if the ticket's updatedAt in Linear is later than the one above, approve again once board-sync has copied it."
@@ -5308,10 +5324,25 @@ export const renderWithdrawTicketApproval = (o: Outcome<WithdrawTicketApprovalRe
   : [`Withdrew ${v.withdrawn.length} approval${v.withdrawn.length === 1 ? "" : "s"}; each stays in the ticket's history:`, ...v.withdrawn.map((a) => `- ${approvalLine(a)}`)].join("\n"),
   approvalRefusal, AS_JSON);
 
-export const renderTicketApprovals = (o: Outcome<TicketApprovalsResult, TicketApprovalsCode>): Reply => render(o, (v) =>
+// SMD-5658 (review pass 1): the copy's text is served over REST alone, to a client that shows it to a person (the
+// operator GUI). An MCP answer carries neither field, in its lines or its value: the value is structuredContent, which
+// Claude Code, VS Code and Codex hand the model alone (this file's header), and an approvals read is no place for a
+// ticket's whole text, of any length, unmarked. An agent reads a ticket's words where the brain already gives them,
+// its board-sync thought, with the trust its writer has, or in Linear (review pass 2: the brain keeps them from no
+// model). The lines say where the text is instead.
+const COPY_TEXT_OVER_REST = " Its title and description, asked with include_text, are served over REST alone (GET /v1/approvals?ticket=…&include_text=true), for a client that shows them to a person; an MCP answer carries neither, and the ticket's words are in its board-sync thought.";
+const withoutCopyText = (v: TicketApprovalsResult): TicketApprovalsResult =>
+  v.ticket === null || "problem" in v.copy ? v
+  : { ...v, copy: { titleSha256: v.copy.titleSha256, descriptionSha256: v.copy.descriptionSha256, copiedAt: v.copy.copiedAt, linearUpdatedAt: v.copy.linearUpdatedAt } };
+export const renderTicketApprovals = (o: Outcome<TicketApprovalsResult, TicketApprovalsCode>): Reply => {
+  const textAsked = o.ok && o.value.ticket !== null && !("problem" in o.value.copy) && o.value.copy.title !== undefined;
+  return renderTicketApprovalsOf(o.ok ? { ...o, value: withoutCopyText(o.value) } : o, textAsked);
+};
+const renderTicketApprovalsOf = (o: Outcome<TicketApprovalsResult, TicketApprovalsCode>, textAsked: boolean): Reply => render(o, (v) =>
   v.ticket !== null
     ? [
-      "problem" in v.copy ? `${v.ticket}: the brain holds no readable copy of its text (${v.copy.problemCode}).` : `${v.ticket}: its text as board-sync copied it at ${v.copy.copiedAt}${v.copy.linearUpdatedAt ? `, the ticket as Linear held it at ${quoted(v.copy.linearUpdatedAt, 40)}` : ""} (title ${v.copy.titleSha256.slice(0, 12)}…, description ${v.copy.descriptionSha256.slice(0, 12)}…).`,
+      "problem" in v.copy ? `${v.ticket}: the brain holds no readable copy of its text (${v.copy.problemCode}).` : `${v.ticket}: its text as board-sync copied it at ${v.copy.copiedAt}${v.copy.linearUpdatedAt ? `, the ticket as Linear held it at ${quoted(v.copy.linearUpdatedAt, 40)}` : ""} (title ${v.copy.titleSha256.slice(0, 12)}…, description ${v.copy.descriptionSha256.slice(0, 12)}…).`
+        + (textAsked ? COPY_TEXT_OVER_REST : ""),
       v.approvals.length ? `Approvals, oldest first (${v.approvals.length}${v.historyTruncated ? `; ${v.closedMore} older closed ones not shown` : ""}):` : "No approvals.",
       ...v.approvals.map((a) => `- ${approvalLine(a)}; ${approvalState(a)}`),
     ].join("\n")
@@ -5346,7 +5377,10 @@ const recordState = (r: ProvenanceRecord, textRead: boolean) =>
 const classText = (c: TextClass) =>
   `${c.class}${c.by === "operator" ? " (the operator vouched for it)" : c.by === "sources" ? ` (by the sources of ${c.records ?? 0} record${c.records === 1 ? "" : "s"})` : ""}: ${quoted(c.why, 200)}`
   + (c.outside.length ? `; outside: ${c.outside.slice(0, 3).map((e) => `${e.record ? `record ${e.record} ` : ""}${quoted(`${e.ref ?? e.writer ?? "a record"}: ${e.why}`, 160)}`).join("; ")}${c.outside.length > 3 ? `; and ${c.outside.length - 3} more in the value` : ""}` : "")
-  + (c.unchecked.length ? `; resting on ${uncheckedSources(c.unchecked.length)}` : "");
+  + (c.unchecked.length ? `; resting on ${uncheckedSources(c.unchecked.length)}` : "")
+  // Trusted by its sources is not yet approvable by an agent decider (SMD-5605 review pass 3: a filing session read
+  // "trusted" as ready for one).
+  + (c.class === "trusted" && c.by === "sources" ? "; an agent decider approves it only where an operator key's record of it stands, none by the decider's own agent, and each ticket its records cite passes the same (SMD-5605)" : "");
 /** What changes a class that is not trusted, said once under the read's class (review passes 1 and 2). */
 const classRemedy = (c: TextClass) =>
   c.class === "outside" ? "A record is withdrawn (withdraw_ticket_text, by its id, by its own agent or the operator) only when it was made in error: an outside source the text drew on stays, and the operator decides, approving the ticket or vouching for its text (record_ticket_text citing no source, by an operator key)."

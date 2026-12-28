@@ -337,8 +337,13 @@ export async function selfCheck(): Promise<number> {
       updateRecord(runDir(state, "r-round-ran"), (r) => { r.round = { ...ROUND, n: 2 }; });
       addRun(state, "r-round-done", "2026-12-07T18:00:00.000Z", "gate", [worker(1), review(1)]);
       updateRecord(runDir(state, "r-round-done"), (r) => { r.round = { ...ROUND, n: 3 }; r.outcome = "work-failure"; });
+      // Its worker session left unanswered by the API before its first tool call (SMD-5327 PR 2c-1 review pass 1).
+      addRun(state, "r-round-outage", "2026-12-07T18:30:00.000Z", "work", [{ ...worker(0), ended: "api-error", unansweredBeforeCall: true }]);
+      updateRecord(runDir(state, "r-round-outage"), (r) => { r.round = { ...ROUND, n: 4 }; r.outcome = "env-failure"; });
       const rounds = dayUse(state, now);
       ok(rounds.ok && rounds.use.runs.includes("r-round-ran") && rounds.use.runs.includes("r-round-done") && !rounds.use.runs.includes("r-round-early") && rounds.use.usd === 22, "a round whose worker session started counts, with its spend, running or finished (review pass 4); one that ended before its session doesn't");
+      ok(rounds.ok && !rounds.use.runs.includes("r-round-outage"), "nor one whose only worker session the API left unanswered before its first tool call (review pass 1 of PR 2c-1)");
+      rmSync(runDir(state, "r-round-outage"), { recursive: true });
       rmSync(runDir(state, "r-round-early"), { recursive: true });
       rmSync(runDir(state, "r-round-ran"), { recursive: true });
       rmSync(runDir(state, "r-round-done"), { recursive: true });
