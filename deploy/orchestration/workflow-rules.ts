@@ -212,8 +212,9 @@ function expressions(v: unknown): string[] {
  * Why a host is no outside host a credential may be pinned to, or undefined.
  * One name with a dot in it, ending in letters: a name without a dot is a
  * service of the stack (`ollama`, `jev`, `orchestration-runner`, the
- * coordinator, n8n itself, and `api`, which takes the `run` key alone), so no
- * list of them can go stale. No address in any spelling (a last label that
+ * coordinator, n8n itself, and `api`, the REST core, which a plugin reaches
+ * with its `run` key alone, at the run listener), so no list of them can go
+ * stale. No address in any spelling (a last label that
  * is not letters is one), no name of this machine or its networks (the model
  * servers' host alias ends `.internal`, and podman names a container
  * `<name>.dns.podman`), no list and no wildcard. A name a container network
@@ -225,7 +226,7 @@ function expressions(v: unknown): string[] {
 export function outsideHostProblem(host: unknown): string | undefined {
   if (typeof host !== "string" || !host.trim()) return "is pinned to no host: n8n would send it wherever a node points";
   const h = host.trim().toLowerCase();
-  if (!/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/.test(h)) return `is pinned to ${show(host)}, which is not one outside host's name: a name with no dot is a service of the stack (\`ollama\`, \`jev\`, \`orchestration-runner\`, the coordinator, n8n; \`api\` takes the \`run\` key alone), and a list, a wildcard, a port or a path pins nothing to one host`;
+  if (!/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/.test(h)) return `is pinned to ${show(host)}, which is not one outside host's name: a name with no dot is a service of the stack (\`ollama\`, \`jev\`, \`orchestration-runner\`, the coordinator, n8n; \`api\` is the REST core, which a plugin reaches with its \`run\` key alone, at the run listener), and a list, a wildcard, a port or a path pins nothing to one host`;
   const last = h.slice(h.lastIndexOf(".") + 1);
   if (!/^([a-z]{2,}|xn--[a-z0-9-]+)$/.test(last)) return `is pinned to ${show(host)}, whose last part is not a name's: an address, in any spelling, could be a host of the stack or the machine`;
   if (/^(localhost|local|internal|lan|home|localdomain|podman|docker|arpa)$/.test(last)) return `is pinned to ${show(host)}, a name of this machine or its networks (the model servers' host alias ends \`.internal\`, a container's own name \`.dns.podman\`), not an outside service`;
@@ -685,9 +686,8 @@ const ANSWER = "Answer";
 /**
  * A workflow that keeps every rule: the trigger, the fetch, a call to an
  * outside service, a brain call and the answer. With `vendor` null it makes
- * no outside call, and so keeps the rules under `leastFacts` too. What the
- * fetch answers with is the REST core's to say (SMD-5501): the field read
- * for `x-brain-run` here stands in for it.
+ * no outside call, and so keeps the rules under `leastFacts` too. The field
+ * read for `x-brain-run` is the one the fetch answers with, `run` (SMD-5501).
  */
 export function keepsEveryRule(plugin = PLANTED_FACTS.plugin, vendor: { id: string; host: string } | null = PLANTED_FACTS.credentials[0]): any {
   const run = () => ({ [KEY_CREDENTIAL_TYPE]: { id: runCredentialId(plugin), name: `OB1 run — ${plugin}` } });

@@ -1083,9 +1083,10 @@ jobs:
       #   same fake: one that keeps the rules loaded with its credentials made,
       #   pinned and put in place; one that breaks a rule refused before
       #   anything is written (a Code node, saved runs, an unpinned credential,
-      #   one pinned to ollama, and each of the rules module's planted cases
-      #   that changes no fact); the trigger and run keys; a plugin taken out
-      #   of OB1_PLUGINS unloaded.
+      #   one pinned to ollama); each of the rules module's planted cases that
+      #   changes no fact, refused or taken as the rules have it; the trigger
+      #   and run keys, read strictly; what a run no longer loads unloaded, and
+      #   what is not a plugin's left alone; a setting n8n does not hold.
       # Then the eval kit's egress judge (E) on crafted watcher logs, the
       # parsing of the engine's facts, and the watcher's filter. The kit runs
       # the rest against a live profile (evals/README.md).

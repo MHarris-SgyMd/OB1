@@ -5693,10 +5693,15 @@ the whole of it). They need two kinds of key that `--init` does not write
 and nothing mints yet (SMD-5675): `OB1_TRIGGER_KEY`, one random value
 (`openssl rand -hex 32`), and in `OB1_RUN_KEYS` a `run`-scope brain key for
 each such plugin, as `plugin=key` pairs separated by spaces (`bun keygen.ts
---name run-<plugin> --scope run`, its line into `MCP_ACCESS_KEYS`). A plugin
+--name run-<plugin> --scope run`, its line into `MCP_ACCESS_KEYS`, then
+recreate the REST core, which reads the list: `compose up -d api`). A
+release from before the `run` scope does not start with such a line, so
+take it out before rolling back to one ([SETUP.md](../SETUP.md), "Access
+keys and scopes"). A plugin
 with a workflow file and no key refuses the run; a brain with no plugin
 workflow needs neither. Provision again after `OB1_PLUGINS` changes: a
-plugin taken out of it keeps its workflows published in n8n until then.
+plugin taken out of it keeps its workflows published in n8n until then,
+and a run that is refused unloads nothing.
 Nothing starts a plugin's workflow yet (SMD-5504).
 
 `--url` names n8n's origin where it is not `http://127.0.0.1:$N8N_PORT`. A
@@ -5764,11 +5769,14 @@ produces:
 - a workflow skipped that way, and an import instance whose pipeline left
   `pipelines.json`, are unpublished (their endpoint, webhook and schedule
   stop; the workflow stays, with its history);
-- a skipped optional credential is deleted, with the key it held.
+- a skipped optional credential is deleted, with the key it held;
+- a plugin's workflows and credentials that the run no longer loads
+  (SMD-5502), told another way:
+  [plugins/README.md](../plugins/README.md), "Loading into n8n".
 
 A workflow counts as a template's when its name fits the template's and it
 carries one of the template's node ids. So a workflow of your own is never
-touched, but a copy of an OB1 workflow renamed to an instance's name counts
+touched as a template's, but a copy of an OB1 workflow renamed to an instance's name counts
 as that instance.
 
 No secret sits in n8n's environment but the encryption key and the owner's
