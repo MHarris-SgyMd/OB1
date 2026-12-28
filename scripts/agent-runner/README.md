@@ -89,6 +89,7 @@ A round's model reads each item as `feedback-html.ts` builds it from GitHub's `b
 ```bash
 bun scripts/agent-runner/rework-check.ts --self-check                                    # the rule, offline, on fixtures; CI runs it
 bun scripts/agent-runner/feedback-html-check.ts --self-check                             # the feedback's walk from GitHub's HTML, offline; CI runs it
+bun scripts/agent-runner/round-run-check.ts --self-check                                 # a rework round in run(), on real git, GitHub stood in for; CI runs it
 ```
 
 ## The runner's files
