@@ -21,7 +21,7 @@
  *
  *   podman run --rm --network <project>_data --env-file deploy/.env \
  *     -e BUN_OPTIONS=--no-install \
- *     -v <worktree>:/repo -w /repo oven/bun:1.4.3-alpine \
+ *     -v <worktree>:/repo -w /repo oven/bun:1.5.0-alpine \
  *     sh -c 'export DATABASE_URL="postgres://postgres:${POSTGRES_PASSWORD}@postgres:5432/openbrain"; bun evals/build-longdoc-corpus.ts'
  */
 import { SQL } from "bun";
