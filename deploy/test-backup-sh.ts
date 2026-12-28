@@ -3,17 +3,18 @@
  * test-backup-sh.ts — deploy/backup.sh against stubs (SMD-5685), hermetic.
  *
  * The script under test is the real file, beside the real lib.sh, run with a stub `docker` (and `podman`, a link to
- * it), `aws`, `age`, `security`, `osascript` and `df` first on PATH and nothing else of the caller's environment but
- * the system's own tools. Each stub logs its calls. The runtime stub answers only calls of the exact shape it knows
- * and records any other, which fails the row. The aws stub keeps a bucket as a directory, and records each call's
- * AWS_* environment and the mode of the credentials file it was handed. So each row reads what the script did, and
- * did not do, with no container, no bucket and no key. The upload key's secret is held to appear in no argument of
- * any stub, no AWS_* variable, nothing the script printed, and no file left behind.
+ * it), `aws`, `age`, `security`, `osascript`, `df` and `date` first on PATH and nothing else of the caller's
+ * environment but the system's own tools. `date` passes through to the system's, but for the dump's name where a row
+ * fixes it. Each stub logs its calls. The runtime stub answers only calls of the exact shape it knows and records any
+ * other, which fails the row. The aws stub keeps a bucket as a directory, and records each call's whole environment
+ * and the mode of the credentials file it was handed. So each row reads what the script did, and did not do, with no
+ * container, no bucket and no key. The upload key's secret is held to appear in no argument of any stub, no
+ * variable of aws's environment, nothing the script printed, and no file left behind.
  *
  *   bun deploy/test-backup-sh.ts
  */
 
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, lutimesSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -32,6 +33,7 @@ const ok = (cond: boolean, msg: string): void => {
 const SECRET = "Sup3rS3cretNeverPrintThis0123456789abcd";
 const KEY_ID = "0041a2b3c4d5e6f70000000001";
 const RECIPIENT = "age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p";
+const PQ_RECIPIENT = "age1pq1" + "qpzry9x8gf2tvdw0s3jn54khce6mua7l".repeat(60);
 const BUCKET = "ob1-backups-test";
 
 const root = mkdtempSync(join(tmpdir(), "ob1-test-backup-sh-"));
@@ -59,11 +61,19 @@ case "$1" in
     exit 0 ;;
   exec)
     if [ "$2" = -i ]; then
-      [ $# -eq 5 ] && [ "$3 $4 $5" = "cid-pg pg_restore --list" ] || bad
+      [ "$3" = cid-pg ] || bad
       body="$(cat)"
+      if [ $# -eq 6 ] && [ "$4 $5 $6" = "pg_restore -f /dev/null" ]; then
+        [ "$(state fullread)" != fails ] || { echo "pg_restore: error: could not read input file: end of file" >&2; exit 1; }
+        case "$body" in *"FAKE DUMP"*) exit 0 ;; *) echo "pg_restore: error: not a dump" >&2; exit 1 ;; esac
+      fi
+      # The listing, its stdin drained after it in the container's own shell.
+      [ $# -eq 6 ] && [ "$4 $5" = "sh -c" ] && [ "$6" = 'pg_restore --list; s=$?; cat > /dev/null; exit "$s"' ] || bad
       case "$(state restore)" in
         fails) echo "pg_restore: error: input file does not appear to be a valid archive" >&2; exit 1 ;;
         nothoughts) echo ";"; echo "1; 0 0 ENCODING - ENCODING"; exit 0 ;;
+        comment) echo "; note: TABLE DATA public thoughts is absent"; echo "1; 0 0 ENCODING - ENCODING"; exit 0 ;;
+        auditonly) echo "4322; 0 16390 TABLE DATA public thought_audit postgres"; exit 0 ;;
       esac
       case "$body" in *"FAKE DUMP"*) ;; *) echo "pg_restore: error: not a dump" >&2; exit 1 ;; esac
       echo "; Archive created at 2026-12-28"; echo "4321; 0 16385 TABLE DATA public thoughts postgres"; echo "4322; 0 16390 TABLE DATA public thought_audit postgres"; exit 0
@@ -82,7 +92,8 @@ case "$1" in
         case "$(state dump)" in
           fails) printf 'PARTIAL'; echo "pg_dump: error: connection lost" >&2; exit 1 ;;
           empty) ;;
-          hangs) printf 'PARTIAL'; : > "$S/hanging"; exec /bin/sleep 30 ;;
+          hangs) printf 'PARTIAL'; echo "$$" > "$S/hanging"; exec /bin/sleep 30 ;;
+          slow) echo dumping >> "$S/dumping"; /bin/sleep 1; echo "FAKE DUMP $$" ;;
           *) echo "FAKE DUMP $(date +%s%N)" ;;
         esac ;;
       *) bad ;;
@@ -93,17 +104,18 @@ esac
 `;
 
 const AWS_STUB = `#!/bin/bash
-S="$STUB_DIR"
+S="$STUB_DIR_FOR_AWS"
+[ -n "$S" ] || S="$(cat "$(dirname "$0")/../stubdir")"
 line="aws"; for a in "$@"; do line="$line $a"; done
 printf '%s\\n' "$line" >> "$S/calls"
-env | grep '^AWS_' | sort > "$S/aws.env.$(date +%s%N)"
+env | sort > "$S/aws.env.$(date +%s%N)"
 c="$AWS_SHARED_CREDENTIALS_FILE"
 if [ -f "$c" ]; then
   ls -ln "$c" | awk '{ print $1 }' >> "$S/aws.credmode"
   if grep -qxF "aws_secret_access_key = $(<"$S/secret")" "$c" && grep -qxF "[ob1-backup]" "$c"; then echo yes >> "$S/aws.credok"; else echo no >> "$S/aws.credok"; fi
 else echo none >> "$S/aws.credmode"
 fi
-while [ "\${1:-}" = --endpoint-url ] || [ "\${1:-}" = --region ]; do shift 2; done
+while [ "\${1:-}" = --profile ] || [ "\${1:-}" = --endpoint-url ] || [ "\${1:-}" = --region ]; do shift 2; done
 state() { [ ! -f "$S/$1" ] || printf '%s\\n' "$(<"$S/$1")"; }
 case "$1 $2" in
   "s3 cp")
@@ -113,7 +125,7 @@ case "$1 $2" in
   "s3api head-object")
     [ "$3 $5 $7 $8 $9 \${10}" = "--bucket --key --query ContentLength --output text" ] || { echo "aws stub: bad head $line" >&2; exit 97; }
     f="$S/store/$4/$6"; [ -f "$f" ] || { echo "Not Found" >&2; exit 254; }
-    if [ "$(state head)" = short ]; then echo 7; else wc -c < "$f" | tr -d ' '; fi ;;
+    if [ "$(state head)" = short ]; then echo 7; else echo "  $(wc -c < "$f" | tr -d ' ')  "; fi ;;
   "s3api list-objects-v2")
     [ "$3 $5 $7 $8 $9 \${10} \${11} \${12}" = "--bucket --prefix --max-items 1 --query Contents[].Key --output text" ] || { echo "aws stub: bad list $line" >&2; exit 97; }
     [ "$(state list)" != fails ] || { echo "AccessDenied" >&2; exit 1; }
@@ -129,6 +141,7 @@ line="age"; for a in "$@"; do line="$line $a"; done
 printf '%s\\n' "$line" >> "$S/calls"
 [ "$1 $2 $4" = "--encrypt -r -o" ] && [ $# -eq 6 ] || { echo "age stub: bad call" >&2; exit 97; }
 [ ! -f "$S/agefails" ] || { echo "age: error: bad recipient" >&2; exit 1; }
+[ ! -f "$S/agegarbage" ] || { echo "garbage" > "$5"; exit 0; }
 { printf 'age-encryption.org/v1\\n-> X25519 %s\\n' "$3"; cat "$6"; } > "$5"
 `;
 
@@ -150,7 +163,13 @@ const DF_STUB = `#!/bin/bash
 S="$STUB_DIR"
 f="$(cat "$S/freekb" 2>/dev/null || echo 900000000)"
 echo "Filesystem 1024-blocks Used Available Capacity Mounted on"
-echo "/dev/disk3s5 970000000 100 $f 50% /"
+if [ -f "$S/dfspace" ]; then echo "//nas/my share 970000000 974000000 $f 50% /"; else echo "/dev/disk3s5 970000000 100 $f 50% /"; fi
+`;
+
+// The dump's name from the row's fixed time where it sets one; every other call to the system's date.
+const DATE_STUB = `#!/bin/bash
+if [ -f "$STUB_DIR/stamp" ] && [ "$*" = "-u +%Y%m%dT%H%M%SZ" ]; then cat "$STUB_DIR/stamp"; exit 0; fi
+exec /bin/date "$@"
 `;
 
 type Opts = {
@@ -162,15 +181,16 @@ type Opts = {
   seed?: (dir: string) => void;
   status?: string;
   envFile?: string;
-  async?: boolean;
+  env?: Record<string, string>;
 };
+type Box = { sb: string; stub: string; bin: string; dir: string; backups: string; conf: string; envFile: string; env: Record<string, string>; argv: string[] };
 type Result = { code: number; out: string; err: string; sb: string; stub: string; dir: string; calls: string[]; notified: string[]; unexpected: string };
 
 let n = 0;
 const goodConfig = (extra = ""): string =>
   `# test settings\nBUCKET=${BUCKET}\nENDPOINT=https://s3.us-west-004.backblazeb2.com\nREGION=us-west-004\nPREFIX=open-brain\nKEY_ID=${KEY_ID}\nSECRET_KEYCHAIN=open-brain-backup\nAGE_RECIPIENT=${RECIPIENT}\n${extra}`;
 
-function sandbox(o: Opts): { sb: string; stub: string; dir: string; env: Record<string, string>; argv: string[] } {
+function sandbox(o: Opts): Box {
   const sb = join(root, `row ${++n}`);
   const stub = join(sb, "stub");
   const bin = join(sb, "bin");
@@ -179,11 +199,14 @@ function sandbox(o: Opts): { sb: string; stub: string; dir: string; env: Record<
   const put = (name: string, body: string): void => { writeFileSync(join(bin, name), body); chmodSync(join(bin, name), 0o755); };
   put("docker", RUNTIME_STUB);
   symlinkSync(join(bin, "docker"), join(bin, "podman"));
+  // aws runs under `env -i`: it finds its stub directory by a file beside its own, not by STUB_DIR.
   put("aws", AWS_STUB);
+  writeFileSync(join(sb, "stubdir"), stub);
   if (!o.noAge) put("age", AGE_STUB);
   put("security", SECURITY_STUB);
   if (!o.noOsascript) put("osascript", OSASCRIPT_STUB);
   put("df", DF_STUB);
+  put("date", DATE_STUB);
   writeFileSync(join(stub, "secret"), SECRET + "\n");
   for (const [k, v] of Object.entries(o.state ?? {})) writeFileSync(join(stub, k), v);
   const envFile = join(sb, "stack.env");
@@ -195,21 +218,24 @@ function sandbox(o: Opts): { sb: string; stub: string; dir: string; env: Record<
   if (o.seed || o.status !== undefined) { mkdirSync(dir, { recursive: true, mode: 0o700 }); }
   if (o.status !== undefined) writeFileSync(join(dir, "open-brain.status"), o.status);
   o.seed?.(dir);
-  const env = { PATH: `${bin}:/usr/bin:/bin:/usr/sbin:/sbin`, HOME: home, STUB_DIR: stub, LANG: "C" };
+  const env = { PATH: `${bin}:/usr/bin:/bin:/usr/sbin:/sbin`, HOME: home, STUB_DIR: stub, LANG: "C", ...(o.env ?? {}) };
   const argv = ["/bin/bash", SCRIPT, "--env-file", envFile, "--runtime", "docker", "--backups", backups, "--config", conf, ...o.args];
-  return { sb, stub, dir, env, argv };
+  return { sb, stub, bin, dir, backups, conf, envFile, env, argv };
 }
 
 function read(p: string): string { try { return readFileSync(p, "utf8"); } catch { return ""; } }
 function lines(p: string): string[] { return read(p).split("\n").filter(Boolean); }
-function collect(sb: string, stub: string, dir: string, code: number, out: string, err: string): Result {
-  return { code, out, err, sb, stub, dir, calls: lines(join(stub, "calls")), notified: lines(join(stub, "notified")), unexpected: read(join(stub, "unexpected")) };
+function collect(b: Box, code: number, out: string, err: string): Result {
+  return { code, out, err, sb: b.sb, stub: b.stub, dir: b.dir, calls: lines(join(b.stub, "calls")), notified: lines(join(b.stub, "notified")), unexpected: read(join(b.stub, "unexpected")) };
 }
-
+function again(b: Box, args: string[], opts: { cwd?: string } = {}): Result {
+  const p = Bun.spawnSync(["/bin/bash", SCRIPT, "--env-file", b.envFile, "--runtime", "docker", "--backups", b.backups, "--config", b.conf, ...args], { env: b.env, cwd: opts.cwd, stdout: "pipe", stderr: "pipe" });
+  return collect(b, p.exitCode ?? -1, p.stdout.toString(), p.stderr.toString());
+}
 function run(o: Opts): Result {
-  const { sb, stub, dir, env, argv } = sandbox(o);
-  const p = Bun.spawnSync(argv, { env, stdout: "pipe", stderr: "pipe" });
-  return collect(sb, stub, dir, p.exitCode ?? -1, p.stdout.toString(), p.stderr.toString());
+  const b = sandbox(o);
+  const p = Bun.spawnSync(b.argv, { env: b.env, stdout: "pipe", stderr: "pipe" });
+  return collect(b, p.exitCode ?? -1, p.stdout.toString(), p.stderr.toString());
 }
 
 /** Every file under a directory, recursively. */
@@ -222,12 +248,13 @@ function walk(d: string): string[] {
   }
   return outp;
 }
+const awsEnvs = (r: Result): string[] => readdirSync(r.stub).filter((f) => f.startsWith("aws.env.")).sort().map((f) => read(join(r.stub, f)));
 
-/** The secret in nothing the script printed, no stub's argv, no AWS_* variable, and no file left (bar the stubs' own). */
+/** The secret in nothing the script printed, no stub's argv, nothing in aws's environment, and no file left. */
 function noSecret(r: Result, label: string): void {
   ok(!r.out.includes(SECRET) && !r.err.includes(SECRET), `${label}: the secret was printed`);
   ok(!r.calls.some((c) => c.includes(SECRET)), `${label}: the secret was an argument`);
-  for (const f of readdirSync(r.stub).filter((x) => x.startsWith("aws.env."))) ok(!read(join(r.stub, f)).includes(SECRET), `${label}: the secret was in aws's environment`);
+  ok(awsEnvs(r).every((e) => !e.includes(SECRET)), `${label}: the secret was in aws's environment`);
   const left = walk(join(r.sb, "my backups")).filter((f) => read(f).includes(SECRET));
   ok(left.length === 0, `${label}: the secret is in a file left behind: ${left.join(", ")}`);
 }
@@ -238,6 +265,9 @@ const status = (dir: string): Record<string, string> => Object.fromEntries(lines
 const mode = (p: string): number => statSync(p).mode & 0o777;
 const stampOf = (d: Date): string => d.toISOString().replace(/[-:]/g, "").replace(/\.\d{3}Z$/, "Z");
 const now = (): number => Math.floor(Date.now() / 1000);
+/** A lock is a link to a pid that names no file: existsSync and statSync follow it, lstat does not. */
+const linkThere = (p: string): boolean => lstatSync(p, { throwIfNoEntry: false }) !== undefined;
+const deadPid = (): string => Bun.spawnSync(["/bin/sh", "-c", "echo $$"]).stdout.toString().trim();
 
 // ── usage errors: exit 2, no call made ───────────────────────────────────────────────────────────────────────────
 for (const [args, why] of [
@@ -247,19 +277,38 @@ for (const [args, why] of [
   [["run", "status"], "two commands"],
   [["--stale-hours", "0", "status"], "--stale-hours 0"],
   [["--stale-hours", "2x", "status"], "--stale-hours not a number"],
+  [["--stale-hours", "08", "status"], "--stale-hours with a leading zero"],
   [["--reserve-mb", "-1", "run"], "--reserve-mb negative"],
+  [["--step-timeout", "0", "run"], "--step-timeout 0"],
   [["--at", "24:00", "plist"], "--at 24:00"],
   [["--if-due", "status"], "--if-due without run"],
   [["--env-file"], "--env-file without a value"],
 ] as [string[], string][]) {
   const r = run({ args });
   ok(r.code === 2, `${why}: exit 2, got ${r.code} (${r.err.trim()})`);
-  ok(!r.calls.some((c) => !c.startsWith("docker compose")), `${why}: a call beyond compose's name read was made: ${r.calls.join(" | ")}`);
-  ok(!existsSync(r.dir), `${why}: the nightly directory was made`);
+  ok(r.calls.length === 0, `${why}: a call was made: ${r.calls.join(" | ")}`);
+  ok(!existsSync(r.dir) && r.notified.length === 0, `${why}: the nightly directory was made, or a warning raised`);
 }
 {
-  const r = run({ args: ["run"], envFile: "COMPOSE_PROJECT_NAME=Bad Name\n" });
-  ok(r.code === 2 && r.err.includes("no compose project name"), `a project name compose would refuse: exit 2 and said (${r.code}: ${r.err.trim()})`);
+  const r = run({ args: ["--help"] });
+  ok(r.code === 0 && r.out.includes("What `run` does, in order.") && r.err === "", `--help: exit 0, on stdout (${r.code})`);
+}
+
+// ── a run that can't start warns; status and plist say it as a usage error ──────────────────────────────────────
+for (const [o, why, words] of [
+  [{ envFile: "COMPOSE_PROJECT_NAME=Bad Name\n" }, "a project name compose would refuse", "no compose project name"],
+  [{ args: ["--runtime", "nosuch"] }, "a runtime not on PATH", "--runtime nosuch is not on PATH"],
+] as [Partial<Opts>, string, string][]) {
+  const r = run({ ...o, args: [...(o.args ?? []), "run"] });
+  ok(r.code === 1 && r.err.includes("backup: WARNING the backup could not start:") && r.err.includes(words), `${why}, run: exit 1, warned (${r.code}: ${r.err.trim()})`);
+  ok(r.notified.length === 1 && r.notified[0].includes(words), `${why}, run: one notification (${r.notified.join(" | ")})`);
+  const s = run({ ...o, args: [...(o.args ?? []), "status"] });
+  ok(s.code === 2 && s.err.includes(words) && s.notified.length === 0, `${why}, status: exit 2, said, no notification (${s.code})`);
+}
+{
+  const b = sandbox({ args: [] });
+  const r = again({ ...b, envFile: join(b.sb, "gone.env") }, ["run"]);
+  ok(r.code === 1 && r.notified.length === 1 && r.notified[0].includes("not a readable file"), `a missing env file, run: exit 1, one notification (${r.code}: ${r.err.trim()})`);
 }
 
 // ── a good run: dump, check, keep, encrypt, upload daily and the month's first ──────────────────────────────────
@@ -270,6 +319,7 @@ for (const [args, why] of [
   const d = dumps(r.dir);
   ok(d.length === 1, `good run: one dump, got ${d.join(",")}`);
   ok(d.length === 1 && mode(join(r.dir, d[0])) === 0o600, "good run: the dump is mode 0600");
+  ok(mode(join(r.dir, "open-brain.status")) === 0o600, "good run: the status file is mode 0600");
   ok(mode(r.dir) === 0o700, `good run: the nightly directory is mode 0700, got ${mode(r.dir).toString(8)}`);
   ok(d.length === 1 && read(join(r.dir, d[0])).startsWith("FAKE DUMP"), "good run: the dump holds pg_dump's output");
   ok(leftovers(r.dir).length === 0, `good run: files left: ${leftovers(r.dir).join(",")}`);
@@ -285,38 +335,64 @@ for (const [args, why] of [
   ok(existsSync(stored) && read(stored).startsWith("age-encryption.org/v1"), "good run: the daily copy is stored, an age file");
   ok(existsSync(stored) && read(stored).includes(`X25519 ${RECIPIENT}`), "good run: encrypted to the settings' recipient");
   ok(existsSync(join(r.stub, "store", BUCKET, monthly)), "good run: the month's first copy is stored under monthly/");
-  ok(st.upload_bytes === String(statSync(stored).size), "good run: upload_bytes is the stored size");
-  // Order: counts, dump, list, counts; then the upload after the dump is in place.
+  ok(existsSync(stored) && st.upload_bytes === String(statSync(stored).size), "good run: upload_bytes is the stored size");
+  // Order: counts, dump, list, full read, counts; then the upload after the dump is in place.
   const i = (s: string): number => r.calls.findIndex((c) => c.includes(s));
-  ok(i("pg_dump") > i("FROM thoughts") && i("pg_restore") > i("pg_dump") && i("age --encrypt") > i("pg_restore") && i("s3 cp") > i("age --encrypt"), `good run: steps in order: ${r.calls.join(" | ")}`);
+  ok(i("pg_dump") > i("FROM thoughts") && i("sh -c pg_restore --list") > i("pg_dump") && i("pg_restore -f /dev/null") > i("sh -c pg_restore --list") && i("age --encrypt") > i("pg_restore -f") && i("s3 cp") > i("age --encrypt"), `good run: steps in order: ${r.calls.join(" | ")}`);
   ok(r.calls.some((c) => c === `security find-generic-password -s open-brain-backup -a ${KEY_ID} -w`), "good run: the secret is read from the Keychain item named");
-  ok(r.calls.filter((c) => c.startsWith("aws ")).every((c) => c.startsWith("aws --endpoint-url https://s3.us-west-004.backblazeb2.com --region us-west-004 ")), "good run: every aws call names the endpoint and region");
+  const awsCalls = r.calls.filter((c) => c.startsWith("aws "));
+  ok(awsCalls.length === 5 && awsCalls.every((c) => c.startsWith("aws --profile ob1-backup --endpoint-url https://s3.us-west-004.backblazeb2.com --region us-west-004 ")), `good run: every aws call names the profile, endpoint and region (${awsCalls.length})`);
   ok(lines(join(r.stub, "aws.credmode")).every((m) => m.startsWith("-rw-------") && m.length <= 11), `good run: the credentials file is mode 0600 (${read(join(r.stub, "aws.credmode")).trim()})`);
-  ok(lines(join(r.stub, "aws.credok")).length > 0 && lines(join(r.stub, "aws.credok")).every((m) => m === "yes"), "good run: the credentials file holds the key under [ob1-backup]");
-  const envs = readdirSync(r.stub).filter((f) => f.startsWith("aws.env.")).map((f) => read(join(r.stub, f)));
-  ok(envs.length > 0 && envs.every((e) => e.includes("AWS_CONFIG_FILE=/dev/null\n") && e.includes("AWS_PROFILE=ob1-backup\n") && !/AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN/.test(e)), "good run: aws reads no other config or profile, and no key from its environment");
+  ok(lines(join(r.stub, "aws.credok")).length === 5 && lines(join(r.stub, "aws.credok")).every((m) => m === "yes"), "good run: the credentials file holds the key under [ob1-backup]");
+  const envs = awsEnvs(r);
+  ok(envs.length === 5 && envs.every((e) => e.includes("AWS_CONFIG_FILE=/dev/null\n") && e.includes("AWS_PROFILE=ob1-backup\n") && e.includes("AWS_EC2_METADATA_DISABLED=true\n") && e.includes("AWS_REQUEST_CHECKSUM_CALCULATION=when_required\n")), "good run: aws's environment holds the script's settings");
+  ok(envs.every((e) => /\nHOME=[^\n]*\/my backups\/nightly\/\.open-brain\.work\.[A-Za-z0-9]{6}\n/.test("\n" + e) && !e.includes("STUB_DIR=")), "good run: aws's HOME is the run's own directory, and nothing else of the caller's reaches it");
   ok(r.notified.length === 0, `good run: no warning (${r.notified.join(" | ")})`);
-  ok(!existsSync(join(r.dir, ".lock")), "good run: the lock is gone");
+  ok(!linkThere(join(r.dir, ".open-brain.lock")), "good run: the lock is gone");
   noSecret(r, "good run");
 }
 
-// ── the month's second run: no second monthly copy ───────────────────────────────────────────────────────────────
+// ── the caller's AWS_* never reach aws; a proxy does ─────────────────────────────────────────────────────────────
 {
-  const r = run({
-    args: ["run"],
-    seed: () => {},
-  });
-  // A second run in the same sandbox, by hand, a second later: a dump's name is its second, and the script refuses
-  // to replace one.
-  Bun.sleepSync(1100);
-  const p = Bun.spawnSync(["/bin/bash", SCRIPT, "--env-file", join(r.sb, "stack.env"), "--runtime", "docker", "--backups", join(r.sb, "my backups"), "--config", join(r.sb, "backup.conf"), "run"], { env: { PATH: `${join(r.sb, "bin")}:/usr/bin:/bin:/usr/sbin:/sbin`, HOME: join(r.sb, "home"), STUB_DIR: r.stub, LANG: "C" }, stdout: "pipe", stderr: "pipe" });
-  if (p.exitCode !== 0) console.error(p.stderr.toString());
-  ok(p.exitCode === 0, `second run: exit 0, got ${p.exitCode}`);
-  const monthly = walk(join(r.stub, "store", BUCKET, "open-brain", "open-brain", "monthly"));
-  const daily = walk(join(r.stub, "store", BUCKET, "open-brain", "open-brain", "daily"));
-  ok(monthly.length === 1, `second run: still one monthly copy, got ${monthly.length}`);
-  ok(daily.length === 2, `second run: a daily copy per run, got ${daily.length}`);
-  ok(dumps(r.dir).length === 1, `second run: the day's earlier dump pruned locally, its newest kept (${dumps(r.dir).join(",")})`);
+  const callers: Record<string, string> = {
+    AWS_ACCESS_KEY_ID: "AKIACALLERCALLER", AWS_SECRET_ACCESS_KEY: "callers-own-secret", AWS_SESSION_TOKEN: "callers-token",
+    AWS_ROLE_ARN: "arn:aws:iam::111111111111:role/employer", AWS_WEB_IDENTITY_TOKEN_FILE: "/tmp/token",
+    AWS_ENDPOINT_URL_S3: "https://elsewhere.invalid", AWS_ENDPOINT_URL: "https://elsewhere.invalid", AWS_PROFILE: "callers-profile",
+    AWS_DEFAULT_PROFILE: "callers-default-profile", AWS_CONFIG_FILE: "/tmp/work-config", AWS_SHARED_CREDENTIALS_FILE: "/tmp/work-creds",
+    AWS_CA_BUNDLE: "/tmp/ca.pem", AWS_CONTAINER_CREDENTIALS_FULL_URI: "http://169.254.170.2/x",
+  };
+  const r = run({ args: ["run"], env: { ...callers, HTTPS_PROXY: "http://proxy.example:3128" } });
+  ok(r.code === 0, `caller's AWS_*: the run is good (${r.code}: ${r.err.trim()})`);
+  const envs = awsEnvs(r);
+  for (const [k, v] of Object.entries(callers)) ok(envs.length > 0 && envs.every((e) => !e.includes(v)), `caller's ${k} reached aws`);
+  ok(envs.length > 0 && envs.every((e) => e.includes("HTTPS_PROXY=http://proxy.example:3128\n")), "caller's HTTPS_PROXY is handed to aws");
+}
+
+// ── two runs in a month: the second makes no second monthly copy; a new month makes one ─────────────────────────
+{
+  const b = sandbox({ args: [], state: { stamp: "20270115T033000Z" } });
+  const r1 = again(b, ["run"]);
+  ok(r1.code === 0, `month, first run: exit 0 (${r1.err.trim()})`);
+  writeFileSync(join(b.stub, "stamp"), "20270116T033000Z");
+  const r2 = again(b, ["run"]);
+  ok(r2.code === 0, `month, second run: exit 0 (${r2.err.trim()})`);
+  const monthly = walk(join(b.stub, "store", BUCKET, "open-brain", "open-brain", "monthly"));
+  const daily = walk(join(b.stub, "store", BUCKET, "open-brain", "open-brain", "daily"));
+  ok(monthly.length === 1 && monthly[0].endsWith("open-brain-nightly-20270115T033000Z.dump.age"), `month: one monthly copy, the first's (${monthly.map((m) => m.split("/").pop()).join(",")})`);
+  ok(daily.length === 2, `month: a daily copy a run, got ${daily.length}`);
+  ok(dumps(b.dir).length === 2, `month: both days' dumps kept (${dumps(b.dir).join(",")})`);
+  writeFileSync(join(b.stub, "stamp"), "20270201T033000Z");
+  const r3 = again(b, ["run"]);
+  const monthly3 = walk(join(b.stub, "store", BUCKET, "open-brain", "open-brain", "monthly"));
+  ok(r3.code === 0 && monthly3.length === 2 && monthly3.some((m) => m.endsWith("20270201T033000Z.dump.age")), `month: February's first run makes February's copy (${monthly3.length})`);
+  // Two runs on one day: the day keeps its newest dump.
+  writeFileSync(join(b.stub, "stamp"), "20270201T153000Z");
+  const r4 = again(b, ["run"]);
+  ok(r4.code === 0 && !dumps(b.dir).includes("open-brain-nightly-20270201T033000Z.dump") && dumps(b.dir).includes("open-brain-nightly-20270201T153000Z.dump"), `one day, two runs: the earlier dump pruned (${dumps(b.dir).join(",")})`);
+  // The same second again: refused, the dump of that name untouched.
+  const before = read(join(b.dir, "open-brain-nightly-20270201T153000Z.dump"));
+  const r5 = again(b, ["run"]);
+  ok(r5.code === 1 && r5.err.includes("is there already") && read(join(b.dir, "open-brain-nightly-20270201T153000Z.dump")) === before, `the same second: refused, the dump untouched (${r5.code}: ${r5.err.trim()})`);
 }
 
 // ── failures before the dump is in place: the last good dump stands, the warning is raised ───────────────────────
@@ -326,9 +402,14 @@ const oldStatus = `dump=${OLD}\ndump_at=${now() - 3600 * 30}\ndump_bytes=1300000
 for (const [state, why, words] of [
   [{ dump: "fails" }, "pg_dump fails", "pg_dump failed"],
   [{ dump: "empty" }, "pg_dump writes nothing", "pg_dump wrote nothing"],
-  [{ restore: "fails" }, "pg_restore can't read it", "pg_restore could not read"],
+  [{ restore: "fails" }, "pg_restore can't read it", "pg_restore could not read the dump ("],
   [{ restore: "nothoughts" }, "the listing holds no thoughts", "no data for the thoughts table"],
+  [{ restore: "comment" }, "the listing names thoughts in a comment alone", "no data for the thoughts table"],
+  [{ restore: "auditonly" }, "the listing holds thought_audit's data alone", "no data for the thoughts table"],
+  [{ fullread: "fails" }, "the dump can't be read to its end", "could not read the dump to its end"],
   [{ freekb: String(1024 * 1024) }, "the disk is too full", "MiB free and a dump needs"],
+  [{ freekb: "2300000" }, "room for one dump but not two", "MiB free and a dump needs"],
+  [{ freekb: "1024", dfspace: "1" }, "a full disk whose device name holds a space", "MiB free and a dump needs"],
   [{ pgs: "none" }, "no postgres container", "no running postgres container"],
   [{ pgs: "two" }, "two postgres containers", "more than one running postgres"],
   [{ runtime: "down" }, "the runtime is down", "does not answer"],
@@ -342,8 +423,13 @@ for (const [state, why, words] of [
   const st = status(r.dir);
   ok(st.dump === OLD && st.last_run?.startsWith("failed: ") === true, `${why}: status keeps the good dump and records the failure (${st.dump}, ${st.last_run})`);
   ok(!r.calls.some((c) => c.startsWith("aws ") || c.startsWith("age ")), `${why}: nothing was uploaded`);
-  if (why === "the disk is too full") ok(!r.calls.some((c) => c.includes("pg_dump")), "the disk is too full: pg_dump never ran");
+  if (why.includes("disk") || why.includes("room")) ok(!r.calls.some((c) => c.includes("pg_dump")), `${why}: pg_dump never ran`);
   ok(r.unexpected === "", `${why}: unexpected runtime calls: ${r.unexpected}`);
+}
+{
+  // The same room with half the expected dump: a run, so the row above refused for the factor two.
+  const r = run({ args: ["--local-only", "run"], config: null, state: { freekb: "2300000" }, seed: seedOld, status: oldStatus.replace("dump_bytes=130000000", "dump_bytes=60000000") });
+  ok(r.code === 0, `room for twice a smaller dump: a run (${r.code}: ${r.err.trim()})`);
 }
 
 // ── failures off the machine: the new dump is kept, the upload not recorded, the warning raised ──────────────────
@@ -352,13 +438,17 @@ for (const [o, why, words] of [
   [{ state: { head: "short" } }, "the stored size differs", "bytes where"],
   [{ state: { list: "fails" } }, "the monthly listing fails", "could not be listed"],
   [{ state: { agefails: "1" } }, "age fails", "age could not encrypt"],
+  [{ state: { agegarbage: "1" } }, "age writes no age file", "age wrote no age file"],
   [{ state: { nokeychain: "1" } }, "no Keychain item", "the Keychain holds no item"],
+  [{ state: { secret: "has a space\n" } }, "a secret with white space", "holds white space"],
   [{ noAge: true }, "no age on PATH", "age is not on PATH"],
   [{ config: null }, "no settings file", "no off-machine copy is set up"],
   [{ config: goodConfig().replace(`BUCKET=${BUCKET}`, "BUCKET=Bad_Bucket") }, "a bad bucket", "BUCKET is missing"],
   [{ config: goodConfig().replace("https://s3", "http://s3") }, "an http endpoint", "ENDPOINT must be an https"],
   [{ config: goodConfig().replace("https://s3.us-west-004.backblazeb2.com", "http://127.0.0.1.example.com") }, "http on a name that starts like loopback", "ENDPOINT must be an https"],
+  [{ config: goodConfig().replace("REGION=us-west-004", "REGION=Bad_Region") }, "a bad region", "REGION is no region"],
   [{ config: goodConfig().replace(RECIPIENT, "age1short") }, "a bad recipient", "AGE_RECIPIENT is missing"],
+  [{ config: goodConfig().replace(RECIPIENT, "age1pq1short") }, "a post-quantum recipient too short", "AGE_RECIPIENT is missing"],
   [{ config: goodConfig().replace("PREFIX=open-brain", "PREFIX=a/../b") }, "a prefix with ..", "PREFIX must be"],
   [{ config: goodConfig().replace(`KEY_ID=${KEY_ID}`, "KEY_ID=") }, "no key id", "KEY_ID is missing"],
   [{ config: goodConfig().replace("SECRET_KEYCHAIN=open-brain-backup", "") }, "no secret source", "neither SECRET_KEYCHAIN nor SECRET_FILE"],
@@ -377,13 +467,20 @@ for (const [o, why, words] of [
   noSecret(r, why);
 }
 
-{
-  const r = run({ args: ["run"], config: goodConfig().replace("https://s3.us-west-004.backblazeb2.com", "http://127.0.0.1:9000") });
-  ok(r.code === 0 && r.calls.some((c) => c.startsWith("aws --endpoint-url http://127.0.0.1:9000 ")), `http on loopback: taken (${r.code}: ${r.err.trim()})`);
+// ── settings: CRLF and trailing blanks read; http on loopback; a post-quantum recipient ─────────────────────────
+for (const [config, why] of [
+  [goodConfig().replace(/\n/g, "\r\n"), "CRLF line ends"],
+  [goodConfig().replace(`BUCKET=${BUCKET}`, `BUCKET=${BUCKET}   `), "trailing blanks"],
+  [goodConfig().replace("https://s3.us-west-004.backblazeb2.com", "http://127.0.0.1:9000"), "http on loopback"],
+  [goodConfig().replace(RECIPIENT, PQ_RECIPIENT), "a post-quantum recipient"],
+] as [string, string][]) {
+  const r = run({ args: ["run"], config });
+  ok(r.code === 0, `settings with ${why}: a good run (${r.code}: ${r.err.trim()})`);
+  if (why === "a post-quantum recipient") ok(r.calls.some((c) => c.startsWith(`age --encrypt -r ${PQ_RECIPIENT} -o `)), "a post-quantum recipient: handed to age whole");
 }
 
 // ── the secret from a file ───────────────────────────────────────────────────────────────────────────────────────
-for (const [m, good] of [[0o600, true], [0o644, false], [0o640, false]] as [number, boolean][]) {
+for (const [m, good] of [[0o600, true], [0o400, true], [0o644, false], [0o640, false]] as [number, boolean][]) {
   const secretFile = join(root, `secret-${m.toString(8)}`);
   writeFileSync(secretFile, SECRET + "\n"); chmodSync(secretFile, m);
   const r = run({ args: ["run"], config: goodConfig().replace("SECRET_KEYCHAIN=open-brain-backup", `SECRET_FILE=${secretFile}`) });
@@ -393,14 +490,32 @@ for (const [m, good] of [[0o600, true], [0o644, false], [0o640, false]] as [numb
   noSecret(r, `secret file mode ${m.toString(8)}`);
 }
 {
+  const target = join(root, "secret-linked");
+  writeFileSync(target, SECRET + "\n"); chmodSync(target, 0o600);
+  symlinkSync(target, join(root, "secret-link"));
+  const r = run({ args: ["run"], config: goodConfig().replace("SECRET_KEYCHAIN=open-brain-backup", `SECRET_FILE=${join(root, "secret-link")}`) });
+  ok(r.code === 1 && r.err.includes("is not a file"), `a secret file that is a link: refused (${r.err.trim()})`);
+}
+{
+  // An access list on macOS (chmod +a); a machine without one skips the row.
+  const f = join(root, "secret-acl");
+  writeFileSync(f, SECRET + "\n"); chmodSync(f, 0o600);
+  if (Bun.spawnSync(["/bin/chmod", "+a", "everyone allow read", f]).exitCode === 0) {
+    const r = run({ args: ["run"], config: goodConfig().replace("SECRET_KEYCHAIN=open-brain-backup", `SECRET_FILE=${f}`) });
+    ok(r.code === 1 && r.err.includes("access list"), `a secret file with an ACL: refused (${r.err.trim()})`);
+  }
+}
+{
   const r = run({ args: ["run"], config: goodConfig("SECRET_FILE=/nonexistent\n") });
   ok(r.code === 1 && r.err.includes("both SECRET_KEYCHAIN and SECRET_FILE"), `both secret sources: refused (${r.err.trim()})`);
 }
 
-// ── a nightly directory made open by someone else is made private ───────────────────────────────────────────────
+// ── the nightly directory: made private; a link to one refused, nothing written through it ──────────────────────
 {
   const r = run({ args: ["--local-only", "run"], config: null, seed: (dir) => { chmodSync(dir, 0o755); } });
   ok(r.code === 0 && mode(r.dir) === 0o700, `an open nightly directory: made 0700 (${r.code}, ${mode(r.dir).toString(8)})`);
+  const l = run({ args: ["--local-only", "run"], config: null, seed: (dir) => { rmSync(dir, { recursive: true }); mkdirSync(join(dirname(dir), "elsewhere")); symlinkSync(join(dirname(dir), "elsewhere"), dir); } });
+  ok(l.code === 1 && l.err.includes("is not a directory") && readdirSync(join(dirname(l.dir), "elsewhere")).length === 0, `a nightly directory that is a link: refused, nothing written through it (${l.code}: ${readdirSync(join(dirname(l.dir), "elsewhere")).join(",")})`);
 }
 
 // ── --local-only ─────────────────────────────────────────────────────────────────────────────────────────────────
@@ -436,7 +551,13 @@ function expectKept(names: string[], newest: string): Set<string> {
   }
   return keep;
 }
-{
+ok(isoWeek("20261228") === "2026-53" && isoWeek("20270101") === "2026-53" && isoWeek("20270104") === "2027-01" && isoWeek("20210103") === "2020-53", "the suite's own ISO-week reckoning");
+for (const [label, t0, stampAt] of [
+  ["now", Date.now(), null],
+  // Over a year's turn in ISO week 53: a week number taken with the calendar year would split it.
+  ["2027-01-03", Date.UTC(2027, 0, 3, 3, 30), "20270103T033000Z"],
+  ["2021-01-04", Date.UTC(2021, 0, 4, 3, 30), "20210104T033000Z"],
+] as [string, number, string | null][]) {
   const others = [
     "open-brain-nightly-20200101T000000Z.dump.bak",
     "open-brain-nightly-2020010T000000Z.dump",
@@ -448,8 +569,8 @@ function expectKept(names: string[], newest: string): Set<string> {
   const seeded: string[] = [];
   const r = run({
     args: ["--local-only", "run"],
+    state: stampAt ? { stamp: stampAt } : {},
     seed: (dir) => {
-      const t0 = Date.now();
       for (let i = 1; i <= 420; i++) {
         const nm = `open-brain-nightly-${stampOf(new Date(t0 - i * 86400000))}.dump`;
         seeded.push(nm); writeFileSync(join(dir, nm), "x");
@@ -464,24 +585,36 @@ function expectKept(names: string[], newest: string): Set<string> {
       symlinkSync(join(dirname(dir), "linked-target"), join(dir, "open-brain-nightly-20190101T000000Z.dump"));
     },
   });
-  ok(r.code === 0, `retention: exit 0, got ${r.code}: ${r.err}`);
-  const now_ = dumps(r.dir);
-  const newest = now_[now_.length - 1];
+  ok(r.code === 0, `retention at ${label}: exit 0, got ${r.code}: ${r.err}`);
+  const kept = dumps(r.dir);
+  const newest = stampAt ? `open-brain-nightly-${stampAt}.dump` : kept[kept.length - 1];
   const want = expectKept([...seeded, newest], newest);
-  ok(JSON.stringify([...want].sort()) === JSON.stringify(now_), `retention: kept exactly the 7/4/6 set and the newest:\n    want ${[...want].sort().join(" ")}\n    got  ${now_.join(" ")}`);
-  ok(now_.length >= 7 && now_.length <= 18, `retention: between 7 and 18 kept, got ${now_.length}`);
-  for (const o of others) ok(existsSync(join(r.dir, o)), `retention: ${o} is left alone`);
-  ok(existsSync(join(dirname(r.dir), "open-brain-nightly-20200101T000000Z.dump")), "retention: a file outside the nightly directory is left alone");
-  ok(existsSync(join(r.dir, "open-brain-nightly-20190101T000000Z.dump")) && read(join(dirname(r.dir), "linked-target")) === "a file elsewhere", "retention: a symlink of the job's name, and its target, are left alone");
+  ok(JSON.stringify([...want].sort()) === JSON.stringify(kept), `retention at ${label}: kept exactly the 7/4/6 set and the newest:\n    want ${[...want].sort().join(" ")}\n    got  ${kept.join(" ")}`);
+  ok(kept.length >= 7 && kept.length <= 18, `retention at ${label}: between 7 and 18 kept, got ${kept.length}`);
+  for (const o of others) ok(existsSync(join(r.dir, o)), `retention at ${label}: ${o} is left alone`);
+  ok(existsSync(join(dirname(r.dir), "open-brain-nightly-20200101T000000Z.dump")), `retention at ${label}: a file outside the nightly directory is left alone`);
+  ok(existsSync(join(r.dir, "open-brain-nightly-20190101T000000Z.dump")) && read(join(dirname(r.dir), "linked-target")) === "a file elsewhere", `retention at ${label}: a symlink of the job's name, and its target, are left alone`);
+}
+{
+  // A dump named in the future (a clock set back since): the run's own new dump is kept all the same.
+  const r = run({
+    args: ["--local-only", "run"],
+    state: { stamp: "20270110T033000Z" },
+    // Enough of them to take every day's, week's and month's place: the new dump is kept by its own rule alone.
+    seed: (dir) => {
+      for (const d of ["20270111", "20270112", "20270113", "20270114", "20270115", "20270116", "20270117", "20270118", "20270125", "20270201", "20270301", "20270401", "20270501", "20270601", "20270701"]) writeFileSync(join(dir, `open-brain-nightly-${d}T033000Z.dump`), "x");
+    },
+  });
+  ok(r.code === 0 && dumps(r.dir).includes("open-brain-nightly-20270110T033000Z.dump"), `a dump named in the future: the new dump is kept (${dumps(r.dir).join(",")})`);
 }
 
-// ── staleness ────────────────────────────────────────────────────────────────────────────────────────────────────
+// ── staleness and --if-due ───────────────────────────────────────────────────────────────────────────────────────
 {
-  // --if-due with a fresh dump and an old off-machine copy: no dump, the copy's age said, exit 1.
-  const st = `dump=${OLD}\ndump_at=${now() - 3600 * 10}\nupload=s3://${BUCKET}/x\nupload_at=${now() - 3600 * 60}\nlast_run=ok\nlast_run_at=${now() - 3600 * 10}\n`;
+  // --if-due with a fresh dump whose copy landed and an old copy time: no dump, the copy's age said, exit 1.
+  const st = `dump=${OLD}\ndump_at=${now() - 3600 * 10}\nupload=s3://${BUCKET}/open-brain/open-brain/daily/${OLD}.age\nupload_at=${now() - 3600 * 60}\nlast_run=ok\nlast_run_at=${now() - 3600 * 10}\n`;
   const r = run({ args: ["--if-due", "run"], seed: seedOld, status: st });
   ok(r.code === 1, `--if-due, a stale copy: exit 1, got ${r.code}`);
-  ok(!r.calls.some((c) => c.includes("pg_dump")), "--if-due, a fresh dump: no dump taken");
+  ok(!r.calls.some((c) => c.includes("pg_dump") || c.startsWith("aws ")), "--if-due, a fresh dump with its copy made: no dump, no upload");
   ok(r.notified.length === 1 && r.notified[0].includes("off-machine copy of open-brain is 60 hours old"), `--if-due: the copy's age is the warning (${r.notified.join(" | ")})`);
   const s = run({ args: ["status"], seed: seedOld, status: st });
   ok(s.code === 1 && s.err.includes("60 hours old") && s.notified.length === 0, `status, a stale copy: exit 1, said, no notification (${s.code}: ${s.err.trim()})`);
@@ -489,16 +622,24 @@ function expectKept(names: string[], newest: string): Set<string> {
   ok(l.code === 0, `status --local-only, a fresh dump and a stale copy: exit 0, got ${l.code}: ${l.err.trim()}`);
 }
 {
-  // --if-due with a dump 21 hours old: due, a dump taken.
-  const st = `dump=${OLD}\ndump_at=${now() - 3600 * 21}\nupload_at=${now() - 3600 * 21}\n`;
+  // --if-due with a fresh dump whose copy is owed: the copy is made, no dump taken.
+  const st = `dump=${OLD}\ndump_at=${now() - 3600 * 2}\nupload=s3://${BUCKET}/open-brain/open-brain/daily/open-brain-nightly-20261226T093000Z.dump.age\nupload_at=${now() - 3600 * 26}\n`;
   const r = run({ args: ["--if-due", "run"], seed: seedOld, status: st });
-  ok(r.code === 0 && dumps(r.dir).length === 2, `--if-due, a dump 21 hours old: a dump taken (${r.code}, ${dumps(r.dir).length}): ${r.err}`);
+  ok(r.code === 0 && !r.calls.some((c) => c.includes("pg_dump")), `--if-due, a copy owed: no dump, exit 0 (${r.code}: ${r.err.trim()})`);
+  ok(status(r.dir).upload === `s3://${BUCKET}/open-brain/open-brain/daily/${OLD}.age` && existsSync(join(r.stub, "store", BUCKET, "open-brain", "open-brain", "daily", `${OLD}.age`)), `--if-due, a copy owed: the newest dump uploaded (${status(r.dir).upload})`);
+}
+for (const [hours, due] of [[13, false], [21, true]] as [number, boolean][]) {
+  const st = `dump=${OLD}\ndump_at=${now() - 3600 * hours}\nupload=s3://${BUCKET}/open-brain/open-brain/daily/${OLD}.age\nupload_at=${now() - 3600 * hours}\n`;
+  const r = run({ args: ["--if-due", "run"], seed: seedOld, status: st });
+  ok(r.code === 0 && dumps(r.dir).length === (due ? 2 : 1), `--if-due, a dump ${hours} hours old: ${due ? "a dump taken" : "none taken"} (${r.code}, ${dumps(r.dir).length}): ${r.err.trim()}`);
 }
 {
   // --if-due with a fresh status whose dump file is gone: due.
   const st = `dump=${OLD}\ndump_at=${now() - 3600}\nupload_at=${now() - 3600}\n`;
   const r = run({ args: ["--if-due", "run"], status: st });
   ok(r.code === 0 && dumps(r.dir).length === 1, `--if-due, the status's dump missing: a dump taken (${r.code})`);
+  const s = run({ args: ["status"], status: st });
+  ok(s.code === 1 && s.err.includes("no good dump"), `status, a fresh dump time and no file: stale (${s.code}: ${s.err.trim()})`);
 }
 {
   const r = run({ args: ["status"] });
@@ -506,43 +647,114 @@ function expectKept(names: string[], newest: string): Set<string> {
   ok(r.calls.every((c) => c.startsWith("docker compose")), "status: reads no container");
 }
 {
+  // A status file's times are read as numbers alone: arithmetic would evaluate anything else.
+  // The dump the status names is there, so the times are read past the file's test.
+  const b = sandbox({ args: [], status: "", seed: seedOld });
+  const mark = join(b.sb, "PWNED");
+  // `limit` is a variable stale_words sets: a subscript of a set variable is expanded, and the command in it run.
+  writeFileSync(join(b.dir, "open-brain.status"), `dump=${OLD}\ndump_at=limit[$(touch '${mark}')]\nupload_at=abc\n`);
+  const s = again(b, ["status"]);
+  ok(s.code === 1 && !existsSync(mark), `a status time that is no number: stale, and nothing it holds run (${s.code}, ${existsSync(mark)})`);
+  ok(s.err.includes("stale: no good dump") && !s.err.includes("unbound"), `a status time that is no number: said as no dump, not a crash (${s.err.trim()})`);
+  const r = again(b, ["--if-due", "--local-only", "run"]);
+  ok(r.code === 0 && !existsSync(mark) && dumps(b.dir).length === 2, `--if-due over a status time that is no number: a dump taken, nothing run (${r.code}: ${r.err.trim()})`);
+}
+{
   // A good run with no osascript: the warning on stderr alone.
-  const st = `dump=${OLD}\ndump_at=${now() - 3600 * 10}\nupload_at=${now() - 3600 * 60}\n`;
+  const st = `dump=${OLD}\ndump_at=${now() - 3600 * 10}\nupload=s3://${BUCKET}/open-brain/open-brain/daily/${OLD}.age\nupload_at=${now() - 3600 * 60}\n`;
   const r = run({ args: ["--if-due", "run"], seed: seedOld, status: st, noOsascript: true });
   ok(r.code === 1 && r.err.includes("backup: WARNING"), `no osascript: the warning on stderr (${r.err.trim()})`);
 }
 
 // ── the lock ─────────────────────────────────────────────────────────────────────────────────────────────────────
+const freshStatus = (): string => `dump=${OLD}\ndump_at=${now() - 3600}\nupload=s3://${BUCKET}/open-brain/open-brain/daily/${OLD}.age\nupload_at=${now() - 3600}\n`;
 {
-  const holder = Bun.spawn(["/bin/sleep", "20"]);
-  const r = run({ args: ["run"], seed: (dir) => { mkdirSync(join(dir, ".lock")); writeFileSync(join(dir, ".lock", "pid"), String(holder.pid)); } });
-  ok(r.code === 0 && r.out.includes("holds") && !r.calls.some((c) => c.includes("pg_dump")), `a live lock: nothing done, exit 0 (${r.code}: ${r.out.trim()})`);
-  ok(existsSync(join(r.dir, ".lock", "pid")), "a live lock: left in place");
+  const holder = Bun.spawn(["/bin/sleep", "30"]);
+  const lockTo = (pid: string) => (dir: string): void => { seedOld(dir); symlinkSync(pid, join(dir, ".open-brain.lock")); };
+  // Held, nothing stale: no backup, exit 0, no warning.
+  const r = run({ args: ["run"], seed: lockTo(String(holder.pid)), status: freshStatus() });
+  ok(r.code === 0 && r.out.includes("holds") && !r.calls.some((c) => c.includes("pg_dump")) && r.notified.length === 0, `a live lock, nothing stale: no backup, exit 0, quiet (${r.code}: ${r.out.trim()})`);
+  ok(linkThere(join(r.dir, ".open-brain.lock")) && readlinkSync(join(r.dir, ".open-brain.lock")) === String(holder.pid), "a live lock: left in place");
+  // Held, and stale: the staleness is warned of, exit 1.
+  const s = run({ args: ["run"], seed: lockTo(String(holder.pid)), status: oldStatus.replace(/_at=\d+/g, `_at=${now() - 3600 * 100}`) });
+  ok(s.code === 1 && s.notified.length === 1 && s.notified[0].includes("100 hours old") && s.notified[0].includes("holds the lock"), `a live lock over a stale backup: warned (${s.code}: ${s.notified.join(" | ")})`);
+  // Another project's lock is not this one's.
+  const o = run({ args: ["--local-only", "run"], config: null, seed: (dir) => { symlinkSync(String(holder.pid), join(dir, ".open-brain-canary.lock")); } });
+  ok(o.code === 0 && dumps(o.dir).length === 1, `another project's lock: this one runs (${o.code}: ${o.out.trim()})`);
+  // Held over 12 hours by a live pid (a stuck run, or a pid reused after a reboot): taken over.
+  const t = run({ args: ["--local-only", "run"], config: null, seed: (dir) => { symlinkSync(String(holder.pid), join(dir, ".open-brain.lock")); const old = new Date(Date.now() - 13 * 3600 * 1000); lutimesSync(join(dir, ".open-brain.lock"), old, old); } });
+  ok(t.code === 0 && t.out.includes("held over 12 hours") && dumps(t.dir).length === 1, `a lock over 12 hours old: taken over (${t.code}: ${t.out.trim()})`);
   holder.kill();
-  const dead = Bun.spawnSync(["/bin/sh", "-c", "echo $$"]).stdout.toString().trim();
-  const t = run({ args: ["--local-only", "run"], seed: (dir) => { mkdirSync(join(dir, ".lock")); writeFileSync(join(dir, ".lock", "pid"), dead); } });
-  ok(t.code === 0 && t.out.includes("took over a lock") && dumps(t.dir).length === 1, `a dead run's lock: taken over (${t.code}: ${t.out.trim()})`);
-  ok(!existsSync(join(t.dir, ".lock")), "a dead run's lock: gone after the run");
-  const y = run({ args: ["run"], seed: (dir) => { mkdirSync(join(dir, ".lock")); } });
-  ok(y.code === 0 && y.out.includes("holds") && existsSync(join(y.dir, ".lock")), `a fresh lock with no pid yet: held (${y.code}: ${y.out.trim()})`);
+  // A gone run's lock: taken over, and gone after the run.
+  const g = run({ args: ["--local-only", "run"], config: null, seed: (dir) => { symlinkSync(deadPid(), join(dir, ".open-brain.lock")); } });
+  ok(g.code === 0 && g.out.includes("took over a lock") && dumps(g.dir).length === 1, `a gone run's lock: taken over (${g.code}: ${g.out.trim()})`);
+  ok(!linkThere(join(g.dir, ".open-brain.lock")), "a gone run's lock: gone after the run");
+}
+{
+  // Six runs at once over a gone run's lock: one takes the backup, the rest are held, none warns.
+  // A fresh backup stands, so a held run has nothing stale to warn of.
+  const b = sandbox({ args: [], config: null, state: { dump: "slow" }, status: freshStatus(), seed: (dir) => { seedOld(dir); symlinkSync(deadPid(), join(dir, ".open-brain.lock")); } });
+  const procs = Array.from({ length: 6 }, () => Bun.spawn(["/bin/bash", SCRIPT, "--env-file", b.envFile, "--runtime", "docker", "--backups", b.backups, "--config", b.conf, "--local-only", "run"], { env: b.env, stdout: "pipe", stderr: "pipe" }));
+  const codes = await Promise.all(procs.map((p) => p.exited));
+  const errs = await Promise.all(procs.map((p) => new Response(p.stderr).text()));
+  ok(lines(join(b.stub, "dumping")).length === 1, `six at once: one dump taken, got ${lines(join(b.stub, "dumping")).length}`);
+  ok(codes.every((c) => c === 0) && errs.every((e) => !e.includes("WARNING")), `six at once: all exit 0, none warns (${codes.join(",")}; ${errs.filter(Boolean).join(" / ").slice(0, 400)})`);
+  ok(dumps(b.dir).filter((d) => d !== OLD).length === 1 && leftovers(b.dir).length === 0, `six at once: one new dump, nothing left (${readdirSync(b.dir).join(",")})`);
 }
 
-// ── a signal while pg_dump runs ──────────────────────────────────────────────────────────────────────────────────
+// ── what a killed run left: this project's own dot-files, removed; others' left ─────────────────────────────────
 {
-  const { sb, stub, dir, env, argv } = sandbox({ args: ["run"], state: { dump: "hangs" }, seed: seedOld, status: oldStatus });
-  const p = Bun.spawn(argv, { env, stdout: "pipe", stderr: "pipe", detached: true } as Parameters<typeof Bun.spawn>[1]);
+  const own = [".open-brain-nightly-20261228T010101Z.dump.AbC123", ".open-brain-nightly-20261228T010101Z.dump.age.XyZ789", ".open-brain.status.4242.tmp"];
+  const theirs = [".open-brain-canary-nightly-20261228T010101Z.dump.AbC123", ".open-brain-nightly-x.dump.AbC123", ".open-brain-nightly-20261228T010101Z.dump.AbC12", ".other.status.1.tmp", ".env-copy"];
+  const r = run({
+    args: ["--local-only", "run"], config: null,
+    seed: (dir) => {
+      for (const f of [...own, ...theirs]) writeFileSync(join(dir, f), "left");
+      mkdirSync(join(dir, ".open-brain.work.QwErTy")); writeFileSync(join(dir, ".open-brain.work.QwErTy", "credentials"), SECRET);
+      mkdirSync(join(dir, ".open-brain-canary.work.QwErTy"));
+    },
+  });
+  ok(r.code === 0, `leftovers: a good run (${r.code}: ${r.err.trim()})`);
+  for (const f of [...own, ".open-brain.work.QwErTy"]) ok(!existsSync(join(r.dir, f)), `leftovers: ${f} removed`);
+  for (const f of [...theirs, ".open-brain-canary.work.QwErTy"]) ok(existsSync(join(r.dir, f)), `leftovers: ${f} left alone`);
+  ok(r.out.includes("left by a run that was killed"), "leftovers: each removal said");
+}
+
+// ── signals and the step limit ───────────────────────────────────────────────────────────────────────────────────
+for (const [sig, target, code] of [["SIGTERM", "script", 143], ["SIGINT", "group", 130]] as [NodeJS.Signals, string, number][]) {
+  const b = sandbox({ args: ["run"], state: { dump: "hangs" }, seed: seedOld, status: oldStatus });
+  const p = Bun.spawn(b.argv, { env: b.env, stdout: "pipe", stderr: "pipe", detached: true } as Parameters<typeof Bun.spawn>[1]);
   const t0 = Date.now();
-  while (!existsSync(join(stub, "hanging")) && Date.now() - t0 < 10000) Bun.sleepSync(50);
-  ok(existsSync(join(stub, "hanging")), "signal: pg_dump started");
-  try { process.kill(-p.pid, "SIGTERM"); } catch { p.kill("SIGTERM"); }
-  const code = await p.exited;
-  ok(code === 143, `signal: exit 143, got ${code}`);
-  ok(JSON.stringify(dumps(dir)) === JSON.stringify([OLD]) && leftovers(dir).length === 0, `signal: only the old dump, nothing left (${readdirSync(dir).join(",")})`);
-  ok(Date.now() - t0 < 15000, "signal: ended promptly");
-  void sb;
+  while (!existsSync(join(b.stub, "hanging")) && Date.now() - t0 < 10000) Bun.sleepSync(50);
+  ok(existsSync(join(b.stub, "hanging")), `${sig} to the ${target}: pg_dump started`);
+  const t1 = Date.now();
+  // launchd signals the job's own process: the script alone, its child left running, must end at once.
+  if (target === "group") { try { process.kill(-p.pid, sig); } catch { p.kill(sig); } } else p.kill(sig);
+  const c = await p.exited;
+  ok(c === code, `${sig} to the ${target}: exit ${code}, got ${c}`);
+  ok(Date.now() - t1 < 5000, `${sig} to the ${target}: ended within 5 s, took ${Date.now() - t1} ms`);
+  ok(JSON.stringify(dumps(b.dir)) === JSON.stringify([OLD]) && leftovers(b.dir).length === 0, `${sig} to the ${target}: only the old dump, nothing left (${readdirSync(b.dir).join(",")})`);
+  // The command in hand is stopped with the script, not left running.
+  const childPid = Number(read(join(b.stub, "hanging")).trim());
+  Bun.sleepSync(300);
+  let alive = true;
+  try { process.kill(childPid, 0); } catch { alive = false; }
+  ok(!alive, `${sig} to the ${target}: pg_dump's process (${childPid}) stopped with the script`);
+}
+{
+  const r = run({ args: ["--step-timeout", "2", "run"], state: { dump: "hangs" }, seed: seedOld, status: oldStatus });
+  ok(r.code === 1 && r.err.includes("ran past --step-timeout, 2 s"), `a pg_dump past --step-timeout: stopped, warned (${r.code}: ${r.err.trim()})`);
+  ok(r.notified.length === 1 && JSON.stringify(dumps(r.dir)) === JSON.stringify([OLD]) && leftovers(r.dir).length === 0, `a pg_dump past --step-timeout: the old dump alone, nothing left (${readdirSync(r.dir).join(",")})`);
 }
 
 // ── plist ────────────────────────────────────────────────────────────────────────────────────────────────────────
+const plutil = Bun.spawnSync(["/bin/sh", "-c", "command -v plutil"]).stdout.toString().trim();
+const lint = (text: string): boolean => {
+  if (!plutil) return true;
+  const f = join(root, `lint-${++n}.plist`);
+  writeFileSync(f, text);
+  return Bun.spawnSync([plutil, "-lint", f]).exitCode === 0;
+};
 {
   const r = run({ args: ["--at", "04:05", "plist"] });
   ok(r.code === 0, `plist: exit 0, got ${r.code}: ${r.err}`);
@@ -552,16 +764,28 @@ function expectKept(names: string[], newest: string): Set<string> {
   ok(r.out.includes("<key>RunAtLoad</key><true/>"), "plist: runs at load");
   ok(r.out.includes(`<string>${SCRIPT}</string>`), "plist: the script's absolute path");
   ok(r.out.includes(`/my backups</string>`), "plist: the backups directory");
-  ok(r.calls.every((c) => c.startsWith("docker compose")), "plist: touches nothing");
-  const amp = run({ args: ["plist"], seed: () => {} });
-  void amp;
-  const plutil = Bun.spawnSync(["/bin/sh", "-c", "command -v plutil"]).stdout.toString().trim();
-  if (plutil) {
-    const f = join(root, "test.plist");
-    writeFileSync(f, r.out);
-    const lint = Bun.spawnSync([plutil, "-lint", f]);
-    ok(lint.exitCode === 0, `plist: plutil reads it (${lint.stdout.toString().trim()})`);
-  }
+  ok(r.calls.every((c) => c.startsWith("docker compose") || c.startsWith("docker ps ")), "plist: asks the runtime for the postgres alone");
+  ok(lint(r.out), "plist: plutil reads it");
+}
+{
+  // Relative paths made absolute: launchd starts the job in /.
+  const b = sandbox({ args: [] });
+  const p = Bun.spawnSync(["/bin/bash", SCRIPT, "--env-file", "stack.env", "--runtime", "docker", "--backups", "rel backups", "--config", "backup.conf", "plist"], { env: b.env, cwd: b.sb, stdout: "pipe", stderr: "pipe" });
+  const out = p.stdout.toString();
+  const at = realpathSync(b.sb);  // the shell's own working directory, links resolved (/var is /private/var on macOS)
+  ok(p.exitCode === 0 && out.includes(`<string>${at}/stack.env</string>`) && out.includes(`<string>${at}/rel backups</string>`) && out.includes(`<string>${at}/backup.conf</string>`), `plist: relative paths made absolute (${p.exitCode}: ${p.stderr.toString().trim()})`);
+}
+{
+  // A backups path holding XML's own characters: escaped.
+  const b = sandbox({ args: [] });
+  const p = Bun.spawnSync(["/bin/bash", SCRIPT, "--env-file", b.envFile, "--runtime", "docker", "--backups", join(b.sb, "a&b<c>"), "--config", b.conf, "plist"], { env: b.env, stdout: "pipe", stderr: "pipe" });
+  const out = p.stdout.toString();
+  ok(p.exitCode === 0 && out.includes("a&amp;b&lt;c&gt;</string>") && !out.includes("a&b<c>"), "plist: & < > escaped");
+  ok(lint(out), "plist with & < >: plutil reads it");
+}
+{
+  const r = run({ args: ["plist"], state: { pgs: "none" } });
+  ok(r.code === 2 && r.err.includes("finds no running postgres") && r.out === "", `plist with no postgres found: refused, nothing printed (${r.code}: ${r.err.trim()})`);
 }
 
 console.log(`test-backup-sh: ${pass} passed, ${fail} failed`);

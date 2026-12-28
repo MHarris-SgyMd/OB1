@@ -6550,19 +6550,27 @@ takes, kept on the same disk as the database. And with WAL archiving off, a
 dump is the only way back.
 
 ```bash
-bash deploy/backup.sh --env-file deploy/.env run      # a backup now
-bash deploy/backup.sh --env-file deploy/.env status   # how old each copy is; exit 1 when stale
-bash deploy/backup.sh --env-file deploy/.env plist    # a macOS LaunchAgent for the nightly run
+bash deploy/backup.sh --env-file deploy/.env --runtime podman run      # a backup now
+bash deploy/backup.sh --env-file deploy/.env --runtime podman status   # how old each copy is; exit 1 when stale
+bash deploy/backup.sh --env-file deploy/.env --runtime podman plist    # a macOS LaunchAgent for the nightly run
 ```
 
-`--help` gives every option. Add `--runtime podman` where docker's CLI is on
-`PATH` but isn't the runtime.
+`--help` gives every option. `--runtime` names what runs the stack. Without
+it the script takes docker wherever docker's CLI is on `PATH`, and on a Mac
+whose stack runs on podman that run fails.
 
 **What a run does.**
+- **The lock.** Each brain has one lock, so two runs of a brain never
+  overlap. A run that finds the lock held takes no backup. It still warns
+  when the backup is stale, so a stuck run can't silence the job. A lock
+  held over 12 hours is taken over.
+- **Time limits.** Each outside command is stopped after an hour
+  (`--step-timeout`), and the run fails.
 - **The dump.** It runs `pg_dump -Fc` into a new file of its own, mode 0600,
   in `~/.local/share/open-brain/backups/nightly/` (`--backups`). The file is
-  renamed into place only after `pg_restore --list` reads it and lists the
-  thoughts table's data. A failed or empty dump never replaces a good one.
+  renamed into place only after two checks: `pg_restore --list` must list the
+  thoughts table's data, and `pg_restore` must read it to its end. A failed
+  or empty dump never replaces a good one.
 - **Free space.** A run refuses to start when the disk can't hold twice the
   dump plus 2 GiB (`--reserve-mb`): a dump never fills the disk the database
   is on.
@@ -6576,27 +6584,47 @@ bash deploy/backup.sh --env-file deploy/.env plist    # a macOS LaunchAgent for 
 - **The copy off the machine.** The dump is encrypted with `age` to a public
   key, so this machine can't read the copy back. It is uploaded to
   `<PREFIX>/<project>/daily/` in the bucket and its stored size is checked. The
-  month's first copy also goes to `<project>/monthly/`.
-- **Nothing remote is deleted.** The bucket's own rules keep the copies, so a
-  stolen upload key can't erase them.
+  month's first copy also goes to `<PREFIX>/<project>/monthly/`.
+- **A copy that failed** is uploaded by the next run. That includes a run at
+  login or wake that takes no new dump.
+- **Nothing remote is deleted by the job.** The bucket's own rules keep and
+  expire the copies.
 
 **Setting it up.** Each step is the operator's. The settings name no secret.
 
-1. **The key.** Install `age` (`brew install age`) and run `age-keygen -o
-   backup-key.txt`. It prints the public key, `age1…`, for the settings below.
-   Put the file's `AGE-SECRET-KEY-1…` line in your password manager: that is
-   the copy that survives the machine. Copies can't be decrypted without it.
-   Then remove the file. The key never goes in the repo, a log or the bucket.
-2. **The bucket.** Use AWS, Backblaze B2, Cloudflare R2 or any other S3 API,
-   in an account of your own.
-   - **Rules:** turn on versioning, and add lifecycle rules: copies under
-     `daily/` expire after 35 days, those under `monthly/` after 400, and
-     replaced versions after 7.
-   - **The upload key** can list, read and write the bucket, and can't
-     delete. On B2 that is an application key with `listFiles`, `readFiles`
-     and `writeFiles`. On AWS it is `s3:ListBucket`, `s3:GetObject` and
-     `s3:PutObject`. Where a provider's keys can't leave out delete, turn on
-     its object lock or retention rule for the same periods instead.
+1. **The key.**
+   - Install `age` (`brew install age`) and run `age-keygen -o backup-key.txt`.
+     It prints the public key for the settings below: `age1pq1…`, a long
+     post-quantum key from age 1.4 on, or `age1…` from older versions or with
+     `-pq=false`. The script takes either.
+   - Put the file's `AGE-SECRET-KEY-…` line in your password manager. That is
+     the copy that survives the machine, and no copy can be decrypted without
+     it.
+   - Then remove the file. The key never goes in the repo, a log or the
+     bucket.
+2. **The bucket.** An account of your own, on AWS, Backblaze B2 or Cloudflare
+   R2 (any S3 API serves). Its rules are what keep the copies:
+   - **Expiry.** Copies under `<PREFIX>/<project>/daily/` expire after 35
+     days, and those under `<PREFIX>/<project>/monthly/` after 400. With the
+     defaults that is `open-brain/open-brain/daily/` and
+     `open-brain/open-brain/monthly/`. A rule on a bare `daily/` matches
+     nothing. Add a rule that aborts incomplete multipart uploads after 7
+     days.
+   - **The upload key** lists, reads and writes the bucket:
+     - on AWS, `s3:ListBucket`, `s3:GetObject` and `s3:PutObject`;
+     - on B2, an application key with `listFiles`, `readFiles` and
+       `writeFiles`;
+     - on R2, an "Object Read & Write" token for the bucket.
+   - **What a stolen key can do.** None of those keys can be kept from
+     overwriting or hiding a copy: writing serves for both on every provider,
+     and R2's token can also delete.
+   - **What keeps the copies anyway:**
+     - **AWS and B2:** turn on Object Lock, in governance or compliance mode,
+       with a retention of 35 days on `daily/` and 400 on `monthly/`. Or at
+       least keep replaced and hidden versions for 35 days, not fewer.
+     - **R2** keeps no versions. Use a bucket lock rule on the two prefixes,
+       for the same periods. Its endpoint is
+       `https://<account id>.r2.cloudflarestorage.com`, with `REGION=auto`.
 3. **The settings**, in `~/.config/open-brain/backup.conf` (`--config`).
    `KEY=value` lines; the file is read, never run:
 
@@ -6607,49 +6635,86 @@ bash deploy/backup.sh --env-file deploy/.env plist    # a macOS LaunchAgent for 
    PREFIX=open-brain
    KEY_ID=<the upload key's id>
    SECRET_KEYCHAIN=open-brain-backup
-   AGE_RECIPIENT=age1…
+   AGE_RECIPIENT=age1pq1…
    ```
 
    Leave out `ENDPOINT` for AWS itself.
 4. **The upload key's secret.**
    - **On macOS,** in the Keychain:
      `security add-generic-password -s open-brain-backup -a <KEY_ID> -w`
-     prompts for it, so it never reaches a command line. The first run asks
-     whether `security` may read it: allow it always, or a nightly run will
-     wait on the dialog.
-   - **Elsewhere,** put the secret alone in a file of mode 0600 and name it
-     with `SECRET_FILE=` in place of `SECRET_KEYCHAIN=`.
+     prompts for it twice, so it never reaches a command line.
+   - **Make the item with `security` only.** Then `security` can read it back
+     at 03:30 with no dialog. An item made in Keychain Access asks first, and
+     a run held at that dialog is stopped by `--step-timeout`.
+   - **Elsewhere,** put the secret alone in a file of mode 0600, with no
+     access list, and name it with `SECRET_FILE=` in place of
+     `SECRET_KEYCHAIN=`.
    - **How a run uses it:** each run writes the secret into a credentials
-     file of its own, mode 0600, removed when it ends. The secret is never an
-     argument or an environment variable. The `aws` CLI reads no other
-     profile or config file of yours.
-5. **A first run**, by hand: `bash deploy/backup.sh --env-file deploy/.env run`.
-   Its last line says `done:`, and then `status` says nothing is stale.
+     file of its own, mode 0600, removed when it ends, or by the next run
+     where one was killed. The secret is never an argument or an environment
+     variable. The `aws` CLI runs with an environment of the script's own,
+     so no profile, role, endpoint or config file of yours reaches it.
+5. **A first run**, by hand:
+   `bash deploy/backup.sh --env-file deploy/.env --runtime podman run`.
+   Its last line says `done:`, and `status` then says nothing is stale.
 6. **The schedule.**
-   - **On macOS:**
+   - **On macOS:** print the agent from the checkout the stack runs from,
+     not from a worktree you will remove: the agent runs the script by its
+     path. Keep that checkout out of `~/Documents` and `~/Desktop`, which a
+     LaunchAgent can't read without Full Disk Access.
 
      ```bash
-     bash deploy/backup.sh --env-file deploy/.env plist > ~/Library/LaunchAgents/org.openbrain.backup.open-brain.plist
+     mkdir -p ~/Library/LaunchAgents
+     bash deploy/backup.sh --env-file deploy/.env --runtime podman plist > ~/Library/LaunchAgents/org.openbrain.backup.open-brain.plist
      launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/org.openbrain.backup.open-brain.plist
      ```
 
-     The agent runs `run --if-due` at 03:30 (`--at`) and at each login. A
-     night the Mac slept through runs when it wakes. `--if-due` takes no
-     dump when the newest good one is under 20 hours old, and still checks
-     staleness. Its output goes to `~/Library/Logs/open-brain-backup-<project>.log`.
-   - **Elsewhere,** cron or a systemd timer runs the same command:
-     `30 3 * * * bash /path/to/deploy/backup.sh --env-file /path/to/deploy/.env --if-due run`.
+     `plist` refuses where it can't find the project's running postgres.
+   - **When the agent runs:** `run --if-due` at 03:30 (`--at`), at each
+     login, and once at the `bootstrap`. A night the Mac slept through runs
+     when it wakes.
+   - **What `--if-due` does:** it takes no dump when the newest good one is
+     under 20 hours old, but uploads one whose copy is owed, and checks
+     staleness either way.
+   - **Its output** goes to `~/Library/Logs/open-brain-backup-<project>.log`.
+   - **To change or remove the agent,**
+     `launchctl bootout "gui/$(id -u)/org.openbrain.backup.open-brain"`
+     first.
+   - **Elsewhere,** cron or a systemd timer runs the same command. Cron's
+     `PATH` is short, so set one that holds the runtime, `aws` and `age`:
 
-**The warning.** A run warns when a step fails or when either copy is stale.
-Stale means the newest good dump, or the newest off-machine copy, is over 48
-hours old (`--stale-hours`), or has never been made. The warning is a line
-beginning `backup: WARNING` on stderr, and on macOS a notification. A failure
+     ```
+     PATH=/usr/local/bin:/usr/bin:/bin
+     30 3 * * * bash /path/to/deploy/backup.sh --env-file /path/to/deploy/.env --if-due run
+     ```
+
+**The warning.** A run warns in four cases:
+- a step fails;
+- it can't start (no env file, no runtime, a project compose can't read);
+- the newest good dump or the newest off-machine copy is over 48 hours old
+  (`--stale-hours`), or was never made;
+- another run holds the lock and the backup is stale.
+
+The warning is a line beginning `backup: WARNING` on stderr, and on macOS a
+notification. macOS shows notifications sent with `osascript` as Script
+Editor's, so allow Script Editor's notifications in System Settings, or they
+never appear. Under cron, stderr reaches you only as cron's mail. A failure
 leaves every earlier good dump in place and records its reason in the status
-file. `status` reads the same file and exits 1 when something is stale.
+file. `status` reads that file and exits 1 when something is stale.
 
 `--local-only` keeps the dump on the machine alone and doesn't count a
 missing off-machine copy as stale. Use it where the directory is copied off
 the machine some other way.
+
+**Reading a copy back.** Until the restore test lands, this checks a copy by
+hand:
+1. Download it from the bucket.
+2. Run `age -d -i backup-key.txt <file>.age > brain.dump`, with the key put
+   back in a file from your password manager. Remove that file afterwards.
+3. Run `pg_restore --list brain.dump`.
+
+`pg_restore` brings it into a database, best a scratch one: never restore over
+a live brain.
 
 **What a dump doesn't hold**, and where each is kept:
 - **`deploy/.env`:** the keys, `POSTGRES_PASSWORD` and every other setting.
