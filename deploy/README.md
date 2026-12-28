@@ -2055,12 +2055,13 @@ bun scripts/podman-forwarding.ts probe --project open-brain \
   network of the project, from an image the machine already holds (the
   stack's own server image, which has `bun`), opens one connection to
   HOST:PORT. A connection that opens reaches. One refused at once passes
-  too, so a provider that is down fails no probe: a network that forwards
-  nothing gives no answer at all, not a refusal. Five seconds with no
-  answer says the network does not reach. bun 1.4.3 gives a connection with
-  no route the code of a refusal, so at a refusal the container reads its
-  own route table: where that holds no route to the address the network was
-  not probed, since a sound network can be made with no default route. A
+  too, and so does one told that the host can't be reached, so a provider
+  that is down, or its machine off, fails no probe: a network that forwards
+  nothing gives no answer at all. Five seconds with no answer says the
+  network does not reach. Where the container has no route to the address
+  the network was not probed, since a sound network can be made with no
+  default route: bun 1.5 gives that its own code, and bun 1.4.3 a refusal's,
+  so at a refusal the container reads its own route table too. A
   name the container could not look up says nothing of the network either:
   that probe was not made. HOST is one outside the container: `localhost`
   and the 127 addresses are refused. With
@@ -4725,7 +4726,7 @@ Each pass's banner is said once there, not at every period; progress lines
 `pg_dump` / `pg_restore`, `pg_dump` at least both servers' major (it reads
 `--to` too, to show it reaches it before the reset), and no image here
 carries both. `tier.sh` is the runnable form. It builds `db/tier.Dockerfile`
-(`oven/bun:1.4.3-alpine` plus `postgresql16-client`, the major of the postgres
+(`oven/bun:1.5.0-alpine` plus `postgresql16-client`, the major of the postgres
 service) as `<project>-tier:latest`, the `--to` side's project, and runs this
 checkout's `tier.ts` in it as two halves, each in a container of its own
 (SMD-2875). Neither mounts the checkout: each is handed, by `cp`, every file git

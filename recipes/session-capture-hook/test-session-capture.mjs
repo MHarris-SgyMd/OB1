@@ -1073,52 +1073,67 @@ console.log("\n[4] The secret scan catches every shape it names and leaves the s
   // the densest shape found, which the window's test below measures.
   const { searchFrom, SEARCH_WINDOW, SEARCH_LEAD, SEARCH_TAIL } = await import(join(HERE, "lib", "secrets.mjs"));
   const key4714 = "SVC_TOKEN=Ab3dE5fG7hI9jK1lM3nO", marker4714 = "[redacted:credential assignment]";
-  // Each text below checked by `spent4714` is one that a search of the whole misses, so its keys are the windows' to
-  // find: a Bun whose budget grew past these texts fails here rather than passing without the windows.
+  // Bun 1.4.3 misses the key in each text below checked by `spent4714`, so there the keys are the windows' to find. Bun
+  // 1.5.0 has no such budget that 48 MB of either unit spends, on macOS or Linux (SMD-5689), and finds each in the
+  // whole text; the hook runs on whatever Bun its user has, so the windows stay. `budget4714` says which kind this Bun
+  // is, by the densest text's 2 MB: where it has one, each text must spend it. On every Bun the windows are held by a
+  // rule that finds nothing in a text longer than a window's read, as one whose budget is spent does: `capped4714` makes
+  // one for searchFrom, and `spending4714` runs a whole scan or redaction with the credential rule so, by its `exec`,
+  // since a scan that never came to searchFrom's windows passed every row on 1.5.0 (review pass 1). The sticky copy
+  // reads the whole text, as it does past a budget.
   const credential4714 = SECRET_PATTERNS.find(([name]) => name === "credential assignment")[1];
   const spent4714 = (t, from = 0) => { const g = new RegExp(credential4714.source, `${credential4714.flags}g`); g.lastIndex = from; return g.exec(t) === null; };
+  const dense4714 = `OB1_API_KEY=${Array.from({ length: 4000 }, (_, i) => "abcdefghijklmnopqrstuvwxyz"[i % 26]).join(".")}\n`;
+  const budget4714 = spent4714(dense4714.repeat(Math.ceil(2e6 / dense4714.length)) + key4714 + "\n");
+  const capped4714 = (g) => ({ get lastIndex() { return g.lastIndex; }, set lastIndex(v) { g.lastIndex = v; }, exec: (t) => (t.length > SEARCH_LEAD + SEARCH_WINDOW + SEARCH_TAIL ? null : g.exec(t)) });
+  const spending4714 = (run) => {
+    const exec = RegExp.prototype.exec;
+    RegExp.prototype.exec = function (t) { return this.source === credential4714.source && !this.sticky && t.length > SEARCH_LEAD + SEARCH_WINDOW + SEARCH_TAIL ? null : exec.call(this, t); };
+    try { return run(); } finally { RegExp.prototype.exec = exec; }
+  };
   const after4714 = ["api_key=", "\"api_key\"=", "\"api_key\": ", "auth-token: ", "bearer=", "secret=", "x-brain-key: ", "MCP_ACCESS_KEY=", "OB1_A_B_KEY="]
     .map((name) => `${name}a.b.c.d.e.f.g.h\n`).concat(`secret=${"a.".repeat(5000)}a\n`, `OB1_API_KEY=${"abcdefghijklmnopqrstuvwxyz".repeat(3).split("").join(".")}\n`).map((unit) => {
-      const t = unit.repeat(Math.ceil(3e6 / unit.length)) + key4714 + "\n", f = scanForSecrets(t), r = redactSecrets(t, { softWrap: true }).text;
-      return { unit: unit.slice(0, 16), ok: spent4714(t) && f.length === 1 && f[0].reason === "credential assignment" && f[0].at === t.length - 21 && r === t.slice(0, -21) + marker4714 + "\n" };
+      const t = unit.repeat(Math.ceil(3e6 / unit.length)) + key4714 + "\n", [f, r] = spending4714(() => [scanForSecrets(t), redactSecrets(t, { softWrap: true }).text]);
+      return { unit: unit.slice(0, 16), ok: spent4714(t) === budget4714 && f.length === 1 && f[0].reason === "credential assignment" && f[0].at === t.length - 21 && r === t.slice(0, -21) + marker4714 + "\n" };
     });
-  assert(after4714.every((x) => x.ok), `a key after 3 MB of lines of each name SMD-4663's review measured (\`api_key=\`, \`"api_key"=\`, \`"api_key": \`, \`auth-token: \`, \`bearer=\`, \`secret=\`, \`x-brain-key: \`, \`MCP_ACCESS_KEY=\`, \`OB1_A_B_KEY=\`) with a dotted value, of one long dotted value, or of \`OB1_API_KEY=\` and 78 dotted letters, each a text one search of the whole misses, is found at its offset and blanked, and nothing else is (SMD-4714) (${JSON.stringify(after4714.filter((x) => !x.ok))})`);
+  assert(after4714.every((x) => x.ok), `a key after 3 MB of lines of each name SMD-4663's review measured (\`api_key=\`, \`"api_key"=\`, \`"api_key": \`, \`auth-token: \`, \`bearer=\`, \`secret=\`, \`x-brain-key: \`, \`MCP_ACCESS_KEY=\`, \`OB1_A_B_KEY=\`) with a dotted value, of one long dotted value, or of \`OB1_API_KEY=\` and 78 dotted letters, each a text one search of the whole misses where Bun has a budget, is found at its offset and blanked, and nothing else is (SMD-4714) (${JSON.stringify(after4714.filter((x) => !x.ok))})`);
   // A window's read stays under the budget with room (review passes 2 and 3). The budget is the engine's and differs by
   // platform (Linux's about a tenth smaller than macOS's, on Bun 1.4.3), so it is measured here: the shortest run of
   // the densest near-miss found, `OB1_API_KEY=` and 4,000 dotted letters a line, after which one search of the
-  // credential rule misses a key must be three windows' reads or more, and the miss must come by 2 MB.
-  const dense4714 = `OB1_API_KEY=${Array.from({ length: 4000 }, (_, i) => "abcdefghijklmnopqrstuvwxyz"[i % 26]).join(".")}\n`;
+  // credential rule misses a key must be three windows' reads or more. A Bun with no
+  // budget misses none by 2 MB: there the reads are counted against the smallest floor measured, Bun 1.4.3's on Linux,
+  // 352,528 characters (macOS's is 384,576), since a window grown past it is no use to the Buns it is for (review pass 1).
   const hides4714 = (lines) => {
     const g = new RegExp(credential4714.source, `${credential4714.flags}g`), t = dense4714.repeat(lines) + key4714 + "\n";
     return g.exec(t)?.index !== t.length - key4714.length - 1;
   };
   let fits4714 = 1, hides4714At = Math.ceil(2e6 / dense4714.length);
-  const spends4714 = !hides4714(fits4714) && hides4714(hides4714At);
+  const first4714 = hides4714(fits4714), spends4714 = !first4714 && hides4714(hides4714At);
   if (spends4714) while (hides4714At - fits4714 > 1) { const mid = (fits4714 + hides4714At) >> 1; if (hides4714(mid)) hides4714At = mid; else fits4714 = mid; }
-  const floor4714 = hides4714At * dense4714.length, reads4714 = floor4714 / (SEARCH_LEAD + SEARCH_WINDOW + SEARCH_TAIL);
-  assert(spends4714 && reads4714 >= 3, `one search of the credential rule over \`OB1_API_KEY=\` and 4,000 dotted letters a line, the densest near-miss found, misses the key after it only past three windows' reads, measured on this platform (SMD-4714) (${spends4714 ? `${floor4714} characters, ${reads4714.toFixed(2)} reads` : "no miss by 2 MB, or one at the first line"})`);
+  const floor4714 = spends4714 ? hides4714At * dense4714.length : 352_528, reads4714 = floor4714 / (SEARCH_LEAD + SEARCH_WINDOW + SEARCH_TAIL);
+  assert(!first4714 && spends4714 === budget4714 && reads4714 >= 3, `one search of the credential rule over \`OB1_API_KEY=\` and 4,000 dotted letters a line, the densest near-miss found, misses the key after it only past three windows' reads, measured on this platform, or on 1.4.3 where this Bun misses none by 2 MB (SMD-4714) (${first4714 ? "missed at the first line" : `${spends4714 ? "" : "no miss by 2 MB; 1.4.3's "}${floor4714} characters, ${reads4714.toFixed(2)} reads`})`);
   // A search that finds a match finds the one it always did: the whole text is searched first, as before, and a spent
   // budget only hides a match. Searched a window at a time first, SMD-4713's chain of names was blanked from its last
   // window on, all before it sent. And a match a window finds runs on past it: it is matched again on the whole text.
   const chain4714 = redactSecrets("api_key=".repeat(50_000) + "zq8pw1234abcdefg end").text;
-  const longKey4714 = "Ab3dE5fG7h".repeat(20_000), past4714 = "api_key=a.b.c.d.e.f.g.h\n".repeat(125_000) + "SVC_TOKEN=" + longKey4714 + " end", runs4714 = scanForSecrets(past4714);
-  assert(chain4714 === `api_key=${marker4714} end` && spent4714(past4714) && runs4714.length === 1 && runs4714[0].at === past4714.length - 4 - longKey4714.length && runs4714[0].end === past4714.length - 4,
-    `a long text in which a search of the whole finds a match is read as before (SMD-4713's chain of 50,000 names is blanked from its first value), and a 200,000-character key after 3 MB of dotted lines, which one search of the whole misses, is found whole, its span longer than a window (SMD-4714) (${JSON.stringify({ chain: chain4714.slice(0, 60), runs: runs4714 })})`);
+  const longKey4714 = "Ab3dE5fG7h".repeat(20_000), past4714 = "api_key=a.b.c.d.e.f.g.h\n".repeat(125_000) + "SVC_TOKEN=" + longKey4714 + " end", runs4714 = spending4714(() => scanForSecrets(past4714));
+  assert(chain4714 === `api_key=${marker4714} end` && spent4714(past4714) === budget4714 && runs4714.length === 1 && runs4714[0].at === past4714.length - 4 - longKey4714.length && runs4714[0].end === past4714.length - 4,
+    `a long text in which a search of the whole finds a match is read as before (SMD-4713's chain of 50,000 names is blanked from its first value), and a 200,000-character key after 3 MB of dotted lines, which one search of the whole misses where Bun has a budget, is found whole, its span longer than a window (SMD-4714) (${JSON.stringify({ chain: chain4714.slice(0, 60), runs: runs4714 })})`);
   // Past the budget every key is found, not the first alone (review pass 4): a key, 3 MB of dotted lines, a second key,
   // 3 MB more, a third. After a match each search starts past it, so its windows start there: with the windows skipped
   // after the first match, the second and third keys were sent.
   const lines4714 = "api_key=a.b.c.d.e.f.g.h\n".repeat(125_000), keys4714 = ["api_key=zq8pw1234abcdefgh", key4714, "SVC_TOKEN=Zz9yY8xX7wW6vV5uU4tT"];
   const three4714 = `${keys4714[0]}\n${lines4714}${keys4714[1]}\n${lines4714}${keys4714[2]}\n`;
-  const found4714 = scanForSecrets(three4714, { every: true }).map((f) => `${f.reason}@${f.at}`).join(), blanked4714 = redactSecrets(three4714, { softWrap: true }).text;
-  assert(spent4714(three4714, keys4714[0].length) && found4714 === ["8", "3000036", "6000067"].map((at) => `credential assignment@${at}`).join()
+  const [found4714, blanked4714] = spending4714(() => [scanForSecrets(three4714, { every: true }).map((f) => `${f.reason}@${f.at}`).join(), redactSecrets(three4714, { softWrap: true }).text]);
+  assert(spent4714(three4714, keys4714[0].length) === budget4714 && found4714 === ["8", "3000036", "6000067"].map((at) => `credential assignment@${at}`).join()
     && keys4714.every((k) => !blanked4714.includes(k.slice(k.indexOf("=") + 1))) && blanked4714.split(marker4714).length === 4,
     `past the budget, a key after a first key and 3 MB of dotted lines, and a third after 3 MB more, are each found at their offsets and blanked, the search after each match spending the budget (SMD-4714) (${found4714})`);
-  // The window's edges, read through searchFrom with four small rules whose guard spends the budget as the credential
-  // rule's does: after 4.2 MB of dotted values a search of the whole text finds nothing, so each match is found by a
-  // window alone. Each text puts what the rule must read just before `at` (`before`), and the rest after; `at` is a
+  // The window's edges, read through searchFrom with four small rules shaped as the credential rule is, each capped
+  // (capped4714) so a search of the whole text finds nothing after 4.2 MB of dotted values, and each match is found by
+  // a window alone. Each text puts what the rule must read just before `at` (`before`), and the rest after; `at` is a
   // window's start in every case but the fourth.
   const edge4714 = (src, before, after, at = Math.ceil(4.2e6 / SEARCH_WINDOW) * SEARCH_WINDOW) => {
-    const g = new RegExp(src, "g"), y = new RegExp(src, "y"), unit = `k=${"a.".repeat(300)}a\n`;
+    const g = capped4714(new RegExp(src, "g")), y = new RegExp(src, "y"), unit = `k=${"a.".repeat(300)}a\n`;
     const head = unit.repeat(Math.floor((at - before.length) / unit.length)), t = head + " ".repeat(at - before.length - head.length) + before + after;
     g.lastIndex = 0;
     const spent = g.exec(t) === null, m = searchFrom(t, g, y, 0);

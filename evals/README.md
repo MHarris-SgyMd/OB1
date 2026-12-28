@@ -7526,7 +7526,7 @@ machine's `host.containers.internal`):
 project=open-brain   # the default project; another brain's is its env file's COMPOSE_PROJECT_NAME
 podman run --rm --network "${project}_data" --network "${project}_egress" --env-file deploy/.env \
   -e OB1_JEV_BASE_URL=http://host.containers.internal:8020 -e OB1_JEV_LOCAL=1 \
-  -v "$PWD":/repo:ro -w /repo/evals oven/bun:1.4.3-alpine sh -c \
+  -v "$PWD":/repo:ro -w /repo/evals oven/bun:1.5.0-alpine sh -c \
   'export DATABASE_URL="postgres://postgres:$POSTGRES_PASSWORD@postgres:5432/openbrain"; exec bun eval-jev-gate.ts'
 ```
 
@@ -7595,7 +7595,7 @@ mkdir -p "$HOME/.cache/ob1"   # podman does not create a missing bind source
 project=open-brain            # the default project; another brain's is its env file's COMPOSE_PROJECT_NAME
 podman run --rm --network "${project}_data" --network "${project}_egress" --env-file deploy/.env \
   -e OB1_JEV_BASE_URL=http://host.containers.internal:8020 -e OB1_JEV_LOCAL=1 \
-  -v "$PWD":/repo:ro -v "$HOME/.cache/ob1":/cache -w /repo/evals oven/bun:1.4.3-alpine sh -c \
+  -v "$PWD":/repo:ro -v "$HOME/.cache/ob1":/cache -w /repo/evals oven/bun:1.5.0-alpine sh -c \
   'export DATABASE_URL="postgres://postgres:$POSTGRES_PASSWORD@postgres:5432/openbrain"; exec bun eval-jev-gate.ts --cache /cache/jev-gate.json'
 ```
 
