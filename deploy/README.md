@@ -5101,7 +5101,11 @@ setting, each with the value compose read, quoted afresh, but for these:
 - **stable's keys and the secrets that go with them** (SMD-2874, SMD-3032):
   its `MCP_ACCESS_KEYS` (and the legacy `MCP_ACCESS_KEY`), the forwarder's
   `OB1_FORWARDER_KEY`, the plugins' webhook secrets `OB1_HOOK_SECRETS`, and
-  their login roles' secret `OB1_PLUGIN_DB_PASSWORD`. In their place the
+  their login roles' secret `OB1_PLUGIN_DB_PASSWORD`. And the two
+  provisioning puts into n8n for plugins' workflows, `OB1_RUN_KEYS` and
+  `OB1_TRIGGER_KEY` (SMD-5502): a file made from here on takes neither
+  from stable's, one made before keeps what it has, and neither does
+  anything in a canary, which runs no n8n. In the other secrets' place the
   canary gets keys of its own (below) and, where stable sets one, a plugin
   secret of its own, from which every `up` derives each plugin login role's
   password and sets it, where the canary's Postgres has one (migrate.ts
@@ -5705,11 +5709,13 @@ workflow needs neither. Provision again after `OB1_PLUGINS` changes: a
 plugin taken out of it keeps its workflows published in n8n until then.
 A run refused before it writes, for a rule or a key, unloads nothing. The
 plugins' part comes last, so a run that fails there has loaded and
-unloaded the templates as before. It goes on past each failure it can,
-names them all at its end with what it unloaded, and deletes no plugin's
-credential: the next run that ends well does. With no plugin workflow at all, two
-things still change: provisioning reads `OB1_PLUGINS` and refuses a name
-that is no plugin of the checkout, and the n8n credential names
+unloaded the templates as before. It goes on past each failure it can and
+names them all at its end with what it unloaded. Where anything before
+its last step failed it deletes no plugin's credential: the next run
+with no such failure does. With no plugin workflow at all, two
+things still change: provisioning reads `OB1_PLUGINS`, from the env file
+alone, and refuses a name that is no plugin of the checkout or is given
+twice, and the n8n credential names
 `OB1 run trigger`, `OB1 run — <plugin>` and `OB1 plugin <plugin> — <id>`
 are its own, so a credential of yours under one is deleted at the next
 run and a published workflow that names it unpublished.
@@ -5740,7 +5746,9 @@ reads no further, and `--init` refuses a longer one. Without the key or the
 hash, the container exits at once with the reason in its log, and `ps` shows
 it restarting. The step reads `deploy/.env` alone. A shell variable of the
 same name overrides the file for compose, so an exported `N8N_OWNER_EMAIL`
-or `N8N_PORT` would split the two.
+or `N8N_PORT` would split the two, and an `OB1_PLUGINS` exported and not
+in the file would have this step unload the plugins' workflows the
+servers run.
 
 The provisioning step runs from a checkout against the loopback port. It
 signs in as the owner and keeps n8n's API key in `deploy/.env` with its id,
