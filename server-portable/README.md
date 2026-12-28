@@ -3591,7 +3591,12 @@ stored in the same write").
   enabled plugin with tables adds a pool of two of its own, opened at its first
   call (SMD-2310), so what a plugin's SQL leaves on a session never meets a core
   query: a server's budget is `OB1_PG_POOL` plus two per such plugin, and the
-  stack runs two servers.
+  stack runs two servers. The REST core adds a second pool of `OB1_PG_POOL`
+  connections, opened at a run's first call (SMD-5501): each call a run makes
+  holds the run's row on one of them for as long as the call runs, model calls
+  included. So a REST core runs at most `OB1_PG_POOL` run calls at once, and a
+  run's call past that waits for one to end. Its budget is twice `OB1_PG_POOL`,
+  plus two per such plugin.
 - **Auth is unchanged**, which means it is still a single shared key accepted from
   a header or a `?key=` query parameter. Moving runtimes does not improve that; see
   [issue #216](https://github.com/NateBJones-Projects/OB1/issues/216).
