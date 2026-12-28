@@ -19,21 +19,25 @@
 #   --if-due            run: take no dump when the newest good one is under 20 hours old, but upload it if its
 #                       off-machine copy is still owed; check staleness either way
 #   --stale-hours N     a dump or off-machine copy older than N hours is stale (default 48)
-#   --reserve-mb N      run: refuse to dump unless the disk keeps N MiB free beyond twice the dump's expected size
+#   --reserve-mb N      run: refuse to dump unless the disk keeps N MiB free beyond the room the dump needs
 #                       (default 2048)
-#   --step-timeout S    run: each outside command (the runtime, pg_dump, pg_restore, psql, security, age, aws) is
-#                       stopped after S seconds and the run fails (default 3600)
+#   --step-timeout S    run: each command the run waits on (the runtime and, inside the container, pg_dump,
+#                       pg_restore and psql; security, age, aws) is stopped after S seconds, and the run fails
+#                       (default 3600)
+#   --wait-runtime S    run: where the runtime does not answer or the project's postgres is not up (a run at login,
+#                       before the runtime has started), wait up to S seconds for it before failing (default 600)
 #   --at HH:MM          plist: the local time of the nightly run (default 03:30)
 #
 # What `run` does, in order. Each step's failure stops the run there, leaves every earlier good dump in place,
 # records the reason in the status file, raises the warning (below) and exits 1.
-#   1. Takes the project's lock, DIR/nightly/.<project>.lock, a symbolic link to the run's pid made in one step.
-#      Where another run holds it, this one takes no backup but checks staleness all the same (step 7). A lock whose
-#      process is gone, or held over 12 hours, is set aside by a rename only one run can win, and taken. Then it
-#      removes the files a killed run of this project left: its own dot-files in DIR/nightly, by their exact forms.
+#   1. Takes the project's lock: an flock on DIR/nightly/.<project>.lock, held for the run's life. The kernel lets it go
+#      when the run ends, however it ends, so no lock outlives its run and no two runs hold it. Where another run holds
+#      it, this one takes no backup but checks staleness all the same (step 7). Then it removes the files a killed run
+#      of this project left: its own dot-files in DIR/nightly, by their exact forms.
 #   2. Finds the project's one postgres container, running, and its database (POSTGRES_DB).
-#   3. Refuses to start where the disk holding DIR has less free than twice the dump's expected size (the last good
-#      dump's, else the database's) plus --reserve-mb: a dump never fills the disk the database lives on.
+#   3. Refuses to start where the disk holding DIR has less free than the room a dump needs plus --reserve-mb: twice the
+#      last good dump (it and its encrypted copy stand at once), or on a first run the database's size (a dump holds no
+#      index, so the dump and its copy together are rarely bigger). A dump never fills the disk the database lives on.
 #   4. Counts thoughts and audit events, dumps the database with `pg_dump -Fc` into a new file of this run's own
 #      (mode 0600, its directory 0700), and counts again. It checks the dump twice: `pg_restore --list` must read it
 #      and list the thoughts table's data, and `pg_restore` must read it to its end. Only then is it renamed into
@@ -42,20 +46,24 @@
 #      recent ISO weeks and of the 6 most recent months, and always the newest good dump. Only regular files named in
 #      exactly the form above, in DIR/nightly, are ever removed: upgrade dumps, the canary's dumps and env copies stay.
 #   6. Unless --local-only: encrypts the new dump to the settings' age recipient (the public key alone: this machine
-#      can't decrypt it), uploads it to <PREFIX>/<project>/daily/ in the bucket, and checks the stored size. The month's
-#      first upload also goes to <PREFIX>/<project>/monthly/. The upload key is read from the Keychain or a 0600 file
-#      into a credentials file of this run's own, mode 0600 in a 0700 directory, removed at exit: it is never an
-#      argument, never in the environment and never printed. The aws CLI runs with an environment of this script's
-#      making alone (its PATH, a proxy where one is set, and its own settings), so no profile, config, role or
-#      endpoint of the caller's reaches it. Nothing remote is deleted: the bucket's rules keep the copies
-#      (deploy/README.md, "Backups").
+#      can't decrypt it), uploads it to <PREFIX>/<project>/daily/ in the bucket with a CRC32 checksum (which a bucket
+#      under Object Lock requires), and checks the stored size. The month's first upload also goes to
+#      <PREFIX>/<project>/monthly/. The upload key is read from the Keychain or a 0600 file into a credentials file of
+#      this run's own, mode 0600 in a 0700 directory, removed at exit: it is never an argument, never in the
+#      environment and never printed. The aws CLI runs with an environment of this script's making alone (its PATH, a
+#      proxy where one is set, and its own settings), so no profile, config, role or endpoint of the caller's reaches
+#      it. Nothing remote is deleted: the bucket's rules keep the copies (deploy/README.md, "Backups").
 #   7. Checks staleness: where the newest good dump, or (unless --local-only) the newest off-machine copy, is older
-#      than --stale-hours, or none was ever made, it raises the warning and exits 1.
-# A signal stops the command in hand at once and removes this run's own files and its lock (exit 130, 143, 129). A run
-# killed outright leaves them, for the next run's step 1.
+#      than --stale-hours, or none was ever made, it raises the warning and exits 1. A time in the status file that is
+#      no plain number, or is in the future, counts as none.
+# Each command the run waits on runs in the background, so a signal is handled at once: the command is stopped, then
+# this run's own files are removed (exit 130, 143, 129, 141). At --step-timeout a command is sent TERM, and KILL ten
+# seconds later. pg_dump, pg_restore and psql run under the container's own `timeout`, so one the runtime's client
+# leaves behind stops too. A run killed outright leaves its files for the next run's step 1.
 #
-# The warning: a line on stderr beginning `backup: WARNING`, and where osascript is on PATH (macOS) a notification.
-# A run that can't start (no env file, no runtime, a project compose can't read) warns too.
+# The warning: a notification where osascript is on PATH (macOS), and a line on stderr beginning `backup: WARNING`.
+# A run that can't start (no env file, no runtime, a project compose can't read) warns, and so does a run that stops
+# on anything else unforeseen, saying its exit status.
 #
 # The settings file (KEY=value, one a line; # starts a comment line; no quotes, no spaces around =):
 #   BUCKET=name              the bucket (S3 API: AWS, Backblaze B2, Cloudflare R2 and the like)
@@ -65,15 +73,17 @@
 #   KEY_ID=…                 the upload key's id. It needs to list, read and write the bucket
 #   SECRET_KEYCHAIN=service  the macOS Keychain item holding the key's secret: service this, account KEY_ID
 #   SECRET_FILE=/path        or a file holding only the secret, mode 0600 (for a machine with no Keychain)
-#   AGE_RECIPIENT=age1…      the age public key copies are encrypted to (age1… or age1pq1…); its private key is kept
+#   AGE_RECIPIENT=age1…      the age public key copies are encrypted to (age1pq1… or age1…); its private key is kept
 #                            off this machine
+#
+# Needs bash, perl (the lock), the runtime, and for the copy off the machine age, the aws CLI and, on macOS, security.
 #
 # Exit status: 0 the backup is good and nothing is stale (for status: nothing is stale; --help). 1 a step failed or
 # something is stale, said above. 2 a usage error, said, with nothing done.
 set -euo pipefail
 unset CDPATH
 # Internal names a caller's environment must not seed (bash 3.2 reads an unset one as exit 0 inside a function).
-unset LOCKED TMP_DUMP TMP_ENC WORK PG DB CHILD WATCH TIMED QVAL PROJECT LOCK
+unset LOCKED TMP_DUMP TMP_ENC STATUS_TMP WORK PG DB CHILD WATCH TIMED QVAL PROJECT LOCK WARNED SIGNALLED
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 usage() {
@@ -94,12 +104,14 @@ IF_DUE=0
 STALE_HOURS=48
 RESERVE_MB=2048
 STEP_TIMEOUT=3600
+WAIT_RUNTIME=600
 AT="03:30"
 CMD=""
 PROJECT=""
+WARNED=0
 while [ $# -gt 0 ]; do
   case "$1" in
-    --env-file|--runtime|--backups|--config|--stale-hours|--reserve-mb|--step-timeout|--at)
+    --env-file|--runtime|--backups|--config|--stale-hours|--reserve-mb|--step-timeout|--wait-runtime|--at)
       if [ $# -lt 2 ] || [ -z "$2" ]; then echo "$1 needs a value." >&2; exit 2; fi
       case "$1" in
         --env-file) ENV_FILE="$2" ;;
@@ -109,6 +121,7 @@ while [ $# -gt 0 ]; do
         --stale-hours) STALE_HOURS="$2" ;;
         --reserve-mb) RESERVE_MB="$2" ;;
         --step-timeout) STEP_TIMEOUT="$2" ;;
+        --wait-runtime) WAIT_RUNTIME="$2" ;;
         --at) AT="$2" ;;
       esac
       shift 2 ;;
@@ -121,23 +134,30 @@ while [ $# -gt 0 ]; do
     *) echo "no such option or command: $1 (--help lists them)." >&2; exit 2 ;;
   esac
 done
-# A whole number with no leading zero (arithmetic reads 08 as a bad octal, and evaluates any other text).
-num() { case "$1" in ""|*[!0-9]*|0?*) return 1 ;; esac; }
+# A whole number with no leading zero and at most 15 digits: arithmetic reads 08 as a bad octal, evaluates any other
+# text, and wraps a number too long for it.
+num() { case "$1" in ""|*[!0-9]*|0?*) return 1 ;; esac; [ "${#1}" -le 15 ]; }
+# An option's number: at most 7 digits.
+opt() { num "$1" && [ "${#1}" -le 7 ]; }
 [ -n "$CMD" ] || { echo "name a command: run, status or plist (--help says what each does)." >&2; exit 2; }
-if ! num "$STALE_HOURS" || [ "$STALE_HOURS" = 0 ]; then echo "--stale-hours takes a whole number of hours above 0, not $STALE_HOURS." >&2; exit 2; fi
-num "$RESERVE_MB" || { echo "--reserve-mb takes a whole number of MiB, not $RESERVE_MB." >&2; exit 2; }
-if ! num "$STEP_TIMEOUT" || [ "$STEP_TIMEOUT" = 0 ]; then echo "--step-timeout takes a whole number of seconds above 0, not $STEP_TIMEOUT." >&2; exit 2; fi
+if ! opt "$STALE_HOURS" || [ "$STALE_HOURS" = 0 ]; then echo "--stale-hours takes a whole number of hours from 1 to 9999999, not $STALE_HOURS." >&2; exit 2; fi
+opt "$RESERVE_MB" || { echo "--reserve-mb takes a whole number of MiB up to 9999999, not $RESERVE_MB." >&2; exit 2; }
+if ! opt "$STEP_TIMEOUT" || [ "$STEP_TIMEOUT" = 0 ]; then echo "--step-timeout takes a whole number of seconds from 1 to 9999999, not $STEP_TIMEOUT." >&2; exit 2; fi
+opt "$WAIT_RUNTIME" || { echo "--wait-runtime takes a whole number of seconds up to 9999999, not $WAIT_RUNTIME." >&2; exit 2; }
 [[ "$AT" =~ ^([01][0-9]|2[0-3]):[0-5][0-9]$ ]] || { echo "--at takes a 24-hour HH:MM, not $AT." >&2; exit 2; }
 [ "$IF_DUE" = 0 ] || [ "$CMD" = run ] || { echo "--if-due is run's alone." >&2; exit 2; }
 
-say() { printf 'backup: %s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*"; }
+# A line of the log. A log that can't be written (a full disk) never stops the run.
+say() { printf 'backup: %s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" 2>/dev/null || true; }
+# The warning: the notification first, so a log that can't be written doesn't keep it from being sent.
 warn() {
-  printf 'backup: WARNING %s\n' "$1" >&2
+  WARNED=1
   # The text goes to AppleScript as an argument, never spliced into the script.
   if command -v osascript >/dev/null 2>&1; then
     osascript -e 'on run argv' -e 'display notification (item 1 of argv) with title (item 2 of argv)' -e 'end run' \
       "$1" "Brain backup${PROJECT:+ ($PROJECT)}" >/dev/null 2>&1 || true
   fi
+  printf 'backup: WARNING %s\n' "$1" >&2 2>/dev/null || true
 }
 # A run that can't start warns as a failed one does: under a scheduler nobody reads its exit status. The other
 # commands are run by hand, and say it as a usage error.
@@ -171,42 +191,51 @@ STATUS="$DIR/$PROJECT.status"
 NAME_RE="^${PROJECT}-nightly-[0-9]{8}T[0-9]{6}Z\\.dump\$"
 LOCK="$DIR/.$PROJECT.lock"
 LOCKED=0
+STATUS_TMP=""
 
-# The status file: KEY=value lines, read with sed and never run. Only this job writes it, whole, by rename, holding
-# the project's lock.
+# The status file: KEY=value lines, read with sed and never run. Only this job writes it, whole, in one write to a
+# file of its own renamed into place, holding the project's lock. A write that fails leaves the file as it was.
 status_get() { [ -f "$STATUS" ] || return 0; sed -n "s/^$1=//p" "$STATUS" | tail -n 1; }
-status_put() {  # status_put KEY=value… : the file with those keys replaced
-  local tmp k line keep
-  tmp="$DIR/.$PROJECT.status.$$.tmp"
-  rm -f "$tmp"
-  : > "$tmp"
+status_put() {  # status_put KEY=value… : the file with those keys replaced; 1 where it could not be written
+  local k line keep out=""
   if [ -f "$STATUS" ]; then
     while IFS= read -r line || [ -n "$line" ]; do
       keep=1
       for k in "$@"; do [ "${line%%=*}" != "${k%%=*}" ] || keep=0; done
-      [ "$keep" = 0 ] || printf '%s\n' "$line" >> "$tmp"
+      [ "$keep" = 0 ] || out="$out$line"$'\n'
     done < "$STATUS"
   fi
-  for k in "$@"; do printf '%s\n' "$k" >> "$tmp"; done
-  mv -f "$tmp" "$STATUS"
+  for k in "$@"; do out="$out$k"$'\n'; done
+  STATUS_TMP="$DIR/.$PROJECT.status.$$.tmp"
+  rm -f "$STATUS_TMP"
+  if ! printf '%s' "$out" > "$STATUS_TMP" || ! mv -f "$STATUS_TMP" "$STATUS"; then rm -f "$STATUS_TMP"; STATUS_TMP=""; return 1; fi
+  STATUS_TMP=""
 }
-
+# A time from the status file: a plain number not in the future (five minutes' grace), or nothing. A clock that once
+# ran ahead must not make a backup look fresh.
+tval() {
+  local v
+  v="$(status_get "$1")"
+  num "$v" || return 0
+  [ "$v" -le $(( $(date -u +%s) + 300 )) ] || return 0
+  printf '%s' "$v"
+}
 age_of() {  # age_of EPOCH: whole hours since, or nothing for no time
   num "$1" || return 0
   echo $(( ($(date -u +%s) - $1) / 3600 ))
 }
 
-# What is stale, in words, or nothing. A time in the status file that is no number counts as none.
+# What is stale, in words, or nothing.
 stale_words() {
   local now limit at words=""
   now="$(date -u +%s)"; limit=$((STALE_HOURS * 3600))
-  at="$(status_get dump_at)"
-  if ! num "$at" || [ ! -f "$DIR/$(status_get dump)" ]; then words="no good dump of $PROJECT is on this machine"
+  at="$(tval dump_at)"
+  if [ -z "$at" ] || [ ! -f "$DIR/$(status_get dump)" ]; then words="no good dump of $PROJECT is on this machine"
   elif [ $((now - at)) -gt "$limit" ]; then words="the newest good dump of $PROJECT is $(age_of "$at") hours old"
   fi
   if [ "$LOCAL_ONLY" = 0 ]; then
-    at="$(status_get upload_at)"
-    if ! num "$at"; then words="${words:+$words; }no off-machine copy of $PROJECT was ever made"
+    at="$(tval upload_at)"
+    if [ -z "$at" ]; then words="${words:+$words; }no off-machine copy of $PROJECT was ever made"
     elif [ $((now - at)) -gt "$limit" ]; then words="${words:+$words; }the newest off-machine copy of $PROJECT is $(age_of "$at") hours old"
     fi
   fi
@@ -218,11 +247,11 @@ if [ "$CMD" = status ]; then
   if [ ! -f "$STATUS" ]; then echo "no backup of $PROJECT has run: $STATUS is not there."
   else
     d="$(status_get dump)"
-    echo "newest good dump: ${d:-none}${d:+, $(age_of "$(status_get dump_at)") hours old, $(status_get dump_bytes) bytes, thoughts $(status_get thoughts), audit events $(status_get audit)}"
+    echo "newest good dump: ${d:-none}${d:+, $(age_of "$(tval dump_at)") hours old, $(status_get dump_bytes) bytes, thoughts $(status_get thoughts), audit events $(status_get audit)}"
     [ -z "$d" ] || [ -f "$DIR/$d" ] || echo "  but $DIR/$d is not there"
     u="$(status_get upload)"
-    echo "newest off-machine copy: ${u:-none}${u:+, $(age_of "$(status_get upload_at)") hours old, $(status_get upload_bytes) bytes}"
-    echo "last run: $(status_get last_run) ($(age_of "$(status_get last_run_at)") hours ago)"
+    echo "newest off-machine copy: ${u:-none}${u:+, $(age_of "$(tval upload_at)") hours old, $(status_get upload_bytes) bytes}"
+    echo "last run: $(status_get last_run) ($(age_of "$(tval last_run_at)") hours ago)"
   fi
   w="$(stale_words)"
   if [ -n "$w" ]; then echo "stale: $w (over $STALE_HOURS hours counts as stale)." >&2; exit 1; fi
@@ -232,7 +261,8 @@ fi
 
 # ── plist ─────────────────────────────────────────────────────────────────────────────────────────────────────────
 if [ "$CMD" = plist ]; then
-  xml() { local s="$1"; s="${s//&/&amp;}"; s="${s//</&lt;}"; s="${s//>/&gt;}"; printf '%s' "$s"; }
+  # sed, not ${s//&/…}: bash 5.2 reads & in a substitution's replacement as the text matched.
+  xml() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
   # launchd starts a job in /: every path it is handed is made absolute here.
   abspath() { case "$1" in /*) printf '%s' "$1" ;; *) printf '%s/%s' "$PWD" "$1" ;; esac; }
   # An agent that can't find the project's postgres fails every night: refuse to print one.
@@ -240,7 +270,7 @@ if [ "$CMD" = plist ]; then
   [ -n "$ids" ] || { echo "$RUNTIME finds no running postgres of the project $PROJECT (from $ENV_FILE): an agent made so would fail every night. Check --runtime and --env-file." >&2; exit 2; }
   label="org.openbrain.backup.$PROJECT"
   path="/usr/bin:/bin:/usr/sbin:/sbin"
-  for t in "$RUNTIME" aws age osascript; do
+  for t in "$RUNTIME" aws age osascript perl; do
     p="$(command -v "$t" 2>/dev/null)" || continue
     p="$(dirname "$p")"
     case ":$path:" in *":$p:"*) ;; *) path="$p:$path" ;; esac
@@ -251,6 +281,7 @@ if [ "$CMD" = plist ]; then
   [ "$STALE_HOURS" = 48 ] || args+=(--stale-hours "$STALE_HOURS")
   [ "$RESERVE_MB" = 2048 ] || args+=(--reserve-mb "$RESERVE_MB")
   [ "$STEP_TIMEOUT" = 3600 ] || args+=(--step-timeout "$STEP_TIMEOUT")
+  [ "$WAIT_RUNTIME" = 600 ] || args+=(--wait-runtime "$WAIT_RUNTIME")
   args+=(--if-due run)
   log="${HOME:-/tmp}/Library/Logs/open-brain-backup-$PROJECT.log"
   echo '<?xml version="1.0" encoding="UTF-8"?>'
@@ -282,76 +313,88 @@ CHILD=""
 WATCH=""
 TIMED=0
 QVAL=""
+SIGNALLED=""
 cleanup() {
-  [ -z "$CHILD" ] || kill -TERM "$CHILD" 2>/dev/null || true
-  [ -z "$WATCH" ] || kill -TERM "$WATCH" 2>/dev/null || true
+  local rc=$?
+  if [ -n "$CHILD" ]; then kill -TERM "$CHILD" 2>/dev/null || true; fi
+  if [ -n "$WATCH" ]; then kill -TERM "$WATCH" 2>/dev/null || true; fi
   [ -z "$TMP_DUMP" ] || rm -f "$TMP_DUMP"
   [ -z "$TMP_ENC" ] || rm -f "$TMP_ENC"
+  [ -z "$STATUS_TMP" ] || rm -f "$STATUS_TMP"
   [ -z "$WORK" ] || rm -rf "$WORK"
-  if [ "$LOCKED" = 1 ] && [ "$(readlink "$LOCK" 2>/dev/null || true)" = "$$" ]; then rm -f "$LOCK"; fi
+  # A run that stops on anything unforeseen (set -e, a write that fails) warns all the same; a signal is the
+  # operator's or the scheduler's, and a warned failure has said itself.
+  if [ "$rc" != 0 ] && [ -z "$SIGNALLED" ] && [ "$WARNED" = 0 ]; then warn "the backup stopped unexpectedly (exit $rc): its log says where"; fi
 }
 trap cleanup EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
-trap 'exit 129' HUP
+trap 'SIGNALLED=1; exit 130' INT
+trap 'SIGNALLED=1; exit 143' TERM
+trap 'SIGNALLED=1; exit 129' HUP
+trap 'SIGNALLED=1; exit 141' PIPE
 
 fail() {
   local w
-  # The status file is written only under the lock, and never through a directory refused as a link.
-  if [ "$LOCKED" = 1 ] && [ ! -L "$DIR" ]; then status_put "last_run=failed: $1" "last_run_at=$(date -u +%s)" 2>/dev/null || true; fi
+  # The status file is written only under the lock.
+  if [ "$LOCKED" = 1 ]; then status_put "last_run=failed: $1" "last_run_at=$(date -u +%s)" 2>/dev/null || true; fi
   w="$(stale_words 2>/dev/null || true)"
   warn "the backup failed: $1${w:+ ($w)}"
   exit 1
 }
 
 # run_bg CMD…: CMD in the background, so a signal to this script is handled at once (bash runs a trap only between
-# commands, and waits out a foreground one), held to --step-timeout by a watchdog. Its status, or the signal's; TIMED
-# says whether the limit stopped it. Its standard input is the caller's (`<&0`: an asynchronous command's would be
-# /dev/null). CMD is an outside command, never a function: a function would run in a subshell the watchdog's signal
-# stops without its children.
+# commands, and waits out a foreground one), held to --step-timeout by a watchdog: TERM at the limit, KILL ten seconds
+# on. Its status, or the signal's; TIMED is 1 where the watchdog stopped it, as its mark in WORK says. Its standard
+# input is the caller's (`<&0`: an asynchronous command's would be /dev/null), its standard error goes to WORK/err for
+# why(), and it holds no copy of the lock's descriptor, so a command that outlives the run holds no lock. CMD is an
+# outside command, never a function: a function would run in a subshell the watchdog's signal stops without its
+# children.
 run_bg() {
-  local rc=0 t0="$SECONDS"
+  local rc=0
   TIMED=0
-  "$@" <&0 &
+  rm -f "$WORK/timed"
+  "$@" <&0 2>"$WORK/err" 9>&- &
   CHILD=$!
   # The watchdog looks once a second and ends by itself once CMD has, so no sleep of its outlives the command.
   ( n=0; while [ "$n" -lt "$STEP_TIMEOUT" ]; do sleep 1; kill -0 "$CHILD" 2>/dev/null || exit 0; n=$((n + 1)); done
-    kill -TERM "$CHILD" 2>/dev/null ) </dev/null >/dev/null 2>&1 &
+    : > "$WORK/timed"; kill -TERM "$CHILD" 2>/dev/null
+    n=0; while [ "$n" -lt 10 ]; do sleep 1; kill -0 "$CHILD" 2>/dev/null || exit 0; n=$((n + 1)); done
+    kill -KILL "$CHILD" 2>/dev/null ) </dev/null >/dev/null 2>&1 9>&- &
   WATCH=$!
   wait "$CHILD" || rc=$?
   kill -TERM "$WATCH" 2>/dev/null || true
   wait "$WATCH" 2>/dev/null || true
   CHILD=""; WATCH=""
-  if [ "$rc" != 0 ] && [ $((SECONDS - t0)) -ge "$STEP_TIMEOUT" ]; then TIMED=1; fi
+  if [ -e "$WORK/timed" ]; then TIMED=1; fi
   return "$rc"
 }
-why() { if [ "$TIMED" = 1 ]; then printf 'it ran past --step-timeout, %s s, and was stopped' "$STEP_TIMEOUT"; else printf 'its reason above'; fi; }
+# Why the last command failed: the limit, or the last line it wrote to its standard error.
+why() {
+  local l=""
+  if [ "$TIMED" = 1 ]; then printf 'it ran past --step-timeout, %s s, and was stopped' "$STEP_TIMEOUT"; return 0; fi
+  [ ! -s "$WORK/err" ] || l="$(tr -d '\r' < "$WORK/err" | sed '/^[[:space:]]*$/d' | tail -n 1 | cut -c 1-300)"
+  printf '%s' "${l:-it said nothing}"
+}
 
 umask 077
 mkdir -p "$DIR" || fail "the directory $DIR could not be made"
 if [ ! -d "$DIR" ] || [ -L "$DIR" ]; then fail "$DIR is not a directory"; fi
 chmod 700 "$DIR" || fail "$DIR could not be made private (mode 0700)"
 
-# 1. The lock: a symbolic link naming this run's pid, made in one step (ln -s fails where the name is taken).
-held() {
-  local w
-  say "another run${1:+ (pid $1)} holds $LOCK: no backup taken by this one."
+# 1. The lock: an flock on the project's lock file, through descriptor 9, which this shell holds open for the run's
+# life. perl takes it, as macOS has no flock(1); the lock belongs to the open file, so it outlives perl and ends with
+# this run's last copy of the descriptor. Only plain files: a link or a directory there is refused.
+command -v perl >/dev/null 2>&1 || fail "perl is not on PATH: it takes the lock"
+if [ -L "$LOCK" ] || { [ -e "$LOCK" ] && [ ! -f "$LOCK" ]; }; then fail "$LOCK is not a plain file: remove it"; fi
+exec 9>>"$LOCK" || fail "the lock file $LOCK could not be opened"
+lock_rc=0
+perl -MFcntl=:flock -e 'open(my $f, ">&=", 9) or exit 2; flock($f, LOCK_EX | LOCK_NB) or exit 1; exit 0' || lock_rc=$?
+if [ "$lock_rc" = 1 ]; then
+  say "another run holds $LOCK: no backup taken by this one."
   w="$(stale_words)"
-  if [ -n "$w" ]; then warn "$w (another run${1:+, pid $1,} holds the lock: if it is stuck, stop it)"; exit 1; fi
+  if [ -n "$w" ]; then warn "$w (another run holds the lock: if it is stuck, stop it)"; exit 1; fi
   exit 0
-}
-if ! ln -s "$$" "$LOCK" 2>/dev/null; then
-  other="$(readlink "$LOCK" 2>/dev/null || true)"
-  num "$other" || other=""
-  old="$(find "$LOCK" -maxdepth 0 -mmin +720 2>/dev/null || true)"
-  if [ -n "$other" ] && kill -0 "$other" 2>/dev/null && [ -z "$old" ]; then held "$other"; fi
-  # Gone, or over 12 hours: set the lock aside under a name of this run's own. One run wins that rename; the rest
-  # find the name gone, or taken again by the winner, and are held.
-  mv "$LOCK" "$LOCK.gone.$$" 2>/dev/null || held ""
-  rm -f "$LOCK.gone.$$"
-  ln -s "$$" "$LOCK" 2>/dev/null || held ""
-  if [ -n "$old" ]; then say "took over a lock held over 12 hours${other:+ by pid $other}"; else say "took over a lock whose run${other:+ (pid $other)} is gone"; fi
 fi
+[ "$lock_rc" = 0 ] || fail "perl could not take the lock on $LOCK (exit $lock_rc)"
 LOCKED=1
 
 # What a killed run of this project left: its own dot-files, matched by their exact forms.
@@ -366,16 +409,17 @@ for f in "$DIR"/.[!.]*; do
   fi
 done
 
-# This run's own directory: the commands' answers, the secret and the credentials file.
+# This run's own directory: the commands' answers and errors, the secret and the credentials file.
 WORK="$(mktemp -d "$DIR/.$PROJECT.work.XXXXXX")" || { WORK=""; fail "a private directory of this run's own could not be made in $DIR"; }
 
 # 6. The encrypted copy off the machine, of the dump named.
 offsite() {
   local name="$1" month have got enc_bytes daily secret perm acl v
-  conf() { sed -n "s/^$1=//p" "$CONFIG" | tail -n 1 | tr -d '\r' | sed 's/[[:space:]]*$//'; }
   if [ -z "$CONFIG" ] || [ ! -f "$CONFIG" ]; then
     fail "no off-machine copy is set up: the settings file ${CONFIG:-(none: HOME is unset)} is not there (deploy/README.md, \"Backups\"), or run with --local-only"
   fi
+  [ -r "$CONFIG" ] || fail "the settings file $CONFIG can't be read"
+  conf() { sed -n "s/^$1=//p" "$CONFIG" | tail -n 1 | tr -d '\r' | sed 's/[[:space:]]*$//'; }
   BUCKET="$(conf BUCKET)"; ENDPOINT="$(conf ENDPOINT)"; REGION="$(conf REGION)"; PREFIX="$(conf PREFIX)"
   KEY_ID="$(conf KEY_ID)"; SECRET_KEYCHAIN="$(conf SECRET_KEYCHAIN)"; SECRET_FILE="$(conf SECRET_FILE)"; RECIPIENT="$(conf AGE_RECIPIENT)"
   REGION="${REGION:-us-east-1}"; PREFIX="${PREFIX:-open-brain}"
@@ -389,17 +433,17 @@ offsite() {
   [[ "$KEY_ID" =~ ^[A-Za-z0-9]{8,128}$ ]] || fail "the settings' KEY_ID is missing or no key id"
   # An X25519 recipient is 62 characters; a post-quantum one (age-keygen's default from age 1.4) is longer.
   if [[ ! "$RECIPIENT" =~ ^age1[02-9ac-hj-np-z]{58}$ ]] && { [[ ! "$RECIPIENT" =~ ^age1pq1[02-9ac-hj-np-z]+$ ]] || [ "${#RECIPIENT}" -lt 100 ] || [ "${#RECIPIENT}" -gt 4000 ]; }; then
-    fail "the settings' AGE_RECIPIENT is missing or no age public key (age1… or age1pq1…)"
+    fail "the settings' AGE_RECIPIENT is missing or no age public key (age1pq1… or age1…)"
   fi
   command -v age >/dev/null 2>&1 || fail "age is not on PATH (brew install age)"
-  command -v aws >/dev/null 2>&1 || fail "the aws CLI is not on PATH"
+  command -v aws >/dev/null 2>&1 || fail "the aws CLI is not on PATH (brew install awscli)"
 
   # The secret, from the Keychain or a private file, into this run's own credentials file. A builtin writes it.
   secret=""
   if [ -n "$SECRET_KEYCHAIN" ]; then
     [ -z "$SECRET_FILE" ] || fail "the settings name both SECRET_KEYCHAIN and SECRET_FILE: keep one"
     [[ "$SECRET_KEYCHAIN" =~ ^[A-Za-z0-9._-]+$ ]] || fail "the settings' SECRET_KEYCHAIN is no service name"
-    run_bg security find-generic-password -s "$SECRET_KEYCHAIN" -a "$KEY_ID" -w > "$WORK/secret" 2>/dev/null \
+    run_bg security find-generic-password -s "$SECRET_KEYCHAIN" -a "$KEY_ID" -w > "$WORK/secret" \
       || { rm -f "$WORK/secret"; fail "the Keychain holds no item with service $SECRET_KEYCHAIN and account $KEY_ID, or would not hand it over ($(why))"; }
     IFS= read -r secret < "$WORK/secret" || [ -n "$secret" ] || true
     rm -f "$WORK/secret"
@@ -418,7 +462,8 @@ offsite() {
   fi
   [ -n "$secret" ] || fail "the upload key's secret is empty"
   case "$secret" in *[[:space:]]*) fail "the upload key's secret holds white space" ;; esac
-  printf '[ob1-backup]\naws_access_key_id = %s\naws_secret_access_key = %s\n' "$KEY_ID" "$secret" > "$WORK/credentials"
+  printf '[ob1-backup]\naws_access_key_id = %s\naws_secret_access_key = %s\n' "$KEY_ID" "$secret" > "$WORK/credentials" \
+    || { secret=""; fail "the credentials file could not be written in $WORK"; }
   secret=""
   # The CLI's whole environment: this script's PATH, a proxy where the caller set one, and the settings below. No
   # AWS_* of the caller's (a role, a web identity, an endpoint, a profile) reaches it, and HOME is this run's own
@@ -435,8 +480,8 @@ offsite() {
   run_bg age --encrypt -r "$RECIPIENT" -o "$TMP_ENC" "$DIR/$name" || fail "age could not encrypt the dump ($(why))"
   [ "$(head -c 21 "$TMP_ENC")" = "age-encryption.org/v1" ] || fail "age wrote no age file"
   enc_bytes="$(wc -c < "$TMP_ENC" | tr -d ' ')"
-  put() {  # put KEY: upload the encrypted copy as KEY and check the size stored
-    s3 s3 cp --only-show-errors --no-progress "$TMP_ENC" "s3://$BUCKET/$1" || fail "the upload to s3://$BUCKET/$1 failed ($(why))"
+  put() {  # put KEY: upload the encrypted copy as KEY, with the checksum Object Lock requires, and check the size stored
+    s3 s3 cp --only-show-errors --no-progress --checksum-algorithm CRC32 "$TMP_ENC" "s3://$BUCKET/$1" || fail "the upload to s3://$BUCKET/$1 failed ($(why))"
     s3 s3api head-object --bucket "$BUCKET" --key "$1" --query ContentLength --output text > "$WORK/out" \
       || fail "s3://$BUCKET/$1 could not be read back after its upload ($(why))"
     got="$(tr -d '[:space:]' < "$WORK/out")"
@@ -444,7 +489,7 @@ offsite() {
   }
   daily="$PREFIX/$PROJECT/daily/$name.age"
   put "$daily"
-  status_put "upload=s3://$BUCKET/$daily" "upload_at=$(date -u +%s)" "upload_bytes=$enc_bytes"
+  status_put "upload=s3://$BUCKET/$daily" "upload_at=$(date -u +%s)" "upload_bytes=$enc_bytes" || fail "the status file could not be written"
   say "uploaded s3://$BUCKET/$daily ($enc_bytes bytes)"
   month="${name#"$PROJECT"-nightly-}"; month="${month:0:6}"
   s3 s3api list-objects-v2 --bucket "$BUCKET" --prefix "$PREFIX/$PROJECT/monthly/$PROJECT-nightly-$month" --max-items 1 --query 'Contents[].Key' --output text > "$WORK/out" \
@@ -464,14 +509,14 @@ owed() {
 }
 
 if [ "$IF_DUE" = 1 ]; then
-  at="$(status_get dump_at)"
-  if num "$at" && [ -f "$DIR/$(status_get dump)" ] && [ $(( $(date -u +%s) - at )) -lt $((20 * 3600)) ]; then
+  at="$(tval dump_at)"
+  if [ -n "$at" ] && [ -f "$DIR/$(status_get dump)" ] && [ $(( $(date -u +%s) - at )) -lt $((20 * 3600)) ]; then
     say "the newest good dump, $(status_get dump), is under 20 hours old: no dump taken."
     if owed; then
       say "its off-machine copy is owed: uploading it"
       offsite "$(status_get dump)"
     fi
-    status_put "last_run=ok" "last_run_at=$(date -u +%s)"
+    status_put "last_run=ok" "last_run_at=$(date -u +%s)" || fail "the status file could not be written"
     w="$(stale_words)"
     if [ -n "$w" ]; then warn "$w"; exit 1; fi
     exit 0
@@ -479,32 +524,50 @@ if [ "$IF_DUE" = 1 ]; then
 fi
 
 # 2. The project's postgres and its database. Each answer goes through a file: a command in $(…) would keep a
-# signal's trap waiting until it ended.
-run_bg "$RUNTIME" ps -q --filter "label=com.docker.compose.project=$PROJECT" --filter "label=com.docker.compose.service=postgres" --filter "label=com.docker.compose.oneoff=False" > "$WORK/out" \
-  || fail "$RUNTIME does not answer ($(why))"
-ids="$(cat "$WORK/out")"
-[ -n "$ids" ] || fail "$PROJECT has no running postgres container"
+# signal's trap waiting until it ended. A runtime not up yet (a run at login), or a stack still starting, is waited
+# for, up to --wait-runtime.
+waited=0
+while :; do
+  if run_bg "$RUNTIME" ps -q --filter "label=com.docker.compose.project=$PROJECT" --filter "label=com.docker.compose.service=postgres" --filter "label=com.docker.compose.oneoff=False" > "$WORK/out"; then
+    ids="$(cat "$WORK/out")"
+    [ -z "$ids" ] || break
+    why_not="$PROJECT has no running postgres container"
+  else
+    why_not="$RUNTIME does not answer ($(why))"
+  fi
+  [ "$waited" -lt "$WAIT_RUNTIME" ] || fail "$why_not"
+  [ "$waited" != 0 ] || say "$why_not: waiting up to $WAIT_RUNTIME s"
+  s=15; [ $((WAIT_RUNTIME - waited)) -ge "$s" ] || s=$((WAIT_RUNTIME - waited))
+  sleep "$s" 9>&- &
+  CHILD=$!; wait "$CHILD" || true; CHILD=""
+  waited=$((waited + s))
+done
 [ "$(printf '%s\n' "$ids" | wc -l | tr -d ' ')" = 1 ] || fail "$PROJECT has more than one running postgres container"
 PG="$ids"
-run_bg "$RUNTIME" exec "$PG" printenv POSTGRES_DB > "$WORK/out" 2>/dev/null || fail "$PROJECT's postgres does not answer ($(why))"
+run_bg "$RUNTIME" exec "$PG" printenv POSTGRES_DB > "$WORK/out" || fail "$PROJECT's postgres does not answer ($(why))"
 DB="$(cat "$WORK/out")"
 [[ "$DB" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || fail "$PROJECT's postgres names no usable database (POSTGRES_DB)"
 qval() {  # qval SQL: QVAL is psql's one answer, or nothing
   QVAL=""
-  run_bg "$RUNTIME" exec "$PG" psql -U postgres -d "$DB" -X -tAc "$1" > "$WORK/q" 2>/dev/null || return 0
+  run_bg "$RUNTIME" exec "$PG" timeout "$STEP_TIMEOUT" psql -U postgres -d "$DB" -X -tAc "$1" > "$WORK/q" || return 0
   IFS= read -r QVAL < "$WORK/q" || true
 }
-count() { qval "SELECT count(*) FROM $1"; if num "$QVAL" || [ "$QVAL" = 0 ]; then COUNT="$QVAL"; else COUNT=unread; fi; }
+count() { qval "SELECT count(*) FROM $1"; if num "$QVAL"; then COUNT="$QVAL"; else COUNT=unread; fi; }
 
-# 3. Room on the disk: twice the expected dump (it and its encrypted copy stand at once), plus the reserve.
+# 3. Room on the disk: twice the last good dump (it and its encrypted copy stand at once), or on a first run the
+# database's size, plus the reserve.
 expect="$(status_get dump_bytes)"
-if ! num "$expect"; then qval 'SELECT pg_database_size(current_database())'; expect="$QVAL"; fi
-num "$expect" || fail "neither the last dump's size nor the database's could be read, so the room needed is unknown"
+if num "$expect"; then need_bytes=$((2 * expect)); room="twice the last dump's $((expect / 1048576)) MiB"
+else
+  qval 'SELECT pg_database_size(current_database())'
+  num "$QVAL" || fail "neither the last dump's size nor the database's could be read, so the room needed is unknown"
+  need_bytes="$QVAL"; room="the database's $((QVAL / 1048576)) MiB, on a first run"
+fi
 # The available column is the one before the capacity's `NN%`: a device name can hold a space.
-free_kb="$(df -Pk "$DIR" | awk 'NR == 2 { for (i = NF; i > 1; i--) if ($i ~ /%$/) { print $(i - 1); exit } }')"
-num "$free_kb" || [ "$free_kb" = 0 ] || fail "the free space on $DIR's disk could not be read"
-need_kb=$(( (2 * expect) / 1024 + RESERVE_MB * 1024 ))
-[ "$free_kb" -ge "$need_kb" ] || fail "the disk holding $DIR has $((free_kb / 1024)) MiB free and a dump needs $((need_kb / 1024)) MiB (twice $((expect / 1048576)) MiB, plus a reserve of $RESERVE_MB MiB): nothing was dumped"
+free_kb="$(df -Pk "$DIR" 2>/dev/null | awk 'NR == 2 { for (i = NF; i > 1; i--) if ($i ~ /%$/) { print $(i - 1); exit } }')" || free_kb=""
+num "$free_kb" || fail "the free space on $DIR's disk could not be read"
+need_kb=$(( need_bytes / 1024 + RESERVE_MB * 1024 ))
+[ "$free_kb" -ge "$need_kb" ] || fail "the disk holding $DIR has $((free_kb / 1024)) MiB free and a dump needs $((need_kb / 1024)) MiB ($room, plus a reserve of $RESERVE_MB MiB): nothing was dumped"
 
 # 4. The dump, into a file of this run's own, checked, then renamed into place.
 stamp="$(date -u +%Y%m%dT%H%M%SZ)"
@@ -514,23 +577,23 @@ count thoughts; thoughts_before="$COUNT"
 count thought_audit; audit_before="$COUNT"
 TMP_DUMP="$(mktemp "$DIR/.$NAME.XXXXXX")" || { TMP_DUMP=""; fail "a file of this run's own could not be made in $DIR"; }
 say "dumping $PROJECT's database $DB"
-run_bg "$RUNTIME" exec "$PG" pg_dump -U postgres -Fc "$DB" >> "$TMP_DUMP" || fail "pg_dump failed ($(why)); the partial file was removed"
+run_bg "$RUNTIME" exec "$PG" timeout "$STEP_TIMEOUT" pg_dump -U postgres -Fc "$DB" >> "$TMP_DUMP" || fail "pg_dump failed ($(why)); the partial file was removed"
 [ -s "$TMP_DUMP" ] || fail "pg_dump wrote nothing; the empty file was removed"
 # --list stops reading once it has the table of contents. The rest is drained in the container, so the runtime never
 # meets a closed pipe (podman then logs "connection reset by peer"), and pg_restore's own status is returned.
 # shellcheck disable=SC2016 # the container's shell expands $?, not this one
-run_bg "$RUNTIME" exec -i "$PG" sh -c 'pg_restore --list; s=$?; cat > /dev/null; exit "$s"' < "$TMP_DUMP" > "$WORK/listing" 2>/dev/null \
+run_bg "$RUNTIME" exec -i "$PG" timeout "$STEP_TIMEOUT" sh -c 'pg_restore --list; s=$?; cat > /dev/null; exit "$s"' < "$TMP_DUMP" > "$WORK/listing" \
   || fail "pg_restore could not read the dump ($(why)); it was removed"
 grep -qE '^[0-9]+; [0-9]+ [0-9]+ TABLE DATA public thoughts ' "$WORK/listing" || fail "the dump lists no data for the thoughts table; it was removed"
 # --list reads the table of contents alone, which comes first: a dump cut short after it would pass. A whole read.
-run_bg "$RUNTIME" exec -i "$PG" pg_restore -f /dev/null < "$TMP_DUMP" 2>/dev/null || fail "pg_restore could not read the dump to its end ($(why)); it was removed"
+run_bg "$RUNTIME" exec -i "$PG" timeout "$STEP_TIMEOUT" pg_restore -f /dev/null < "$TMP_DUMP" || fail "pg_restore could not read the dump to its end ($(why)); it was removed"
 count thoughts; thoughts_after="$COUNT"
 count thought_audit; audit_after="$COUNT"
 mv "$TMP_DUMP" "$DIR/$NAME" || fail "the dump could not be renamed into place"
 TMP_DUMP=""
 bytes="$(wc -c < "$DIR/$NAME" | tr -d ' ')"
 status_put "dump=$NAME" "dump_at=$(date -u +%s)" "dump_bytes=$bytes" \
-  "thoughts=$thoughts_before:$thoughts_after" "audit=$audit_before:$audit_after"
+  "thoughts=$thoughts_before:$thoughts_after" "audit=$audit_before:$audit_after" || fail "the status file could not be written, so the new dump $NAME is not recorded"
 say "dump $DIR/$NAME ($bytes bytes; thoughts $thoughts_before then $thoughts_after, audit events $audit_before then $audit_after)"
 
 # 5. Retention, over this job's own names alone. The date goes to a GNU date with dashes, which BusyBox's also reads.
@@ -566,7 +629,7 @@ say "kept $((${#names[@]} - pruned)) of ${#names[@]} dump(s)"
 if [ "$LOCAL_ONLY" = 1 ]; then say "--local-only: no off-machine copy"; else offsite "$NAME"; fi
 
 # 7. The run went well; what is stale is said all the same.
-status_put "last_run=ok" "last_run_at=$(date -u +%s)"
+status_put "last_run=ok" "last_run_at=$(date -u +%s)" || fail "the status file could not be written"
 w="$(stale_words)"
 if [ -n "$w" ]; then warn "$w"; exit 1; fi
 say "done: $NAME"
