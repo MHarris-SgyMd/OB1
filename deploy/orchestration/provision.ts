@@ -103,9 +103,10 @@
  *   not rest on it from being done, and fails the run at its end, with every
  *   failure named and what the run unloaded. Where anything before the
  *   deletions failed, no plugin's credential is deleted: a workflow still
- *   published may name one. A publish n8n refuses because the trigger's
- *   path is held (409) is tried once more after the others, the refused
- *   workflow unpublished first, so two that trade paths settle in one run.
+ *   published may name one. A write or a publish n8n refuses because the
+ *   trigger's path is held (409) is tried once more after the others, the
+ *   refused workflow unpublished first, so two that trade paths settle in
+ *   one run.
  * - A failed credential call's message keeps n8n's answer only where the
  *   answer is not seen to hold what the credential keeps secret, by a
  *   bounded reading (credentialCallError).
@@ -1025,8 +1026,10 @@ export async function provision(o: Options): Promise<{ steps: string[]; key: Key
   // run (rule 1). So a plugin's workflow is published only while n8n holds every setting its file gives, as given: one
   // it does not is left unpublished, and one an earlier run published is unpublished, since it is the workflow n8n
   // already holds that an n8n renaming a setting would change. n8n 2.40.6 keeps the six the rules ask for (run).
-  // Between the write that replaces a published workflow and this read, n8n holds what it was given unread: whether
-  // it runs the new settings before the workflow is published again was not measured.
+  // A write to a published workflow takes effect at once (measured on 2.40.6: a run started after the write and
+  // before any publish kept its data under settings the write gave). So between the write that replaces a published
+  // workflow and this read, n8n runs what it was given, unread: the time of one request. Closing that would take
+  // unpublishing every workflow ahead of its write, at every run, which stops each trigger for as long.
   const settingsKept = (body: { name: string; settings?: Record<string, unknown> }, published: boolean) => async (id: string) => {
     // A read that fails is no read: the workflow is treated as one whose settings n8n does not hold.
     const read: { settings?: any; unread?: string } = await api(o.base, k, "GET", `/workflows/${id}`).then((w) => ({ settings: w?.settings ?? {} }), (e) => ({ unread: e instanceof Error ? e.message : String(e) }));
@@ -1119,10 +1122,11 @@ export async function provision(o: Options): Promise<{ steps: string[]; key: Key
   const heldAs = new Map<string, string | null>(plan.flows.map((f) => [f.workflow.name as string, null]));
   const publishedBefore = new Set<string>();
   const moved = new Map<string, string>();
-  // A workflow's nodes as the listing gives them: those last saved and, where n8n gives its published version beside
-  // them (`activeVersion`, a key 2.40.6 answers with; what it holds was not read), that version's too. An edit saved
-  // in n8n's editor and not published changes the first alone, and it is the published version that answers a
-  // trigger and sends a credential.
+  // A workflow's nodes as the listing gives them: those last saved and its published version's beside them
+  // (`activeVersion.nodes`, which 2.40.6's listing gives: run). The two differ after an edit saved in n8n's editor
+  // and not published, and after a write n8n refused for a held path, which changes the saved nodes alone; it is
+  // the published version that answers a trigger and sends a credential. A listing without the published version
+  // is read by the saved nodes.
   const versionsOf = (w: any): any[][] => [w?.nodes, w?.activeVersion?.nodes].filter((nodes) => Array.isArray(nodes));
   const unpublish = (w: { id: string; name: string }) => api(o.base, k, "POST", `/workflows/${w.id}/unpublish`, {}).then(() => true, (e) => { failures.push(`"${w.name}" could not be unpublished: ${told(e)}`); return false; });
   // A plugin's workflows this run does not produce are unpublished, so their triggers stop answering, and kept. A
@@ -1196,12 +1200,15 @@ export async function provision(o: Options): Promise<{ steps: string[]; key: Key
     reloaded.add(body.name);
   };
   const byName = (body: { name: string }, e: unknown) => (told(e).startsWith(`"${body.name}": `) ? told(e) : `"${body.name}": ${told(e)}`);
-  // A publish n8n refuses because the trigger's path is held (409) is tried once more, after the others. The path
-  // may be held by the published version of a workflow this run loads, which the listing does not show where an
-  // earlier run saved the workflow and did not publish it, or an edit was saved in n8n's editor: that workflow's own
-  // load frees it. And the refused one's own published version may hold a path another needs, so it is unpublished
-  // before the others are tried. Without this, two workflows trading paths in that state would fail at every run.
-  const heldPath = (e: unknown) => /\/publish → 409\b/.test(told(e));
+  // A write or a publish n8n refuses because the trigger's path is held (409) is tried once more, after the others.
+  // Measured on 2.40.6: a write to a published workflow takes effect at once, with no publish, and one that would
+  // put it on a path another published workflow holds is refused, 409, with the saved nodes changed and the
+  // published version left; a publish in that state is refused the same. The path may be held by a workflow this
+  // run loads later, whose own load frees it: one n8n would not unpublish ahead of the loads, or one whose change
+  // of path a listing without the published versions did not show. And the refused one's own published version may
+  // hold a path another needs, so it is unpublished before the others are tried. Without this, two workflows
+  // trading paths in that state would fail at every run.
+  const heldPath = (e: unknown) => / \/api\/v1\/workflows\/[^/ ]+(\/publish)? → 409\b/.test(told(e));
   const again: typeof pluginBodies = [];
   for (const body of pluginBodies) {
     try {
@@ -1330,11 +1337,11 @@ function fakeN8n() {
     // delete n8n refuses.
     paths: new Map<string, string>(), publishRefused: "", unpublishFails: false, unpublishRefused: "", readFails: false,
     listingFailsAfter: Infinity, credentialDeleteRefuses: "",
-    // Each published workflow's nodes as they were when it was published, which a later save does not change, and
-    // whether the listing gives them beside the saved ones (`activeVersion`): whether n8n's does was not measured, so
-    // the suite runs both ways. How many times a workflow was asked for by its name. And a sign-in refused after so
-    // many (`logins` counts them).
-    published: new Map<string, any[]>(), listsPublished: false, nameQueries: 0, loginFailsAfter: Infinity,
+    // Each published workflow's nodes as they were when it was published or last written while published, which an
+    // editor's save does not change, and whether the listing gives them beside the saved ones (`activeVersion`):
+    // 2.40.6's does (run), and the suite also runs against a listing that does not. How many times a workflow was
+    // asked for by its name. And a sign-in refused after so many (`logins` counts them).
+    published: new Map<string, any[]>(), listsPublished: true, nameQueries: 0, loginFailsAfter: Infinity,
     // From which ask on `publishRefused`'s workflow is refused (the first, unless set), by a count of the asks.
     publishRefusedFromAsk: 1, publishAsks: 0,
     // The owner the fake knows: sign-in checks both, as n8n does.
@@ -1404,7 +1411,18 @@ function fakeN8n() {
           if (s.forgets === "*") { const { settings: _settings, ...rest } = w; return j({ id, ...rest, active: s.active.has(id) }); }
           return j({ id, ...w, active: s.active.has(id), settings: Object.fromEntries(Object.entries(w.settings ?? {}).filter(([setting]) => setting !== s.forgets).map(([setting, value]) => [setting, setting === s.alters ? "all" : value])) });
         }
-        if (u.pathname.startsWith("/api/v1/workflows/") && req.method === "PUT") { s.workflows.set(idIn("/api/v1/workflows/"), await req.json()); return j({}); }
+        if (u.pathname.startsWith("/api/v1/workflows/") && req.method === "PUT") {
+          // As measured on 2.40.6: a write to a published workflow takes effect at once, with no publish; one that
+          // would put it on a path another published workflow holds is refused, 409, with the saved nodes changed
+          // and the published version left. A write to one not published changes the saved nodes alone.
+          const id = idIn("/api/v1/workflows/"); const body = await req.json() as any; const at = triggerPath(body);
+          s.workflows.set(id, body);
+          if (!s.active.has(id)) return j({});
+          if (at !== undefined && [...s.paths].some(([other, held]) => other !== id && held === at)) return j({ message: "There is a conflict with one of the webhooks." }, 409);
+          if (at !== undefined) s.paths.set(id, at); else s.paths.delete(id);
+          s.published.set(id, JSON.parse(JSON.stringify(body.nodes ?? [])));
+          return j({});
+        }
         if (u.pathname.endsWith("/publish")) {
           const id = idIn("/api/v1/workflows/"); const w = s.workflows.get(id); const at = triggerPath(w);
           if (w?.name === s.publishRefused && ++s.publishAsks >= s.publishRefusedFromAsk) return new Response("n8n will not", { status: 500 });
@@ -2224,13 +2242,24 @@ async function selfCheckIn(scratch: string): Promise<number> {
         f.s.listsPublished = lists; f.s.events.length = 0;
         let steps: string[] = ["not run"];
         const failed = await said(async () => { steps = (await prun(penv, "example")).steps; });
-        f.s.listsPublished = false;
+        f.s.listsPublished = true;
         return `${failed}|${f.s.events.join()}|${steps.filter((l) => /^unpublished |^not run$|^plugin workflows/.test(l)).join()}`;
       };
       const settled = await trading(false, "example/second-b", "example/moved-2");
       expect(`pair workflows trading paths that only their published versions show settle in one run (${settled})`, settled === "|unpublish example: a thought,publish example: second,publish example: a thought|plugin workflows: 0 created, 2 replaced, 2 published, of example");
       const shown = await trading(true, "example/moved-2", "example/second-b");
       expect(`and where the listing gives the published versions, each is unpublished ahead of the loads (${shown})`, shown === "|unpublish example: a thought,unpublish example: second,publish example: a thought,publish example: second|plugin workflows: 0 created, 2 replaced, 2 published, of example");
+      // n8n refuses every unpublish for one run, as the two trade paths again: each write is then refused for the
+      // held path (409), its saved nodes changed all the same, and the run fails. The next run reads the change
+      // from the published versions and settles it.
+      pathTo(exampleFile, "example/second-b"); pathTo(twoFile, "example/moved-2");
+      f.s.unpublishFails = true;
+      const refusedAll = await said(() => prun(penv, "example"));
+      f.s.unpublishFails = false; f.s.events.length = 0;
+      const settledNext = await said(() => prun(penv, "example"));
+      expect(`two workflows n8n would not unpublish, their writes refused for the held paths, are settled by the next run (${refusedAll.slice(0, 160)}; ${settledNext.slice(0, 120)}; ${f.s.events.join(", ")})`, /^the plugins' part of the run did not finish, 6 failure\(s\) — "example: a thought" could not be unpublished: /.test(refusedAll) && /"example: second": PUT \/api\/v1\/workflows\/\w+ → 409: .* — another workflow still holds its trigger's path/.test(refusedAll) && settledNext === "" && f.s.events.join() === "unpublish example: a thought,unpublish example: second,publish example: a thought,publish example: second" && published("example: a thought") && published("example: second"));
+      pathTo(exampleFile, "example/moved-2"); pathTo(twoFile, "example/second-b");
+      await prun(penv, "example");
       // A path held by a workflow this run does not load, and cannot tell as a plugin's: the publish is refused twice,
       // and the failure says where to look.
       f.s.workflows.set("stranger", { name: "Somebody's", nodes: [{ ...pair.nodes[0], id: "stranger-node", parameters: { ...pair.nodes[0].parameters, path: "example/held" } }] }); f.s.active.add("stranger"); f.s.paths.set("stranger", "example/held");
@@ -2245,7 +2274,7 @@ async function selfCheckIn(scratch: string): Promise<number> {
       // published is taken as a change too.
       savedPath("example: a thought", "example/only-saved"); f.s.listsPublished = true; f.s.events.length = 0;
       await said(() => prun(penv, "example"));
-      f.s.listsPublished = false;
+      f.s.listsPublished = true;
       expect(`a workflow whose saved path alone differs from its file's is unpublished ahead of its load (${f.s.events.join(", ")})`, f.s.events.join().startsWith("unpublish example: a thought,"));
       for (const map of [f.s.workflows, f.s.paths]) map.delete("stranger");
       f.s.active.delete("stranger");
@@ -2257,8 +2286,9 @@ async function selfCheckIn(scratch: string): Promise<number> {
       const fresh2 = JSON.parse(PASSING_TEXT); fresh2.name = "example: fresh two"; fresh2.nodes[0].parameters.path = "example/moved-2";
       writeFileSync(freshFile, JSON.stringify(fresh2));
       savedPath("example: a thought", "example/a-new"); pathTo(exampleFile, "example/a-new");
-      f.s.events.length = 0;
+      f.s.events.length = 0; f.s.listsPublished = false;
       const madeOnce = await prun(penv, "example");
+      f.s.listsPublished = true;
       expect(`a workflow just made whose path was held is published at the second try, and made once (${[...f.s.workflows].filter(([, w]) => w.name === "example: fresh two").length})`, [...f.s.workflows].filter(([, w]) => w.name === "example: fresh two").length === 1 && published("example: fresh two") && !f.s.events.includes("unpublish example: fresh two") && madeOnce.steps.includes("plugin workflows: 1 created, 2 replaced, 3 published, of example"));
       rmSync(freshFile); rmSync(twoFile);
       await prun(penv, "example");
@@ -2283,7 +2313,7 @@ async function selfCheckIn(scratch: string): Promise<number> {
       for (const node of (held("other: one thought")?.[1] as any).nodes) delete node.credentials;
       f.s.listsPublished = true; f.s.unpublished.length = 0;
       const byPublished = await prun({ ...base }, "", {}, (p) => p.filter((x) => x.plugin !== "other"));
-      f.s.listsPublished = false;
+      f.s.listsPublished = true;
       expect(`a workflow is told by a credential its published version names, where the listing gives it (${f.s.unpublished.sort().join(",")})`, f.s.unpublished.includes("other: one thought") && byPublished.steps.includes("unpublished \"other: one thought\": its plugin is no plugin of this checkout"));
       await prun(penv, "example");
       // What the templates' part unloaded is in a failed run's account, in the words a run that ends well gives it,
