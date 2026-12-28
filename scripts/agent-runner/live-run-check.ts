@@ -158,6 +158,21 @@ export async function selfCheck(): Promise<number> {
       rmSync(repo, { recursive: true, force: true });
     }
   }, "gitRunner counts stdout's bytes as git wrote them: ten 0xFF bytes are ten, not the thirty they decode to");
+  await ok(() => {
+    // A call's own env reaches git for that call alone (gate.ts `GitRun`, the gate's remade merge tree: SMD-5327 PR 2c-2).
+    const repo = mkdtempSync(join(tmpdir(), "obr-env-"));
+    try {
+      const g = gitRunner(repo);
+      g(["init", "-q", "--bare", repo]);
+      const own = join(repo, "elsewhere");
+      mkdirSync(own);
+      const told = g(["-C", repo, "rev-parse", "--git-path", "objects"], { env: { GIT_OBJECT_DIRECTORY: own } }).stdout.trim();
+      const after = g(["-C", repo, "rev-parse", "--git-path", "objects"]).stdout.trim();
+      return told === own && after !== own && after.endsWith("objects");
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
+  }, "gitRunner adds a call's own env over the runner's for that call alone: git's object store pointed elsewhere, then not");
 
   console.log("sessionLimitsFor builds a session's limits from its request's turns and budget, which its brief names (SMD-5313)");
   await ok(() => {

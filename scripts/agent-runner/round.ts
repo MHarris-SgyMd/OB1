@@ -84,16 +84,27 @@ function inputProblem(o: { head: string; main: string; ticket?: string; round?: 
 const runner = (git: GitSpawn, repo: string, home: string, as?: Bot) => (args: string[]): Promise<GitOut> =>
   git([...ROUND_GIT, "-C", repo, ...args], { ...gitEnv(home), ...(as ? { GIT_AUTHOR_NAME: as.name, GIT_AUTHOR_EMAIL: as.email, GIT_COMMITTER_NAME: as.name, GIT_COMMITTER_EMAIL: as.email } : {}) });
 
-/** `merge-tree --write-tree` of `head` and `main`: the tree, the conflicted paths (exit 1), or why it failed. */
-async function mergedTree(g: (args: string[]) => Promise<GitOut>, head: string, main: string): Promise<{ tree: string } | { conflict: string[] } | { error: string }> {
-  // -z with --name-only: the tree, then each conflicted path once, NUL-ended; --no-messages leaves out git's words.
-  const r = await g(["merge-tree", "--write-tree", "--name-only", "-z", "--no-messages", head, main]);
+/**
+ * The args of `merge-tree --write-tree` of `head` and `main`, as every merge of a round makes and checks its tree:
+ * `mergedTree` here, and gate.ts `checkStep7Merge`, which remakes step 7's merge's tree with these same args (SMD-5327
+ * PR 2c-2 review pass 1). -z with --name-only: the tree, then each conflicted path once, NUL-ended; --no-messages
+ * leaves out git's words.
+ */
+export const mergeTreeArgs = (head: string, main: string): string[] => ["merge-tree", "--write-tree", "--name-only", "-z", "--no-messages", head, main];
+
+/** `merge-tree`'s answer (`mergeTreeArgs`) read: the tree, the conflicted paths (exit 1), or why it failed. */
+export function mergedTreeOf(r: GitOut, head: string, main: string): { tree: string } | { conflict: string[] } | { error: string } {
   const [tree = "", ...rest] = r.stdout.split("\0");
   if ((r.code !== 0 && r.code !== 1) || !OBJECT_ID.test(tree)) return { error: `merging main ${main.slice(0, 12)} into ${head.slice(0, 12)} failed: ${oneLine(r.stderr, 160) || `exit ${r.code}`}` };
   if (r.code === 0) return { tree };
   const paths = [...new Set(rest.filter((p) => p !== ""))];
   // mergeMain resolves both as commits first, so exit 1 is a conflict; one naming no path is git failing all the same.
   return paths.length > 0 ? { conflict: paths } : { error: `merging main ${main.slice(0, 12)} into ${head.slice(0, 12)} conflicted, naming no path` };
+}
+
+/** `merge-tree --write-tree` of `head` and `main`: the tree, the conflicted paths (exit 1), or why it failed. */
+async function mergedTree(g: (args: string[]) => Promise<GitOut>, head: string, main: string): Promise<{ tree: string } | { conflict: string[] } | { error: string }> {
+  return mergedTreeOf(await g(mergeTreeArgs(head, main)), head, main);
 }
 
 /** That `id` names a commit the repository holds, as itself. */

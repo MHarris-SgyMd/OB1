@@ -573,10 +573,14 @@ export const BARE_REPO = join(STATE_DIR, "repo.git");
  */
 export const LOCAL_GIT = ["-c", "credential.helper=", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"] as const;
 
-/** git for the runner's own steps (the bare repo, the clone, the install), hermetic (gitEnv: no maintainer config, no prompt) and local-only (LOCAL_GIT). */
+/**
+ * git for the runner's own steps (the bare repo, the clone, the install), hermetic (gitEnv: no maintainer config, no
+ * prompt) and local-only (LOCAL_GIT). A call's own `env` is added over gitEnv's for that call alone (gate.ts `GitRun`).
+ */
 export function gitRunner(home: string): GitRun {
-  const env = gitEnv(home);
-  return (args: string[], opts?: { maxBytes?: number }) => {
+  const base = gitEnv(home);
+  return (args: string[], opts?: { maxBytes?: number; env?: Record<string, string> }) => {
+    const env = opts?.env === undefined ? base : { ...base, ...opts.env };
     // A bound below a byte is none to Bun (a maxBuffer of 0 reads all), so it is refused, git never started.
     if (opts?.maxBytes !== undefined && !(opts.maxBytes >= 1)) return { code: -1, stdout: "", stderr: `a bound of ${opts.maxBytes} bytes is no bound`, overflow: true, stdoutBytes: 0 };
     // maxBuffer: Bun stops git once an output passes it (SIGTERM), holding at most a pipe's read past it.

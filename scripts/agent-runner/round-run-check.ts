@@ -89,8 +89,8 @@ export async function selfCheck(): Promise<number> {
   let seq = 0;
   try {
     writeFileSync(join(fixture, "gitconfig"), `[user]\n\tname = Seed\n\temail = seed@x\n[init]\n\tdefaultBranch = main\n`);
-    const git = (args: string[], opts?: { maxBytes?: number }) => {
-      const r = Bun.spawnSync([GIT, ...args], { env: { PATH: "/usr/bin:/bin", HOME: fixture, GIT_CONFIG_GLOBAL: join(fixture, "gitconfig"), GIT_CONFIG_NOSYSTEM: "1" }, stdout: "pipe", stderr: "pipe", ...(opts?.maxBytes === undefined ? {} : { maxBuffer: opts.maxBytes }) });
+    const git = (args: string[], opts?: { maxBytes?: number; env?: Record<string, string> }) => {
+      const r = Bun.spawnSync([GIT, ...args], { env: { PATH: "/usr/bin:/bin", HOME: fixture, GIT_CONFIG_GLOBAL: join(fixture, "gitconfig"), GIT_CONFIG_NOSYSTEM: "1", ...opts?.env }, stdout: "pipe", stderr: "pipe", ...(opts?.maxBytes === undefined ? {} : { maxBuffer: opts.maxBytes }) });
       return { code: r.exitCode ?? -1, stdout: r.stdout.toString(), stderr: r.stderr.toString(), overflow: r.exitedDueToMaxBuffer === true, stdoutBytes: r.stdout.length, boundBytes: opts?.maxBytes };
     };
     const sh = (args: string[]): string => {
@@ -263,7 +263,7 @@ export async function selfCheck(): Promise<number> {
       const suitesOn: string[] = [];
       const workerPrompts: string[] = [];
       const reviewPrompts: string[] = [];
-      const reviewAt: { head: string; holdsWorker: boolean }[] = [];
+      const reviewAt: { head: string; holdsWorker: boolean; worker: string }[] = [];
       const sessions: string[] = [];
       let mainNowCalls = 0;
       const install: InstallRun = async (d) => {
@@ -287,7 +287,7 @@ export async function selfCheck(): Promise<number> {
         if (req.resume === undefined) {
           // Read now, while the checkout is there: the worker's head is the bare branch's, imported before the review.
           const worker = git(["-C", w.bare, "rev-parse", refOf(BRANCH)]).stdout.trim();
-          reviewAt.push({ head: git(["-C", req.root, "rev-parse", "HEAD"]).stdout.trim(), holdsWorker: git(["-C", req.root, "cat-file", "-e", `${worker}^{commit}`]).code === 0 });
+          reviewAt.push({ head: git(["-C", req.root, "rev-parse", "HEAD"]).stdout.trim(), holdsWorker: git(["-C", req.root, "cat-file", "-e", `${worker}^{commit}`]).code === 0, worker });
           const said = outcome(o.review ? o.review(code) : items.map((_, i) => `${code} R${i + 1}: addressed`).join("\n"), "review-1", 0.5);
           return o.reviewLimit && said.result ? { ...said, result: { ...said.result, subtype: "error_max_turns", isError: true } } : said;
         }
@@ -360,7 +360,7 @@ export async function selfCheck(): Promise<number> {
       ok(merged !== "" && own.base === merged && git(["-C", s.w.bare, "rev-parse", `${merged}^1`]).stdout.trim() === s.w.startHead && git(["-C", s.w.bare, "rev-parse", `${merged}^2`]).stdout.trim() === s.w.main1, "the round's base is the merge of GitHub's main into the PR's head, the head its first parent and main its second, the record's base");
       const p = s.result.round?.pushable;
       ok(p !== null && p !== undefined && p.startHead === s.w.startHead && p.ciBase === s.w.main1 && p.base === merged && descends(s.w, s.w.startHead, p.head) && descends(s.w, merged, p.head), "the pushable head descends from the head the round started from and from its base: no commit put on main (no `ontoMain`)");
-      ok(s.mainNowCalls() === 0 && s.log.join() === `branchHead,fetchCommit,fetchMain1,suites at ${s.w.main1},fetchMain2` && s.result.round?.pushable?.step7Merge === null && s.record.round?.step7 === undefined, `GitHub read in order, main twice (the base, step 7, after the suites: SMD-5327 PR 2c-2), a first run's read of main never; the suites install at the main the round merged; no step 7 merge (${s.log.join()})`);
+      ok(s.mainNowCalls() === 0 && s.log.join() === `branchHead,fetchCommit,fetchMain1,fetchMain2,suites at ${s.w.main1},fetchMain3` && s.result.round?.pushable?.step7Merge === null && s.record.round?.step7 === undefined, `GitHub read in order, main three times (the base, then step 7 before the suites and after them: SMD-5327 PR 2c-2 review pass 1), a first run's read of main never; the suites install at the main the round merged; no step 7 merge (${s.log.join()})`);
       ok(s.installs.length === 1 && s.installs[0].head === s.w.main1 && s.reviewAt[0]?.head === merged && s.reviewAt[0].holdsWorker === false, "the install ran in the clone at the main the round merged (GitHub's, not the bare repository's lagging one: review pass 3); the review's checkout is at the round's base, holding none of the worker's commits");
       ok(p !== undefined && p !== null && p.items.length === 3 && p.items.every((x) => x.addressed && x.answered) && p.stray.length === 0 && p.resume === "none" && own.review?.read === "none", "every item answered addressed: no finding, no resume, the items so in the result");
       ok(s.workerPrompts[0]?.includes("# This round: rework on draft PR #12") && s.workerPrompts[0].includes(`work under claim ${CLAIM}`) && s.workerPrompts[0].includes(`It is checked out at ${merged} on the branch ${BRANCH}`) && s.reviewPrompts[0]?.includes("You are a review session for a rework round"), "the worker's brief is the round's, at its base, under the published run's claim; the review's is the round's");
@@ -638,7 +638,7 @@ export async function selfCheck(): Promise<number> {
       ok(kept.record.gate?.pass === true && !kept.workerPrompts[0]?.includes("adds or edits"), "one that leaves it as the first run wrote it passes: the record is read on the branch's net change against main, and the round's brief carries its own record rule, not a first run's");
     });
 
-    await section("step 7: main read again after the suites; main unread, or main force-pushed off the round's, end the round, its label kept; no commit put on main", async () => {
+    await section("step 7: main read again before the suites and after them; main unread, or main force-pushed off the round's, end the round, its label kept; no commit put on main", async () => {
       const same = await scenario({ beforeMain: (call, w) => { if (call === 2) moveMain(w, { "n.txt": "more of main\n" }); } });
       ok(same.result.round?.pushable && note(same.record, "with the workflow files of the head to push") && same.mainNowCalls() === 0 && descends(same.w, same.w.startHead, same.result.round.pushable.head) && same.result.round.pushable.step7Merge === null && same.result.round.pushable.ciBase === same.w.main1, "main moved with the round's workflows: the round goes on, no merge at step 7, its head a fast-forward of the start head");
       let newer = "";
@@ -673,7 +673,7 @@ export async function selfCheck(): Promise<number> {
       } });
       const forcedPub = readRecord(forced.w.pubDir);
       const fx = forcedPub.rounds?.at(-1);
-      ok(forced.result.outcome === "env-failure" && forced.result.round?.pushable === null && forced.record.step === "gate" && forced.record.gate?.pass === true && note(forced.record, `which doesn't hold ${forced.w.main1.slice(0, 12)}, the main the round merged`) && fx?.step7End === true && fx.sessionStarted === true && fx.outcome === "env-failure" && readRounds(forcedPub).counted.length === 0 && forced.log.filter((x) => x.startsWith("suites")).join() === `suites at ${forced.w.main1}`, `main force-pushed off the round's main between the gate and step 7, its workflows unchanged: an environment end, its entry marked step7End, counted toward no cap, after the suites ran once (review pass 4; SMD-5327 PR 2c-2 reads main after them; ${forced.result.outcome}, ${readRounds(forcedPub).counted.length} counted)`);
+      ok(forced.result.outcome === "env-failure" && forced.result.round?.pushable === null && forced.record.step === "gate" && forced.record.gate?.pass === true && note(forced.record, `which doesn't hold ${forced.w.main1.slice(0, 12)}, the main the round merged`) && fx?.step7End === true && fx.sessionStarted === true && fx.outcome === "env-failure" && readRounds(forcedPub).counted.length === 0 && !forced.log.some((x) => x.startsWith("suites")), `main force-pushed off the round's main between the gate and step 7, its workflows unchanged: an environment end, its entry marked step7End, counted toward no cap, before any suites (review pass 4; SMD-5327 PR 2c-2 review pass 1 reads main before them; ${forced.result.outcome}, ${readRounds(forcedPub).counted.length} counted)`);
       const wa = world();
       let moved = "";
       const ancestryFails = await scenario({
@@ -716,18 +716,33 @@ export async function selfCheck(): Promise<number> {
       const branchAt = (w: World): string => git(["-C", w.bare, "rev-parse", refOf(BRANCH)]).stdout.trim();
       const wfOf = (w: World, c: string): string => git(["-C", w.bare, "rev-parse", `${c}:.github/workflows`]).stdout.trim();
       const counted = (w: World): number => readRounds(readRecord(w.pubDir)).counted.length;
+      /** The round's own record as it stands, read while the round runs. */
+      const ownNow = (w: World): RunRecord | undefined => readdirSync(runsDir(w.state)).filter((x) => x !== PUBLISHED).map((x) => readRecord(runDir(w.state, x))).at(0);
       let n1 = "";
-      const merged = await scenario({ beforeMain: (call, w) => { if (call === 2) n1 = wfChange(w, 1); } });
+      const wm = world();
+      let atMerge: unknown = "unread";
+      // Main changes a workflow during the worker session, so the first read after the gate finds it, before any suites.
+      const merged = await scenario({
+        w: wm,
+        beforeMain: (call, w) => { if (call === 2) n1 = wfChange(w, 1); },
+        // The step 7 merge's commit-tree: the record already names its main, with no merge yet (before the merge is made).
+        wrapSpawn: (g) => async (argv, env) => {
+          if (argv.includes("commit-tree") && argv.some((x) => x.includes("at step 7"))) atMerge = ownNow(wm)?.round?.step7;
+          return g(argv, env);
+        },
+      });
       const p = merged.result.round?.pushable;
-      // The gated head, which the first suites ran on and the note names.
-      const gatedHead = merged.suitesOn[0] ?? "";
+      // The gated head: the worker's commit, the bare branch's at the review.
+      const gatedHead = merged.reviewAt[0]?.worker ?? "";
       const own = merged.record;
       ok(merged.result.outcome === null && p !== null && p !== undefined && p.step7Merge !== null && p.step7Merge.main === n1 && p.step7Merge.commit === p.head && p.ciBase === n1 && p.base === own.round?.merged && JSON.stringify(parentsOf(merged.w, p.head)) === JSON.stringify([gatedHead, n1]), `a newer main that changed a workflow: merged into the gated head at step 7, the round pushable on the merge, its parents the gated head then that main, its ciBase that main, its base the round's (${merged.result.outcome}, ${own.notes.at(-1)?.slice(0, 120)})`);
       ok(gatedHead !== "" && note(own, `step 7 merged main ${n1} into the gated head ${gatedHead} as ${p?.head}`) && p !== null && p !== undefined && own.head === p.head && branchAt(merged.w) === p.head && JSON.stringify(own.round?.step7) === JSON.stringify([{ main: n1, merged: p.head }]) && own.gate?.pass === true && merged.entry?.step7End === undefined && merged.entry?.endedAt === undefined && fate(own) === "round pushable", "the record names the merge as its head and in `round.step7` with its main, the gate passed on it, the bare branch at it; its entry open, no step7End; its fate round pushable");
-      ok(p !== null && p !== undefined && merged.log.join() === `branchHead,fetchCommit,fetchMain1,suites at ${merged.w.main1},fetchMain2,suites at ${n1},fetchMain3` && JSON.stringify(merged.suitesOn) === JSON.stringify([gatedHead, p.head]), `the suites ran on the gated head at the round's main, then on the merge at the newer main, main read after each (${merged.log.join()})`);
+      ok(p !== null && p !== undefined && merged.log.join() === `branchHead,fetchCommit,fetchMain1,fetchMain2,suites at ${n1},fetchMain3` && JSON.stringify(merged.suitesOn) === JSON.stringify([p.head]), `main read once the gate passed, before any suites: the suites ran once, on the merge at the newer main, main read again after them (review pass 1, "Read before and after"; ${merged.log.join()})`);
+      ok(JSON.stringify(atMerge) === JSON.stringify([{ main: n1, merged: null }]), `the newer main is written into the round's record before step 7's merge is made, with no merge yet (${JSON.stringify(atMerge)})`);
       ok(note(own, `main on GitHub is still ${n1.slice(0, 12)}, the main step 7 merged`), "the last read finds main still the one step 7 merged, which carries the round on");
       ok(p !== null && p !== undefined && wfOf(merged.w, p.head) === wfOf(merged.w, n1) && descends(merged.w, merged.w.startHead, p.head) && newerMainIn(git, merged.w.bare, p.head, n1) === null, "the merge holds the newer main's workflows, is a fast-forward of the head the round started from, and its history sits on that main as the gate reads it (newerMainIn)");
-      ok(p !== null && p !== undefined && p.diffStat.includes("f.txt") && !p.diffStat.includes("main-1.txt") && !p.diffStat.includes(".github"), `the PR comment's diff stat is the worker's change over the base, none of main's files (${p?.diffStat.trim().split("\n").join(" | ")})`);
+      const statOf = (from: string, to: string) => git(["-C", merged.w.bare, "diff", "--stat=200", "--no-renames", "--no-ext-diff", "--no-textconv", from, to]).stdout;
+      ok(p !== null && p !== undefined && p.diffStat !== "" && p.diffStat === statOf(own.round?.merged ?? "", gatedHead) && p.diffStat.includes("f.txt") && !p.diffStat.includes("main-1.txt") && !p.diffStat.includes(".github"), `the PR comment's diff stat is git's of the round's base to the gated head, the worker's change alone, none of main's files (${p?.diffStat.trim().split("\n").join(" | ")})`);
       const msg = git(["-C", merged.w.bare, "cat-file", "commit", p?.head ?? ""]).stdout;
       ok(msg.slice(msg.indexOf("\n\n") + 2) === mergeMessage(gatedHead, n1, "SMD-9", 1, "step7") && msg.includes(`at step 7 (SMD-9)`), "the merge's message is step 7's own wording, byte for byte");
       // The sweep keeps the merge and its main: the branch's ref names it (live-run.ts BARE_REFS_KEPT).
@@ -783,11 +798,84 @@ export async function selfCheck(): Promise<number> {
       const mains: string[] = [];
       const again = await scenario({ beforeMain: (call, w) => { if (call === 2 || call === 3) mains.push(wfChange(w, call)); } });
       const ap = again.result.round?.pushable;
-      const gatedAgain = again.suitesOn[0] ?? "";
-      ok(again.result.outcome === null && ap !== null && ap !== undefined && ap.step7Merge?.main === mains[1] && ap.ciBase === mains[1] && JSON.stringify(parentsOf(again.w, ap.head)) === JSON.stringify([gatedAgain, mains[1]]) && JSON.stringify(again.record.round?.step7?.map((x) => x.main)) === JSON.stringify(mains) && again.record.round?.step7?.every((x) => x.merged !== null) && again.log.filter((x) => x.startsWith("suites")).join() === [again.w.main1, ...mains].map((m) => `suites at ${m}`).join() && again.log.at(-1) === "fetchMain4", `main changing its workflows again after step 7's merge: merged again into the gated head, pushable on the newest main, the suites run at each, main read last (${again.log.join()})`);
-      // A change past STEP7_MERGES merges: an environment end marked step7End, counted toward no cap.
-      const restless = await scenario({ beforeMain: (call, w) => { if (call >= 2) wfChange(w, call); } });
+      const gatedAgain = again.reviewAt[0]?.worker ?? "";
+      ok(again.result.outcome === null && ap !== null && ap !== undefined && ap.step7Merge?.main === mains[1] && ap.ciBase === mains[1] && JSON.stringify(parentsOf(again.w, ap.head)) === JSON.stringify([gatedAgain, mains[1]]) && JSON.stringify(again.record.round?.step7?.map((x) => x.main)) === JSON.stringify(mains) && again.record.round?.step7?.every((x) => x.merged !== null) && again.log.filter((x) => x.startsWith("suites")).join() === mains.map((m) => `suites at ${m}`).join() && again.log.at(-1) === "fetchMain4", `main changing its workflows again after step 7's merge: merged again into the gated head, pushable on the newest main, the suites run on each merge, main read last (${again.log.join()})`);
+      // A change past STEP7_MERGES merges: an environment end marked step7End, counted toward no cap. Main stops changing
+      // after the read that passes the bound, so a round with no bound ends pushable rather than looping (review pass 1).
+      const restless = await scenario({ beforeMain: (call, w) => { if (call >= 2 && call <= STEP7_MERGES + 2) wfChange(w, call); } });
       ok(restless.result.outcome === "env-failure" && restless.record.step === "gate" && restless.entry?.step7End === true && counted(restless.w) === 0 && note(restless.record, "main kept changing its workflows") && restless.record.round?.step7?.length === STEP7_MERGES && restless.log.filter((x) => x.startsWith("fetchMain")).length === STEP7_MERGES + 2 && fate(restless.record) === "round environment end", `main changing its workflows a ${STEP7_MERGES + 1}th time: an environment end, its entry marked step7End, counted toward no cap, after ${STEP7_MERGES} merges (${restless.result.outcome}, ${restless.record.notes.at(-1)?.slice(0, 120)})`);
+
+      // The second gate failing on the loop's second pass: the branch and the record's head back at the first merge, the
+      // commit it was at, never the gated head (review pass 1, reviewer B's probe D).
+      const twoMains: string[] = [];
+      const secondGate = await scenario({ beforeMain: (call, w) => { if (call === 2 || call === 3) twoMains.push(wfChange(w, call)); }, commitlint: (m) => (twoMains[1] !== undefined && m.includes(`main ${twoMains[1].slice(0, 9)}`) ? { ok: false, problems: ["refused"] } : { ok: true, problems: [] }) });
+      const gM1 = secondGate.record.round?.step7?.[0]?.merged ?? "";
+      const gM2 = secondGate.record.round?.step7?.[1]?.merged ?? "";
+      ok(secondGate.result.outcome === "work-failure" && gM1 !== "" && gM2 !== "" && secondGate.record.head === gM1 && branchAt(secondGate.w) === gM1 && secondGate.record.gate?.pass === false && note(secondGate.record, `step 7's merge ${gM2.slice(0, 12)} of main ${twoMains[1]?.slice(0, 12)} failed the gate: commit messages pass commitlint; the round ends short, ${refOf(BRANCH)} back at ${gM1.slice(0, 12)}`) && fate(secondGate.record) === "round ended short" && counted(secondGate.w) === 1, `the second step 7 merge failing its gate: a work failure, the branch and the record's head back at the first merge, the commit before it (${secondGate.result.outcome}, ${secondGate.record.notes.at(-1)?.slice(0, 160)})`);
+
+      // Main force-pushed off the main step 7 merged, still holding the round's (review pass 1, the maintainer's call
+      // "Start again from the gated head"): a newer main like any other, merged into the gated head where its workflows
+      // differ from the gated head's; the head pushed holds no main GitHub's doesn't (reviewer B's probe A).
+      const forceMain = (w: World, onto: string, files: Record<string, string> | null): string => {
+        const work = join(fixture, `w${seq++}-forced`);
+        sh(["clone", "-q", w.gh, work]);
+        sh(["-C", work, "switch", "-q", "--detach", onto]);
+        if (files) {
+          write(work, files);
+          sh(["-C", work, "add", "-A"]);
+          sh(["-C", work, "commit", "-q", "-m", "main rewritten"]);
+        }
+        sh(["-C", work, "push", "-q", "-f", "origin", "HEAD:refs/heads/main"]);
+        const at = sh(["-C", work, "rev-parse", "HEAD"]);
+        rmSync(work, { recursive: true, force: true });
+        return at;
+      };
+      const wa = world();
+      let fN1 = "";
+      let fN2 = "";
+      const offN1 = await scenario({ w: wa, beforeMain: (call, w) => { if (call === 2) fN1 = wfChange(w, 1); if (call === 3) fN2 = forceMain(w, w.main1, { [WORKFLOW]: `${INSTALL_SEED[WORKFLOW]}# changed 1\n`, "other.txt": "main as rewritten\n" }); } });
+      const ofp = offN1.result.round?.pushable;
+      const offGated = offN1.reviewAt[0]?.worker ?? "";
+      ok(offN1.result.outcome === null && ofp !== null && ofp !== undefined && JSON.stringify(parentsOf(wa, ofp.head)) === JSON.stringify([offGated, fN2]) && ofp.ciBase === fN2 && ofp.step7Merge?.main === fN2 && !descends(wa, fN1, ofp.head) && offN1.record.round?.step7?.length === 2 && note(offN1.record, `which doesn't hold ${fN1.slice(0, 12)}, the main step 7 merged, so step 7 starts again from the gated head`) && offN1.log.filter((x) => x.startsWith("suites")).join() === `suites at ${fN1},suites at ${fN2}` && offN1.log.at(-1) === "fetchMain4", `main force-pushed off step 7's merged main, its workflows that main's: step 7 starts again from the gated head and merges the new main into it, the head pushed holding no main GitHub's lost (${offN1.result.outcome}, ${offN1.log.join()})`);
+      // The next round over that push: its base and its gate read it as the runner's history (reviewer B's A-next).
+      if (ofp) {
+        sh(["-C", wa.bare, "push", "-q", wa.gh, `${ofp.head}:refs/heads/${BRANCH}`]);
+        updateRecord(wa.pubDir, (r) => {
+          const x = r.rounds?.at(-1);
+          if (x) Object.assign(x, { pushedHead: ofp.head, pushed: "yes", endedAt: "2026-12-22T12:00:00.000Z", ended: "pushed" });
+        });
+      }
+      const offNext = await scenario({ w: wa, startHead: ofp?.head, worker: commits({ "f.txt": "the thing changed again\n" }) });
+      ok(ofp !== null && ofp !== undefined && offNext.result.outcome === null && offNext.record.round?.n === 2 && offNext.record.round.main === fN2 && offNext.record.round.merged === null && offNext.record.base === ofp.head && offNext.record.gate?.pass === true, `the next round over that push: its base the pushed merge (the new main already in it), its gate passes (${offNext.result.outcome}, ${offNext.record.notes.at(-1)?.slice(0, 140)})`);
+      // The same with the new main's workflows other than the first's: merged into the gated head alike (probe A2).
+      let gN2 = "";
+      const offOther = await scenario({ beforeMain: (call, w) => { if (call === 2) wfChange(w, 1); if (call === 3) gN2 = forceMain(w, w.main1, { [WORKFLOW]: `${INSTALL_SEED[WORKFLOW]}# changed 9\n` }); } });
+      const oop = offOther.result.round?.pushable;
+      ok(offOther.result.outcome === null && oop !== null && oop !== undefined && JSON.stringify(parentsOf(offOther.w, oop.head)) === JSON.stringify([offOther.reviewAt[0]?.worker, gN2]) && oop.ciBase === gN2 && descends(offOther.w, offOther.w.startHead, oop.head), `main force-pushed off step 7's merged main with other workflows: merged into the gated head alike (${offOther.result.outcome})`);
+
+      // Main reset back to the round's own main after step 7's merge: the gated head pushed itself, its suites run on it,
+      // the bare branch and the record's head and gate back at it (reviewer B's probe C), counting no merge.
+      const reset = await scenario({ beforeMain: (call, w) => { if (call === 2) wfChange(w, 1); if (call === 3) forceMain(w, w.main1, null); } });
+      const rp = reset.result.round?.pushable;
+      const resetGated = reset.reviewAt[0]?.worker ?? "";
+      const resetM1 = reset.record.round?.step7?.[0]?.merged ?? "";
+      ok(reset.result.outcome === null && rp !== null && rp !== undefined && resetGated !== "" && rp.head === resetGated && rp.step7Merge === null && rp.ciBase === reset.w.main1 && branchAt(reset.w) === resetGated && reset.record.head === resetGated && reset.record.gate?.pass === true && JSON.stringify(reset.record.gate.failed) === "[]" && resetM1 !== "" && note(reset.record, `step 7 starts again from the gated head ${resetGated}, its merge ${resetM1} no longer to push`) && reset.log.filter((x) => x.startsWith("suites")).at(-1) === `suites at ${reset.w.main1}` && reset.suitesOn.at(-1) === resetGated && reset.log.at(-1) === "fetchMain4" && rp.diffStat === git(["-C", reset.w.bare, "diff", "--stat=200", "--no-renames", "--no-ext-diff", "--no-textconv", reset.record.round?.merged ?? "", resetGated]).stdout, `main reset back to the round's main after step 7's merge: the gated head pushable itself, no step 7 merge, its ciBase the round's main, the branch and the record back at it, the suites run on it last (${reset.result.outcome}, ${reset.log.join()})`);
+      // Going back counts no merge: one merge before it and STEP7_MERGES - 1 after it before the bound ends the round.
+      const backThenRestless = await scenario({ beforeMain: (call, w) => { if (call === 2) wfChange(w, 1); if (call === 3) forceMain(w, w.main1, null); if (call >= 4 && call <= STEP7_MERGES + 3) wfChange(w, call); } });
+      ok(backThenRestless.result.outcome === "env-failure" && backThenRestless.entry?.step7End === true && note(backThenRestless.record, "main kept changing its workflows") && backThenRestless.record.round?.step7?.length === STEP7_MERGES && backThenRestless.log.filter((x) => x.startsWith("fetchMain")).length === STEP7_MERGES + 3, `going back to the gated head counts no merge: ${STEP7_MERGES} merges in all, one before it, before the bound ends the round (${backThenRestless.log.filter((x) => x.startsWith("fetchMain")).length} reads of main, ${backThenRestless.record.round?.step7?.length} merges)`);
+      // A commit and main the suites ran on are not run again: back at the gated head, its suites are the ones it had.
+      const reused = await scenario({ beforeMain: (call, w) => { if (call === 3) wfChange(w, 1); if (call === 4) forceMain(w, w.main1, null); } });
+      const ru = reused.result.round?.pushable;
+      ok(reused.result.outcome === null && ru !== null && ru !== undefined && ru.head === reused.reviewAt[0]?.worker && reused.log.filter((x) => x.startsWith("suites")).length === 2 && reused.suitesOn.filter((h) => h === ru.head).length === 1 && reused.log.at(-1) === "fetchMain5", `the gated head's suites, run before a merge it went back from, are not run again (${reused.log.join()})`);
+      // The move back refused (the branch moved meanwhile): an environment end, counted.
+      const isMerge = (w: World, c: string): boolean => parentsOf(w, c).length === 2;
+      const wb = world();
+      const backRefused = await scenario({
+        w: wb,
+        beforeMain: (call, w) => { if (call === 2) wfChange(w, 1); if (call === 3) forceMain(w, w.main1, null); },
+        gitWrap: (g) => (args, opts) => (args.includes("update-ref") && args.length >= 6 && /^[0-9a-f]{40}$/.test(args.at(-1) ?? "") && isMerge(wb, args.at(-1) ?? "") && !isMerge(wb, args.at(-2) ?? "") ? { code: 1, stdout: "", stderr: "fatal: cannot lock ref: is at another commit", overflow: false, stdoutBytes: 0, boundBytes: opts?.maxBytes } : g(args, opts)),
+      });
+      ok(backRefused.result.outcome === "env-failure" && note(backRefused.record, "couldn't be moved back from step 7's merge") && backRefused.entry?.step7End === undefined && counted(backRefused.w) === 1 && backRefused.result.round?.pushable === null, `the bare branch's move back to the gated head refused: an environment end, counted (${backRefused.record.notes.at(-1)?.slice(0, 140)})`);
 
       // Round 2 over a pushed step 7 merge: its base and its gate read the merge as the runner's history.
       const w = world();

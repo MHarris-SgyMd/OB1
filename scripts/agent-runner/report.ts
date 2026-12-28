@@ -44,6 +44,7 @@ import { central } from "./gates.ts";
 import { PUSH_BRANCH, botLogin, prReads, type PrReads } from "./github.ts";
 import { RUN_LIMITS, parseOptions } from "./limits.ts";
 import { USAGE_NOTE, findingsTextOf, readReading, sameSaid, shownReading, usageOf, type Reading, type ShownReading } from "./reading.ts";
+import { STEP7_MERGES } from "./round-run.ts";
 import { DEFAULT_STATE, SESSION_UNENDED, STEPS, clonePath, isRound, lastPushedHead, listRuns, readRecord, readRounds, reportFile, reviewCheckout, runDir, suitesCheckout, suitesInstallCheckout, updateRecord, writeJsonWhole, type ReviewCounts, type RunRecord } from "./record.ts";
 
 // ── What a report is read from ──────────────────────────────────────────────────────────────────────────────────────
@@ -404,11 +405,13 @@ function fateOf(r: RunRecord, pr: PrReport | null): Fate {
 }
 
 /**
- * The longest a run's own work lasts, in minutes: its phases' time limits together (limits.ts RUN_LIMITS) and 20
- * minutes over for the gate, the cleanup and a publish. An `endedAt` further from the start than this was written by
- * step 0, settling the record later; and a run with no outcome that started longer ago than this is not at work.
+ * The longest a run's own work lasts, in minutes: its phases' time limits together (limits.ts RUN_LIMITS), the suites
+ * counted as often as a rework round's step 7 may run them (once, and once more for each of its STEP7_MERGES merges:
+ * round-run.ts, run.ts `run`; SMD-5327 PR 2c-2 review pass 1), and 20 minutes over for the gate, the cleanup and a
+ * publish. An `endedAt` further from the start than this was written by step 0, settling the record later; and a run
+ * with no outcome that started longer ago than this is not at work.
  */
-export const RUN_MAX_MIN = (RUN_LIMITS.prepareMs + RUN_LIMITS.workerMs + RUN_LIMITS.reviewMs + RUN_LIMITS.resumeMs + RUN_LIMITS.suitesMs) / 60_000 + 20;
+export const RUN_MAX_MIN = (RUN_LIMITS.prepareMs + RUN_LIMITS.workerMs + RUN_LIMITS.reviewMs + RUN_LIMITS.resumeMs + RUN_LIMITS.suitesMs * (STEP7_MERGES + 1)) / 60_000 + 20;
 
 /** Whether a run with no outcome and no PR, short of its publish, may still be at work: it started less than RUN_MAX_MIN ago. One whose record gives no start is not. */
 const atWork = (r: RunRecord, now: Date): boolean => r.outcome === null && typeof r.pr !== "number" && r.step !== "publish" && now.getTime() - timeOf(r.startedAt) < RUN_MAX_MIN * 60_000;
