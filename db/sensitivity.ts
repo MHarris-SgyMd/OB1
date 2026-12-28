@@ -235,8 +235,8 @@ export const URL_BLIND: ReadonlySet<string> = new Set(["64-hex token (a raw key,
  * The hook's search within JSC's budget, and the window it reads when a search of the whole text finds nothing
  * (`recipes/session-capture-hook/lib/secrets.mjs`, SMD-4714), copied as SECRET_SHAPES is; `db/test-live.ts` [51] holds
  * the two equal. JSC gives up on a search after a budget of backtracking steps and reports no match, with no error: a
- * key after about 1.3 MB of `api_key=a.b.c.d.e.f.g.h` lines was read as standard. Every rule here, the brain's own
- * included, is searched so.
+ * key after about 1.3 MB of `api_key=a.b.c.d.e.f.g.h` lines was read as standard on Bun 1.4.3 (1.5.0 missed none after
+ * 48 MB, SMD-5689). Every rule here, the brain's own included, is searched so.
  */
 export const SEARCH_WINDOW = 64 * 1024, SEARCH_LEAD = 4 * 1024, SEARCH_TAIL = 16 * 1024;
 /** The first match of `g` at or after `from`, within JSC's budget: the hook's searchFrom, whose comment says what a window cannot find. */
