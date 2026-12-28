@@ -202,9 +202,9 @@ export const FORWARDER_HEADER = "x-brain-forwarder";
 /**
  * A run's id, as n8n presents it beside its plugin's `run` key (docs/brain-coordinator.md, "Identity"), and the
  * route of the fetch of a run's input (its decisions' row 15). Both are read and served here (SMD-5501): the header
- * by caller()'s runCaller, the route below. Both are inside the stack only (row 16), so every public route to the REST core
- * deletes the header, and none reaches the path: the /api overlay and the edge leave it out, and the /hooks overlay
- * keeps its own prefix (SMD-5497). Checks 28, 28c and 36 read both names from this file and hold the tables to them,
+ * by caller()'s runCaller, the route below. Both are inside the stack only (row 16), so every public route to the
+ * REST core deletes the header, and none reaches the path: the /api overlay and the edge leave it out, and the /hooks
+ * overlay keeps its own prefix (SMD-5497). Checks 28, 28c and 36 read both names from this file and hold the tables to them,
  * so renaming the header or moving the route moves the tables too.
  */
 export const RUN_HEADER = "x-brain-run";
@@ -571,8 +571,9 @@ export function createRestApp(deps: RestDeps): Hono<RestEnv> {
    * operations, a job's stream) refuses it, CALL_NOT_DECLARED, reading nothing,
    * since no declaration lists one. Routes that read no caller (/health,
    * /openapi.json, a webhook, the standing route) read no run's id either, and
-   * answer as they do anywhere (review pass 2). A `run` key with no run's id is no caller here, as
-   * a wrong key is (401): it is read beside a run's id and at the fetch alone.
+   * answer as they do anywhere (review pass 2). A `run` key with no run's id
+   * is no caller here, as a wrong key is (401): it is read beside a run's id
+   * and at the fetch alone.
    */
   async function caller(c: Context, opts: { run?: boolean } = {}): Promise<Principal | Response> {
     const keys = deps.keys();
@@ -657,9 +658,9 @@ export function createRestApp(deps: RestDeps): Hono<RestEnv> {
   /**
    * A run's pair resolved to the run's caller (SMD-5501; docs/brain-coordinator.md, "Identity"), or the answer that
    * refuses it, each with its own code: the run id alone (RUN_ID_ALONE; the `run` key alone is no run call, which the
-   * run listener refuses, RUN_CALLS_ONLY, and the main listener reads as no caller), an id
-   * that names no open run (NO_SUCH_RUN, a value of another shape among them), and core/runs.ts's runRefusalOf's
-   * others, read fresh from the store; then a declaration its plugin no longer has (RUN_DECLARATION_GONE). The `run`
+   * run listener refuses, RUN_CALLS_ONLY, and the main listener reads as no caller), an id that names no open run
+   * (NO_SUCH_RUN, a value of another shape among them), and core/runs.ts's runRefusalOf's others, read fresh from the
+   * store; then a declaration its plugin no longer has (RUN_DECLARATION_GONE). The `run`
    * key itself is the registry's to stand by, as any key is. A forwarder's slot is refused beside it: a run's call is
    * made inside the stack by n8n, never forwarded. The route reads the run again with its row held, so this read
    * decides only who the caller is and what its bound is.

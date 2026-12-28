@@ -12,7 +12,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { Principal } from "../auth.ts";
 import { isClientScope } from "../auth.ts";
-import type { RunOpened, RunScope, RunStanding, ThoughtStore } from "../store.ts";
+import type { RunOpened, RunStanding, ThoughtStore } from "../store.ts";
 import { boundOf, type Bound, type Declaration } from "./bound.ts";
 import type { LoadedPlugin } from "./plugins.ts";
 
@@ -23,7 +23,7 @@ export const RUN_SECRET_RE = /^[0-9a-f]{32}$/;
  * What `x-brain-run` carries (the maintainer's choice of 2026-12-24): the run's id and, after a dot, the execution
  * the fetch answered, the run's count of handles at that fetch. A call whose execution is not the run's current
  * count is refused, so once a retry's new handle is made no call of an earlier execution begins (row 16). A call of
- * it already begun goes on: a new handle writes the input's row alone, which takes no lock a held call holds. Whether
+ * an earlier execution already begun goes on: a new handle writes the input's row alone, which takes no lock a held call holds. Whether
  * making one waits for those is SMD-5501's PR 2's (review pass 1).
  */
 export const RUN_HEADER_RE = /^([0-9a-f]{32})\.([1-9][0-9]{0,8})$/;
@@ -39,6 +39,9 @@ export const runDigestOf = (runId: string): string => createHash("sha256").updat
 
 /** `x-brain-run`'s value as the fetch answers it: the run's id and its execution. */
 export const runHeaderValue = (runId: string, execution: number): string => `${runId}.${execution}`;
+
+/** What a run method throws on a store that has no runs: they need the SQL store. */
+export const noRunStore = (store: ThoughtStore): Error => new Error(`a run needs the SQL store; this brain runs the ${store.kind} store`);
 
 /** `x-brain-run`'s value read: the run's id and its execution, or null for anything else. */
 export function parseRunHeader(value: string): { runId: string; execution: number } | null {
@@ -154,9 +157,8 @@ export type OpenedRun = { runId: string; handle: string } & RunOpened;
  * principal.
  */
 export async function openRun(store: ThoughtStore, o: RunOpening): Promise<OpenedRun> {
-  if (!store.openRun) throw new Error(`a run needs the SQL store; this brain runs the ${store.kind} store`);
+  if (!store.openRun) throw noRunStore(store);
   if (!isClientScope(o.caller.scope)) throw new Error(`a run's caller holds a caller's scope, not ${o.caller.scope}`);
-  // A run's own pair opens no root run in its caller's name: a run opened from inside a run is a child (SMD-5506).
   if (o.caller.run !== undefined) throw new Error("a run's pair opens no run of its own: a child run is SMD-5506's");
   const declared = declarationOf(o.plugins, o.plugin, o.declarationKind, o.declaration);
   if (!declared) throw new Error(`no enabled plugin declares ${o.plugin}'s ${o.declarationKind} ${o.declaration}`);
@@ -173,7 +175,7 @@ export async function openRun(store: ThoughtStore, o: RunOpening): Promise<Opene
     handle,
     caller: {
       name: o.caller.name,
-      scope: o.caller.scope as RunScope,
+      scope: o.caller.scope,
       keyHash: keyed ? o.caller.keyHash : null,
       agentId: o.caller.agentId ?? null,
       actName: o.caller.act?.name ?? null,

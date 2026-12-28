@@ -188,7 +188,7 @@ console.log("\n[5] The authorization ladder: a wrong key 401, a revoked one 401,
   // A forwarder key (SMD-2284) is no caller's: alone in a caller's slot it is
   // refused, whatever it asks for, and the operation never runs. So are the run
   // path's two keys: the coordinator's, which nothing reads yet (SMD-5499), and a
-  // run key, read beside a run's id alone, on the run listener (SMD-5501, SMD-5670).
+  // run key, read only beside a run's id, on the run listener (SMD-5501, SMD-5670).
   calls.length = 0;
   for (const [what, key] of [["a forwarder key", "fwd-raw"], ["a run key", "run-raw"], ["a coordinate key", "coord-raw"]] as const) {
     for (const [path, init] of [["/v1/stats", {}], ["/v1/whoami", {}], ["/v1/thoughts", { method: "POST", body: JSON.stringify({ content: "x" }) }]] as const) {
@@ -2208,8 +2208,8 @@ console.log("\n[17] Run calls are n8n's alone (SMD-5670): the run listener serve
   assert(/SIGTERM: no longer accepting/.test(out) && !/error/i.test(out.split("\n").filter((l) => !l.startsWith('{"ts"')).join("\n")), `the stop stops both listeners and exits, saying nothing amiss (${out.slice(-400)})`);
 
   // The stop waits on the run listener's calls too: the fetch of a run's input (SMD-5501), through the run door, its
-  // body sent over 5 s so the route is still reading it, is counted in flight when the stop begins (SMD-2250). (Before
-  // SMD-5501 a search carrying a run's id was let through; now its pair is resolved first, and refused at once.)
+  // body sent over 5 s so the route is still reading it, is counted in flight when the stop begins (SMD-2250). A search
+  // carrying a run's id would not stay in flight: its pair is resolved first, and refused at once.
   {
     const stub = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => Response.json({ data: [{ embedding: [0] }] }) });
     const held = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response() });
@@ -2301,6 +2301,8 @@ console.log("\n[18] A run's pair over a stub core (SMD-5501 review pass 1), thro
   });
   // Through the run listener's door (SMD-5670), as api.ts's run server hands it: the main listener refuses a run call.
   const pairHit = async (path: string, init: RequestInit = {}) => json(await runApp.fetch(new Request(`http://api${path}`, { ...init, headers: { "x-brain-key": "run-raw", "x-brain-run": `${RUN}.1`, ...(init.body ? { "content-type": "application/json" } : {}) } }), { door: "run" }));
+  /** The run as both reads see it: the first, and the one under the hold. */
+  const bothReads = (s: Standing) => { standing = s; heldStanding = s; };
   const reset = () => { standing = base; heldStanding = base; heldThrowsAfterCall = false; heldThrowsBefore = false; opScope = "read"; runCalls.length = 0; runAnswer = async () => ok({ thoughts: [] }); };
 
   reset();
@@ -2318,8 +2320,7 @@ console.log("\n[18] A run's pair over a stub core (SMD-5501 review pass 1), thro
 
   // A capture-bound run: its refusal is its caller's own key's, never the forwarder's whole one, and its plugin rides with the call.
   reset();
-  standing = { ...base, bound: "capture", callerScope: "capture" };
-  heldStanding = standing;
+  bothReads({ ...base, bound: "capture", callerScope: "capture" });
   opScope = "capture";
   runAnswer = async () => ({ ok: false, refusal: { code: "REFUSED_SOURCE_RESERVED", retryable: false, source: "x" } });
   r = await pairHit("/v1/thoughts", { method: "POST", body: JSON.stringify({ content: "x" }) });
@@ -2339,34 +2340,29 @@ console.log("\n[18] A run's pair over a stub core (SMD-5501 review pass 1), thro
   // The caller's listing, read at each call: taken out, or narrowed below the run's bound, ends its runs.
   for (const [label, s] of [["a caller whose key is no longer listed", { ...base, callerKeyHash: hashKey("gone-raw") }], ["a caller whose listed key no longer covers the run's bound", { ...base, callerName: "r", callerKeyHash: hashKey("read-raw"), bound: "write" as const }]] as const) {
     reset();
-    standing = s;
-    heldStanding = s;
+    bothReads(s);
     if (s.bound === "write") opScope = "write";
     r = await pairHit("/v1/thoughts?limit=1");
     assert(r.status === 401 && r.body.code === "RUN_CALLER_REVOKED" && runCalls.length === 0, `${label}: RUN_CALLER_REVOKED (${r.status} ${r.body.code})`);
   }
   // The old single key is a write caller the key list stands by, as authenticate reads it (review pass 2).
   reset();
-  standing = { ...base, callerName: "MCP_ACCESS_KEY", callerKeyHash: hashKey("legacy-raw") };
-  heldStanding = standing;
+  bothReads({ ...base, callerName: "MCP_ACCESS_KEY", callerKeyHash: hashKey("legacy-raw") });
   r = await pairHit("/v1/thoughts?limit=1");
   assert(r.status === 200, `a run whose caller is the old single key acts (${r.status} ${r.body.code})`);
   reset();
-  standing = { ...base, callerName: "oauth:sub+client", callerKeyHash: "b".repeat(64) };
-  heldStanding = standing;
+  bothReads({ ...base, callerName: "oauth:sub+client", callerKeyHash: "b".repeat(64) });
   r = await pairHit("/v1/thoughts?limit=1");
   assert(r.status === 200, `a token caller is the registry's to end, not the key list's (${r.status} ${r.body.code})`);
 
   // The bound read now: a declaration narrowed since narrows the run; one widened past it ends its calls.
   reset();
-  standing = { ...base, bound: "write" };
-  heldStanding = standing;
+  bothReads({ ...base, bound: "write" });
   opScope = "read";
   r = await pairHit("/v1/thoughts?limit=1");
   assert(r.status === 200 && runCalls[0]?.principal.scope === "read", `a run opened write whose declaration is read now acts read (${r.status} ${runCalls[0]?.principal.scope})`);
   reset();
-  standing = { ...base, bound: "read" };
-  heldStanding = standing;
+  bothReads({ ...base, bound: "read" });
   opScope = "write";
   r = await pairHit("/v1/thoughts?limit=1");
   assert(r.status === 403 && r.body.code === "RUN_DECLARATION_GONE" && runCalls.length === 0, `a declaration widened past the run's bound ends its calls: RUN_DECLARATION_GONE (${r.status} ${r.body.code})`);
@@ -2384,8 +2380,7 @@ console.log("\n[18] A run's pair over a stub core (SMD-5501 review pass 1), thro
   r = await pairHit("/v1/thoughts?limit=1");
   assert(r.status === 500 && r.body.code === "FAILED" && runCalls.length === 1, `a read that throws inside the hold is answered FAILED, as for a key (${r.status} ${JSON.stringify(r.body)})`);
   reset();
-  standing = { ...base, bound: "capture", callerScope: "capture" };
-  heldStanding = standing;
+  bothReads({ ...base, bound: "capture", callerScope: "capture" });
   opScope = "capture";
   runAnswer = async () => { throw new Error("the provider did not answer"); };
   r = await pairHit("/v1/thoughts", { method: "POST", body: JSON.stringify({ content: "x" }) });
@@ -2394,8 +2389,7 @@ console.log("\n[18] A run's pair over a stub core (SMD-5501 review pass 1), thro
   // The run listener serves a run's id only where a caller is read (review pass 2): a route that reads none would
   // ignore it and answer as it does anywhere, so the run door refuses those.
   for (const [path, init] of [["/health", { headers: { "x-brain-key": "read-raw" } }], ["/openapi.json", {}], ["/hooks/example/capture", { method: "POST" }], ["/v1/callers/standing", { method: "POST" }]] as [string, RequestInit][]) {
-    const got = json(await runApp.fetch(new Request(`http://api${path}`, { ...init, headers: { ...(init.headers as Record<string, string> | undefined), "x-brain-run": `${RUN}.1` } }), { door: "run" }));
-    const g = await got;
+    const g = await json(await runApp.fetch(new Request(`http://api${path}`, { ...init, headers: { ...(init.headers as Record<string, string> | undefined), "x-brain-run": `${RUN}.1` } }), { door: "run" }));
     assert(g.status === 404 && g.body.code === "RUN_CALLS_ONLY", `the run listener refuses a run's id at ${path}, a route that reads no caller (${g.status} ${JSON.stringify(g.body)})`);
   }
 

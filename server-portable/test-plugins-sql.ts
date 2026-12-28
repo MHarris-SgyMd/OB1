@@ -195,7 +195,8 @@ const realFetch = globalThis.fetch;
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = String(input instanceof Request ? input.url : input);
   if (url.startsWith(STUB_BASE)) {
-    // [7b]'s lost hold (SMD-5501 review pass 1): a capture marked so waits, so its hold can be ended while it runs.
+    // [7b]'s lost hold (SMD-5501 review pass 1): a capture whose content holds [slow-5501] waits 3 s at the provider,
+    // so its hold can be ended while it runs.
     if (String(init?.body ?? "").includes("[slow-5501]")) await Bun.sleep(3_000);
     if (url.endsWith("/embeddings")) {
       const v = new Array(EMBEDDING_DIM).fill(0);
@@ -220,8 +221,8 @@ process.env.OB1_HOOK_SECRETS = `example=${HOOK_SECRET}`;
 const KEYS = { writer: "writer-raw", reader: "reader-raw", hook: "hook-raw", runCaller: "run-caller-raw", runExample: "run-example-raw", runOther: "run-other-raw", runBare: "run-bare-raw", runGone: "run-gone-raw" } as const;
 process.env.MCP_ACCESS_KEYS = [
   `writer:write:${hashKey(KEYS.writer)}`, `reader:read:${hashKey(KEYS.reader)}`, `hook:capture:${hashKey(KEYS.hook)}`,
-  // [7b]'s runs (SMD-5501): a caller whose key is revoked mid-run, and four `run` keys, whose agents the section has
-  // name the example, another plugin and none, and one the registry holds revoked.
+  // [7b]'s runs (SMD-5501): a caller whose key is revoked mid-run, and four `run` keys: one for the example, one for
+  // another plugin, one for none ([7b] sets their agents' plugins), and one the registry holds revoked.
   `run-caller:write:${hashKey(KEYS.runCaller)}`,
   `run-example:run:${hashKey(KEYS.runExample)}`, `run-other:run:${hashKey(KEYS.runOther)}`, `run-bare:run:${hashKey(KEYS.runBare)}`, `run-gone:run:${hashKey(KEYS.runGone)}`,
 ].join(",");
@@ -614,7 +615,7 @@ console.log("\n[7] The plugin's handle: its own table, named bare; a core table 
 console.log("\n[7b] Runs (SMD-5501): a run opened as its caller, its input fetched once per handle by its plugin's `run` key, and the pair acting as the caller within the run's bound; each refusal its own code, a call held against the close, and an audit row naming the caller, the key and the run");
 {
   const { SqlStore } = await import("./store-sql.ts");
-  const { openRun, runDigestOf } = await import("./core/runs.ts");
+  const { openRun, runDigestOf, mintRunSecret } = await import("./core/runs.ts");
   const { hookPrincipal } = await import("./core/plugins.ts");
   const { plugins: enabledPlugins } = await import("./root.ts");
   const store = new SqlStore(URL_, { max: 2 });
@@ -633,8 +634,9 @@ console.log("\n[7b] Runs (SMD-5501): a run opened as its caller, its input fetch
     const fetchInput = (key: string | null, handle: unknown) => call("POST", "/v1/run-input", { handle }, pairOf(key));
     const said = (a: Answer) => `${a.status} ${JSON.stringify(a.body).slice(0, 160)}`;
 
-    // A `run` key's agent is made at its first use, and the plugin it serves is its agent's metadata (the maintainer's
-    // choice of 2026-12-24); provisioning sets it (SMD-5675), so here the section does. run-bare's names none.
+    // A key's agent is made at its first use, so each key below is used once first. The plugin a `run` key serves is
+    // its agent's metadata (the maintainer's choice of 2026-12-24), which provisioning sets (SMD-5675) and this section
+    // sets by hand. run-bare's names none.
     for (const k of [KEYS.runExample, KEYS.runOther, KEYS.runBare]) await fetchInput(k, "0".repeat(32));
     await sql`UPDATE ob1_agents SET metadata = metadata || '{"plugin": "example"}'::jsonb WHERE label = 'run-example'`;
     await sql`UPDATE ob1_agents SET metadata = metadata || '{"plugin": "other"}'::jsonb WHERE label = 'run-other'`;
@@ -644,7 +646,7 @@ console.log("\n[7b] Runs (SMD-5501): a run opened as its caller, its input fetch
     const runKeyAgent = await agentOf(KEYS.runExample);
     const callerOf = (name: string, raw: string, scope: "read" | "write", agentId?: string) => ({ name, scope, keyHash: hashKey(raw), ...(agentId ? { agentId } : {}) });
     const open = (o: { caller: ReturnType<typeof callerOf> | ReturnType<typeof hookPrincipal>; declaration?: string; declarationKind?: "operation" | "hook"; class?: "live" | "background"; deadlineSeconds?: number; input?: unknown }) =>
-      openRun(store, { plugins: enabledPlugins(), plugin: "example", declarationKind: o.declarationKind ?? "operation", declaration: o.declaration ?? "recent", class: o.class ?? "live", deadlineSeconds: o.deadlineSeconds ?? 60, input: o.input ?? { limit: 2 }, caller: o.caller as never });
+      openRun(store, { plugins: enabledPlugins(), plugin: "example", declarationKind: o.declarationKind ?? "operation", declaration: o.declaration ?? "recent", class: o.class ?? "live", deadlineSeconds: o.deadlineSeconds ?? 60, input: o.input ?? { limit: 2 }, caller: o.caller });
     const rowOf = (runId: string) => one<{ bound: string; caller_name: string; fetched_at: string | null; state: string } | undefined>(sql`SELECT bound, caller_name, fetched_at, state FROM coordinator_runs WHERE id_sha256 = sha256(decode(${runId}, 'hex'))`);
 
     // The bound: a write key's run of a read operation is a read-scope run.
@@ -737,8 +739,9 @@ console.log("\n[7b] Runs (SMD-5501): a run opened as its caller, its input fetch
       `after a new handle, the first execution's pair is refused RUN_SUPERSEDED, and the second's acts (${said(superseded)}; ${said(second)})`);
 
     // A caller whose key is revoked mid-run: its run's next call and fetch are refused, read fresh, not from the cache.
-    const b = await open({ caller: callerOf("run-caller", KEYS.runCaller, "write", await agentOf(KEYS.runCaller)) });
-    const b2 = await open({ caller: callerOf("run-caller", KEYS.runCaller, "write", await agentOf(KEYS.runCaller)) });
+    const runCaller = callerOf("run-caller", KEYS.runCaller, "write", await agentOf(KEYS.runCaller));
+    const b = await open({ caller: runCaller });
+    const b2 = await open({ caller: runCaller });
     const bPair = String((await fetchInput(KEYS.runExample, b.handle)).body.run);
     const before = await call("GET", "/v1/thoughts?limit=1", undefined, pairOf(KEYS.runExample, bPair));
     await sql`UPDATE ob1_agent_keys SET revoked_at = now(), revoked_reason = 'SMD-5501 [7b]' WHERE key_hash = ${hashKey(KEYS.runCaller)}`;
@@ -762,24 +765,23 @@ console.log("\n[7b] Runs (SMD-5501): a run opened as its caller, its input fetch
     assert(late.status === 401 && late.body.code === "RUN_PAST_DEADLINE" && lateFetch.status === 401 && lateFetch.body.code === "RUN_PAST_DEADLINE",
       `a run past its deadline: its call and its fetch are refused RUN_PAST_DEADLINE (${said(late)}; ${said(lateFetch)})`);
 
-    // A declaration its plugin no longer has: the run calls nothing. openRun opens none (it reads the enabled plugins'
-    // declarations), so the run is written as a plugin since narrowed would have left it.
+    // A declaration its plugin no longer has: the run calls nothing. openRun opens no such run (it reads the enabled
+    // plugins' declarations), so the run is written to the store directly, as a plugin narrowed since would leave it.
     let unopened = "";
     try { await open({ caller: callerOf("writer", KEYS.writer, "write", writerAgent), declaration: "no_such_op" }); } catch (e) { unopened = (e as Error).message; }
     assert(/no enabled plugin declares/.test(unopened), `openRun opens no run of a declaration no enabled plugin has (${unopened.slice(0, 100)})`);
-    const { mintRunSecret } = await import("./core/runs.ts");
     const g = { runId: mintRunSecret(), handle: mintRunSecret() };
     await store.openRun({ ...g, caller: { name: "writer", scope: "write", keyHash: hashKey(KEYS.writer), agentId: writerAgent ?? null, actName: null, actAgentId: null }, plugin: "example", declarationKind: "operation", declaration: "no_such_op", bound: "read", class: "live", deadlineSeconds: 60, input: {} });
     const gone = await call("GET", "/v1/thoughts?limit=1", undefined, pairOf(KEYS.runExample, String((await fetchInput(KEYS.runExample, g.handle)).body.run)));
     assert(gone.status === 403 && gone.body.code === "RUN_DECLARATION_GONE", `a run whose declaration the plugin no longer has: 403 RUN_DECLARATION_GONE (${said(gone)})`);
 
-    // A key that does not cover the declaration opens no run.
+    // A key that does not cover the declaration opens no run, and nor does a run's own pair.
     let refusedOpen = "";
     try { await open({ caller: callerOf("reader", KEYS.reader, "read"), declaration: "add_note" }); } catch (e) { refusedOpen = (e as Error).message; }
     assert(/does not cover/.test(refusedOpen), `a read key's run of a write operation is not opened (${refusedOpen.slice(0, 100)})`);
     let nested = "";
     try { await open({ caller: { ...callerOf("writer", KEYS.writer, "write", writerAgent), run: "c".repeat(64) } }); } catch (e) { nested = (e as Error).message; }
-    assert(/opens no run of its own/.test(nested), `a run's own pair opens no root run in its caller's name (review pass 3): ${nested.slice(0, 100)}`);
+    assert(/opens no run of its own/.test(nested), `a run's own pair opens no root run in its caller's name (${nested.slice(0, 100)})`);
 
     // The audit: a write through a run names the caller as subject, the run key as act, and the run's digest.
     const h = await open({ caller: hookPrincipal("example"), declarationKind: "hook", declaration: "capture", class: "background", input: { text: "x" } });
@@ -791,12 +793,12 @@ console.log("\n[7b] Runs (SMD-5501): a run opened as its caller, its input fetch
     assert(captured.status === 201 && audit?.actor_name === "hook:example" && audit.act === "run-example" && audit.act_agent === runKeyAgent && audit.run === runDigestOf(h.runId),
       `a capture through the hook's run is audited as the hook's caller, the run key as act and the run's digest as run (${said(captured)}; ${JSON.stringify(audit)})`);
     assert(audit?.run !== h.runId, "the audit row holds the digest, never the run's id");
-    // Answered as its caller's own key would be (review pass 1): a capture-bound run is told what a capture key is,
-    // never the tags, the embedding call's reasons or the provider, which the forwarder alone is given whole.
+    // Answered as its caller's own key would be (review pass 1): a capture-bound run is told what a capture key is
+    // told, never the tags, the embedding call's reasons or the provider, which the forwarder alone is given whole.
     assert(!("tags" in captured.body) && !("embeddings" in captured.body) && "embeddingCall" in captured.body,
       `a capture through a capture-bound run is answered as a capture key's, trimmed (${Object.keys(captured.body).join(", ")})`);
     // What the example's hook handler captures, its run captures too. The example reserves no source (core/index.ts's
-    // LABEL_FREE_PLUGINS), so that its plugin rides with the call is test-rest [18]'s to show.
+    // LABEL_FREE_PLUGINS), so test-rest [18] shows that its plugin rides with the call.
     const owned = await call("POST", "/v1/thoughts", { content: "a capture under the example hook's source", source: "example-hook", trust: "ingested" }, pairOf(KEYS.runExample, hPair));
     assert(owned.status === 201, `the hook's run captures as its handler does, under its source and trust (${said(owned)})`);
 
@@ -845,8 +847,8 @@ console.log("\n[7b] Runs (SMD-5501): a run opened as its caller, its input fetch
     assert(closeHeld && waitedAtHold && racedCall.status === 401 && racedCall.body.code === "NO_SUCH_RUN" && racedRows.n === 0,
       `a call that met its run's close at the hold (seen waiting there: ${waitedAtHold}) is refused NO_SUCH_RUN, and writes nothing (${said(racedCall)}; ${racedRows.n} row(s))`);
 
-    // A call that waits at the hold while a newer handle is made, its run's row held by the writer as PR 2's will be,
-    // reads the count of handles after that commit, not before it (review pass 3): its execution is ended, refused.
+    // A call that waits at the hold while a newer handle is made (the writer holding the run's row, as PR 2's will)
+    // reads the handle count after that commit, not before it (review pass 3), and is refused: its execution has ended.
     const v = await open({ caller: callerOf("writer", KEYS.writer, "write", writerAgent) });
     const vPair = String((await fetchInput(KEYS.runExample, v.handle)).body.run);
     let releaseBump!: () => void;
@@ -891,20 +893,20 @@ console.log("\n[7b] Runs (SMD-5501): a run opened as its caller, its input fetch
       `the fetch refuses a forwarder slot and a body past 4 KiB, and a revoked run key is told REVOKED whatever it sends beside it (${said(fwdFetch)}; ${said(bigFetch)}; ${said(goneMalformed)})`);
 
     // The hold on a pool of its own, and its idle timeout off (review pass 2), each on a store made here, so its
-    // connections are new: a held call that reads through the store's own pool of one finishes, and a hold idle past a
-    // role's idle_in_transaction_session_timeout is not ended by it.
+    // connections are new: a held call that reads through the store's own pool of one finishes, and a hold idle past
+    // an idle_in_transaction_session_timeout (the database's here; a role's is read the same way) is not ended by it.
     const pooled = await open({ caller: callerOf("writer", KEYS.writer, "write", writerAgent) });
-    const one1 = new SqlStore(URL_, { max: 1 });
+    const storeOfOne = new SqlStore(URL_, { max: 1 });
     let pooledRead = "";
     try {
       pooledRead = await Promise.race([
-        one1.withRunHeld(pooled.runId, hashKey(KEYS.runExample), async () => ((await one1.runStanding(pooled.runId, hashKey(KEYS.runExample)))?.open ? "read" : "unread")),
+        storeOfOne.withRunHeld(pooled.runId, hashKey(KEYS.runExample), async () => ((await storeOfOne.runStanding(pooled.runId, hashKey(KEYS.runExample)))?.open ? "read" : "unread")),
         Bun.sleep(10_000).then(() => "waited past 10 s"),
       ]);
     } finally {
       // A hold on the store's own pool would leave its one connection held for good, and closing it would wait for
       // that: the case fails, rather than hang the suite, and leaves the deadlocked store to the process's exit.
-      if (pooledRead === "read") await one1.close();
+      if (pooledRead === "read") await storeOfOne.close();
     }
     assert(pooledRead === "read", `a held call reads through the store's own pool of one: the hold is on a pool of its own (${pooledRead})`);
     // The hold's pool keeps to its size (review pass 3): three calls held at once on a store of one take turns.

@@ -304,8 +304,8 @@ console.log("\n[4] The operation over REST: the gate, the input held to its sche
   assert(r.status === 403 && r.body.code === "FORBIDDEN" && r.body.needs === "read" && calls.length === 0, `a capture key → 403 FORBIDDEN needs read, and nothing runs (${r.status} ${JSON.stringify(r.body)})`);
   r = await json(await hit(enabled, "/v1/plugins/example/recent"));
   assert(r.status === 401 && r.body.code === "UNAUTHORIZED", "no key → 401");
-  // A service's key is no caller's at a plugin's route either: a forwarder's (SMD-2284), and the run path's two: the
-  // coordinator's, which nothing reads yet (SMD-5499), and a run key, read beside a run's id alone (SMD-5501).
+  // A service's key is no caller's at a plugin's route either: a forwarder's (SMD-2284), the coordinator's, which
+  // nothing reads yet (SMD-5499), and a run key, read only beside a run's id (SMD-5501).
   for (const key of ["fwd-raw", "run-raw", "coord-raw"]) {
     r = await json(await hit(enabled, "/v1/plugins/example/recent", { key }));
     assert(r.status === 401 && r.body.code === "UNAUTHORIZED" && calls.length === 0, `${key} alone → 401, and nothing runs (${r.status} ${JSON.stringify(r.body)})`);

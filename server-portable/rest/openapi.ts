@@ -46,7 +46,7 @@ const KEYED_ANSWERS = {
   "503": { ...refusal(`Retry, after Retry-After: the agent registry is busy (BUSY, naming the caller's key as \`name\` to a forwarder; with \`credential: "forwarder"\` on the forwarder's lookup), capture's store fault (STORE_UNAVAILABLE), a bearer token while the authorization server's keys cannot be read (BUSY with \`credential: "token"\`, Retry-After 30), or ${codesAt(503)} — CLAIM_UNATTRIBUTED, PRIORITY_UNATTRIBUTED, ITEM_UNATTRIBUTED, CLAIM_CAP_UNATTRIBUTED, RELEASE_HOLDER_UNATTRIBUTED, SUBJECT_REPO_UNATTRIBUTED, LISTEN_ORDER_UNATTRIBUTED, LOGGED_SEARCHES_UNATTRIBUTED, APPROVAL_UNATTRIBUTED and PROVENANCE_UNATTRIBUTED with Retry-After for \`registry_away\` alone, and EMBEDDING_PROVIDER_ERROR while the embedding provider does not answer; their other causes, EMBEDDING_PROVIDER_ERROR's provider answering an error (its key, its model, its address, a gateway's body, or a setting it will not take), and CLAIMS_UNREADABLE (the database role lacks the claims group) and ORDER_UNAVAILABLE (order due on a brain before migration 129), wait on an operator and carry none.`), headers: { "Retry-After": { description: "Seconds to wait before retrying.", schema: { type: "integer" } } } },
 };
 /**
- * What a core operation answers a run's pair besides (SMD-5501, review pass 2): on the run listener alone (SMD-5670), a
+ * What else a core operation answers a run's pair (SMD-5501, review pass 2): on the run listener alone (SMD-5670), a
  * plugin's `run` key with an open run's `x-brain-run` is the run's caller, bounded, and each refusal of the pair has its
  * own code.
  */
@@ -60,7 +60,7 @@ const RUN_ANSWERS: Record<"401" | "403" | "500" | "503", string> = {
 /** A keyed operation's answers: every one of KEYED_ANSWERS but 501, which only an operation with a mode not built (run_worker's drain) gives, and what a run's pair is answered. */
 const answersFor = (name: ToolName) => {
   const { "501": notBuilt, ...rest } = KEYED_ANSWERS;
-  const run = Object.fromEntries(Object.entries(RUN_ANSWERS).map(([status, words]) => [status, { ...rest[status as keyof typeof RUN_ANSWERS], description: `${rest[status as keyof typeof RUN_ANSWERS].description}${words}` }]));
+  const run = Object.fromEntries((Object.entries(RUN_ANSWERS) as [keyof typeof RUN_ANSWERS, string][]).map(([status, words]) => [status, { ...rest[status], description: `${rest[status].description}${words}` }]));
   const answers = { ...rest, ...run };
   return name === "run_worker" ? { ...answers, "501": notBuilt } : answers;
 };

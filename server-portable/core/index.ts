@@ -198,17 +198,17 @@ export function createCore(deps: CoreDeps) {
       open: async (o: runs.RunOpening): Promise<runs.OpenedRun> => runs.openRun(await ctx.store(), o),
       fetchInput: async (handle: string, runKeyHash: string, callerStands?: (caller: RunCaller) => boolean): Promise<RunFetch> => {
         const store = await ctx.store();
-        if (!store.fetchRunInput) throw new Error(`a run needs the SQL store; this brain runs the ${store.kind} store`);
+        if (!store.fetchRunInput) throw runs.noRunStore(store);
         return store.fetchRunInput(handle, runKeyHash, callerStands);
       },
       standing: async (runId: string, runKeyHash: string): Promise<RunStanding | null> => {
         const store = await ctx.store();
-        if (!store.runStanding) throw new Error(`a run needs the SQL store; this brain runs the ${store.kind} store`);
+        if (!store.runStanding) throw runs.noRunStore(store);
         return store.runStanding(runId, runKeyHash);
       },
       held: async <T>(runId: string, runKeyHash: string, fn: (standing: RunStanding | null) => Promise<T>): Promise<T> => {
         const store = await ctx.store();
-        if (!store.withRunHeld) throw new Error(`a run needs the SQL store; this brain runs the ${store.kind} store`);
+        if (!store.withRunHeld) throw runs.noRunStore(store);
         return store.withRunHeld(runId, runKeyHash, fn);
       },
     },

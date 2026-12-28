@@ -3464,8 +3464,8 @@ jobs:
           ask='const r = await fetch(process.argv[1], { signal: AbortSignal.timeout(5000) }).then(async (r) => `${r.status} ${await r.text()}`, (e) => `refused ${e.code ?? e.name}`); console.log(r);'
           on_runs=$(docker run --rm --network open-brain_runs --entrypoint bun "$IMAGE" -e "$ask" http://run.ob1.internal.:8001/health)
           [ "$on_runs" = '200 {"status":"ok"}' ] || { echo "a container on runs did not reach the run listener: $on_runs" >&2; exit 1; }
-          # A run call, carrying a run's id beside a sound key: past the run door, answered by the run's own rule (SMD-5501): whoami
-          # is no core operation's route, so a run's id there is CALL_NOT_DECLARED, a code no door answers.
+          # A run call, carrying a run's id beside a sound key, passes the run door and meets the run's own rule (SMD-5501): whoami
+          # is no core operation's route, so it answers a run's id CALL_NOT_DECLARED, a code no door gives.
           # shellcheck disable=SC2016 # a script for bun, not the shell
           run_call='const r = await fetch(process.argv[1], { headers: { "x-brain-key": process.env.OB1_SMOKE_KEY, "x-brain-run": "a run id" }, signal: AbortSignal.timeout(5000) }).then(async (r) => `${r.status} ${(await r.json()).code}`, (e) => `refused ${e.code ?? e.name}`); console.log(r);'
           served=$(docker run --rm --network open-brain_runs -e OB1_SMOKE_KEY --entrypoint bun "$IMAGE" -e "$run_call" http://run.ob1.internal.:8001/v1/whoami)

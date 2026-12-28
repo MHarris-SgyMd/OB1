@@ -2367,7 +2367,7 @@ export class SqlStore implements ThoughtStore {
          WHERE i.handle_sha256 = sha256(decode(${handle}::text, 'hex'))
            FOR UPDATE OF i`;
       if (!r) return { status: "no_handle" } as const;
-      if (r.key_plugin === null || r.key_plugin === undefined) return { status: "key_no_plugin" } as const;
+      if (r.key_plugin == null) return { status: "key_no_plugin" } as const;
       if (r.key_plugin !== r.plugin) return { status: "wrong_plugin" } as const;
       if (r.spent === true) return { status: "spent" } as const;
       if (r.within !== true) return { status: "past_deadline" } as const;
