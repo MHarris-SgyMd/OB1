@@ -64,7 +64,7 @@ export const ticketHref = (base: string, ticket: string) => `${base}?ticket=${en
 // point (review pass 1: it missed the default-ignorable ones and U+2800, so text hidden in variation selectors showed
 // as nothing).
 //
-// Three are shown as themselves: a newline and a tab, which a reader sees as such, and the two that make one emoji of
+// Four are shown as themselves: a newline and a tab, which a reader sees as such, and the two that make one emoji of
 // several (review pass 1: every emoji with a joiner said the text held a hidden character): a zero-width joiner
 // between two parts of an emoji (a pictograph, or one with its skin-tone modifier or its presentation selector,
 // joined to a pictograph), and a single U+FE0F right after a pictograph. A carriage return is marked: it is hashed
@@ -108,7 +108,7 @@ export type ApprovalLine = {
 	id: string;
 	ticket: string;
 	href: string;
-	/** Who decided, and as what: the decider's name with its kind, or "a declared decider". */
+	/** Who decided, and as what: the decider's name with its kind, and whether the operator named it a decider. */
 	decider: string;
 	approvedAt: string;
 	policy: string | null;
@@ -136,7 +136,7 @@ export type ApprovalsData = {
 	canWithdraw: boolean;
 	/** What a decision that landed did, from the flash, in the page's words. */
 	done: string | null;
-	/** The reasons an approve leaves blank are given: approve.ts's way, so approving again replaces with a new time. */
+	/** What the page says of reasons left blank (REASONS_NOTE). */
 	reasonsNote: string;
 };
 
@@ -184,8 +184,8 @@ function lineOf(a: Approval, base: string): ApprovalLine {
 
 /**
  * What the page renders, from the core's answer and the session's two facts. `pins` are the hashes the server
- * computed from the copy's text as it received it; they are the copy's own (the core held the text to them), and the
- * page carries them in the approve form.
+ * computed from the copy's text as it received it; the page carries them in the approve form only where they are the
+ * copy's own hashes, and otherwise offers nothing to approve.
  */
 export function approvalsPage(
 	read: ApprovalsRead | null,
@@ -241,7 +241,7 @@ function copyView(copy: ApprovalCopy | CopyProblemOf, pins: { titleSha256: strin
 
 // ── The forms ───────────────────────────────────────────────────────────────────────────────────────────────────
 
-/** What the reasons default to: approve.ts's way, the time to the second. */
+/** What the page says of reasons left blank, which defaultReasons fills: approve.ts's way, the time to the second. */
 export const REASONS_NOTE = 'Left blank, the reasons are “Approved in the operator GUI at” the time to the second, so approving again replaces the approval with a new time, which a ticket the runner has run needs.';
 export const defaultReasons = (now: Date) => `Approved in the operator GUI at ${now.toISOString().replace(/\.\d{3}Z$/, 'Z')}`;
 

@@ -48,7 +48,7 @@ function landed(event: RequestEvent, value: string, ticket: string): never {
 }
 
 /** A refusal's words: the page's for the code where it has them, a write not answered's, the session's, or the status's. */
-function refusalOf(answer: { status: number; body: unknown }, verb: 'approve' | 'withdraw', ticket: string): { error: string } {
+function refusalOf(answer: { status: number; body: unknown }, verb: 'approve' | 'withdraw', ticket: string): string {
 	const code = codeOf(answer.body);
 	if (answer.status >= 500) console.error(`[dashboard] ${verb === 'approve' ? 'approve_ticket' : 'withdraw_ticket_approval'}: ${answer.status} ${code ?? ''}`.trimEnd());
 	const facts = (answer.body ?? {}) as Record<string, unknown>;
@@ -56,7 +56,7 @@ function refusalOf(answer: { status: number; body: unknown }, verb: 'approve' | 
 		?? (code === 'WRITE_SCOPE_REQUIRED' || code === 'FORBIDDEN' || answer.status === 403 ? notYours(verb)
 		: answer.status >= 500 ? `The brain could not ${verb === 'approve' ? 'approve the ticket' : 'withdraw its approvals'}${code ? ` (${code})` : ''}.`
 		: `The brain refused the ${verb}${code ? ` (${code})` : ''}.`);
-	return { error };
+	return error;
 }
 
 export const actions: Actions = {
@@ -69,7 +69,7 @@ export const actions: Actions = {
 		const answer = await write(event, session, 'approve_ticket', asked.input);
 		if (answer.ok) landed(event, approveFlash((answer.body as ApproveTicketResult).outcome, asked.input.ticket), asked.input.ticket);
 		// After a refusal the load runs again, so a copy board-sync replaced meanwhile is the one the page shows.
-		return fail(answer.status, approvalRefused({ ticket: asked.input.ticket, ...asked.typed, error: refusalOf(answer, 'approve', asked.input.ticket).error }));
+		return fail(answer.status, approvalRefused({ ticket: asked.input.ticket, ...asked.typed, error: refusalOf(answer, 'approve', asked.input.ticket) }));
 	},
 	withdraw: async (event) => {
 		const session = event.locals.session!;
@@ -79,6 +79,6 @@ export const actions: Actions = {
 		if (!asked.ok) return fail(400, approvalRefused({ ticket: asked.ticket, error: asked.error }));
 		const answer = await write(event, session, 'withdraw_ticket_approval', { ticket: asked.ticket });
 		if (answer.ok) landed(event, withdrawFlash(answer.body as WithdrawTicketApprovalResult, asked.ticket), asked.ticket);
-		return fail(answer.status, approvalRefused({ ticket: asked.ticket, error: refusalOf(answer, 'withdraw', asked.ticket).error }));
+		return fail(answer.status, approvalRefused({ ticket: asked.ticket, error: refusalOf(answer, 'withdraw', asked.ticket) }));
 	},
 };

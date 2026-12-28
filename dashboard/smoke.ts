@@ -60,7 +60,7 @@
  *     key is offered no form there and has its approve refused, 403; and with
  *     --writes an approve on that ticket reaches the brain and is refused in
  *     the page's words, no decider or no copy, so nothing is approved;
- *   - the read key signs in as a read key, browses, searches and reads the five
+ *   - the read key signs in as a read key, browses, searches and reads the six
  *     operator views, and a thought the brain does not hold is a 404;
  *   - the example plugin's Notes page (PR 3): with `--notes on`, the write and
  *     read keys' navs name it, it lists the newest thoughts and a thought's
@@ -252,9 +252,9 @@ function shapeOf(json: string, field: string, inner: string, deeper: string): { 
   }
 }
 const toSignin = (r: { status: number; location: string }) => r.status === 303 && r.location === "/dashboard/signin";
-/** Every page the GUI renders, by its path under the base. */
 /** A ticket key no board-sync copies on CI's brain or a scratch one: the approvals page's rows read and post against it. */
 const NO_COPY_TICKET = "SMD-999999999";
+/** Every page the GUI renders, by its path under the base. */
 const PAGES = ["/", "/status", "/thoughts", "/search", "/changes", "/proposals", "/parts", "/approvals", "/workers", "/query-log", "/thoughts/00000000-0000-0000-0000-000000000000"];
 
 /** The thought ids a list page links to, in its order, within the element marked `testid`. */

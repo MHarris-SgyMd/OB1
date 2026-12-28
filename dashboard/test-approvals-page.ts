@@ -308,7 +308,7 @@ const PINS = { title_sha256: sha(TITLE), description_sha256: sha(DESCRIPTION) };
 			&& String(notDecider.data?.error).startsWith('This session’s key is of agent kind and is not a decider')
 			&& String(lost.data?.error) === 'The connection to the brain was lost before it answered, so the ticket may already be approved. Its history below says.'
 			&& String(rule.data?.error).includes('rule such a decider approves by'),
-		`each refusal in the page's words, what was typed handed back: the copy moved (the page reads it again), a key no decider (its kind said), a connection lost after sending (may have been approved), the agent decider's rule (${String(differs.data?.error).slice(0, 50)})`);
+		`each refusal in the page's words, what was typed handed back: the copy moved, a key no decider (its kind said), a connection lost after sending (may have been approved), the agent decider's rule (${String(differs.data?.error).slice(0, 50)})`);
 	assert(approvalRefusal('REFUSED_NOT_A_DECIDER', { kind: 'x <script>' }, 'SMD-7')!.startsWith('This session’s key is of no kind')
 			&& approvalRefusal('APPROVAL_NO_BOARD_COPY', { problem: 'no_copy' }, 'SMD-7')!.startsWith('The brain holds no copy')
 			&& approvalRefusal('SOMETHING_NEW', {}, 'SMD-7') === null,

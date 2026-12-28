@@ -3188,10 +3188,6 @@ jobs:
         env:
           OB1_SMOKE_COMMIT: ${{ github.sha }}
 
-      # SMD-5658 PR 2b: the approvals page too, read for a ticket no
-      # board-sync copies; under --writes its approve reaches the brain and is
-      # refused, the smoke key being unclassified and so no decider, and
-      # nothing is approved.
       # SMD-2280: the operator GUI as a browser uses it, through the stack's
       # proxy at /dashboard, on the stack configured for no authorization
       # server (dashboard/smoke.ts). First three captures of its own over /mcp,
@@ -3249,6 +3245,10 @@ jobs:
       # server's, and none of the nine names a package or an alias.
       # test-server [36h] walks from the smoke and holds that (SMD-4446
       # PR 3d-1, review pass 5: this said two modules, and nothing held it).
+      # SMD-5658 PR 2b: the approvals page too, read for a ticket no
+      # board-sync copies; under --writes its approve reaches the brain and is
+      # refused, the smoke key being unclassified and so no decider, and
+      # nothing is approved.
       - name: The operator GUI, driven through the proxy
         working-directory: dashboard
         run: |

@@ -7,7 +7,7 @@ migrations: []
 
 ## Changelog
 
-The operator GUI has an Approvals page (`/dashboard/approvals`, in the nav): every ticket's open approval for the agent runner, and a ticket's own page with the brain's copy of its title and description, each character a reader cannot see marked, its two times and its history. A session whose key may approve approves the text shown, its hashes pinned so the brain approves that text or refuses; one that may withdraw withdraws. Before it, an approval was a terminal command (`scripts/agent-runner/approve.ts`) or a hand-written request (SMD-5658).
+The operator GUI has an Approvals page (`/dashboard/approvals`, in the nav): every ticket's open approvals for the agent runner, and a ticket's own page with the brain's copy of its title and description, each character a reader cannot see marked, its two times and its history. A session whose key may approve approves the text shown, its hashes pinned so the brain approves that text or refuses; one that may withdraw withdraws. Before it, an approval was a terminal command (`scripts/agent-runner/approve.ts`) or a hand-written request (SMD-5658).
 
 ## Record
 
@@ -15,7 +15,7 @@ The operator GUI approves the text it shows — PR 2b of SMD-5658 (SMD-5658)
 
 PR 1 (OB1 PR 1218) made the operator key and approvals from a terminal; the maintainer asked for a GUI page too. PR 2 split at its plan (2026-12-23): PR 2a (OB1 PR 1236) gave one ticket's approvals read the copy's text, over REST alone; this PR is the page.
 
-**What changed.** The page's markup and server file, a pure module of the GUI's library, the write pages' shared words, the nav, and a suite. No migration, no route, no tool.
+**What changed.** The page's markup and server file, a pure module of the GUI's library, the write pages' shared words, the nav, and a suite. No migration, no REST route, no tool.
 
 - **The list** (`/dashboard/approvals`) reads `ticket_approvals`: every ticket's open approvals, newest first, a page at a time by the core's cursor. Each row gives its ticket, linking to the ticket's page, who decided and as what, the policy and reasons on one line, cleaned, and what the brain says of it in words: live; open and not live, with why; live but of a text the copy no longer holds.
 - **A ticket's page** (`?ticket=SMD-…`) reads it with `include_text`. The copy's title and description are printed as text, never as markup. Each character the hash covers and a reader cannot see is shown where it stands as `<U+XXXX>`, and the count is said above the text. The set is the agent runner's own (`select.ts` `HIDDEN_TEXT`), written in the GUI's library since its build cannot import the runner's file, and held to it over every code point: a control, a carriage return, a bidirectional mark, a zero-width, default-ignorable (a variation selector, a filler, a tag character), private-use or unassigned code point, a line separator, the braille blank. A newline and a tab are shown as themselves, and so are a joiner between two parts of an emoji and a single U+FE0F after a pictograph. The text is marked in one pass. The page says when board-sync copied the text and the ticket's time in Linear the copy holds, and lists the ticket's history.
@@ -78,3 +78,5 @@ PR 1 (OB1 PR 1218) made the operator key and approvals from a terminal; the main
 | 2 | A later, empty page said no ticket holds an open approval; a list the core cut with no cursor ended as if whole; an empty description showed an empty box | cold-read | each said in words of its own |
 
 **Not taken.** A marker is plain text, so a description that holds the characters `<U+200B>` looks like a marked one; the count above the text tells them apart, and a look-alike marks nothing hidden. The page's data (`__data.json`) is not held to its fields by the smoke, as the parts page's is: its load returns the lines it shows and the pins, nothing of the raw read. The bad address's line is plain text where it was an alert; the withdraw's sentence is not tied to its button by `aria-describedby`.
+
+**Tidied while the files were open.** A tidy read after the three passes: 20 items in 8 files, none a behaviour change. Comments made true since pass 1 (four shown as themselves, a decider's kind, where the pins are offered, the reasons' two docs), `refusalOf` returning its words, the policy's placeholder from `DEFAULT_POLICY`, a constant moved off `PAGES`'s doc comment, the smoke's count of the read key's views, a row's message that claimed a re-read it no longer holds, the CI note placed after the paragraph it adds to, and three words of the README and the record. The suite's rows were the same but that one message, and all 20 mutants were killed again.

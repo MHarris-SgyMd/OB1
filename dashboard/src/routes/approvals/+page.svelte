@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { base } from '$app/paths';
-	import { POLICY_MAX, REASONS_MAX } from '$lib/approvals';
+	import { DEFAULT_POLICY, POLICY_MAX, REASONS_MAX } from '$lib/approvals';
 	import type { ActionData, PageData } from './$types';
 
 	// The page is markup and its labels. Every sentence about an approval's state, the copy's words, what a decision
@@ -86,7 +86,7 @@
 					<input type="hidden" name="title_sha256" value={view.copy.titleSha256} />
 					<input type="hidden" name="description_sha256" value={view.copy.descriptionSha256} />
 					<label class="flex flex-col gap-1">Policy
-						<input name="policy" maxlength={POLICY_MAX} value={form?.ticket === view.ticket ? form.policy : ''} placeholder="maintainer" class="input" />
+						<input name="policy" maxlength={POLICY_MAX} value={form?.ticket === view.ticket ? form.policy : ''} placeholder={DEFAULT_POLICY} class="input" />
 					</label>
 					<label class="flex flex-col gap-1">Reasons
 						<textarea name="reasons" maxlength={REASONS_MAX} rows="2" class="input">{form?.ticket === view.ticket ? form.reasons : ''}</textarea>
