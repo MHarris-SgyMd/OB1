@@ -93,10 +93,18 @@
  *   credential a node names (a plugin's own, or the trigger key's) or by a
  *   file's name with one of its node ids, and its credentials deleted, told
  *   by the names this step gives them.
- * - The plugins' workflows load last, each on its own, after everything the
- *   run unloads. One that n8n refuses, or whose settings n8n does not hold
- *   as its file gives them, fails the run once the others have loaded, and
- *   the failure says what the run did.
+ * - The plugins' part comes last and whole: the templates' credentials, the
+ *   templates and their unloading are done first, as they were before. Then
+ *   what the plugins no longer load is unpublished, their credentials are
+ *   made, their workflows are loaded, each on its own, and the credentials
+ *   no longer written are deleted. A step that fails (a listing, an
+ *   unpublish, a credential, a workflow n8n refuses or whose settings it
+ *   does not hold as its file gives them, a delete) keeps no step that does
+ *   not rest on it from being done, and fails the run at its end, with every
+ *   failure named and what the run unloaded. A run that failed deletes no
+ *   plugin's credential: a workflow still published may name one.
+ * - A failed credential call's message keeps n8n's answer only where the
+ *   answer holds nothing the credential keeps secret (credentialCallError).
  *
  * Nothing secret is printed. The eval kit imports this module and provisions
  * through it (evals/orchestration/n8n.ts), so the kit tests these bytes.
@@ -515,6 +523,26 @@ export function undeclaredCredentials(workflow: any, declared: Set<string>, file
 /** The fields of a credential's data that are settings n8n reads, not secrets: a header's name, and the domain pin. */
 const SETTING_FIELDS = new Set(["name", "allowedHttpRequestDomains", "allowedDomains"]);
 
+/**
+ * A failed credential call's message, as it may be said. call()'s message ends
+ * with the start of n8n's answer, cut at 300 characters, and an answer may
+ * quote what it was sent. So the answer is kept only where it holds nothing
+ * the credential keeps secret: none of its values but the settings above, as
+ * given or as JSON spells one, and no beginning of one where the answer is
+ * cut. Where it may, the call and its status are said and the answer is not:
+ * n8n's reason for refusing a credential's type or a field is then kept, and a
+ * key is not.
+ */
+export function credentialCallError(message: string, c: { name: string; data?: unknown }): string {
+  const head = /^(.*? → \d{3}(?:, not JSON)?): /.exec(message)?.[1];
+  if (head === undefined) return message;
+  const answer = message.slice(head.length);
+  const data = c.data && typeof c.data === "object" ? (c.data as Record<string, unknown>) : {};
+  const secrets = strings(Object.fromEntries(Object.entries(data).filter(([field]) => !SETTING_FIELDS.has(field)))).flatMap((s) => [s, JSON.stringify(s).slice(1, -1)]).filter(Boolean);
+  const cut = (s: string) => { for (let n = Math.min(s.length - 1, answer.length); n >= 4; n--) if (answer.endsWith(s.slice(0, n))) return true; return false; };
+  return secrets.some((s) => answer.includes(s) || cut(s)) ? `${head} (the rest of n8n's answer is left out: it holds part of what credential "${c.name}" holds)` : message;
+}
+
 /** The credential types that carry OB1's own keys (the inbound keys, the runner's, the brain's), as against a vendor's own type, and the one field of each that is the secret: a Basic credential's user name is not one (review pass 2). */
 const OWN_KEY_FIELDS: Record<string, string> = { httpHeaderAuth: "value", httpQueryAuth: "value", httpBearerAuth: "token", httpBasicAuth: "password" };
 
@@ -632,9 +660,9 @@ const isRegularFile = (path: string) => lstatSync(path, { throwIfNoEntry: false 
  * (server-portable/core/plugins.ts, pluginNames): comma-separated, each
  * trimmed, blanks dropped. A name it gives that is no plugin here, or gives
  * twice, is refused, as the servers refuse it: a typo would otherwise load
- * nothing and say nothing. The value itself comes from the env file as this
- * step reads it (db/env.ts), which keeps a comment after a value where
- * compose drops it, so such a comment is refused here as a name and said. A
+ * nothing and say nothing. The value comes from the env file as this step
+ * reads it (db/env.ts), which keeps a comment after a value where compose
+ * drops it: the comment is dropped here too, so the two read one line alike. A
  * link is not followed: a plugin's directory and its `index.ts` are their
  * own, and what an enabled plugin has for `workflows` must be a directory of
  * its own. Its files are the entries with `.json` in their names, in any
@@ -643,14 +671,16 @@ const isRegularFile = (path: string) => lstatSync(path, { throwIfNoEntry: false 
  */
 export function pluginsIn(dir: string, enabledRaw: string | undefined): PluginFiles[] {
   const names = isDirectory(dir) ? readdirSync(dir).filter((d) => isDirectory(join(dir, d)) && isRegularFile(join(dir, d, "index.ts"))).sort() : [];
-  const given = (enabledRaw ?? "").split(",").map((n) => n.trim()).filter(Boolean);
+  // As compose hands the line to the servers: a comment after the value, white space and a #, is no part of it. This
+  // step's own reader of the env file keeps one, and a stack whose servers start on the line must not be refused here.
+  const given = (enabledRaw ?? "").replace(/\s#.*$/, "").split(",").map((n) => n.trim()).filter(Boolean);
   const enabled = new Set(given);
   const unknown = [...enabled].filter((n) => !names.includes(n));
   // An entry is said by its text only where it could be a plugin's name, and else by its place: this setting sits
-  // beside the keys in the env file, and a pair of OB1_RUN_KEYS pasted here would otherwise be printed.
-  const shown = (n: string) => (/^[a-z][a-z0-9]*(-[a-z0-9]+)*$/.test(n) && n.length <= 40 ? JSON.stringify(n) : `its entry ${given.indexOf(n) + 1}`);
-  const comment = unknown.some((n) => /[\s#]/.test(n)) ? " — its entries are separated by commas, and one holds white space or a #: a comment after the value is read here as part of it, so put it on a line of its own" : "";
-  if (unknown.length) throw new Error(`OB1_PLUGINS names ${unknown.map(shown).join(", ")}, which ${unknown.length === 1 ? "is no plugin" : "are no plugins"} in this checkout (${dir})${comment}`);
+  // beside the keys in the env file, and a pair of OB1_RUN_KEYS pasted here would otherwise be printed. Nor one as
+  // long as the shortest key taken: a key of letters and digits alone has a name's shape.
+  const shown = (n: string) => (/^[A-Za-z][A-Za-z0-9]*(-[A-Za-z0-9]+)*$/.test(n) && n.length < MIN_TRIGGER_KEY ? JSON.stringify(n) : `its entry ${given.indexOf(n) + 1}`);
+  if (unknown.length) throw new Error(`OB1_PLUGINS names ${unknown.map(shown).join(", ")}, which ${unknown.length === 1 ? "is no plugin" : "are no plugins"} in this checkout (${dir}): its entries are plugins' names, separated by commas`);
   const twice = given.find((n, i) => given.indexOf(n) !== i);
   if (twice !== undefined) throw new Error(`OB1_PLUGINS names ${JSON.stringify(twice)} twice`);
   return names.map((plugin) => {
@@ -944,7 +974,8 @@ export async function provision(o: Options): Promise<{ steps: string[]; key: Key
     }
   }
   const k = key.key;
-  const existing = new Map((await listAll(o.base, k, "/credentials")).map((c) => [c.name as string, c.id as string]));
+  const heldCredentials = await listAll(o.base, k, "/credentials");
+  const existing = new Map(heldCredentials.map((c) => [c.name as string, c.id as string]));
   const ids = new Map<string, string>();
   const n = { created: 0, patched: 0, workflowsCreated: 0, workflowsReplaced: 0, pluginCreated: 0, pluginReplaced: 0 };
   const upsert = async (c: { name: string; type?: string; data?: unknown }): Promise<string> => {
@@ -955,35 +986,23 @@ export async function provision(o: Options): Promise<{ steps: string[]; key: Key
       if (id) { await api(o.base, k, "PATCH", `/credentials/${id}`, { name: c.name, type: c.type, data: c.data }); n.patched++; }
       else { id = (await api(o.base, k, "POST", "/credentials", { name: c.name, type: c.type, data: c.data })).id; n.created++; }
     } catch (e) {
-      // call()'s message ends with the start of n8n's answer, and an answer may quote what it was sent, in any
-      // spelling and cut anywhere. So of a credential's call only the call and its status are said.
-      const message = e instanceof Error ? e.message : String(e);
-      const head = /^(.*? → \d{3})[:,]/.exec(message)?.[1];
-      throw new Error(head === undefined ? message : `${head} (the rest of n8n's answer is left out: it may quote what credential "${c.name}" holds)`);
+      throw new Error(credentialCallError(e instanceof Error ? e.message : String(e), c));
     }
     return id as string;
   };
   for (const { c } of creds) ids.set(c.id, await upsert(c));
-  // A plugin's credentials, and for each plugin the ids its own workflows may name: the trigger key's, its own run
-  // key's and its own outside ones. They are kept out of `ids`, the map the templates' text is swapped from, so no
-  // template reaches a plugin's credential by naming it.
-  const loadedPlugins = [...new Set(plan.flows.map((f) => f.plugin))];
-  const pluginRefs = new Map<string, Map<string, { id: string; name: string }>>(loadedPlugins.map((p) => [p, new Map()]));
-  for (const { plugin, ref, c } of plan.credentials) {
-    const id = await upsert(c);
-    for (const p of plugin === null ? loadedPlugins : [plugin]) pluginRefs.get(p)?.set(ref, { id, name: c.name });
-  }
-  // Each plugin workflow as n8n is given it, its credentials put in place from its own plugin's map alone, before any is written.
-  const pluginBodies = plan.flows.map((f) => placeCredentials(f, pluginRefs.get(f.plugin)));
-  // A workflow is created, or replaced by its name, then published; `kept` runs between the two, on what n8n then holds.
-  const load = async (body: { name: string }, kept?: (id: string, replaced: boolean) => Promise<void>): Promise<{ id: string; replaced: boolean }> => {
-    const page = await api(o.base, k, "GET", `/workflows?limit=250&name=${encodeURIComponent(body.name)}`);
-    const held: string | undefined = (page.data as any[]).find((x) => x.name === body.name)?.id;
+  // A workflow is created, or replaced, then published; `kept` runs between the two, on what n8n then holds. The one it
+  // replaces is the first n8n has under its name, or `held` where the caller has read n8n's workflows already (null: none).
+  const load = async (body: { name: string }, kept?: (id: string, replaced: boolean) => Promise<void>, held?: string | null): Promise<{ id: string; replaced: boolean }> => {
+    if (held === undefined) {
+      const page = await api(o.base, k, "GET", `/workflows?limit=250&name=${encodeURIComponent(body.name)}`);
+      held = ((page.data as any[]).find((x) => x.name === body.name)?.id as string | undefined) ?? null;
+    }
     const id: string = held ?? (await api(o.base, k, "POST", "/workflows", body)).id;
-    if (held) await api(o.base, k, "PUT", `/workflows/${held}`, body);
-    await kept?.(id, held !== undefined);
+    if (held !== null) await api(o.base, k, "PUT", `/workflows/${held}`, body);
+    await kept?.(id, held !== null);
     await api(o.base, k, "POST", `/workflows/${id}/publish`, {});
-    return { id, replaced: held !== undefined };
+    return { id, replaced: held !== null };
   };
   // The rules read a file's settings, and a setting n8n does not keep falls back to n8n's own default, which saves a
   // run (rule 1). So a plugin's workflow is published only while n8n holds every setting its file gives, as given: one
@@ -1015,42 +1034,6 @@ export async function provision(o: Options): Promise<{ steps: string[]; key: Key
   const shares = (w: any, ids: Set<string>) => ((w.nodes ?? []) as any[]).some((n) => ids.has(n.id));
   const produced = new Set(ordered.map((f) => nameOf(f.text)));
   const unpublished: { name: string; why: string }[] = [];
-  // A plugin's workflows this run does not produce are unpublished, so their triggers stop answering, and kept. A
-  // workflow in n8n is told as a plugin's in either of two ways:
-  // - a node of it names a credential n8n held for plugin workflows when this run began: a plugin's own
-  //   (pluginOfCredential), which every plugin workflow's fetch names (rule 3), or the trigger key's. That needs no
-  //   file, so it tells a workflow whose file was renamed, has left the checkout, or whose plugin's directory is
-  //   gone, and one made by hand around one of those credentials, which this run does not load either;
-  // - it has the name a file of the checkout gives a workflow of a plugin this run does not load, and carries a node
-  //   id of that file, as a template's workflow is told: that tells one whose credentials were deleted by hand, and
-  //   leaves an operator's own workflow that only shares the name.
-  // They go before the plugins' workflows load: n8n serves a trigger's path from one workflow (it refuses to publish
-  // a second, 409, measured on 2.40.6), and a renamed workflow's old self holds its path. Only where the caller named
-  // the checkout's plugins.
-  const pluginState = new Map((o.plugins ?? []).map((p) => [p.plugin, p]));
-  const whyGone = (plugin: string) => (loadedPlugins.includes(plugin) ? "no workflow file of its plugin gives that name now"
-    : !pluginState.has(plugin) ? "its plugin is no plugin of this checkout"
-    : pluginState.get(plugin)?.enabled ? "its plugin has no workflow file now" : "its plugin is not in OB1_PLUGINS");
-  if (o.plugins) {
-    // n8n's id of each such credential, with its plugin; the trigger key's is every plugin's, and has none (null).
-    const pluginCredentials = new Map<string, string | null>([...existing].flatMap(([name, id]) => { const plugin = name === TRIGGER_CREDENTIAL_NAME ? null : pluginOfCredential(name); return plugin === undefined ? [] : [[id, plugin] as const]; }));
-    // The path each workflow this run loads is to answer on. One n8n holds published on another path is unpublished
-    // here, with the stale ones, and published again by its load: two workflows that trade paths, or one that takes a
-    // path another is leaving, would otherwise each find its new path held (the 409 above), at every run.
-    const pathToLoad = new Map(pluginBodies.map((b) => [b.name, triggerPath(b)]));
-    for (const w of await listAll(o.base, k, "/workflows")) {
-      if (w.active === false || produced.has(w.name)) continue;
-      if (pathToLoad.has(w.name)) {
-        if (triggerPath(w) !== pathToLoad.get(w.name)) await api(o.base, k, "POST", `/workflows/${w.id}/unpublish`, {});
-        continue;
-      }
-      const named = ((w.nodes ?? []) as any[]).flatMap((node) => Object.values(node?.credentials ?? {}) as any[]).map((c) => pluginCredentials.get(c?.id)).filter((p) => p !== undefined);
-      const plugin = named.find((p): p is string => p !== null) ?? plan.known.find((kn) => kn.name === w.name && shares(w, kn.nodeIds))?.plugin;
-      if (plugin === undefined && named.length === 0) continue;
-      await api(o.base, k, "POST", `/workflows/${w.id}/unpublish`, {});
-      unpublished.push({ name: w.name, why: plugin === undefined ? "it names the trigger key's credential, and is no workflow this run loads" : whyGone(plugin) });
-    }
-  }
   // What this run no longer produces is unloaded (review pass 1: an unset
   // optional key, or a pipeline taken out of the allowlist, left the old
   // workflow published). Two kinds: a workflow skipped for an unset optional
@@ -1074,37 +1057,123 @@ export async function provision(o: Options): Promise<{ steps: string[]; key: Key
     // Said by kind (review pass 4: "no template produces it" was said of a workflow whose credential's value was unset).
     unpublished.push({ name: w.name, why: asSkipped ? "its template was skipped this run (above)" : "its pipeline is not in pipelines.json" });
   }
-  // Credentials this run no longer makes leave n8n's store, each with its key: a skipped optional one, and every
-  // credential n8n held under a name provisioning gives a plugin's (pluginOfCredential) that this run did not make,
-  // with the trigger key's when no plugin's workflow loads at all. A plugin's are told by name alone, so one whose
-  // plugin has left the checkout goes too. Only where the caller named the checkout's plugins: left out, none is touched.
-  const dropped: { name: string; why: string }[] = skippedCredNames.map((name) => ({ name, why: "its value is unset" }));
-  if (o.plugins) {
-    const made = new Set(plan.credentials.map(({ c }) => c.name));
-    for (const name of existing.keys()) {
-      const plugin = pluginOfCredential(name);
-      if (plugin !== undefined && !made.has(name)) dropped.push({ name, why: loadedPlugins.includes(plugin) ? "its plugin declares it no longer" : whyGone(plugin) });
-    }
-    if (!loadedPlugins.length) dropped.push({ name: TRIGGER_CREDENTIAL_NAME, why: "no plugin's workflow is loaded" });
-  }
   const deletedCreds: { name: string; why: string }[] = [];
-  for (const d of dropped) {
-    const id = existing.get(d.name);
-    if (!id) continue;
+  const drop = async (name: string, why: string) => {
+    const id = existing.get(name);
+    if (!id) return;
     await api(o.base, k, "DELETE", `/credentials/${id}`);
-    deletedCreds.push(d);
+    deletedCreds.push({ name, why });
+  };
+  for (const name of skippedCredNames) await drop(name, "its value is unset");
+
+  // ── The plugins' part (SMD-5502), whole and last: everything above is done as it was before plugins' workflows
+  // loaded here, whatever becomes of what follows. Its steps: what a run no longer loads is unpublished; the
+  // credentials are made; the workflows are loaded, each on its own; the credentials no longer made are deleted.
+  // A step that fails does not end the run where it stands: the failure is kept and the steps that do not rest on it
+  // go on, so one workflow n8n will not unpublish, or one it will not load, strands no other. The run then fails at
+  // its end, naming each failure, with an account of what it unloaded.
+  const loadedPlugins = [...new Set(plan.flows.map((f) => f.plugin))];
+  const pluginState = new Map((o.plugins ?? []).map((p) => [p.plugin, p]));
+  const whyGone = (plugin: string) => (loadedPlugins.includes(plugin) ? "no workflow file of its plugin gives that name now"
+    : !pluginState.has(plugin) ? "its plugin is no plugin of this checkout"
+    : pluginState.get(plugin)?.enabled ? "its plugin has no workflow file now" : "its plugin is not in OB1_PLUGINS");
+  const failures: string[] = [];
+  const told = (e: unknown) => (e instanceof Error ? e.message : String(e));
+  // Every credential n8n held under a name provisioning gives plugin workflows' credentials, by n8n's id, with its
+  // plugin (null: the trigger key's, which is every plugin's). n8n lets two credentials share a name, so each id is
+  // kept: a workflow on either is told, and the one this run does not write is deleted with the rest. Only where the
+  // caller named the checkout's plugins: a run that names none tells no credential as a plugin's and has no plugin's
+  // file, so it unpublishes no plugin's workflow and deletes no plugin's credential.
+  const pluginCredentials = new Map<string, { name: string; plugin: string | null }>();
+  if (o.plugins) for (const c of heldCredentials) {
+    const plugin = c.name === TRIGGER_CREDENTIAL_NAME ? null : pluginOfCredential(String(c.name));
+    if (plugin !== undefined) pluginCredentials.set(c.id as string, { name: c.name as string, plugin });
   }
-  // The plugins' workflows load last, each on its own. Last, so that one that fails keeps nothing above from being
-  // unloaded: before plugins' workflows loaded here, nothing stood between the templates' load and their unloading.
-  // Each on its own, so that one n8n refuses, or whose settings it does not hold, keeps no other from loading, or from
-  // being unpublished where n8n lost its settings too. The run then fails, naming each.
-  const pluginFailures: string[] = [];
+  // The workflow each load is to replace, by n8n's id: the first n8n lists under the name (null: none, it is made).
+  // And those unpublished below because the path of their trigger changes, to be published again by their load.
+  const heldAs = new Map<string, string | null>(plan.flows.map((f) => [f.workflow.name as string, null]));
+  const moved = new Set<string>();
+  // A plugin's workflows this run does not produce are unpublished, so their triggers stop answering, and kept. A
+  // workflow in n8n is told as a plugin's in either of two ways:
+  // - a node of it names a credential n8n held for plugin workflows when this run began: a plugin's own
+  //   (pluginOfCredential), which every plugin workflow's fetch names (rule 3), or the trigger key's. That needs no
+  //   file, so it tells a workflow renamed in its file, one whose file has left the checkout or whose plugin's
+  //   directory is gone, and one made by hand around one of those credentials, which this run does not load either;
+  // - it has the name a file of the checkout gives a workflow of a plugin this run does not load, and carries a node
+  //   id of that file, as a template's workflow is told: that tells one whose credentials were deleted by hand, and
+  //   leaves an operator's own workflow that only shares the name.
+  // A workflow under the name of one this run loads is taken for it, the first n8n lists: it is replaced by the
+  // file's. Any other of that name is unpublished. They go before the plugins' workflows load: n8n serves a trigger's
+  // path from one workflow (it refuses to publish a second, 409, measured on 2.40.6), and a renamed workflow's old
+  // self holds its path. So does a workflow about to be replaced whose own path changes: two that trade paths, or one
+  // that takes a path another is leaving, would otherwise each find its new path held, at every run. Only where
+  // there is something to tell one by: a brain that never loaded a plugin's workflow is asked for no listing here.
+  let listed = true;
+  if (pluginCredentials.size || plan.known.length || plan.flows.length) {
+    const pathToLoad = new Map(plan.flows.map((f) => [f.workflow.name as string, triggerPath(f.workflow)]));
+    const inN8n: any[] = await listAll(o.base, k, "/workflows").catch((e) => { listed = false; failures.push(`n8n's workflows could not be listed, so no plugin's workflow was unloaded or loaded: ${told(e)}`); return []; });
+    const unpublish = (w: any) => api(o.base, k, "POST", `/workflows/${w.id}/unpublish`, {}).then(() => true, (e) => { failures.push(`"${w.name}" could not be unpublished: ${told(e)}`); return false; });
+    for (const w of inN8n) {
+      if (produced.has(w.name)) continue;
+      if (pathToLoad.has(w.name)) {
+        if (heldAs.get(w.name) === null) {
+          heldAs.set(w.name, w.id as string);
+          if (w.active !== false && triggerPath(w) !== pathToLoad.get(w.name) && await unpublish(w)) moved.add(w.name);
+        } else if (w.active !== false && await unpublish(w)) {
+          unpublished.push({ name: w.name, why: "n8n holds another workflow of that name, which this run loads from its file" });
+        }
+        continue;
+      }
+      if (w.active === false) continue;
+      const named = ((w.nodes ?? []) as any[]).flatMap((node) => Object.values(node?.credentials ?? {}) as any[]).map((c) => pluginCredentials.get(c?.id)?.plugin).filter((p) => p !== undefined);
+      const plugin = named.find((p): p is string => p !== null) ?? plan.known.find((kn) => kn.name === w.name && shares(w, kn.nodeIds))?.plugin;
+      if (plugin === undefined && named.length === 0) continue;
+      if (await unpublish(w)) unpublished.push({ name: w.name, why: plugin === undefined ? "it names the trigger key's credential, and is no workflow this run loads" : whyGone(plugin) });
+    }
+  }
+  // The plugins' credentials, and for each plugin the ids its own workflows may name: the trigger key's, its own run
+  // key's and its own outside ones. They are kept out of `ids`, the map the templates' text is swapped from, so no
+  // template reaches a plugin's credential by naming it. Then each workflow as n8n is given it, its credentials put in
+  // place from its own plugin's map alone, before any is written. A credential n8n refuses leaves no workflow loaded.
+  let pluginBodies: ReturnType<typeof placeCredentials>[] = [];
+  if (listed && plan.flows.length) {
+    try {
+      const pluginRefs = new Map<string, Map<string, { id: string; name: string }>>(loadedPlugins.map((p) => [p, new Map()]));
+      for (const { plugin, ref, c } of plan.credentials) {
+        const id = await upsert(c);
+        for (const p of plugin === null ? loadedPlugins : [plugin]) pluginRefs.get(p)?.set(ref, { id, name: c.name });
+      }
+      pluginBodies = plan.flows.map((f) => placeCredentials(f, pluginRefs.get(f.plugin)));
+    } catch (e) {
+      failures.push(`the plugins' credentials could not be made, so none of their ${plan.flows.length} workflow(s) was loaded: ${told(e)}`);
+    }
+  }
+  // Each workflow on its own, so that one n8n refuses, or whose settings it does not hold, keeps no other from
+  // loading, or from being unpublished where n8n lost its settings too.
+  const reloaded = new Set<string>();
   for (const body of pluginBodies) {
     try {
-      if ((await load(body, settingsKept(body))).replaced) n.pluginReplaced++; else n.pluginCreated++;
+      if ((await load(body, settingsKept(body), heldAs.get(body.name) ?? null)).replaced) n.pluginReplaced++; else n.pluginCreated++;
+      reloaded.add(body.name);
     } catch (e) {
-      const said = e instanceof Error ? e.message : String(e);
-      pluginFailures.push(said.startsWith(`"${body.name}": `) ? said : `"${body.name}": ${said}`);
+      failures.push(told(e).startsWith(`"${body.name}": `) ? told(e) : `"${body.name}": ${told(e)}`);
+    }
+  }
+  for (const name of moved) if (!reloaded.has(name)) unpublished.push({ name, why: "its trigger's path changes, and it was not published again" });
+  // Last, the credentials this run does not write leave n8n's store, each with its key: every one n8n held under a
+  // name provisioning gives a plugin's, with the trigger key's when no plugin's workflow loads at all, and the second
+  // of two under one name. They are told by name alone, so one whose plugin has left the checkout goes too. Only
+  // where nothing above failed: a workflow n8n would not unpublish, or whose replacement did not load, may still name
+  // one, and a published workflow must not be left naming a credential this run deleted. The next run that ends
+  // well deletes them.
+  if (!failures.length) {
+    const made = new Set(plan.credentials.map(({ c }) => c.name));
+    for (const [id, { name, plugin }] of pluginCredentials) {
+      if (made.has(name) && existing.get(name) === id) continue;
+      const why = made.has(name) ? "n8n held two credentials of that name, and this run writes the other"
+        : plugin === null ? "no plugin's workflow is loaded"
+        : loadedPlugins.includes(plugin) ? "its plugin declares it no longer" : whyGone(plugin);
+      await api(o.base, k, "DELETE", `/credentials/${id}`).then(() => { deletedCreds.push({ name, why }); }, (e) => { failures.push(`credential "${name}" could not be deleted: ${told(e)}`); });
     }
   }
   // The inherited tag's keys: named, so a moved file's leftovers are not
@@ -1121,7 +1190,7 @@ export async function provision(o: Options): Promise<{ steps: string[]; key: Key
   }
   // A run that fails here has done the rest, and says what: the lines a run that ends well gives of what it unloaded.
   const unloaded = [...unpublished.map(({ name, why }) => `unpublished "${name}": ${why}`), ...deletedCreds.map(({ name, why }) => `deleted credential "${name}": ${why}`)];
-  if (pluginFailures.length) throw new Error(`${pluginFailures.length} of ${pluginBodies.length} plugin workflow(s) did not load — ${pluginFailures.join("; ")} — the rest of the run was done${unloaded.length ? `: ${unloaded.join("; ")}` : ", and unloaded nothing"}`);
+  if (failures.length) throw new Error(`the plugins' part of the run did not finish, ${failures.length} failure(s) — ${failures.join("; ")} — the rest of the run was done${unloaded.length ? `: ${unloaded.join("; ")}` : ", and unloaded nothing"}; a plugin's credentials no longer needed are deleted by a run that ends well`);
   const expires = key.expiresAt ? new Date(key.expiresAt * 1000).toISOString().slice(0, 10) : "never";
   return {
     key,
@@ -1179,12 +1248,16 @@ function fakeN8n() {
     credBodies: new Map<string, any>(), events: [] as string[],
     // A setting this n8n does not keep of a workflow, as a later n8n might rename one.
     forgets: "", alters: "",
-    // Credential writes refused, the answer quoting the body sent: what an error must not then carry on.
-    credentialEcho: false,
+    // A credential (by name, or every one: "*") whose create or patch n8n refuses, the answer quoting the body sent: what
+    // an error must not then carry on. And how many times the whole list of workflows was asked for.
+    credentialRefuses: "", listings: 0,
     // The path each published workflow answers on, as n8n holds it until the workflow is published again or unpublished:
-    // a second workflow published on one is refused (409, measured on 2.40.6). And three switches: a workflow, by name,
-    // whose publish n8n refuses; every unpublish refused; every read of one workflow refused.
-    paths: new Map<string, string>(), publishRefused: "", unpublishFails: false, readFails: false,
+    // a second workflow published on one is refused (409, measured on 2.40.6). And the switches: a workflow, by name,
+    // whose publish n8n refuses; every unpublish refused, or one workflow's by name; every read of one workflow
+    // refused; every listing of the workflows after so many (`listings` counts them); a credential, by name, whose
+    // delete n8n refuses.
+    paths: new Map<string, string>(), publishRefused: "", unpublishFails: false, unpublishRefused: "", readFails: false,
+    listingFailsAfter: Infinity, credentialDeleteRefuses: "",
     // The owner the fake knows: sign-in checks both, as n8n does.
     email: DEFAULT_OWNER_EMAIL, password: "Ob1-pw-1", cookie: `n8n-auth=${randomBytes(8).toString("hex")}`, lastScopes: [] as string[],
     // Each request's Authorization, as a front before n8n would read it (SMD-2894).
@@ -1220,18 +1293,25 @@ function fakeN8n() {
         if (s.probeStatus) return new Response("busy", { status: s.probeStatus });
         if (!valid(req.headers.get("x-n8n-api-key"))) return new Response("unauthorized", { status: 401 });
         const idIn = (prefix: string) => u.pathname.slice(prefix.length).split("/")[0];
-        if (s.credentialEcho && u.pathname.startsWith("/api/v1/credentials") && (req.method === "POST" || req.method === "PATCH")) return new Response(`request/body is not what a credential is: ${await req.text()}`, { status: 400 });
-        if (u.pathname === "/api/v1/credentials" && req.method === "POST") { const body = await req.json() as any; const name = body.name; s.credentials.push(name); s.credBodies.set(name, body); const id = `c${s.next++}`; s.creds.set(id, name); return j({ id }); }
-        if (u.pathname.startsWith("/api/v1/credentials/") && req.method === "PATCH") { const body = await req.json() as any; s.credBodies.set(body.name, body); return j({}); }
+        if (u.pathname.startsWith("/api/v1/credentials") && (req.method === "POST" || req.method === "PATCH")) {
+          const text = await req.text(); const body = JSON.parse(text) as any;
+          if (s.credentialRefuses === "*" || s.credentialRefuses === body.name) return new Response(`request/body is not what a credential is: ${text}`, { status: 400 });
+          s.credBodies.set(body.name, body);
+          if (req.method === "PATCH") return j({});
+          s.credentials.push(body.name); const id = `c${s.next++}`; s.creds.set(id, body.name); return j({ id });
+        }
         if (u.pathname === "/api/v1/credentials" && req.method === "GET") {
           const all = [...s.creds].map(([id, name]) => ({ id, name }));
           const from = Number(u.searchParams.get("cursor") ?? 0);
           return j({ data: all.slice(from, from + 3), nextCursor: from + 3 < all.length ? String(from + 3) : null });
         }
+        if (u.pathname.startsWith("/api/v1/credentials/") && req.method === "DELETE" && s.creds.get(idIn("/api/v1/credentials/")) === s.credentialDeleteRefuses) return new Response("n8n will not", { status: 500 });
         if (u.pathname.startsWith("/api/v1/credentials/") && req.method === "DELETE") { const id = idIn("/api/v1/credentials/"); s.deletedCreds.push(s.creds.get(id) ?? id); s.creds.delete(id); return j({}); }
         if (u.pathname === "/api/v1/workflows" && req.method === "POST") { const id = `w${s.next++}`; s.workflows.set(id, await req.json()); return j({ id }); }
         if (u.pathname === "/api/v1/workflows" && req.method === "GET") {
           const name = u.searchParams.get("name");
+          if (name === null && !u.searchParams.has("cursor") && u.searchParams.get("limit") === "250") s.listings++;
+          if (name === null && s.listings > s.listingFailsAfter) return new Response("busy", { status: 503 });
           const all = [...s.workflows].filter(([, w]) => name === null || w.name === name).map(([id, w]) => ({ id, name: w.name, nodes: w.nodes, active: s.active.has(id) }));
           const from = Number(u.searchParams.get("cursor") ?? 0);
           return j({ data: all.slice(from, from + 3), nextCursor: from + 3 < all.length ? String(from + 3) : null });
@@ -1251,7 +1331,7 @@ function fakeN8n() {
           s.active.add(id); if (at !== undefined) s.paths.set(id, at); s.events.push(`publish ${w?.name ?? id}`); return j({});
         }
         if (u.pathname.endsWith("/unpublish")) {
-          if (s.unpublishFails) return new Response("n8n will not", { status: 500 });
+          if (s.unpublishFails || s.workflows.get(idIn("/api/v1/workflows/"))?.name === s.unpublishRefused) return new Response("n8n will not", { status: 500 });
           const id = idIn("/api/v1/workflows/"); s.active.delete(id); s.paths.delete(id); s.unpublished.push(s.workflows.get(id)?.name ?? id); s.events.push(`unpublish ${s.workflows.get(id)?.name ?? id}`); return j({});
         }
         return j({ data: [] });
@@ -1654,7 +1734,7 @@ async function selfCheckIn(scratch: string): Promise<number> {
       rmSync(join(pdir, "alias"));
       rmSync(join(pdir, "half"), { recursive: true, force: true });
       expect("a name OB1_PLUGINS gives twice is refused, as the servers refuse it", throws(() => pluginsIn(pdir, "example,other, example"), /^OB1_PLUGINS names "example" twice$/));
-      expect("an entry of OB1_PLUGINS that could be no plugin's name is said by its place, and one with white space or a # with what a comment after the value does", throws(() => pluginsIn(pdir, "example # the plugins"), /^OB1_PLUGINS names its entry 1, which is no plugin in this checkout \(.*\) — its entries are separated by commas, and one holds white space or a #/) && throws(() => pluginsIn(pdir, "example,exmaple#x"), /names its entry 2, which is no plugin.* — its entries are separated by commas, and one holds white space or a #/) && throws(() => pluginsIn(pdir, "example,two words"), /names its entry 2, which is no plugin.* — its entries are separated by commas, and one holds white space or a #/) && throws(() => pluginsIn(pdir, "exmaple"), /names "exmaple", which is no plugin in this checkout \([^)]*\)$/) && throws(() => pluginsIn(pdir, `example,example=${keyX},${keyX}`), /names its entry 2, its entry 3, which are no plugins in this checkout \([^)]*\)$/));
+      expect("OB1_PLUGINS is read as compose hands it to the servers, a comment after the value dropped, and an entry that could be no plugin's name is said by its place", pluginsIn(pdir, "example # the plugins I use").filter((p) => p.enabled).map((p) => p.plugin).join() === "example" && throws(() => pluginsIn(pdir, "example,exmaple#x"), /^OB1_PLUGINS names its entry 2, which is no plugin in this checkout \([^)]*\): its entries are plugins' names, separated by commas$/) && throws(() => pluginsIn(pdir, "example other"), /names its entry 1, which is no plugin/) && throws(() => pluginsIn(pdir, "exmaple,Example"), /names "exmaple", "Example", which are no plugins/) && throws(() => pluginsIn(pdir, `example,example=${keyX},${keyX}`), /names its entry 2, its entry 3, which are no plugins in this checkout/) && throws(() => pluginsIn(pdir, `${"k".repeat(MIN_TRIGGER_KEY)},${"k".repeat(MIN_TRIGGER_KEY - 1)}`), new RegExp(`names its entry 1, "${"k".repeat(MIN_TRIGGER_KEY - 1)}", which are no plugins`)));
       writeFileSync(join(pdir, "other", "workflows", "Loud.JSON"), "{}");
       writeFileSync(join(pdir, "other", "workflows", "old.json.bak"), "{}");
       expect("an entry with .json in its name, in any spelling, is one of a plugin's files, refused where it would load", pluginsIn(pdir, "").find((p) => p.plugin === "other")?.files.map((x) => basename(x)).join() === "Loud.JSON,old.json.bak,one-thought.json" && throws(() => planPluginWorkflows(pluginsIn(pdir, "other"), penv), /plugins\/other\/workflows\/Loud\.JSON: is not named as a workflow file is.*plugins\/other\/workflows\/old\.json\.bak: is not named as a workflow file is/));
@@ -1733,6 +1813,7 @@ async function selfCheckIn(scratch: string): Promise<number> {
       }
       await refuses("a trigger key with a comment after it is refused: compose would read another value", file1, /^plugin workflows refused: OB1_TRIGGER_KEY holds white space, or a character a header does not carry/, undefined, { ...penv, OB1_TRIGGER_KEY: `${trigger} # the trigger key` });
       await refuses("a trigger key with a character no header carries is refused", file1, /^plugin workflows refused: OB1_TRIGGER_KEY holds white space, or a character a header does not carry/, undefined, { ...penv, OB1_TRIGGER_KEY: `${trigger}${String.fromCharCode(233)}` });
+      await refuses("and so is one with the control character after printable ASCII's last", file1, /^plugin workflows refused: OB1_TRIGGER_KEY holds white space, or a character a header does not carry/, undefined, { ...penv, OB1_TRIGGER_KEY: `${trigger}${String.fromCharCode(127)}` });
       await refuses("a trigger key that only holds a brain key is refused too", file1, /^plugin workflows refused: OB1_TRIGGER_KEY is a brain key \(run-other, run scope\)/, undefined, { ...penv, OB1_TRIGGER_KEY: `x:${keyY}` });
       await refuses("an outside credential that names no type is refused", planted(() => {}, true), /plugin example: credential exampleVendorKey names no credential type/, vendor(pinnedTo("api.vendor.example"), { type: "" }));
       await refuses("a run key the brain does not list is refused, with the way to list it", file1, /credential "OB1 run — example": its key's hash is not in MCP_ACCESS_KEYS — add the line keygen printed for this key, or mint one \(cd server-portable && bun keygen\.ts --name <a name> --scope run\) and put it in OB1_RUN_KEYS, then recreate the REST core/, undefined, { ...penv, OB1_RUN_KEYS: `example=${"z".repeat(64)}` });
@@ -1812,17 +1893,41 @@ async function selfCheckIn(scratch: string): Promise<number> {
 
       // A plugin with no workflow needs no key, and a run that names no plugins touches none.
       reset();
-      // A credential call n8n refuses, its answer quoting what it was sent: the error says the call and its status, and
-      // nothing of the answer. A create, then with the credentials there, a patch.
-      f.s.credentialEcho = true;
+      // A credential's call n8n refuses, its answer quoting what it was sent. The error says the call and its status and
+      // leaves the answer out, on a create and on a patch; and the plugins' part ends there, with the run's account.
+      const leftOut = (call: string, name: string) => `${call} → 400 (the rest of n8n's answer is left out: it holds part of what credential "${name}" holds)`;
+      const notFinished = (count: number, failures: string, rest = ", and unloaded nothing") => `the plugins' part of the run did not finish, ${count} failure(s) — ${failures} — the rest of the run was done${rest}; a plugin's credentials no longer needed are deleted by a run that ends well`;
+      const noCredentials = (why: string) => notFinished(1, `the plugins' credentials could not be made, so none of their 1 workflow(s) was loaded: ${why}`);
+      f.s.credentialRefuses = "*";
       const echoed = await said(() => prun(penv, "example"));
-      f.s.credentialEcho = false;
-      expect(`an error from a credential's create says nothing of n8n's answer (${echoed.slice(0, 120)})`, echoed === `POST /api/v1/credentials → 400 (the rest of n8n's answer is left out: it may quote what credential "OB1 run trigger" holds)` && f.s.creds.size === 0);
+      f.s.credentialRefuses = "";
+      expect(`an error from a credential's create leaves out an answer that quotes it (${echoed.slice(0, 160)})`, echoed === noCredentials(leftOut("POST /api/v1/credentials", "OB1 run trigger")) && f.s.creds.size === 0);
       await prun(penv, "example");
-      f.s.credentialEcho = true;
+      f.s.credentialRefuses = "*";
       const patched = await said(() => prun(penv, "example"));
-      f.s.credentialEcho = false;
-      expect(`and so does an error from its patch (${patched.slice(0, 120)})`, new RegExp(`^PATCH /api/v1/credentials/${credId(TRIGGER_CREDENTIAL_NAME)} → 400 \\(the rest of n8n's answer is left out: it may quote what credential "OB1 run trigger" holds\\)$`).test(patched));
+      f.s.credentialRefuses = "";
+      expect(`and so does an error from its patch (${patched.slice(0, 160)})`, patched === noCredentials(leftOut(`PATCH /api/v1/credentials/${credId(TRIGGER_CREDENTIAL_NAME)}`, "OB1 run trigger")));
+      // The answer is kept where it holds nothing the credential keeps secret, so n8n's reason for a refusal is not lost.
+      const answered = (answer: string, value = keyX, how = "400") => credentialCallError(`POST /api/v1/credentials → ${how}: ${answer}`, { name: "c", data: { name: "x-brain-key", value, allowedHttpRequestDomains: "domains", allowedDomains: "api" } });
+      const reason = `{"message":"request.body.data is not allowed to have the additional property \\"allowedDomains\\" (x-brain-key, domains, api)"}`;
+      expect("a credential call's error keeps an answer that holds nothing secret, a setting's value included", answered(reason) === `POST /api/v1/credentials → 400: ${reason}` && answered("<html>a front's sign-in page</html>", keyX, "200, not JSON") === "POST /api/v1/credentials → 200, not JSON: <html>a front's sign-in page</html>" && credentialCallError("fetch failed", { name: "c", data: { value: keyX } }) === "fetch failed");
+      expect("and leaves out one that holds a secret: as given, as JSON spells it, or cut short at the answer's end", answered(`you sent ${keyX}`) === leftOut("POST /api/v1/credentials", "c") && answered(`you sent ${keyX.slice(0, 20)}`) === leftOut("POST /api/v1/credentials", "c") && answered(`"value":"quo\\"ted-and-long"`, `quo"ted-and-long`) === leftOut("POST /api/v1/credentials", "c") && answered(`<html>${keyX}</html>`, keyX, "200, not JSON") === `POST /api/v1/credentials → 200, not JSON (the rest of n8n's answer is left out: it holds part of what credential "c" holds)` && answered(`you sent ${keyX.slice(0, 20)} and more`) !== leftOut("POST /api/v1/credentials", "c"));
+      // A plugin's credential n8n refuses costs the templates nothing: theirs are made, loaded and unloaded as before.
+      reset();
+      writeFileSync(templateCreds, JSON.stringify([{ id: "ob1inboundRun001", name: "inbound", type: "httpHeaderAuth", data: { name: "x-n8n-run-key", value: "${N8N_WEBHOOK_KEY}" } }]));
+      const plain = join(pdir, "plain-template.json");
+      writeFileSync(plain, JSON.stringify({ name: "Plain template", nodes: [{ id: "p1", name: "x", credentials: { httpHeaderAuth: { id: "ob1inboundRun001" } } }], connections: {}, settings: {} }));
+      f.s.credentialRefuses = TRIGGER_CREDENTIAL_NAME;
+      const apart = await said(() => prun({ ...penv, N8N_WEBHOOK_KEY: "w".repeat(40) }, "example", { credentials: [templateCreds], workflows: [plain] }));
+      f.s.credentialRefuses = "";
+      expect(`a plugin's credential n8n refuses leaves the templates loaded (${apart.slice(0, 120)}; ${f.s.events.join(", ")})`, apart === noCredentials(leftOut("POST /api/v1/credentials", "OB1 run trigger")) && published("Plain template") && credId("inbound") !== undefined && held("example: one thought") === undefined);
+      rmSync(plain);
+      // A brain with nothing of a plugin's to tell one by is asked for no listing a run that names no plugins is not.
+      reset(); f.s.listings = 0;
+      await provision(opts({ ...base, ...file() }));
+      const listed = f.s.listings; f.s.listings = 0;
+      await provision(opts({ ...base, ...file() }, { plugins: [{ plugin: "bare", enabled: true, files: [] }] }));
+      expect(`a run with no plugin workflow, credential or file to tell by asks n8n for its workflows as often as one that names no plugins (${listed}, ${f.s.listings})`, listed === 1 && f.s.listings === 1);
       reset();
       const bare = await prun({ ...base }, "bare");
       expect("an enabled plugin with no workflow needs no key and makes no credential", f.s.credBodies.size === 0 && !bare.steps.some((l) => /plugin workflows/.test(l)));
@@ -1863,14 +1968,13 @@ async function selfCheckIn(scratch: string): Promise<number> {
       // An n8n that does not hold a setting as the file gives it, lost or changed: the workflow is unpublished, though an
       // earlier run published it, and the refusal says which setting. The next run, on an n8n that holds them, publishes it.
       const notHeld = (name: string, settings: string, off = "it is loaded and not published") => `"${name}": n8n does not hold its settings as its file gives them (${settings}), so what n8n would keep of its runs is not what the rules read — ${off}`;
-      const failed = (count: number, of: number, failures: string, rest = ", and unloaded nothing") => `${count} of ${of} plugin workflow(s) did not load — ${failures} — the rest of the run was done${rest}`;
       const all6 = Object.keys(file1.settings);
       for (const [how, setting, lost] of [...all6.map((k) => ["forgets", k, k] as const), ["alters", "saveDataSuccessExecution", "saveDataSuccessExecution"] as const, ["forgets", "*", all6.join(", ")] as const]) {
         f.s[how] = setting;
         f.s.events.length = 0;
         const refused = await said(() => prun(penv, "example"));
         f.s[how] = "";
-        expect(`a workflow whose setting n8n ${how} (${setting}) is unpublished, an earlier run's publishing undone (${refused.slice(0, 200)}; ${f.s.events.join(", ")})`, refused === failed(1, 1, notHeld("example: a thought", lost)) && f.s.events.join() === "unpublish example: a thought" && !published("example: a thought"));
+        expect(`a workflow whose setting n8n ${how} (${setting}) is unpublished, an earlier run's publishing undone (${refused.slice(0, 200)}; ${f.s.events.join(", ")})`, refused === notFinished(1, notHeld("example: a thought", lost)) && f.s.events.join() === "unpublish example: a thought" && !published("example: a thought"));
         await prun(penv, "example");
         expect("and the next run publishes it again", published("example: a thought"));
       }
@@ -1880,20 +1984,21 @@ async function selfCheckIn(scratch: string): Promise<number> {
       f.s.forgets = "saveManualExecutions"; f.s.events.length = 0;
       const made = await said(() => prun(penv, "example"));
       f.s.forgets = "";
-      expect(`a workflow just made whose setting n8n forgets is not published (${made.slice(0, 120)}; ${f.s.events.join(", ")})`, made === failed(2, 2, `${notHeld("example: fresh", "saveManualExecutions")}; ${notHeld("example: a thought", "saveManualExecutions")}`) && f.s.events.join() === "unpublish example: a thought" && held("example: fresh") !== undefined && !published("example: fresh"));
+      expect(`a workflow just made whose setting n8n forgets is not published (${made.slice(0, 120)}; ${f.s.events.join(", ")})`, made === notFinished(2, `${notHeld("example: fresh", "saveManualExecutions")}; ${notHeld("example: a thought", "saveManualExecutions")}`) && f.s.events.join() === "unpublish example: a thought" && held("example: fresh") !== undefined && !published("example: fresh"));
       rmSync(join(pdir, "example", "workflows", "fresh.json"));
       await prun(penv, "example");
       // Where n8n will not unpublish it, the refusal says so and is not hidden; where what n8n holds cannot be read, the workflow is unpublished as one not held.
       f.s.forgets = "saveExecutionProgress"; f.s.unpublishFails = true;
       const stuck = await said(() => prun(penv, "example"));
       f.s.forgets = ""; f.s.unpublishFails = false;
-      expect(`a workflow n8n will not unpublish is said to be still published (${stuck.slice(-90)})`, stuck === failed(1, 1, notHeld("example: a thought", "saveExecutionProgress", "it is loaded, and unpublishing it FAILED: unpublish it in n8n")) && published("example: a thought"));
+      expect(`a workflow n8n will not unpublish is said to be still published (${stuck.slice(0, 300).slice(-120)})`, stuck === notFinished(1, notHeld("example: a thought", "saveExecutionProgress", "it is loaded, and unpublishing it FAILED: unpublish it in n8n")) && published("example: a thought"));
       f.s.readFails = true; f.s.events.length = 0;
       const unread = await said(() => prun(penv, "example"));
       f.s.readFails = false;
-      expect(`a workflow whose settings cannot be read back is unpublished (${unread.slice(0, 200)})`, /^1 of 1 plugin workflow\(s\) did not load — "example: a thought": what n8n holds of it could not be read back \(GET \/api\/v1\/workflows\/\w+ → 503: busy\), so its settings are not known to be its file's — it is loaded and not published — the rest of the run was done, and unloaded nothing$/.test(unread) && f.s.events.join() === "unpublish example: a thought");
+      expect(`a workflow whose settings cannot be read back is unpublished (${unread.slice(0, 200)})`, unread.replace(/workflows\/\w+ /, "workflows/ID ") === notFinished(1, `"example: a thought": what n8n holds of it could not be read back (GET /api/v1/workflows/ID → 503: busy), so its settings are not known to be its file's — it is loaded and not published`) && f.s.events.join() === "unpublish example: a thought");
       // Every workflow is read back, not the first alone, and one that fails keeps nothing else of the run from being done: the
-      // other plugin's workflow is unpublished too, a plugin taken out is unloaded, and its credential deleted.
+      // other plugin's workflow is unpublished too, and a plugin taken out is unloaded. Its credential stays until a run
+      // ends well: a run that failed cannot say no published workflow names one.
       plugin("third", { "one-thought.json": JSON.stringify(keepsEveryRule("third", null)) });
       const keyZ = "q".repeat(64);
       const three = { ...penv, MCP_ACCESS_KEYS: `${penv.MCP_ACCESS_KEYS},run-third:run:${hashKey(keyZ)}`, OB1_RUN_KEYS: `${penv.OB1_RUN_KEYS} third=${keyZ}` };
@@ -1901,12 +2006,46 @@ async function selfCheckIn(scratch: string): Promise<number> {
       f.s.forgets = "saveExecutionProgress"; f.s.events.length = 0; f.s.deletedCreds.length = 0;
       const both = await said(() => prun(three, "example,other"));
       f.s.forgets = "";
-      expect(`every workflow n8n lost a setting of is unpublished in one run, and the run's unloading is done all the same (${both.slice(0, 80)}; ${f.s.events.join(", ")}; ${f.s.deletedCreds.join(",")})`, both === failed(2, 2, `${notHeld("example: a thought", "saveExecutionProgress")}; ${notHeld("other: one thought", "saveExecutionProgress")}`, ': unpublished "third: one thought": its plugin is not in OB1_PLUGINS; deleted credential "OB1 run — third": its plugin is not in OB1_PLUGINS') && f.s.events.join() === "unpublish third: one thought,unpublish example: a thought,unpublish other: one thought" && f.s.deletedCreds.join() === "OB1 run — third" && !published("example: a thought") && !published("other: one thought"));
+      expect(`every workflow n8n lost a setting of is unpublished in one run, and the run's unpublishing is done all the same, with no credential deleted (${both.slice(0, 80)}; ${f.s.events.join(", ")}; ${f.s.deletedCreds.join(",")})`, both === notFinished(2, `${notHeld("example: a thought", "saveExecutionProgress")}; ${notHeld("other: one thought", "saveExecutionProgress")}`, ': unpublished "third: one thought": its plugin is not in OB1_PLUGINS') && f.s.events.join() === "unpublish third: one thought,unpublish example: a thought,unpublish other: one thought" && f.s.deletedCreds.length === 0 && credId(runCredentialName("third")) !== undefined && !published("example: a thought") && !published("other: one thought"));
+      const well = await prun(three, "example,other");
+      expect(`and the next run, ending well, deletes the credential (${f.s.deletedCreds.join(",")})`, f.s.deletedCreds.join() === "OB1 run — third" && well.steps.includes("deleted credential \"OB1 run — third\": its plugin is not in OB1_PLUGINS"));
       // A workflow n8n will not publish keeps no other from loading, and the run says which.
       f.s.publishRefused = "example: a thought"; f.s.events.length = 0;
       const one = await said(() => prun(three, "example,other"));
       f.s.publishRefused = "";
-      expect(`a workflow n8n will not publish is named, and the others load (${one.slice(0, 160)}; ${f.s.events.join(", ")})`, /^1 of 2 plugin workflow\(s\) did not load — "example: a thought": POST \/api\/v1\/workflows\/\w+\/publish → 500: n8n will not — the rest of the run was done, and unloaded nothing$/.test(one) && f.s.events.join() === "publish other: one thought" && published("other: one thought"));
+      expect(`a workflow n8n will not publish is named, and the others load (${one.slice(0, 160)}; ${f.s.events.join(", ")})`, one.replace(/workflows\/\w+\//, "workflows/ID/") === notFinished(1, `"example: a thought": POST /api/v1/workflows/ID/publish → 500: n8n will not`) && f.s.events.join() === "publish other: one thought" && published("other: one thought"));
+      // A workflow n8n will not unpublish strands no other: the next is unpublished, the loads go on, the failure is
+      // kept for the run's end, and no credential is deleted while a published workflow may name one.
+      await prun(three, "example,other,third");
+      f.s.unpublishRefused = "other: one thought"; f.s.events.length = 0; f.s.deletedCreds.length = 0;
+      const kept = await said(() => prun(three, "example"));
+      f.s.unpublishRefused = "";
+      expect(`a workflow n8n will not unpublish keeps no other from being unpublished or loaded, and no credential is deleted (${kept.slice(0, 200)}; ${f.s.events.join(", ")}; ${f.s.deletedCreds.join(",")})`, kept.replace(/workflows\/\w+\//, "workflows/ID/") === notFinished(1, `"other: one thought" could not be unpublished: POST /api/v1/workflows/ID/unpublish → 500: n8n will not`, ': unpublished "third: one thought": its plugin is not in OB1_PLUGINS') && f.s.events.join() === "unpublish third: one thought,publish example: a thought" && f.s.deletedCreds.length === 0 && published("other: one thought") && credId(runCredentialName("other")) !== undefined && credId(runCredentialName("third")) !== undefined);
+      // A credential n8n will not delete keeps no other from being deleted, and is named.
+      f.s.credentialDeleteRefuses = runCredentialName("other"); f.s.events.length = 0;
+      const undeleted = await said(() => prun(three, "example"));
+      f.s.credentialDeleteRefuses = "";
+      expect(`a credential n8n will not delete is named, and the next is deleted (${undeleted.slice(0, 200)}; ${f.s.deletedCreds.join(",")})`, undeleted.replace(/credentials\/\w+ /, "credentials/ID ") === notFinished(1, `credential "OB1 run — other" could not be deleted: DELETE /api/v1/credentials/ID → 500: n8n will not`, ': unpublished "other: one thought": its plugin is not in OB1_PLUGINS; deleted credential "OB1 run — third": its plugin is not in OB1_PLUGINS') && f.s.deletedCreds.join() === "OB1 run — third" && credId(runCredentialName("other")) !== undefined);
+      f.s.deletedCreds.length = 0;
+      await prun(three, "example");
+      expect(`and the next run deletes it (${f.s.deletedCreds.join(",")})`, f.s.deletedCreds.join() === "OB1 run — other");
+      // Where n8n will not list its workflows, no plugin's workflow is unloaded or loaded and no credential written or
+      // deleted: what a listing would have told is not known.
+      await prun(three, "example,other");
+      f.s.listings = 0; f.s.listingFailsAfter = 1; f.s.events.length = 0; f.s.deletedCreds.length = 0; f.s.credBodies.clear();
+      const unlisted = await said(() => prun(three, "example"));
+      f.s.listingFailsAfter = Infinity;
+      expect(`a listing n8n refuses leaves the plugins' part undone, and said (${unlisted.slice(0, 220)}; ${f.s.events.join(", ")})`, unlisted === notFinished(1, "n8n's workflows could not be listed, so no plugin's workflow was unloaded or loaded: GET /api/v1/workflows?limit=250 → 503: busy") && f.s.events.length === 0 && f.s.deletedCreds.length === 0 && f.s.credBodies.size === 0 && published("other: one thought"));
+      // Two credentials in n8n under one name a run writes: the one it does not write is deleted, and a workflow that
+      // names either is told as the plugin's.
+      await prun(three, "example");
+      const firstRun = credId(runCredentialName("example")) as string;
+      f.s.creds.set("dup", runCredentialName("example"));
+      f.s.workflows.set("ondup", { name: "On the first of two", nodes: [{ id: "operator-dup", name: "x", credentials: { httpHeaderAuth: { id: firstRun, name: "anything" } } }] }); f.s.active.add("ondup");
+      f.s.deletedCreds.length = 0; f.s.unpublished.length = 0;
+      const two = await prun(three, "example");
+      expect(`of two credentials under one name the one not written is deleted, and a workflow on it unpublished (${f.s.deletedCreds.join(",")}; ${f.s.unpublished.join(",")}; ${[...f.s.creds].filter(([, name]) => name === runCredentialName("example")).map(([id]) => id).join(",")})`, f.s.deletedCreds.join() === "OB1 run — example" && !f.s.creds.has(firstRun) && f.s.creds.has("dup") && credOf(held("example: a thought")?.[1], "Fetch the input")?.id === "dup" && f.s.unpublished.join() === "On the first of two" && two.steps.includes("deleted credential \"OB1 run — example\": n8n held two credentials of that name, and this run writes the other") && published("example: a thought"));
+      f.s.workflows.delete("ondup");
       // Two workflows that trade trigger paths, and one that takes the path another leaves: each is unpublished before
       // either is published, so neither finds its new path held.
       await prun(penv, "example");
@@ -1918,14 +2057,30 @@ async function selfCheckIn(scratch: string): Promise<number> {
       [traded[0].nodes[0].parameters.path, traded[1].nodes[0].parameters.path] = ["example/second", "example/one-thought"];
       writeFileSync(exampleFile, JSON.stringify(traded[0])); writeFileSync(secondFile, JSON.stringify(traded[1]));
       f.s.events.length = 0;
-      const trade = await said(() => prun(penv, "example"));
-      expect(`two workflows that trade trigger paths both load (${trade.slice(0, 160)}; ${f.s.events.join(", ")})`, trade === "" && f.s.events.join() === "unpublish example: a thought,unpublish example: second,publish example: a thought,publish example: second" && published("example: a thought") && published("example: second"));
+      let tradeSteps: string[] = ["not run"];
+      const trade = await said(async () => { tradeSteps = (await prun(penv, "example")).steps; });
+      expect(`two workflows that trade trigger paths both load, and neither is said to be unpublished (${trade.slice(0, 160)}; ${f.s.events.join(", ")})`, trade === "" && !tradeSteps.some((l) => /^unpublished |^not run$/.test(l)) && f.s.events.join() === "unpublish example: a thought,unpublish example: second,publish example: a thought,publish example: second" && published("example: a thought") && published("example: second"));
       f.s.events.length = 0;
       await prun(penv, "example");
       expect(`and a run that moves no path unpublishes nothing (${f.s.events.join(", ")})`, f.s.events.join() === "publish example: a thought,publish example: second");
+      // A workflow unpublished for its path's change whose load then fails is said in the run's account, not left unsaid.
+      const elsewhere = JSON.parse(readFileSync(secondFile, "utf8")); elsewhere.nodes[0].parameters.path = "example/elsewhere";
+      writeFileSync(secondFile, JSON.stringify(elsewhere));
+      f.s.publishRefused = "example: second";
+      const unmoved = await said(() => prun(penv, "example"));
+      f.s.publishRefused = "";
+      expect(`a workflow unpublished for its path's change and not loaded is in the failed run's account (${unmoved.slice(0, 400).slice(-260)})`, unmoved.replace(/workflows\/\w+\//, "workflows/ID/") === notFinished(1, `"example: second": POST /api/v1/workflows/ID/publish → 500: n8n will not`, ': unpublished "example: second": its trigger\'s path changes, and it was not published again') && !published("example: second"));
+      await prun(penv, "example");
+      expect("and the next run publishes it on its new path", published("example: second"));
       rmSync(secondFile);
       rmSync(join(pdir, "third"), { recursive: true, force: true });
       await prun(penv, "example");
+      // Two workflows in n8n under one name the run loads: the first n8n lists is replaced, the other unpublished and said.
+      f.s.workflows.set("twin", { name: "example: a thought", nodes: [{ id: "operator-twin", name: "x" }] }); f.s.active.add("twin");
+      f.s.events.length = 0;
+      const twin = await prun(penv, "example");
+      expect(`a second workflow under a loaded workflow's name is unpublished, and said (${f.s.events.join(", ")})`, f.s.events.join() === "unpublish example: a thought,publish example: a thought" && !f.s.active.has("twin") && published("example: a thought") && held("example: a thought")?.[1].nodes.length === 4 && twin.steps.includes("unpublished \"example: a thought\": n8n holds another workflow of that name, which this run loads from its file"));
+      f.s.workflows.delete("twin");
       f.s.unpublished.length = 0; f.s.deletedCreds.length = 0;
       // An enabled plugin whose workflow file has left the checkout: its workflow goes all the same, told by its credential.
       f.s.unpublished.length = 0; f.s.deletedCreds.length = 0;
@@ -1951,6 +2106,19 @@ async function selfCheckIn(scratch: string): Promise<number> {
       expect(`a template loaded under a plugin file's name, and an operator's workflow that only shares one, are not unloaded (${f.s.unpublished.join(",")})`, f.s.unpublished.length === 0 && f.s.active.has("own") && [...f.s.workflows].some(([id, w]) => w.name === "other: one thought" && w.nodes.length === 1 && f.s.active.has(id)));
       rmSync(namesake);
       f.s.workflows.delete("own"); f.s.active.delete("own");
+      // Either thing a workflow is told by is reason enough to ask n8n for its workflows: a file alone, with no credential of a
+      // plugin's left in n8n, and a credential alone, with no workflow file in the checkout.
+      reset();
+      await prun(penv, "example");
+      f.s.creds.clear(); f.s.unpublished.length = 0;
+      await prun({ ...base }, "");
+      expect(`a workflow is told by its file where n8n holds no credential of a plugin's at all (${f.s.unpublished.join(",")})`, f.s.unpublished.join() === "example: one thought");
+      reset();
+      f.s.creds.set("gone-run", "OB1 run — gone");
+      f.s.workflows.set("orphan", { name: "Left behind", nodes: [{ id: "o1", name: "x", credentials: { httpHeaderAuth: { id: "gone-run" } } }] }); f.s.active.add("orphan");
+      await provision(opts({ ...base, ...file() }, { plugins: [{ plugin: "bare", enabled: true, files: [] }] }));
+      expect(`a workflow is told by a credential where the checkout holds no workflow file (${f.s.unpublished.join(",")}; ${f.s.deletedCreds.join(",")})`, f.s.unpublished.join() === "Left behind" && f.s.deletedCreds.join() === "OB1 run — gone");
+      reset();
       writeFileSync(exampleFile, PASSING_TEXT);
 
       // The rules' own planted cases, each as an enabled plugin's one file: provisioning refuses what the module refuses,
