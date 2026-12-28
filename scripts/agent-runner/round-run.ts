@@ -1,6 +1,6 @@
 /**
- * round-run.ts — a rework round's own steps inside run.ts `run` (SMD-5327 PR 2c-1; docs/agent-runner.md, "Responding
- * to review"): where a round differs from a first run before its worker starts, and at step 7.
+ * round-run.ts — a rework round's own steps inside run.ts `run` (SMD-5327 PRs 2c-1 and 2c-2; docs/agent-runner.md,
+ * "Responding to review"): where a round differs from a first run before its worker starts, and at step 7.
  *
  *   - `roundStart` reads the published run's record before anything is written: the round's number, past every
  *     entry's (record.ts `readRounds` `lastN`, an `again` entry among them), and the facts the caller gave held to it.
@@ -14,10 +14,13 @@
  *     of the merges above `main` (gate.ts `newerMainIn`), so a `main` rewritten under an earlier merge ends the round
  *     before any session.
  *   - `prepareRoundReviewCheckout` puts the review's checkout at the round's base, while the bare branch is there.
- *   - `mainAtStep7` reads `main` again once the gate has passed: workflows it changed since the round's merge, a `main`
- *     not read, or one force-pushed off the `main` the round merged, end the round short as an environment end, its
- *     label kept, counted toward no cap (the maintainer's calls, 2026-12-23; the force-pushed `main` a default, review
- *     pass 4), until PR 2c-2 merges that `main` in.
+ *   - `mainAtStep7` reads `main` again at step 7, once the gate has passed and the suites have run: a `main` not read,
+ *     or one force-pushed off the `main` the round merged, ends the round as an environment end, its label kept,
+ *     counted toward no cap (the maintainer's calls, 2026-12-23; the force-pushed `main` a default, review pass 4);
+ *     one that changed a workflow is for `step7Merge`.
+ *   - `step7Merge` merges that `main` into the gated head (SMD-5327 PR 2c-2), moves the bare branch to the merge, holds
+ *     it to the runner's merge and gates it, told of it. run.ts runs the suites and reads `main` again after each, up to
+ *     STEP7_MERGES merges.
  *
  * Each end is the runner's words and an outcome of record.ts `OUTCOMES`; run.ts writes it. No fetch here runs beside
  * another into the bare repository: run.ts calls each in turn, and the bare repository's lock keeps other runs out
@@ -32,7 +35,7 @@ import { newerMainIn, type GitRun } from "./gate.ts";
 import type { GitSpawn, RoundGitHub } from "./github.ts";
 import { shownText } from "./guard.ts";
 import { OBJECT_ID, workflowsEntry } from "./rebase.ts";
-import { isRound, lastPushedHead, readRecord, readRounds, runDir, updateRecord, type Outcome, type ReworkRound, type RoundOf } from "./record.ts";
+import { isRound, lastPushedHead, readRecord, readRounds, runDir, updateRecord, type GateSummary, type Outcome, type ReworkRound, type RoundOf } from "./record.ts";
 import type { FeedbackItem } from "./rework.ts";
 import { checkRunnerMerge, mergeMain, mergeMessage, type Bot } from "./round.ts";
 import { maskTokens, oneLine } from "./text.ts";
@@ -131,8 +134,9 @@ export function markRoundSessionStarted(publishedDir: string, n: number, run: st
  * outcome, not one guessed from its sessions (reconcile.ts `settleRound`; SMD-5327 PR 2c-1 review pass 2).
  * `unstarted` clears its `sessionStarted`, for a worker session Anthropic left unanswered before its first tool call,
  * which counts the round toward no cap (record.ts `roundWorkerBegan`). `step7End` marks a round step 7 ended because
- * `main` changed a workflow, couldn't be read, or was force-pushed off the round's, which counts toward no cap either
- * (`ReworkRound.step7End`; the maintainer's calls, 2026-12-23, and review pass 4's default). Throws as updateRecord does.
+ * `main` couldn't be read, was force-pushed off the round's, or kept changing its workflows past STEP7_MERGES merges,
+ * which counts toward no cap either (`ReworkRound.step7End`; the maintainer's calls, 2026-12-23 and 2026-12-28, and
+ * review pass 4's default). Throws as updateRecord does.
  */
 export function endRoundEntry(publishedDir: string, n: number, run: string, at: string, ended: string, o: { outcome: Outcome; unstarted?: boolean; step7End?: boolean }): void {
   updateRecord(publishedDir, (r) => {
@@ -249,31 +253,36 @@ export function prepareRoundReviewCheckout(git: GitRun, bareRepo: string, branch
   return head === base ? { ok: true, problem: null } : { ok: false, problem: `the review's checkout is at ${shownText(head, 12) || "nothing"}, not the round's base ${base.slice(0, 12)}` };
 }
 
+/** The most merges of a newer `main` step 7 makes in one round (`step7Merge`): a change past them ends it (run.ts `run`; the runner's bound, the maintainer's call "loop, bounded", 2026-12-28). */
+export const STEP7_MERGES = 3;
+
 /**
- * `main` read again once the round's gate passed (docs, "Step 7 in a round"): carried on (null, said in `note`) where it
- * is still the `main` the round merged (whether or not this read was kept: the runner's ref holds it since the base),
- * or where it holds that `main` and its workflow files are the gated head's; an environment end, the label kept, where
- * `main` couldn't be read, a newer one wasn't kept as the runner's ref, doesn't hold the `main` the round merged
- * (force-pushed off it: review pass 4), or couldn't be compared, or it changed a workflow since the round's merge,
- * whose push GitHub would refuse the App. That end, `main` not read, and a `main` force-pushed off the round's are
- * marked `step7End`, which run.ts writes into the round's entry so it counts toward no cap (record.ts
- * `ReworkRound.step7End`; the maintainer's calls, 2026-12-23; the force-pushed `main` the runner's default, the
- * maintainer's to overrule: this round pushed nothing, and the next starts on the new `main`). A newer `main` not
- * kept, or not compared (its ancestry read failing among them), counts as any environment end after the session does.
- * PR 2c-2 merges such a `main` in and gates the merge; until then the round ends here, and a later tick takes it
- * again. The round's commits are never put on that `main` (run.ts `ontoMain`): a round's push is a fast-forward of the
- * PR's head.
+ * `main` read again at step 7 (docs, "Step 7 in a round"), after the suites ran on `head`, the commit the round would
+ * push: the gated head, or step 7's latest merge of a newer `main` into it. `merged` is the `main` that commit holds
+ * last (the round's own `roundMain`, or that merge's). Carried on (no `merge`, said in `note`) where `main` is still
+ * `merged` (whether or not this read was kept: the runner's ref holds it since the base or the merge), or where it
+ * holds `roundMain` and its workflow files are `head`'s; `merge`, that `main`, where it holds `roundMain`, was kept as
+ * the runner's ref, and changed a workflow, whose push GitHub would refuse the App (`step7Merge` merges it; the
+ * maintainer's call, 2026-12-28: merge "only if workflows differ"). An environment end, the label kept, where `main`
+ * couldn't be read, a newer one wasn't kept as the runner's ref, doesn't hold `roundMain` (force-pushed off it: review
+ * pass 4), or couldn't be compared. `main` not read and a `main` force-pushed off the round's are marked `step7End`,
+ * which run.ts writes into the round's entry so it counts toward no cap (record.ts `ReworkRound.step7End`; the
+ * maintainer's call, 2026-12-23; the force-pushed `main` the runner's default, the maintainer's to overrule: this round
+ * pushed nothing, and the next starts on the new `main`). A newer `main` not kept, or not compared (its ancestry read
+ * failing among them), counts as any environment end after the session does. The round's commits are never put on
+ * that `main` (run.ts `ontoMain`): a round's push is a fast-forward of the PR's head.
  */
-export async function mainAtStep7(a: { bareRepo: string; head: string; roundMain: string; git: GitRun; deps: RoundDeps }): Promise<{ end: null; note: string } | { end: RoundEnd & { step7End?: true } }> {
+export async function mainAtStep7(a: { bareRepo: string; head: string; roundMain: string; merged?: string; git: GitRun; deps: RoundDeps }): Promise<{ end: null; note: string; merge?: string } | { end: RoundEnd & { step7End?: true } }> {
   const env = (note: string) => ({ end: { outcome: "env-failure" as const, note } });
-  // `main` unread is marked as a changed workflow is: counted toward no cap (the maintainer's call, 2026-12-23).
+  const last = a.merged ?? a.roundMain;
+  // `main` unread is counted toward no cap (the maintainer's call, 2026-12-23).
   const unread = (note: string) => ({ end: { outcome: "env-failure" as const, note: `${note}: the round ends, its label kept, for a later round, counted toward no cap`, step7End: true as const } });
   const read = await a.deps.github.fetchMain().catch((e: unknown): MainRead => ({ ok: false, detail: `the read threw: ${String((e as Error)?.message ?? e)}` }));
   if (!read.ok) return unread(`main as GitHub has it couldn't be read after the gate: ${trunc(read.detail)}`);
   if (!OBJECT_ID.test(read.sha)) return unread("main as GitHub has it was read as no commit id after the gate");
   // The same `main` first, before whether this read was kept (SMD-5327 PR 2c-1 review pass 3): the runner's ref already
-  // holds it, kept at the round's base (`roundBase`), so a failed write of that ref now ends nothing.
-  if (read.sha === a.roundMain) return { end: null, note: `main on GitHub is still ${read.sha.slice(0, 12)}, the main the round merged${read.kept === true ? "" : ", as the runner's ref already holds it"}` };
+  // holds it, kept at the round's base (`roundBase`) or at step 7's merge, so a failed write of that ref now ends nothing.
+  if (read.sha === last) return { end: null, note: `main on GitHub is still ${read.sha.slice(0, 12)}, the main ${last === a.roundMain ? "the round merged" : "step 7 merged"}${read.kept === true ? "" : ", as the runner's ref already holds it"}` };
   if (read.kept !== true) return env(`main as GitHub has it after the gate, ${read.sha.slice(0, 12)}, wasn't kept as the runner's ref: ${trunc(read.detail ?? "no detail given")}`);
   // A newer `main` must hold the one the round merged (review pass 4): one force-pushed off it is no `main` this round's
   // push could follow, so the round ends, its label kept, and the next round merges the new `main` at its base.
@@ -283,7 +292,71 @@ export async function mainAtStep7(a: { bareRepo: string; head: string; roundMain
   if (holds.code !== 0) return env(`whether main on GitHub at ${read.sha.slice(0, 12)} holds ${a.roundMain.slice(0, 12)}, the main the round merged, couldn't be read: ${trunc(holds.stderr) || `exit ${holds.code}`}`);
   const mine = workflowsEntry(a.git, a.bareRepo, a.head);
   const theirs = workflowsEntry(a.git, a.bareRepo, read.sha);
-  if ("problem" in mine || "problem" in theirs) return env(`main on GitHub at ${read.sha.slice(0, 12)} couldn't be compared with the gated head: ${trunc("problem" in mine ? mine.problem : "problem" in theirs ? theirs.problem : "")}`);
-  if (mine.entry !== theirs.entry) return { end: { outcome: "env-failure", note: `main on GitHub moved to ${read.sha.slice(0, 12)} and changed a workflow file since the round merged ${a.roundMain.slice(0, 12)}, so GitHub would refuse the App's push: the round ends short, its label kept, for a later round, counted toward no cap`, step7End: true } };
-  return { end: null, note: `main on GitHub moved to ${read.sha.slice(0, 12)}, with the gated head's workflow files` };
+  if ("problem" in mine || "problem" in theirs) return env(`main on GitHub at ${read.sha.slice(0, 12)} couldn't be compared with the head to push: ${trunc("problem" in mine ? mine.problem : "problem" in theirs ? theirs.problem : "")}`);
+  if (mine.entry !== theirs.entry) return { end: null, note: `main on GitHub moved to ${read.sha.slice(0, 12)} and changed a workflow file since ${last.slice(0, 12)}, so GitHub would refuse the App's push: step 7 merges it`, merge: read.sha };
+  return { end: null, note: `main on GitHub moved to ${read.sha.slice(0, 12)}, with the workflow files of the head to push` };
+}
+
+/** What `step7Merge` made: the merge, now the bare branch's commit and the record's head, which the gate passed. */
+export type Step7Merged = { merge: string; checks: number };
+
+/**
+ * Step 7's merge of a newer `main` into the round's gated head (docs, "Step 7 in a round"; SMD-5327 PR 2c-2, the
+ * maintainer's call of 2026-12-22, item 2), where `mainAtStep7` answered `merge`; or how the round ends:
+ *   1. that `main` written into the round's own record (`RoundOf.step7`) before the merge is made;
+ *   2. it merged into `head`, the commit the first gate passed (round.ts `mergeMain`, at `step7`, its message
+ *      `mergeMessage`'s step 7 words): a conflict ends the round short, naming its paths (the maintainer's call,
+ *      2026-12-28, "ends short"); a git failure, or no merge made (that `main` already in the gated head, as where
+ *      `main` went back to the round's own after an earlier step 7 merge), is an environment end, counted;
+ *   3. the bare branch moved from `from` (the gated head, or an earlier step 7 merge) to the merge, only while it is
+ *      still there: refused, an environment end, counted;
+ *   4. the branch's commit read back and held to round.ts `checkRunnerMerge`, its parents `head` then that `main`, its
+ *      message the step 7 words: any other ends the round short; and its workflows `main`'s, else an environment end;
+ *   5. the merge written into the record (`RoundOf.step7`, the record's `head`) before the gate reads it, as `ontoMain`
+ *      does for a first run;
+ *   6. the gate over the round's base and the merge (`gateAt`, run.ts, told of that merge and reading against that
+ *      `main`): one it fails moves the branch and the record's head back to `from` and ends the round as a work failure
+ *      (the maintainer's call, 2026-12-28, "work failure"), its gate the record's.
+ * The merge is not reviewed again: it brings in `main` alone, which `checkRunnerMerge` proves.
+ */
+export async function step7Merge(a: { dir: string; bareRepo: string; branch: string; head: string; from: string; main: string; ticket: string; n: number; bot: Bot; git: GitRun; deps: RoundDeps; gateAt: (merge: string, main: string) => { summary: GateSummary; checks: number } }): Promise<Step7Merged | RoundEnd> {
+  const { dir, bareRepo, branch, head, from, main, ticket, n, bot, git, deps } = a;
+  const env = (note: string): RoundEnd => ({ outcome: "env-failure", note });
+  const short = (note: string): RoundEnd => ({ outcome: "work-failure", note });
+  const ref = refOf(branch);
+  updateRecord(dir, (r) => { if (r.round) r.round.step7 = [...(Array.isArray(r.round.step7) ? r.round.step7 : []), { main, merged: null }]; });
+  const made = await mergeMain(deps.gitSpawn, bareRepo, deps.home, { head, main, bot, ticket, round: n, at: "step7" });
+  if ("conflict" in made) {
+    const paths = made.conflict.slice(0, 10).map((p) => shownText(p, 120));
+    return short(`main ${main.slice(0, 12)} conflicts at step 7 with the gated head ${head.slice(0, 12)} in ${made.conflict.length} path(s): ${paths.join(", ")}${made.conflict.length > 10 ? ", …" : ""}`);
+  }
+  if ("error" in made) return env(`main ${main.slice(0, 12)} couldn't be merged into the gated head at step 7: ${trunc(made.error)}`);
+  if (!made.merged) return env(`main ${main.slice(0, 12)} is already in the gated head ${head.slice(0, 12)}, so step 7 made no merge of it, yet its workflows differ`);
+  const merge = made.base;
+  const set = git(["-C", bareRepo, "update-ref", "--no-deref", ref, merge, from]);
+  if (set.code !== 0) return env(`${ref} couldn't be moved from ${from.slice(0, 12)} to step 7's merge ${merge.slice(0, 12)}: ${trunc(set.stderr)}`);
+  const onBranch = commitAt(git, bareRepo, ref);
+  if (onBranch === null) return env(`${ref} names no commit after its move to step 7's merge ${merge.slice(0, 12)}`);
+  const problems = await checkRunnerMerge(deps.gitSpawn, bareRepo, deps.home, onBranch, { head, main, bot, message: mergeMessage(head, main, ticket, n, "step7") });
+  if (problems.length > 0) return short(`${ref} at ${onBranch.slice(0, 12)} is not the runner's step 7 merge of main ${main.slice(0, 12)} into the gated head ${head.slice(0, 12)}: ${trunc(problems.join("; "), 300)}`);
+  // checkRunnerMerge proved its tree merge-tree's: a workflow of the merge's not `main`'s would be pushed as the App's.
+  const ours = workflowsEntry(git, bareRepo, onBranch);
+  const theirs = workflowsEntry(git, bareRepo, main);
+  if ("problem" in ours || "problem" in theirs || ours.entry !== theirs.entry) return env(`step 7's merge ${onBranch.slice(0, 12)} doesn't hold main ${main.slice(0, 12)}'s workflow files: ${trunc("problem" in ours ? ours.problem : "problem" in theirs ? theirs.problem : "they differ")}`);
+  updateRecord(dir, (r) => {
+    const last = r.round?.step7?.at(-1);
+    if (last !== undefined) last.merged = onBranch;
+    r.head = onBranch;
+  });
+  const g = a.gateAt(onBranch, main);
+  if (!g.summary.pass) {
+    const back = git(["-C", bareRepo, "update-ref", "--no-deref", ref, from, onBranch]);
+    updateRecord(dir, (r) => {
+      r.head = from;
+      r.gate = g.summary;
+    });
+    return short(`step 7's merge ${onBranch.slice(0, 12)} of main ${main.slice(0, 12)} failed the gate: ${g.summary.failed.join(", ")}; the round ends short${back.code === 0 ? `, ${ref} back at ${from.slice(0, 12)}` : `, and ${ref} couldn't be moved back to ${from.slice(0, 12)} (${trunc(back.stderr)}), so it names the merge`}`);
+  }
+  updateRecord(dir, (r) => { r.gate = g.summary; });
+  return { merge: onBranch, checks: g.checks };
 }

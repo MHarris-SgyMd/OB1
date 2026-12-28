@@ -37,7 +37,7 @@ import { hostPathList, maskTokens, oneLine, realOrNull, scrubHost, scrubNames, s
 import { BOUND_WORDS, boundedDiff, sizeProblem, type SizeRefusal } from "./size.ts";
 import { OBJECT_ID, rebaseOnto, workflowsEntry } from "./rebase.ts";
 import type { FeedbackItem } from "./rework.ts";
-import { addRoundEntry, endRoundEntry, mainAtStep7, markRoundSessionStarted, prepareRoundReviewCheckout, roundBase, roundStart, type RoundDeps, type RoundInput } from "./round-run.ts";
+import { addRoundEntry, endRoundEntry, mainAtStep7, markRoundSessionStarted, prepareRoundReviewCheckout, roundBase, roundStart, STEP7_MERGES, step7Merge, type RoundDeps, type RoundInput } from "./round-run.ts";
 
 /** One session run, as the orchestrator asks for it. The caller turns this into a SessionSpec and calls session.ts's `runSession`; the self-check stubs it. */
 export type SessionRequest = {
@@ -427,8 +427,11 @@ export type RoundResult = { n: number; pushable: RoundPushable | null; workerRep
 /**
  * What a round that passed its gate hands to the push (SMD-5327 PR 2c-3's function): as a first run's publish takes,
  * `base` being the round's base the gate read the worker's commits over, and `head` a fast-forward of `startHead`, the
- * head the round started from, which the push's lease names; `ciBase`, the `main` the round merged, which the gate read
- * the change record and the CI-check set against and the suites installed at; each feedback item as the review answered
+ * head the round started from, which the push's lease names: the gated head, or step 7's merge of a newer `main` into
+ * it (`step7Merge`, its commit and that `main`, null when step 7 made none; SMD-5327 PR 2c-2), whose own parents are
+ * the gated head and that `main`; `ciBase`, the `main` the head holds last (the round's, or step 7's), which the gate
+ * read the change record and the CI-check set against and the suites installed at; `diffStat`, the worker's change
+ * over the base alone, never what step 7's merge brings in, which is `main`'s; each feedback item as the review answered
  * it (`items`, R1 first), its answers past the last item apart (`stray`, never a finding that resumed the worker,
  * kept too from a report read as unparsed). The review's new problems are among `openFindings`, and so are either
  * read's coded lines in neither form and a report read as unparsed. Model text all of it but the ids and `diffStat`,
@@ -439,7 +442,7 @@ export type RoundResult = { n: number; pushable: RoundPushable | null; workerRep
  * over `roundResumeFindings`' list). `answered` and `answer` are the first read's; `second` is the second read's words
  * of an item it left open, else "" (SMD-5327 PR 2c-1 review pass 1).
  */
-export type RoundPushable = Publishable & { startHead: string; ciBase: string; items: { addressed: boolean; answered: boolean; answer: string; second: string }[]; stray: string[] };
+export type RoundPushable = Publishable & { startHead: string; ciBase: string; step7Merge: { commit: string; main: string } | null; items: { addressed: boolean; answered: boolean; answer: string; second: string }[]; stray: string[] };
 
 /** A commit id as git prints one (a tree's too): 40 hex digits, or 64 in a SHA-256 repository. */
 const COMMIT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
@@ -1126,8 +1129,10 @@ export function prepareReviewCheckout(git: GitRun, bareRepo: string, base: strin
  * review's checkout at the base; the round's brief; the worker's commits imported over the base, which the bare branch
  * keeps so a rewritten history is refused, a head with the base's tree a no-op (`roundNoOp`, read again after a taken
  * resume); the review answering each item, whose open ones and new problems resume the worker once; the gate over the
- * base with `main` as `ciBase`; `main` read again, which ends the round where it changed a workflow, couldn't be read
- * or was force-pushed off the round's (round-run.ts `mainAtStep7`); and the suites.
+ * base with `main` as `ciBase`; then step 7 (SMD-5327 PR 2c-2): the suites, and `main` read again (round-run.ts
+ * `mainAtStep7`), which ends the round where it couldn't be read or was force-pushed off the round's, and where it
+ * changed a workflow is merged into the gated head (`step7Merge`), that merge gated, the suites run on it and `main`
+ * read again, at most STEP7_MERGES times.
  * Every end writes the entry's end, then the record's outcome. One that passes returns `round.pushable`, its entry
  * open, for PR 2c-3's push. It writes no label, comment or stamp (SMD-5328). The caller (PR 2d) calls 2c-3's push in
  * the same tick, under the same hold of the runner's lock: a pushable round left unpushed when the lock is released
@@ -1179,9 +1184,10 @@ export async function run(input: RunInput): Promise<RunResult> {
    * the outcome the entry names (`ReworkRound.outcome`; SMD-5327 PR 2c-1 review pass 2). `unstarted` clears the
    * entry's `sessionStarted`, for a worker session Anthropic left unanswered before its first tool call: such a round
    * counts neither toward the PR's cap nor, by its session's entry, against the day's runs (record.ts
-   * `roundWorkerBegan`; review pass 1). `step7End` marks the entry of a round step 7 ended because `main` changed a
-   * workflow, couldn't be read, or was force-pushed off the `main` the round merged, which counts toward no cap, as an
-   * `again` round doesn't (`ReworkRound.step7End`; the maintainer's calls, 2026-12-23, and review pass 4's default).
+   * `roundWorkerBegan`; review pass 1). `step7End` marks the entry of a round step 7 ended because `main` couldn't be
+   * read, was force-pushed off the `main` the round merged, or kept changing its workflows past STEP7_MERGES merges,
+   * which counts toward no cap, as an `again` round doesn't (`ReworkRound.step7End`; the maintainer's calls, 2026-12-23
+   * and 2026-12-28, and review pass 4's default).
    */
   const end = (step: Step, outcome: Outcome, note: string, opts: { unstarted?: boolean; step7End?: boolean } = {}): RunResult => {
     if (begun === null) return finish(step, outcome, note, false);
@@ -1514,8 +1520,9 @@ export async function run(input: RunInput): Promise<RunResult> {
   // is recorded before the gate reads it, so a record at step gate always names what was gated.
   const firstGated = head;
   updateRecord(dir, (r) => { r.step = "gate"; r.head = firstGated; });
-  // The gate on a commit over a base: the run's own first, and again on the commits put on `main` (SMD-5306).
-  const gateAt = (onBase: string, commit: string) => gate({
+  // The gate on a commit over a base: the run's own first, and again on the commits put on `main` (SMD-5306), or on a
+  // round's step 7 merge of a newer `main` (`step7`, SMD-5327 PR 2c-2), which it is told of and reads against.
+  const gateAt = (onBase: string, commit: string, step7?: { head: string; main: string }) => gate({
     bareRepo,
     base: onBase,
     branch: commit,
@@ -1526,8 +1533,10 @@ export async function run(input: RunInput): Promise<RunResult> {
     sizeCapBytes,
     hostPaths: bodyPaths,
     hostNames: deps.hostNames,
-    // A round's change record and CI-check set are read against the `main` it merged (SMD-5327 PR 2b, gate.ts `ciBase`).
-    ...(begun !== null ? { ciBase: roundMain } : {}),
+    // A round's change record and CI-check set are read against the `main` it merged (SMD-5327 PR 2b, gate.ts `ciBase`),
+    // or the one step 7 merged.
+    ...(begun !== null ? { ciBase: step7?.main ?? roundMain } : {}),
+    ...(step7 !== undefined ? { runnerMerge: { commit, head: step7.head, main: step7.main } } : {}),
     deps: { git, commitlint: deps.commitlint, scanSecrets: deps.scanSecrets },
   });
   const summaryOf = (g: ReturnType<typeof gate>): GateSummary => ({ pass: g.pass, failed: g.checks.filter((c) => !c.pass).map((c) => c.name), ciCheckFiles: g.ciCheckFiles });
@@ -1539,29 +1548,56 @@ export async function run(input: RunInput): Promise<RunResult> {
   updateRecord(dir, (r) => { r.gate = summary; if (pathsFound) r.notes.push(`the gate found this host's paths or names: ${pathsFound.detail}`); });
   if (!result.pass) return end("gate", "work-failure", `the gate failed: ${summary.failed.join(", ")}`);
 
-  // A round reads `main` again (round-run.ts `mainAtStep7`): workflows it changed since the round's merge, a `main` not
-  // read, or one force-pushed off the round's, end the round short, its label kept, until PR 2c-2 merges that `main`
-  // in. Its commits are never put on `main` (`ontoMain`): its push is a fast-forward of the PR's head.
+  const recordSuites = (suites: SuitesOutcome): void => {
+    updateRecord(dir, (r) => { r.suites = suites.kind === "ran" ? { kind: "ran", results: suites.results.map(({ suite, ok, ms, note }) => ({ suite, ok, ms, note })) } : suites; });
+  };
+  let gated = firstGated;
+  let gatedBase = base;
+  let passedChecks = result.checks.length;
+  let suites: SuitesOutcome;
+  // A round's `main` as the commit to push holds it last: the one it merged, or step 7's (SMD-5327 PR 2c-2).
+  let atMain = roundMain;
+  let step7: { commit: string; main: string } | null = null;
   if (begun !== null && deps.round !== undefined) {
-    const now7 = await mainAtStep7({ bareRepo, head: firstGated, roundMain, git, deps: deps.round });
-    if (now7.end !== null) return end("gate", now7.end.outcome, now7.end.note, { step7End: now7.end.step7End === true });
-    const said = now7.note;
-    updateRecord(dir, (r) => { r.notes.push(said); });
+    // Step 7 in a round (SMD-5327 PR 2c-2): the suites on the commit to push, installed at the `main` it holds last
+    // (clone.ts `prepareRoundClone` reads the same `main`, so no networked install reads the branch's files); then `main`
+    // read again (round-run.ts `mainAtStep7`). Where it changed a workflow, it is merged into the gated head
+    // (`step7Merge`), that merge gated, and the suites run and `main` read again, until `main` is the one last read or
+    // holds that commit's workflows: so the commit pushed holds the workflows of the `main` last read, after the suites
+    // (the maintainer's call, 2026-12-28, "loop, bounded"). A change past STEP7_MERGES merges ends the round, its label
+    // kept, counted toward no cap. Its commits are never put on `main` (`ontoMain`): its push is a fast-forward of the
+    // PR's head.
+    for (let merges = 0; ; merges++) {
+      suites = await containerSuites(dir, atMain, gated, branch, input, deps);
+      recordSuites(suites);
+      const now7 = await mainAtStep7({ bareRepo, head: gated, roundMain, merged: atMain, git, deps: deps.round });
+      if (now7.end !== null) return end("gate", now7.end.outcome, now7.end.note, { step7End: now7.end.step7End === true });
+      const said = now7.note;
+      updateRecord(dir, (r) => { r.notes.push(said); });
+      if (now7.merge === undefined) break;
+      if (merges === STEP7_MERGES) return end("gate", "env-failure", `main on GitHub changed its workflows again after step 7 merged main ${STEP7_MERGES} times: main kept changing its workflows, so the round ends, its label kept, for a later round, counted toward no cap`, { step7End: true });
+      const newer = now7.merge;
+      const m = await step7Merge({ dir, bareRepo, branch, head: firstGated, from: gated, main: newer, ticket: ticket.identifier, n: begun.n, bot, git, deps: deps.round, gateAt: (merge, onMain) => { const g = gateAt(base, merge, { head: firstGated, main: onMain }); return { summary: summaryOf(g), checks: g.checks.length }; } });
+      if ("outcome" in m) return end("gate", m.outcome, m.note);
+      updateRecord(dir, (r) => { r.notes.push(`step 7 merged main ${newer} into the gated head ${firstGated} as ${m.merge}, and the gate passed on it (${m.checks} checks)`); });
+      gated = m.merge;
+      atMain = newer;
+      passedChecks = m.checks;
+      step7 = { commit: m.merge, main: newer };
+    }
+  } else {
+    // `main` as GitHub has it now (SMD-5306): where its workflow files differ from the gated commit's, GitHub would refuse
+    // the push, so the commits are put on it and gated again, before the suites, which then run on what is published.
+    // Anything short of that keeps the commit the gate passed, on the run's base.
+    const moved = deps.mainNow ? await ontoMain({ dir, bareRepo, base, head: firstGated, branch, bot, git, mainNow: deps.mainNow, gateAt: (b, h) => { const g = gateAt(b, h); return { summary: summaryOf(g), checks: g.checks.length }; } }) : null;
+    gated = moved?.head ?? firstGated;
+    gatedBase = moved?.base ?? base;
+    passedChecks = moved?.checks ?? result.checks.length;
+    // The runner's own suites (SMD-4998): those the worker's sandbox can't run (a stub server on 127.0.0.1), in
+    // containers with no network, on the gated commit. Their results go into the PR body; none of them stops the publish.
+    suites = await containerSuites(dir, gatedBase, gated, branch, input, deps);
+    recordSuites(suites);
   }
-  // `main` as GitHub has it now (SMD-5306): where its workflow files differ from the gated commit's, GitHub would refuse
-  // the push, so the commits are put on it and gated again, before the suites, which then run on what is published.
-  // Anything short of that keeps the commit the gate passed, on the run's base.
-  const moved = deps.mainNow && begun === null ? await ontoMain({ dir, bareRepo, base, head: firstGated, branch, bot, git, mainNow: deps.mainNow, gateAt: (b, h) => { const g = gateAt(b, h); return { summary: summaryOf(g), checks: g.checks.length }; } }) : null;
-  const gated = moved?.head ?? firstGated;
-  const gatedBase = moved?.base ?? base;
-  const passedChecks = moved?.checks ?? result.checks.length;
-
-  // The runner's own suites (SMD-4998): those the worker's sandbox can't run (a stub server on 127.0.0.1), in containers
-  // with no network, on the gated commit. Their results go into the PR body; none of them stops the publish.
-  // A round's install is at the `main` it merged, as its prepare's is (clone.ts `prepareRoundClone`): both installs read
-  // that one `main`, and no networked install reads the branch's files.
-  const suites = await containerSuites(dir, begun !== null ? roundMain : gatedBase, gated, branch, input, deps);
-  updateRecord(dir, (r) => { r.suites = suites.kind === "ran" ? { kind: "ran", results: suites.results.map(({ suite, ok, ms, note }) => ({ suite, ok, ms, note })) } : suites; });
 
   // The gate passed. The run stops here: the commit is in the bare repository on the branch, and publishing it (→
   // "published") is the caller's (live.ts).
@@ -1569,7 +1605,8 @@ export async function run(input: RunInput): Promise<RunResult> {
   // The diff's stat for the PR body, taken with the runner's own git as every diff is (no external diff, no textconv,
   // renames read as a delete and an add, as the gate reads them). The commit is within the runner's bounds by now, so
   // its stat is too. A stat that can't be taken leaves the body without one, which is no reason to stop a publish.
-  const stat = git(["-C", bareRepo, "diff", "--stat=200", "--no-renames", "--no-ext-diff", "--no-textconv", gatedBase, gated]);
+  // A round's is the worker's change over its base, never step 7's merge, whose change is `main`'s (SMD-5327 PR 2c-2).
+  const stat = git(["-C", bareRepo, "diff", "--stat=200", "--no-renames", "--no-ext-diff", "--no-textconv", gatedBase, step7 === null ? gated : firstGated]);
   const diffStat = stat.code === 0 ? stat.stdout : "";
   const publishable: Publishable = {
     head: gated,
@@ -1600,7 +1637,7 @@ export async function run(input: RunInput): Promise<RunResult> {
       return { ...first, addressed: addressed[f] === true, second: addressed[f] === true ? "" : theirs(answers[f] ?? "") };
     });
     // Answers past the last item are kept from a coded report read as unparsed too (review pass 2): they answer no item.
-    const pushable: RoundPushable = { ...publishable, startHead: ri.startHead, ciBase: roundMain, items, stray: (roundParse ?? roundRead).stray.map(theirs) };
+    const pushable: RoundPushable = { ...publishable, startHead: ri.startHead, ciBase: atMain, step7Merge: step7, items, stray: (roundParse ?? roundRead).stray.map(theirs) };
     return { ...passed, round: { n: begun.n, pushable, workerReport: roundReport } };
   }
   return { ...passed, publishable };

@@ -240,6 +240,23 @@ export async function selfCheck(): Promise<number> {
       await refused("an annotated tag of the merge, in its place", tag, "resolves to another commit");
     });
 
+    await section("step 7's merge (SMD-5327 PR 2c-2): words of its own, and a merge held to them", async () => {
+      const at7 = mergeMessage(head, main, TICKET, 1, "step7");
+      ok(at7 === mergeMessage(head, main, TICKET, 1, "step7") && at7 === `[core] Merge main ${main.slice(0, 9)} into rework round 1's gated head ${head.slice(0, 9)} at step 7 (${TICKET})\n` && at7 !== message && mergeMessage(head, main, TICKET, 1, "base") === message, "step 7's message is deterministic, its own words, never the base's; `base` is the base's, as with no word");
+      const opts = commitlint.parserPreset.parserOpts;
+      const subject = at7.trimEnd();
+      const typed = opts.headerPattern.exec(subject);
+      const ref = commitlint.plugins[0]!.rules["ticket-ref"]({ type: typed?.[1] ?? null, header: subject });
+      ok(typed?.[1] === "core" && ref[0] === true && at7.endsWith(`(${TICKET})\n`) && !at7.slice(0, -1).includes("\n"), "it passes commitlint's grammar: one line, a [core] subject ending in its ticket");
+      const r = await mergeMain(git, repo.bare, home, { head, main, bot: BOT, ticket: TICKET, round: 1, at: "step7" });
+      const m = "base" in r ? r.base : "";
+      ok(m !== "" && m !== made && objectOf(repo.bare, m).endsWith(`\n\n${at7}`), `mergeMain at step 7 makes the merge with step 7's words (${JSON.stringify(r)})`);
+      ok((await checkRunnerMerge(git, repo.bare, home, m, { head, main, bot: BOT, message: at7 })).length === 0, "held to step 7's words, it is the runner's merge");
+      const asBase = await checkRunnerMerge(git, repo.bare, home, m, { head, main, bot: BOT, message });
+      const baseAs7 = await checkRunnerMerge(git, repo.bare, home, made, { head, main, bot: BOT, message: at7 });
+      ok(asBase.some((x) => x.includes("its message")) && baseAs7.some((x) => x.includes("its message")), "held to the base's words, step 7's merge is refused; and the base's merge held to step 7's");
+    });
+
     await section("publishedRun: the rounds a published run's record keeps", () => {
       const H = "a".repeat(40);
       const P1 = "b".repeat(40);

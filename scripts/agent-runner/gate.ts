@@ -25,7 +25,9 @@
  *
  * It also names, for the top of the PR body, any changed file CI runs as a check or one of the base's checks loads
  * (ciCheckSet), since CI runs the branch's copy. A rework round's gate (SMD-5327 PR 2b, `GateInput.ciBase`) reads that
- * set from `main`'s tree, and that line and the change record on the branch's net change against `main`.
+ * set from `main`'s tree, and that line and the change record on the branch's net change against `main`. Told of step
+ * 7's merge of a newer `main` (SMD-5327 PR 2c-2, `GateInput.runnerMerge`), it checks that merge is the one run() made
+ * and reads the worker's commits beneath it as it reads any branch's, the merge's own changes being `main`'s.
  */
 
 import { FRAGMENT } from "../changes-index.ts";
@@ -94,13 +96,24 @@ export type GateInput = {
    * holding `ciBase` will do. Anything else fails every read against it, with nothing diffed. An older `main` with
    * only direct commits (no merge) between it and the branch's still passes.
    *
-   * Open for PR 2c-2: step 7's own merge of a newer `main` (above the round's base) is not yet accepted by the gate,
-   * whose commits over the base must hold no merge; until then a round whose `main` changed a workflow ends at step 7
-   * (round-run.ts `mainAtStep7`). Decided (the maintainer, 2026-12-22): run.ts holds that merge to round.ts
-   * `checkRunnerMerge`, its parents the gated head and the newer `main`, the gate is told of that one merge and exempts
-   * it, and that merge's `main` is passed here.
+   * Step 7's own merge of a newer `main` above the round's base is the gate's only when it is told of it
+   * (`runnerMerge`, SMD-5327 PR 2c-2), that merge's `main` passed here.
    */
   ciBase?: string;
+  /**
+   * Step 7's merge of a newer `main` into a rework round's gated head (SMD-5327 PR 2c-2; the maintainer's call,
+   * 2026-12-22, item 2): `commit`, the merge, which `branch` must be; `head`, the gated head, its first parent; `main`,
+   * the newer `main`, its second, which `ciBase` must be. run.ts holds the commit to round.ts `checkRunnerMerge` (its
+   * tree, message and identity) before the gate reads it, so it brings in nothing but `main`; the gate stays read-only
+   * and checks the rest itself (RUNNER_MERGE_CHECK: the branch, `ciBase`, the parents, and the head descending from the
+   * base). Then the branch's commits are `base..head` and that merge: the merge's message, identity and signature are
+   * read as every commit's, "no merge commit" exempts it alone, and every per-commit read of changes (the paths, the
+   * file cap, a binary, the secret and host-path scan of added lines) and the size cap read `base..head`, never what the
+   * merge brings in, which is `main`'s. The names a checkout would fold together are read against the merge's tree, and
+   * `ciBase`'s reads against the merge, as for any round. Absent, every read is as before, a first run's and a round
+   * with no merge at step 7 alike.
+   */
+  runnerMerge?: { commit: string; head: string; main: string };
   deps: GateDeps;
 };
 
@@ -385,21 +398,64 @@ export function rawMessage(git: GitRun, bareRepo: string, hash: string): { messa
   return { message, object, signed, problem: null };
 }
 
-/** The branch checks: descends from the base, only the session's commits, none a merge, each by the bot and unsigned, each message plain text as its object holds it, commitlint-clean, with the ticket in its subject. */
+/** The commit line `checkBranch` reads (parseCommits). */
+const COMMIT_FORMAT = "--format=%H%x00%P%x00%an%x00%ae%x00%cn%x00%ce%x00%G?";
+
+/**
+ * The last commit the worker's changes are read to (`GateInput.runnerMerge`): the gated head beneath step 7's merge,
+ * when the gate is told of one, else the branch.
+ */
+const workTip = (input: GateInput): string => input.runnerMerge?.head ?? input.branch;
+
+/** The check that step 7's merge is the one run() made (`GateInput.runnerMerge`), by its name in the record. */
+export const RUNNER_MERGE_CHECK = "step 7's merge is the one run() made";
+
+/**
+ * Step 7's merge as the gate is told of it (`GateInput.runnerMerge`, SMD-5327 PR 2c-2): three full commit ids; the
+ * branch gated is the merge; `ciBase` is its `main`; its parents, as git lists them, are exactly the gated head then
+ * that `main`; and the gated head descends from the base. run.ts holds the rest (its tree, message and identity) to
+ * round.ts `checkRunnerMerge` before the gate. Null when the gate is told of no merge.
+ */
+export function checkStep7Merge(input: GateInput): Check | null {
+  const m = input.runnerMerge;
+  if (m === undefined) return null;
+  const ids = ([["the merge", m.commit], ["the gated head", m.head], ["its main", m.main]] as const).filter(([, id]) => !OBJECT_ID.test(id));
+  if (ids.length > 0) return bad(RUNNER_MERGE_CHECK, ids.map(([what, id]) => `${what} ${JSON.stringify(shown(id, 80))} is no full commit id`).join("; "));
+  const problems: string[] = [];
+  if (input.branch !== m.commit) problems.push(`the branch gated, ${shown(input.branch, 12)}, is not the merge ${m.commit.slice(0, 12)}`);
+  if (input.ciBase !== m.main) problems.push(`main read against, ${input.ciBase === undefined ? "none" : shown(input.ciBase, 12)}, is not the merge's main ${m.main.slice(0, 12)}`);
+  const parents = input.deps.git(["-C", input.bareRepo, "rev-list", "--parents", "-n", "1", "--end-of-options", m.commit]);
+  const listed = parents.stdout.trim().split(" ");
+  if (parents.code !== 0) problems.push(`the merge's parents couldn't be read: ${shown(parents.stderr) || `exit ${parents.code}`}`);
+  else if (listed.join(" ") !== [m.commit, m.head, m.main].join(" ")) problems.push(`the merge's parents are not the gated head ${m.head.slice(0, 12)} then main ${m.main.slice(0, 12)} (${shown(listed.slice(1).join(", "), 120) || "none"})`);
+  const anc = input.deps.git(["-C", input.bareRepo, "merge-base", "--is-ancestor", input.base, m.head]);
+  if (anc.code === 1) problems.push(`the gated head ${m.head.slice(0, 12)} doesn't descend from the base ${shown(input.base, 12)}`);
+  else if (anc.code !== 0) problems.push(`whether the gated head descends from the base couldn't be read: ${shown(anc.stderr) || `exit ${anc.code}`}`);
+  return problems.length === 0 ? ok(RUNNER_MERGE_CHECK, m.commit.slice(0, 12)) : bad(RUNNER_MERGE_CHECK, problems.join("; "));
+}
+
+/**
+ * The branch checks: descends from the base, only the session's commits, none a merge, each by the bot and unsigned,
+ * each message plain text as its object holds it, commitlint-clean, with the ticket in its subject. Told of step 7's
+ * merge (`GateInput.runnerMerge`), the commits are `base..head` and that merge, which "no merge commit" exempts alone.
+ */
 export function checkBranch(input: GateInput): { checks: Check[]; commits: CommitInfo[] } {
   const { deps, base, branch, bot, ticket } = input;
   const checks: Check[] = [];
   const anc = deps.git(["-C", input.bareRepo, "merge-base", "--is-ancestor", base, branch]);
   checks.push(anc.code === 0 ? ok("branch descends from the base") : bad("branch descends from the base", `the base ${shown(base, 12)} is not an ancestor of ${shown(branch)}`));
-  const log = deps.git(["-C", input.bareRepo, "log", "--format=%H%x00%P%x00%an%x00%ae%x00%cn%x00%ce%x00%G?", `${base}..${branch}`]);
-  if (log.code !== 0) {
-    checks.push(bad("branch's commits read", `git log failed: ${shown(log.stderr)}`));
+  const log = deps.git(["-C", input.bareRepo, "log", COMMIT_FORMAT, `${base}..${workTip(input)}`]);
+  // Step 7's merge, its own line alone: what it brings in is `main`'s, never the branch's commits.
+  const step7 = input.runnerMerge === undefined ? null : deps.git(["-C", input.bareRepo, "log", "-1", COMMIT_FORMAT, "--end-of-options", input.runnerMerge.commit]);
+  if (log.code !== 0 || (step7 !== null && step7.code !== 0)) {
+    checks.push(bad("branch's commits read", `git log failed: ${shown(log.code !== 0 ? log.stderr : step7?.stderr ?? "")}`));
     return { checks, commits: [] };
   }
-  const commits = parseCommits(log.stdout);
-  const lines = log.stdout.split("\n").filter((l) => l !== "").length;
+  const listing = `${log.stdout}${step7?.stdout ?? ""}`;
+  const commits = parseCommits(listing);
+  const lines = listing.split("\n").filter((l) => l !== "").length;
   checks.push(commits.length === lines && commits.length > 0 ? ok("branch holds the session's commits", `${commits.length} commit(s)`) : bad("branch holds the session's commits", commits.length === 0 ? "no commits over the base" : "a commit line the gate couldn't parse"));
-  const merges = commits.filter((c) => c.parents > 1);
+  const merges = commits.filter((c) => c.parents > 1 && c.hash !== input.runnerMerge?.commit);
   checks.push(merges.length === 0 ? ok("no merge commit") : bad("no merge commit", `${merges.length} merge commit(s): ${merges.map((c) => c.hash.slice(0, 8)).join(", ")}`));
   const notBot = commits.filter((c) => c.an !== bot.name || c.ae !== bot.email || c.cn !== bot.name || c.ce !== bot.email);
   checks.push(notBot.length === 0 ? ok("every commit is the bot's") : bad("every commit is the bot's", `${notBot.length} commit(s) not by ${bot.name} <${bot.email}>: ${notBot.map((c) => `${c.hash.slice(0, 8)} ${shown(`${c.an} <${c.ae}>`, 40)}`).join("; ")}`));
@@ -436,12 +492,14 @@ export function checkBranch(input: GateInput): { checks: Check[]; commits: Commi
  * the branch, no dependency file, no refused type, no symlink or submodule, no file over 1 MB but a regular file the
  * base holds over it at that path, grown within its bound (size.ts fileCapProblem), and no NUL anywhere in its blob
  * (git's own binary test reads only the first 8,000 bytes), one the base holds over 1 MB included. On the net diff:
- * the size cap, and the CI-check files the PR body names.
+ * the size cap, and the CI-check files the PR body names. Told of step 7's merge (`GateInput.runnerMerge`), the
+ * per-commit reads skip that merge and the net diff and the size cap are `base..head`: its changes are `main`'s.
  */
 export function checkDiff(input: GateInput, commits: CommitInfo[]): { checks: Check[]; ciCheckFiles: string[] } {
   const { deps, base, branch } = input;
   const checks: Check[] = [];
-  const nameStatus = deps.git(["-C", input.bareRepo, "diff", "-z", "--no-ext-diff", "--no-textconv", "--name-status", "--no-renames", base, branch]);
+  const tip = workTip(input);
+  const nameStatus = deps.git(["-C", input.bareRepo, "diff", "-z", "--no-ext-diff", "--no-textconv", "--name-status", "--no-renames", base, tip]);
   if (nameStatus.code !== 0) return { checks: [bad("diff reads", `git diff --name-status failed: ${shown(nameStatus.stderr)}`)], ciCheckFiles: [] };
   const net = parseNameStatus(nameStatus.stdout);
 
@@ -457,6 +515,8 @@ export function checkDiff(input: GateInput, commits: CommitInfo[]): { checks: Ch
   // bounds before the gate reads it (SMD-4635), so that work is bounded.
   const perCommit: { c: CommitInfo; entries: RawEntry[] }[] = [];
   for (const c of commits) {
+    // Step 7's merge brings in `main`'s changes, none of the branch's (`GateInput.runnerMerge`): not read as its own.
+    if (c.hash === input.runnerMerge?.commit) continue;
     // A merge or a root prints nothing to diff-tree without -m or --root: read as nothing, it would pass. The branch
     // checks refuse both; this is the per-commit read's own guard.
     if (c.parents !== 1) {
@@ -576,7 +636,7 @@ export function checkDiff(input: GateInput, commits: CommitInfo[]): { checks: Ch
   // The textual diff for the size cap: --text so a file marked binary still shows, --no-ext-diff/--no-textconv so no
   // diff driver the runner's config names can run or rewrite the content (in a bare repo the branch's own .gitattributes
   // doesn't apply, so this guards the runner's config, not the branch).
-  const diff = deps.git(["-C", input.bareRepo, "diff", "--text", "--no-ext-diff", "--no-textconv", base, branch]);
+  const diff = deps.git(["-C", input.bareRepo, "diff", "--text", "--no-ext-diff", "--no-textconv", base, tip]);
   checks.push(diff.code === 0 ? ok("diff taken") : bad("diff taken", `git diff failed: ${shown(diff.stderr)}`));
   const bytes = Buffer.byteLength(diff.stdout);
   checks.push(bytes <= input.sizeCapBytes ? ok("diff under the size cap", `${bytes} ≤ ${input.sizeCapBytes} bytes`) : bad("diff under the size cap", `${bytes} > ${input.sizeCapBytes} bytes`));
@@ -722,12 +782,18 @@ export type CommitText = { hash: string; added: string[]; object: string };
  * branch history the PR carries. The branch holds no merge (checkBranch), so `git show` is each commit's diff against
  * its single parent, and a `diff --git` line names each path, an empty file's included (its diff has no `+++` line).
  * The object is as the commit holds it (rawMessage), header lines and all: a re-encoding log could turn a token into
- * other characters, and a header (a note line, a signature's armour) is pushed with the commit.
+ * other characters, and a header (a note line, a signature's armour) is pushed with the commit. Step 7's merge
+ * (`GateInput.runnerMerge`) is read for its object alone: the lines it adds are `main`'s.
  */
 export function readCommitTexts(input: GateInput, commits: CommitInfo[]): { texts: CommitText[]; unread: string[] } {
   const { deps } = input;
   const unread: string[] = [];
   const texts = commits.map((c) => {
+    if (c.hash === input.runnerMerge?.commit) {
+      const raw = rawMessage(deps.git, input.bareRepo, c.hash);
+      if (raw === null) unread.push(`${c.hash.slice(0, 8)}'s object couldn't be read`);
+      return { hash: c.hash, added: [], object: raw?.object ?? "" };
+    }
     const show = deps.git(["-C", input.bareRepo, "show", "--text", "--no-ext-diff", "--no-textconv", "--format=", c.hash]);
     if (show.code !== 0) unread.push(`${c.hash.slice(0, 8)}'s changes couldn't be read`);
     const raw = rawMessage(deps.git, input.bareRepo, c.hash);
@@ -830,14 +896,15 @@ export function mentionsVerify(report: string, item: string): boolean {
   return hit >= Math.max(1, Math.ceil(words.length * 0.4));
 }
 
-/** The whole gate: every check, pass only if all pass, and the CI-check files for the PR body. */
+/** The whole gate: every check, pass only if all pass, and the CI-check files for the PR body. Told of step 7's merge, its own check comes first (`checkStep7Merge`). */
 export function gate(input: GateInput): GateResult {
+  const step7 = checkStep7Merge(input);
   const branch = checkBranch(input);
   const diff = checkDiff(input, branch.commits);
   const read = readCommitTexts(input, branch.commits);
   const secrets = checkSecrets(input, branch.commits, read);
   const hostPaths = checkHostPaths(input, branch.commits, read);
   const work = checkWork(input);
-  const checks = [...branch.checks, ...diff.checks, secrets, hostPaths, ...work];
+  const checks = [...(step7 === null ? [] : [step7]), ...branch.checks, ...diff.checks, secrets, hostPaths, ...work];
   return { pass: checks.every((c) => c.pass), checks, ciCheckFiles: diff.ciCheckFiles };
 }
