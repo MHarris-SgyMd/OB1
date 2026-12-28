@@ -122,7 +122,7 @@ A node's name that holds a backslash, a line break, `}}`, or both kinds of quote
 - `openssl rand -hex 32` for `OB1_TRIGGER_KEY`.
 - For each plugin with a workflow, `cd server-portable && bun keygen.ts --name run-<plugin> --scope run`. The key goes into `OB1_RUN_KEYS` as `<plugin>=<key>`, the pairs separated by spaces, and the line keygen prints into `MCP_ACCESS_KEYS`. Keep that list on one line with no comment after it: provisioning reads the file a line at a time, and a key on a second line, or before a comment, reads to it as one the brain does not list.
 - Recreate the REST core, which reads the list (`compose up -d api`), then provision.
-- **keygen, `SETUP.md` and `server-portable/README.md` still say to list no `run` key, or that nothing reads one.** They were written before the REST core read one (SMD-5501), and what they warn of holds: a release from before the `run` scope does not start with a `run` line in `MCP_ACCESS_KEYS`. So list a `run` key for a plugin whose workflows you load, for no other, and take the line out before rolling back to such a release (`SETUP.md`, "Access keys and scopes").
+- **List a `run` key for a plugin whose workflows you load, and for no other.** A release from before the `run` scope does not start with a `run` line in `MCP_ACCESS_KEYS`: take the line out before rolling back to such a release (`SETUP.md`, "Access keys and scopes").
 - That is enough to load a workflow. For a run to use the key, the brain's registry must also name the key's plugin, which nothing writes for an operator yet (`docs/brain-coordinator.md`, "Credentials"). A plugin with a workflow file and no key refuses the run.
 
 **What the run then does,** in this order:

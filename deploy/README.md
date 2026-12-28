@@ -5701,9 +5701,8 @@ each such plugin, as `plugin=key` pairs separated by spaces (`bun keygen.ts
 recreate the REST core, which reads the list: `compose up -d api`). A
 release from before the `run` scope does not start with such a line, so
 take it out before rolling back to one ([SETUP.md](../SETUP.md), "Access
-keys and scopes", which still says to list no `run` key at all, as keygen's
-own text does: list one for a plugin whose workflows you load, and for no
-other). A plugin
+keys and scopes"). List one for a plugin whose workflows you load, and for
+no other. A plugin
 with a workflow file and no key refuses the run; a brain with no plugin
 workflow needs neither. Provision again after `OB1_PLUGINS` changes: a
 plugin taken out of it keeps its workflows published in n8n until then.
