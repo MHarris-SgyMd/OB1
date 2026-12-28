@@ -6,3 +6,5 @@
 export type { BrainInfo } from '../../../server-portable/brain-info.ts';
 export type { ChangesResult, FetchedThought, KeywordResult, ListThoughtsResult, PartsResult, ProposalsResult, SearchThoughtsResult, WorkerStatusResult } from '../../../server-portable/core/reads.ts';
 export type { LoggedSearchPage, ThoughtStats } from '../../../server-portable/store.ts';
+export type { Approval, ApprovalCopy, ApprovalsRead, CopyProblemOf } from '../../../server-portable/approvals.ts';
+export type { ApproveTicketResult, WithdrawTicketApprovalResult } from '../../../server-portable/core/approvals.ts';

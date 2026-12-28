@@ -83,6 +83,13 @@ export const proposalsCookie = (sessionCookie: string) => `${sessionCookie}_prop
 export const partsCookie = (sessionCookie: string) => `${sessionCookie}_parts`;
 
 /**
+ * The flash cookie the approvals page's actions set for the page to say what an approve or a withdraw did, after
+ * their redirect (SMD-5658 PR 2b): approvals.ts's approveFlash or withdrawFlash, tagged with the session that made
+ * it, as the settled parts' is.
+ */
+export const approvalsCookie = (sessionCookie: string) => `${sessionCookie}_approvals`;
+
+/**
  * Whose flash it is: a tag of the session that set it, the first 16 hex digits of its id's SHA-256, never the id.
  * The settled parts page's flash carries it (SMD-4446 PR 3d-2, review pass 2), so a flash that outlives its session
  * is said to no other; the older pages' flashes do not yet.
@@ -107,6 +114,8 @@ const UNANSWERED = {
 	reject: { maybe: 'the proposal may already be rejected. Its status below says, under All', not: 'the proposal was not rejected' },
 	acceptPart: { maybe: 'the part may already be accepted. Its row says, under the status “all”', not: 'the part was not accepted' },
 	rejectPart: { maybe: 'the part may already be rejected. Its row says, under the status “all”', not: 'the part was not rejected' },
+	approve: { maybe: 'the ticket may already be approved. Its history below says', not: 'the ticket was not approved' },
+	withdraw: { maybe: 'its approvals may already be withdrawn. Its history below says', not: 'nothing was withdrawn' },
 } as const;
 
 /**
@@ -133,6 +142,8 @@ const VERBS = {
 	reject: 'decide a proposal: deciding',
 	acceptPart: 'decide a settled part: deciding',
 	rejectPart: 'decide a settled part: deciding',
+	approve: 'approve a ticket for the agent runner: approving',
+	withdraw: 'withdraw a ticket’s approvals: withdrawing',
 } as const;
 
 /** What a session that may not write is told: by key or by the operator's sign-in, it is the session that may not. */

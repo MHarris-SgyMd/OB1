@@ -162,7 +162,7 @@ jobs:
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: "1.4.3"
+          bun-version: "1.5.0"
 
       # What a landing must carry (SMD-1857): a PR whose change
       # touches db/migrations/, server-portable/, rest-client/, mcp-server/, plugins/, evals/ or jev/ beyond tests and docs
@@ -571,6 +571,23 @@ jobs:
       # input the rows pass. No key, no network.
       - name: The agent runner's feedback walk
         run: bun scripts/agent-runner/feedback-html-check.ts --self-check
+      # SMD-5327 PR 2c-1: a rework round in run.ts's steps 4 to 7, on real
+      # git, GitHub a local bare repository read through the round's seam:
+      # the round's record (its round from the first write, no claim or PR
+      # of its own) and its entry in the published run's record (numbered
+      # past an again round's, marked started before the worker, ended at
+      # every end); the base (the PR's head held to the runner's last push
+      # before any fetch, held under its ref through a sweep, main not kept
+      # a stop, a conflict ending short, the merge checked again); the
+      # install at main, the review's checkout at the base; the review's
+      # answers (no answer code resumes nothing; open, unanswered and new
+      # resume once, the second read labelled F); a rewritten history
+      # refused, no commit a no-op; the change record read against main;
+      # step 7's changed workflows an environment end, no commit put on
+      # main; each end's report fate; a first run unchanged. No key, no
+      # network.
+      - name: The agent runner's rework round in run()
+        run: bun scripts/agent-runner/round-run-check.ts --self-check
       # SMD-5658 PR 1: the operator's approvals from a terminal (approve.ts) on a
       # stubbed Linear and brain, a temp runner directory and key files — the
       # refusals before any request (start flags, environment, key file, config),
@@ -684,7 +701,7 @@ jobs:
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: "1.4.3"
+          bun-version: "1.5.0"
 
       - name: Install
         working-directory: server-portable
@@ -783,6 +800,14 @@ jobs:
       - name: The operator GUI's settled parts page, rendered offline
         working-directory: dashboard
         run: bun test-parts-page.ts
+
+      # The approvals page (SMD-5658 PR 2b), offline: its address, the marking
+      # of the characters a reader cannot see in a ticket's text, the listing
+      # and one ticket's page, and its approve and withdraw actions on posted
+      # forms, the pins the hashes of the text as the server received it.
+      - name: The operator GUI's approvals page, rendered offline
+        working-directory: dashboard
+        run: bun test-approvals-page.ts
 
       # The MCP server as a client of the REST core (SMD-2287): its own suite
       # over the real REST app with a stub core. server-portable's suites that
@@ -1266,7 +1291,7 @@ jobs:
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: "1.4.3"
+          bun-version: "1.5.0"
 
       - name: Install
         id: install
@@ -1443,7 +1468,7 @@ jobs:
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: "1.4.3"
+          bun-version: "1.5.0"
 
       - name: Install
         id: install
@@ -1690,7 +1715,7 @@ jobs:
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: "1.4.3"
+          bun-version: "1.5.0"
 
       - name: Install
         working-directory: db
@@ -1865,7 +1890,7 @@ jobs:
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: "1.4.3"
+          bun-version: "1.5.0"
 
       - name: Install
         working-directory: server-portable
@@ -2319,7 +2344,7 @@ jobs:
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: "1.4.3"
+          bun-version: "1.5.0"
 
       - name: Install
         working-directory: server-portable
@@ -2422,7 +2447,7 @@ jobs:
       # built and drove the old SvelteKit dashboard until SMD-3310 retired it.)
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: "1.4.3"
+          bun-version: "1.5.0"
 
       # The stack end to end: bring up Postgres, apply the schema and
       # serve MCP, with no Supabase CLI installed and no supabase.com account.
@@ -2713,7 +2738,7 @@ jobs:
             | jq -e "$members"' (on("default") == []) and ((.services.postgres.networks | keys) == ["data"]) and .networks.data.internal == true
               and (on("data") == ["api", "coordinator", "migrate", "orchestration-runner", "orchestration-runner-role", "pg-exporter", "pg-monitor-role", "postgres"])
               and (on("egress") == ["api", "coordinator", "jev", "n8n", "ollama", "ollama-pull", "orchestration-runner"])
-              and (on("auth-egress") == ["auth"]) and (on("edge") == ["breakglass", "forwarder"]) and (on("front") == ["breakglass", "forwarder", "proxy"]) and .networks.front.internal == true and (on("mesh") == ["api", "app", "auth", "lgtm", "mcp", "proxy"]) and (on("telemetry") == ["lgtm", "pg-exporter"]) and .networks.telemetry.internal == true
+              and (on("auth-egress") == ["auth"]) and (on("edge") == ["breakglass", "forwarder"]) and (on("front") == ["breakglass", "forwarder", "proxy"]) and .networks.front.internal == true and (on("mesh") == ["api", "app", "auth", "lgtm", "mcp", "proxy"]) and (on("runs") == ["api", "n8n"]) and .networks.runs.internal == true and (on("telemetry") == ["lgtm", "pg-exporter"]) and .networks.telemetry.internal == true
               and ([.services | to_entries[] | select((.value.environment // {}) | keys | any(startswith("OTEL_"))) | .key] == ["api", "mcp"])'
           docker compose -f compose.yaml -f compose.host-ports.yaml "${all[@]}" config --format json \
             | jq -e "$members"' (on("default") == []) and ((.services.postgres.networks | keys) == ["data", "postgres-port"]) and (on("postgres-port") == ["postgres"])'
@@ -3244,6 +3269,10 @@ jobs:
       # server's, and none of the nine names a package or an alias.
       # test-server [36h] walks from the smoke and holds that (SMD-4446
       # PR 3d-1, review pass 5: this said two modules, and nothing held it).
+      # SMD-5658 PR 2b: the approvals page too, read for a ticket no
+      # board-sync copies; under --writes its approve reaches the brain and is
+      # refused, the smoke key being unclassified and so no decider, and
+      # nothing is approved.
       - name: The operator GUI, driven through the proxy
         working-directory: dashboard
         run: |
@@ -3436,6 +3465,47 @@ jobs:
           LOG="$(docker compose -f compose.yaml logs --no-color api proxy)"
           if grep -qF -e "$OB1_SMOKE_KEY" -e "$OB1_SMOKE_FORWARD_KEY" <<<"$LOG"; then echo "the REST core's or the proxy's log holds the smoke key or the forwarder's" >&2; exit 1; fi
           grep -qE '\{"ts":"[^"]+","door":"api","method":"GET","route":"/v1/whoami","agent":"[^"]+","status":200,"outcome":"ok","ms":[0-9]+(,"trace":"[0-9a-f]{32}")?\}$' <<<"$LOG" || { echo "no REST core log line for the whoami, so the absence of the key proves nothing" >&2; exit 1; }
+
+      # SMD-5670: run calls are n8n's alone. The REST core's run listener
+      # answers on `runs` alone: a container there, from the stack's server
+      # image (standing in for n8n, which this job does not run), reaches it
+      # as run.ob1.internal, and a run call it makes is served past the run
+      # door; the coordinator on `egress`, which reaches the main listener,
+      # and the proxy on `mesh` reach the run listener neither by name, nor at
+      # the REST core's address on their network, nor at its address on
+      # `runs` (review pass 1: a route between networks would carry that);
+      # and the main listener refuses a run call.
+      - name: The REST core's run listener answers on the runs network alone
+        working-directory: deploy
+        run: |
+          IMAGE="$(docker compose -f compose.yaml config --format json | jq -r .services.api.image)"
+          # shellcheck disable=SC2016 # a script for bun, not the shell
+          ask='const r = await fetch(process.argv[1], { signal: AbortSignal.timeout(5000) }).then(async (r) => `${r.status} ${await r.text()}`, (e) => `refused ${e.code ?? e.name}`); console.log(r);'
+          on_runs=$(docker run --rm --network open-brain_runs --entrypoint bun "$IMAGE" -e "$ask" http://run.ob1.internal.:8001/health)
+          [ "$on_runs" = '200 {"status":"ok"}' ] || { echo "a container on runs did not reach the run listener: $on_runs" >&2; exit 1; }
+          # A run call, carrying a run's id beside a sound key, passes the run door and meets the run's own rule (SMD-5501): whoami
+          # is no core operation's route, so it answers a run's id CALL_NOT_DECLARED, a code no door gives.
+          # shellcheck disable=SC2016 # a script for bun, not the shell
+          run_call='const r = await fetch(process.argv[1], { headers: { "x-brain-key": process.env.OB1_SMOKE_KEY, "x-brain-run": "a run id" }, signal: AbortSignal.timeout(5000) }).then(async (r) => `${r.status} ${(await r.json()).code}`, (e) => `refused ${e.code ?? e.name}`); console.log(r);'
+          served=$(docker run --rm --network open-brain_runs -e OB1_SMOKE_KEY --entrypoint bun "$IMAGE" -e "$run_call" http://run.ob1.internal.:8001/v1/whoami)
+          [ "$served" = '403 CALL_NOT_DECLARED' ] || { echo "a run call from a container on runs was not served past the run door: $served" >&2; exit 1; }
+          runs_ip=$(docker inspect -f '{{with index .NetworkSettings.Networks "open-brain_runs"}}{{.IPAddress}}{{end}}' "$(docker compose -f compose.yaml ps -q api)")
+          [ -n "$runs_ip" ] || { echo "the REST core has no address on open-brain_runs" >&2; exit 1; }
+          # The address is the run listener's: a container on runs reaches it there, so the refusals below are of it (review pass 2).
+          at_ip=$(docker run --rm --network open-brain_runs --entrypoint bun "$IMAGE" -e "$ask" "http://$runs_ip:8001/health")
+          [ "$at_ip" = '200 {"status":"ok"}' ] || { echo "a container on runs did not reach the run listener at $runs_ip: $at_ip" >&2; exit 1; }
+          control=$(docker compose -f compose.yaml exec -T coordinator bun -e "$ask" http://api:8000/health)
+          [ "$control" = '200 {"status":"ok"}' ] || { echo "the coordinator did not reach the main listener, so its refusals below prove nothing: $control" >&2; exit 1; }
+          for target in http://api:8001/health http://run.ob1.internal.:8001/health "http://$runs_ip:8001/health"; do
+            got=$(docker compose -f compose.yaml exec -T coordinator bun -e "$ask" "$target")
+            case "$got" in refused*) ;; *) echo "the coordinator, on egress, reached $target: $got" >&2; exit 1;; esac
+          done
+          for target in http://api.ob1.internal.:8001/health http://run.ob1.internal.:8001/health "http://$runs_ip:8001/health"; do
+            if docker compose -f compose.yaml exec -T proxy wget -qO- -T 5 "$target" > /dev/null 2>&1; then echo "the proxy, on mesh, reached $target" >&2; exit 1; fi
+          done
+          said=$(docker compose -f compose.yaml exec -T proxy wget -qO- -T 5 --header "x-brain-key: $OB1_SMOKE_KEY" --header 'x-brain-run: a run id' http://api.ob1.internal.:8000/v1/whoami 2>&1 || true)
+          grep -q '403' <<<"$said" || { echo "the main listener did not refuse a run call 403: ${said:0:200}" >&2; exit 1; }
+          docker compose -f compose.yaml logs --no-color api | grep -F 'the run listener serves run calls alone' > /dev/null || { echo "the REST core did not say its run listener started" >&2; exit 1; }
 
       # SMD-2310: a plugin's webhook reaches the REST core only through the
       # /hooks overlay, and only for a plugin OB1_HOOKS names. The example
@@ -3839,7 +3909,7 @@ jobs:
       # and db/tier.ts --diff.
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: "1.4.3"
+          bun-version: "1.5.0"
 
       # The stack end to end: bring up Postgres, apply the schema and
       # serve MCP, with no Supabase CLI installed and no supabase.com account.
@@ -4731,7 +4801,7 @@ jobs:
       # id read back.
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: "1.4.3"
+          bun-version: "1.5.0"
 
       # The stack end to end: bring up Postgres, apply the schema and
       # serve MCP, with no Supabase CLI installed and no supabase.com account.
@@ -5713,7 +5783,7 @@ jobs:
       # .github/ci/auth-settings.sh runs.
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: "1.4.3"
+          bun-version: "1.5.0"
 
       # lgtm's image (2.6 GB) and pg-exporter's, pulled while the stack comes up
       # rather than inside the observability step, where the pull took 21–28 s
@@ -6162,7 +6232,7 @@ jobs:
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: "1.4.3"
+          bun-version: "1.5.0"
 
       - name: Install the evals' pinned packages
         working-directory: evals
@@ -6260,7 +6330,7 @@ jobs:
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: "1.4.3"
+          bun-version: "1.5.0"
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -6315,7 +6385,7 @@ jobs:
           fetch-depth: 0
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: "1.4.3"
+          bun-version: "1.5.0"
       - name: commitlint the pushed range against the house grammar
         env:
           PR_FROM: ${{ github.event.pull_request.base.sha }}

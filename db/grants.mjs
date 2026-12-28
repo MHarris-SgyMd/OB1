@@ -35,7 +35,11 @@ import { quoteIdent } from "./plan-config.mjs";
  * `migrate.ts --grant` issues every group but NAMED_ONLY_GRANT_GROUPS through
  * grantStatements(), and db/README.md's "Grants for a capturing role" is kept
  * to the same groups — a check-consistency check asserts the README names each
- * table.
+ * table. Check 69 holds each `since` to the files (SMD-2378): a migration's
+ * number is a file there, never before the first migration creating the row's
+ * object, and a later one names the object outside its comments; a table
+ * migrate.ts makes before any migration is "001"; a recipes/ or schemas/
+ * directory holds a .sql file creating it.
  *
  * Privileges are the DML a group's functions actually run, no more: SELECT where
  * a function reads, and only the write verbs its statements use.
@@ -497,9 +501,10 @@ export const ROLE_GRANTS = Object.freeze({
   // four DML verbs on both. No other group grants either table, so no other
   // role reads a run's input. A plain `--grant` leaves this group out
   // (NAMED_ONLY_GRANT_GROUPS): the REST core's role is granted it by
-  // `--groups … ,runs`. Nothing is carried to a role granted before 180: no
-  // server calls these tables yet, and SMD-5501's preflight row will name the
-  // group. The identity `seq` needs no sequence grant.
+  // `--groups … ,runs`. Nothing is carried to a role granted before 180: the
+  // REST core uses them only for runs (SMD-5501), and nothing opens a run
+  // outside the suites until SMD-5503. SMD-5501's PR 2 adds preflight's row
+  // naming the group. The identity `seq` needs no sequence grant.
   runs: Object.freeze([
     Object.freeze({ table: "coordinator_runs",       privileges: Object.freeze(["SELECT", "INSERT", "UPDATE", "DELETE"]), since: "180" }),
     Object.freeze({ table: "coordinator_run_inputs", privileges: Object.freeze(["SELECT", "INSERT", "UPDATE", "DELETE"]), since: "180" }),

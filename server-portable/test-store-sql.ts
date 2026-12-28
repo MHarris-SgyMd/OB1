@@ -2261,32 +2261,36 @@ console.log("\n[20] A running store's reads of a set-returning function survive 
   // One connection, so each read's second call meets the plan its first prepared. Each function is widened as a
   // migration would (110 added page_key and remaining): the real one renamed aside, one under its name and arguments
   // returning its columns and one more. A raw connection that prepared `SELECT *` first is the control: it fails 0A000,
-  // so the widening is the kind that breaks a running server's `*` (a tagged template, which Bun prepares).
+  // so the widening is the kind that breaks a running server's `*` (a tagged template, which Bun prepares). Both it and
+  // the store's own read are read in a transaction, where every Bun fails a `*`: outside one, Bun 1.5 prepares the
+  // statement again by itself, so there a store's read gone back to `*` answered (SMD-5689, review pass 1). The store's
+  // one connection is put in it by hand, as its reads open none.
   const one = new SqlStore(URL_, { max: 1 });
+  const own = (one as unknown as { sql: SQL }).sql;
   const raw = new SQL({ url: URL_, max: 1 });
   const admin = new SQL({ url: URL_, max: 1 });
   const older = await store.captureThought({ content: "smd-3302 the older side", payload: { metadata: {} }, embedding: unit(20) });
   const newer = await store.captureThought({ content: "smd-3302 the newer side", payload: { metadata: {} }, embedding: unit(21) });
   const [{ id: pid }] = await admin`SELECT record_supersession_proposal(${older.id}::uuid, ${newer.id}::uuid, 'newer_supersedes_older', 0.5, 'smd-3302', 0.9, 'consolidate:smd3302@p1', NULL) AS id`;
-  const reads: [string, string, () => Promise<number>, () => Promise<unknown>][] = [
+  const reads: [string, string, () => Promise<number>, (q: typeof raw) => Promise<unknown>][] = [
     ["list_supersession_proposals", "list_supersession_proposals(text, int, boolean, text, numeric, timestamptz, uuid)",
       async () => (await one.listSupersessionProposals({ judgeKey: "consolidate:smd3302@p1" })).proposals.filter((p) => p.id === pid).length,
-      () => raw`SELECT * FROM list_supersession_proposals('pending', 5, NULL, ${"consolidate:smd3302@p1"}::text, NULL, NULL, NULL)`],
+      (q) => q`SELECT * FROM list_supersession_proposals('pending', 5, NULL, ${"consolidate:smd3302@p1"}::text, NULL, NULL, NULL)`],
     ["list_proposal_writers", "list_proposal_writers(uuid[])",
       async () => (await one.listSupersessionProposals({ judgeKey: "consolidate:smd3302@p1" })).proposals.filter((p) => p.id === pid && p.older.writer !== null).length,
-      () => raw`SELECT * FROM list_proposal_writers(${raw.array([pid], "UUID")}::uuid[])`],
+      (q) => q`SELECT * FROM list_proposal_writers(${raw.array([pid], "UUID")}::uuid[])`],
     ["thought_changes", "thought_changes(timestamptz, uuid, text, text, text[], int)",
       async () => (await one.listChanges({ since: "2000-01-01T00:00:00Z", limit: 1 })).length,
-      () => raw`SELECT * FROM thought_changes(${"2000-01-01T00:00:00Z"}::timestamptz, NULL, NULL, NULL, NULL, 1)`],
+      (q) => q`SELECT * FROM thought_changes(${"2000-01-01T00:00:00Z"}::timestamptz, NULL, NULL, NULL, NULL, 1)`],
     // SMD-3667: an item no one stated a priority on still answers one row (unknown).
     ["effective_priority", "effective_priority(jsonb, jsonb, timestamptz)",
       async () => (await one.effectivePriority([{ kind: "thought", key: older.id }])).length,
-      () => raw`SELECT * FROM effective_priority((${JSON.stringify([{ kind: "thought", key: older.id }])}::text)::jsonb, NULL, now())`],
+      (q) => q`SELECT * FROM effective_priority((${JSON.stringify([{ kind: "thought", key: older.id }])}::text)::jsonb, NULL, now())`],
   ];
   try {
     for (const [name, sig, read, star] of reads) {
       const before = await read();
-      await star();
+      await star(raw);
       await admin.unsafe(`DO $$ DECLARE r text := pg_get_function_result('${sig}'::regprocedure); a text := pg_get_function_arguments('${sig}'::regprocedure);
           n int := (SELECT pronargs FROM pg_proc WHERE oid = '${sig}'::regprocedure); BEGIN
         ALTER FUNCTION ${sig} RENAME TO ${name}_smd3302;
@@ -2295,11 +2299,14 @@ console.log("\n[20] A running store's reads of a set-returning function survive 
       END $$`);
       let after = -1, err = "", control = "";
       try {
+        await own.unsafe("BEGIN");
         after = await read();
       } catch (e) {
         err = (e as Error).message;
+      } finally {
+        await own.unsafe("ROLLBACK");
       }
-      try { await star(); } catch (e) { control = String((e as { errno?: unknown }).errno); }
+      try { await raw.begin((tx) => star(tx as unknown as typeof raw)); } catch (e) { control = String((e as { errno?: unknown }).errno); }
       await admin.unsafe(`DROP FUNCTION ${sig}; ALTER FUNCTION ${sig.replace(`${name}(`, `${name}_smd3302(`)} RENAME TO ${name}`);
       assert(control === "0A000", `${name} widened by a trailing column: a connection that prepared \`SELECT *\` first fails 0A000, the control (${control || "no error"})`);
       assert(before === 1 && after === 1 && err === "", `…and the store's read, prepared before on its one connection, reads again after (${before}, ${after}${err ? `: ${err}` : ""})`);
@@ -3051,6 +3058,47 @@ console.log("\n[25] claimedNeighbours reads the claimed tickets near a page's ti
       try { await store.releaseClaim({ id: String(m.claim?.id), token: String(m.token), reason: "[25] done", actor }); } catch { /* released already */ }
     }
     await admin.close();
+  }
+}
+
+console.log("\n[26] ticketApprovals' copy text (SMD-5658 PR 2a): under a role holding only the capture, server and claims groups, as 174 says its read needs, one ticket's read asked includeText carries the title and description its hashes are of; a cursor with a ticket refused on that read too, as on the read without text (review pass 1)");
+{
+  const admin = new SQL({ url: URL_, max: 1 });
+  const { grantStatements } = await import("../db/grants.mjs");
+  const { ApprovalInputRefused } = await import("./approvals.ts");
+  const ROLE = "smd5658_copy_reader", T = "SMD-99431";
+  const issue = { identifier: T, title: "[26] Read the copy's text, «quoted»", description: "Line one.\r\nLine two ✓\n", updatedAt: "2026-12-23T10:00:00.000Z" };
+  let reader: SqlStore | null = null;
+  // The cleanup opens before anything is made, and drops only what stands (review pass 2, as [25]'s pass 4): a role
+  // left by an interrupted run is dropped first, and a failure before the role exists still closes the connection.
+  let id: string | null = null;
+  try {
+    await admin.unsafe(`DROP ROLE IF EXISTS ${ROLE}`);
+    [{ id }] = await admin`INSERT INTO thoughts (content) VALUES (${`${T} — [26] a ticket`}) RETURNING id`;
+    await admin`SELECT record_thought_source(${id}::uuid, 'linear', ${T}, ${JSON.stringify(issue)}, 'application/vnd.linear.issue+json')`;
+    await admin.unsafe(`CREATE ROLE ${ROLE} LOGIN PASSWORD 'copy'`);
+    await admin.unsafe(`GRANT USAGE ON SCHEMA public TO ${ROLE}`);
+    for (const st of grantStatements(ROLE, { groups: ["capture", "server", "claims"] })) await admin.unsafe(st);
+    reader = new SqlStore(URL_.replace(/\/\/[^@]*@/, `//${ROLE}:copy@`), { max: 1 });
+    const read = await reader.ticketApprovals({ ticket: T.toLowerCase(), includeText: true });
+    const copy = (read as { copy: { title?: string; description?: string | null; titleSha256?: string } }).copy;
+    let cursor: unknown;
+    try { cursor = await reader.ticketApprovals({ ticket: T, beforeSeq: 3, includeText: true }); } catch (e) { cursor = e; }
+    assert(read.ticket === T && copy.title === issue.title && copy.description === issue.description
+        && copy.titleSha256 === createHash("sha256").update(issue.title).digest("hex")
+        && cursor instanceof ApprovalInputRefused && cursor.problem === "cursor",
+      `a role of the capture, server and claims groups reads the copy's text beside its hashes, a CR LF and the marks kept as Linear wrote them; a cursor with a ticket is ApprovalInputRefused (cursor) on the text read too (${JSON.stringify(copy.description)}; ${cursor instanceof Error ? cursor.message.slice(0, 80) : JSON.stringify(cursor).slice(0, 80)})`);
+  } finally {
+    try {
+      await reader?.close();
+      if (id) await admin`DELETE FROM thoughts WHERE id = ${id}::uuid`;
+      if ((await admin`SELECT 1 FROM pg_roles WHERE rolname = ${ROLE}`).length) {
+        await admin.unsafe(`DROP OWNED BY ${ROLE}`);
+        await admin.unsafe(`DROP ROLE ${ROLE}`);
+      }
+    } finally {
+      await admin.close();
+    }
   }
 }
 

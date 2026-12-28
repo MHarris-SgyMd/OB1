@@ -80,7 +80,8 @@
  * - Their credentials are made here, not declared in a file: the trigger
  *   key's (OB1_TRIGGER_KEY, the header `x-ob1-trigger`), which each plugin
  *   workflow's Webhook trigger checks, and each plugin's own `run` key's
- *   (OB1_RUN_KEYS, `plugin=key` pairs), pinned to the REST core's host. The
+ *   (OB1_RUN_KEYS, `plugin=key` pairs), pinned to the REST core's run
+ *   listener, where a workflow's brain calls go (SMD-5670). The
  *   brain-key rule takes the `run` scope for that credential alone. Neither
  *   key is minted here (SMD-5675): one that is missing refuses the run.
  * - A workflow file names a credential by a placeholder id, which is replaced
@@ -105,7 +106,7 @@ import { setEnvValue, setEnvValues, singleQuoted } from "../env-file.ts";
 import { hashKey, KEY_HEADERS, parseKeyRecords, type Scope } from "../../server-portable/auth.ts";
 import { shownUrl, splitUserinfo } from "../../server-portable/embed.ts";
 import { DEFAULT_TIMEOUT_S, loadPipelines, PIPELINES_FILE, scheduleOf, type Pipeline } from "./runner.ts";
-import { BRAIN_HOST, KEY_CREDENTIAL_TYPE, keepsEveryRule, leastFacts, PASSING_TEXT, PLANTED, PLANTED_FACTS, problemText, runCredentialId, TRIGGER_CREDENTIAL_ID, TRIGGER_HEADER, WORKFLOW_FILE, workflowFileProblems, workflowProblems, workflowSetProblems, type WorkflowFacts } from "./workflow-rules.ts";
+import { BRAIN_HOST as RUN_HOST, KEY_CREDENTIAL_TYPE, keepsEveryRule, leastFacts, PASSING_TEXT, PLANTED, PLANTED_FACTS, problemText, runCredentialId, TRIGGER_CREDENTIAL_ID, TRIGGER_HEADER, WORKFLOW_FILE, workflowFileProblems, workflowProblems, workflowSetProblems, type WorkflowFacts } from "./workflow-rules.ts";
 
 // The env writer lives in ../env-file.ts, shared with the authorization server's provisioning (SMD-2285); importers of this module keep these names.
 export { setEnvValue, setEnvValues, singleQuoted };
@@ -416,7 +417,8 @@ const candidates = (v: unknown) => [...new Set(strings(v).flatMap((s) => [s, ...
  * cannot silently carry a read key (decision 7). A declared brain credential
  * must also be pinned to the REST core's host alone (brainPinProblem).
  * `pluginRun` is for the one credential a plugin's workflows present to the
- * brain (SMD-5502): it declares `run`, and its key's scope must be `run`.
+ * brain (SMD-5502): it declares `run`, its key's scope must be `run`, and its
+ * pin is the run listener's host, not the main listener's.
  * Which plugin a `run` key is for is not in the env file, so it is not
  * checked here; no two credentials hold one key (sharedSecrets).
  */
@@ -445,12 +447,12 @@ export function checkBrainKey(credential: any, env: Record<string, string>, plug
     if (r.scope !== declared) throw new Error(`credential "${credential.name}" declares brainScope ${declared} and holds ${r.name}, a ${r.scope}-scope key — mint a ${declared} key (server-portable/keygen.ts --scope ${declared})`);
   }
   if (declared && hits.length === 0) throw new Error(`credential "${credential.name}": its brain key's hash is not in MCP_ACCESS_KEYS — mint it with server-portable/keygen.ts --scope ${declared} and add the line keygen prints`);
-  const unpinned = declared ? brainPinProblem(credential) : undefined;
+  const unpinned = declared ? brainPinProblem(credential, pluginRun) : undefined;
   if (unpinned) throw new Error(`credential "${credential.name}": ${unpinned}`);
 }
 
-/** The REST core's name on `egress`, the one host a brain credential is sent to (SMD-2295): the rules module's, which a plugin workflow's brain calls are held to. */
-export { BRAIN_HOST };
+/** The REST core's name on `egress`, the one host a brain credential is sent to (SMD-2295). */
+export const BRAIN_HOST = "api";
 
 /**
  * A brain credential is pinned to the REST core's host alone (SMD-2211's pin,
@@ -459,11 +461,18 @@ export { BRAIN_HOST };
  * included (measured on n8n 2.40.6, docs/orchestration-tool.md posture
  * step 2). A pin naming another host as well, or none, is refused. Returns
  * the problem, or undefined. Pure, for the self-check.
+ *
+ * Which host that is depends on whose credential it is. A template's goes to
+ * the REST core's main listener, `api` on `egress`. A plugin's `run`
+ * credential (`pluginRun`) goes to its run listener, RUN_HOST on `runs`,
+ * where the REST core serves run calls alone (SMD-5670): the host the rules
+ * module holds a workflow's brain calls to. Neither is taken for the other.
  */
-export function brainPinProblem(credential: any): string | undefined {
+export function brainPinProblem(credential: any, pluginRun = false): string | undefined {
   const data = credential?.data ?? {};
-  if (data.allowedHttpRequestDomains === "domains" && data.allowedDomains === BRAIN_HOST) return undefined;
-  return `a brain credential is pinned to the REST core's host alone: set "allowedHttpRequestDomains": "domains" and "allowedDomains": "${BRAIN_HOST}" (it has allowedHttpRequestDomains ${JSON.stringify(data.allowedHttpRequestDomains ?? null)}, allowedDomains ${JSON.stringify(data.allowedDomains ?? null)})`;
+  const host = pluginRun ? RUN_HOST : BRAIN_HOST;
+  if (data.allowedHttpRequestDomains === "domains" && data.allowedDomains === host) return undefined;
+  return `${pluginRun ? "a plugin's run credential is pinned to the REST core's run listener alone" : "a brain credential is pinned to the REST core's host alone"}: set "allowedHttpRequestDomains": "domains" and "allowedDomains": "${host}" (it has allowedHttpRequestDomains ${JSON.stringify(data.allowedHttpRequestDomains ?? null)}, allowedDomains ${JSON.stringify(data.allowedDomains ?? null)})`;
 }
 
 /** Every credential id a workflow's nodes name must be one the credential templates declare. Returns the problems. */
@@ -684,7 +693,8 @@ const pinnedHost = (data: any): string | undefined => (data?.allowedHttpRequestD
  * - the trigger key's, from OB1_TRIGGER_KEY, in the header TRIGGER_HEADER. It
  *   is checked by a Webhook trigger and sent nowhere, so it has no pin;
  * - each plugin's `run` key's, from OB1_RUN_KEYS, in the header the REST core
- *   reads a key from, pinned to the REST core's host. checkBrainKey holds it
+ *   reads a key from, pinned to the REST core's run listener (RUN_HOST: the
+ *   host the rules hold a workflow's brain calls to). checkBrainKey holds it
  *   to the `run` scope;
  * - each outside one, held to carry no brain key.
  * A plugin that is not enabled, or has no workflow file, needs none of them.
@@ -725,7 +735,7 @@ export function planPluginWorkflows(plugins: readonly PluginFiles[], env: Record
     const key = run.keys.get(p.plugin);
     if (run.problem === null && !key) problems.push(`plugin ${p.plugin}'s workflows need its run key, which ${RUN_KEYS_ENV} does not give: mint one (cd server-portable && bun keygen.ts --name run-${p.plugin} --scope run), add ${p.plugin}=<the key> to ${RUN_KEYS_ENV} and the line keygen prints to MCP_ACCESS_KEYS, then recreate the REST core, which reads the list`);
     if (key) {
-      const c = { name: runCredentialName(p.plugin), type: KEY_CREDENTIAL_TYPE, brainScope: "run", data: { name: KEY_HEADERS[0], value: key, allowedHttpRequestDomains: "domains", allowedDomains: BRAIN_HOST } };
+      const c = { name: runCredentialName(p.plugin), type: KEY_CREDENTIAL_TYPE, brainScope: "run", data: { name: KEY_HEADERS[0], value: key, allowedHttpRequestDomains: "domains", allowedDomains: RUN_HOST } };
       said(() => checkBrainKey(c, env, true));
       credentials.push({ plugin: p.plugin, ref: runCredentialId(p.plugin), c });
     }
@@ -1518,7 +1528,7 @@ async function selfCheckIn(scratch: string): Promise<number> {
       expect("no id a file names a credential by reaches n8n", !/ob1trigger|ob1run:/.test(JSON.stringify(stored)));
       expect("what is loaded is the file's name, nodes, connections and settings, the credentials aside", JSON.stringify(Object.keys(stored).sort()) === JSON.stringify(["connections", "name", "nodes", "settings"]) && JSON.stringify(stored.settings) === JSON.stringify(file1.settings) && JSON.stringify(stored.connections) === JSON.stringify(file1.connections) && JSON.stringify(stored.nodes.map(({ credentials: _c, ...rest }: any) => rest)) === JSON.stringify(file1.nodes.map(({ credentials: _c, ...rest }: any) => rest)));
       expect("the trigger key's credential carries the key in its header and no pin", JSON.stringify(f.s.credBodies.get(TRIGGER_CREDENTIAL_NAME)) === JSON.stringify({ name: TRIGGER_CREDENTIAL_NAME, type: "httpHeaderAuth", data: { name: "x-ob1-trigger", value: trigger } }));
-      expect("a plugin's run credential carries its key in the header the REST core reads, pinned to the REST core's host", JSON.stringify(f.s.credBodies.get(runCredentialName("example"))) === JSON.stringify({ name: "OB1 run — example", type: "httpHeaderAuth", data: { name: "x-brain-key", value: keyX, allowedHttpRequestDomains: "domains", allowedDomains: "api" } }));
+      expect("a plugin's run credential carries its key in the header the REST core reads, pinned to the REST core's run listener", JSON.stringify(f.s.credBodies.get(runCredentialName("example"))) === JSON.stringify({ name: "OB1 run — example", type: "httpHeaderAuth", data: { name: "x-brain-key", value: keyX, allowedHttpRequestDomains: "domains", allowedDomains: "run.ob1.internal" } }));
       expect("a plugin that is not enabled gets no credential", !f.s.credBodies.has(runCredentialName("other")));
       const again = await prun({ ...penv, OB1_RUN_KEYS: `example=${keyY} other=${keyX}`, MCP_ACCESS_KEYS: `${penv.MCP_ACCESS_KEYS}` }, "example");
       expect("a second run replaces the workflow and patches its credentials, a changed key with them", again.steps.includes("plugin workflows: 0 created, 1 replaced, 1 published, of example") && f.s.workflows.size === 1 && f.s.credBodies.get(runCredentialName("example")).data.value === keyY);
@@ -1545,7 +1555,8 @@ async function selfCheckIn(scratch: string): Promise<number> {
       await refuses("an unpinned credential is refused, by the pin n8n is given", planted(() => {}, true), /one-thought\.json: credential exampleVendorKey: is pinned to no host.*\(rule 8:/, vendor({}));
       await refuses("a credential n8n may send anywhere is unpinned whatever host it names", planted(() => {}, true), /credential exampleVendorKey: is pinned to no host/, vendor({ allowedHttpRequestDomains: "all", allowedDomains: "api.vendor.example" }));
       await refuses("a credential pinned to ollama is refused", planted(() => {}, true), /one-thought\.json: credential exampleVendorKey: is pinned to "ollama", which is not one outside host's name.*\(rule 8:/, vendor(pinnedTo("ollama")));
-      await refuses("a credential pinned to the REST core's host is refused: that host takes the run key alone", planted(() => {}, true), /credential exampleVendorKey: is pinned to "api"/, vendor(pinnedTo("api")));
+      await refuses("an outside credential pinned to the REST core's main listener is refused", planted(() => {}, true), /credential exampleVendorKey: is pinned to "api"/, vendor(pinnedTo("api")));
+      await refuses("an outside credential pinned to the REST core's run listener is refused: that host takes the run key alone", planted(() => {}, true), /credential exampleVendorKey: is pinned to "run\.ob1\.internal", a name of this machine or its networks/, vendor(pinnedTo("run.ob1.internal")));
       await refuses("a pin not written as the rules read it is refused", planted(() => {}, true), /credential exampleVendorKey is pinned to "API\.vendor\.example", which is not written as the rules read it/, vendor(pinnedTo("API.vendor.example")));
       await refuses("an outside credential no declaration gives is refused", planted(() => {}, true), /\(rule 8:/);
       await refuses("an outside credential whose value is unset is refused", planted(() => {}, true), /plugin example's credential exampleVendorKey names VENDOR_KEY, which the env file does not set/, vendor(pinnedTo("api.vendor.example")), { ...penv, VENDOR_KEY: "" });
@@ -1585,7 +1596,10 @@ async function selfCheckIn(scratch: string): Promise<number> {
       rmSync(tfile);
       expect("none of those wrote anything", before() === untouched);
       expect(`no refusal holds a key (${heard.length} heard)`, heard.length >= 25 && heard.every((text) => text !== "" && [keyX, keyY, trigger, cap, wr, "v".repeat(40), "z".repeat(64)].every((secret) => !text.includes(secret))));
-      expect("the brain-key rule takes run for a plugin's run credential alone", throws(() => checkBrainKey({ name: "r", type: "httpHeaderAuth", brainScope: "run", data: { name: "x-brain-key", value: keyX, ...pin } }, penv), /declares brainScope run — a workflow's brain credential is capture or read/) && throws(() => checkBrainKey({ name: "r", type: "httpHeaderAuth", brainScope: "capture", data: { name: "x-brain-key", value: cap, ...pin } }, penv, true), /is a plugin's run credential and declares brainScope capture/) && throws(() => checkBrainKey({ name: "r", type: "httpHeaderAuth", brainScope: "run", data: { name: "x-brain-key", value: keyX } }, penv, true), /pinned to the REST core's host alone/) && !throws(() => checkBrainKey({ name: "r", type: "httpHeaderAuth", brainScope: "run", data: { name: "x-brain-key", value: keyX, ...pin } }, penv, true), /./));
+      const runPin = { allowedHttpRequestDomains: "domains", allowedDomains: "run.ob1.internal" };
+      const runCred = (brainScope: string, value: string, data: Record<string, unknown>) => ({ name: "r", type: "httpHeaderAuth", brainScope, data: { name: "x-brain-key", value, ...data } });
+      expect("the brain-key rule takes run for a plugin's run credential alone", throws(() => checkBrainKey(runCred("run", keyX, runPin), penv), /declares brainScope run — a workflow's brain credential is capture or read/) && throws(() => checkBrainKey(runCred("capture", cap, runPin), penv, true), /is a plugin's run credential and declares brainScope capture/) && !throws(() => checkBrainKey(runCred("run", keyX, runPin), penv, true), /./));
+      expect("a plugin's run credential is pinned to the run listener, and a template's brain credential to the main one: neither pin is taken for the other", throws(() => checkBrainKey(runCred("run", keyX, {}), penv, true), /a plugin's run credential is pinned to the REST core's run listener alone: .*"allowedDomains": "run\.ob1\.internal"/) && throws(() => checkBrainKey(runCred("run", keyX, pin), penv, true), /run listener alone.*allowedDomains "api"\)/) && throws(() => checkBrainKey(runCred("capture", cap, runPin), penv), /a brain credential is pinned to the REST core's host alone: .*"allowedDomains": "api".*allowedDomains "run\.ob1\.internal"\)/) && BRAIN_HOST === "api" && brainPinProblem(runCred("run", keyX, runPin), true) === undefined && brainPinProblem(runCred("capture", cap, pin)) === undefined);
 
       // A declared outside credential, pinned in n8n to its one outside host, loads with the workflow that names it.
       writeFileSync(exampleFile, JSON.stringify(keepsEveryRule("example")));
