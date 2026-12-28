@@ -443,6 +443,7 @@ free_rows() {
   nodb .                 recipes/session-capture-hook/test-session-capture.mjs
   nodb server-portable    test-server.ts
   nodb .                 deploy/test-canary-upgrade.ts
+  nodb .                 deploy/test-backup-sh.ts
   nodb .                 deploy/operator-key.ts --self-check
   nodb mcp-server         test-mcp.ts
   nodb server-portable    test-thoughts.ts

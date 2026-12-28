@@ -764,8 +764,9 @@ The same stack, on a host you keep: a VPS, a home server or a cloud VM runs
 shape. The MCP server is a client of the REST core on the stack's internal
 network and the proxy is the one way in, so neither a server container run
 alone against a managed Postgres nor a single process can be the brain
-(SMD-2282's decision 6, SMD-2288). As shipped the stack has no TLS, no backups
-and no resource limits. For something durable:
+(SMD-2282's decision 6, SMD-2288). As shipped the stack has no TLS and no
+resource limits, and takes no backup until you set one up. For something
+durable:
 
 - **TLS:** a tunnel or proxy in front of the stack's one published port, as
   "Connect a client" above says. The `auth` profile's OAuth needs a name that
@@ -774,8 +775,11 @@ and no resource limits. For something durable:
   digest (`deploy/README.md`, "Pinning a release").
 - **Several brains on one host:** one env file each (`deploy/README.md`, "One
   env file is one brain").
-- **The rest:** backups, limits and log shipping are yours (`deploy/README.md`,
-  "What this does not cover").
+- **Backups:** `deploy/backup.sh` takes a checked dump nightly, keeps an
+  encrypted copy in a bucket of yours off the machine, and warns when either
+  goes stale (`deploy/README.md`, "Backups").
+- **The rest:** limits and log shipping are yours (`deploy/README.md`, "What
+  this does not cover").
 
 ## Two things this does not fix
 
