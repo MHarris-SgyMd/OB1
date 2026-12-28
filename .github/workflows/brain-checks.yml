@@ -801,6 +801,14 @@ jobs:
         working-directory: dashboard
         run: bun test-parts-page.ts
 
+      # The approvals page (SMD-5658 PR 2b), offline: its address, the marking
+      # of the characters a reader cannot see in a ticket's text, the listing
+      # and one ticket's page, and its approve and withdraw actions on posted
+      # forms, the pins the hashes of the text as the server received it.
+      - name: The operator GUI's approvals page, rendered offline
+        working-directory: dashboard
+        run: bun test-approvals-page.ts
+
       # The MCP server as a client of the REST core (SMD-2287): its own suite
       # over the real REST app with a stub core. server-portable's suites that
       # drive an MCP server run each through it, with the REST core behind it
@@ -3254,6 +3262,10 @@ jobs:
       # server's, and none of the nine names a package or an alias.
       # test-server [36h] walks from the smoke and holds that (SMD-4446
       # PR 3d-1, review pass 5: this said two modules, and nothing held it).
+      # SMD-5658 PR 2b: the approvals page too, read for a ticket no
+      # board-sync copies; under --writes its approve reaches the brain and is
+      # refused, the smoke key being unclassified and so no decider, and
+      # nothing is approved.
       - name: The operator GUI, driven through the proxy
         working-directory: dashboard
         run: |
@@ -3464,11 +3476,12 @@ jobs:
           ask='const r = await fetch(process.argv[1], { signal: AbortSignal.timeout(5000) }).then(async (r) => `${r.status} ${await r.text()}`, (e) => `refused ${e.code ?? e.name}`); console.log(r);'
           on_runs=$(docker run --rm --network open-brain_runs --entrypoint bun "$IMAGE" -e "$ask" http://run.ob1.internal.:8001/health)
           [ "$on_runs" = '200 {"status":"ok"}' ] || { echo "a container on runs did not reach the run listener: $on_runs" >&2; exit 1; }
-          # A run call, carrying a run's id beside a sound key: past the run door, served (SMD-5501 resolves the id; until then the key answers).
+          # A run call, carrying a run's id beside a sound key, passes the run door and meets the run's own rule (SMD-5501): whoami
+          # is no core operation's route, so it answers a run's id CALL_NOT_DECLARED, a code no door gives.
           # shellcheck disable=SC2016 # a script for bun, not the shell
-          run_call='const r = await fetch(process.argv[1], { headers: { "x-brain-key": process.env.OB1_SMOKE_KEY, "x-brain-run": "a run id" }, signal: AbortSignal.timeout(5000) }).then((r) => r.status, (e) => `refused ${e.code ?? e.name}`); console.log(r);'
+          run_call='const r = await fetch(process.argv[1], { headers: { "x-brain-key": process.env.OB1_SMOKE_KEY, "x-brain-run": "a run id" }, signal: AbortSignal.timeout(5000) }).then(async (r) => `${r.status} ${(await r.json()).code}`, (e) => `refused ${e.code ?? e.name}`); console.log(r);'
           served=$(docker run --rm --network open-brain_runs -e OB1_SMOKE_KEY --entrypoint bun "$IMAGE" -e "$run_call" http://run.ob1.internal.:8001/v1/whoami)
-          [ "$served" = 200 ] || { echo "a run call from a container on runs was not served past the run door: $served" >&2; exit 1; }
+          [ "$served" = '403 CALL_NOT_DECLARED' ] || { echo "a run call from a container on runs was not served past the run door: $served" >&2; exit 1; }
           runs_ip=$(docker inspect -f '{{with index .NetworkSettings.Networks "open-brain_runs"}}{{.IPAddress}}{{end}}' "$(docker compose -f compose.yaml ps -q api)")
           [ -n "$runs_ip" ] || { echo "the REST core has no address on open-brain_runs" >&2; exit 1; }
           # The address is the run listener's: a container on runs reaches it there, so the refusals below are of it (review pass 2).
