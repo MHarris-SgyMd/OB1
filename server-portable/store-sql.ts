@@ -2081,7 +2081,25 @@ export class SqlStore implements ThoughtStore {
       SELECT withdraw_ticket_approval(${opts.ticket}::text, ${itemEnvelope(opts.actor, "write", undefined)}::jsonb) AS r`, normaliseWithdrawAnswer, approvalRefused);
   }
 
-  async ticketApprovals(opts: { ticket?: string; beforeSeq?: number }): Promise<ApprovalsRead> {
+  async ticketApprovals(opts: { ticket?: string; beforeSeq?: number; includeText?: boolean }): Promise<ApprovalsRead> {
+    // SMD-5658: the copy's text, from the row 174's ob1_approval_copy hashed (board-sync's canonical of the issue in
+    // thought_sources, the server group's SELECT since 059), in the same statement, so the same snapshot as the
+    // hashes: ticket_approvals is STABLE and reads the calling statement's. Read only where the read found a copy,
+    // which the CASE settles before the cast is tried, so a copy 174 found not JSON is never cast here. The reader
+    // holds the text to the hashes.
+    if (opts.ticket !== undefined && opts.includeText) {
+      // MATERIALIZED: q.r is read three times, and a STABLE call in a subquery the planner flattens is made once a
+      // read. The cursor goes as given, so 174 refuses one with a ticket here too (22023), as on the read without text
+      // (review pass 1).
+      return ticketCall("ticket_approvals", () => this.sql`
+        WITH q AS MATERIALIZED (SELECT ticket_approvals(${opts.ticket}::text, ${opts.beforeSeq ?? null}::bigint) AS r)
+        SELECT q.r || jsonb_build_object('copy_text', CASE WHEN q.r->'copy' ? 'title_sha256' THEN (
+                 SELECT jsonb_build_object('title', x.j->>'title', 'description', x.j->'description')
+                   FROM (SELECT s.canonical::jsonb AS j FROM thought_sources s
+                          WHERE s.system = 'linear' AND s.identity = q.r->>'issue'
+                            AND s.media_type = 'application/vnd.linear.issue+json') x) END) AS r
+          FROM q`, (r, what) => normaliseApprovalsRead(r, what, true), approvalRefused);
+    }
     return ticketCall("ticket_approvals", () => this.sql`
       SELECT ticket_approvals(${opts.ticket ?? null}::text, ${opts.beforeSeq ?? null}::bigint) AS r`, normaliseApprovalsRead, approvalRefused);
   }

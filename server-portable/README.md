@@ -2670,7 +2670,7 @@ reach it, each over REST and MCP alike:
 | --- | --- | --- | --- |
 | `approve_ticket` | `POST /v1/approvals/{ticket}` | write | `{outcome: approved\|unchanged, approval, replaced, copy, provenance}` |
 | `withdraw_ticket_approval` | `DELETE /v1/approvals/{ticket}` | write | `{outcome: withdrawn\|nothing_to_withdraw, withdrawn}` |
-| `ticket_approvals` | `GET /v1/approvals?ticket=…&before_seq=…` | read | with `ticket`: `{ticket, copy, approvals, historyTruncated, closedMore}`; without: `{ticket: null, approvals, truncated, nextBeforeSeq}` |
+| `ticket_approvals` | `GET /v1/approvals?ticket=…&before_seq=…&include_text=…` | read | with `ticket`: `{ticket, copy, approvals, historyTruncated, closedMore}`, the copy carrying `title` and `description` with `include_text`, over REST alone (an MCP answer leaves both out); without: `{ticket: null, approvals, truncated, nextBeforeSeq}` |
 
 - **Who may approve.** A key with write scope that is of operator kind, or one the
   operator named a decider (`declare_approval_decider`, by psql). The write scope is
@@ -2693,10 +2693,28 @@ reach it, each over REST and MCP alike:
 - **Reading.** One ticket's read holds its open approvals and its newest 100 closed ones;
   the listing pages every ticket's open approvals 1000 at a time, the newest first, read on
   with `before_seq` set to `nextBeforeSeq`. Each approval says whether it is `live` (open,
-  its agent a decider now and holding a key not revoked), why not (`notLive`), and whether
+  its agent a decider now and holding a key not revoked, and for a decider not of operator
+  kind its text held to the provenance rules below), why not (`notLive`), and whether
   its hashes match the brain's copy now (`matchesCopy`). A withdrawn declaration, or an
   agent's last key revoked, suspends its approvals until it is declared again or holds a
   key again.
+- **The copy's text (SMD-5658).** With `ticket` and `include_text`, the copy carries the
+  `title` and `description` its hashes are of (`description` null where Linear holds none,
+  which hashes as the empty string), so a client with no Linear key, the operator GUI, can
+  show the text and pin the hashes it computes from what it showed. The store reads them from
+  board-sync's canonical of the issue in `thought_sources` (the server group's SELECT since
+  059) in the same statement as `ticket_approvals`, so from the same snapshot, and only where
+  174 found a readable copy; the reader holds the text to the copy's hashes, and a text
+  another hash is of is a fault, never shown. The text is the ticket's words
+  as Linear holds them, of any length: it is served over REST alone, to a client that shows
+  it to a person. An MCP answer carries neither field, in its lines or its value
+  (`structuredContent`, which some clients hand the model alone), and its lines say REST
+  serves them: an agent reads a ticket's words in its board-sync thought, with the trust its
+  writer has, or in Linear. A pin computed from this text proves the copy did not change
+  between showing and approving, not that Linear still holds it: the runner compares with
+  Linear's text at each tick. `include_text` without `ticket` is refused
+  (`REFUSED_APPROVAL_INPUT`, `include_text`): the listing would carry every approved ticket's
+  whole text.
 - **Provenance (migration 176, SMD-5001).** A decider not of operator kind approves only
   text whose provenance is trusted: refused `REFUSED_UNTRUSTED_TEXT` otherwise, and its
   approval's answer carries the class as `provenance`. In the read, such an approval is
@@ -2709,6 +2727,27 @@ reach it, each over REST and MCP alike:
   operator's vouch, or a record citing trusted sources); the operator's own approval of
   the ticket is live meanwhile. In the read, a decider's kind is the lower of the kind
   stored on the approval and the kind now.
+- **The agent decider's rule (migration 185, SMD-5605).** Text trusted by its sources is
+  approved by a decider not of operator kind only when an operator key has an open record
+  of its sources, the decider's own agent has none, and no ticket any of its counted
+  records cites has text that breaks either: refused `REFUSED_AGENT_DECIDER_RULE`
+  otherwise. In the read, such an approval is not live (`no_operator_record`,
+  `decider_recorded_text`, `cited_ticket_breaks_rule`) while the rule does not hold. An
+  agent's records alone, whatever they cite, never make a text an agent decider may
+  approve: an agent manipulated by outside text could otherwise cite any trusted thought
+  or ticket. A text the operator vouched for is approved as before. The second condition
+  counts the decider's agent's open record, and a record that agent wrote that 176 would
+  class outside and closed itself (withdrew, or replaced with its own), so the decider
+  cannot clear its own agent's finding and then approve. A record of trusted sources that
+  agent withdrew counts for nothing, nor one another key withdrew. What the operator does
+  for each word: `no_operator_record`, record the text's sources with an operator key,
+  vouch for it, or approve the ticket; `decider_recorded_text`, vouch for the text,
+  approve the ticket, or, where the decider's record is open, withdraw it; and
+  `cited_ticket_breaks_rule`, vouch for each ticket named (an operator's record of a
+  ticket mends it only where the decider's own agent has no record of that ticket), vouch
+  for this text, or approve the ticket. A decider meant to approve tickets sessions file
+  is best an agent of its own: a session's open record made with the decider's agent bars
+  it.
 
 Their refusals:
 
@@ -2721,6 +2760,7 @@ Their refusals:
 | `APPROVAL_NO_BOARD_COPY` | 422 | The brain holds no readable copy of the ticket: `problem` `no_copy` (board-sync has not copied it yet, or never will: a board it does not read), or `media_type`, `not_json` or `shape` for a malformed copy. Not retryable. |
 | `APPROVAL_TEXT_DIFFERS` | 409 | A pinned hash the copy does not match: `differs` names which, `copy` gives the copy's hashes and when it was copied. |
 | `REFUSED_UNTRUSTED_TEXT` | 403 | Migration 176 (SMD-5001): a decider not of operator kind approving text whose provenance is not trusted. `textClass` is `outside` or `unknown` (no record of where the text came from counts), with `why`, the records and sources found `outside` (each with its `record` id) and the `unchecked` GitHub ones. Over MCP the value keeps each entry's `record` id, `kind`, `writer` and a `ref` in a shape 176 checks (a sha, a pull request, a uuid, a ticket key); any other ref and every reason are nulled there, and the text quotes the first three entries whole. |
+| `REFUSED_AGENT_DECIDER_RULE` | 403 | Migration 185 (SMD-5605): a decider not of operator kind approving text trusted by its sources that breaks the agent decider's rule. `rules` names which: `no_operator_record` (no operator key has an open record of the text's sources), `decider_recorded_text` (the decider's own agent has one open, or closed itself one that 176 would class outside; `recordIds` holds their ids, the first 10) and `cited_ticket_breaks_rule` (a ticket any counted record of the text cites has text that breaks the rule itself; `tickets` names the first 10). A text the operator vouched for breaks none. Asked after `REFUSED_UNTRUSTED_TEXT`, which refuses a text not trusted first. |
 | `REFUSED_APPROVAL_INPUT` | 400 | A malformed argument, `problem` naming it (`ticket`, `policy`, `reasons`, `pin`, `cursor`, or `other` for words of 174's this server does not name), the database's words in the MCP text; a cursor given with a ticket among them. |
 
 A NUL in the ticket, `policy` or `reasons` is refused `REFUSED_INPUT` (400) by the
