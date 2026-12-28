@@ -150,11 +150,14 @@ export type OpenedRun = { runId: string; handle: string } & RunOpened;
  * and kept in the brain as digests but for the id in the input's row (row 16). Throws on a declaration no enabled
  * plugin has, a caller whose key does not cover it, a service's scope, or a deadline out of range: the REST core
  * refuses those before it opens a run, so a throw here is a caller's bug, never an answer. Migration 180's guards
- * refuse the rest. A task's run is the coordinator's to open (SMD-5504).
+ * refuse the rest. A task's run is opened at the coordinator's asking (SMD-5504), its caller the task's service
+ * principal.
  */
 export async function openRun(store: ThoughtStore, o: RunOpening): Promise<OpenedRun> {
   if (!store.openRun) throw new Error(`a run needs the SQL store; this brain runs the ${store.kind} store`);
   if (!isClientScope(o.caller.scope)) throw new Error(`a run's caller holds a caller's scope, not ${o.caller.scope}`);
+  // A run's own pair opens no root run in its caller's name: a run opened from inside a run is a child (SMD-5506).
+  if (o.caller.run !== undefined) throw new Error("a run's pair opens no run of its own: a child run is SMD-5506's");
   const declared = declarationOf(o.plugins, o.plugin, o.declarationKind, o.declaration);
   if (!declared) throw new Error(`no enabled plugin declares ${o.plugin}'s ${o.declarationKind} ${o.declaration}`);
   const bound = boundOf(o.caller, declared);

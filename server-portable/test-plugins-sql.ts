@@ -680,7 +680,8 @@ console.log("\n[7b] Runs (SMD-5501): a run opened as its caller, its input fetch
     assert(racing.filter((x) => x.status === 200).length === 1 && racing.filter((x) => x.status === 409 && x.body.code === "HANDLE_SPENT").length === 4,
       `five fetches at once with one handle: one answered, four HANDLE_SPENT (${racing.map((x) => x.status).join(", ")})`);
     // Any JSON value comes back as it went in: a string stays a string, an object an object, nested values and all.
-    const shapesIn: unknown[] = ["a string input", [1, "two", null], { nested: { a: [true, 1.5] }, text: "{\"not\": \"parsed\"}" }];
+    // A NUL and a lone surrogate among them, which jsonb refuses in a value (review pass 3): a handler takes them.
+    const shapesIn: unknown[] = ["a string input", [1, "two", null], { nested: { a: [true, 1.5] }, text: "{\"not\": \"parsed\"}" }, { nul: "a\u0000b", lone: "\ud800 alone" }];
     const roundTrips: unknown[] = [];
     for (const input of shapesIn) {
       const r = await open({ caller: callerOf("writer", KEYS.writer, "write", writerAgent), input });
@@ -776,6 +777,9 @@ console.log("\n[7b] Runs (SMD-5501): a run opened as its caller, its input fetch
     let refusedOpen = "";
     try { await open({ caller: callerOf("reader", KEYS.reader, "read"), declaration: "add_note" }); } catch (e) { refusedOpen = (e as Error).message; }
     assert(/does not cover/.test(refusedOpen), `a read key's run of a write operation is not opened (${refusedOpen.slice(0, 100)})`);
+    let nested = "";
+    try { await open({ caller: { ...callerOf("writer", KEYS.writer, "write", writerAgent), run: "c".repeat(64) } }); } catch (e) { nested = (e as Error).message; }
+    assert(/opens no run of its own/.test(nested), `a run's own pair opens no root run in its caller's name (review pass 3): ${nested.slice(0, 100)}`);
 
     // The audit: a write through a run names the caller as subject, the run key as act, and the run's digest.
     const h = await open({ caller: hookPrincipal("example"), declarationKind: "hook", declaration: "capture", class: "background", input: { text: "x" } });
@@ -833,7 +837,7 @@ console.log("\n[7b] Runs (SMD-5501): a run opened as its caller, its input fetch
     };
     const closeHeld = await seen(() => one<{ n: number }>(sql`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND state = 'idle in transaction' AND query LIKE 'UPDATE coordinator_runs SET state%'`));
     const racingCall = call("POST", "/v1/thoughts", { content: "a capture racing its run's close" }, pairOf(KEYS.runExample, fPair));
-    const waitedAtHold = await seen(() => one<{ n: number }>(sql`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%FOR SHARE OF r%'`));
+    const waitedAtHold = await seen(() => one<{ n: number }>(sql`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE 'SELECT 1 FROM coordinator_runs WHERE id_sha256%FOR SHARE'`));
     releaseClose();
     await closing;
     const racedCall = await racingCall;
@@ -841,15 +845,37 @@ console.log("\n[7b] Runs (SMD-5501): a run opened as its caller, its input fetch
     assert(closeHeld && waitedAtHold && racedCall.status === 401 && racedCall.body.code === "NO_SUCH_RUN" && racedRows.n === 0,
       `a call that met its run's close at the hold (seen waiting there: ${waitedAtHold}) is refused NO_SUCH_RUN, and writes nothing (${said(racedCall)}; ${racedRows.n} row(s))`);
 
+    // A call that waits at the hold while a newer handle is made, its run's row held by the writer as PR 2's will be,
+    // reads the count of handles after that commit, not before it (review pass 3): its execution is ended, refused.
+    const v = await open({ caller: callerOf("writer", KEYS.writer, "write", writerAgent) });
+    const vPair = String((await fetchInput(KEYS.runExample, v.handle)).body.run);
+    let releaseBump!: () => void;
+    const bumpGate = new Promise<void>((r) => { releaseBump = r; });
+    const bumping = sql.begin(async (tx) => {
+      await tx`SELECT 1 FROM coordinator_run_inputs WHERE run_sha256 = sha256(decode(${v.runId}, 'hex')) FOR UPDATE`;
+      await tx`SELECT 1 FROM coordinator_runs WHERE id_sha256 = sha256(decode(${v.runId}, 'hex')) FOR UPDATE`;
+      await tx`UPDATE coordinator_run_inputs SET handle_sha256 = sha256('\\x02'::bytea), handle_made_at = clock_timestamp(), handle_spent_at = NULL, handles_made = handles_made + 1
+                WHERE run_sha256 = sha256(decode(${v.runId}, 'hex'))`;
+      await bumpGate;
+    });
+    const bumpHeld = await seen(() => one<{ n: number }>(sql`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND state = 'idle in transaction' AND query LIKE 'UPDATE coordinator_run_inputs SET handle_sha256%'`));
+    const staleCall = call("GET", "/v1/thoughts?limit=1", undefined, pairOf(KEYS.runExample, vPair));
+    const staleWaited = await seen(() => one<{ n: number }>(sql`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE 'SELECT 1 FROM coordinator_runs WHERE id_sha256%FOR SHARE'`));
+    releaseBump();
+    await bumping;
+    const stale = await staleCall;
+    assert(bumpHeld && staleWaited && stale.status === 401 && stale.body.code === "RUN_SUPERSEDED",
+      `a call that waited at the hold while a newer handle was made reads it there, and is refused RUN_SUPERSEDED (waited: ${staleWaited}; ${said(stale)})`);
+
     // A hold lost while its call runs (review pass 1): the call goes on and its write may land, so it is answered
     // RUN_HOLD_LOST, no retry. That the write lands is the limit a hold has, which the record says.
     const l = await open({ caller: hookPrincipal("example"), declarationKind: "hook", declaration: "capture", class: "background", input: {} });
     const lPair = String((await fetchInput(KEYS.runExample, l.handle)).body.run);
     const slow = call("POST", "/v1/thoughts", { content: "[slow-5501] a capture whose hold is lost" }, pairOf(KEYS.runExample, lPair));
     // The hold idle while its call waits on the stubbed provider, seen before it is ended (review pass 2).
-    const holdIdle = await seen(() => one<{ n: number }>(sql`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND state = 'idle in transaction' AND query LIKE '%FOR SHARE OF r%'`));
+    const holdIdle = await seen(() => one<{ n: number }>(sql`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND state = 'idle in transaction' AND query LIKE '%FROM coordinator_runs r LEFT JOIN coordinator_run_inputs%'`));
     const ended = await one<{ n: number }>(sql`SELECT count(pg_terminate_backend(pid))::int AS n FROM pg_stat_activity
-      WHERE datname = current_database() AND state = 'idle in transaction' AND query LIKE '%FOR SHARE OF r%'`);
+      WHERE datname = current_database() AND state = 'idle in transaction' AND query LIKE '%FROM coordinator_runs r LEFT JOIN coordinator_run_inputs%'`);
     const lost = await slow;
     const lostRows = await one<{ n: number }>(sql`SELECT count(*)::int AS n FROM thoughts WHERE content = '[slow-5501] a capture whose hold is lost'`);
     assert(holdIdle && ended.n === 1 && lost.status === 500 && lost.body.code === "RUN_HOLD_LOST" && lost.body.retryable === false,
@@ -881,6 +907,16 @@ console.log("\n[7b] Runs (SMD-5501): a run opened as its caller, its input fetch
       if (pooledRead === "read") await one1.close();
     }
     assert(pooledRead === "read", `a held call reads through the store's own pool of one: the hold is on a pool of its own (${pooledRead})`);
+    // The hold's pool keeps to its size (review pass 3): three calls held at once on a store of one take turns.
+    const turns = new SqlStore(URL_, { max: 1 });
+    const turnsFrom = performance.now();
+    try {
+      await Promise.all([0, 1, 2].map(() => turns.withRunHeld(pooled.runId, hashKey(KEYS.runExample), async () => { await Bun.sleep(300); })));
+    } finally {
+      await turns.close();
+    }
+    const turnsMs = performance.now() - turnsFrom;
+    assert(turnsMs >= 850, `three calls held at once on a store whose pool is one take turns, the hold's pool kept to its size (${Math.round(turnsMs)} ms)`);
     const [{ db }] = (await sql`SELECT current_database() AS db`) as { db: string }[];
     await sql.unsafe(`ALTER DATABASE "${db}" SET idle_in_transaction_session_timeout = '400ms'`);
     const idleStore = new SqlStore(URL_, { max: 1 });

@@ -346,8 +346,8 @@ const PLUGIN_POOL_SIZE = 2;
 /**
  * A run as its pair's next call finds it (SMD-5501): $1 the run's id (32 hex digits), $2 the presenting `run` key's
  * digest. The caller's revocation and the key's plugin are read here, fresh, not from the registry's cache: a
- * revocation stops a run at its next call. withRunHeld adds `FOR SHARE OF r`; the input's row is read unlocked,
- * which a close takes first, so the hold never waits on it.
+ * revocation stops a run at its next call. withRunHeld reads it after taking the run's row FOR SHARE by a statement of
+ * its own; the input's row is read unlocked, which a close takes first, so the hold never waits on it.
  */
 const RUN_STANDING_SQL = `
   SELECT r.plugin, r.declaration_kind, r.declaration, r.caller_name, r.caller_scope, r.caller_key_sha256,
@@ -2341,11 +2341,12 @@ export class SqlStore implements ThoughtStore {
                 ${run.plugin}::text, ${run.declarationKind}::text, ${run.declaration}::text, ${run.bound}::text, ${run.class}::text,
                 clock_timestamp() + make_interval(secs => ${run.deadlineSeconds}::float8))
         RETURNING deadline`;
-      // The input as JSON text, cast through text: a string bound straight to jsonb is sent as a JSON string, so the
-      // input would be kept as one string of its JSON (SMD-5501's first run of [7b]).
+      // The input kept as its JSON text, in a jsonb string, so any input a handler takes is kept whole (review pass 3):
+      // jsonb refuses a NUL and a lone surrogate in a value (22P05), which the input's JSON text holds as plain-ASCII
+      // escapes. Cast through text: a string bound straight to jsonb is sent as a JSON string of its own.
       await tx`
         INSERT INTO coordinator_run_inputs (run_sha256, run_id, input, handle_sha256)
-        VALUES (sha256(decode(${run.runId}::text, 'hex')), decode(${run.runId}::text, 'hex'), ${JSON.stringify(run.input)}::text::jsonb, sha256(decode(${run.handle}::text, 'hex')))`;
+        VALUES (sha256(decode(${run.runId}::text, 'hex')), decode(${run.runId}::text, 'hex'), ${JSON.stringify(JSON.stringify(run.input))}::text::jsonb, sha256(decode(${run.handle}::text, 'hex')))`;
       return r.deadline;
     });
     return { deadline: isoTimestamp(deadline) };
@@ -2373,7 +2374,8 @@ export class SqlStore implements ThoughtStore {
       if (r.caller_revoked === true) return { status: "caller_revoked" } as const;
       if (!callerStands({ callerName: String(r.caller_name), callerKeyHash: r.caller_key_sha256 == null ? null : String(r.caller_key_sha256), bound: r.bound as RunScope })) return { status: "caller_revoked" } as const;
       await tx`UPDATE coordinator_run_inputs SET handle_spent_at = clock_timestamp() WHERE run_sha256 = ${r.run_sha256}`;
-      return { status: "ok", runId: String(r.run_id), execution: Number(r.handles_made), input: JSON.parse(String(r.input)) } as const;
+      // The jsonb string openRun wrote, then the input's JSON text it holds.
+      return { status: "ok", runId: String(r.run_id), execution: Number(r.handles_made), input: JSON.parse(JSON.parse(String(r.input)) as string) } as const;
     }) as RunFetch;
   }
 
@@ -2393,7 +2395,13 @@ export class SqlStore implements ThoughtStore {
     this.runSql ??= new SQL({ url: this.url, max: this.poolMax });
     return await this.runSql.begin("isolation level read committed", async (tx) => {
       await tx`SET LOCAL idle_in_transaction_session_timeout = 0`;
-      const rows = await tx.unsafe(`${RUN_STANDING_SQL} FOR SHARE OF r`, [runId, runKeyHash]);
+      // The lock first, by a statement of its own, then the run read by another (review pass 3). Under READ COMMITTED
+      // a statement that waited on a row's lock re-reads that row, but the other rows of its join come from the
+      // snapshot it began with: one statement locking the run's row would read the input row's count of handles
+      // stale, so an execution a newer handle ended, made while this call waited, would pass. A statement after the
+      // lock takes a snapshot of its own, which sees every change committed before the lock was granted.
+      const locked = await tx`SELECT 1 FROM coordinator_runs WHERE id_sha256 = sha256(decode(${runId}::text, 'hex')) FOR SHARE`;
+      const rows = locked.length ? await tx.unsafe(RUN_STANDING_SQL, [runId, runKeyHash]) : [];
       return await fn(rows[0] ? runStandingOf(rows[0]) : null);
     }) as T;
   }

@@ -2273,6 +2273,8 @@ console.log("\n[18] A run's pair over a stub core (SMD-5501 review pass 1), thro
   let heldThrowsBefore = false;
   let opScope: "read" | "capture" | "write" = "read";
   const runCalls: { name: string; principal: Principal; opts: unknown }[] = [];
+  /** The run app's request lines. */
+  const runLines: string[] = [];
   let runAnswer: () => Promise<unknown> = async () => ok({ thoughts: [] });
   const runCore = new Proxy({}, {
     get: (_t, prop) => {
@@ -2295,7 +2297,7 @@ console.log("\n[18] A run's pair over a stub core (SMD-5501 review pass 1), thro
     core: runCore, init: () => {}, plugins,
     keys: () => ({ MCP_ACCESS_KEYS: `r:read:${hashKey("read-raw")},w:write:${W},u:run:${hashKey("run-raw")}`, MCP_ACCESS_KEY: "legacy-raw" }),
     resolve: async (p) => ({ status: "ok", agentId: p.name === "u" ? "agent-u" : "agent-x" }),
-    revoked: async () => [], track: (run) => run(), log: () => {},
+    revoked: async () => [], track: (run) => run(), log: (l) => runLines.push(l),
   });
   // Through the run listener's door (SMD-5670), as api.ts's run server hands it: the main listener refuses a run call.
   const pairHit = async (path: string, init: RequestInit = {}) => json(await runApp.fetch(new Request(`http://api${path}`, { ...init, headers: { "x-brain-key": "run-raw", "x-brain-run": `${RUN}.1`, ...(init.body ? { "content-type": "application/json" } : {}) } }), { door: "run" }));
@@ -2304,6 +2306,9 @@ console.log("\n[18] A run's pair over a stub core (SMD-5501 review pass 1), thro
   reset();
   let r = await pairHit("/v1/thoughts?limit=1");
   const listed = runCalls[0];
+  // Its request line names the run's caller, as the caller's own call's does, and never the run's id (review pass 3).
+  const runLine = runLines.map((l) => JSON.parse(l) as Record<string, unknown>).find((l) => l.route === "/v1/thoughts");
+  assert(runLine?.agent === "w" && !runLines.some((l) => l.includes(RUN)), `a run's call's request line names its caller and holds no run id (${JSON.stringify(runLine)})`);
   assert(r.status === 200 && listed?.name === "listThoughts" && listed.principal.scope === "read" && listed.principal.name === "w" && listed.principal.act?.name === "u" && typeof listed.principal.run === "string" && listed.principal.run.length === 64,
     `a write key's run bound read acts as its caller at the bound's scope, act the run key, run a digest (${r.status} ${JSON.stringify(listed?.principal)})`);
 
