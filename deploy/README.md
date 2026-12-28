@@ -5665,7 +5665,10 @@ The image is n8n's, pinned by digest and never vendored.
 
 n8n itself reaches the brain only through the REST core, `http://api:8000`
 on `egress` with the key in `x-brain-key` (SMD-2295, under SMD-2282's
-decision 1), with a capture-scope key, and holds no write key. A capture
+decision 1), with a capture-scope key, and holds no write key. A plugin's
+workflow, where provisioning loads one (below), calls the REST core's run
+listener instead, `http://run.ob1.internal:8001` on `runs`, with its
+plugin's `run` key (SMD-5502). A capture
 is `POST http://api:8000/v1/thoughts`; the REST core's contract is
 `GET http://api:8000/openapi.json`, which needs no key. The one exception is
 the profile's import runner (SMD-2212, below). It writes brain tables
@@ -5768,7 +5771,9 @@ revokes them. A symlinked `deploy/.env` is written through, and stays a
 link. Then the step creates or patches each
 credential from `orchestration/credentials.template.json` with values from
 the env file, and creates or replaces each template. A replaced workflow
-loses edits made in the editor: the template is the source. Run it again
+loses edits made in the editor: the template is the source. The one thing
+kept is a setting the file does not give, which n8n holds through a write
+(measured on 2.40.6). Run it again
 after changing a key in `deploy/.env` or a template. Before it writes
 anything, it refuses:
 - a brain key at write scope, or one `MCP_ACCESS_KEYS` does not list,

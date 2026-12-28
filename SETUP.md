@@ -703,8 +703,11 @@ not `localhost`, which it refuses.
 For ingestion that runs on its own — a mailbox polled on a schedule, a
 tracker synced — the `orchestration` profile runs n8n beside the stack
 (`docs/orchestration-tool.md`). n8n reaches the brain through its REST
-core, `http://api:8000` (SMD-2295), with no write key; its brain credential
-is pinned to `api`, and provisioning refuses one pinned anywhere else. The profile's
+core, `http://api:8000` (SMD-2295), with no write key; a template's brain credential
+is pinned to `api`, and provisioning refuses one pinned anywhere else. A
+plugin's workflow, where provisioning loads one, calls the REST core's run
+listener with its plugin's `run` key, in a credential pinned to
+`run.ob1.internal` (SMD-5502). The profile's
 import runner is the one part that writes brain tables, as the pipeline
 does from a checkout, behind a key its allowlist bounds. Two kinds of template ship (SMD-2212):
 - **An act tool:** `linear_file_issue` on `/mcp/ob1-act`. It loads when
