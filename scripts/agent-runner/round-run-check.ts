@@ -3,9 +3,10 @@
  * "Responding to review"): steps 4 to 7 of a round, end to end, on real git. "GitHub" is a local bare repository holding
  * `main` and the PR's branch, read and fetched through the round's seam (run.ts `RunDeps.round`, round-run.ts
  * `RoundDeps`) as github.ts `appClient` does; the runner's bare repository is another, its `main` behind GitHub's; the
- * published run's record is made in a state directory. The worker and review sessions are stubs that commit on the
- * real clone and write a real bundle, as run-check.ts's do, so the round's base, its merge, the clone, the import, the
- * gate and the step 7 read of `main` all run against real objects. No key, no network. CI runs it.
+ * published run's record is made in a state directory. The worker and review sessions are stubs, the worker's
+ * committing on the real clone and writing a real bundle, as run-check.ts's do, so the round's base, its merge, the
+ * clone, the import, the gate and the step 7 read of `main` all run against real objects. No key, no network. CI
+ * runs it.
  *
  * Its own file, not rows in run-check.ts: a round's harness (GitHub's repository, the published record, the seam's
  * reads and their counts) shares nothing with a first run's beyond the session stubs, and run-check.ts is near 3,000
@@ -337,7 +338,7 @@ export async function selfCheck(): Promise<number> {
     /**
      * The day's runs as gates.ts `dayUse` counts them, read at the earliest given record's own start (review pass 5). A
      * record's `startedAt` is the real clock (record.ts `startRecord`), not `RunDeps.now`, so a clock read here could
-     * fall on the Central day after a record made just before 06:00 UTC. Read at the earliest start, each later record
+     * fall on the Central day after a record made just before midnight. Read at the earliest start, each later record
      * counts as that day's too (`dayUse` counts a start later than its `now`), so the rows read the same whenever run.
      */
     const dayAt = (state: string, ...recs: RunRecord[]) => dayUse(state, new Date(Math.min(...recs.map((r) => Date.parse(r.startedAt)))));
@@ -590,7 +591,7 @@ export async function selfCheck(): Promise<number> {
       ok(resumed.result.round?.pushable?.resume === "taken" && resumed.result.round.workerReport === `${WORKED} The bound's test added.` && resumed.result.round.pushable.workerReport === resumed.result.round.workerReport, `a taken resume: the round's report is the resumed worker's, as its pushable's is (${resumed.result.round?.workerReport?.slice(-30)})`);
     });
 
-    await section("the worker's commits: a rewritten history refused at the import; none made is a no-op", async () => {
+    await section("the worker's commits: a rewritten history refused at the import; none made, or none changing the base's tree (a taken resume's too), is a no-op", async () => {
       const rewrite = await scenario({
         worker: ({ root, bundlePath }) => {
           sh(["-C", root, "reset", "-q", "--hard", "HEAD~1"]);
@@ -629,10 +630,10 @@ export async function selfCheck(): Promise<number> {
       const deleted = await scenario({ worker: commits({ "f.txt": "the thing changed\n" }, ["changes/smd-9.md"]) });
       ok(deleted.result.outcome === "work-failure" && deleted.record.gate?.failed.includes(fragmentFor("SMD-9").check) && fate(deleted.record) === "round ended short", `a round that deletes the first run's change record fails the gate on it (${deleted.record.gate?.failed.join(", ")})`);
       const kept = await scenario({});
-      ok(kept.record.gate?.pass === true && !kept.workerPrompts[0]?.includes("adds or edits"), "one that leaves it as the first run wrote it passes: the record is read on the branch's net change against main");
+      ok(kept.record.gate?.pass === true && !kept.workerPrompts[0]?.includes("adds or edits"), "one that leaves it as the first run wrote it passes: the record is read on the branch's net change against main, and the round's brief carries its own record rule, not a first run's");
     });
 
-    await section("step 7: main read again; changed workflows end the round, its label kept; no commit put on main", async () => {
+    await section("step 7: main read again; changed workflows, main unread, or main force-pushed off the round's end the round, its label kept; no commit put on main", async () => {
       const same = await scenario({ beforeMain: (call, w) => { if (call === 2) moveMain(w, { "n.txt": "more of main\n" }); } });
       ok(same.result.round?.pushable && note(same.record, "with the gated head's workflow files") && same.mainNowCalls() === 0 && descends(same.w, same.w.startHead, same.result.round.pushable.head), "main moved with the round's workflows: the round goes on, its head a fast-forward of the start head");
       const changed = await scenario({ beforeMain: (call, w) => { if (call === 2) moveMain(w, { [WORKFLOW]: `${INSTALL_SEED[WORKFLOW]}# changed\n` }); } });
@@ -706,7 +707,7 @@ export async function selfCheck(): Promise<number> {
       ok(day.ok && day.use.runs.includes(one.record.run) && day.use.runs.includes(two.record.run), `both still count against the day's runs (${day.ok ? day.use.runs.length : day.problem})`);
     });
 
-    await section("a main rewritten under an earlier round's merge ends the round before any session (review pass 3)", async () => {
+    await section("a main rewritten under an earlier round's merge ends the round before any session (review pass 3), as does any other history the test refuses or can't read (review passes 4 and 5)", async () => {
       const w = world({ mainSeed: null });
       const work = join(fixture, `w${seq++}-rewrite`);
       sh(["clone", "-q", w.gh, work]);

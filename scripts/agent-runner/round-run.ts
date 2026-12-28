@@ -14,10 +14,10 @@
  *     of the merges above `main` (gate.ts `newerMainIn`), so a `main` rewritten under an earlier merge ends the round
  *     before any session.
  *   - `prepareRoundReviewCheckout` puts the review's checkout at the round's base, while the bare branch is there.
- *   - `mainAtStep7` reads `main` again once the gate has passed: workflows it changed since the round's merge, or a
- *     `main` force-pushed off the one the round merged, end the round short as an environment end, its label kept,
- *     counted toward no cap (the maintainer's call, 2026-12-23; the force-pushed `main` a default, review pass 4),
- *     until PR 2c-2 merges that `main` in.
+ *   - `mainAtStep7` reads `main` again once the gate has passed: workflows it changed since the round's merge, a `main`
+ *     not read, or one force-pushed off the `main` the round merged, end the round short as an environment end, its
+ *     label kept, counted toward no cap (the maintainer's calls, 2026-12-23; the force-pushed `main` a default, review
+ *     pass 4), until PR 2c-2 merges that `main` in.
  *
  * Each end is the runner's words and an outcome of record.ts `OUTCOMES`; run.ts writes it. No fetch here runs beside
  * another into the bare repository: run.ts calls each in turn, and the bare repository's lock keeps other runs out
@@ -208,7 +208,7 @@ export async function roundBase(a: { dir: string; bareRepo: string; branch: stri
     if (r.round) r.round.merged = made.merged ? base : null;
     r.base = base;
   });
-  // The gate's own test of the merges above `main`, run before any session (step 7 above): a history it refuses ends
+  // The gate's own test of the merges above `main`, run before any session (item 7 above): a history it refuses ends
   // the round short; a read of it that failed is an environment end (review pass 4).
   const rewritten = (): RoundEnd | null => {
     const newer = newerMainIn(git, bareRepo, base, main);

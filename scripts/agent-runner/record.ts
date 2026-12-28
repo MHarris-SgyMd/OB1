@@ -241,7 +241,7 @@ export function readRounds(r: Pick<RunRecord, "rounds" | "head">): { counted: Re
   // yet settled by step 0): counted, so its push is read (review pass 4).
   const wroteHead = (x: ReworkRound): boolean => typeof x.pushedHead === "string" && x.pushedHead !== "";
   // A round that ended `again` asked for a round of its own and counts not toward the cap, unless it wrote a head, whose
-  // push must be read (SMD-5327 PR 2b review pass 3); a step 7 workflow end likewise (PR 2c-1 review pass 3).
+  // push must be read (SMD-5327 PR 2b review pass 3); a step 7 end likewise (`step7End`, PR 2c-1 review passes 3, 4).
   const counted = [...byN.values()].filter((x) => (x.sessionStarted === true && x.again !== true && x.step7End !== true) || wroteHead(x)).sort((a, b) => b.n - a.n);
   const lastPush = counted.find((x) => roundPushOf(x) === "yes" || roundPushOf(x) === "maybe");
   const unsettled = lastPush !== undefined && roundPushOf(lastPush) === "maybe" ? lastPush.n : null;

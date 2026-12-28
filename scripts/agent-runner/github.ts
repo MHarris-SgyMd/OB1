@@ -677,7 +677,7 @@ export function appClient(d: AppClientDeps): GitHubClient & Pick<PublishedGitHub
       // gives the commit FETCH_HEAD named, marked `kept: false` with why (review pass 7): a first run's step 7 reads it as
       // it did before the ref (run.ts ontoMain), so a workflow main changed still moves the commit onto main; a round
       // (round-run.ts `roundBase` and `mainAtStep7`, PR 2c-1) takes `kept: false` as a stop, since its gate can't prove
-      // that main by the ref.
+      // that main by the ref, save at step 7 for the very main the round merged, which the ref holds since the base.
       let kept: GitOut;
       try {
         kept = await d.git([...ROUND_GIT, "-C", d.bareRepo, "update-ref", "--no-deref", GITHUB_MAIN_REF, r.sha], gitEnv(d.home));

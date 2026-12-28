@@ -134,7 +134,7 @@ export async function githubFacts(gh: ReportGitHub, r: RunRecord): Promise<GitHu
  * (PR 2c-3), with no outcome yet; `round ended short`, a work failure (the way out, a conflict at the merge, a limit,
  * the gate), whose label comes off; `round environment end`, an environment failure (a service not answering, the
  * install, `main` changing a workflow since its merge), whose label stays for a later tick; `round no-op`, its worker
- * made no commit.
+ * made no change to the round's base's tree (run.ts `roundNoOp`).
  */
 export const FATES = [
   "merged unchanged",

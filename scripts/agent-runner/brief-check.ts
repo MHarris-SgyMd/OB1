@@ -536,7 +536,7 @@ export async function selfCheck(): Promise<number> {
       git(["-C", seed, "push", "-q", "origin", ROUND, "refs/tags/round-tag"]);
       ok(git(["-C", bare, "rev-parse", "--verify", "-q", "refs/tags/round-tag"]).stdout.trim() === roundBase, "the fixture's bare repository holds a tag on the branch's commit, so a fetch that follows tags would bring it");
       const dest = join(fixture, "round-clone");
-      const r = prepareRoundClone({ bareRepo: bare, branch: ROUND, dest, git , main: base });
+      const r = prepareRoundClone({ bareRepo: bare, branch: ROUND, dest, git, main: base });
       ok(r.ok && r.problem === null, `prepareRoundClone succeeds${r.ok ? "" : `: ${r.problem}`}`);
       ok(existsSync(join(dest, "README.md")) && !existsSync(join(dest, "only-on-branch.txt")), "its work tree is main's: a file only on the branch is absent, so the install reads main's tree alone");
       ok(git(["-C", dest, "rev-parse", "HEAD"]).stdout.trim() === base && git(["-C", dest, "symbolic-ref", "-q", "HEAD"]).code !== 0, "it is detached at main");
@@ -576,7 +576,7 @@ export async function selfCheck(): Promise<number> {
       ok(!short.ok && short.problem?.includes("not a full commit id"), "a base that isn't a full commit id is refused");
       const lying = (args: string[]) => (args.includes("switch") ? { code: 0, stdout: "", stderr: "" } : git(args));
       const elsewhere = join(fixture, "round-clone-2");
-      prepareRoundClone({ bareRepo: bare, branch: ROUND, dest: elsewhere, git , main: base });
+      prepareRoundClone({ bareRepo: bare, branch: ROUND, dest: elsewhere, git, main: base });
       const stuck = takeRoundBase({ clone: elsewhere, branch: ROUND, base: roundBase, bot: BOT, git: lying });
       ok(!stuck.ok && stuck.problem?.includes("on no branch"), "a switch that says it worked but left HEAD elsewhere is refused: HEAD is read back");
       // Review pass 11: HEAD at the base but on no branch, or on another, is refused too: the branch is read back, not
@@ -584,29 +584,29 @@ export async function selfCheck(): Promise<number> {
       const landing = (to: string[]) => (args: string[]) => (args.includes("switch") ? git([...args.slice(0, args.indexOf("switch") + 1), "--quiet", ...to]) : git(args));
       const detached = join(fixture, "round-clone-8");
       const other = join(fixture, "round-clone-9");
-      prepareRoundClone({ bareRepo: bare, branch: ROUND, dest: detached, git , main: base });
-      prepareRoundClone({ bareRepo: bare, branch: ROUND, dest: other, git , main: base });
+      prepareRoundClone({ bareRepo: bare, branch: ROUND, dest: detached, git, main: base });
+      prepareRoundClone({ bareRepo: bare, branch: ROUND, dest: other, git, main: base });
       const atBaseDetached = takeRoundBase({ clone: detached, branch: ROUND, base: roundBase, bot: BOT, git: landing(["--detach", roundBase]) });
       const atBaseElsewhere = takeRoundBase({ clone: other, branch: ROUND, base: roundBase, bot: BOT, git: landing(["--force-create", "agent/smd-9-elsewhere", roundBase]) });
       ok(!atBaseDetached.ok && atBaseDetached.problem?.includes(`on no branch, not ${roundBase.slice(0, 12)} on ${ROUND}`) === true && !atBaseElsewhere.ok && atBaseElsewhere.problem?.includes(`on refs/heads/agent/smd-9-elsewhere, not ${roundBase.slice(0, 12)} on ${ROUND}`) === true, `a switch that exits 0 but leaves HEAD at the base detached, or on another branch, is refused, naming where it is (review pass 11; ${atBaseDetached.problem}; ${atBaseElsewhere.problem})`);
-      const missing = prepareRoundClone({ bareRepo: bare, branch: "agent/smd-9-none", dest: join(fixture, "round-clone-3"), git , main: base });
+      const missing = prepareRoundClone({ bareRepo: bare, branch: "agent/smd-9-none", dest: join(fixture, "round-clone-3"), git, main: base });
       ok(!missing.ok && missing.problem?.includes("fetch of agent/smd-9-none"), "a branch the bare repository doesn't hold fails at the fetch");
       const ran: string[][] = [];
       const counting = (args: string[]) => { ran.push(args); return git(args); };
-      const glob = prepareRoundClone({ bareRepo: bare, branch: "agent/smd-9-*", dest: join(fixture, "round-clone-4"), git: counting , main: base });
-      const odd = prepareRoundClone({ bareRepo: bare, branch: "main", dest: join(fixture, "round-clone-5"), git: counting , main: base });
+      const glob = prepareRoundClone({ bareRepo: bare, branch: "agent/smd-9-*", dest: join(fixture, "round-clone-4"), git: counting, main: base });
+      const odd = prepareRoundClone({ bareRepo: bare, branch: "main", dest: join(fixture, "round-clone-5"), git: counting, main: base });
       const globBase = takeRoundBase({ clone: dest, branch: "agent/*", base: roundBase, bot: BOT, git: counting });
       ok(!glob.ok && glob.problem?.includes("is not the runner's agent/smd-<n>-<slug>") && !odd.ok && !globBase.ok && globBase.problem?.includes("is not the runner's") && ran.length === 0 && !existsSync(join(fixture, "round-clone-4")), "a branch outside the runner's shape (a `*` that would make the refspec a glob, or another name) is refused by both before any git runs (review pass 1)");
       // Review pass 3: a tracked file changed in the clone between prepare and the switch is carried across by `switch`.
       const changed = join(fixture, "round-clone-6");
-      prepareRoundClone({ bareRepo: bare, branch: ROUND, dest: changed, git , main: base });
+      prepareRoundClone({ bareRepo: bare, branch: ROUND, dest: changed, git, main: base });
       writeFileSync(join(changed, "README.md"), "changed after prepare\n");
       mkdirSync(join(changed, "node_modules"), { recursive: true });
       writeFileSync(join(changed, "node_modules", "installed.js"), "// the install's own\n");
       const carried = takeRoundBase({ clone: changed, branch: ROUND, base: roundBase, bot: BOT, git });
       ok(!carried.ok && carried.problem?.includes("tracked files differ from the round's base") === true && carried.problem.includes("README.md") && !carried.problem.includes("node_modules"), `a tracked file changed between prepare and the switch is refused, naming it, where the install's untracked files are not read (review pass 3; ${carried.problem})`);
       const clean = join(fixture, "round-clone-7");
-      prepareRoundClone({ bareRepo: bare, branch: ROUND, dest: clean, git , main: base });
+      prepareRoundClone({ bareRepo: bare, branch: ROUND, dest: clean, git, main: base });
       mkdirSync(join(clean, "node_modules"), { recursive: true });
       writeFileSync(join(clean, "node_modules", "installed.js"), "// the install's own\n");
       const untracked = takeRoundBase({ clone: clean, branch: ROUND, base: roundBase, bot: BOT, git });

@@ -430,10 +430,9 @@ export type RoundResult = { n: number; pushable: RoundPushable | null; workerRep
  * head the round started from, which the push's lease names; `ciBase`, the `main` the round merged, which the gate read
  * the change record and the CI-check set against and the suites installed at; each feedback item as the review answered
  * it (`items`, R1 first), its answers past the last item apart (`stray`, never a finding that resumed the worker,
- * kept too from a report read as unparsed). The review's new problems are among `openFindings`, and so are the second
- * read's coded lines in neither form. Model text all of it but the ids and `diffStat`, for the PR comment alone. It is
- * pushed in the tick that made it, before the runner's lock is released (`RoundResult`): left unpushed, step 0 settles
- * the round as dead at its gate.
+ * kept too from a report read as unparsed). The review's new problems are among `openFindings`, and so are either
+ * read's coded lines in neither form and a report read as unparsed. Model text all of it but the ids and `diffStat`,
+ * for the PR comment alone. It is pushed in the tick that made it (`RoundResult`).
  *
  * An item's `addressed` is the last read's word on it, as `addressed` and `openFindings` give it: the first read's
  * (label R), or, for an item that read left open or unanswered when the resume was taken, the second read's (label F,
@@ -631,9 +630,9 @@ function openedWith(lead: string): string {
  *   `added` as before.
  * - `formed` counts the answers with words to a label within the list, and nothing else (SMD-5327 PR 2c-1 review
  *   pass 4): an answer past the last label (kept in `stray` or `added` as above) and every `<code> new:` line are read
- *   but not counted, a problem it names still listed in `added`. A report of those alone answers no item: `new: none`
- *   and its kin past `NOTHING_NEW` (`new: none identified`, `new: nothing to report`) read as no problem, and one that
- *   names a real problem is no answer either (review passes 2 and 4). `NOTHING_NEW` is not widened for them: a real
+ *   but not counted, a problem it names still listed in `added`. A report of those alone answers no item, whether its
+ *   `new:` lines say there is none (`new: none`, or its kin past `NOTHING_NEW`: `new: none identified`, `new: nothing
+ *   to report`) or name a real problem (review passes 2 and 4). `NOTHING_NEW` is not widened for them: a real
  *   problem may start `nothing handles…`. `unread` keeps the other lines that start with the code, their text not
  *   empty, as `parseFindings` keeps its own. A rework round reads a report with none `formed` as unparsed, and lists
  *   `unread` open beside a report that has some (review pass 1); a first run's second read uses neither, its resume
@@ -733,7 +732,9 @@ export function answerCode(): string {
  * show taken out, markup before the code allowed). A rework round's review with none wrote no report in its form (it
  * took its way out, or said nothing): `parseSecondReview` would read every item as unanswered and resume the worker on
  * all of them, where a first run sends a review with no report to a person (SMD-5327 PR 2b review pass 1). Its items
- * are listed open instead, and the worker is not resumed.
+ * are listed open instead, and the worker is not resumed. A report with such lines is read so too when none of them is
+ * an answer in the form (`parseSecondReview` `formed`, SMD-5327 PR 2c-1): this test tells the two apart in the record's
+ * note alone.
  */
 export function reportHasCode(report: string, code: string): boolean {
   if (code === "") return false;
@@ -1122,9 +1123,11 @@ export function prepareReviewCheckout(git: GitRun, bareRepo: string, base: strin
  * before any write where the published run's record isn't the one the round was taken on); the ticket and the feedback
  * held to their briefs before anything is fetched; the base made from the PR's head and `main` as GitHub has them
  * (round-run.ts `roundBase`); the clone at the `main` the round merged for the install, then at the base, and the
- * review's checkout at the base; the round's brief; the worker's commits imported over the base, which the bare branch keeps so a rewritten
- * history is refused; the review answering each item, whose open ones and new problems resume the worker once; the
- * gate over the base with `main` as `ciBase`; `main` read again, whose changed workflows end the round; and the suites.
+ * review's checkout at the base; the round's brief; the worker's commits imported over the base, which the bare branch
+ * keeps so a rewritten history is refused, a head with the base's tree a no-op (`roundNoOp`, read again after a taken
+ * resume); the review answering each item, whose open ones and new problems resume the worker once; the gate over the
+ * base with `main` as `ciBase`; `main` read again, which ends the round where it changed a workflow, couldn't be read
+ * or was force-pushed off the round's (round-run.ts `mainAtStep7`); and the suites.
  * Every end writes the entry's end, then the record's outcome. One that passes returns `round.pushable`, its entry
  * open, for PR 2c-3's push. It writes no label, comment or stamp (SMD-5328). The caller (PR 2d) calls 2c-3's push in
  * the same tick, under the same hold of the runner's lock: a pushable round left unpushed when the lock is released
@@ -1536,9 +1539,9 @@ export async function run(input: RunInput): Promise<RunResult> {
   updateRecord(dir, (r) => { r.gate = summary; if (pathsFound) r.notes.push(`the gate found this host's paths or names: ${pathsFound.detail}`); });
   if (!result.pass) return end("gate", "work-failure", `the gate failed: ${summary.failed.join(", ")}`);
 
-  // A round reads `main` again (round-run.ts `mainAtStep7`): workflows it changed since the round's merge, or a `main`
-  // force-pushed off the round's, end the round short, its label kept, until PR 2c-2 merges that `main` in. Its commits are never put on `main` (`ontoMain`): its
-  // push is a fast-forward of the PR's head.
+  // A round reads `main` again (round-run.ts `mainAtStep7`): workflows it changed since the round's merge, a `main` not
+  // read, or one force-pushed off the round's, end the round short, its label kept, until PR 2c-2 merges that `main`
+  // in. Its commits are never put on `main` (`ontoMain`): its push is a fast-forward of the PR's head.
   if (begun !== null && deps.round !== undefined) {
     const now7 = await mainAtStep7({ bareRepo, head: firstGated, roundMain, git, deps: deps.round });
     if (now7.end !== null) return end("gate", now7.end.outcome, now7.end.note, { step7End: now7.end.step7End === true });

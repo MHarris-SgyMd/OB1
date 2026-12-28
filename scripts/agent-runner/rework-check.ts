@@ -41,8 +41,11 @@ const ticket = (id: string, more: Partial<Ticket> = {}): Ticket => ({
 /** Its published run: PR 100 from agent/smd-1-x, its claim's token kept, no rounds yet. */
 const run = (more: Partial<PublishedRun> = {}): PublishedRun => ({ run: "r1", pr: 100, branch: "agent/smd-1-x", pushedHead: "a".repeat(40), claimId: "c-run", tokenKept: true, rounds: 0, lastReadAt: null, ciFailed: false, relabelOwed: false, prOpen: true, ...more });
 
-/** A piece of feedback by the maintainer at 11:00, after the PR opened (10:00) and before the label (12:00). */
-/** An item with its HTML as GitHub renders its Markdown, unless the case gives one: a round's brief refuses one without (SMD-5327 PR 2c-1). */
+/**
+ * A piece of feedback by the maintainer at 11:00, after the PR opened (10:00) and before the label (12:00), with its
+ * HTML as GitHub renders its Markdown unless the case gives one or its body is empty: a round's brief refuses an item
+ * with a body and no HTML (SMD-5327 PR 2c-1).
+ */
 const item = (more: Partial<FeedbackItem> = {}): FeedbackItem => {
   const base: FeedbackItem = { kind: "comment", author: LOGIN, at: "2026-12-14T11:00:00Z", editedAt: null, body: "please fix the bound", reviewState: null, ...more };
   return "html" in more || base.body === "" ? base : { ...base, html: `<p dir="auto">${base.body}</p>` };
