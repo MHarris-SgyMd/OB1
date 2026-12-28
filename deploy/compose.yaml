@@ -530,13 +530,14 @@ x-forwarder: &forwarder |
     }
     big.stop();
     // A client that never ends its side, after the proxy ended its own: let go once the linger is over, so
-    // its write after it is refused.
+    // its writes after it are refused. Two of them: from Bun 1.5 the first only brings the reset back, and the
+    // second is the one that fails (1.4.3 failed the first; the forwarder lets go at the same time on both).
     const ends = await via((s) => { s.once("data", () => s.end()); });
     const freed = await new Promise<boolean>((ok) => {
       const c = net.connect({ host: "127.0.0.1", port: ends.port, allowHalfOpen: true });
       c.on("error", () => {});
       c.on("close", () => ok(true));
-      setTimeout(() => c.write("more"), 400);
+      for (const at of [400, 600]) setTimeout(() => { if (!c.destroyed) c.write("more"); }, at);
       setTimeout(() => ok(false), 1500);
     });
     ends.stop();
@@ -1318,10 +1319,10 @@ services:
   # with the client's address first, and then the bytes both ways, unread:
   # it terminates nothing, and an event stream passes as it is written.
   #
-  # Bun, pinned by digest: the multi-arch index 1.4.3-alpine resolved to,
+  # Bun, pinned by digest: the multi-arch index 1.5.0-alpine resolved to,
   # the image the stack's workers run.
   forwarder:
-    image: docker.io/oven/bun:1.4.3-alpine@sha256:629e17411f1f129dbec3af78d5af9c9f2a937435c80349437206c6b0b7422373
+    image: docker.io/oven/bun:1.5.0-alpine@sha256:7e147893b5d516a55e86dddb9e2613c9ff255533f43d88ae870f5fc86e897645
     # Nothing it needs is root's, as the proxy's: it listens on 8000 and
     # writes only to stderr. Not read_only, for the proxy's reason: compose
     # writes the inline script into the container's own filesystem.
@@ -1393,7 +1394,7 @@ services:
   # publishes no second port, and two stacks on one machine clash on it only
   # when both run that profile (BREAKGLASS_PORT, 8001 unless set).
   breakglass:
-    image: docker.io/oven/bun:1.4.3-alpine@sha256:629e17411f1f129dbec3af78d5af9c9f2a937435c80349437206c6b0b7422373
+    image: docker.io/oven/bun:1.5.0-alpine@sha256:7e147893b5d516a55e86dddb9e2613c9ff255533f43d88ae870f5fc86e897645
     profiles: ["auth"]
     user: "65534:65534"
     cap_drop: [ALL]

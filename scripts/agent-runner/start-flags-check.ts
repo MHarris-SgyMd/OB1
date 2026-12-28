@@ -430,8 +430,11 @@ export async function selfCheck(): Promise<number> {
       if (r.asked.length > 0 || r.code !== 1 || !r.said.includes("Cannot find package")) beside.push(`${flags.join(" ")}: asked ${JSON.stringify(r.asked)}, exit ${r.code}${r.late}`);
     }
     ok(beside.length === 0, `-i or --install=force after the runner's flags, or --install=fallback before them, brings no fetch back${beside.length ? ` (${beside.join("; ")})` : ""}`);
-    const alike = control.code === held.code && control.said === held.said;
-    ok(alike, `the two fail alike, in their exit and in every word they say: without a registry that records, the flag's work can't be seen${alike ? "" : ` (the control: exit ${control.code}, ${JSON.stringify(control.said.slice(0, 200))}; with the runner's flags: exit ${held.code}, ${JSON.stringify(held.said.slice(0, 200))})`}`);
+    // From Bun 1.5 a start that asked the registry adds one line, `note: GET <address> - 404` or the like (SMD-5689); a
+    // start that asked nothing must have none, and the rest of the words are the same.
+    const unnoted = (said: string) => said.replace(/^note: .*\n+/gm, "");
+    const alike = control.code === held.code && unnoted(control.said) === held.said;
+    ok(alike, `the two fail alike, in their exit and in every word they say but the note a Bun from 1.5 adds of the fetch: without a registry that records, no more than that shows the flag's work${alike ? "" : ` (the control: exit ${control.code}, ${JSON.stringify(control.said.slice(0, 400))}; with the runner's flags: exit ${held.code}, ${JSON.stringify(held.said.slice(0, 400))})`}`);
   } finally {
     registry?.stop(true);
     rmSync(root, { recursive: true, force: true });

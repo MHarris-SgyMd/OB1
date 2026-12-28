@@ -416,7 +416,8 @@ console.log("\n[6b] The example's webhook through the REST core: a signed delive
         tx: <R>(fn: (q: PluginSql) => Promise<R>): Promise<R> => store.pluginTx("example", (q) => fn(((strings: TemplateStringsArray, ...values: unknown[]) => {
           if (!strings[0].startsWith("DELETE FROM deliveries WHERE claimed_at")) return q(strings, ...values);
           // Frozen, as a template's are: pluginTx takes nothing else.
-          const explain = Object.freeze(Object.assign(["EXPLAIN " + strings[0], ...strings.slice(1)], { raw: Object.freeze(["EXPLAIN " + strings.raw[0], ...strings.raw.slice(1)]) }));
+          // `raw` is not enumerable, as a template object's own is not: from Bun 1.5 the client refuses one whose `raw` is (SMD-5689).
+          const explain = Object.freeze(Object.defineProperty(["EXPLAIN " + strings[0], ...strings.slice(1)], "raw", { value: Object.freeze(["EXPLAIN " + strings.raw[0], ...strings.raw.slice(1)]) }));
           return q(explain as unknown as TemplateStringsArray, ...values).then((rows) => { plan = rows.map((r) => String(Object.values(r)[0])).join("\n"); return []; });
         }) as PluginSql)),
       },

@@ -2,7 +2,7 @@
 # with Bun for the pipeline and python3 for the emitters that are Python.
 # Built from the repo root (compose: orchestration-runner), like the server and
 # the migrator; the root .dockerignore lets in what is copied here.
-FROM oven/bun:1.4.3-alpine
+FROM oven/bun:1.5.0-alpine
 # Bun with auto-install off, as the server's image has it and for its reason
 # (SMD-4872; check 60): this image has no `bun install`, so Bun would fetch from
 # npm any package a module here came to import. It reaches the runner, the

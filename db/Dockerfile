@@ -24,7 +24,7 @@
 # (node-postgres and postgres-array, which the schema suite reaches its server
 # through, TypeScript and the type packages) are the tests' and the typecheck's.
 # The benches, tests and workers beside it in db/ stay out.
-FROM oven/bun:1.4.3-alpine
+FROM oven/bun:1.5.0-alpine
 # Bun with auto-install off, as the server's image has it and for its reason
 # (SMD-4872; check 60): this image installs nothing, so no node_modules
 # directory is above any module here, and Bun would fetch from npm any package
