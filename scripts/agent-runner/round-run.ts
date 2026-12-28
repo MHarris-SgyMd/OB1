@@ -36,7 +36,7 @@ import { newerMainIn, type GitRun } from "./gate.ts";
 import type { GitSpawn, RoundGitHub } from "./github.ts";
 import { shownText } from "./guard.ts";
 import { OBJECT_ID, workflowsEntry } from "./rebase.ts";
-import { isRound, lastPushedHead, readRecord, readRounds, runDir, updateRecord, type GateSummary, type Outcome, type ReworkRound, type RoundOf } from "./record.ts";
+import { isRound, lastPushedHead, readRecord, readRounds, runDir, updateRecord, type GateSummary, type Outcome, type ReworkRound, type RoundOf, type RunRecord } from "./record.ts";
 import type { FeedbackItem } from "./rework.ts";
 import { checkRunnerMerge, mergeMain, mergeMessage, type Bot } from "./round.ts";
 import { maskTokens, oneLine } from "./text.ts";
@@ -351,8 +351,9 @@ export type Step7Merged = { merge: string; checks: number };
  *   6. the gate over the round's base and the merge (`gateAt`, run.ts, told of that merge and reading against that
  *      `main`, its tree remade there too): one it fails moves the branch and the record's head back to `from` and ends
  *      the round as a work failure (the maintainer's call, 2026-12-28, "work failure"), its gate the record's. So the
- *      record then holds `from` as its head, no suites (step 5 cleared them), and the failed gate of the merge, which
- *      `RoundOf.step7` names (its last entry's `merged`), not of its head.
+ *      record then holds `from` as its head, the suites recorded on it before step 5 cleared them (review pass 3: they
+ *      ran on `from`; none, where none had), and the failed gate of the merge, which `RoundOf.step7` names (its last
+ *      entry's `merged`), not of its head.
  * The merge is not reviewed again: it brings in `main` alone, which `checkRunnerMerge` and the gate's tree check prove.
  */
 export async function step7Merge(a: { dir: string; bareRepo: string; branch: string; head: string; from: string; main: string; ticket: string; n: number; bot: Bot; git: GitRun; deps: RoundDeps; gateAt: (merge: string, main: string) => { summary: GateSummary; checks: number } }): Promise<Step7Merged | RoundEnd> {
@@ -379,11 +380,14 @@ export async function step7Merge(a: { dir: string; bareRepo: string; branch: str
   const ours = workflowsEntry(git, bareRepo, onBranch);
   const theirs = workflowsEntry(git, bareRepo, main);
   if ("problem" in ours || "problem" in theirs || ours.entry !== theirs.entry) return env(`step 7's merge ${onBranch.slice(0, 12)} doesn't hold main ${main.slice(0, 12)}'s workflow files: ${trunc("problem" in ours ? ours.problem : "problem" in theirs ? theirs.problem : "they differ")}`);
+  // The suites recorded ran on `from`: none yet on the merge (review pass 2, reviewer B's probe STALE). Kept, to be put
+  // back should the head go back to `from` (review pass 3, reviewer A).
+  let fromSuites: RunRecord["suites"];
   updateRecord(dir, (r) => {
     const last = r.round?.step7?.at(-1);
     if (last !== undefined) last.merged = onBranch;
     r.head = onBranch;
-    // The suites recorded ran on `from`: none yet on the merge (review pass 2, reviewer B's probe STALE).
+    fromSuites = r.suites;
     delete r.suites;
   });
   const g = a.gateAt(onBranch, main);
@@ -392,6 +396,7 @@ export async function step7Merge(a: { dir: string; bareRepo: string; branch: str
     updateRecord(dir, (r) => {
       r.head = from;
       r.gate = g.summary;
+      if (fromSuites !== undefined) r.suites = fromSuites;
     });
     return short(`step 7's merge ${onBranch.slice(0, 12)} of main ${main.slice(0, 12)} failed the gate: ${g.summary.failed.join(", ")}; the round ends short${back.code === 0 ? `, ${ref} back at ${from.slice(0, 12)}` : `, and ${ref} couldn't be moved back to ${from.slice(0, 12)} (${trunc(back.stderr)}), so it names the merge`}`);
   }

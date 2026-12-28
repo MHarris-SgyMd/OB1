@@ -811,7 +811,8 @@ export async function selfCheck(): Promise<number> {
       // The second gate failing on the loop's second pass: the branch and the record's head back at the first merge, the
       // commit it was at, never the gated head (review pass 1, reviewer B's probe D).
       const twoMains: string[] = [];
-      const secondGate = await scenario({ beforeMain: (call, w) => { if (call === 2 || call === 3) twoMains.push(wfChange(w, call)); }, commitlint: (m) => (twoMains[1] !== undefined && m.includes(`main ${twoMains[1].slice(0, 9)}`) ? { ok: false, problems: ["refused"] } : { ok: true, problems: [] }) });
+      let onFirstMerge: RunRecord["suites"];
+      const secondGate = await scenario({ beforeMain: (call, w) => { if (call === 3) onFirstMerge = ownNow(w)?.suites; if (call === 2 || call === 3) twoMains.push(wfChange(w, call)); }, commitlint: (m) => (twoMains[1] !== undefined && m.includes(`main ${twoMains[1].slice(0, 9)}`) ? { ok: false, problems: ["refused"] } : { ok: true, problems: [] }) });
       const gM1 = secondGate.record.round?.step7?.[0]?.merged ?? "";
       const gM2 = secondGate.record.round?.step7?.[1]?.merged ?? "";
       ok(secondGate.result.outcome === "work-failure" && gM1 !== "" && gM2 !== "" && secondGate.record.head === gM1 && branchAt(secondGate.w) === gM1 && secondGate.record.gate?.pass === false && note(secondGate.record, `step 7's merge ${gM2.slice(0, 12)} of main ${twoMains[1]?.slice(0, 12)} failed the gate: commit messages pass commitlint; the round ends short, ${refOf(BRANCH)} back at ${gM1.slice(0, 12)}`) && fate(secondGate.record) === "round ended short" && counted(secondGate.w) === 1, `the second step 7 merge failing its gate: a work failure, the branch and the record's head back at the first merge, the commit before it (${secondGate.result.outcome}, ${secondGate.record.notes.at(-1)?.slice(0, 160)})`);
@@ -891,8 +892,10 @@ export async function selfCheck(): Promise<number> {
       const wsb = world();
       const staleBack = await scenario({ w: wsb, beforeMain: (call, w) => { if (call === 2) wfChange(w, 1); if (call === 3) forceMain(w, w.main1, null); }, onSuites: (n) => { if (n === 2) atBack = ownNow(wsb); } });
       ok(staleBack.result.outcome === null && atBack?.head === staleBack.reviewAt[0]?.worker && atBack.suites === undefined, `back at the gated head, its suites starting: the record names it and holds no suites, the merge's cleared (${atBack?.head?.slice(0, 12)}, ${JSON.stringify(atBack?.suites)?.slice(0, 60)})`);
-      // The second gate failing: the head back at the commit before the merge, no suites recorded on that write.
-      ok(refused.record.suites === undefined && secondGate.record.suites === undefined, `a merge's failed gate leaves the record with no suites, its head moved twice (${JSON.stringify(secondGate.record.suites)?.slice(0, 60)})`);
+      // The second gate failing: the head back at the commit before the merge, with the suites recorded on that commit
+      // before the merge cleared them, which ran on it; none where none ran (review pass 3, reviewer A).
+      ok(refused.suitesOn.length === 0 && refused.record.suites === undefined, `a first merge's failed gate, made before any suites: the record back at the gated head holds no suites, as none ran (${JSON.stringify(refused.record.suites)?.slice(0, 60)})`);
+      ok(onFirstMerge?.kind === "ran" && onFirstMerge.results.length > 0 && JSON.stringify(secondGate.suitesOn) === JSON.stringify([gM1]) && JSON.stringify(secondGate.record.suites) === JSON.stringify(onFirstMerge), `a second merge's failed gate: the record back at the first merge holds the suites run on it, the only ones run, put back after the merge cleared them (${JSON.stringify(secondGate.record.suites)?.slice(0, 60)})`);
 
       // Back to the gated head with teeth (review pass 2, reviewer B): the newer main also changes the CI-check set (a
       // check of its own importing README.md, which the worker edits), so the merge's gate names a CI-check file the

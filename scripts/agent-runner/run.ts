@@ -1574,8 +1574,9 @@ export async function run(input: RunInput): Promise<RunResult> {
     // suites (the maintainer's call, 2026-12-28, "loop, bounded"). A change past STEP7_MERGES merges ends the round, its
     // label kept, counted toward no cap; going back to the gated head counts no merge, and follows one, so the suites
     // run at most STEP7_MERGES + 1 times (report.ts RUN_MAX_MIN). `main` is read at most STEP7_READS times, the most
-    // those ends allow; a read past them ends the round as one past the merges does (review pass 2). Its commits are
-    // never put on `main` (`ontoMain`): its push is a fast-forward of the PR's head.
+    // those ends allow, which RUN_MAX_MIN counts too (review pass 3); a read past them ends the round as one past the
+    // merges does (review pass 2). Its commits are never put on `main` (`ontoMain`): its push is a fast-forward of the
+    // PR's head.
     const ran = new Map<string, SuitesOutcome>();
     let merges = 0;
     let reads = 0;

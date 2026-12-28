@@ -161,11 +161,14 @@ export const SESSION_UNENDED = "unknown";
  *     call, 2026-12-23: "yes, it should be exempt"), or was force-pushed off the `main` the round merged (the runner's
  *     default, the maintainer's to overrule; SMD-5327 PR 2c-1 review pass 4) (round-run.ts `mainAtStep7`), or kept
  *     changing its workflows past the merges step 7 makes (round-run.ts STEP7_MERGES; the maintainer's call,
- *     2026-12-28, "loop, bounded", the bound the runner's default), as it writes `endedAt`. A workflow `main` changed
- *     once is merged in since PR 2c-2, where 2c-1 ended the round so. Read as `again` is (the maintainer's call, 2026-12-23:
- *     "treat it like an `again` round: not counted toward the cap, still counted against the day's runs and spend";
- *     SMD-5327 PR 2c-1 review pass 3): the round ends after its worker session, through no act of the work's, and a
- *     later tick takes the label again, so two such ends would otherwise spend the cap with nothing pushed;
+ *     2026-12-28, "loop, bounded", the bound the runner's default), or kept moving past the reads step 7 makes
+ *     (round-run.ts STEP7_READS; the runner's default, SMD-5327 PR 2c-2 review pass 2), as it writes `endedAt`. A
+ *     workflow `main` changed once is merged in since PR 2c-2, where 2c-1 ended the round so. From PR 2c-3, a push
+ *     GitHub refuses for a workflow ends so too (the maintainer's call, 2026-12-28, "Re-read main, refusal kept"). Read
+ *     as `again` is (the maintainer's call, 2026-12-23: "treat it like an `again` round: not counted toward the cap,
+ *     still counted against the day's runs and spend"; SMD-5327 PR 2c-1 review pass 3): the round ends after its worker
+ *     session, through no act of the work's, and a later tick takes the label again, so two such ends would otherwise
+ *     spend the cap with nothing pushed;
  *   - `outcome`, the outcome run.ts is about to write into the round's own record, written with `endedAt` (round-run.ts
  *     `endRoundEntry`): a round stopped between the two writes is settled by step 0 with it and the entry's words
  *     (reconcile.ts `settleRound`, read through `roundEndOutcome`; SMD-5327 PR 2c-1 review pass 2). Absent on an entry
