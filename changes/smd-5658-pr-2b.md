@@ -64,7 +64,7 @@ PR 1 (OB1 PR 1218) made the operator key and approvals from a terminal; the main
   - an empty description shown as an empty box;
   - a list the core cut with no cursor said whole.
 
-**Review passes.** Pass 1 also ran the page on a scratch stack built from this branch, through its proxy: signed in with an operator key, a seeded copy holding a CR LF and a bidi override showed both marked, the form's pins were the sha256 of the seeded text, the approve landed and read live, a pin of another text was refused in the page's words, and the withdraw landed (12 checks); the smoke's six approvals rows passed.
+**Review passes.** Three. Pass 3 ran the suite as CI's runner would, in `oven/bun:1.4.3` on Linux, 4 CPUs, no network, five rounds under four burners, the GUI's packages installed there: 25 of 25 each round, the timing row 19 to 94 ms, and found nothing to fix. Pass 1 also ran the page on a scratch stack built from this branch, through its proxy: signed in with an operator key, a seeded copy holding a CR LF and a bidi override showed both marked, the form's pins were the sha256 of the seeded text, the approve landed and read live, a pin of another text was refused in the page's words, and the withdraw landed (12 checks); the smoke's six approvals rows passed.
 
 | Pass | Finding | Caught | Fix |
 | --- | --- | --- | --- |
