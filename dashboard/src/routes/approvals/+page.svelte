@@ -36,10 +36,10 @@
 	</form>
 
 	{#if view.kind === 'bad'}
-		<p class="text-sm text-amber-300" role="alert" data-testid="bad">{view.words}</p>
+		<p class="text-sm text-amber-300" data-testid="bad">{view.words}</p>
 	{:else if view.kind === 'list'}
 		{#if view.rows.length === 0}
-			<p class="text-sm text-text-muted" data-testid="empty">No ticket holds an open approval.</p>
+			<p class="text-sm text-text-muted" data-testid="empty">{view.later ? 'No more open approvals.' : 'No ticket holds an open approval.'}</p>
 		{:else}
 			<ol class="space-y-3" data-testid="approvals" data-sveltekit-preload-data="off">
 				{#each view.rows as a (a.id)}
@@ -51,6 +51,9 @@
 					</li>
 				{/each}
 			</ol>
+		{/if}
+		{#if view.cut}
+			<p class="text-sm text-amber-300" data-testid="cut">More open approvals follow, and the brain gave no cursor to read them by: this list is not whole.</p>
 		{/if}
 		{#if view.next || view.first}
 			<nav class="flex gap-4 text-sm" aria-label="Pages">

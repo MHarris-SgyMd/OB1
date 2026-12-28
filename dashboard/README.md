@@ -286,8 +286,8 @@ before that reject refused, edits the older thought of the stale one on that tho
 has its accept refused for the moved text, accepts it through "Accept anyway" and rejects it
 again, each by its row's own form. It checks that a read key sees no links, no
 Capture, no worker form and no decision's form, gets 403 from the three pages and has its posts refused, and it prints the thought's
-id. On the approvals page (SMD-5658 PR 2b) the read arm reads the list and a ticket the brain
-holds no copy of, said in the page's words with nothing to approve; a read key is offered no form there and has its
+id. On the approvals page (SMD-5658 PR 2b) it reads, under the write key, the list and a ticket the
+brain holds no copy of, said in the page's words with nothing to approve; a read key is offered no form there and has its
 approve refused, 403; and `--writes` posts an approve on that ticket under the write key, which the brain refuses,
 the key no decider or, for an operator key, no copy, so nothing is approved. Leave it off against a brain you would not write to. Each key may come
 from the environment instead of its flag (`OB1_SMOKE_KEY`, `OB1_SMOKE_READ_KEY`,

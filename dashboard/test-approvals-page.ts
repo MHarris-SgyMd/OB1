@@ -94,7 +94,7 @@ assert(JSON.stringify(q('ticket=%20smd-5658%20')) === JSON.stringify({ ticket: '
 		&& JSON.stringify(approvalsInput(q('ticket=smd-7'))) === JSON.stringify({ ticket: 'SMD-7', include_text: true })
 		&& JSON.stringify(approvalsInput(q('before=9'))) === JSON.stringify({ before_seq: 9 }) && JSON.stringify(approvalsInput(q(''))) === '{}'
 		&& TICKET_KEY.test('ENG-1') && !TICKET_KEY.test('SMD-01'),
-	'the address: a ticket key trimmed and upper-cased, one that is no key said and not asked; the listing\'s cursor a whole number past 0 of at most 15 digits (one of 16 passes 2^53, review pass 1), and none with a ticket; a ticket asked with its text, the listing by its cursor');
+	'the address: a ticket key trimmed and upper-cased, one that is no key said (that nothing is then asked is the listing\'s row below); the listing\'s cursor a whole number past 0 of at most 15 digits (one of 16 passes 2^53, review pass 1), and none with a ticket; a ticket asked with its text, the listing by its cursor');
 
 // ── The text as the hash covers it ───────────────────────────────────────────────────────────────────────────────
 const marked = shownText('Line one.\r\nTab\there \u202Eevil\u200B, NUL\u0000; a family 👨\u200D👩\u200D👧, a coder 👩🏽\u200D💻 and a heart ❤\uFE0F\u200D🔥.\u2028End');
@@ -183,9 +183,12 @@ const served = async (query: string, answer: unknown, may: string[] = [], form?:
 			&& /<ol [^>]*data-testid="approvals" data-sveltekit-preload-data="off"/.test(r.html),
 		`the listing: each open approval a row by its state, its ticket linking to the ticket's page, who decided and as what (a declared decider\'s kind too), the policy and the reasons on one line (a line break and a bidi mark of another's text taken out), what the brain says of it in words, and that the runner does not count a live one whose key is not of operator kind (review pass 1); Next by the core's cursor (${r.threw || rows.map((m) => said(m[2], 'state')?.slice(0, 40)).join(' | ')})`);
 	const second = await served('before=2', listing([]));
-	assert(JSON.stringify(second.asked) === JSON.stringify([{ op: 'ticket_approvals', input: { before_seq: 2 } }]) && said(second.html, 'empty') === 'No ticket holds an open approval.'
+	const firstEmpty = await served('', listing([]));
+	const cutShort = await served('', { ticket: null, approvals: [approval()], truncated: true, nextBeforeSeq: null });
+	assert(JSON.stringify(second.asked) === JSON.stringify([{ op: 'ticket_approvals', input: { before_seq: 2 } }]) && said(second.html, 'empty') === 'No more open approvals.'
+			&& said(firstEmpty.html, 'empty') === 'No ticket holds an open approval.' && has(cutShort.html, 'cut') && !has(cutShort.html, 'next') && !has(firstEmpty.html, 'cut')
 			&& /<a href="\/dashboard\/approvals"[^>]*data-testid="first"/.test(second.html) && !has(second.html, 'next'),
-		'a later page asks by the cursor, offers the first page back, and an empty one says so');
+		'a later page asks by the cursor, offers the first page back, and an empty one says no more, where an empty first page says none hold one (review pass 2); a list the core cut with no cursor says it is not whole');
 	const bad = await served('ticket=SMD-0', listing([]));
 	assert(bad.asked.length === 0 && said(bad.html, 'bad')!.startsWith('That is not a ticket key') && !has(bad.html, 'approvals'),
 		'a ticket that is no key is said in the page\'s words, and the core is asked nothing');
@@ -208,14 +211,16 @@ const served = async (query: string, answer: unknown, may: string[] = [], form?:
 			&& has(r.html, 'withdraw') && !has(r.html, 'read-only'),
 		`a session that may approve gets the approve form, carrying the ticket and the hashes of the text as the server received it (sha256 as UTF-8, the CR LFs kept), and the withdraw form while an approval is open (${inputOf(approveForm, 'title_sha256')?.slice(0, 12)}…)`);
 	const reader = await served('ticket=SMD-7', ticketRead());
-	assert(!has(reader.html, 'approve') && !has(reader.html, 'withdraw') && has(reader.html, 'read-only') && said(reader.html, 'copy-title') === TITLE,
+	assert(!has(reader.html, 'approve') && !has(reader.html, 'withdraw') && has(reader.html, 'read-only') && said(reader.html, 'copy-title') === TITLE && has(reader.html, 'history') && said(reader.html, 'state') === 'open and live in the brain',
 		'a session that may not approve or withdraw is shown the text and the history, with no form, and told why');
 	const noOpen = await served('ticket=SMD-7', ticketRead({}, [approval({ closedAt: AT, closeReason: 'withdrawn', withdrawnBy: { name: 'maintainer', agentId: 'a1' }, live: false, notLive: ['withdrawn'] })]), ['approve_ticket', 'withdraw_ticket_approval']);
 	assert(!has(noOpen.html, 'withdraw') && has(noOpen.html, 'approve') && said(noOpen.html, 'state') === `closed ${AT}, withdrawn by maintainer`,
 		'with no approval open, no withdraw is offered; a closed approval says when and why it closed, and by whom');
 	const noDescription = await served('ticket=SMD-7', ticketRead({ description: null, descriptionSha256: sha('') }), ['approve_ticket']);
-	assert(has(noDescription.html, 'copy-no-description') && !has(noDescription.html, 'copy-description') && inputOf(noDescription.html, 'description_sha256') === sha(''),
-		'no description: said so, and the form pins the hash of the empty string, as 174 hashes a null description');
+	const emptyDescription = await served('ticket=SMD-7', ticketRead({ description: '', descriptionSha256: sha('') }), ['approve_ticket']);
+	assert(has(noDescription.html, 'copy-no-description') && !has(noDescription.html, 'copy-description') && inputOf(noDescription.html, 'description_sha256') === sha('')
+			&& has(emptyDescription.html, 'copy-no-description') && !has(emptyDescription.html, 'copy-description') && inputOf(emptyDescription.html, 'description_sha256') === sha(''),
+		'no description, null or empty (review pass 2): said so, and the form pins the hash of the empty string, as 174 hashes both');
 	const problem = await served('ticket=SMD-7', { ...ticketRead(), copy: { problem: 'none', problemCode: 'no_copy' } }, ['approve_ticket']);
 	assert(said(problem.html, 'copy-problem')!.startsWith('The brain holds no copy of this ticket’s text') && !has(problem.html, 'approve') && !has(problem.html, 'copy-title'),
 		'a ticket the brain holds no copy of: said in words, and nothing offered to approve');
@@ -264,15 +269,21 @@ const PINS = { title_sha256: sha(TITLE), description_sha256: sha(DESCRIPTION) };
 	const notMine = await run('approve', { ticket: 'SMD-7', ...PINS }, []);
 	const notMineOut = await run('withdraw', { ticket: 'SMD-7' }, []);
 	assert(notMine.status === 403 && notMine.wrote.length === 0 && String(notMine.data?.error).startsWith('This session cannot approve a ticket for the agent runner')
-			&& notMineOut.status === 403 && notMineOut.wrote.length === 0,
+			&& notMineOut.status === 403 && notMineOut.wrote.length === 0 && String(notMineOut.data?.error).startsWith('This session cannot withdraw a ticket’s approvals'),
 		`a session whose whoami named neither operation is refused both, 403 in words, and the core is asked nothing (${notMine.status} ${notMineOut.status})`);
 	const noPins = await run('approve', { ticket: 'SMD-7', title_sha256: 'x', description_sha256: PINS.description_sha256 }, ['approve_ticket']);
 	const longPolicy = await run('approve', { ticket: 'SMD-7', ...PINS, policy: 'p'.repeat(101) }, ['approve_ticket']);
-	const emojiPolicy = await run('approve', { ticket: 'SMD-7', ...PINS, policy: '✓'.repeat(100), reasons: 'r' }, ['approve_ticket']);
+	// Review pass 2: an astral character, two UTF-16 units and one code point, as Postgres counts (✓ is one unit, and a
+	// count of UTF-16 units passed this row).
+	const emojiPolicy = await run('approve', { ticket: 'SMD-7', ...PINS, policy: '😀'.repeat(100), reasons: 'r' }, ['approve_ticket']);
+	const emojiPast = await run('approve', { ticket: 'SMD-7', ...PINS, policy: '😀'.repeat(101), reasons: 'r' }, ['approve_ticket']);
+	// A textarea's breaks posted as CR LF count one each, as its maxlength counts them (review pass 2).
+	const breaks = await run('approve', { ticket: 'SMD-7', ...PINS, policy: '', reasons: `${'r'.repeat(499)}\r\n${'r'.repeat(500)}` }, ['approve_ticket']);
 	assert(noPins.status === 400 && noPins.wrote.length === 0 && String(noPins.data?.error).includes('no hashes of the text it showed')
 			&& longPolicy.status === 400 && longPolicy.wrote.length === 0 && String(longPolicy.data?.error).startsWith('A policy is at most 100 characters; this one is 101.')
-			&& longPolicy.data?.policy === 'p'.repeat(101) && emojiPolicy.status === 303,
-		'a form with no hashes, or a policy past 100 characters (counted by code point, as Postgres counts), is refused before any call, what was typed handed back');
+			&& longPolicy.data?.policy === 'p'.repeat(101) && emojiPolicy.status === 303 && emojiPast.status === 400
+			&& breaks.status === 303 && (breaks.wrote[0]?.input as Record<string, string>).reasons === `${'r'.repeat(499)}\n${'r'.repeat(500)}`,
+		`a form with no hashes, or a policy past 100 characters (counted by code point, as Postgres counts: 100 emoji pass, 101 do not), is refused before any call, what was typed handed back; reasons' CR LF breaks count one each, and go as LF (${emojiPolicy.status} ${emojiPast.status} ${breaks.status})`);
 	core.writes = { status: 200, ok: true, body: { outcome: 'approved', approval: approval(), replaced: null, copy: null, provenance: null } };
 	const before = new Date();
 	const landed = await run('approve', { ticket: ' smd-7 ', ...PINS, policy: '', reasons: '' }, ['approve_ticket']);

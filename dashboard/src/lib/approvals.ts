@@ -125,7 +125,7 @@ export type CopyView =
 	| { ok: false; words: string };
 
 export type ApprovalsView =
-	| { kind: 'list'; rows: ApprovalLine[]; next: string | null; first: string | null }
+	| { kind: 'list'; rows: ApprovalLine[]; next: string | null; first: string | null; later: boolean; cut: boolean }
 	| { kind: 'ticket'; ticket: string; copy: CopyView; history: ApprovalLine[]; closedMore: number; open: number }
 	| { kind: 'bad'; words: string };
 
@@ -200,7 +200,9 @@ export function approvalsPage(
 		const rows = read.approvals.map((a) => lineOf(a, base));
 		return {
 			...common,
-			view: { kind: 'list', rows, next: read.truncated && read.nextBeforeSeq !== null ? `${base}?before=${read.nextBeforeSeq}` : null, first: q.before !== null ? base : null },
+			// `later`: a page past the first, whose emptiness says nothing of the first's (review pass 2). `cut`: the core
+			// said more follow and gave no cursor, so the page says so rather than end as if the list were whole.
+			view: { kind: 'list', rows, next: read.truncated && read.nextBeforeSeq !== null ? `${base}?before=${read.nextBeforeSeq}` : null, first: q.before !== null ? base : null, later: q.before !== null, cut: read.truncated && read.nextBeforeSeq === null },
 		};
 	}
 	const history = read.approvals.map((a) => lineOf(a, base));
@@ -223,7 +225,8 @@ function copyView(copy: ApprovalCopy | CopyProblemOf, pins: { titleSha256: strin
 	if (copy.title === undefined || !pins || pins.titleSha256 !== copy.titleSha256 || pins.descriptionSha256 !== copy.descriptionSha256)
 		return { ok: false, words: 'The brain’s answer did not carry the copy’s text as it hashed it, so this page offers nothing to approve. The dashboard log has the reason.' };
 	const title = shownText(copy.title);
-	const description = copy.description === null || copy.description === undefined ? null : shownText(copy.description);
+	// An empty description is shown as none (review pass 2): both hash as the empty string, and an empty box said nothing.
+	const description = copy.description ? shownText(copy.description) : null;
 	return {
 		ok: true,
 		title: title.text,
@@ -258,7 +261,9 @@ export function approveFormOf(get: (name: string) => string, now: Date):
 	| { ok: true; input: { ticket: string; policy: string; reasons: string; title_sha256: string; description_sha256: string }; typed: { policy: string; reasons: string } }
 	| { ok: false; ticket: string; typed: { policy: string; reasons: string }; error: string } {
 	const ticket = get('ticket').trim().toUpperCase();
-	const typed = { policy: get('policy'), reasons: get('reasons') };
+	// A browser posts a textarea's line breaks as CR LF; each is one break, as writes.ts's typed() reads a field (review
+	// pass 2: the field's maxlength counts a break as one, so reasons typed to its limit with breaks were refused).
+	const typed = { policy: get('policy'), reasons: get('reasons').replace(/\r\n?/g, '\n') };
 	const policy = typed.policy.trim() || DEFAULT_POLICY;
 	const reasons = typed.reasons.trim() || defaultReasons(now);
 	const title = get('title_sha256');
@@ -310,7 +315,7 @@ export function approvalRefusal(code: string | undefined, facts: Record<string, 
 			return COPY_PROBLEM[String(facts.problem)] ?? 'The brain holds no readable copy of this ticket’s text, so nothing was approved.';
 		case 'REFUSED_NOT_A_DECIDER': {
 			const kind = typeof facts.kind === 'string' && /^[a-z_]{1,20}$/.test(facts.kind) ? facts.kind : null;
-			return `This session’s key ${kind ? `is of ${kind} kind and ` : 'is of no kind and '}is not a decider, so nothing was approved. The brain takes an approval from an operator-kind key, or one the operator named a decider: sign in with the operator key (deploy/operator-key.ts makes one).`;
+			return `This session’s key ${kind ? `is of ${kind} kind and ` : 'is of no kind and '}is not a decider, so nothing was approved. The brain takes an approval from an operator-kind key, or one the operator named a decider: sign in with the operator key (deploy/operator-key.ts makes one; on a stack configured with the authorization server, key sign-in is at the break-glass port).`;
 		}
 		case 'REFUSED_NO_ACTIVE_KEY':
 			return 'This session’s agent holds no key that is not revoked, so its approval would not be live, and nothing was approved.';

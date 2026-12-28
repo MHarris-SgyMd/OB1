@@ -54,6 +54,12 @@
  *     page's address (the link is read, not followed), answers a cursor the
  *     core refuses in words with the same list's first page a link away, and
  *     sends the page's, each part's, each side's and each quote's fields alone;
+ *   - the approvals page (SMD-5658 PR 2b) lists the open approvals or says
+ *     there are none, with the form that opens a ticket, in the nav; a ticket
+ *     the brain holds no copy of is said so, with nothing to approve; a read
+ *     key is offered no form there and has its approve refused, 403; and with
+ *     --writes an approve on that ticket reaches the brain and is refused in
+ *     the page's words, no decider or no copy, so nothing is approved;
  *   - the read key signs in as a read key, browses, searches and reads the five
  *     operator views, and a thought the brain does not hold is a 404;
  *   - the example plugin's Notes page (PR 3): with `--notes on`, the write and

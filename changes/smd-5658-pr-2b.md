@@ -37,7 +37,8 @@ PR 1 (OB1 PR 1218) made the operator key and approvals from a terminal; the main
   - the approve form's pins, the sha256 of the text as received, its CR LFs kept;
   - no form for a session that may not approve, and none with no copy or a text that does not hash to its hashes;
   - the flash said to its own session alone;
-  - the actions: refused before any call for a session that may not or a form without hashes; the core asked with the default policy, timed reasons and the pins; each refusal's words.
+  - the actions: refused before any call for a session that may not or a form without hashes; a policy counted by code point (100 emoji pass, 101 do not), reasons' line breaks one each; the core asked with the default policy, timed reasons and the pins; each refusal's words;
+  - a later page's empty words, a cut list said not whole, an empty description shown as none.
 - `dashboard/smoke.ts`, on CI's stack:
   - the list or its empty words, and the nav;
   - a ticket with no copy said so, with nothing to approve;
@@ -56,7 +57,12 @@ PR 1 (OB1 PR 1218) made the operator key and approvals from a terminal; the main
   - a joiner that copies the text before it, as the first build's did;
   - a skin-tone modifier not taken as a part of an emoji;
   - a live approval by a key not of operator kind said to count;
-  - a U+FE0F after a letter left unmarked.
+  - a U+FE0F after a letter left unmarked;
+  - a policy counted in UTF-16 units, not code points;
+  - reasons' CR LF breaks counted two each;
+  - a later, empty page saying no ticket holds an approval;
+  - an empty description shown as an empty box;
+  - a list the core cut with no cursor said whole.
 
 **Review passes.** Pass 1 also ran the page on a scratch stack built from this branch, through its proxy: signed in with an operator key, a seeded copy holding a CR LF and a bidi override showed both marked, the form's pins were the sha256 of the seeded text, the approve landed and read live, a pin of another text was refused in the page's words, and the withdraw landed (12 checks); the smoke's six approvals rows passed.
 
@@ -67,3 +73,8 @@ PR 1 (OB1 PR 1218) made the operator key and approvals from a terminal; the main
 | 1 | A joiner after a skin-tone modifier was marked, so common emoji said the text held a hidden character | cold-read | a skin-tone modifier and a presentation selector end a part of an emoji |
 | 1 | The approve's words said the runner takes the ticket, where it counts an operator key's approval alone, never its own key's, none while its draft PR is open | cold-read | the words say what the rule counts; a live row by a key not of operator kind says it is not counted |
 | 1 | The listing's cursor took 16 digits, past 2^53, where `Number()` rounds | cold-read | 15 at most |
+| 2 | The policy row counted `✓`, one UTF-16 unit, so a count of UTF-16 units passed it | cold-read | 100 emoji pass, 101 are refused |
+| 2 | Reasons typed to the field's limit with line breaks were refused: the browser counts a break as one and posts it as CR LF | cold-read | the breaks are read as one each, as writes.ts's typed() reads a field |
+| 2 | A later, empty page said no ticket holds an open approval; a list the core cut with no cursor ended as if whole; an empty description showed an empty box | cold-read | each said in words of its own |
+
+**Not taken.** A marker is plain text, so a description that holds the characters `<U+200B>` looks like a marked one; the count above the text tells them apart, and a look-alike marks nothing hidden. The page's data (`__data.json`) is not held to its fields by the smoke, as the parts page's is: its load returns the lines it shows and the pins, nothing of the raw read. The bad address's line is plain text where it was an alert; the withdraw's sentence is not tied to its button by `aria-describedby`.
