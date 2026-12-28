@@ -543,6 +543,9 @@ export async function selfCheck(): Promise<number> {
       ok(mixed.sessions.join() === "worker,review,resume,second", `open, unanswered and new: the worker resumed once, the review read again once (${mixed.sessions.join()})`);
       ok(resume.includes("R2 (the maintainer's comment): Add a test for the bound. — the review's answer: open — the bound has no test") && resume.includes("R3 (the maintainer's comment): Say why in the record. — the review left it unanswered") && resume.includes("a new problem the review found: the helper's caller still uses the old name") && !resume.includes("Rename the helper."), "the resume's findings: R2 open with the review's words, R3 unanswered, the new problem; R1, addressed, not among them");
       ok(/^F1\. R2 /m.test(second) && /^F2\. R3 /m.test(second) && /^F3\. a new problem/m.test(second) && !/^R\d+\. /m.test(second), "the second read is labelled F1 to F3, over the findings, never R");
+      // One answer in form is enough to read the report (run.ts `formed`): the boundary, not only many (the tidy).
+      const single = await scenario({ review: (c) => `${c} R2: open — the bound has no test` });
+      ok(single.sessions.join() === "worker,review,resume,second" && single.record.review?.read === "findings" && single.result.round?.pushable?.resume === "taken", `a report with a single answer in form: read, the worker resumed once (${single.sessions.join()}, ${single.record.review?.read})`);
       const p = mixed.result.round?.pushable;
       ok(p?.resume === "taken" && p.items[0].addressed && p.items[1].answered && p.items[1].answer.includes("no test") && !p.items[2].answered && p.stray.join() === "R7: addressed" && mixed.record.review?.findings === 3 && note(mixed.record, "1 answer(s) past the last item kept apart"), "the result keeps each item's first answer, the answer past the last item apart (stray), resuming nothing; the record counts three findings");
       ok(p !== undefined && p !== null && p.items.every((x) => x.addressed && x.second === "") && p.openFindings.length === 0 && p.addressed.length === 3, "the second read addressing every finding: each item addressed in the result, as `addressed` and `openFindings` have it (review pass 1)");
@@ -638,6 +641,10 @@ export async function selfCheck(): Promise<number> {
       let newer = "";
       const unkept = await scenario({ beforeMain: (call, w) => { if (call === 2) newer = moveMain(w, { "n.txt": "more of main\n" }); }, mainReads: [undefined, () => ({ ok: true, sha: newer, kept: false, detail: "a stale lock" })] });
       ok(unkept.result.outcome === "env-failure" && unkept.record.step === "gate" && note(unkept.record, "wasn't kept as the runner's ref"), "a newer main read after the gate but not kept as the runner's ref: an environment end");
+      // A read that says nothing of `kept` is no kept read (`MainRead.kept` is optional): the same end (the tidy).
+      let newer3 = "";
+      const silent = await scenario({ beforeMain: (call, w) => { if (call === 2) newer3 = moveMain(w, { "n.txt": "yet more of main\n" }); }, mainReads: [undefined, () => ({ ok: true, sha: newer3 })] });
+      ok(silent.result.outcome === "env-failure" && silent.record.step === "gate" && note(silent.record, "wasn't kept as the runner's ref"), `a newer main read after the gate with no word of its ref kept: an environment end (${silent.result.outcome})`);
       const unkeptPub = readRecord(unkept.w.pubDir);
       ok(unkeptPub.rounds?.at(-1)?.step7End === undefined && readRounds(unkeptPub).counted.length === 1, `…and counted toward the PR's cap, as any end after the worker's session is: only a changed workflow, main unread, or a main force-pushed off the round's is exempt (${readRounds(unkeptPub).counted.length} counted)`);
       // Main unread at step 7, or read as no commit id: counted toward no cap, as a changed workflow (the maintainer's
