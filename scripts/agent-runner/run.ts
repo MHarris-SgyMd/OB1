@@ -37,7 +37,7 @@ import { hostPathList, maskTokens, oneLine, realOrNull, scrubHost, scrubNames, s
 import { BOUND_WORDS, boundedDiff, sizeProblem, type SizeRefusal } from "./size.ts";
 import { OBJECT_ID, rebaseOnto, workflowsEntry } from "./rebase.ts";
 import type { FeedbackItem } from "./rework.ts";
-import { addRoundEntry, endRoundEntry, mainAtStep7, markRoundSessionStarted, prepareRoundReviewCheckout, roundBase, roundStart, STEP7_MERGES, step7Merge, type RoundDeps, type RoundInput } from "./round-run.ts";
+import { addRoundEntry, endRoundEntry, mainAtStep7, markRoundSessionStarted, prepareRoundReviewCheckout, roundBase, roundStart, STEP7_MERGES, STEP7_READS, step7Merge, type RoundDeps, type RoundInput } from "./round-run.ts";
 
 /** One session run, as the orchestrator asks for it. The caller turns this into a SessionSpec and calls session.ts's `runSession`; the self-check stubs it. */
 export type SessionRequest = {
@@ -1187,9 +1187,9 @@ export async function run(input: RunInput): Promise<RunResult> {
    * entry's `sessionStarted`, for a worker session Anthropic left unanswered before its first tool call: such a round
    * counts neither toward the PR's cap nor, by its session's entry, against the day's runs (record.ts
    * `roundWorkerBegan`; review pass 1). `step7End` marks the entry of a round step 7 ended because `main` couldn't be
-   * read, was force-pushed off the `main` the round merged, or kept changing its workflows past STEP7_MERGES merges,
-   * which counts toward no cap, as an `again` round doesn't (`ReworkRound.step7End`; the maintainer's calls, 2026-12-23
-   * and 2026-12-28, and review pass 4's default).
+   * read, was force-pushed off the `main` the round merged, kept changing its workflows past STEP7_MERGES merges, or
+   * kept moving past STEP7_READS reads, which counts toward no cap, as an `again` round doesn't (`ReworkRound.step7End`;
+   * the maintainer's calls, 2026-12-23 and 2026-12-28, and the defaults of review pass 4 and PR 2c-2's review pass 2).
    */
   const end = (step: Step, outcome: Outcome, note: string, opts: { unstarted?: boolean; step7End?: boolean } = {}): RunResult => {
     if (begun === null) return finish(step, outcome, note, false);
@@ -1573,11 +1573,15 @@ export async function run(input: RunInput): Promise<RunResult> {
     // until it leaves that commit as it is: so the commit pushed holds the workflows of the `main` last read, after its
     // suites (the maintainer's call, 2026-12-28, "loop, bounded"). A change past STEP7_MERGES merges ends the round, its
     // label kept, counted toward no cap; going back to the gated head counts no merge, and follows one, so the suites
-    // run at most STEP7_MERGES + 1 times (report.ts RUN_MAX_MIN). Its commits are never put on `main` (`ontoMain`):
-    // its push is a fast-forward of the PR's head.
+    // run at most STEP7_MERGES + 1 times (report.ts RUN_MAX_MIN). `main` is read at most STEP7_READS times, the most
+    // those ends allow; a read past them ends the round as one past the merges does (review pass 2). Its commits are
+    // never put on `main` (`ontoMain`): its push is a fast-forward of the PR's head.
     const ran = new Map<string, SuitesOutcome>();
     let merges = 0;
+    let reads = 0;
     for (;;) {
+      if (reads === STEP7_READS) return end("gate", "env-failure", `main on GitHub was read ${STEP7_READS} times at step 7 and kept moving: the round ends, its label kept, for a later round, counted toward no cap`, { step7End: true });
+      reads++;
       const now7 = await mainAtStep7({ bareRepo, gated: firstGated, head: gated, roundMain, merged: atMain, git, deps: deps.round });
       if (now7.end !== null) return end("gate", now7.end.outcome, now7.end.note, { step7End: now7.end.step7End === true });
       const said = now7.note;
@@ -1603,6 +1607,8 @@ export async function run(input: RunInput): Promise<RunResult> {
         updateRecord(dir, (r) => {
           r.head = firstGated;
           r.gate = summary;
+          // The suites recorded ran on the merge: the gated head's are recorded below (review pass 2).
+          delete r.suites;
           r.notes.push(`step 7 starts again from the gated head ${firstGated}, its merge ${from} no longer to push: the gated head is the head to push, on the round's main ${roundMain}`);
         });
         gated = firstGated;

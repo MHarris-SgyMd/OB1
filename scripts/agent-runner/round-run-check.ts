@@ -29,7 +29,7 @@ import { WORKFLOW, type InstallRun } from "./packages.ts";
 import { readRecord, readRounds, runDir, runsDir, startRecord, updateRecord, type ReworkRound, type RunRecord } from "./record.ts";
 import { reportOf } from "./report.ts";
 import type { FeedbackItem } from "./rework.ts";
-import { addRoundEntry, mainAtStep7, STEP7_MERGES, type MainRead, type RoundDeps } from "./round-run.ts";
+import { addRoundEntry, mainAtStep7, STEP7_MERGES, STEP7_READS, type MainRead, type RoundDeps } from "./round-run.ts";
 import { mergeMessage } from "./round.ts";
 import { run, type RunDeps, type RunLimits, type RunResult, type RunSession, type SessionRequest } from "./run.ts";
 import type { SessionOutcome } from "./session.ts";
@@ -221,6 +221,8 @@ export async function selfCheck(): Promise<number> {
       claimId?: string | null;
       startHead?: string;
       noRound?: boolean;
+      /** Called as each suites run starts, with its number from 1 and the commit it runs on. */
+      onSuites?: (n: number, head: string) => void;
     };
 
     const scenario = async (o: Opts = {}) => {
@@ -299,6 +301,7 @@ export async function selfCheck(): Promise<number> {
         mkdirSync(req.installCheckout, { recursive: true });
         log.push(`suites at ${req.base}`);
         suitesOn.push(req.head);
+        o.onSuites?.(suitesOn.length, req.head);
         return { kind: "ran", results: req.suites.map((x) => ({ suite: suitePath(x), ok: true, ms: 1, note: null, tail: "PASS" })) };
       };
       const deps: RunDeps = {
@@ -876,6 +879,60 @@ export async function selfCheck(): Promise<number> {
         gitWrap: (g) => (args, opts) => (args.includes("update-ref") && args.length >= 6 && /^[0-9a-f]{40}$/.test(args.at(-1) ?? "") && isMerge(wb, args.at(-1) ?? "") && !isMerge(wb, args.at(-2) ?? "") ? { code: 1, stdout: "", stderr: "fatal: cannot lock ref: is at another commit", overflow: false, stdoutBytes: 0, boundBytes: opts?.maxBytes } : g(args, opts)),
       });
       ok(backRefused.result.outcome === "env-failure" && note(backRefused.record, "couldn't be moved back from step 7's merge") && backRefused.entry?.step7End === undefined && counted(backRefused.w) === 1 && backRefused.result.round?.pushable === null, `the bare branch's move back to the gated head refused: an environment end, counted (${backRefused.record.notes.at(-1)?.slice(0, 140)})`);
+
+      // Review pass 2. The suites recorded are the head's: a move of the head at step 7 clears them in the same write, so a
+      // round stopped during the next run shows no suites for its new head (reviewer B's probe STALE).
+      const ws = world();
+      let atSecond: RunRecord | undefined;
+      const stale = await scenario({ w: ws, beforeMain: (call, w) => { if (call === 2 || call === 3) wfChange(w, call); }, onSuites: (n) => { if (n === 2) atSecond = ownNow(ws); } });
+      const staleM2 = stale.record.round?.step7?.[1]?.merged ?? "";
+      ok(stale.result.outcome === null && staleM2 !== "" && stale.suitesOn[1] === staleM2 && atSecond?.head === staleM2 && atSecond.suites === undefined && stale.record.suites?.kind === "ran", `as the second suites run starts, on step 7's second merge, the record names that merge as its head and holds no suites, the first merge's cleared; the run's own recorded after (${atSecond?.head?.slice(0, 12)}, ${JSON.stringify(atSecond?.suites)?.slice(0, 60)})`);
+      let atBack: RunRecord | undefined;
+      const wsb = world();
+      const staleBack = await scenario({ w: wsb, beforeMain: (call, w) => { if (call === 2) wfChange(w, 1); if (call === 3) forceMain(w, w.main1, null); }, onSuites: (n) => { if (n === 2) atBack = ownNow(wsb); } });
+      ok(staleBack.result.outcome === null && atBack?.head === staleBack.reviewAt[0]?.worker && atBack.suites === undefined, `back at the gated head, its suites starting: the record names it and holds no suites, the merge's cleared (${atBack?.head?.slice(0, 12)}, ${JSON.stringify(atBack?.suites)?.slice(0, 60)})`);
+      // The second gate failing: the head back at the commit before the merge, no suites recorded on that write.
+      ok(refused.record.suites === undefined && secondGate.record.suites === undefined, `a merge's failed gate leaves the record with no suites, its head moved twice (${JSON.stringify(secondGate.record.suites)?.slice(0, 60)})`);
+
+      // Back to the gated head with teeth (review pass 2, reviewer B): the newer main also changes the CI-check set (a
+      // check of its own importing README.md, which the worker edits), so the merge's gate names a CI-check file the
+      // first gate doesn't, and has two checks of its own more. Back at the gated head, the record's gate and the count
+      // the run says it passed are the first gate's.
+      const teethWorker = commits({ "f.txt": "the thing changed\n", "README.md": "base\nthe worker's line\n" });
+      const plainTeeth = await scenario({ worker: teethWorker });
+      const firstCount = /the gate passed \((\d+) checks\)/.exec(plainTeeth.record.notes.at(-1) ?? "")?.[1] ?? "";
+      let mergeGate: unknown = null;
+      const wt = world();
+      const teeth = await scenario({
+        w: wt,
+        worker: teethWorker,
+        beforeMain: (call, w) => { if (call === 2) moveMain(w, { [WORKFLOW]: `${INSTALL_SEED[WORKFLOW]}# changed 1\n`, "scripts/check-readme.ts": 'import "../README.md";\n' }); if (call === 3) forceMain(w, w.main1, null); },
+        onSuites: (n) => { if (n === 1) mergeGate = ownNow(wt)?.gate; },
+      });
+      const tp = teeth.result.round?.pushable;
+      ok(firstCount !== "" && JSON.stringify(plainTeeth.record.gate) === JSON.stringify({ pass: true, failed: [], ciCheckFiles: [] }) && JSON.stringify(mergeGate) === JSON.stringify({ pass: true, failed: [], ciCheckFiles: ["README.md"] }) && note(teeth.record, `step 7 merged main`) && note(teeth.record, `(${Number(firstCount) + 2} checks)`), `the merge's gate differs from the first gate: it names README.md as a CI-check file, and passed ${Number(firstCount) + 2} checks to the first gate's ${firstCount} (${JSON.stringify(mergeGate)})`);
+      ok(teeth.result.outcome === null && tp !== null && tp !== undefined && tp.head === teeth.reviewAt[0]?.worker && tp.step7Merge === null && JSON.stringify(teeth.record.gate) === JSON.stringify(plainTeeth.record.gate) && teeth.record.notes.at(-1) === `the gate passed (${firstCount} checks) on ${tp.head}; the branch is in the bare repository.`, `back at the gated head: the record's gate is the first gate's, its CI-check files none, and the run says it passed the first gate's ${firstCount} checks (${JSON.stringify(teeth.record.gate)}, ${teeth.record.notes.at(-1)?.slice(0, 40)})`);
+      // The same main merged, gone back from, then merged again: a new merge, its suites run again, as the memo reads a
+      // commit and its main together, never the main alone (reviewer B's probe REMERGE). The merge is made a second on,
+      // so its commit is another, not the first's again.
+      let rN1 = "";
+      const remerge = await scenario({ beforeMain: (call, w) => { if (call === 2) rN1 = wfChange(w, 1); if (call === 3) forceMain(w, w.main1, null); if (call === 4) { Bun.sleepSync(1100); forceMain(w, rN1, null); } } });
+      const rs = remerge.record.round?.step7 ?? [];
+      const rmp = remerge.result.round?.pushable;
+      ok(remerge.result.outcome === null && rmp !== null && rmp !== undefined && rs.length === 2 && rs.every((x) => x.main === rN1) && rs[0]?.merged !== rs[1]?.merged && rmp.head === rs[1]?.merged && remerge.log.filter((x) => x.startsWith("suites")).length === 3 && JSON.stringify(remerge.suitesOn) === JSON.stringify([rs[0]?.merged, remerge.reviewAt[0]?.worker, rs[1]?.merged]), `main merged, reset, then that main again: a second merge, another commit, the suites run on each merge and the gated head, three runs (${remerge.log.join()})`);
+      // Probe F as a row (the maintainer's call, 2026-12-28, review pass 2, "Merge again"): main moves to N2, which holds
+      // N1 but puts the workflows back to the gated head's: step 7 merges N2 into the gated head again, not pushing the
+      // gated head, so the branch pushed holds the newest main.
+      let fN1b = "";
+      let fN2b = "";
+      const pf = await scenario({ beforeMain: (call, w) => { if (call === 2) fN1b = wfChange(w, 1); if (call === 3) fN2b = moveMain(w, { [WORKFLOW]: INSTALL_SEED[WORKFLOW], "revert.txt": "the workflow put back\n" }); } });
+      const pfp = pf.result.round?.pushable;
+      const pfH = pf.reviewAt[0]?.worker ?? "";
+      ok(pf.result.outcome === null && pfp !== null && pfp !== undefined && pfH !== "" && descends(pf.w, fN1b, fN2b) && wfOf(pf.w, fN2b) === wfOf(pf.w, pfH) && JSON.stringify(parentsOf(pf.w, pfp.head)) === JSON.stringify([pfH, fN2b]) && pfp.step7Merge?.main === fN2b && pfp.ciBase === fN2b && JSON.stringify(pf.record.round?.step7?.map((x) => x.main)) === JSON.stringify([fN1b, fN2b]) && pf.log.filter((x) => x.startsWith("suites")).join() === `suites at ${fN1b},suites at ${fN2b}`, `main moving to N2, holding N1, its workflows back to the gated head's: a second merge, of N2 into the gated head, pushable on it (the maintainer's call "Merge again"; ${pf.log.join()})`);
+      // The most reads of main a round makes, STEP7_READS: one before any suites, then three merges each gone back from,
+      // then the last, which leaves the gated head as it is; the round pushable (review pass 2: a read past them ends it).
+      const most = await scenario({ beforeMain: (call, w) => { if (call >= 3 && call <= 8) { if (call % 2 === 1) wfChange(w, call); else forceMain(w, w.main1, null); } } });
+      ok(STEP7_READS === 2 * STEP7_MERGES + 2 && most.result.outcome === null && most.result.round?.pushable?.head === most.reviewAt[0]?.worker && most.record.round?.step7?.length === STEP7_MERGES && most.log.filter((x) => x.startsWith("fetchMain")).length === STEP7_READS + 1 && most.log.filter((x) => x.startsWith("suites")).length === STEP7_MERGES + 1, `${STEP7_READS} reads of main at step 7, ${STEP7_MERGES} merges each gone back from: the round pushable on the gated head, the suites run ${STEP7_MERGES + 1} times (${most.result.outcome}, ${most.log.filter((x) => x.startsWith("fetchMain")).length} reads in all, the base's among them)`);
 
       // Round 2 over a pushed step 7 merge: its base and its gate read the merge as the runner's history.
       const w = world();

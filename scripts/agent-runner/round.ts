@@ -30,10 +30,10 @@ import { oneLine } from "./text.ts";
 
 /**
  * The flags every git call of a round's base starts with: live-run.ts LOCAL_GIT's (no credential helper, no auto gc or
- * maintenance, no hook, no fsmonitor), written here since live-run.ts imports dry-run.ts; round-check.ts holds the two
- * equal.
+ * maintenance, no hook, no fsmonitor, no global attributes file), written here since live-run.ts imports dry-run.ts;
+ * round-check.ts holds the two equal.
  */
-export const ROUND_GIT = ["-c", "credential.helper=", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"] as const;
+export const ROUND_GIT = ["-c", "credential.helper=", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.attributesFile=/dev/null"] as const;
 /**
  * commit-tree's flags besides: UTF-8 as the commit encoding, so a repository's `i18n.commitEncoding` can't put an
  * `encoding` header on the merge.

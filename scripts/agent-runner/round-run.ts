@@ -135,9 +135,10 @@ export function markRoundSessionStarted(publishedDir: string, n: number, run: st
  * outcome, not one guessed from its sessions (reconcile.ts `settleRound`; SMD-5327 PR 2c-1 review pass 2).
  * `unstarted` clears its `sessionStarted`, for a worker session Anthropic left unanswered before its first tool call,
  * which counts the round toward no cap (record.ts `roundWorkerBegan`). `step7End` marks a round step 7 ended because
- * `main` couldn't be read, was force-pushed off the round's, or kept changing its workflows past STEP7_MERGES merges,
- * which counts toward no cap either (`ReworkRound.step7End`; the maintainer's calls, 2026-12-23 and 2026-12-28, and
- * review pass 4's default). Throws as updateRecord does.
+ * `main` couldn't be read, was force-pushed off the round's, kept changing its workflows past STEP7_MERGES merges, or
+ * kept moving past STEP7_READS reads, which counts toward no cap either (`ReworkRound.step7End`; the maintainer's calls,
+ * 2026-12-23 and 2026-12-28, and the defaults of review pass 4 and SMD-5327 PR 2c-2's review pass 2). Throws as
+ * updateRecord does.
  */
 export function endRoundEntry(publishedDir: string, n: number, run: string, at: string, ended: string, o: { outcome: Outcome; unstarted?: boolean; step7End?: boolean }): void {
   updateRecord(publishedDir, (r) => {
@@ -256,6 +257,13 @@ export function prepareRoundReviewCheckout(git: GitRun, bareRepo: string, branch
 
 /** The most merges of a newer `main` step 7 makes in one round (`step7Merge`): a change past them ends it (run.ts `run`; the runner's bound, the maintainer's call "loop, bounded", 2026-12-28). */
 export const STEP7_MERGES = 3;
+/**
+ * The most reads of `main` step 7 makes in one round (run.ts `run`; SMD-5327 PR 2c-2 review pass 2): one before any
+ * suites, one after each merge and each move back to the gated head (which only follows a merge), and the last, which
+ * leaves the commit to push as it is: 2·STEP7_MERGES + 2, the most a round reaches. A read past them ends the round as
+ * `main` kept moving, so a loop that lost its other ends still stops.
+ */
+export const STEP7_READS = 2 * STEP7_MERGES + 2;
 
 /**
  * `main` read at step 7 (docs, "Step 7 in a round"): once the gate has passed, before any suites, and again after each
@@ -338,12 +346,13 @@ export type Step7Merged = { merge: string; checks: number };
  *   4. the branch's commit read back and held to round.ts `checkRunnerMerge`, its parents `head` then that `main`, its
  *      message the step 7 words: any other ends the round short; and its workflows `main`'s, else an environment end;
  *   5. the merge written into the record (`RoundOf.step7`, the record's `head`) before the gate reads it, as `ontoMain`
- *      does for a first run;
+ *      does for a first run, the suites recorded on `from` cleared in that write (review pass 2: none ran on the merge
+ *      yet, run.ts records them once they do);
  *   6. the gate over the round's base and the merge (`gateAt`, run.ts, told of that merge and reading against that
  *      `main`, its tree remade there too): one it fails moves the branch and the record's head back to `from` and ends
  *      the round as a work failure (the maintainer's call, 2026-12-28, "work failure"), its gate the record's. So the
- *      record then holds `from` as its head and the failed gate of the merge, which `RoundOf.step7` names (its last
- *      entry's `merged`), not of its head.
+ *      record then holds `from` as its head, no suites (step 5 cleared them), and the failed gate of the merge, which
+ *      `RoundOf.step7` names (its last entry's `merged`), not of its head.
  * The merge is not reviewed again: it brings in `main` alone, which `checkRunnerMerge` and the gate's tree check prove.
  */
 export async function step7Merge(a: { dir: string; bareRepo: string; branch: string; head: string; from: string; main: string; ticket: string; n: number; bot: Bot; git: GitRun; deps: RoundDeps; gateAt: (merge: string, main: string) => { summary: GateSummary; checks: number } }): Promise<Step7Merged | RoundEnd> {
@@ -374,6 +383,8 @@ export async function step7Merge(a: { dir: string; bareRepo: string; branch: str
     const last = r.round?.step7?.at(-1);
     if (last !== undefined) last.merged = onBranch;
     r.head = onBranch;
+    // The suites recorded ran on `from`: none yet on the merge (review pass 2, reviewer B's probe STALE).
+    delete r.suites;
   });
   const g = a.gateAt(onBranch, main);
   if (!g.summary.pass) {

@@ -31,7 +31,7 @@
  * worker's commits beneath it as it reads any branch's, the merge's own changes being `main`'s.
  */
 
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { FRAGMENT } from "../changes-index.ts";
@@ -116,9 +116,10 @@ export type GateInput = {
    * parents (RUNNER_MERGE_TREE_CHECK; the maintainer's call, 2026-12-28, review pass 1: "Gate remakes the tree"), its
    * objects written to a directory of its own, so the bare repository is never written. A merge that passes both brings
    * in nothing but `main`. Then the branch's commits are `base..head` and that merge: the merge's message, identity and
-   * signature are read as every commit's, and so are the lines it adds against both parents (none, for a merge
-   * merge-tree made); "no merge commit" exempts it alone, and every per-commit read of changes (the paths, the file cap,
-   * a binary, the secret and host-path scan of added lines) and the size cap read `base..head`, never what the merge
+   * signature are read as every commit's; its lines aren't, as the tree remake is the content guard and a merge whose
+   * tree is merge-tree's of its two parents adds nothing of its own (the maintainer's call, 2026-12-28, review pass 2:
+   * "Drop the line read"); "no merge commit" exempts it alone, and every per-commit read of changes (the paths, the file
+   * cap, a binary, the secret and host-path scan of added lines) and the size cap read `base..head`, never what the merge
    * brings in, which is `main`'s. The names a checkout would fold together are read against the merge's tree, and
    * `ciBase`'s reads against the merge, as for any round, the refused paths among them (`checkDiff`). Absent, every read
    * is as before, a first run's and a round with no merge at step 7 alike.
@@ -429,23 +430,28 @@ export const RUNNER_MERGE_TREE_CHECK = "step 7's merge's tree is its parents' me
  * Step 7's merge's tree made again, as run() made it (round.ts `mergeTreeArgs`, the args `mergeMain` and
  * `checkRunnerMerge` use, through the gate's own git, whose flags are the round's), from the gated head and `main`: the
  * tree, or why there is none (a conflict, or git failing). git writes the merge's objects into a directory made for
- * this read alone (GIT_OBJECT_DIRECTORY), reading the bare repository's as an alternate, so the bare repository's object
- * store is as it was; the directory is removed after. A path git can't take as an alternate (a control character in
- * it), or no directory made, is a read that failed.
+ * this read alone (GIT_OBJECT_DIRECTORY, its `objects`), reading the bare repository's as an alternate, so the bare
+ * repository's object store is as it was; the directory is removed after. That directory, empty but for the objects, is
+ * git's HOME for the read too, so no attributes file of the runner user's (`~/.config/git/attributes`) chooses a merge
+ * driver run()'s merge, under an empty HOME, doesn't (SMD-5327 PR 2c-2 review pass 2; live-run.ts LOCAL_GIT and
+ * round.ts ROUND_GIT turn that file off as well). A path git can't take as an alternate (a control character in it), or
+ * no directory made, is a read that failed.
  */
 function remadeTree(input: GateInput, head: string, main: string): { tree: string } | { problem: string } {
   const objects = resolve(input.bareRepo, "objects");
   if (/[\x00-\x1f]/.test(objects)) return { problem: "the bare repository's path holds a control character, which git can't take as an alternate" };
-  let own: string;
+  let own = "";
   try {
     own = mkdtempSync(join(tmpdir(), "obr-gate-merge-"));
+    mkdirSync(join(own, "objects"));
   } catch (e) {
+    if (own !== "") rmSync(own, { recursive: true, force: true });
     return { problem: `no directory could be made for its objects: ${shown(String((e as Error)?.message ?? e))}` };
   }
   try {
     // Quoted, as git reads a quoted entry (C-style) whole: a path holding a colon would be split as a list otherwise.
     const alternate = `"${objects.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
-    const r = input.deps.git(["-C", input.bareRepo, ...mergeTreeArgs(head, main)], { env: { GIT_OBJECT_DIRECTORY: own, GIT_ALTERNATE_OBJECT_DIRECTORIES: alternate } });
+    const r = input.deps.git(["-C", input.bareRepo, ...mergeTreeArgs(head, main)], { env: { HOME: own, GIT_OBJECT_DIRECTORY: join(own, "objects"), GIT_ALTERNATE_OBJECT_DIRECTORIES: alternate } });
     const made = mergedTreeOf(r, head, main);
     if ("tree" in made) return made;
     return { problem: "conflict" in made ? `the gated head and main conflict (${made.conflict.slice(0, 5).map((p) => shown(p, 80)).join(", ")}), so no merge of them is run()'s` : made.error };
@@ -860,25 +866,25 @@ export type CommitText = { hash: string; added: string[]; object: string };
  * its single parent, and a `diff --git` line names each path, an empty file's included (its diff has no `+++` line).
  * The object is as the commit holds it (rawMessage), header lines and all: a re-encoding log could turn a token into
  * other characters, and a header (a note line, a signature's armour) is pushed with the commit. Step 7's merge
- * (`GateInput.runnerMerge`) is read by `git show` too, whose combined diff (`--cc`, renames followed) lists a file only
- * where the merge differs from both parents: its lines added against both (`++`) are the merge's own, read as `+` lines,
- * each file named by its `diff --cc` line, and a line one parent holds (` +`, `+ `) is that parent's, not read here. A
- * merge merge-tree made adds no line of its own (SMD-5327 PR 2c-2 review pass 1, where it was read for its object alone).
+ * (`GateInput.runnerMerge`) is read for its object alone: the gate's remake of its tree is the content guard
+ * (`checkStep7Merge`), and a merge whose tree is merge-tree's of its two parents adds nothing of its own, so its lines
+ * aren't scanned (the maintainer's call, 2026-12-28, review pass 2: "Drop the line read"; git's combined diff of such a
+ * merge can print a parent's lines as its own, where it doesn't pair a rename).
  */
 export function readCommitTexts(input: GateInput, commits: CommitInfo[]): { texts: CommitText[]; unread: string[] } {
   const { deps } = input;
   const unread: string[] = [];
   const texts = commits.map((c) => {
+    if (c.hash === input.runnerMerge?.commit) {
+      const raw = rawMessage(deps.git, input.bareRepo, c.hash);
+      if (raw === null) unread.push(`${c.hash.slice(0, 8)}'s object couldn't be read`);
+      return { hash: c.hash, added: [], object: raw?.object ?? "" };
+    }
     const show = deps.git(["-C", input.bareRepo, "show", "--text", "--no-ext-diff", "--no-textconv", "--format=", c.hash]);
     if (show.code !== 0) unread.push(`${c.hash.slice(0, 8)}'s changes couldn't be read`);
     const raw = rawMessage(deps.git, input.bareRepo, c.hash);
     if (raw === null) unread.push(`${c.hash.slice(0, 8)}'s object couldn't be read`);
-    const lines = show.stdout.split("\n");
-    // Step 7's merge: the lines it adds against both parents, one `+` taken off so they read as any commit's.
-    const added = c.hash === input.runnerMerge?.commit
-      ? lines.filter((l) => l.startsWith("++") || l.startsWith("diff --cc ") || l.startsWith("diff --combined ")).map((l) => (l.startsWith("++") && !l.startsWith("+++ ") ? l.slice(1) : l))
-      : lines.filter((l) => l.startsWith("+") || l.startsWith("diff --git "));
-    return { hash: c.hash, added, object: raw?.object ?? "" };
+    return { hash: c.hash, added: show.stdout.split("\n").filter((l) => l.startsWith("+") || l.startsWith("diff --git ")), object: raw?.object ?? "" };
   });
   return { texts, unread };
 }
@@ -931,15 +937,12 @@ export function checkHostPaths(input: GateInput, commits: CommitInfo[], read = r
     // path or name is read by file for where.
     const plain = (line: string): string => (line.startsWith("+") ? line.slice(1) : line);
     if (found(t.added.map(plain).join("\n")).length === 0) continue;
-    // The added lines by file: a `diff --git` line starts each file's (a `diff --cc` one, step 7's merge's: readCommitTexts),
-    // and is itself the file's name, as is its `+++`.
+    // The added lines by file: a `diff --git` line starts each file's, and is itself the file's name, as is its `+++`.
     let file = "";
     const byFile = new Map<string, string[]>();
     for (const line of t.added) {
       // `a/<name> b/<name>` is the one name, shown once; a name git quoted, or two that differ, are shown as git gave them.
       if (line.startsWith("diff --git ")) file = line.slice("diff --git ".length).replace(/^a\/(.*) b\/\1$/, "$1");
-      else if (line.startsWith("diff --cc ")) file = line.slice("diff --cc ".length);
-      else if (line.startsWith("diff --combined ")) file = line.slice("diff --combined ".length);
       const lines = byFile.get(file) ?? [];
       lines.push(plain(line));
       byFile.set(file, lines);

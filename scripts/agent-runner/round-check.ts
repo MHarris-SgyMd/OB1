@@ -8,19 +8,20 @@
  *   bun scripts/agent-runner/round-check.ts --self-check
  */
 
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import commitlint from "../commitlint.config.ts";
 import { fixtureGit } from "./fixture-git.ts";
 import { botIdentity, realGitSpawn, type GitSpawn } from "./github.ts";
 import { gitEnv } from "./facts.ts";
-import { LOCAL_GIT } from "./live-run.ts";
+import { LOCAL_GIT, gitRunner } from "./live-run.ts";
+import { checkStep7Merge } from "./gate.ts";
 import type { ReworkRound, RunRecord } from "./record.ts";
 import { publishedRun } from "./rework-reads.ts";
 import { reworkFirstReasons, type ReworkRules } from "./rework.ts";
 import type { HistoryEntry, Ticket } from "./select.ts";
-import { ROUND_GIT, checkRunnerMerge, mergeMain, mergeMessage, type Bot } from "./round.ts";
+import { ROUND_GIT, checkRunnerMerge, mergeMain, mergeMessage, mergeTreeArgs, type Bot } from "./round.ts";
 
 const BOT: Bot = botIdentity("ob1-agent-runner", "123456");
 const TICKET = "SMD-9";
@@ -171,7 +172,7 @@ export async function selfCheck(): Promise<number> {
       const r = await mergeMain(recording, flagged.bare, home, { head: fHead, main: fMain, bot: BOT, ticket: TICKET, round: 1 });
       ok("base" in r && r.merged, "the merge is made");
       ok(seen.length > 0 && seen.every((a) => a.slice(0, ROUND_GIT.length).join(" ") === ROUND_GIT.join(" ")), "every git call starts with the runner's flags");
-      ok(ROUND_GIT.join(" ") === LOCAL_GIT.join(" ") && ROUND_GIT.includes("core.hooksPath=/dev/null") && ROUND_GIT.includes("core.fsmonitor=false"), "which are live-run.ts LOCAL_GIT's: hooks and fsmonitor off");
+      ok(ROUND_GIT.join(" ") === LOCAL_GIT.join(" ") && ROUND_GIT.includes("core.hooksPath=/dev/null") && ROUND_GIT.includes("core.fsmonitor=false") && ROUND_GIT.includes("core.attributesFile=/dev/null"), "which are live-run.ts LOCAL_GIT's: hooks, fsmonitor and the global attributes file off");
       // Every call mergeMain makes, commit-tree's and its own check's among them, has gitEnv's every setting; commit-tree's
       // the bot's identity variables too, and no other call any (review pass 3).
       const want = gitEnv(home);
@@ -182,6 +183,36 @@ export async function selfCheck(): Promise<number> {
       fx(flagged.bare, ["config", "i18n.commitEncoding", "ISO-8859-1"]);
       const enc = await mergeMain(git, flagged.bare, home, { head: fHead, main: fMain, bot: BOT, ticket: TICKET, round: 2 });
       ok("base" in enc && enc.merged && !/^encoding /m.test(objectOf(flagged.bare, enc.base).split("\n\n")[0]!), "a repository's commit encoding puts no encoding header on the merge");
+    });
+
+    // No attributes file of the runner user's or the system's (SMD-5327 PR 2c-2 review pass 2): git reads
+    // `~/.config/git/attributes` with no config at all, so a merge driver there would make run()'s merge, under one HOME,
+    // other than the gate's remake under another. ROUND_GIT and LOCAL_GIT turn the global file off, gitEnv the system's.
+    await section("mergeMain and the gate's git read no attributes file of the user's or the system's (SMD-5327 PR 2c-2 review pass 2)", async () => {
+      const userHome = mkdtempSync(join(root, "userhome-"));
+      mkdirSync(join(userHome, ".config", "git"), { recursive: true });
+      writeFileSync(join(userHome, ".config", "git", "attributes"), "*.json merge=binary\n");
+      const said = async (argv: string[]) => realGitSpawn([...ROUND_GIT, ...argv], gitEnv(userHome));
+      const asRound = [await said(["var", "GIT_ATTR_GLOBAL"]), await said(["var", "GIT_ATTR_SYSTEM"])];
+      const runner = gitRunner(userHome);
+      const asGate = [runner(["var", "GIT_ATTR_GLOBAL"]), runner(["var", "GIT_ATTR_SYSTEM"])];
+      const bare = Bun.spawnSync([GIT, "var", "GIT_ATTR_GLOBAL"], { env: { PATH: "/usr/bin:/bin", HOME: userHome, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" }, stdout: "pipe" }).stdout.toString().trim();
+      ok(bare === join(userHome, ".config", "git", "attributes") && [asRound, asGate].every(([g, sys]) => g?.code === 0 && g.stdout.trim() === "/dev/null" && sys?.code !== 0 && sys?.stdout.trim() === ""), `git with neither names the user's attributes file; a round's git (ROUND_GIT, gitEnv) and the gate's (live-run.ts gitRunner) name /dev/null as the global one and none as the system's (${bare === join(userHome, ".config", "git", "attributes") ? "the control names it" : `the control: ${bare}`}; ${JSON.stringify([asRound, asGate].map((x) => x.map((y) => [y?.code, y?.stdout.trim()])))})`);
+      // A merge driver in that file: each side edits a different end of x.json, which the binary driver can't merge.
+      const at = freshRepo();
+      const lines = Array.from({ length: 30 }, (_, i) => `entry ${i}`).join("\n") + "\n";
+      const start = at.commit(at.tree({ "f.txt": "base\n", "x.json": lines }), [at.base], "[core] the data (SMD-8)");
+      const aHead = at.commit(at.tree({ "f.txt": "base\n", "x.json": `the worker's top\n${lines}` }), [start], "[core] the data's top (SMD-9)", asBot);
+      const aMain = at.commit(at.tree({ "f.txt": "base\n", "x.json": `${lines}main's bottom\n` }), [start], "[core] the data's bottom (SMD-8)");
+      const withFile = Bun.spawnSync([GIT, "-C", at.bare, "merge-tree", "--write-tree", aHead, aMain], { env: { PATH: "/usr/bin:/bin", HOME: userHome, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" }, stdout: "pipe" });
+      const r = await mergeMain(git, at.bare, userHome, { head: aHead, main: aMain, bot: BOT, ticket: TICKET, round: 1, at: "step7" });
+      const plain = await mergeMain(git, at.bare, home, { head: aHead, main: aMain, bot: BOT, ticket: TICKET, round: 1, at: "step7" });
+      const treeOf = (c: string) => fx(at.bare, ["rev-parse", `${c}^{tree}`]).trim();
+      const viaGate = runner(["-C", at.bare, ...mergeTreeArgs(aHead, aMain)]);
+      ok(withFile.exitCode === 1 && "base" in r && r.merged && "base" in plain && treeOf(r.base) === treeOf(plain.base) && viaGate.code === 0 && viaGate.stdout.split("\0")[0] === treeOf(plain.base), `\`*.json merge=binary\` in the user's attributes file: git reading it conflicts; mergeMain under that HOME merges as under an empty one, and the gate's git makes the same tree (${withFile.exitCode}, ${JSON.stringify(r).slice(0, 120)}, gate exit ${viaGate.code})`);
+      const m = "base" in r ? r.base : "";
+      const step7 = checkStep7Merge({ bareRepo: at.bare, base: at.base, branch: m, ciBase: aMain, runnerMerge: { commit: m, head: aHead, main: aMain }, bot: BOT, ticket: { identifier: TICKET, verify: [] }, workerReport: "", reviewFindings: [], sizeCapBytes: 1_000_000, hostPaths: [], hostNames: [], deps: { git: runner, commitlint: () => ({ ok: true, problems: [] }), scanSecrets: () => [] } });
+      ok(step7.length === 2 && step7.every((c) => c.pass), `the gate's step 7 checks, its git under that HOME, pass on run()'s merge (${JSON.stringify(step7.map((c) => [c.name, c.pass, c.detail.slice(0, 80)]))})`);
     });
 
     await section("mergeMain: a repository's author and committer config can't make the merge another's (review pass 1)", async () => {

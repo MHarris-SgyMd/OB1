@@ -220,8 +220,9 @@ export const roundPushOf = (x: ReworkRound): ReworkRound["pushed"] => x.pushed ?
  *   - `counted`, those whose worker session started, or that wrote a head to push (only a worker's commits make one),
  *     latest first: only they count toward the cap. A round that ended `again` with no head written is not among them
  *     (`ReworkRound.again`, the maintainer's call, 2026-12-18), nor one step 7 ended for `main` unread, for a `main`
- *     force-pushed off the round's, or for a `main` that kept changing its workflows (`ReworkRound.step7End`, the
- *     maintainer's calls, 2026-12-23 and 2026-12-28, and the default of review pass 4);
+ *     force-pushed off the round's, or for a `main` that kept changing its workflows or kept moving
+ *     (`ReworkRound.step7End`, the maintainer's calls, 2026-12-23 and 2026-12-28, and the defaults of review pass 4 and
+ *     SMD-5327 PR 2c-2's review pass 2);
  *   - the latest counted round whose push ran decides the head the runner last pushed: a `yes`, its `pushedHead`; a
  *     `maybe` may have landed or not, so the head is unknown (`unsettled`, that round's number) until step 0 settles it
  *     from the PR; a `no`, or no push, leaves the head before it, back to the record's own `head`. `pushedHead` is ""
@@ -426,7 +427,9 @@ export type RunRecord = {
    * The suites the runner ran itself after the gate, in containers with no network (SMD-4998, suites.ts): each suite's
    * path, whether it passed (null: no exit), its time and the runner's note on an ending not an exit; or why the step
    * didn't run. The outputs' tails go to the PR body, not here. A record without the field never passed the gate, or was
-   * made before it was built.
+   * made before it was built; or, in a rework round, its head moved at step 7 (a merge of a newer `main`, or back to the
+   * gated head), which clears the suites run on the head before, until they run on the new one (SMD-5327 PR 2c-2 review
+   * pass 2).
    */
   suites?: { kind: "ran"; results: { suite: string; ok: boolean | null; ms: number; note: string | null }[] } | { kind: "not-run"; why: string };
   /** Each session's turns and cost. */
