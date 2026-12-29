@@ -709,14 +709,18 @@ console.log("\n[10] A long thought is extracted in windows of the metadata model
          `a run of exactly the bound is sent whole and the next window not at all — no empty call (${exact.windows.length} window(s), ${JSON.stringify(exact.coverage)})`);
   assert(/^partial: 1 of 2 windows extracted, stopped at the text bound, 900 estimated tokens/.test(partialCaveat(exact.coverage!, { windowTokens: 300, maxWindows: 3 })),
          "…its caveat: extracted, stopped at the text bound — not \"over OB1_EXTRACT_MAX_WINDOWS\", which it was not");
-  // A cut never ends between the halves of a surrogate pair: chunk.ts's cut
-  // of the run (SMD-1974), whose first window the bound of one sends.
+  // The text bound's cut never ends between the halves of a surrogate pair. The
+  // window is given whole, as chunk.ts no longer makes one (it cuts the run
+  // itself, SMD-1974, held in test-thoughts.ts [7]), so the cut here is
+  // boundedWindows' own.
   const emoji = `a${"😀".repeat(5000)}`;
-  const emojiCut = boundedWindows(emoji, chunkContent(emoji, { maxTokens: 600, overlapTokens: 75 }), { windowTokens: 600, maxWindows: 1 }).windows[0].content;
-  assert(emojiCut.length > 2000 && !/[\uD800-\uDBFF]$/.test(emojiCut), `a cut at 2,400 units lands mid-pair and ends a unit short, the pair whole (${emojiCut.length} units, last ${emojiCut.charCodeAt(emojiCut.length - 1).toString(16)})`);
-  // A window chunk.ts packed from words may pass the size by the word that
-  // filled it; a thought of exactly the bound's windows, each so, is whole —
-  // the text bound is not a cut of what the count admits (review pass 1).
+  const emojiB = boundedWindows(emoji, [{ index: 0, content: emoji }], { windowTokens: 600, maxWindows: 1 });
+  const emojiCut = emojiB.windows[0].content;
+  assert(emojiB.coverage?.cut === true && emojiCut.length > 2000 && emojiCut.length < 2400 && !/[\uD800-\uDBFF]$/.test(emojiCut), `a cut at 2,400 units lands mid-pair and drops the lone half (${emojiCut.length} units, last ${emojiCut.charCodeAt(emojiCut.length - 1).toString(16)})`);
+  // A window given that passes the size by the word that filled it — as
+  // chunk.ts's could until SMD-1974, when its packer began closing before
+  // that word — in a thought of exactly the bound's windows, each so, is
+  // whole: the text bound is not a cut of what the count admits (review pass 1).
   const overshot = Array.from({ length: 3 }, (_, i) => ({ index: i, content: "word ".repeat(236).trim() })); // 236 words: 307 estimated tokens, 7 over a 300 window
   assert(overshot.every((c) => estimateTokens(c.content) > 300) && boundedWindows("", overshot, { windowTokens: 300, maxWindows: 3 }).coverage === undefined,
          "three windows each a word past the size, under a bound of three, are extracted whole — no coverage");

@@ -4817,9 +4817,11 @@ each window's own answer in `parts` beside the merged one. Why, measured:
 **A thought over the bound is extracted over its prefix (SMD-2240).** One
 thought is extracted in at most `OB1_EXTRACT_MAX_WINDOWS` windows (24 unset,
 `db/extract-config.mjs`'s `EXTRACT_MAX_WINDOWS`; a window's runaway retry is a
-second call) — ~29,000 estimated tokens of text at the default window, and
-under twice that at most for a thought of more than one window, since `chunk.ts`
-fills a window with whole words and the last may run past the size. The bound
+second call) — ~29,000 estimated tokens of text at the default window, since
+`chunk.ts` closes a window before the word that would pass the size and cuts a
+run with no whitespace by characters (SMD-1974); before SMD-1974 a window could
+run past the size by the word that filled it, and a thought of more than one
+window could send under twice that. The bound
 was sized at four times the longest thought on the maintainer's brain; ingested
 documents broke that, and on one pass 8 of 53 thoughts (PDFs and pages of 26
 to 74 windows) were failed before any call with nothing in the graph. A
