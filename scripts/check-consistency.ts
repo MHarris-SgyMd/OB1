@@ -17739,10 +17739,10 @@ function sqlCreates(code: string, out = new Set<string>(), quotesAreSql = true):
   // quotes with blanks between (a doubled quote is blanked with the rest), and an E before the opening quote, no word
   // character before that, makes it an E'…' string, as blankSqlLiterals reads it.
   for (const m of quotesAreSql ? flat.matchAll(/'[ \n]*'/g) : []) {
-    const inside = code.slice(m.index + 1, m.index + m[0].length - 1);
-    if (!/\b(?:CREATE|ALTER)\b/i.test(inside)) continue;  // a literal naming neither creates nothing: a cut, no rule
     const escapes = /[Ee]/.test(flat[m.index - 1] ?? "") && !/\w/.test(flat[m.index - 2] ?? "");
-    sqlCreates(unquotedLiteral(inside, escapes), out);
+    // Every literal, with no cut for one that names no CREATE: a test of its text before the read is not the read
+    // (E'\nCREATE …' holds `nCREATE`, and so does a nested one after the first unquoting).
+    sqlCreates(unquotedLiteral(code.slice(m.index + 1, m.index + m[0].length - 1), escapes), out);
   }
   return out;
 }
@@ -17820,6 +17820,7 @@ async function checkGrantSince() {
       "ALTER TABLE a ADD COLUMN z text DEFAULT 'p;q', ADD COLUMN n bigserial;",
       "DO $do$ BEGIN EXECUTE 'CREATE TABLE x (a text DEFAULT ''('', id bigserial)'; END $do$;",
       String.raw`DO $do$ BEGIN EXECUTE E'CREATE TABLE\nex (a text DEFAULT E\'\\\'(\', id bigserial)'; END $do$;`,
+      String.raw`DO $do$ BEGIN EXECUTE E'\nCREATE TABLE fx (id bigserial)'; EXECUTE 'EXECUTE E''\nCREATE TABLE gx (id int)'''; END $do$;`,
     ].map((text): [string, string] => ["005", text]),
   ] as [string, string][]).map(([num, text]) => readSql(`${num}_probe.sql`, text, num));
   const probes: Probe[] = [
@@ -17868,6 +17869,8 @@ async function checkGrantSince() {
     ["a semicolon in a literal ends no ALTER TABLE", { kind: "sequence", name: "a_n_seq" }, "005", true],
     ["an EXECUTE literal read with its doubled quotes as quotes", { kind: "sequence", name: "x_id_seq" }, "005", true],
     ["an EXECUTE E'…' literal read with its escapes", { kind: "sequence", name: "ex_id_seq" }, "005", true],
+    ["an E'…' literal whose CREATE follows an escape", { kind: "table", name: "fx" }, "005", true],
+    ["an E'…' literal nested in a literal, its CREATE after an escape", { kind: "table", name: "gx" }, "005", true],
   ];
   const probeDir = (dir: string) => dir === "recipes/r" ? [readSql("recipes/r/schema.sql", "CREATE TABLE IF NOT EXISTS w (id uuid);")] : [];
   // The migrator's TypeScript, an apostrophe in a template before its DDL: read as SQL, it would open a literal that
