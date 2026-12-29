@@ -6,6 +6,9 @@
 
 import { cleanForDisplay, LINE_BREAK, oneLine as listingLine, UNSHOWN } from '../../../server-portable/one-line.ts';
 
+import type { ThoughtWindow } from '../../../server-portable/store.ts';
+import { windowMark } from '../../../server-portable/window-words.ts';
+
 /**
  * An ISO instant as `2026-10-22 14:03 UTC`, or a dash for none. In UTC and
  * labelled, so the server's render and the browser's agree: a locale format
@@ -19,6 +22,18 @@ export function when(iso: string | null | undefined): string {
 	const s = d.toISOString();
 	// A year outside 0000–9999 is written `+010000-…`, which the cut below would garble: shown as given (review pass 2).
 	return /^\d{4}-/.test(s) ? `${s.slice(0, 16).replace('T', ' ')} UTC` : iso;
+}
+
+/**
+ * What a thought's valid window says, for a list's line or a page (SMD-5728): `expired`, `valid until` or `valid from`
+ * and when, by the rule the tools mark by; that it was not read, for a null; and null for an open window, which says
+ * nothing, as for a value that carries none.
+ */
+export function windowWords(w: ThoughtWindow | null | undefined): string | null {
+	if (w === undefined) return null;
+	if (w === null) return 'valid window not read';
+	const m = windowMark(w);
+	return m ? `${m.word} ${when(m.at)}${m.until ? `, until ${when(m.until)}` : ''}` : null;
 }
 
 /** A count map's largest entries, largest first, ties by name. */

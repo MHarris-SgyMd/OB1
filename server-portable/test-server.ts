@@ -11872,6 +11872,13 @@ console.log("\n[37] plan_context in the core and the words (SMD-2684): the ticke
     // choice, 2026-12-17, as above).
     assert(size(hugeParted) < 71_300 && size(hugeParted) > size(hr) && text(hugeParted).split("⚠ Settled in part: «statement-0 ").length === 21,
       `the largest shape tested stays bounded with three long settled parts on every hit, each with every mark a part prints (${size(hugeParted)} characters, ${size(hr)} without)`);
+    // SMD-5728: …and with a closed window on every hit, its line and its place in the compact value: under the same ceiling
+    // with the settled parts left out, and what each hit adds bounded.
+    const ended = { from: "2026-01-01T00:00:00.000Z", until: "2026-02-01T00:00:00.000Z", closedBy: "11111111-1111-4111-8111-111111111111", fromStated: false, untilStated: false };
+    const hugeEnded = say.renderPlanContext({ ok: true, value: budgetPlan({ ...hugeIn, knowledge: { ...hugeIn.knowledge, hits: (hugeIn.knowledge.hits as object[]).map((h) => ({ ...h, window: ended })) } } as never) } as never);
+    const perHit = (size(hugeEnded) - size(hr)) / 20;
+    assert(size(hugeEnded) < 71_300 && perHit > 200 && perHit < 270 && text(hugeEnded).split(`⚠ Expired ${ended.until} — closed by ${ended.closedBy}`).length === 21,
+      `the largest shape tested stays bounded with a closed window on every hit, about ${perHit} characters each (${size(hugeEnded)} characters, ${size(hr)} without)`);
     // A cut never leaves half of a surrogate pair, in a hit's text or a title; an exact match past the head is said so.
     const emoji = "a".repeat(199) + "😀" + "b".repeat(2000);
     const cutEmoji = budgetPlan({ ...raw, knowledge: { ...raw.knowledge, hits: hits.map((h) => ({ ...h, content: emoji, matchedNeedles: ["SMD-77"] })).map((h, i) => i === 0 ? { ...h, content: emoji + " SMD-77" } : h) },
@@ -15062,7 +15069,7 @@ console.log("\n[40b] The GUI's lists clean a text as the listing does (SMD-4614)
   const pageSource = (page: string) => readFileSync(new URL(`../dashboard/src/${page}/+page.server.ts`, import.meta.url), "utf8");
   const loads = { thoughts: pageSource("routes/thoughts"), search: pageSource("routes/search"), proposals: pageSource("routes/proposals"), changes: pageSource("routes/changes") };
   assert(format.firstLine(thought) === "Ship the exporter by Friday" && format.oneLine(thought, 160) === "Ship the exporter by Friday and then [31mthe rest, reversed" && format.oneLine(thought, 300) === format.oneLine(thought, 160)
-      && /line: firstLine\(t\.content\)/.test(loads.thoughts) && (loads.search.match(/line: firstLine\(h\.content\)/g) ?? []).length === 2
+      && /line: firstLine\(t\.content\)/.test(loads.thoughts) && (loads.search.match(/line: firstLine\(h\.content\)/g) ?? []).length === 1 && (loads.search.match(/\.\.\.listed\(h\)/g) ?? []).length === 2
       && /line: firstLine\(s\.content\)/.test(loads.proposals) && /reason: p\.reason === null \? null : oneLine\(p\.reason, 300\)/.test(loads.proposals)
       && /text: c\.head === null \? null : oneLine\(c\.head, 160\)/.test(loads.changes)
       && Object.values(loads).every((src) => /from '\$lib\/format'/.test(src)),
@@ -17180,6 +17187,41 @@ console.log("\n[50] The valid window on each result (SMD-2011 PR 2a, migration 1
       `a superseding read that throws fails neither: both answer with no superseder, and the log says why (${lines.length} lines; ${JSON.stringify([kd?.hits?.length, fd?.id])} ${threw})`);
   }
 
+  // SMD-5728: the one rule every surface marks by. A stated start still to come before an end; an end at or before the
+  // clock expired, one after it ahead; an open window, begun, says nothing, a stated start that came among them.
+  const { windowMark } = await import("./window-words.ts");
+  const STARTS = { from: "2030-01-01T00:00:00.000Z", until: null, closedBy: null, fromStated: true, untilStated: false };
+  assert(same(windowMark(CLOSED, at2026), { word: "expired", at: CLOSED.until }) && same(windowMark(AHEAD, at2026), { word: "valid until", at: AHEAD.until }) && same(windowMark(STARTS, at2026), { word: "valid from", at: STARTS.from })
+      && same(windowMark({ ...STARTS, until: STARTS.from, closedBy: B }, at2026), { word: "valid from", at: STARTS.from, until: STARTS.from }) && windowMark(OPEN, at2026) === null
+      && windowMark(STARTS, Date.parse(STARTS.from)) === null && windowMark({ ...STARTS, fromStated: false }, at2026) === null,
+    "what a window says at an instant: expired, valid until, valid from (a start still to come, with the end where there is one), and nothing for one that began and is open");
+  // search: the superseder and the window in the title, after the claim and priority marks and before the exact-match one;
+  // the fields only where they say something, so another result keeps ChatGPT's shape.
+  const compat = (extra: Record<string, unknown>, vectorFailed?: unknown) => (JSON.parse(say.renderSearch({ ok: true, value: { results: [{ id: A, title: "t", url: "u", trust: "agent", ...extra }], ...(vectorFailed ? { vectorFailed } : {}) } } as never).content[0].text) as { results: Record<string, unknown>[] }).results[0];
+  const cBoth = compat({ supersededBy: C, window: CLOSED }), cAhead = compat({ window: { ...CLOSED, until: "9999-01-01T00:00:00.000Z" } }), cStarts = compat({ window: { ...STARTS, from: "9999-01-01T00:00:00.000Z" } }), cNull = compat({ window: null }), cBad = compat({ window: bad[2] }), cNone = compat({});
+  // …after the claim and priority marks (review pass 1), and a start still to come with its end.
+  const cAfter = compat({ supersededBy: C, window: { ...STARTS, from: "9998-01-01T00:00:00.000Z", until: "9999-01-01T00:00:00.000Z", untilStated: true }, claimed: null, priority: null });
+  const cExact = compat({ supersededBy: C, window: CLOSED, trust: "ingested" }, { reason: "provider_down", detail: "d", base: "b", matched: "literals" });
+  assert(cBoth.title === `[superseded by ${C}] [expired ${CLOSED.until}] t` && cBoth.supersededBy === C && same(cBoth.window, CLOSED) && cAhead.title === "[valid until 9999-01-01T00:00:00.000Z] t" && cStarts.title === "[valid from 9999-01-01T00:00:00.000Z] t"
+      && cNull.title === "[window not read] t" && cNull.window === null && cBad.title === "[window not read] t" && cBad.window === null && same(cNone, { id: A, title: "t", url: "u" })
+      && cAfter.title === `[claims not read] [priority not read] [superseded by ${C}] [valid from 9998-01-01T00:00:00.000Z, until 9999-01-01T00:00:00.000Z] t`
+      && cExact.title === `[ingested] [superseded by ${C}] [expired ${CLOSED.until}] [exact match — semantic search unavailable] t`,
+    `search: a superseded or ended result says so in its title, with the fields; one not read or of no window's shape said; a result with neither keeps ChatGPT's shape (${JSON.stringify([cAfter.title, cBoth.title, cAhead.title, cStarts.title, cNull.title, cNone])})`);
+  const { windowResult } = await import("./core/windows.ts");
+  assert(same(windowResult({ [A]: OPEN }, A), {}) && same(windowResult({ [A]: CLOSED }, A), { window: CLOSED }) && same(windowResult(null, A), { window: null }) && same(windowResult({}, A), { window: null }),
+    "the core gives search a window only where it says something, null where it was not read or the thought went");
+  // plan_context: a hit's line as search_thoughts prints it; the compact value's window only where it says something;
+  // not read, said once; a hit from a core before it, nothing.
+  const planned = (hits: Record<string, unknown>[]) => say.renderPlanContext({ ok: true, value: { request: "r", knowledge: { preferCurrent: true, hits: hits.map((h, i) => ({ ...hit([A, B, C][i], h), claimed: [], relations: [], priority: [], settled: [], contentChars: 21 })) },
+    board: { available: false, reason: "deadline", waitsOn: [] }, specs: { available: false, reason: "r", waitsOn: [] }, procedures: { available: false, reason: "r", waitsOn: [] }, tools: { scope: "read", core: [], plugins: [], elsewhere: "unknown" }, gaps: [], notes: [], deadlineMs: 1 } } as never);
+  const pAll = planned([{ supersededBy: C, window: CLOSED }, { window: OPEN }, {}]), pNull = planned([{ window: null }, { window: OPEN }]);
+  const pt = pAll.content[0].text, psc = JSON.parse(JSON.stringify((pAll.structuredContent as { knowledge: { hits: unknown[] } }).knowledge.hits)) as Record<string, unknown>[];
+  const nsc = (pNull.structuredContent as { knowledge: { hits: Record<string, unknown>[] } }).knowledge.hits;
+  assert(pt.includes(`⚠ Superseded by a newer thought — ID ${C}\n⚠ Expired ${CLOSED.until} — closed by ${B}`) && (pt.match(/⚠ Expired/g) ?? []).length === 1 && !pt.includes("Valid windows not read")
+      && same(psc[0]?.window, CLOSED) && psc.length === 3 && !("window" in psc[1]) && !("window" in psc[2])
+      && pNull.content[0].text.split("⚠ Valid windows not read for some results").length === 2 && nsc[0]?.window === null && !("window" in nsc[1]),
+    `plan_context: an ended hit's Expired line, its window in the value; an open one's neither; windows not read said once and null (${pt.split("\n").filter((l) => l.startsWith("⚠")).join(" | ")})`);
+
   // The guard: the window's times and closer held to their shapes under `window` alone; search's own window keeps its keys.
   const guarded = say.renderSearchThoughts({ ok: true, value: { query: "q", preferCurrent: true, hits: [hit(A, { window: CLOSED })], facts: NO_FACTS, window: { syncedAt: "2026-12-01T00:00:00.000Z" }, priority: null } } as never, true);
   const g = guarded.structuredContent as { hits: Record<string, unknown>[]; window: Record<string, unknown> | null };
@@ -17213,7 +17255,9 @@ console.log("\n[50] The valid window on each result (SMD-2011 PR 2a, migration 1
   assert(/Every hit carries its valid window, `window`: `from`/.test(d("search_thoughts")) && /`⚠ Expired <when> — closed by <id>`/.test(d("search_thoughts")) && /sleep's next window pass/.test(d("search_thoughts"))
       && /Each hit carries its valid `window`/.test(d("search_thoughts_keyword")) && /Each hit carries `supersededBy`, the newest thought that supersedes it \(null when none does\)/.test(d("search_thoughts_keyword")) && !/carries no `supersededBy`/.test(d("search_thoughts_keyword"))
       && /never before `from`/.test(d("search_thoughts")) && /with sleep off no pointer closes it/.test(d("search_thoughts")) && /`⚠ Valid until` for an end still to come/.test(d("search_thoughts")) && /Each item carries its valid `window`/.test(d("list_thoughts"))
-      && /and `window` as search_thoughts' hits do; its window may mark its title \(`\[expired <when>\]`\), as does `supersededBy`, the newest thought superseding it \(`\[superseded by <id>\]`/.test(d("fetch")) && /validity carries its valid window/.test(d("validity")) && /it moves no state/.test(d("validity")),
+      && /and `window` as search_thoughts' hits do; its window may mark its title \(`\[expired <when>\]`\), as does `supersededBy`, the newest thought superseding it \(`\[superseded by <id>\]`/.test(d("fetch")) && /A result a newer thought supersedes carries `supersededBy`, the newest that does/.test(d("search")) && /`window: null` \(`\[window not read\]`\) says it could not be read/.test(d("search")) && /`window` only where it ended or an end or stated start is still to come \(null when not read\)/.test(d("plan_context"))
+      && Object.values(SPECS).every((s) => !/plan_context and search do not/.test(JSON.stringify(Object.values((s as { inputSchema?: object }).inputSchema ?? {}).map((x) => (x as { description?: string }).description ?? ""))))
+      && /validity carries its valid window/.test(d("validity")) && /it moves no state/.test(d("validity")),
     "the descriptions say what `window` holds, its Expired and Valid until lines, that it lags its pointer and with sleep off no pointer closes, and that keyword's hits and fetch carry supersededBy, on the four reads and the validity read");
 }
 
