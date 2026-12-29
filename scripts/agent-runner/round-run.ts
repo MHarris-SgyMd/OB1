@@ -156,11 +156,19 @@ export function writeRoundHead(publishedDir: string, n: number, run: string, hea
  * 2026-12-23 and 2026-12-28, and the defaults of review pass 4 and SMD-5327 PR 2c-2's review pass 2). From SMD-5327 PR
  * 2c-3a (round-push.ts `roundPush`): `again` marks a round step 8 ended `again` (`ReworkRound.again`); `step8End` one
  * step 8's reads or the claim's renewal ended, past their tries (`ReworkRound.step8End`), each counted toward no cap;
- * `pushed`, what came of the push, written in this same write, so the push's outcome and the round's end are one.
+ * `pushed`, what came of the push, written in this same write, so the push's outcome and the round's end are one;
+ * `claimLost`, a claim the renewal before the push found no longer the runner's, written into the published run's
+ * record in this same write too (kept where one is already there, as step 0 keeps one), so no stop leaves the claim
+ * lost with the round's entry open, or the entry ended with the claim not said lost (SMD-5327 PR 2c-3a review pass 1).
  * Throws as updateRecord does.
  */
-export function endRoundEntry(publishedDir: string, n: number, run: string, at: string, ended: string, o: { outcome: Outcome; unstarted?: boolean; step7End?: boolean; again?: boolean; step8End?: boolean; pushed?: "yes" | "maybe" | "no" }): void {
+export function endRoundEntry(publishedDir: string, n: number, run: string, at: string, ended: string, o: { outcome: Outcome; unstarted?: boolean; step7End?: boolean; again?: boolean; step8End?: boolean; pushed?: "yes" | "maybe" | "no"; claimLost?: { why: string; closed?: true; note: string } }): void {
   updateRecord(publishedDir, (r) => {
+    if (o.claimLost !== undefined) {
+      const lost = o.claimLost;
+      r.claimLost ??= { at, why: lost.why, ...(lost.closed ? { closed: true as const } : {}) };
+      r.notes.push(lost.note);
+    }
     const x = entryOf(r.rounds, n, run);
     if (x === undefined || x.endedAt !== undefined) return;
     if (o.unstarted === true) x.sessionStarted = false;

@@ -972,7 +972,7 @@ export async function selfCheck(): Promise<number> {
       ok(!existsSync(clonePath(w.rdir)), "its clone is deleted, its leftovers known to be ended (review pass 1)");
       const round = readRecord(w.rdir);
       const pub = readRecord(w.dir);
-      ok(round.outcome === "work-failure" && round.died?.step === "gate" && round.owed.length === 0 && round.claimId === null && round.pr === null, "the round's own record settles a work failure, found dead at its step, owing nothing");
+      ok(round.outcome === "published" && round.died?.step === "gate" && round.owed.length === 0 && round.claimId === null && round.pr === null && round.notes.some((t) => t.includes("where it had settled work-failure")), "the round's own record settles found dead at its step, owing nothing: a work failure, made a round that pushed once its push is read as landed in the same tick (SMD-5327 PR 2c-3a review pass 1)");
       ok(!x.fetchCalls.some((c) => c.url.includes("/release")) && hasToken(claimsDir(w.runnerDir), "claim-1") && pub.outcome === null && pub.claimEnd === undefined, "nothing is released: the published run's record keeps the claim and its token, still published");
       ok(!x.seq.includes("gh:prsFrom") && comments(x.gqlCalls) === 0 && updates(x.seq).length === 0, "no publish is looked for or retried, and nothing is written to Linear");
       const e = pub.rounds?.[0];
@@ -980,7 +980,7 @@ export async function selfCheck(): Promise<number> {
       ok(res.reports.find((rp) => rp.run === `${w.run}r1`)?.kind === "round" && res.reports.find((rp) => rp.run === w.run)?.did.some((t) => t.includes("rework round 1's push landed")) === true, "the tick's log names the round, and the published run's settling of its push");
       const again = pubDeps(w, {}, {}, { pr: "open", head: X });
       await reconcile(again.d);
-      ok(readRecord(w.rdir).outcome === "work-failure" && readRecord(w.dir).rounds?.length === 1 && !again.fetchCalls.some((c) => c.url.includes("/release")), "the next tick finds the round finished: nothing written twice, nothing released");
+      ok(readRecord(w.rdir).outcome === "published" && readRecord(w.dir).rounds?.length === 1 && !again.fetchCalls.some((c) => c.url.includes("/release")), "the next tick finds the round finished: nothing written twice, nothing released");
 
       // Ended before its worker session: an environment failure, its entry not counted; a head never written stays no push.
       const early = roundWorld({ pushedHead: null }, { step: "prepare", worker: false });
@@ -1057,7 +1057,7 @@ export async function selfCheck(): Promise<number> {
           chmodSync(locked.dir, 0o700);
         }
         await reconcile(pubDeps(locked, {}, {}, { pr: "open", head: X }).d);
-        ok(readRecord(locked.rdir).outcome === "work-failure" && readRecord(locked.dir).rounds?.[0]?.sessionStarted === true, "writable again: the next tick settles the round and ends its entry");
+        ok(readRecord(locked.rdir).outcome === "published" && readRecord(locked.dir).rounds?.[0]?.sessionStarted === true, "writable again: the next tick settles the round and ends its entry, a round that pushed, as its head is the PR's");
       }
       const torn = roundWorld();
       writeFileSync(recordFile(torn.dir), "{ torn", { mode: 0o600 });

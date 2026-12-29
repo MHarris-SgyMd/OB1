@@ -6,27 +6,30 @@
  * round's head; the published run's record and the round's own are made in a state directory as run.ts `run` leaves a
  * round that passed its gate. Step 8 and the brain are stood in for, and GitHub is either stood in for, end by end, or
  * github.ts's own `appClient` pushing into the local "GitHub" (its token requests answered here). One row runs
- * run.ts `run` for a round and then `roundPush` over that client. No key, no network. CI runs it.
+ * run.ts `run` for a round and then `roundPush` over that client; some run step 0 (reconcile.ts `reconcile`) over what a
+ * round leaves, its PR read from the local "GitHub" (SMD-5327 PR 2c-3a review pass 1). No key, no network. CI runs it.
  *
  *   bun scripts/agent-runner/round-push-check.ts --self-check
  */
 
 import { generateKeyPairSync } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { BriefTicket } from "./brief.ts";
 import { refOf } from "./bundle.ts";
-import { claimsDir, writeToken } from "./claims.ts";
+import { claimsDir, LAPSED_OTHERS, writeToken } from "./claims.ts";
 import type { Fetch } from "./facts.ts";
 import { fixtureGit } from "./fixture-git.ts";
+import type { GitRun } from "./gate.ts";
 import { loadPackagedForCheck, startedAgainWithFlags } from "./install.ts";
 import { appClient, TOKEN_PERMISSIONS, type GitSpawn, type RoundGitHub } from "./github.ts";
 import { RUNNER_MADE } from "./live-run.ts";
 import { WORKFLOW, type InstallRun } from "./packages.ts";
 import type { RoundLabels, RoundPrecheckAnswer, RoundPrecheckDeps } from "./precheck.ts";
-import { classify } from "./reconcile.ts";
-import { readRecord, readRounds, runDir, startRecord, updateRecord, type ReworkRound, type RunRecord } from "./record.ts";
+import { classify, reconcile, type ReconcileDeps } from "./reconcile.ts";
+import { readReading } from "./reading.ts";
+import { readRecord, readRounds, recordFile, runDir, startRecord, updateRecord, type ReworkRound, type RunRecord } from "./record.ts";
 import { reportOf, RUN_MAX_MIN } from "./report.ts";
 import { ROUND_PUSH_WAITS_MIN, ROUND_TRIES, ROUND_WAITS_MS, roundPush, type RoundPushDeps, type RoundPushEnd } from "./round-push.ts";
 import { writeRoundHead, type MainRead } from "./round-run.ts";
@@ -257,6 +260,16 @@ export async function selfCheck(): Promise<number> {
       real?: GitSpawn | true;
       /** The clock, given how many times it was read. */
       now?: (call: number) => Date;
+      /** Step 7's merge, as run() hands it back (none where absent). */
+      step7Merge?: { commit: string; main: string } | null;
+      /** The brain's answer to a list of the ticket's claims, given how many times it was asked. */
+      list?: (call: number) => Response | Promise<Response>;
+      /** The runner's git, for `mainAtStep7`'s reads (the fixture's where absent). */
+      git?: GitRun;
+      /** The runner's brain key (one where absent). */
+      brainKey?: string;
+      /** What `roundPush` is given, where it differs from the world's. */
+      input?: { n?: number; head?: string; startHead?: string; branch?: string };
     };
     const scenario = async (o: Opts = {}) => {
       const w = o.w ?? world();
@@ -268,6 +281,7 @@ export async function selfCheck(): Promise<number> {
       let brains = 0;
       let pushes = 0;
       let reads = 0;
+      let lists = 0;
       let clock = 0;
       const brainFetch: Fetch = async (url, init = {}) => {
         if ((init.method ?? "GET") === "POST" && url === `${BRAIN}/v1/claims/${CLAIM}/renew`) {
@@ -275,10 +289,14 @@ export async function selfCheck(): Promise<number> {
           log.push("renew");
           return (o.renew ?? RENEWED)(++renews);
         }
+        if ((init.method ?? "GET") === "GET" && url.startsWith(`${BRAIN}/v1/claims?ticket=${TICKET.identifier}&include_ended=true`)) {
+          log.push("list");
+          return (o.list ?? (() => json({ claims: [], truncated: false })))(++lists);
+        }
         return json({ message: "unrouted" }, 404);
       };
       const real = o.real === undefined ? null : realClient(w, o.real === true ? localGit : o.real);
-      const precheck = { fetch: brainFetch, brainKey: "obk_runner_key" } as unknown as RoundPrecheckDeps;
+      const precheck = { fetch: brainFetch, brainKey: o.brainKey ?? "obk_runner_key" } as unknown as RoundPrecheckDeps;
       const deps: RoundPushDeps = {
         precheck,
         step8: async () => {
@@ -305,7 +323,7 @@ export async function selfCheck(): Promise<number> {
             return { ok: true, sha: branchAt(w.gh) };
           },
         },
-        git,
+        git: o.git ?? git,
         brain: async () => {
           log.push("brain");
           return (o.brain ?? (() => ({ ok: true as const, base: BRAIN })))(++brains);
@@ -317,20 +335,76 @@ export async function selfCheck(): Promise<number> {
       };
       let end: RoundPushEnd | null = null;
       let threw = "";
+      const files = (): string => [w.pubDir, w.dir].map((d) => readFileSync(recordFile(d), "utf8")).join("\n");
+      const before = files();
+      const i = o.input ?? {};
       try {
-        end = await roundPush({ dir: w.dir, n: readRecord(w.dir).round?.n ?? 1, pushable: { head: w.head, startHead: w.startHead, ciBase: w.main0, step7Merge: null }, published: { dir: w.pubDir, pr: 12, branch: BRANCH, claimId: CLAIM }, briefed: { identifier: TICKET.identifier, title: TICKET.title, description: TICKET.description }, labels: LABELS, bot: BOT_LOGIN, bareRepo: w.bare, runnerDir: w.runnerDir }, deps);
+        end = await roundPush({ dir: w.dir, n: i.n ?? readRecord(w.dir).round?.n ?? 1, pushable: { head: i.head ?? w.head, startHead: i.startHead ?? w.startHead, ciBase: w.main0, step7Merge: o.step7Merge ?? null }, published: { dir: w.pubDir, pr: 12, branch: i.branch ?? BRANCH, claimId: CLAIM }, briefed: { identifier: TICKET.identifier, title: TICKET.title, description: TICKET.description }, labels: LABELS, bot: BOT_LOGIN, bareRepo: w.bare, runnerDir: w.runnerDir }, deps);
       } catch (e) {
         threw = String((e as Error)?.message ?? e);
       }
+      const untouched = files() === before;
       const pub = readRecord(w.pubDir);
       const entry = (pub.rounds ?? []).at(-1);
       foldBeside(pub, "file");
       foldBeside(readRecord(w.dir), "none");
-      return { w, end, threw, pub, entry, own: readRecord(w.dir), log, sleeps, renewBodies, calls: () => ({ step8s, renews, brains, pushes, reads }) };
+      return { w, end, threw, pub, entry, own: readRecord(w.dir), log, sleeps, renewBodies, untouched, calls: () => ({ step8s, renews, brains, pushes, reads, lists }) };
     };
     const fate = (r: RunRecord): string => reportOf(r, { trees: [], token: "none" }, null, new Date()).fate;
     const counted = (pub: RunRecord): number[] => readRounds(pub).counted.map((x) => x.n);
     const pushedNothing = (s: Awaited<ReturnType<typeof scenario>>): boolean => s.calls().pushes === 0 && branchAt(s.w.gh) === s.w.startHead && (s.entry?.pushedHead ?? null) === null && s.entry?.pushed === undefined;
+    /** A person's push onto GitHub's branch, a commit over where it is: its commit. */
+    const personPush = (w: World): string => {
+      const mover = join(fixture, `w${seq++}-mover`);
+      sh(["clone", "-q", "--branch", BRANCH, w.gh, mover]);
+      write(mover, { "p.txt": `a person's ${seq}\n` });
+      sh(["-C", mover, "add", "-A"]);
+      sh(["-C", mover, "commit", "-q", "-m", "a person's push"]);
+      sh(["-C", mover, "push", "-q", "origin", BRANCH]);
+      const at = sh(["-C", mover, "rev-parse", "HEAD"]);
+      rmSync(mover, { recursive: true, force: true });
+      return at;
+    };
+    /** git's porcelain for a push GitHub answered with a failure that may pass, whatever it did. */
+    const PASSING_OUT = { code: 1, stdout: `!\tX:refs/heads/${BRANCH}\t[remote failure] (remote failed to report status)\nDone\n`, stderr: "" };
+    /**
+     * Step 0 over a world, as a tick runs it (reconcile.ts `reconcile`, its processes all ended): the brain renews and
+     * lists none, Linear holds the ticket as a round leaves it, and GitHub's PR is open, its head the local "GitHub"'s
+     * branch and its commits those on it over `main`. The records it leaves are folded through the run's machine too.
+     */
+    const stepZero = async (w: World): Promise<string[]> => {
+      const brainAt: Fetch = async (url) => {
+        if (url === `${BRAIN}/v1/brain`) return json({ tier: "stable" });
+        if (url === `${BRAIN}/v1/claims/${CLAIM}/renew`) return RENEWED(1);
+        if (url.startsWith(`${BRAIN}/v1/claims?`)) return json({ claims: [], truncated: false });
+        return json({ message: "unrouted" }, 404);
+      };
+      const gql = async (query: string, variables: Record<string, unknown> = {}) => {
+        const data = (v: unknown) => ({ data: v, errors: [] });
+        if (query.includes("workflowStates")) return data({ workflowStates: { nodes: [{ id: "st-ip", name: "In Progress", type: "started" }].filter((x) => x.name === variables.name) } });
+        if (query.includes("state {")) return data({ issue: { identifier: variables.id, state: { name: "In Progress", type: "started" }, labelIds: ["label-ready"], assignee: null, delegate: null } });
+        if (query.includes("issue(id")) return data({ issue: { id: "uuid-1", labelIds: ["label-ready"] } });
+        return { data: null, errors: [{ message: "unrouted" }] };
+      };
+      const commits = () => {
+        const r = git(["-C", w.gh, "rev-list", "--reverse", `${w.main0}..refs/heads/${BRANCH}`]);
+        return r.code === 0 ? { ok: true, commits: r.stdout.split("\n").filter(Boolean).map((sha) => ({ sha, parents: 1 })), more: false } : { ok: false, detail: r.stderr };
+      };
+      const github = {
+        pr: async () => ({ ok: true, state: "open", head: branchAt(w.gh) ?? w.startHead }),
+        basedOn: async () => ({ ok: true, prs: [] }),
+        prsFrom: async () => ({ ok: true, prs: [] }),
+        commits: async () => commits(),
+        changesRequested: async () => ({ ok: true, by: [] }),
+        ci: async () => ({ ok: true, finished: false, runs: 1, failed: [] }),
+        deleteBranch: async () => ({ ok: true, was: "deleted" }),
+      };
+      const processes = { list: () => [], kill: () => {}, sleep: async () => {}, self: { pid: 100, pgid: 100 } };
+      const res = await reconcile({ state: w.state, runnerDir: w.runnerDir, claude: "/opt/claude/x/claude", fetch: brainAt, brainKey: "obk_runner_key", cfg: { team: "SMD", repo: APP.repo, restUrl: BRAIN }, gql, readyLabelId: "label-ready", handedBackLabelId: "label-hb", processes, github, removeWorkTrees: () => null, now: () => new Date("2026-12-22T12:30:00.000Z") } as unknown as ReconcileDeps);
+      foldBeside(readRecord(w.pubDir), "file");
+      foldBeside(readRecord(w.dir), "none");
+      return res.reports.flatMap((x) => x.did);
+    };
 
     await section("the constants: three tries, 30 s then 90 s apart, and a run's longest counting the waits (the maintainer's call, 2026-12-29)", () => {
       ok(ROUND_TRIES === 3 && JSON.stringify(ROUND_WAITS_MS) === "[30000,90000]" && ROUND_PUSH_WAITS_MIN === 6 && RUN_MAX_MIN === 129, `3 tries, 30 s then 90 s; six minutes of waits for step 8, the renewal and the push; RUN_MAX_MIN 129 (${ROUND_TRIES}, ${JSON.stringify(ROUND_WAITS_MS)}, ${ROUND_PUSH_WAITS_MIN}, ${RUN_MAX_MIN})`);
@@ -412,7 +486,8 @@ export async function selfCheck(): Promise<number> {
       const at = seen as { pushedHead: string | null; pushed: string | undefined; endedAt: string | undefined; step: string } | null;
       ok(s.end?.kind === "pushed" && at !== null && at.pushedHead === s.w.head && at.pushed === undefined && at.endedAt === undefined && at.step === "publish", `as git pushes, the entry holds the head with no push's outcome and no end, the record at \`publish\` (${JSON.stringify(at)})`);
       // The clock read for the end throws: a stop after the push and before its end is written.
-      const stop = await scenario({ real: true, now: () => { throw new Error("stopped"); } });
+      let pushedYet = false;
+      const stop = await scenario({ push: async (_k, x) => { land(x); pushedYet = true; return { ok: true }; }, now: () => { if (pushedYet) throw new Error("stopped"); return new Date("2026-12-22T12:00:00.000Z"); } });
       ok(stop.threw.includes("stopped") && branchAt(stop.w.gh) === stop.w.head && stop.entry?.pushedHead === stop.w.head && stop.entry.pushed === undefined && stop.entry.endedAt === undefined && readRounds(stop.pub).unsettled === 1 && stop.own.outcome === null, `stopped after the push and before its end: the entry holds the head alone, read as a push to settle (a \`maybe\`), never an outcome without an end (${stop.threw.slice(0, 60)}, ${JSON.stringify(stop.entry)})`);
     });
 
@@ -445,7 +520,7 @@ export async function selfCheck(): Promise<number> {
       const unsent = await scenario({ push: async (k) => (k < 3 ? { ok: false, unsent: true, detail: `no token (${k})` } : { ok: true }) });
       ok(unsent.end?.kind === "pushed" && unsent.calls().pushes === 3 && JSON.stringify(unsent.sleeps) === "[30000,90000]", `not sent twice, then sent: pushed again, three tries in all, 30 s then 90 s (${unsent.calls().pushes}, ${JSON.stringify(unsent.sleeps)})`);
       const neverSent = await scenario({ push: async (k) => ({ ok: false, unsent: true, detail: `no token (${k})` }) });
-      ok(neverSent.end?.kind === "env" && neverSent.end.outcome === "env-failure" && neverSent.end.labelKept === true && neverSent.end.pushed === "no" && neverSent.calls().pushes === 3 && JSON.stringify(counted(neverSent.pub)) === "[1]", `never sent: three tries, then no, an environment end, counted (${neverSent.end?.kind}, ${neverSent.calls().pushes})`);
+      ok(neverSent.end?.kind === "env" && neverSent.end.outcome === "env-failure" && neverSent.end.labelKept === true && neverSent.end.pushed === "no" && neverSent.calls().pushes === 3 && neverSent.entry?.step8End === true && neverSent.entry.pushedHead === neverSent.w.head && JSON.stringify(counted(neverSent.pub)) === "[]", `never sent: three tries, then no, an environment end marked step8End, counted toward no cap (the maintainer's call, 2026-12-29, review pass 1, "Uncounted"; ${neverSent.end?.kind}, ${neverSent.calls().pushes}, ${JSON.stringify(counted(neverSent.pub))})`);
     });
 
     await section("a push not known to have landed: settled by where the branch is, never pushed again over its own", async () => {
@@ -455,11 +530,11 @@ export async function selfCheck(): Promise<number> {
       const again = await scenario({ push: async (k, w) => { if (k === 2) { land(w); return { ok: true }; } return passing; } });
       ok(again.end?.kind === "pushed" && again.calls().pushes === 2 && JSON.stringify(again.sleeps) === "[30000]", `the branch still at the head it started from: pushed again, landing (${again.calls().pushes}, ${JSON.stringify(again.sleeps)})`);
       const stuck = await scenario({ push: async () => passing });
-      ok(stuck.end?.kind === "env" && stuck.end.pushed === "no" && stuck.calls().pushes === 3 && stuck.entry?.pushed === "no", `still there after three tries: no, an environment end (${stuck.end?.kind}, ${stuck.calls().pushes})`);
+      ok(stuck.end?.kind === "env" && stuck.end.pushed === "no" && stuck.calls().pushes === 3 && stuck.entry?.pushed === "no" && stuck.entry.step8End === true && JSON.stringify(counted(stuck.pub)) === "[]", `still there after three tries: no, an environment end marked step8End, counted toward no cap (${stuck.end?.kind}, ${stuck.calls().pushes})`);
       const someone = await scenario({ push: async (_k, w) => { sh(["-C", w.gh, "update-ref", `refs/heads/${BRANCH}`, w.main0]); return passing; } });
-      ok(someone.end?.kind === "handed-over" && someone.end.pushed === "no" && someone.calls().pushes === 1, "at another commit: no, handed over");
+      ok(someone.end?.kind === "handed-over" && someone.end.pushed === "maybe" && someone.entry?.pushed === "maybe" && someone.entry.step8End === undefined && someone.calls().pushes === 1 && readRounds(someone.pub).unsettled === 1, "at another commit: left `maybe`, handed over, for step 0 to settle from the PR (review pass 1)");
       const unread = await scenario({ push: async () => passing, branchHead: async () => ({ ok: false, detail: "GitHub didn't answer" }) });
-      ok(unread.end?.kind === "env" && unread.end.pushed === "maybe" && unread.entry?.pushed === "maybe" && unread.entry.endedAt !== undefined && readRounds(unread.pub).unsettled === 1 && unread.calls().pushes === 1, `where the branch is unread: left \`maybe\`, an environment end, for step 0 to settle from the PR (${unread.end?.kind})`);
+      ok(unread.end?.kind === "env" && unread.end.pushed === "maybe" && unread.entry?.pushed === "maybe" && unread.entry.step8End === true && unread.entry.endedAt !== undefined && readRounds(unread.pub).unsettled === 1 && JSON.stringify(counted(unread.pub)) === "[1]" && unread.calls().pushes === 1, `where the branch is unread: left \`maybe\`, an environment end marked step8End, read while unsettled, for step 0 to settle from the PR (${unread.end?.kind})`);
       const threw = await scenario({ push: async () => { throw new Error("socket closed"); } });
       ok(threw.end?.kind === "env" && threw.end.pushed === "no" && threw.calls().reads === 3, `a push that threw is read as one not known to have landed (${threw.end?.kind}, ${threw.calls().reads} reads)`);
     });
@@ -491,6 +566,187 @@ export async function selfCheck(): Promise<number> {
         twice = String((e as Error)?.message ?? e);
       }
       ok(twice.includes("holds a push already") && readRecord(w3.pubDir).rounds?.at(-1)?.pushedHead === w3.head, `writeRoundHead writes a round's head once: a second write throws, the first kept (${twice.slice(0, 80)})`);
+    });
+
+    await section("review pass 1: a round's own outcome ends as its push did, once step 0 settles it (reconcile.ts `settleRound`, `settleRoundPush`)", async () => {
+      // Stopped after its head was written, and after its step to publish too, its push landing or not (reviewer A's crash states).
+      for (const [where, toPublish] of [["after its head was written", false], ["after its step to publish", true]] as const) {
+        for (const landedThere of [true, false]) {
+          const w = world();
+          writeRoundHead(w.pubDir, 1, ROUND, w.head);
+          if (toPublish) updateRecord(w.dir, (r) => { r.step = "publish"; });
+          if (landedThere) land(w);
+          await stepZero(w);
+          const own = readRecord(w.dir);
+          const pub = readRecord(w.pubDir);
+          const e = pub.rounds?.at(-1);
+          ok(landedThere ? own.outcome === "published" && fate(own) === "round pushed" && own.died !== undefined && e?.pushed === "yes" && readRounds(pub).pushedHead === w.head : own.outcome === "work-failure" && fate(own) === "round ended short" && e?.pushed === "no" && readRounds(pub).pushedHead === w.startHead, `stopped ${where}, its push ${landedThere ? "landed: a round that pushed, fate round pushed" : "not landed: a work failure, fate round ended short"} (${own.outcome}, ${fate(own)}, ${e?.pushed})`);
+          ok(JSON.stringify(counted(pub)) === "[1]", `... and counted, as a round that died after its head is (${JSON.stringify(counted(pub))})`);
+        }
+      }
+      // roundPush's own `maybe` (where the branch is unread), its push landing or not.
+      const passing = { ok: false as const, final: false, detail: "the push failed of x: [remote failure] (remote failed to report status)" };
+      for (const landedThere of [true, false]) {
+        const s = await scenario({ push: async (_k, w) => { if (landedThere) land(w); return passing; }, branchHead: async () => ({ ok: false, detail: "GitHub didn't answer" }) });
+        const said = await stepZero(s.w);
+        const own = readRecord(s.w.dir);
+        const pub = readRecord(s.w.pubDir);
+        const e = pub.rounds?.at(-1);
+        ok(landedThere ? own.outcome === "published" && fate(own) === "round pushed" && readReading(s.w.dir)?.report.fate === "round pushed" && e?.pushed === "yes" && e.outcome === "published" && JSON.stringify(counted(pub)) === "[1]" && said.some((t) => t.includes("own record made published")) : own.outcome === "env-failure" && fate(own) === "round environment end" && e?.pushed === "no" && e.step8End === true && e.outcome === "env-failure" && JSON.stringify(counted(pub)) === "[]", `its push left \`maybe\` by roundPush, step 0 finding it ${landedThere ? "landed: the record made published, its kept report and its entry too, counted" : "not landed: an environment end, counted toward no cap (the maintainer's call, 2026-12-29, review pass 1)"} (${own.outcome}, ${e?.pushed}, ${e?.outcome}, ${JSON.stringify(counted(pub))})`);
+      }
+      // Stopped between that `maybe` entry's end and the round's own outcome: settled by the entry, then by the push.
+      for (const landedThere of [true, false]) {
+        const s = await scenario({ push: async (_k, w) => { if (landedThere) land(w); return passing; }, branchHead: async () => ({ ok: false, detail: "GitHub didn't answer" }) });
+        updateRecord(s.w.dir, (r) => { r.outcome = null; r.endedAt = null; });
+        await stepZero(s.w);
+        const own = readRecord(s.w.dir);
+        ok(own.outcome === (landedThere ? "published" : "env-failure") && own.died === undefined, `stopped between its \`maybe\` entry's end and its own outcome, its push ${landedThere ? "landed: published" : "not landed: an environment end"} (${own.outcome})`);
+      }
+      // A push step 0 found landed before the round settled (its entry `yes` already, the round's leftovers not ended then).
+      const early = world();
+      writeRoundHead(early.pubDir, 1, ROUND, early.head);
+      land(early);
+      updateRecord(early.pubDir, (r) => { const x = r.rounds?.at(-1); if (x) x.pushed = "yes"; });
+      await stepZero(early);
+      ok(readRecord(early.dir).outcome === "published" && readRecord(early.pubDir).rounds?.at(-1)?.pushed === "yes", `a round found dead whose entry already holds its push landed: settled a round that pushed (${readRecord(early.dir).outcome})`);
+      const earlyEnded = await scenario({ push: async (_k, w) => { land(w); return passing; }, branchHead: async () => ({ ok: false, detail: "GitHub didn't answer" }) });
+      updateRecord(earlyEnded.w.dir, (r) => { r.outcome = null; r.endedAt = null; });
+      updateRecord(earlyEnded.w.pubDir, (r) => { const x = r.rounds?.at(-1); if (x) x.pushed = "yes"; });
+      await stepZero(earlyEnded.w);
+      ok(readRecord(earlyEnded.w.dir).outcome === "published", `a round stopped before its own outcome, its \`maybe\` entry since settled landed: settled published, not the entry's environment end (${readRecord(earlyEnded.w.dir).outcome})`);
+    });
+
+    await section("review pass 1: a push that may have landed under someone else's is left `maybe`, handed over, for step 0 to settle", async () => {
+      // Landed, answered with a failure that may pass, then a person pushed over it before the branch was read (reviewer B's "landed-then-person").
+      const w = world();
+      let theirs = "";
+      const lp = await scenario({ w, real: async (a, e) => { const r = await localGit(a, e); if (a.includes("push")) { theirs = personPush(w); return PASSING_OUT; } return r; } });
+      ok(lp.end?.kind === "handed-over" && lp.end.pushed === "maybe" && lp.entry?.pushed === "maybe" && branchAt(w.gh) === theirs && readRounds(lp.pub).unsettled === 1, `landed, then a person pushed over it: \`maybe\`, handed over (${lp.end?.kind}, ${lp.end?.pushed}, ${lp.end?.note.slice(0, 80) ?? lp.threw})`);
+      await stepZero(w);
+      const e = readRecord(w.pubDir).rounds?.at(-1);
+      ok(e?.pushed === "yes" && readRecord(w.dir).outcome === "handed-over" && JSON.stringify(counted(readRecord(w.pubDir))) === "[1]", `step 0 finds the round's head among the PR's commits: landed, the round still handed over, counted (${e?.pushed}, ${readRecord(w.dir).outcome})`);
+      // A try sent and not known to have landed, the branch then at the head it started from; a person pushes before the
+      // next try, whose lease finds the branch moved (reviewer B's "toctou-retry").
+      const t = world();
+      let k = 0;
+      const tt = await scenario({ w: t, real: async (a, e2) => { if (a.includes("push")) { k++; if (k === 1) return PASSING_OUT; personPush(t); } return localGit(a, e2); } });
+      ok(tt.end?.kind === "handed-over" && tt.end.pushed === "maybe" && tt.entry?.pushed === "maybe" && tt.calls().pushes === 2 && tt.end.note.includes("moved or gone"), `a stale lease after a try that may have landed: \`maybe\`, handed over (${tt.end?.kind}, ${tt.end?.pushed}, ${tt.calls().pushes})`);
+      await stepZero(t);
+      ok(readRecord(t.pubDir).rounds?.at(-1)?.pushed === "no" && readRecord(t.dir).outcome === "handed-over", `step 0 finds the round's head not among the PR's commits: not landed, the round handed over (${readRecord(t.pubDir).rounds?.at(-1)?.pushed})`);
+      // A stale lease with no try sent before is the other push's: no (as before).
+      const sw = world();
+      personPush(sw);
+      const st = await scenario({ w: sw, real: true });
+      ok(st.end?.kind === "handed-over" && st.end.pushed === "no", "a stale lease on the first try: no, handed over");
+    });
+
+    await section("review pass 1: main read again after step 7 merged a newer main (item 18's `back`, and the `merged` it is read against)", async () => {
+      // Step 7 merged M1; main since reset back to the round's own main: `back`, an end marked step7End, no push.
+      const wb = world();
+      const m1 = moveMain(wb, { "docs.txt": "step 7's main\n" });
+      sh(["-C", wb.bare, "fetch", "-q", "--no-tags", wb.gh, `${m1}:refs/heads/m1`]);
+      sh(["-C", wb.gh, "update-ref", "refs/heads/main", wb.main0]);
+      const back = await scenario({ w: wb, fetchMain: fetchMainOf, step7Merge: { commit: wb.head, main: m1 }, real: true });
+      ok(back.end?.kind === "step7End" && back.end.outcome === "env-failure" && back.end.labelKept === true && pushedNothing(back) && back.entry?.step7End === true && back.end.note.includes("with no merge"), `main reset back to the round's own main after step 7 merged another: an end marked step7End, nothing pushed (${back.end?.kind}, ${back.end?.note.slice(0, 160) ?? back.threw})`);
+      // Main still at the M1 step 7 merged, which changed a workflow: carried on, pushed.
+      const wm = world();
+      const m1w = moveMain(wm, { [WORKFLOW]: "jobs:\n  checks:\n    steps: []\n" });
+      const kept = await scenario({ w: wm, fetchMain: fetchMainOf, step7Merge: { commit: wm.head, main: m1w }, real: true });
+      ok(kept.end?.kind === "pushed" && branchAt(wm.gh) === wm.head && kept.own.notes.some((x) => x.includes("the main step 7 merged")), `main still at the main step 7 merged: carried on, the push lands (${kept.end?.kind}, ${kept.end?.note.slice(0, 120) ?? kept.threw})`);
+    });
+
+    await section("review pass 1: each precondition refuses, nothing read or written", async () => {
+      const refused = async (what: string, words: string, setup: (w: World) => void, input: Opts["input"] = {}) => {
+        const w = world();
+        setup(w);
+        const s = await scenario({ w, input });
+        ok(s.threw.includes(words) && s.log.length === 0 && s.untouched && s.calls().pushes === 0, `${what}: refused before any read or write (${s.threw.slice(0, 110) || "no refusal"})`);
+      };
+      await refused("a head that is no full commit id", "no full commit id", () => {}, { head: "not-a-commit" });
+      await refused("a head it started from that is no full commit id", "no full commit id", () => {}, { startHead: "abc" });
+      await refused("a branch the runner doesn't push", "is no branch the runner pushes", (w) => { updateRecord(w.pubDir, (r) => { r.branch = "feature/x"; }); }, { branch: "feature/x" });
+      await refused("a record that is no round's", "its record is no round's", (w) => { updateRecord(w.dir, (r) => { (r as { round: unknown }).round = []; }); });
+      await refused("a record of another round's number", "its record is round 2's", (w) => { updateRecord(w.dir, (r) => { if (r.round) r.round.n = 2; }); }, { n: 1 });
+      await refused("a record of another published run", "its record is of the published run", (w) => { updateRecord(w.dir, (r) => { if (r.round) r.round.published = "2026-12-19T10-00-00-000Z"; }); });
+      await refused("a record that started from another head", "its record started from another head", (w) => { updateRecord(w.dir, (r) => { if (r.round) r.round.startHead = w.off; }); });
+      await refused("a gate that failed", "isn't at a gate that passed", (w) => { updateRecord(w.dir, (r) => { r.gate = { pass: false, failed: ["x"], ciCheckFiles: [] }; }); });
+      await refused("a record whose head is another", "its record's head is", (w) => { updateRecord(w.dir, (r) => { r.head = w.off; }); });
+      await refused("a published run of another PR", "names another PR, branch or claim", (w) => { updateRecord(w.pubDir, (r) => { r.pr = 13; }); });
+      await refused("a published run of another branch", "names another PR, branch or claim", (w) => { updateRecord(w.pubDir, (r) => { r.branch = "agent/smd-9-another"; }); });
+      await refused("a published run of another claim", "names another PR, branch or claim", (w) => { updateRecord(w.pubDir, (r) => { r.claimId = "99999999-2222-3333-4444-555555555555"; }); });
+      await refused("an entry not there", "its entry isn't in the published run's record", (w) => { updateRecord(w.pubDir, (r) => { r.rounds = []; }); });
+      await refused("an entry already ended", "its entry has ended", (w) => { updateRecord(w.pubDir, (r) => { const x = r.rounds?.at(-1); if (x) x.endedAt = "2026-12-22T11:30:00.000Z"; }); });
+    });
+
+    await section("review pass 1: the claim's renewal and its token, each way it can end", async () => {
+      // A claim lost: written with the entry's end in one write, so a stop at the second clock read leaves both or neither.
+      const one = await scenario({ renew: () => json({ code: "CLAIM_RELEASED", message: "released", ticketClosed: false }, 409), now: (k) => { if (k > 1) throw new Error("stopped"); return new Date("2026-12-22T12:00:00.000Z"); } });
+      ok(one.threw === "" && one.pub.claimLost !== undefined && one.entry?.endedAt !== undefined && one.pub.claimLost.at === one.entry.endedAt, `claimLost and the entry's end in one write, at one time (${one.threw || "no stop"}, ${one.pub.claimLost?.at}, ${one.entry?.endedAt})`);
+      // An earlier claimLost is kept.
+      const ew = world();
+      updateRecord(ew.pubDir, (r) => { r.claimLost = { at: "2026-12-21T00:00:00.000Z", why: "an earlier loss" }; });
+      const earlier = await scenario({ w: ew, renew: () => json({ code: "CLAIM_RELEASED", message: "released", ticketClosed: false }, 409) });
+      ok(earlier.end?.kind === "handed-over" && earlier.pub.claimLost?.why === "an earlier loss" && earlier.pub.claimLost.at === "2026-12-21T00:00:00.000Z", `an earlier claimLost kept, as step 0 keeps one (${JSON.stringify(earlier.pub.claimLost)})`);
+      // The token: one that isn't a token, a directory in its place, one of another claim.
+      const garbage = world();
+      writeFileSync(join(claimsDir(garbage.runnerDir), `${CLAIM}.json`), "not a token\n", { mode: 0o600 });
+      const g = await scenario({ w: garbage });
+      ok(g.end?.kind === "step8End" && g.end.labelKept === true && g.entry?.step8End === true && g.calls().renews === 0 && pushedNothing(g) && JSON.stringify(counted(g.pub)) === "[]", `a token file that can't be read: an end marked step8End, not handed over (${g.end?.kind})`);
+      const odd = world();
+      rmSync(join(claimsDir(odd.runnerDir), `${CLAIM}.json`));
+      mkdirSync(join(claimsDir(odd.runnerDir), `${CLAIM}.json`));
+      const od = await scenario({ w: odd });
+      ok(od.end?.kind === "step8End" && od.calls().renews === 0 && pushedNothing(od), `a directory in the token's place: an end marked step8End (${od.end?.kind})`);
+      const other = world();
+      const OTHER = "99999999-2222-3333-4444-555555555555";
+      writeToken(claimsDir(other.runnerDir), { id: OTHER, token: "wc_other_token", ticket: TICKET.identifier, piece: null, lease_seconds: WEEK });
+      renameSync(join(claimsDir(other.runnerDir), `${OTHER}.json`), join(claimsDir(other.runnerDir), `${CLAIM}.json`));
+      const ot = await scenario({ w: other });
+      ok(ot.end?.kind === "step8End" && ot.calls().renews === 0 && pushedNothing(ot) && ot.end.note.includes(OTHER), `a token of another claim in its place: never sent, an end marked step8End (${ot.end?.kind})`);
+      // No brain key: tried, then step8End, nothing sent.
+      const nokey = await scenario({ brainKey: "" });
+      ok(nokey.end?.kind === "step8End" && nokey.calls().renews === 0 && nokey.calls().brains === 3 && pushedNothing(nokey), `no brain key: three tries, nothing sent, an end marked step8End (${nokey.end?.kind}, ${nokey.calls().renews})`);
+    });
+
+    await section("review pass 1: a claim that may have lapsed is listed before the push (as step 0 lists it)", async () => {
+      const row = (id: string, claimedAt: string, renewedAt: string | null = null) => ({ id, issue: TICKET.identifier, piece: null, holder: "x", holderKind: "agent", label: "l", claimedAt, renewedAt, expiresAt: "2027-01-05T00:00:00.000Z", releasedAt: null, releasedBy: null, releasedByKind: null, releaseReason: null, state: "live" });
+      const OTHER = "99999999-2222-3333-4444-555555555555";
+      const mine = row(CLAIM, "2026-12-20T10:00:00.000Z");
+      // A try whose answer was lost (it may have revived the lapsed claim), then renewed: listed, another claim made since.
+      const lost = await scenario({ renew: (k) => { if (k === 1) throw new Error("socket hang up"); return RENEWED(k); }, list: () => json({ claims: [mine, row(OTHER, "2026-12-21T09:00:00.000Z")], truncated: false }) });
+      ok(lost.end?.kind === "handed-over" && lost.pub.claimLost?.why === LAPSED_OTHERS && lost.calls().renews === 2 && lost.calls().lists === 1 && pushedNothing(lost), `a renewal whose answer was lost, then renewed: listed, another claim made since, handed over, nothing pushed (${lost.end?.kind}, ${lost.calls().lists})`);
+      const lostNone = await scenario({ renew: (k) => { if (k === 1) throw new Error("socket hang up"); return RENEWED(k); }, list: () => json({ claims: [mine], truncated: false }) });
+      ok(lostNone.end?.kind === "pushed" && lostNone.calls().lists === 1, `... and none made since: the push goes on (${lostNone.end?.kind})`);
+      // Past the lease's end as the published run's record knows it: listed.
+      const past = world();
+      updateRecord(past.pubDir, (r) => { r.leaseEnd = "2026-12-22T00:00:00.000Z"; });
+      const lapsed = await scenario({ w: past, list: () => json({ claims: [mine, row(OTHER, "2026-12-19T00:00:00.000Z", "2026-12-22T06:00:00.000Z")], truncated: false }) });
+      ok(lapsed.end?.kind === "handed-over" && lapsed.pub.claimLost?.why === LAPSED_OTHERS && lapsed.calls().lists === 1 && pushedNothing(lapsed), `past the lease's end, another claim renewed since it: handed over (${lapsed.end?.kind})`);
+      const past2 = world();
+      updateRecord(past2.pubDir, (r) => { r.leaseEnd = "2026-12-22T00:00:00.000Z"; });
+      const older = await scenario({ w: past2, list: () => json({ claims: [mine, row(OTHER, "2026-12-19T00:00:00.000Z", "2026-12-21T06:00:00.000Z")], truncated: false }) });
+      ok(older.end?.kind === "pushed" && older.calls().lists === 1, `past the lease's end, the other claim older than it: the push goes on (${older.end?.kind})`);
+      // At the lease's end exactly, and none lost: no list.
+      const at = world();
+      updateRecord(at.pubDir, (r) => { r.leaseEnd = "2026-12-22T12:00:00.000Z"; });
+      const atEnd = await scenario({ w: at });
+      ok(atEnd.end?.kind === "pushed" && atEnd.calls().lists === 0, `at the lease's end, not past it: no list (${atEnd.calls().lists})`);
+      // The list unread every time: tried as the renewal is, then an end marked step8End.
+      const past3 = world();
+      updateRecord(past3.pubDir, (r) => { r.leaseEnd = "2026-12-22T00:00:00.000Z"; });
+      const unlisted = await scenario({ w: past3, list: () => json({ message: "down" }, 503) });
+      ok(unlisted.end?.kind === "step8End" && unlisted.end.labelKept === true && unlisted.calls().lists === 3 && JSON.stringify(unlisted.sleeps) === "[30000,90000]" && pushedNothing(unlisted) && unlisted.pub.claimLost === undefined && JSON.stringify(counted(unlisted.pub)) === "[]", `the claims unlisted three times: an end marked step8End, nothing pushed (${unlisted.end?.kind}, ${unlisted.calls().lists})`);
+    });
+
+    await section("review pass 1: main's read throwing, and the descent check's git failing", async () => {
+      // mainAtStep7 throwing (its git): an end, never a push.
+      const throwing: GitRun = (args) => { if (args.includes("merge-base")) throw new Error("git died"); return git(args); };
+      const mt = await scenario({ git: throwing, fetchMain: (x) => async () => ({ ok: true, sha: x.off, kept: true }) });
+      ok(mt.end?.kind === "step7End" && mt.calls().pushes === 0 && pushedNothing(mt) && mt.end.note.includes("git died"), `main's read again throwing: an end marked step7End, nothing pushed (${mt.end?.kind}, ${mt.end?.note.slice(0, 100) ?? mt.threw})`);
+      // github.ts `pushRound`'s descent check: git failing (exit 128), not refusing: not sent, tried, then the outage end.
+      const g128: GitSpawn = async (argv, env) => (argv.includes("merge-base") ? { code: 128, stdout: "", stderr: "fatal: bad object" } : localGit(argv, env));
+      const d = await scenario({ real: g128 });
+      ok(d.end?.kind === "env" && d.end.pushed === "no" && d.calls().pushes === 3 && d.entry?.step8End === true && d.end.labelKept === true && JSON.stringify(counted(d.pub)) === "[]", `the descent check's git exiting 128: not sent, three tries, an end marked step8End, never short (${d.end?.kind}, ${d.end?.note.slice(0, 100) ?? d.threw})`);
     });
 
     await section("end to end: run() for a round, then roundPush, over github.ts's own App client against a local GitHub", async () => {

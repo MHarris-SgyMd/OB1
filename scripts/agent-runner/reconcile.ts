@@ -46,7 +46,7 @@ import { BACKLOG, comment, handBack, IN_PROGRESS, moveToInProgress, ticketNow } 
 import { SETTLED_STATE_TYPES } from "./select.ts";
 import { cut, handbackComment, labelSentence, LEASE_WEEK, owedStep, publishWith, stopWords, type LivePublish, type Relabelled, type Unpublished } from "./live.ts";
 import { prLinkComment, type PublishResult } from "./publish.ts";
-import { bundleFile, isFinished, isRound, lastPushedHead, listRuns, prBodyFile, readNoFollow, readRecord, readRounds, roundEndOutcome, roundWorkerBegan, runDir, runsDir, STEPS, updateRecord, type CommentAbout, type Outcome, type OwedStep, type RunRecord } from "./record.ts";
+import { bundleFile, isFinished, isRound, lastPushedHead, listRuns, prBodyFile, readNoFollow, readRecord, readRounds, roundEndOutcome, roundWorkerBegan, runDir, runsDir, STEPS, updateRecord, type CommentAbout, type Outcome, type OwedStep, type ReworkRound, type RunRecord } from "./record.ts";
 import { readReading } from "./reading.ts";
 import { keepReading, keptOf, RUN_MAX_MIN, type ReportGitHub } from "./report.ts";
 import { removeWorkTrees } from "./run.ts";
@@ -696,6 +696,15 @@ function settle(dir: string, r: RunRecord, kind: Kind, now: () => Date, did: str
   }
 }
 
+/**
+ * The outcome a rework round's own record ends with once its push is settled (SMD-5327 PR 2c-3a review pass 1; docs,
+ * "A round that died"): a round whose push landed (`pushed` yes) is a round that pushed, `published`, where it had
+ * ended a work or an environment failure (it died after writing its head, or round-push.ts `roundPush` left its push
+ * `maybe`); a hand-over stays one (a forced update, a push someone else's went over). Any other outcome stands: a push
+ * that didn't land leaves a round that died a work failure and an outage an environment end.
+ */
+export const roundOutcomeOfPush = (x: Pick<ReworkRound, "pushed">, outcome: Outcome): Outcome => (x.pushed === "yes" && (outcome === "work-failure" || outcome === "env-failure") ? "published" : outcome);
+
 /** A published run's name as a round's record may give it: one directory under `runs/`, as record.ts `runId` makes one, never a path out of it. */
 const RUN_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
 
@@ -717,6 +726,10 @@ const RUN_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
  * words settle its record, its entry left as run.ts wrote it (SMD-5327 PR 2c-1 review pass 2). The outcome from its
  * sessions would be wrong there: a workflow `main` changed at step 7 is an environment end after the worker's session,
  * a conflict at the merge a work failure before it, a worker that changed nothing a no-op.
+ *
+ * Either way, a push its entry already holds as landed (`pushed` yes, settled by the published run's read of its PR
+ * before the round settled) makes it a round that pushed (`roundOutcomeOfPush`); one settled later is written into its
+ * record by that read (`settleRoundPush`; SMD-5327 PR 2c-3a review pass 1).
  */
 function settleRound(state: string, dir: string, r: RunRecord, now: () => Date, did: string[]): void {
   const at = now().toISOString();
@@ -733,6 +746,8 @@ function settleRound(state: string, dir: string, r: RunRecord, now: () => Date, 
   let entry = "";
   // Set where run.ts ended the round's entry with the outcome it meant (above).
   let taken: { outcome: Outcome; words: string; endedAt: string } | null = null;
+  // Set where its entry already holds its push as landed: a round that pushed, not one that ended short.
+  let landed = false;
   const named = typeof round.published === "string" && RUN_NAME.test(round.published) && round.published !== r.run ? runDir(state, round.published) : null;
   // A directory, never a link out of `runs/`, as listRuns reads one (review pass 6).
   const kind = named === null ? null : dirKind(named);
@@ -749,13 +764,15 @@ function settleRound(state: string, dir: string, r: RunRecord, now: () => Date, 
       const pub = readRecord(published);
       // The round's own latest entry, ended by run.ts with the outcome it meant: that end settles the record.
       const own = (Array.isArray(pub.rounds) ? pub.rounds : []).filter((x) => typeof x === "object" && x !== null && x.n === round.n && x.run === r.run).at(-1);
-      const meant = own !== undefined && own.endedAt !== undefined ? roundEndOutcome(own) : null;
+      const ownMeant = own !== undefined && own.endedAt !== undefined ? roundEndOutcome(own) : null;
+      const meant = own !== undefined && ownMeant !== null ? roundOutcomeOfPush(own, ownMeant) : null;
       if (pub.ticket !== r.ticket) entry = `its published run's record ${round.published} is of ${shownTicket(pub.ticket)}, not ${r.ticket}, so no round entry was ended`;
       else if (own !== undefined && meant !== null) {
         taken = { outcome: meant, words: typeof own.ended === "string" ? oneLine(own.ended, 300) : "", endedAt: typeof own.endedAt === "string" && !Number.isNaN(Date.parse(own.endedAt)) ? own.endedAt : at };
       } else {
         let found = false;
         updateRecord(published, (rec) => {
+          landed = false;
           const mine = (Array.isArray(rec.rounds) ? rec.rounds : []).filter((x) => typeof x === "object" && x !== null && x.n === round.n && x.run === r.run);
           const x = mine.at(-1);
           if (x === undefined || x.endedAt !== undefined) return;
@@ -765,6 +782,7 @@ function settleRound(state: string, dir: string, r: RunRecord, now: () => Date, 
           // review pass 1).
           x.sessionStarted = started;
           if (typeof x.pushedHead === "string" && x.pushedHead !== "" && x.pushed === undefined) x.pushed = "maybe";
+          landed = x.pushed === "yes";
           x.endedAt = at;
           x.ended = ended;
           rec.notes.push(`step 0: rework round ${round.n} (${r.run}) ${ended}${x.pushed === "maybe" ? "; whether its push landed is read from the PR" : ""}`);
@@ -795,13 +813,14 @@ function settleRound(state: string, dir: string, r: RunRecord, now: () => Date, 
     did.push(`rework round ${round.n} settled ${t.outcome}, as its entry says run.ts ended it (its own record never got the outcome), nothing released`);
     return;
   }
+  const settled: Outcome = landed ? "published" : outcome;
   updateRecord(dir, (rec) => {
-    rec.outcome = outcome;
+    rec.outcome = settled;
     rec.endedAt = at;
     rec.died = { step: r.step, at };
-    rec.notes.push(`step 0: rework round ${round.n} stopped without finishing (at step ${r.step}); nothing released, the published run's record keeps the claim; ${entry}`);
+    rec.notes.push(`step 0: rework round ${round.n} stopped without finishing (at step ${r.step}); nothing released, the published run's record keeps the claim; ${entry}${landed ? "; its push landed, as the PR showed, so it is a round that pushed" : ""}`);
   });
-  did.push(`rework round ${round.n} settled ${outcome} (it stopped at ${r.step}), nothing released; ${entry}`);
+  did.push(`rework round ${round.n} settled ${settled} (it stopped at ${r.step}${landed ? ", its push landed" : ""}), nothing released; ${entry}`);
 }
 
 /** The failures of a record's read or write that may mend by a later tick: permissions, a read-only or full disk, the system's limits, I/O, a network mount's. */
@@ -1448,10 +1467,13 @@ const LEASE_DAY = 86400;
  * commits that couldn't be read (review pass 2), and an open PR's that lacks the head of a round not yet ended, whose
  * leftovers may still push (review passes 5 and 6). Each waits a bounded time (`within`): past it, a read that failed
  * leaves the push unknown, and a head still missing didn't land. A list as long as GitHub lists settles nothing
- * either, said, but holds no end. While the push is unsettled the rework rule holds the ticket. Returns the record as
- * it stands after.
+ * either, said, but holds no end. While the push is unsettled the rework rule holds the ticket. A push that landed
+ * makes the round one that pushed, its own record first (`roundPushed`) and its entry's outcome with the push's write,
+ * where either had ended a work or an environment failure (`roundOutcomeOfPush`; SMD-5327 PR 2c-3a review pass 1).
+ * Returns the record as it stands after, and the round's own directory where its record was written (`round`), for
+ * its report to be kept again.
  */
-async function settleRoundPush(gh: PublishedGitHub, dir: string, r: RunRecord, pr: { head: string; open: boolean }, now: Date, did: string[]): Promise<{ record: RunRecord; retry: boolean }> {
+async function settleRoundPush(gh: PublishedGitHub, state: string, dir: string, r: RunRecord, pr: { head: string; open: boolean }, now: Date, did: string[]): Promise<{ record: RunRecord; retry: boolean; round?: string }> {
   const prHead = pr.head;
   const n = readRounds(r).unsettled;
   if (n === null) return { record: r, retry: false };
@@ -1486,14 +1508,61 @@ async function settleRoundPush(gh: PublishedGitHub, dir: string, r: RunRecord, p
   } else landed = "no";
   if (landed === null) return { record: r, retry };
   const got = landed;
+  // The round's own record before the entry's push, so a stop between leaves the push to settle again next tick.
+  const round = got === "yes" && x !== undefined ? roundPushed(state, r, x, did) : null;
   updateRecord(dir, (rec) => {
     const y = (rec.rounds ?? []).filter((z) => typeof z === "object" && z !== null && z.n === n).at(-1);
     if (y === undefined) return;
     y.pushed = got;
+    const meant = roundEndOutcome(y);
+    if (meant !== null) y.outcome = roundOutcomeOfPush(y, meant);
     rec.notes.push(`step 0: rework round ${n}'s push ${got === "yes" ? "landed" : "didn't land"}, as PR #${rec.pr} shows`);
   });
   did.push(`rework round ${n}'s push ${got === "yes" ? "landed" : "didn't land"}, as its PR shows`);
-  return { record: readRecord(dir), retry: false };
+  return { record: readRecord(dir), retry: false, ...(round === null ? {} : { round }) };
+}
+
+/**
+ * A rework round's own record made a round that pushed, once its published run's read of the PR found its push landed
+ * (`settleRoundPush`; SMD-5327 PR 2c-3a review pass 1): only one already settled a work or an environment failure
+ * (`roundOutcomeOfPush`: it died after writing its head, or round-push.ts `roundPush` left its push `maybe`), found
+ * by its entry's run name as `settleRound` finds the published run's. One not yet settled is left to `settleRound`,
+ * which reads the entry's push; one not named as a run, not there, not a record, or not this run's round is left as
+ * it is, said. A look, a read or a write that fails for a reason a later tick may mend (`MENDS`) throws, so the push
+ * is settled again then. Returns the round's directory where its record was written.
+ */
+function roundPushed(state: string, r: RunRecord, x: ReworkRound, did: string[]): string | null {
+  const name = x.run;
+  if (typeof name !== "string" || !RUN_NAME.test(name) || name === r.run) {
+    did.push(`rework round ${x.n}'s own record isn't named as a run, so it wasn't made a round that pushed`);
+    return null;
+  }
+  const roundDir = runDir(state, name);
+  const kind = dirKind(roundDir);
+  if (typeof kind === "object") throw new Error(`rework round ${x.n}'s own record couldn't be looked at (${kind.mends}): its push is settled again next tick`);
+  if (kind !== true) {
+    did.push(`rework round ${x.n}'s own record ${name} is ${kind === "gone" ? "not there" : "no directory under the runs"}, so it wasn't made a round that pushed`);
+    return null;
+  }
+  let own: RunRecord;
+  try {
+    own = readRecord(roundDir);
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException)?.code;
+    if (code !== undefined && MENDS.has(code)) throw e;
+    did.push(`rework round ${x.n}'s own record ${name} couldn't be read as one (${errLine(e, 120)}), so it wasn't made a round that pushed`);
+    return null;
+  }
+  if (!isRound(own) || own.ticket !== r.ticket || own.round?.published !== r.run || own.round.n !== x.n || own.outcome === null) return null;
+  const was = own.outcome;
+  const to = roundOutcomeOfPush({ pushed: "yes" }, was);
+  if (to === was) return null;
+  updateRecord(roundDir, (rec) => {
+    rec.outcome = to;
+    rec.notes.push(`step 0: rework round ${x.n}'s push landed, as PR #${r.pr} shows, so it is a round that pushed (${to}), where it had settled ${was}`);
+  });
+  did.push(`rework round ${x.n}'s own record made ${to}, its push having landed (it had settled ${was})`);
+  return roundDir;
 }
 
 /** Read and settle a published run; `hold` when whether its claim is still the runner's isn't yet known (its claim lost with its PR unread, or past the lease's end with the check unfinished), or while a rework round's push waits on a read again (`settleAs`), so nothing is written to its ticket yet. */
@@ -1613,8 +1682,10 @@ async function readAndSettle(d: ReconcileDeps, dir: string, r: RunRecord, brain:
   const pr = await gh.pr(n, r.branch);
   // A round's push not known to have landed is settled first, from the PR's head and commits as they stand, merged or
   // closed too: a settle of the PR's end comes once, and would leave it unknown for good (PR 2a review pass 1).
-  const pushRead = pr.ok ? await settleRoundPush(gh, dir, r, { head: pr.head, open: pr.state === "open" }, now(), did) : null;
+  const pushRead = pr.ok ? await settleRoundPush(gh, d.state, dir, r, { head: pr.head, open: pr.state === "open" }, now(), did) : null;
   if (pushRead) r = pushRead.record;
+  // A round made one that pushed has its report kept again, as its own tick came first (review pass 1).
+  if (pushRead?.round !== undefined) await keepReport(d, pushRead.round, now, did);
   // While a read again may settle it (`retry`), any end waits a tick (`settleAs`). A list cut short, or a read failing
   // past its bound (`settleRoundPush`), won't read otherwise next time: the end settles, the push left unknown, said.
   pushWait = pushRead?.retry === true;
