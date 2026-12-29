@@ -170,8 +170,8 @@ export const THEN_179 = " Then apply db/migrations/179_valid_window.sql — it l
 
 /**
  * 187 (SMD-2011 PR 3) is the last definer of nine functions the files a remedy names also hold: the write functions
- * (021, 025, 046, 060, 061, 073, 080, 148), the audit trigger and the projector (060, 179), and the window's reads (149, 154,
- * 165, 183). Any of them applied by hand alone puts back a body that drops a stated window: a capture or an edit that
+ * (021, 025, 046, 060, 061, 073, 080, 148), the audit trigger and the projector (060, 179), and the window's reads (149,
+ * 154, 165, 183). Any of them applied by hand alone puts back a body that drops a stated window: a capture or an edit that
  * says when a fact ended lands with none, and is answered none. So a remedy that names one names 187 after everything
  * else, where 187 stands (ob1_window_close) and the ledger, if read, records it. The sentences before it name the last
  * definer up to 187, so this one says whose word holds.

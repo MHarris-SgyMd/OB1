@@ -9580,9 +9580,11 @@ console.log("\n[51] A stated valid window through both doors (SMD-2011 PR 3, mig
 
     // A server on a brain before 187 (the column away, 183's own read of the window back): the labels stand, saying
     // nothing of what was stated.
-    const windowsOfIn = (f: string) => { const t = readFileSync(new URL(`../db/migrations/${f}`, import.meta.url), "utf8"), i = t.indexOf("CREATE OR REPLACE FUNCTION ob1_windows_of("); return t.slice(i, t.indexOf("\n$$;\n", i) + 5); };
+    /** The function whose definition begins `head`, as migration `f` makes it. */
+    const bodyIn = (f: string, head: string) => { const t = readFileSync(new URL(`../db/migrations/${f}`, import.meta.url), "utf8"), i = t.indexOf(head); return t.slice(i, t.indexOf("\n$$;\n", i) + 5).replaceAll("{{EMBEDDING_DIM}}", String(EMBEDDING_DIM)); };
+    const windowsOfIn = (f: string) => bodyIn(f, "CREATE OR REPLACE FUNCTION ob1_windows_of(");
+    const captureIn = (f: string) => bodyIn(f, "CREATE OR REPLACE FUNCTION upsert_thought(\n  p_content   text,\n  p_payload   jsonb,\n  p_embedding vector({{EMBEDDING_DIM}})\n)");
     // …and its capture, which keeps no window, says so to any key, a capture-only one too (review pass 3).
-    const captureIn = (f: string) => { const t = readFileSync(new URL(`../db/migrations/${f}`, import.meta.url), "utf8"), i = t.indexOf("CREATE OR REPLACE FUNCTION upsert_thought(\n  p_content   text,\n  p_payload   jsonb,\n  p_embedding vector({{EMBEDDING_DIM}})\n)"); return t.slice(i, t.indexOf("\n$$;\n", i) + 5).replaceAll("{{EMBEDDING_DIM}}", String(EMBEDDING_DIM)); };
     let told: unknown[] = [];
     await sql.unsafe(captureIn("080_recapture_keep.sql"));
     try {

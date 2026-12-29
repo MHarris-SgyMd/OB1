@@ -836,7 +836,8 @@ BEGIN
       v_diff     := ob1_thought_diff('capture', NULL, p_content, NULL, v_new_meta, false, false,
                                      NULL, NULL, NULL, NULL, NULL, v_fingerprint);
       -- ob1:capture-states-its-window — a CONTRACT SENTINEL, not prose (the 014
-      -- convention); test-schema [169] reads it. 187 (SMD-2011): the window the event states is the row's.
+      -- convention); test-schema [169] reads it. 187 (SMD-2011): the window
+      -- the event states is the row's.
       v_diff     := v_diff || COALESCE(ob1_capture_window(v_event), '{}'::jsonb);
       v_ev       := ob1_append_thought_event(v_id, 'capture', v_new_meta->>'source', v_diff, v_decl);
       IF v_ev IS NULL THEN
@@ -1068,7 +1069,8 @@ BEGIN
       v_diff     := ob1_thought_diff('capture', NULL, p_content, NULL, v_new_meta, false, p_embedding IS NOT NULL,
                                      NULL, v_supersedes::uuid, NULL, v_derived, NULL, v_fingerprint);
       -- ob1:capture-states-its-window — a CONTRACT SENTINEL, not prose (the 014
-      -- convention); test-schema [169] reads it. 187 (SMD-2011): the window the event states is the row's.
+      -- convention); test-schema [169] reads it. 187 (SMD-2011): the window
+      -- the event states is the row's.
       v_diff     := v_diff || COALESCE(ob1_capture_window(v_event), '{}'::jsonb);
       v_ev       := ob1_append_thought_event(v_id, 'capture', v_new_meta->>'source', v_diff, v_decl);
       IF v_ev IS NULL THEN

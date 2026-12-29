@@ -786,7 +786,8 @@ the write, so a thought superseded since reads an open window until then; one
 whose pointers were cleared reads a closed window with no `closedBy`, and the
 line says no thought names it (where a pointer was cleared, the next pass
 reopens it; an end written by hand is never queued, and stays). With sleep off
-no pointer closes a window; a stated end (187, below) closes one with the write. One read a page, after the page's own (`ob1_windows_of`,
+no pointer closes a window; a stated end (187, below) closes one with the write.
+One read a page, after the page's own (`ob1_windows_of`,
 whose rule `validity` writes out); where it fails every result carries
 `window: null` and the log says why, once a reason (a result whose thought
 went between the two reads carries it too), and over MCP the page says
@@ -3115,9 +3116,9 @@ for it, over REST (in the body) and MCP alike:
 the thought says began and stopped being true (migration 187), over REST (in the
 body) and MCP alike. Each is a time with its zone, a day (its UTC midnight, so a fact
 true through 31 May ends at 1 June), or a local time and its IANA region
-(`2026-03-01T10:00 Europe/London`), which Postgres resolves (an hour a clock change skips
-is read an hour on, one it repeats as the later), kept to the millisecond; a clock with no zone, or a
-zone's abbreviation, is refused (`REFUSED_INPUT`, 400).
+(`2026-03-01T10:00 Europe/London`), which Postgres resolves (an hour a clock change
+skips is read an hour on, one it repeats as the later), kept to the millisecond; a
+clock with no zone, or a zone's abbreviation, is refused (`REFUSED_INPUT`, 400).
 
 - **Where the window closes:** at the stated end or the earliest start among the
   thoughts that supersede it, whichever comes first. The stated end is kept

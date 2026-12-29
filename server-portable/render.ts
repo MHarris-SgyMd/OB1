@@ -550,18 +550,22 @@ const windowField = (h: { window?: unknown }): { window?: ThoughtWindow | null }
 export function expiredLine(h: { window?: unknown }, now: number = Date.now()): string | null {
   const r = windowRead(h);
   if (!r) return null;
+  const by = closerWords(r);
   // SMD-2011 PR 3, review pass 2: a stated start still to come, which nothing said while the page read as current.
-  const by = r.closedBy ? `closed by ${r.closedBy}` : r.untilStated ? statedEnd(r) : "no thought names it now (where its pointer was cleared, sleep's next window pass reopens it)";
   if (startsLater(r, now)) return `⚠ Valid from ${r.from}, a start its writer stated, still to come${r.until === null ? "" : `, until ${r.until} — ${by}`}`;
   if (r.until === null) return null;
   return `${windowEnded(r.until, now) ? "⚠ Expired" : "⚠ Valid until"} ${r.until} — ${by}`;
 }
-/** A start the brain cannot give (SMD-2011 PR 3): an undated thought's, or one whose end is before its capture; the window does not tell the two apart where there is an end (review passes 2 and 3). */
+/**
+ * A start the brain cannot give (SMD-2011 PR 3): an undated thought's, or one whose end is before its capture; the window
+ * does not tell the two apart where there is an end (review passes 2 and 3). */
 const unknownStart = (w: ThoughtWindow): string => (w.until === null ? "an unknown time (undated)" : "an unknown time (it ended before it was captured, or is undated)");
 /** Whether a window's stated start is still ahead of the clock. */
 const startsLater = (w: ThoughtWindow, now: number): boolean => w.fromStated === true && w.from !== null && !windowEnded(w.from, now);
-/** A stated end in words (SMD-2011 PR 3): where the start stands at it, the end stated was at or before the start, which moved it. */
+/** A stated end in words (SMD-2011 PR 3): where the start stands at it, the end stated was no later than the start, which moved it. */
 const statedEnd = (w: ThoughtWindow): string => (w.from !== null && w.from === w.until ? "its start: the end its writer stated is not after it" : "the end its writer stated");
+/** What closed a window, in words, as the pages' label and the validity read say it: a thought, the end stated, or neither. */
+const closerWords = (w: ThoughtWindow): string => (w.closedBy ? `closed by ${w.closedBy}` : w.untilStated ? statedEnd(w) : "no thought names it now (where its pointer was cleared, sleep's next window pass reopens it)");
 /**
  * Whether a window's end has come: a time at or before now; `infinity`, never; `-infinity`, always. A time the guard
  * admits that JavaScript cannot read (a five-digit year unsigned, an hours-only offset) is not ended (review pass 2:
@@ -5639,7 +5643,10 @@ const validityWindowLines = (t: ValidityFound): string[] => {
   // Review pass 1: a superseded thought whose window is still open is the lag, said so (the state and the window read
   // as contradicting each other).
   if (r.until === null) return [`  window: valid from ${from}, open${t.validity.state === "superseded" ? " (sleep's window pass has not closed it)" : ""}`];
-  return [`  window: valid from ${from} until ${r.until}, ${r.closedBy ? `closed by ${r.closedBy}` : r.untilStated ? `${statedEnd(r)}${t.validity.state === "superseded" && !windowEnded(r.until, Date.now()) ? " (where the newer thought began before it, sleep's next window pass closes it there)" : ""}` : "no thought names it now (where its pointer was cleared, sleep's next window pass reopens it)"}`];
+  // …and beside a stated end still to come, the lag cannot be told from a superseder that starts after it.
+  const lag = !r.closedBy && r.untilStated && t.validity.state === "superseded" && !windowEnded(r.until, Date.now())
+    ? " (where the newer thought began before it, sleep's next window pass closes it there)" : "";
+  return [`  window: valid from ${from} until ${r.until}, ${closerWords(r)}${lag}`];
 };
 const validityFoundLines = (t: ValidityFound, m: MarkReading | undefined): string[] => {
   const parts = markCount(m);

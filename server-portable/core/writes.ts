@@ -1175,7 +1175,7 @@ export type Updated = {
   supportOnly?: true;
   /** The stance the edit declared and how many thoughts it cites (SMD-1733); absent when it declared none. */
   grounding?: GroundingReport;
-  /** The valid window as the edit left it (SMD-2011 PR 3), null from a brain before 187, whose row has none; absent when the edit named neither end. */
+  /** The valid window as the edit left it (SMD-2011 PR 3); null from a brain before 187; absent when the edit named neither end. */
   window?: EditedWindow | null;
 };
 
@@ -1234,13 +1234,13 @@ export async function updateThought(ctx: Ctx, principal: Principal, { id: name, 
   // A support record alone is an update (SMD-3896 PR 2): of the record, not of the thought. A stance or cites alone is
   // one too (SMD-1733): the restatement, recorded as an audit event with an empty diff (046).
   // An end of the window alone is one (SMD-2011 PR 3), a clear among them.
-  const windowed = statesWindow({ valid_from, valid_until });
+  const ends = { valid_from, valid_until }, windowed = statesWindow(ends);
   const declares = stance !== undefined || (cites?.length ?? 0) > 0 || windowed;
   if (content === undefined && metadata_patch === undefined && supersedes === undefined && support === undefined && !declares) return refuse({ code: "REFUSED_NOTHING_TO_UPDATE", retryable: false });
   // The grounding arguments' shapes and scope (SMD-1733), before anything is read.
   const groundingBad = groundingProblem({ stance, cites, allow_ungrounded }, canRead(principal));
   if (groundingBad) return refuse(groundingBad);
-  const stated = windowEvent({ valid_from, valid_until });
+  const stated = windowEvent(ends);
   if (!stated.ok) return refuse(stated.refusal);
   // The shape here, as the two named refusals are; the function would raise on
   // it, and a raised message reads as a failure rather than a refusal. The
@@ -1392,7 +1392,7 @@ export async function updateThought(ctx: Ctx, principal: Principal, { id: name, 
     // 184's grounding rule, met by the database after the check above.
     const ungroundedRaised = groundingRaised(e);
     if (ungroundedRaised) return refuse(ungroundedRaised);
-    const badWindow = windowRaised(e, { valid_from, valid_until });
+    const badWindow = windowRaised(e, ends);
     if (badWindow) return refuse(badWindow);
     throw e;
   }

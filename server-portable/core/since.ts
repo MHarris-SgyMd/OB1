@@ -26,8 +26,9 @@ export function parseSince(raw: string | undefined): { since: string | null; aft
  * zone, or a day, its UTC midnight), or a local time followed by an IANA region (`2026-03-01T10:00 Europe/London`),
  * whose clock Postgres reads in that region. `time` is what the write sends; `at`, its instant in ms, null for a
  * region's, which only Postgres resolves (an hour a clock change skips is read an hour on, one it repeats as the later).
- * Both forms are kept to the millisecond, so two ends are compared at one precision (review pass 1). Null for anything else. The region is one Intl knows and holds a `/`: a bare
- * abbreviation (EST, IST) names several zones or none and is refused, the ones Intl takes as names among them.
+ * Both forms are kept to the millisecond, so two ends are compared at one precision (review pass 1). Null for anything
+ * else. The region is one Intl knows and holds a `/`: a bare abbreviation (EST, IST) names several zones or none and is
+ * refused, the ones Intl takes as names among them.
  */
 export function statedTime(raw: string): { time: string; at: number | null } | null {
   const iso = isoTime(raw, true);

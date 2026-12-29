@@ -3,11 +3,12 @@
 // thought_validity writes out too (test-schema [166] holds the two to one answer). `from` is the thought's
 // valid_from, else its created_at (Work 6's default, said where the window is read); `until` is when it stopped
 // holding, null while open; `closedBy` is the earliest-starting thought whose supersedes names it, the one the close
-// was taken from (179's ob1_window_close_of), not 068's newest, which `supersededBy` names. The default read labels a
+// was taken from (179's ob1_window_close_of), not 068's newest, which `supersededBy` names, and null where the end a
+// writer stated came first (187). `fromStated` and `untilStated` say which ends a writer stated. The default read labels a
 // closed window and keeps the thought (SMD-2011, decided 2026-10-13); on request PR 2b's valid_at marks by it, and
 // valid_now leaves out by it.
 //
-// The window is sleep's window pass's (179): it closes at the pass after a pointer moves, so a thought superseded
+// A write that states an end sets it; a pointer's close is sleep's window pass's (179), at the pass after it moves, so a thought superseded
 // since the last pass reads `supersededBy` with an open window until the next, and one whose pointer was cleared
 // reads a closed window with no `closedBy`.
 //
@@ -119,17 +120,19 @@ export function splitByWindow<T extends { id: string }>(rows: readonly T[], wind
 /** The two ends a write states: absent leaves the row's, null (an edit's alone) clears it, a time states it. */
 export type StatedWindow = { valid_from?: string | null; valid_until?: string | null };
 
+/** An end in the form it is sent on in (statedTime's), or a text past the schema's rule as it came, for the database to read. */
+const sentAs = (t: string): { time: string; at: number | null } => statedTime(t) ?? { time: t, at: null };
+
 /** Whether a write names either end. */
 export const statesWindow = (w: StatedWindow): boolean => w.valid_from !== undefined || w.valid_until !== undefined;
 
 /**
  * The stated ends as the event carries them, each in statedTime's form, or the refusal of a pair out of order: before
  * any model call where both are instants; where a region's clock is one of them the database reads it and says so
- * (windowRaised). The schema took only times statedTime reads; a caller past it sends its own text to the database.
+ * (windowRaised).
  */
 export function windowEvent(w: StatedWindow): { ok: true; event: StatedWindow } | { ok: false; refusal: Refusal } {
-  const read = (t: string | null | undefined) => (typeof t === "string" ? statedTime(t) ?? { time: t, at: null } : null);
-  const from = read(w.valid_from), until = read(w.valid_until);
+  const from = typeof w.valid_from === "string" ? sentAs(w.valid_from) : null, until = typeof w.valid_until === "string" ? sentAs(w.valid_until) : null;
   if (from && until && from.at !== null && until.at !== null && from.at > until.at) {
     return { ok: false, refusal: { code: "REFUSED_WINDOW_ORDER", retryable: false, validFrom: from.time, validUntil: until.time } };
   }
@@ -141,14 +144,13 @@ export function windowEvent(w: StatedWindow): { ok: true; event: StatedWindow } 
 
 /**
  * validate_write_event's window refusals (046) as values, for what only Postgres reads: a region's clock out of order
- * with the other end, or a region its own zone table lacks. Null for any other error.
+ * with the other end, or a region its own zone table lacks. Null for any other error. Each time is given as it was sent
+ * on, not as the caller spelled it (review pass 2: MCP's value nulled the rest).
  */
 export function windowRaised(e: unknown, w: StatedWindow): Refusal | null {
   const msg = String((e as Error)?.message ?? e);
-  // Each end in the form it was sent on in, not as the caller spelled it (review pass 2: MCP's value nulled the rest).
-  const sent = (t: string) => statedTime(t)?.time ?? t;
   if (/event\.valid_from \(.*\) is after valid_until \(/.test(msg)) {
-    return { code: "REFUSED_WINDOW_ORDER", retryable: false, ...(w.valid_from ? { validFrom: sent(w.valid_from) } : {}), ...(w.valid_until ? { validUntil: sent(w.valid_until) } : {}) };
+    return { code: "REFUSED_WINDOW_ORDER", retryable: false, ...(w.valid_from ? { validFrom: sentAs(w.valid_from).time } : {}), ...(w.valid_until ? { validUntil: sentAs(w.valid_until).time } : {}) };
   }
   const bad = /event\.(valid_from|valid_until) must be a timestamp/.exec(msg);
   return bad ? { code: "REFUSED_WINDOW_TIME", retryable: false, argument: bad[1] as "valid_from" | "valid_until" } : null;
@@ -163,5 +165,8 @@ export function windowRaised(e: unknown, w: StatedWindow): Refusal | null {
 export type CapturedWindow = ({ written: boolean } | { written: null; why: "not_told" | "before_187" }) & Partial<StatedEnds>;
 /** The ends as the database read them (a region's clock is an instant only there), null for one not stated. */
 export type StatedEnds = { from: string | null; until: string | null };
-/** What an edit says of the window it stated: as it left it (`endDropped`: an end no write stated, that a start past it opened), or null from a brain before 187, whose row has none. */
+/**
+ * What an edit says of the window it stated: as it left it (`endDropped`: an end no write stated, that a start past it
+ * opened), or null from a brain before 187, whose row has none.
+ */
 export type EditedWindow = ThoughtWindow & { statedUntil: string | null; endMoved: boolean; endDropped: string | null };

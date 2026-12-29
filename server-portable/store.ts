@@ -11,7 +11,7 @@
  */
 
 import type { PartPage, PartsQuery, PartStatus } from "./part-listing.ts";
-import type { EditedWindow, StatedEnds } from "./core/windows.ts";
+import type { EditedWindow, StatedEnds, StatedWindow } from "./core/windows.ts";
 import type { PartReviewResult } from "./part-review.ts";
 import type { PartsRead } from "./parts-on.ts";
 import type { Reviewer, ReviewResult } from "./proposal-review.ts";
@@ -3357,7 +3357,7 @@ export function captureEnvelope(
  * folded by the core) and the override the grounding rule reads. Since 187 (SMD-2011) its valid_from and valid_until
  * are the row's window too: null clears one on an edit, and states nothing on a capture.
  */
-export type WriteEvent = { trust?: string; stance?: "stated" | "retrieved" | "inferred"; cites?: string[]; allow_ungrounded?: boolean; valid_from?: string | null; valid_until?: string | null };
+export type WriteEvent = { trust?: string; stance?: "stated" | "retrieved" | "inferred"; cites?: string[]; allow_ungrounded?: boolean } & StatedWindow;
 
 /** The event's keys the write names, or undefined for none: absent keys stay absent, so a write declaring nothing sends no event. */
 export function writeEventOf(event: WriteEvent | undefined): Record<string, unknown> | undefined {
