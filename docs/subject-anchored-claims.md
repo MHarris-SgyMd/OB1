@@ -94,7 +94,7 @@ The question was how far that shape goes beyond tickets, and what consolidation 
 | 9 | **The word is kept as data and read by its group.** Anything that acts on a part reads only which of the two groups its word is in: no longer holds, or done-or-settled. | decided by the maintainer (2026-11-19): the writer's word was right by group on all 29 parts the maintainer kept, and as given on 24 (Measured, below) | acting on each of the eight words |
 | 10 | **A part the writer names is a proposal for review, until a local check for parts is measured (SMD-4441). A whole-thought supersession stays, as the reviewed exception.** | decided by the maintainer (2026-11-19): the maintainer kept 29 of the 49 parts the writer named, and marked 2 of the 41 proposals right as a whole. How the pass comes to propose a whole is the build's to measure | recording the writer's parts unreviewed; dropping the whole-thought supersession |
 | 11 | **The tier's verdict is the screen.** P(outdates) at the floor means something in one thought is settled by the other, and sends the pair to the writer. No tier question is asked per label. | decided by the maintainer (2026-11-19). The four per-label tier questions that could be judged missed their bars, against the first labels. The screen is measured only where version 5's writer also proposed: something was settled in 34 of those 41 pairs. What it leaves out is not measured (SMD-4417). The link step still comes before the writer and caps a mediated pair (row 3; Not decided here) | a tier question per settling label |
-| 12 | **An open item's proposed close reads a part whose group is done-or-settled, matched to its item by a question of its own.** | decided by the maintainer (2026-11-19). The producer is SMD-3665's PR 4, after SMD-4446. Not yet designed or measured: the matching question, and how a close names its part. A close proposal (migration 117) holds an evidence thought, a label and a reason | a pair's label naming the item (Measured, below) |
+| 12 | **An open item's proposed close reads a part whose group is done-or-settled, matched to its item by a question of its own.** | decided by the maintainer (2026-11-19). The producer is SMD-3665's PR 4, after SMD-4446. A close counts only when the part's own showing words show the to-do done (the maintainer, 2026-12-20); the looser reading, anything in the later thought, is marked beside it to count what that costs. The matching question is being measured (Measured, the close's matching question); how a close names its part is not designed. A close proposal (migration 117) holds an evidence thought, a label and a reason | a pair's label naming the item (Measured, below) |
 
 Code artifacts are entities by the maintainer's decision of 2026-09-24 (`evals/README.md`, where rubric v2 counts them). Files, scripts, tables, functions, environment variables, branches and CI jobs belong in the brain's graph as tools (or as projects, for a directory of work).
 
@@ -483,6 +483,45 @@ The pass shows each of its models the first 6,000 characters of a thought (`CONT
 - **One reading names about two thirds of what the two name between them** (24 and 26 of 39). That is the writer's reach, and it bears on the parts it does not name (SMD-5567) more than on the cut.
 - **What the test does not show.** Whether any of these parts is right: no reader marked them. Nor the tier and the link step, which these pairs had passed at 6,000, nor the pairs the tier never sent to the writer.
 
+### The close's matching question, a probe (2026-12-20)
+
+Row 12's question, one part against the to-dos read from the thought that holds its statement, was probed on the canary before anything proposes a close (SMD-3665 PR 4). The harness is `evals/eval-item-closes.ts`, its rules `evals/item-closes.ts`. Counts only: the texts stayed on the maintainer's machine.
+
+**What the canary holds.**
+
+| | |
+|---|---|
+| open items | 3,168, every one `proposed`: 1,719 opened by the session hook, 1,449 by the canary's connector key |
+| items naming a thought that is gone | 1,449, every one the connector key's (SMD-5573) |
+| close proposals | 0 |
+| settled parts | 132, every one pending: 104 done-or-settled, 28 no-longer-holds |
+| done-or-settled statements held by the older thought | 104 of 104, in 63 thoughts |
+| holding thoughts whose metadata lists action items | 44 of the 63 |
+| parts whose holding thought is the origin of an item | 20, reaching 61 items in 78 pairs |
+
+A close limited to confirmed items would have no case on the canary, and neither would one limited to accepted parts. `propose_item_close` takes a proposed item. Words alone do not match a part to its to-do: over the 73 parts of the frame below, the best to-do shares six in ten or more of its words with the part's statement on 10, three to six in ten on 13, and fewer on 50.
+
+**The probe.** The frame is every settled part whose holding thought lists action items, each list read as a capture proposes it (`server-portable/action-item-texts.ts`): 86 parts on 47 holding thoughts, 73 of them done-or-settled, with 369 to-dos. A first wording, tuned on nothing, asked `qwen3.8:27b` which of a list's to-dos the part closes, as done or as dropped. Two arms: the part's two quotes alone, and the two thoughts as the pass renders them, then the same. Each list also held up to three foils, to-dos read from another holding thought, where a close is wrong for certain unless two thoughts name one piece of work. 172 calls, on a model server of the run's own; none failed and none was unparsed. The readings were fixed on the ticket before the run.
+
+| the 73 done-or-settled parts | quotes alone | the pair |
+|---|---|---|
+| own to-dos closed, of 338 listed | 7 | 24 |
+| parts closing none / one / two or more | 66 / 7 / 0 | 51 / 20 / 2 |
+| foils closed, of 219 listed | 0 | 0 |
+| closed as done / as dropped | 7 / 0 | 24 / 0 |
+| seconds a call | 4.3 | 8.2 |
+
+- **The arms** give the same closes on 54 of the 73 parts (none in both on 49). The pair arm alone closes on 17, the quotes arm alone on 2.
+- **By the part's word,** in the pair arm: resolves closes on 16 of 49 parts, implements on 5 of 9, updates on 1 of 15.
+- **By the list's size,** in the pair arm: one to-do listed, 4 of 4 parts close it; two to five, 16 of 52; six or more, 2 of 17.
+- **The 13 no-longer-holds parts** close more: 8 of their 31 to-dos in the pair arm, 6 of them as dropped. No foil is closed, of 39. Row 12 reads only the done-or-settled group.
+
+**Read as fixed before the run.** No foil closed in either arm, under the 1 in 20 that would have sent the wording back. The arms agree on 74% of the parts, under the 8 in 10 that would have let the cheaper arm stand for both: both go to the marks. The quotes arm closes nothing on 90% of the parts, over the 9 in 10 that marks a wording as suspect.
+
+**What it does not show.** Whether a close is right: that needs a reader's marks. A foil is off the subject, so none closed says little about a wrong close among a part's own to-dos. The four one-to-do lists all closed in the pair arm are the shape a habit of closing whatever is on the subject would give. And the frame is the pass's own parts: it says nothing of a to-do done in a pair the pass recorded no part for.
+
+**Next.** The marked test: 20 development parts for the wording, and a sheet of 40 from the other 53, every part the probe closed on and the rest weighted back. A reader marks each part right or wrong, and each to-do open, closed by the part's own words, or closed only elsewhere in the later thought. A pilot of 8 development parts, marked by two readers, corrects the rules first; the registration is pinned and the bar fixed after it, before the test's marks are read.
+
 ## What this amends
 
 - **SMD-3203's title** proposed superseding a claim about a third subject on that subject's timeline. Row 1 reads the timeline instead, and writes nothing.
@@ -521,7 +560,9 @@ The pass shows each of its models the first 6,000 characters of a thought (`CONT
 - **Whether a moved label ever demotes.** For tickets, that is SMD-3054's measurement.
 - **Timelines for deployed brains and pull requests.** Another brain's state is an HTTP read through the edge (SMD-2872).
 - **Entities' state in general,** which would come from claims about them in SMD-1729's claim log.
-- **What an accepted part does beyond being shown,** and whether a proposed close (row 12) reads a part while it is pending or only once it is accepted.
+- **What an accepted part does beyond being shown,** and whether a proposed close (row 12) reads a part while it is pending or only once it is accepted. The marked test of the matching question marks each part right or wrong beside its to-dos, to say how often a close on a part a reader rejects is still right.
+- **How a close names its part,** and whether it may be proposed for an item still `proposed` (on the canary every item is). An undecided part's id does not last; the pair, the holding side and the statement do (migration 151's `settled_parts_one_statement`).
+- **Whether a no-longer-holds part proposes a drop.** Row 12 reads only the done-or-settled group; the probe's 13 such parts closed to-dos more often than the others, mostly as dropped.
 - **How the pass comes to propose a whole-thought supersession** under rows 8 to 10. The writer asked for parts called none, by its rules (Measured). SMD-4446 measures it.
 - **What a measured local check changes** (row 10): whether a part that passes one is recorded without review.
 - **Whether a mediated pair may hold a part.** Row 3 stands for the whole-thought supersession. The writer was measured only on pairs the link step did not cap, and SMD-4446 asks it only of those. Nor is it decided whether a statement about a third subject's state, inside a direct pair, is a part or row 1's to read from that subject's timeline: the review counted any outdated statement of the falling thought.
@@ -544,4 +585,5 @@ The pass shows each of its models the first 6,000 characters of a thought (`CONT
 - SMD-2937: consolidation and genre.
 - SMD-3340: the settling labels measured, and rows 8 to 12. SMD-4446 builds rows 8 to 11, and SMD-3665's PR 4 produces row 12's closes; SMD-4441, SMD-4442 and SMD-4417 measure beside them.
 - SMD-5565: the 6,000-character window, measured. SMD-5567: the pairs marked part where the writer names none.
+- SMD-3665's PR 4: the close's matching question, probed and then marked (`evals/eval-item-closes.ts`). SMD-5573: a deleted thought's items stay proposed.
 - SMD-3887: the claim-validity record, proposed 2026-11-19. Its read gives an accepted part a mark beside the thought's state, and reads a thought contested while a whole-thought proposal against it is pending, as version 5's 32 are.
