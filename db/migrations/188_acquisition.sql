@@ -28,9 +28,10 @@
 --   5. The writers that decide whether a write changing nothing is an event
 --      count acquisition as they count a stance (the maintainer, 2026-12-24,
 --      after review pass 1 found a no-op change's acquisition dropped while
---      the reply said it was declared): upsert_thought's two inserting forms
---      (080's), update_thought (148's) and the audit trigger (179's), each
---      carried whole with acquisition added to its declared-event list. A
+--      the reply said it was declared): upsert_thought's two inserting forms,
+--      update_thought and the audit trigger, each 187's (SMD-2011's stated
+--      window) carried whole with acquisition added to its declared-event
+--      list. A
 --      write that changes nothing and declares acquisition alone records an
 --      audit event with an empty diff, as one declaring a stance does.
 --
@@ -45,13 +46,14 @@
 --   test-schema [169].
 --
 -- Prerequisites
---   046 (thought_audit.stance), 055 (ob1_append_thought_event), what 080's
---   upsert_thought bodies call (060's, 061's and 073's functions, as 080's
---   own guard asks: 188 replaces those bodies, so a by-hand 060, 061 or 073
---   that put an earlier one back is no reason to refuse), 148
---   (update_thought's 11-argument form), 179 (the valid window) and 184
---   (ob1_write_event_grounded, validate_write_event). Refused by name
---   without them.
+--   046 (thought_audit.stance), 055 (ob1_append_thought_event), what the
+--   upsert_thought bodies call (055's, 060's, 061's and 073's functions, as
+--   080's own guard asks: 188 replaces those bodies, so a by-hand 060, 061
+--   or 073 that put an earlier one back is no reason to refuse), 148
+--   (update_thought's 11-argument form), 179 (the valid window), 184
+--   (ob1_write_event_grounded, validate_write_event) and 187 (the stated
+--   window the carried bodies write: thoughts.stated_until and
+--   ob1_window_close). Refused by name without them.
 -- =============================================================================
 
 DO $qc$
@@ -68,7 +70,10 @@ BEGIN
           OR to_regprocedure('ob1_refresh_thought_vector(uuid, vector, text)') IS NULL),
       (3, '148 (update_thought, 11 arguments)', to_regprocedure('update_thought(uuid, text, jsonb, vector, jsonb, timestamptz, jsonb, text, jsonb, jsonb, jsonb)') IS NULL),
       (4, '179 (ob1_close_windows)', to_regprocedure('ob1_close_windows(integer)') IS NULL),
-      (5, '184 (ob1_write_event_grounded)', to_regprocedure('ob1_write_event_grounded(jsonb, boolean)') IS NULL)
+      (5, '184 (ob1_write_event_grounded)', to_regprocedure('ob1_write_event_grounded(jsonb, boolean)') IS NULL),
+      (6, '187 (thoughts.stated_until, ob1_window_close)',
+          NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('thoughts') AND attname = 'stated_until' AND NOT attisdropped)
+          OR NOT EXISTS (SELECT 1 FROM pg_proc WHERE proname = 'ob1_window_close'))
     ) AS p(ord, name, missing)
    WHERE p.missing;
   IF v_missing IS NOT NULL THEN
@@ -419,7 +424,7 @@ COMMENT ON FUNCTION ob1_append_thought_event(uuid, text, text, jsonb, jsonb) IS
   'Append one thought_audit row — 046''s trigger tail as a function: who from the ob1.actor envelope and the registry (ob1_registry_kind by the envelope''s id, else its name; never from the payload), the trust ceiling (ob1_trust_ceiling), the door (ob1_door_of), a claim the key could not support filed under actor_context.claimed, the event''s stance / cites / window and, since 188, its acquisition (none on a delete), and 046''s late gate (an update with an empty diff declaring only a trust or kind the key supports writes nothing). Returns the row''s id, or NULL when the gate dropped it. thoughts_write_audit calls it for every audited write; SMD-1997 step 2 makes the write functions call it before the row exists. Migration 055 / SMD-2115; 188 / SMD-3895.';
 
 -- ---------------------------------------------------------------------------
--- 5. upsert_thought(text, jsonb) — 080's, carried whole: an event declaring
+-- 5. upsert_thought(text, jsonb) — 187's, carried whole: an event declaring
 --    acquisition is a declared event.
 -- ---------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION upsert_thought(p_content text, p_payload jsonb DEFAULT '{}')
@@ -515,6 +520,10 @@ BEGIN
       v_new_meta := ob1_actor_stamp(COALESCE(p_payload->'metadata', '{}'::jsonb), v_decl->>'trust');
       v_diff     := ob1_thought_diff('capture', NULL, p_content, NULL, v_new_meta, false, false,
                                      NULL, NULL, NULL, NULL, NULL, v_fingerprint);
+      -- ob1:capture-states-its-window — a CONTRACT SENTINEL, not prose (the 014
+      -- convention); test-schema [169] reads it. 187 (SMD-2011): the window
+      -- the event states is the row's.
+      v_diff     := v_diff || COALESCE(ob1_capture_window(v_event), '{}'::jsonb);
       v_ev       := ob1_append_thought_event(v_id, 'capture', v_new_meta->>'source', v_diff, v_decl);
       IF v_ev IS NULL THEN
         RAISE EXCEPTION 'upsert_thought: the append recorded no capture event for %', v_id;
@@ -565,15 +574,20 @@ BEGIN
     END IF;
   END IF;
 
-  RETURN jsonb_build_object('id', v_id, 'fingerprint', v_fingerprint);
+  RETURN jsonb_build_object('id', v_id, 'fingerprint', v_fingerprint)
+         -- 187 (SMD-2011): whether the window the event stated is the row's. A
+         -- re-capture's is not, as its provenance is not (035). And the ends as
+         -- the database read them: a region's clock is an instant only here.
+         || CASE WHEN COALESCE(v_event ?| ARRAY['valid_from', 'valid_until'], false)
+                 THEN jsonb_build_object('window', jsonb_build_object('written', NOT v_existed, 'from', v_event->'valid_from', 'until', v_event->'valid_until')) ELSE '{}'::jsonb END;
 END;
 $$ LANGUAGE plpgsql;
 
 COMMENT ON FUNCTION upsert_thought(text, jsonb) IS
-  'Capture without a vector: content + metadata, merged into the row holding the same normalised text. Reads p_payload.actor (008, here since 033) for the audit row. Takes the fingerprint advisory lock before the row read (033), the one update_thought takes, so a capture and an edit of one text are serialised (READ COMMITTED), and since 060 locks the row it lands on FOR NO KEY UPDATE as the 3-argument form does. Refuses a non-object payload (005). Reads no provenance from the envelope. Reads p_payload.event (046) — {stance, cites, valid_from, valid_until, trust, actor_kind, acquisition} — validated by validate_write_event and carried by the append. Since 060 the event is appended first (ob1_append_thought_event) and the row projected from it (ob1_project_thought_event); a re-capture that changes nothing writes nothing and moves no updated_at. Called by PostgREST clients by name and the two-step capture fallback; the servers capture through the 3- and 4-argument forms. Since 073 a payload''s metadata.trust is a declaration folded into the event (ob1_declared_trust) and a new text''s metadata carries the trust the append records (ob1_actor_stamp(jsonb, text)); a re-capture keeps the row''s. Since 080 p_payload.recapture = ''keep'' leaves an existing row as it is — no merge, no event, no updated_at; absent or ''merge'' is the merge above, any other value is refused (SMD-2539). Migration 003 / 005 / 033 / 035 / 046 / 060 (SMD-2116) / 073 (SMD-1724) / 080 (SMD-2539). Since 188 (SMD-3895) an event declaring acquisition is one too: a re-capture that changes nothing and declares it records an update event.';
+  'Capture without a vector: content + metadata, merged into the row holding the same normalised text. Reads p_payload.actor (008, here since 033) for the audit row. Takes the fingerprint advisory lock before the row read (033), the one update_thought takes, so a capture and an edit of one text are serialised (READ COMMITTED), and since 060 locks the row it lands on FOR NO KEY UPDATE as the 3-argument form does. Refuses a non-object payload (005). Reads no provenance from the envelope. Reads p_payload.event (046) — {stance, cites, valid_from, valid_until, trust, actor_kind, acquisition} — validated by validate_write_event and carried by the append. Since 060 the event is appended first (ob1_append_thought_event) and the row projected from it (ob1_project_thought_event); a re-capture that changes nothing writes nothing and moves no updated_at. Called by PostgREST clients by name and the two-step capture fallback; the servers capture through the 3- and 4-argument forms. Since 073 a payload''s metadata.trust is a declaration folded into the event (ob1_declared_trust) and a new text''s metadata carries the trust the append records (ob1_actor_stamp(jsonb, text)); a re-capture keeps the row''s. Since 080 p_payload.recapture = ''keep'' leaves an existing row as it is — no merge, no event, no updated_at; absent or ''merge'' is the merge above, any other value is refused (SMD-2539). Since 187 (SMD-2011) a fresh text''s row takes the window its event states (valid_from; stated_until and valid_until at the stated end), a re-capture''s row keeps its own (update_thought states one there), and an event stating one is answered window: {written, from, until}, the ends as read. Migration 003 / 005 / 033 / 035 / 046 / 060 (SMD-2116) / 073 (SMD-1724) / 080 (SMD-2539) / 187 (SMD-2011). Since 188 (SMD-3895) an event declaring acquisition is one too: a re-capture that changes nothing and declares it records an update event.';
 
 -- ---------------------------------------------------------------------------
--- 6. upsert_thought(text, jsonb, vector) — 080's, carried whole: so too.
+-- 6. upsert_thought(text, jsonb, vector) — 187's, carried whole: so too.
 -- ---------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION upsert_thought(
   p_content   text,
@@ -742,6 +756,10 @@ BEGIN
       v_new_meta := ob1_actor_stamp(COALESCE(p_payload->'metadata', '{}'::jsonb), v_decl->>'trust');
       v_diff     := ob1_thought_diff('capture', NULL, p_content, NULL, v_new_meta, false, p_embedding IS NOT NULL,
                                      NULL, v_supersedes::uuid, NULL, v_derived, NULL, v_fingerprint);
+      -- ob1:capture-states-its-window — a CONTRACT SENTINEL, not prose (the 014
+      -- convention); test-schema [169] reads it. 187 (SMD-2011): the window
+      -- the event states is the row's.
+      v_diff     := v_diff || COALESCE(ob1_capture_window(v_event), '{}'::jsonb);
       v_ev       := ob1_append_thought_event(v_id, 'capture', v_new_meta->>'source', v_diff, v_decl);
       IF v_ev IS NULL THEN
         RAISE EXCEPTION 'upsert_thought: the append recorded no capture event for %', v_id;
@@ -854,15 +872,20 @@ BEGIN
   -- and windows by 021/022, provenance in the envelope not written — and
   -- `supersedes`, the row's pointer as it stands after this write. 080:
   -- under 'keep' the same keys, the row left as it was.
-  RETURN jsonb_build_object('id', v_id, 'fingerprint', v_fingerprint, 'existed', v_existed, 'supersedes', v_supersedes_now);
+  RETURN jsonb_build_object('id', v_id, 'fingerprint', v_fingerprint, 'existed', v_existed, 'supersedes', v_supersedes_now)
+         -- 187 (SMD-2011): whether the window the event stated is the row's. A
+         -- re-capture's is not, as its provenance is not (035). And the ends as
+         -- the database read them: a region's clock is an instant only here.
+         || CASE WHEN COALESCE(v_event ?| ARRAY['valid_from', 'valid_until'], false)
+                 THEN jsonb_build_object('window', jsonb_build_object('written', NOT v_existed, 'from', v_event->'valid_from', 'until', v_event->'valid_until')) ELSE '{}'::jsonb END;
 END;
 $$;
 
 COMMENT ON FUNCTION upsert_thought(text, jsonb, vector) IS
-  'Atomic capture: content + metadata + embedding in one call. Reads p_payload.actor (008), p_payload.embedding_model (021), p_payload.derived_from / p_payload.supersedes (025), p_payload.event (046: {stance, cites, valid_from, valid_until, trust, actor_kind, acquisition}, validated by validate_write_event and carried by the append) and p_payload.lineage (061: {metadata: recipe} — the tags'' derivation, recorded in `derivations` with the write; absent, no row) from the envelope. derived_from is validated by validate_derived_from — an array of existing thought UUIDs, or the write is refused (SMD-1253); supersedes'' existence is the self-FK''s, checked where the column is written — a first capture (035). Takes the fingerprint advisory lock before the row read (033), the one update_thought takes, so a capture and an edit of one text are serialised (READ COMMITTED); no supersession lock (035). Since 060 the event is appended first (ob1_append_thought_event) and the row projected from it (ob1_project_thought_event) with the caller''s vector: a fresh text is a capture event; a re-capture is an update event only when the metadata merge, the vector''s presence or a declared event gives it one, a vector onto a row that has one is a refresh with no event and no updated_at, and a re-capture that changes nothing writes nothing. On a re-capture the label follows the vector, the chunk rows stay only while the label vouches for them (022) — and their lineage row with them (061) — and the envelope''s provenance is NOT written (035) — setting, changing or clearing it is update_thought''s p_provenance (032). Returns {id, fingerprint, existed, supersedes}. Since 073 a payload''s metadata.trust is a declaration folded into the event (ob1_declared_trust) and a new text''s metadata carries the trust the append records (ob1_actor_stamp(jsonb, text)); a re-capture keeps the row''s. Since 080 p_payload.recapture = ''keep'' (the server''s, for a key that cannot read; absent or ''merge'' is the merge above, any other value is refused) leaves an existing row as it is — no metadata merge, no event, no updated_at, no vector refresh, no window DELETE, no lineage row — save a vector onto a row without one, attached as an update event carrying its presence alone; a fresh text is captured as before (SMD-2539). Migration 004 / 021 / 022 / 025 / 033 / 035 / 046 / 060 / 061 (SMD-1731) / 073 (SMD-1724) / 080 (SMD-2539). Since 188 (SMD-3895) the event takes acquisition, and one declaring it is a declared event: a re-capture that changes nothing and declares it records an update event.';
+  'Atomic capture: content + metadata + embedding in one call. Reads p_payload.actor (008), p_payload.embedding_model (021), p_payload.derived_from / p_payload.supersedes (025), p_payload.event (046: {stance, cites, valid_from, valid_until, trust, actor_kind, acquisition}, validated by validate_write_event and carried by the append) and p_payload.lineage (061: {metadata: recipe} — the tags'' derivation, recorded in `derivations` with the write; absent, no row) from the envelope. derived_from is validated by validate_derived_from — an array of existing thought UUIDs, or the write is refused (SMD-1253); supersedes'' existence is the self-FK''s, checked where the column is written — a first capture (035). Takes the fingerprint advisory lock before the row read (033), the one update_thought takes, so a capture and an edit of one text are serialised (READ COMMITTED); no supersession lock (035). Since 060 the event is appended first (ob1_append_thought_event) and the row projected from it (ob1_project_thought_event) with the caller''s vector: a fresh text is a capture event; a re-capture is an update event only when the metadata merge, the vector''s presence or a declared event gives it one, a vector onto a row that has one is a refresh with no event and no updated_at, and a re-capture that changes nothing writes nothing. On a re-capture the label follows the vector, the chunk rows stay only while the label vouches for them (022) — and their lineage row with them (061) — and the envelope''s provenance is NOT written (035) — setting, changing or clearing it is update_thought''s p_provenance (032). Returns {id, fingerprint, existed, supersedes}. Since 073 a payload''s metadata.trust is a declaration folded into the event (ob1_declared_trust) and a new text''s metadata carries the trust the append records (ob1_actor_stamp(jsonb, text)); a re-capture keeps the row''s. Since 080 p_payload.recapture = ''keep'' (the server''s, for a key that cannot read; absent or ''merge'' is the merge above, any other value is refused) leaves an existing row as it is — no metadata merge, no event, no updated_at, no vector refresh, no window DELETE, no lineage row — save a vector onto a row without one, attached as an update event carrying its presence alone; a fresh text is captured as before (SMD-2539). Since 187 (SMD-2011) a fresh text''s row takes the window its event states (valid_from; stated_until and valid_until at the stated end), a re-capture''s row keeps its own (update_thought states one there), and an event stating one is answered window: {written, from, until}, the ends as read. Migration 004 / 021 / 022 / 025 / 033 / 035 / 046 / 060 / 061 (SMD-1731) / 073 (SMD-1724) / 080 (SMD-2539) / 187 (SMD-2011). Since 188 (SMD-3895) the event takes acquisition, and one declaring it is a declared event: a re-capture that changes nothing and declares it records an update event.';
 
 -- ---------------------------------------------------------------------------
--- 7. update_thought — 148's, carried whole: so too. Its 11-argument form
+-- 7. update_thought — 187's, carried whole: so too. Its 11-argument form
 --    stands (a prerequisite), so CREATE OR REPLACE keeps its grants.
 -- ---------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION update_thought(
@@ -913,6 +936,15 @@ DECLARE
   v_walk           uuid;
   v_steps          int := 0;
   v_event          jsonb;  -- 046
+  -- 187 (SMD-2011): whether the event names each end of the window — a JSON
+  -- null clears, as an envelope's key does (032) — and the window it leaves.
+  v_set_from       boolean := COALESCE(jsonb_typeof(p_event) = 'object' AND p_event ? 'valid_from', false);
+  v_set_until      boolean := COALESCE(jsonb_typeof(p_event) = 'object' AND p_event ? 'valid_until', false);
+  v_new_from       timestamptz;
+  v_new_stated     timestamptz;
+  v_new_until      timestamptz;
+  v_end            timestamptz;  -- where it would end but for the start
+  v_dropped        timestamptz;  -- an end no write stated, that a start past it opened
   -- 060: the after-image, as 046's UPDATE would have left the row.
   v_new_content    text;
   v_new_fp         text;
@@ -1069,6 +1101,41 @@ BEGIN
     END LOOP;
   END IF;
 
+  -- ob1:edit-states-the-window — a CONTRACT SENTINEL, not prose (the 014
+  -- convention); test-schema [169] reads it.
+  -- 187 (SMD-2011): the window this edit leaves, by the one rule
+  -- (ob1_window_close) over the pointers standing. It reads the thoughts
+  -- naming this one and locks none of them (179's header says why): a pointer
+  -- not yet committed queues this thought itself, and the pass applies it. An
+  -- edit that names neither end leaves the window, a close the pass has not
+  -- made yet included.
+  v_new_from   := CASE WHEN v_set_from  THEN (v_event->>'valid_from')::timestamptz  ELSE v_existing.valid_from END;
+  v_new_stated := CASE WHEN v_set_until THEN (v_event->>'valid_until')::timestamptz ELSE v_existing.stated_until END;
+  v_new_until  := v_existing.valid_until;
+  IF v_set_from OR v_set_until THEN
+    -- An end stated alone before the start the row states: refused, since only
+    -- a start moves an end (the maintainer's decision 2).
+    IF v_set_until AND NOT v_set_from AND v_new_stated < v_new_from THEN
+      RETURN jsonb_build_object('ok', false, 'error', 'WINDOW_ORDER', 'valid_from', v_new_from, 'valid_until', v_new_stated);
+    END IF;
+    v_new_until := ob1_window_close(p_id, v_new_from, v_existing.created_at, v_new_stated);
+    -- Where the window would end but for its start, by the pointers standing
+    -- and not by valid_until, which lags them: a start stated past it is what
+    -- moved the end (review pass 1).
+    v_end := ob1_window_close(p_id, NULL, NULL, v_new_stated);
+    -- Nothing closes it by the rule and it stands closed: an end written to the
+    -- column by hand, or a pointer cleared since the last pass. An edit that
+    -- does not name the end leaves it (the pass reopens the second, which is
+    -- queued), unless the start stated is past it: then it opens. Moving it
+    -- would keep an end nobody wrote, the one written lost, whatever start is
+    -- stated next (review passes 1 and 2).
+    IF v_new_until IS NULL AND NOT v_set_until AND v_existing.valid_until >= COALESCE(v_new_from, v_existing.valid_until) THEN
+      v_new_until := v_existing.valid_until;
+    ELSIF v_new_until IS NULL AND NOT v_set_until THEN
+      v_dropped   := v_existing.valid_until;  -- said in the answer (review pass 3)
+    END IF;
+  END IF;
+
   IF p_content IS NOT NULL THEN
     IF v_existing.content_fingerprint = v_fingerprint THEN
       -- The row already owns this key, and it is locked: the unique index
@@ -1149,6 +1216,16 @@ BEGIN
     v_existing.supersedes, v_new_sup,
     v_existing.derived_from, v_new_derived,
     v_existing.content_fingerprint, v_new_fp);
+  -- 187: the window's moves, as 179's trigger derives them from the row.
+  IF v_new_from IS DISTINCT FROM v_existing.valid_from THEN
+    v_diff := v_diff || jsonb_build_object('valid_from', jsonb_build_object('before', v_existing.valid_from, 'after', v_new_from));
+  END IF;
+  IF v_new_until IS DISTINCT FROM v_existing.valid_until THEN
+    v_diff := v_diff || jsonb_build_object('valid_until', jsonb_build_object('before', v_existing.valid_until, 'after', v_new_until));
+  END IF;
+  IF v_new_stated IS DISTINCT FROM v_existing.stated_until THEN
+    v_diff := v_diff || jsonb_build_object('stated_until', jsonb_build_object('before', v_existing.stated_until, 'after', v_new_stated));
+  END IF;
 
   -- 046's gate, as the trigger applied it: an edit that changes nothing and
   -- declares nothing is not an event.
@@ -1273,15 +1350,25 @@ BEGIN
             END
          || CASE WHEN v_other IS NULL   THEN '{}'::jsonb
                  WHEN v_other_same       THEN jsonb_build_object('duplicate_of', v_other)
-                 ELSE jsonb_build_object('fingerprint_held_by', v_other) END;
+                 ELSE jsonb_build_object('fingerprint_held_by', v_other) END
+         -- 187 (SMD-2011): the window as this edit left it, when it named an
+         -- end: as ob1_windows_of reads it, the stated end beside it, and
+         -- whether a start stated after the close moved the end with it, and an
+         -- end no write stated that such a start opened.
+         || CASE WHEN v_set_from OR v_set_until THEN jsonb_build_object('window',
+                   (SELECT jsonb_build_object('from', w.valid_from, 'from_stated', v_new_from IS NOT NULL, 'until', w.valid_until,
+                                              'stated_until', v_new_stated, 'closed_by', w.closed_by,
+                                              'end_moved', COALESCE(v_set_from AND v_new_from > v_end, false),
+                                              'end_dropped', v_dropped)
+                      FROM ob1_windows_of(ARRAY[p_id]) w)) ELSE '{}'::jsonb END;
 END;
 $$;
 
 COMMENT ON FUNCTION update_thought(uuid, text, jsonb, vector, jsonb, timestamptz, jsonb, text, jsonb, jsonb, jsonb) IS
-  'Edit a thought by id. Recomputes content_fingerprint and replaces chunks — with their context — when content changes; an edit whose text normalises to what the row holds is never DUPLICATE_CONTENT, and reports duplicate_of when another row holds that text (a pair from before migration 003), or fingerprint_held_by when a row holds the key under other text, leaving this row''s fingerprint NULL. Every edit with content takes the fingerprint advisory lock (READ COMMITTED) — the one every capture through upsert_thought takes since 033 — and then locks the row FOR NO KEY UPDATE (032); both locks are held until the caller''s transaction ends, refusals included. Checks if_unchanged_since against the locked row before the write — since 060 the one check, the row it read being the row it writes. Since 060 the edit is an event first: the after-image is computed in the body (050''s stamp arms, 046''s diff rule), appended (ob1_append_thought_event) and projected (ob1_project_thought_event); a same-text edit carrying a vector is a refresh with no event and no updated_at (ob1_refresh_thought_vector); an edit that changes nothing writes nothing. p_embedding_model (021) is written beside the vector — the label follows the vector: untouched without content, NULL with content and no vector. p_provenance (032) is the envelope {"supersedes": uuid|null, "derived_from": [uuid…]|null}: an absent key leaves the column, a JSON null clears it, a value sets it — derived_from validated by validate_derived_from, supersedes an existing thought that closes no loop, the write serialised with review_supersession_proposal''s. p_event (046) is the write event {"stance", "cites", "valid_from", "valid_until", "trust", "actor_kind", "acquisition"}: validated by validate_write_event (a bad shape is refused) and carried by the append, which stamps stance, cites and the window on the row and checks trust and actor_kind against the key rather than copying them. p_lineage (061) is the lineage envelope {"chunks": recipe, "metadata": recipe}: with content, the windows written are recorded in `derivations` (artifact_kind chunks) under the caller''s recipe, or the label alone when none is declared — no windows, no row; the tags are recorded (artifact_kind metadata) when the envelope names their recipe and the event moved the metadata. Returns {ok:true, id, updated_at, stamp, same_text, metadata_merged} — updated_at the row''s stamp after the call, unmoved by a refresh or a no-op; since 088 (SMD-2744) stamp the row''s actor_kind, actor_name and trust after the call, same_text whether the text counts as the one it held (003''s fingerprint), and, when a patch was given, metadata_merged whether it moved anything the server does not set or had its trust (a word) taken by a change of text — never null; on a row whose metadata is SQL NULL, which merges no patch, patch_dropped when the patch named a key the server does not set — or {ok:false, error} for NOT_FOUND | STALE_READ | DUPLICATE_CONTENT | SUPERSEDES_NOT_FOUND | WOULD_CYCLE. Since 073 the patch''s metadata.trust is a declaration folded into the event (ob1_declared_trust), a new text takes the trust the append records (ob1_actor_stamp(jsonb, text)) and an unchanged one keeps the row''s. Since 099 (SMD-3045) every call whose envelope names supersedes — a JSON null, which clears it, included — takes the supersession advisory lock (ob1:supersession-review, held to the end of the transaction) before the fingerprint lock and the row, so an unlink waits for an accept as a re-point does. Since 148 (SMD-2298) the tags are recorded too when the envelope names their recipe and the row it would leave is not the row standing (none, marked stale, or at another fingerprint or recipe), so a re-tag that came out the same settles the row, with no event (not on a row whose metadata is SQL NULL, which takes no patch). Migration 009 / 013 / 018 / 021 / 032 / 033 / 046 / 060 / 061 (SMD-1731) / 073 (SMD-1724) / 088 (SMD-2744) / 099 (SMD-3045) / 148 (SMD-2298). Since 188 (SMD-3895) an event declaring acquisition is a declared event: an edit that changes nothing and declares it records an audit event with an empty diff.';
+  'Edit a thought by id. Recomputes content_fingerprint and replaces chunks — with their context — when content changes; an edit whose text normalises to what the row holds is never DUPLICATE_CONTENT, and reports duplicate_of when another row holds that text (a pair from before migration 003), or fingerprint_held_by when a row holds the key under other text, leaving this row''s fingerprint NULL. Every edit with content takes the fingerprint advisory lock (READ COMMITTED) — the one every capture through upsert_thought takes since 033 — and then locks the row FOR NO KEY UPDATE (032); both locks are held until the caller''s transaction ends, refusals included. Checks if_unchanged_since against the locked row before the write — since 060 the one check, the row it read being the row it writes. Since 060 the edit is an event first: the after-image is computed in the body (050''s stamp arms, 046''s diff rule), appended (ob1_append_thought_event) and projected (ob1_project_thought_event); a same-text edit carrying a vector is a refresh with no event and no updated_at (ob1_refresh_thought_vector); an edit that changes nothing writes nothing. p_embedding_model (021) is written beside the vector — the label follows the vector: untouched without content, NULL with content and no vector. p_provenance (032) is the envelope {"supersedes": uuid|null, "derived_from": [uuid…]|null}: an absent key leaves the column, a JSON null clears it, a value sets it — derived_from validated by validate_derived_from, supersedes an existing thought that closes no loop, the write serialised with review_supersession_proposal''s. p_event (046) is the write event {"stance", "cites", "valid_from", "valid_until", "trust", "actor_kind", "acquisition"}: validated by validate_write_event (a bad shape is refused) and carried by the append, which stamps stance, cites and the window on the row and checks trust and actor_kind against the key rather than copying them. p_lineage (061) is the lineage envelope {"chunks": recipe, "metadata": recipe}: with content, the windows written are recorded in `derivations` (artifact_kind chunks) under the caller''s recipe, or the label alone when none is declared — no windows, no row; the tags are recorded (artifact_kind metadata) when the envelope names their recipe and the event moved the metadata. Returns {ok:true, id, updated_at, stamp, same_text, metadata_merged} — updated_at the row''s stamp after the call, unmoved by a refresh or a no-op; since 088 (SMD-2744) stamp the row''s actor_kind, actor_name and trust after the call, same_text whether the text counts as the one it held (003''s fingerprint), and, when a patch was given, metadata_merged whether it moved anything the server does not set or had its trust (a word) taken by a change of text — never null; on a row whose metadata is SQL NULL, which merges no patch, patch_dropped when the patch named a key the server does not set — or {ok:false, error} for NOT_FOUND | STALE_READ | DUPLICATE_CONTENT | SUPERSEDES_NOT_FOUND | WOULD_CYCLE. Since 073 the patch''s metadata.trust is a declaration folded into the event (ob1_declared_trust), a new text takes the trust the append records (ob1_actor_stamp(jsonb, text)) and an unchanged one keeps the row''s. Since 099 (SMD-3045) every call whose envelope names supersedes — a JSON null, which clears it, included — takes the supersession advisory lock (ob1:supersession-review, held to the end of the transaction) before the fingerprint lock and the row, so an unlink waits for an accept as a re-point does. Since 148 (SMD-2298) the tags are recorded too when the envelope names their recipe and the row it would leave is not the row standing (none, marked stale, or at another fingerprint or recipe), so a re-tag that came out the same settles the row, with no event (not on a row whose metadata is SQL NULL, which takes no patch). Since 187 (SMD-2011) p_event''s valid_from and valid_until are the row''s window as well as the event''s: an absent key leaves, a JSON null clears, a value states (valid_from; stated_until, with valid_until set at once by ob1_window_close); an end stated before the start the row states is WINDOW_ORDER, nothing written; an edit naming either is answered window: {from, from_stated, until, stated_until, closed_by, end_moved, end_dropped}. Migration 009 / 013 / 018 / 021 / 032 / 033 / 046 / 060 / 061 (SMD-1731) / 073 (SMD-1724) / 088 (SMD-2744) / 099 (SMD-3045) / 148 (SMD-2298) / 187 (SMD-2011). Since 188 (SMD-3895) an event declaring acquisition is a declared event: an edit that changes nothing and declares it records an audit event with an empty diff.';
 
 -- ---------------------------------------------------------------------------
--- 8. thoughts_write_audit — 179's, carried whole: an UPDATE with an empty
+-- 8. thoughts_write_audit — 187's, carried whole: an UPDATE with an empty
 --    diff declaring acquisition goes on to the append, whose late gate
 --    (section 4) records it.
 -- ---------------------------------------------------------------------------
@@ -1338,12 +1425,20 @@ BEGIN
     IF NEW.valid_until IS NOT NULL THEN
       v_diff := v_diff || jsonb_build_object('valid_until', NEW.valid_until);
     END IF;
+    -- ob1:stated-end-in-the-diff — a CONTRACT SENTINEL, not prose (the 014
+    -- convention); test-schema [169] reads it.
+    IF NEW.stated_until IS NOT NULL THEN
+      v_diff := v_diff || jsonb_build_object('stated_until', NEW.stated_until);
+    END IF;
   ELSIF TG_OP = 'UPDATE' THEN
     IF NEW.valid_from IS DISTINCT FROM OLD.valid_from THEN
       v_diff := v_diff || jsonb_build_object('valid_from', jsonb_build_object('before', OLD.valid_from, 'after', NEW.valid_from));
     END IF;
     IF NEW.valid_until IS DISTINCT FROM OLD.valid_until THEN
       v_diff := v_diff || jsonb_build_object('valid_until', jsonb_build_object('before', OLD.valid_until, 'after', NEW.valid_until));
+    END IF;
+    IF NEW.stated_until IS DISTINCT FROM OLD.stated_until THEN
+      v_diff := v_diff || jsonb_build_object('stated_until', jsonb_build_object('before', OLD.stated_until, 'after', NEW.stated_until));
     END IF;
   END IF;
 
@@ -1461,7 +1556,8 @@ BEGIN
          OR (e.diff->>'supersedes')::uuid IS DISTINCT FROM NEW.supersedes
          -- 179: the window the capture set, or none.
          OR (e.diff->>'valid_from')::timestamptz IS DISTINCT FROM NEW.valid_from
-         OR (e.diff->>'valid_until')::timestamptz IS DISTINCT FROM NEW.valid_until THEN
+         OR (e.diff->>'valid_until')::timestamptz IS DISTINCT FROM NEW.valid_until
+         OR (e.diff->>'stated_until')::timestamptz IS DISTINCT FROM NEW.stated_until THEN
         RAISE EXCEPTION USING ERRCODE = 'OB002',
           MESSAGE = 'thoughts_write_audit: the projected row diverges from its capture event',
           DETAIL  = jsonb_build_object('event', e.diff - 'content', 'row', v_diff - 'content')::text;
@@ -1499,7 +1595,8 @@ BEGIN
          OR (e.diff ? 'content_fingerprint' AND (e.diff->'content_fingerprint'->>'after') IS DISTINCT FROM NEW.content_fingerprint)
          -- 179: the window's afters.
          OR (e.diff ? 'valid_from' AND (e.diff->'valid_from'->>'after')::timestamptz IS DISTINCT FROM NEW.valid_from)
-         OR (e.diff ? 'valid_until' AND (e.diff->'valid_until'->>'after')::timestamptz IS DISTINCT FROM NEW.valid_until) THEN
+         OR (e.diff ? 'valid_until' AND (e.diff->'valid_until'->>'after')::timestamptz IS DISTINCT FROM NEW.valid_until)
+         OR (e.diff ? 'stated_until' AND (e.diff->'stated_until'->>'after')::timestamptz IS DISTINCT FROM NEW.stated_until) THEN
         RAISE EXCEPTION USING ERRCODE = 'OB002',
           MESSAGE = 'thoughts_write_audit: the projected row diverges from its update event',
           DETAIL  = jsonb_build_object('event', e.diff - 'embedding_present', 'row', v_diff)::text;
@@ -1548,4 +1645,4 @@ END;
 $$;
 
 COMMENT ON FUNCTION thoughts_write_audit() IS
-  'AFTER INSERT OR UPDATE OR DELETE on thoughts (thoughts_audit, 008). Since 060 two arms: under ob1.projecting = <event id> it is the CHECK — recomputes the diff from the row through ob1_thought_diff and raises SQLSTATE OB002 unless the row is the event''s AFTER image and moved only columns the event names (the vector''s presence held on a live write, not a replay; a row other than the event''s accepted as a bump or as a tombstone''s nulled successor pointer, which it appends live and skips on a replay); under ob1.projecting = ''vector'' it holds that only the vector moved. Without a setting — a raw write — it appends as 046/055 did: derives the event from OLD and NEW, holds 008''s no-op guard, reads and clears the ob1.event handoff once, and appends through ob1_append_thought_event. Since 179 the diff it derives carries the valid window (a capture''s valid_from / valid_until when set, an update''s {before, after} when moved), and the check holds a projection to it (SMD-2011). Migration 008 / 025 / 046 / 055 / 060 (SMD-2116) / 179 (SMD-2011). Since 188 (SMD-3895) an event declaring acquisition is a declared event: an UPDATE with an empty diff that declares it goes on to the append.';
+  'AFTER INSERT OR UPDATE OR DELETE on thoughts (thoughts_audit, 008). Since 060 two arms: under ob1.projecting = <event id> it is the CHECK — recomputes the diff from the row through ob1_thought_diff and raises SQLSTATE OB002 unless the row is the event''s AFTER image and moved only columns the event names (the vector''s presence held on a live write, not a replay; a row other than the event''s accepted as a bump or as a tombstone''s nulled successor pointer, which it appends live and skips on a replay); under ob1.projecting = ''vector'' it holds that only the vector moved. Without a setting — a raw write — it appends as 046/055 did: derives the event from OLD and NEW, holds 008''s no-op guard, reads and clears the ob1.event handoff once, and appends through ob1_append_thought_event. Since 179 the diff it derives carries the valid window (a capture''s valid_from / valid_until when set, an update''s {before, after} when moved), and the check holds a projection to it (SMD-2011); since 187 stated_until too. Migration 008 / 025 / 046 / 055 / 060 (SMD-2116) / 179, 187 (SMD-2011). Since 188 (SMD-3895) an event declaring acquisition is a declared event: an UPDATE with an empty diff that declares it goes on to the append.';

@@ -343,13 +343,16 @@ function _refusals(d: LastDefiner, r: Restored, file: string): void {
  * rest of the record's file, then 182. 185 is 176's approve_ticket and
  * ob1_approval_read with the agent decider's rule (SMD-5605), and carries
  * 176: a restore of either re-runs 176 (and, through it, 174), whose class
- * and helpers 185's bodies call, then 185.
- * 188 is 080's upsert_thought, 148's update_thought and 179's audit trigger
- * with acquisition a declared event (SMD-3895), and carries all three: 148
- * drops update_thought's earlier forms, which 188 requires gone, and 080 and
- * 179 hold the rest of their files.
+ * and helpers 185's bodies call, then 185. 187 is the write functions, the
+ * projector, the audit trigger, the queue's trigger and the window's reads
+ * with a stated window (SMD-2011), and carries 080 (which holds
+ * upsert_thought's 4-argument form), 148, 179 (the window's columns, queue and
+ * pass) and 183: a restore of any re-runs those, then 187. 188 is 187's
+ * write functions and audit trigger with acquisition a declared event
+ * (SMD-3895), and carries 187: a restore of any re-runs 187 (and, through it,
+ * what 187 carries), then 188.
  */
-const CARRIES: Record<string, string[]> = { "148": ["073"], "120": ["102", "111"], "134": ["120"], "137": ["129"], "139": ["055"], "141": ["061"], "151": ["067", "111", "154"], "152": ["115", "140"], "153": ["130"], "155": ["153"], "156": ["137"], "157": ["156"], "161": ["158"], "162": ["052", "095", "139", "141"], "167": ["152"], "169": ["134"], "176": ["174"], "181": ["144", "173"], "182": ["173"], "185": ["176"], "188": ["080", "148", "179"] };
+const CARRIES: Record<string, string[]> = { "148": ["073"], "120": ["102", "111"], "134": ["120"], "137": ["129"], "139": ["055"], "141": ["061"], "151": ["067", "111", "154"], "152": ["115", "140"], "153": ["130"], "155": ["153"], "156": ["137"], "157": ["156"], "161": ["158"], "162": ["052", "095", "139", "141"], "167": ["152"], "169": ["134"], "176": ["174"], "181": ["144", "173"], "182": ["173"], "185": ["176"], "187": ["080", "148", "179", "183"], "188": ["187"] };
 /** The text of the file that last defines `fn`: [20] reads its `requires:` header, as migrate.ts does. */
 export function lastDefinerText(fn: string): string {
   return readFileSync(join(MIGRATIONS, lastDefinerFile(fn)), "utf8");

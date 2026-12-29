@@ -7,7 +7,7 @@
  * model servers. These rules do, read from the workflow's JSON and what its
  * manifest declares (WorkflowFacts), with nothing run. Check 31
  * (scripts/check-consistency.ts) reads every workflow file against them, and
- * provisioning is to read them before it loads one (SMD-5502's second PR).
+ * provisioning (provision.ts) reads an enabled plugin's before it loads one.
  * One module, so the two read the same rules, in the same words.
  *
  * The eleven rules are the record's, by its numbers:
@@ -56,8 +56,9 @@
  * origin (rule 10). By default the node follows the redirect itself, to
  * another host of the stack too. Where the credential is pinned to its host
  * in n8n, n8n refuses a redirect to another host outright (both run on
- * 2.40.6); the rules cannot see that pin, and provisioning is to make it
- * (SMD-5502's second PR). A compromised n8n holds every credential whatever
+ * 2.40.6); the rules cannot see that pin, and provisioning makes it for a
+ * plugin's `run` credential and refuses an outside one that has none. A
+ * compromised n8n holds every credential whatever
  * a workflow says ("What n8n can do").
  *
  * Pure: no file, no network, no environment.
@@ -75,8 +76,10 @@ export const BRAIN_ORIGIN = `http://${BRAIN_HOST}:8001`;
 export const RUN_INPUT_PATH = "/v1/run-input";
 /** The one field of the trigger's body a workflow reads, and the fetch's one body field. */
 export const HANDLE_FIELD = "handle";
-/** The trigger key's credential, as a workflow file names it: the `id` of the node's credential entry (its `name` is free). Provisioning is to put n8n's own id in its place. */
+/** The trigger key's credential, as a workflow file names it: the `id` of the node's credential entry (its `name` is free). Provisioning puts n8n's own id in its place. */
 export const TRIGGER_CREDENTIAL_ID = "ob1trigger";
+/** The header the trigger key travels in: what provisioning writes into that credential, and what the coordinator's dispatch is to send (SMD-5504). The rules do not read it: it is in n8n's credential, not in a workflow's file. */
+export const TRIGGER_HEADER = "x-ob1-trigger";
 /** A plugin's `run` key's credential, as a workflow file names it (its `id`): this, then the plugin's name. */
 export const RUN_CREDENTIAL_PREFIX = "ob1run:";
 export const runCredentialId = (plugin: string) => `${RUN_CREDENTIAL_PREFIX}${plugin}`;
@@ -210,8 +213,9 @@ function expressions(v: unknown): string[] {
  * Why a host is no outside host a credential may be pinned to, or undefined.
  * One name with a dot in it, ending in letters: a name without a dot is a
  * service of the stack (`ollama`, `jev`, `orchestration-runner`, the
- * coordinator, n8n itself, and `api`, which takes the `run` key alone), so no
- * list of them can go stale. No address in any spelling (a last label that
+ * coordinator, n8n itself, and `api`, the REST core, which a plugin reaches
+ * with its `run` key alone, at the run listener), so no list of them can go
+ * stale. No address in any spelling (a last label that
  * is not letters is one), no name of this machine or its networks (the model
  * servers' host alias ends `.internal`, and podman names a container
  * `<name>.dns.podman`), no list and no wildcard. A name a container network
@@ -223,7 +227,7 @@ function expressions(v: unknown): string[] {
 export function outsideHostProblem(host: unknown): string | undefined {
   if (typeof host !== "string" || !host.trim()) return "is pinned to no host: n8n would send it wherever a node points";
   const h = host.trim().toLowerCase();
-  if (!/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/.test(h)) return `is pinned to ${show(host)}, which is not one outside host's name: a name with no dot is a service of the stack (\`ollama\`, \`jev\`, \`orchestration-runner\`, the coordinator, n8n; \`api\` takes the \`run\` key alone), and a list, a wildcard, a port or a path pins nothing to one host`;
+  if (!/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/.test(h)) return `is pinned to ${show(host)}, which is not one outside host's name: a name with no dot is a service of the stack (\`ollama\`, \`jev\`, \`orchestration-runner\`, the coordinator, n8n; \`api\` is the REST core, which a plugin reaches with its \`run\` key alone, at the run listener), and a list, a wildcard, a port or a path pins nothing to one host`;
   const last = h.slice(h.lastIndexOf(".") + 1);
   if (!/^([a-z]{2,}|xn--[a-z0-9-]+)$/.test(last)) return `is pinned to ${show(host)}, whose last part is not a name's: an address, in any spelling, could be a host of the stack or the machine`;
   if (/^(localhost|local|internal|lan|home|localdomain|podman|docker|arpa)$/.test(last)) return `is pinned to ${show(host)}, a name of this machine or its networks (the model servers' host alias ends \`.internal\`, a container's own name \`.dns.podman\`), not an outside service`;
@@ -627,7 +631,7 @@ export function triggerPath(workflow: unknown): string | undefined {
  * replaces a workflow by its name, so the second would take the first's
  * place. Each problem names the later file and the one that came first. The
  * set is every workflow file of the tree for check 31; for provisioning it
- * is to be every one it loads.
+ * is every one it loads.
  */
 export function workflowSetProblems(files: readonly { file: string; workflow: unknown }[]): (WorkflowProblem & { file: string })[] {
   const out: (WorkflowProblem & { file: string })[] = [];
@@ -668,7 +672,8 @@ export const LISTED: Readonly<Record<string, readonly string[]>> = {
 //
 // One workflow that keeps every rule, and a list of changes to it, each of
 // which breaks the rules it names and no other. Check 31's self-check runs
-// them, and provisioning's is to: a report these cases need, once it stops
+// them, and provisioning's runs those it can state through a plugin's
+// files and its credentials' pins: a report these cases need, once it stops
 // being made, fails there and not in a review.
 
 /** The facts the planted cases are read under: the example plugin, a declaration that is not idempotent with a 30 s deadline, and one outside credential. */
@@ -682,9 +687,8 @@ const ANSWER = "Answer";
 /**
  * A workflow that keeps every rule: the trigger, the fetch, a call to an
  * outside service, a brain call and the answer. With `vendor` null it makes
- * no outside call, and so keeps the rules under `leastFacts` too. What the
- * fetch answers with is the REST core's to say (SMD-5501): the field read
- * for `x-brain-run` here stands in for it.
+ * no outside call, and so keeps the rules under `leastFacts` too. The field
+ * read for `x-brain-run` is the one the fetch answers with, `run` (SMD-5501).
  */
 export function keepsEveryRule(plugin = PLANTED_FACTS.plugin, vendor: { id: string; host: string } | null = PLANTED_FACTS.credentials[0]): any {
   const run = () => ({ [KEY_CREDENTIAL_TYPE]: { id: runCredentialId(plugin), name: `OB1 run — ${plugin}` } });

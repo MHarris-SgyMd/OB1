@@ -20,6 +20,7 @@
  *   ../db/with-postgres.sh bun test-rest-sql.ts
  */
 
+import { readFileSync } from "node:fs";
 import { SQL } from "bun";
 import { childPort, createAssert, guarded, requireDatabaseUrl } from "../db/test-support.ts";
 import { axisFor, bootBrain, replyOf, stubFetch } from "./test-support.ts";
@@ -8979,7 +8980,7 @@ console.log("\n[46] The versions a capture read (SMD-5645 PR 1): capture_thought
 
 console.log("\n[47] The valid window through both doors (SMD-2011 PR 2a, migration 183): a thought two newer thoughts supersede reads an open window until sleep's pass runs, then its window closed at the earlier one's start, closed by that one, where `supersededBy` names the newer; list_thoughts', search_thoughts', search_thoughts_keyword's and fetch's results and the validity read carry the same window; MCP's text says it on an `⚠ Expired` line and fetch's title marks it; an open window says nothing");
 {
-  type Win = { from: string | null; until: string | null; closedBy: string | null };
+  type Win = { from: string | null; until: string | null; closedBy: string | null; fromStated?: boolean; untilStated?: boolean };
   const ins = async (content: string, created: string, supersedes: string | null = null) =>
     String((await sql`INSERT INTO thoughts (content, metadata, created_at, supersedes) VALUES (${content}, '{"c47": true}'::jsonb, ${created}::timestamptz, ${supersedes}::uuid) RETURNING id`)[0].id);
   const drain = async () => { for (let i = 0; i < 20 && Number((await sql`SELECT (ob1_close_windows(10000)->>'queued')::int AS q`)[0].q) > 0; i++); };
@@ -8992,10 +8993,10 @@ console.log("\n[47] The valid window through both doors (SMD-2011 PR 2a, migrati
     const lagging = (await winOf()).get(a);
     await drain();
     const listed = await winOf();
-    const CLOSED: Win = { from: "2026-01-01T00:00:00.000Z", until: "2026-02-01T00:00:00.000Z", closedBy: b };
+    const CLOSED: Win = { from: "2026-01-01T00:00:00.000Z", until: "2026-02-01T00:00:00.000Z", closedBy: b, fromStated: false, untilStated: false };
     const same = (w: unknown, x: unknown) => JSON.stringify(w) === JSON.stringify(x);
     assert(lagging?.window?.until === null && lagging.supersededBy === c && same(listed.get(a)?.window, CLOSED) && listed.get(a)?.supersededBy === c
-        && same(listed.get(b)?.window, { from: "2026-02-01T00:00:00.000Z", until: null, closedBy: null }) && listed.get(c)?.window?.until === null,
+        && same(listed.get(b)?.window, { from: "2026-02-01T00:00:00.000Z", until: null, closedBy: null, fromStated: false, untilStated: false }) && listed.get(c)?.window?.until === null,
       `list_thoughts: an open window until the pass runs, then closed at the earlier superseder's start by that one, where supersededBy names the newer; the superseders open (${JSON.stringify([lagging?.window, listed.get(a)?.window, listed.get(a)?.supersededBy === c])})`);
 
     // The other reads carry the same window, and the validity read beside its state.
@@ -9493,7 +9494,145 @@ console.log("\n[50] valid_now and valid_at through both doors (SMD-2011 PR 2b): 
   }
 }
 
-console.log("\n[51] How a thought's content was obtained, through both doors (SMD-3895 PR 1, migration 188): `acquisition` (observed, reported, copied, inferred or unknown) lands on the write's audit event beside the stance; a word outside the five refused REFUSED_INPUT; acquisition inferred held to the grounding rule as stance inferred is (UNGROUNDED, DERIVED_FROM_MISSING; cites, derived_from or the override let it through); a capture-only key may send every word but inferred (403 REFUSED_GROUNDING_SCOPE, argument acquisition); the reply's grounding says it; an edit records it beside a change, a stance, a support record or nothing else, a no-op change included; a reader's re-capture records it, a capture-only key's nothing");
+console.log("\n[51] A stated valid window through both doors (SMD-2011 PR 3, migration 187): a capture stating each end, in every form a time takes, the row's from the write; text already held keeping its own, said to a reader and not to a capture-only key; an edit stating, leaving and clearing each end, alone too; an end past a superseder and a start past the end, each said; each refusal before anything is written; the labels, valid_at, valid_now, eligible and the validity read over what was stated");
+{
+  type Win = { from: string | null; until: string | null; closedBy: string | null; fromStated?: boolean; untilStated?: boolean; statedUntil?: string | null; endMoved?: boolean };
+  type Hit = { id: string; window?: Win | null; notValidAt?: boolean };
+  const T = (d: string) => `${d}T00:00:00.000Z`;
+  const made: string[] = [];
+  const cap = async (content: string, args: Record<string, unknown>, key: string = KEYS.writer) => {
+    const r = await rest("POST", "/v1/thoughts", { content, metadata: { c51: true }, ...args }, key);
+    if (typeof r.body.id === "string" && !made.includes(r.body.id)) made.push(r.body.id);
+    return r;
+  };
+  const edit = (id: string, args: Record<string, unknown>, key: string = KEYS.writer) => rest("PATCH", `/v1/thoughts/${id}`, args, key);
+  const row = async (id: string) => (await sql`SELECT valid_from, valid_until, stated_until FROM thoughts WHERE id = ${id}::uuid`)[0] as Record<string, Date | null>;
+  const iso = (d: Date | null | undefined) => (d ? new Date(d).toISOString() : null);
+  const win = (r: { body: Record<string, unknown> }) => r.body.window as Win | null | undefined;
+  const list = async (q = "") => ((await rest("GET", `/v1/thoughts?has_metadata=c51&limit=50${q}`, undefined, KEYS.reader)).body.thoughts ?? []) as Hit[];
+  const drain = async () => { for (let i = 0; i < 20 && Number((await sql`SELECT (ob1_close_windows(10000)->>'queued')::int AS q`)[0].q) > 0; i++); };
+  try {
+    // A capture states both ends: the row's with the write, the reply says so, and the page labels which were stated.
+    const a = await cap("[51] stated window: Globex was the courier for the spring", { valid_from: "2026-03-01", valid_until: "2026-06-01T02:00:00+02:00" });
+    const aRow = await row(String(a.body.id)), aHit = (await list()).find((h) => h.id === a.body.id)?.window;
+    assert(a.status < 300 && JSON.stringify(a.body.window) === JSON.stringify({ written: true, from: T("2026-03-01"), until: T("2026-06-01") }) && iso(aRow.valid_from) === T("2026-03-01") && iso(aRow.valid_until) === T("2026-06-01") && iso(aRow.stated_until) === T("2026-06-01")
+        && aHit?.fromStated === true && aHit.untilStated === true && aHit.closedBy === null && aHit.until === T("2026-06-01"),
+      `a capture's stated ends are the row's with the write, and the page says both were stated (${a.status} ${JSON.stringify(a.body.window)} ${JSON.stringify(aHit)})`);
+    // A local time and its region: Postgres reads the clock there, summer time and all.
+    const london = await cap("[51] stated window: the London desk opened", { valid_from: "2026-07-01T10:00 Europe/London" }), winter = await cap("[51] stated window: the London desk moved", { valid_from: "2026-01-15 10:00 Europe/London" });
+    assert(iso((await row(String(london.body.id))).valid_from) === "2026-07-01T09:00:00.000Z" && iso((await row(String(winter.body.id))).valid_from) === "2026-01-15T10:00:00.000Z",
+      "a local time with its region is read in that region, an hour ahead in July and not in January");
+    // Review pass 1: the hour a clock change skips, and the one it repeats, are read, and the reply says as what.
+    const gap = await cap("[51] stated window: the skipped hour", { valid_from: "2026-03-08T02:30 America/New_York" }), twice = await cap("[51] stated window: the repeated hour", { valid_from: "2026-11-01T01:30 America/New_York" });
+    assert(win(gap)?.from === "2026-03-08T07:30:00.000Z" && win(twice)?.from === "2026-11-01T06:30:00.000Z" && iso((await row(String(gap.body.id))).valid_from) === win(gap)?.from, `a region's skipped or repeated hour is read, the reply giving the instant (${JSON.stringify([win(gap), win(twice)])})`);
+    // …and two ends finer than a millisecond are compared at one precision, whichever form each takes.
+    const fine = await cap("[51] stated window: finer than a millisecond", { valid_from: "2026-05-01T10:00:00.000500 Europe/London", valid_until: "2026-05-01T09:00:00.000900Z" });
+    assert(fine.status < 300 && win(fine)?.from === "2026-05-01T09:00:00.000Z" && win(fine)?.until === "2026-05-01T09:00:00.000Z", `both ends are kept to the millisecond (${fine.status} ${JSON.stringify(win(fine))})`);
+    const none = await cap("[51] stated window: nothing stated", {});
+    assert(none.body.window === undefined && (await row(String(none.body.id))).valid_from === null, "a capture that states none has none, and its reply no window");
+
+    // The text again: a reader is told its window was not recorded; a capture-only key is told nothing of the row.
+    const again = await cap("[51] stated window: Globex was the courier for the spring", { valid_until: "2026-09-01" });
+    const blind = await cap("[51] stated window: Globex was the courier for the spring", { valid_until: "2026-10-01" }, KEYS.hook);
+    const blindNew = await cap("[51] stated window: a capture-only key's own", { valid_until: "2026-10-01" }, KEYS.hook);
+    assert(again.body.existed === true && JSON.stringify(again.body.window) === JSON.stringify({ written: false, from: null, until: T("2026-09-01") }) && iso((await row(String(a.body.id))).valid_until) === T("2026-06-01")
+        && JSON.stringify(blind.body.window) === JSON.stringify(blindNew.body.window) && win(blind) !== undefined && (blind.body.window as { written: unknown }).written === null && blind.body.existed === undefined
+        && iso((await row(String(blindNew.body.id))).valid_until) === T("2026-10-01"),
+      `text already held keeps its window, said to a reader; a capture-only key's reply is the same whether the text was held or new, and its new thought has the end it stated (${JSON.stringify(again.body.window)} ${JSON.stringify(blind.body.window)} ${JSON.stringify(blindNew.body.window)})`);
+
+    // An edit: each end alone, left, cleared; an end alone is something to update.
+    const v = String((await cap("[51] stated window: Initech hosts the site", {})).body.id);
+    const e1 = await edit(v, { valid_until: "2099-01-01" });
+    assert(e1.status === 200 && win(e1)?.until === T("2099-01-01") && win(e1)?.untilStated === true && win(e1)?.fromStated === false && win(e1)?.closedBy === null && win(e1)?.endMoved === false, `an end alone is an edit, and the reply is the window as it now stands (${e1.status} ${JSON.stringify(win(e1))})`);
+    const e2 = await edit(v, { metadata_patch: { seen: true } }), e2Row = await row(v);
+    assert(e2.status === 200 && !("window" in e2.body) && iso(e2Row.valid_until) === T("2099-01-01"), "an edit naming neither end leaves it, and its reply carries no window");
+    const e3 = await edit(v, { valid_from: "2026-01-01", valid_until: null });
+    assert(e3.status === 200 && win(e3)?.until === null && win(e3)?.from === T("2026-01-01") && win(e3)?.fromStated === true && (await row(v)).stated_until === null, `null clears an end while the other is stated (${JSON.stringify(win(e3))})`);
+
+    // Refused before anything is written: each form, the order, and an end before the start the thought states.
+    const events = async () => Number((await sql`SELECT count(*)::int AS n FROM thought_audit WHERE thought_id = ${v}::uuid`)[0].n), before = await events();
+    const forms = await Promise.all(["2026-03-01T10:00", "2026-03-01 10:00 EST", "2026-03-01 10:00 UTC", "2026-03-01 10:00 Mars/Olympus", "2026-02-30", "2026-03-01 25:00 Europe/London", "now", "infinity", "2026-03-01 Europe/London"].map((t) => edit(v, { valid_until: t })));
+    const order = await edit(v, { valid_from: "2026-05-01", valid_until: "2026-04-01" }), regionOrder = await edit(v, { valid_from: "2026-05-01T10:00 Europe/London", valid_until: "2026-04-01" }), standing = await edit(v, { valid_until: "2025-12-01" });
+    const capOrder = await cap("[51] stated window: refused", { valid_from: "2026-05-01", valid_until: "2026-04-01" });
+    assert(forms.every((r) => r.status === 400 && r.body.code === "REFUSED_INPUT") && [order, regionOrder, standing, capOrder].every((r) => r.status === 422 && r.body.code === "REFUSED_WINDOW_ORDER")
+        && standing.body.standing === true && standing.body.validFrom === T("2026-01-01") && !("standing" in order.body) && (await events()) === before
+        && Number((await sql`SELECT count(*)::int AS n FROM thoughts WHERE content = '[51] stated window: refused'`)[0].n) === 0,
+      `a clock with no zone, an abbreviation, a region no one knows, no such day or hour, and words are refused 400; ends out of order 422, a region's clock among them, the thought's own start named; nothing written (${forms.map((r) => r.status).join()} ${JSON.stringify(standing.body)})`);
+
+    // A superseder and a stated end: the earlier closes it. The start moved past the end moves the end, and says so.
+    await edit(v, { valid_until: "2026-03-01" });
+    const w = String((await cap("[51] stated window: Umbrella hosts the site", { valid_from: "2026-02-01", supersedes: v })).body.id);
+    await drain();
+    const e5 = await edit(v, { valid_until: "2026-04-01" });
+    assert(win(e5)?.until === T("2026-02-01") && win(e5)?.closedBy === w && win(e5)?.untilStated === false && win(e5)?.statedUntil === T("2026-04-01"), `an end stated past a superseder closes at the superseder, naming it, the stated end kept (${JSON.stringify(win(e5))})`);
+    const e6 = await edit(v, { valid_from: "2026-02-10" });
+    assert(win(e6)?.endMoved === true && win(e6)?.until === T("2026-02-10") && win(e6)?.closedBy === w, `a start stated past the end moves the end to it, saying so and what closed it (${JSON.stringify(win(e6))})`);
+
+    // The reads over a fact that ended before the brain learned it: no start to give, held before its end and not since.
+    const old = String((await cap("[51] stated window: Hooli was the bank", { valid_until: "2020-01-01" })).body.id);
+    const at = async (t: string) => (await list(`&valid_at=${t}`)).find((h) => h.id === old)?.notValidAt;
+    const oldHit = (await list()).find((h) => h.id === old)?.window, nowIds = (await list("&valid_now=true")).map((h) => h.id);
+    const validity = (await rest("GET", `/v1/validity?ids=${old}`, undefined, KEYS.reader)).body.thoughts as { validity: { state: string; window: Win } }[] | undefined;
+    const eligible = (await rest("POST", "/v1/search", { query: "\"[51] stated window: Hooli was the bank\"", eligible: true, limit: 5 }, KEYS.reader)).body.hits as Hit[];
+    assert(oldHit?.from === null && oldHit.fromStated === false && oldHit.untilStated === true && await at("2019-06-01") === false && await at("2021-06-01") === true && !nowIds.includes(old)
+        && JSON.stringify(validity?.[0]?.validity.window) === JSON.stringify(oldHit) && validity?.[0]?.validity.state === "unchallenged" && eligible.some((h) => h.id === old),
+      `a fact that ended before its capture: its start unknown, held in 2019 and not in 2021, hidden by valid_now, its validity state and eligibility unmoved, the validity read saying what the page says (${JSON.stringify(oldHit)} / ${JSON.stringify(validity?.[0]?.validity)} ${eligible.length})`);
+
+    // A server on a brain before 187 (the column away, 183's own read of the window back): the labels stand, saying
+    // nothing of what was stated.
+    /** The function whose definition begins `head`, as migration `f` makes it. */
+    const bodyIn = (f: string, head: string) => { const t = readFileSync(new URL(`../db/migrations/${f}`, import.meta.url), "utf8"), i = t.indexOf(head); return t.slice(i, t.indexOf("\n$$;\n", i) + 5).replaceAll("{{EMBEDDING_DIM}}", String(EMBEDDING_DIM)); };
+    const windowsOfIn = (f: string) => bodyIn(f, "CREATE OR REPLACE FUNCTION ob1_windows_of(");
+    const captureIn = (f: string) => bodyIn(f, "CREATE OR REPLACE FUNCTION upsert_thought(\n  p_content   text,\n  p_payload   jsonb,\n  p_embedding vector({{EMBEDDING_DIM}})\n)");
+    // …and its capture, which keeps no window, says so to any key, a capture-only one too (review pass 3).
+    let told: unknown[] = [];
+    await sql.unsafe(captureIn("080_recapture_keep.sql"));
+    try {
+      told = [(await cap("[51] stated window: on an older brain, a reader's", { valid_until: "2026-10-01" })).body.window, (await cap("[51] stated window: on an older brain, a hook's", { valid_until: "2026-10-01" }, KEYS.hook)).body.window];
+    // Put back by its last definer, 188, which carries 187's body with acquisition (SMD-3895): 187's file put back a
+    // capture that records no acquisition a re-capture declares alone, under the sections after this one.
+    } finally { await sql.unsafe(captureIn("188_acquisition.sql")); }
+    assert(told.every((x) => JSON.stringify(x) === '{"written":null,"why":"before_187"}'), `a capture on a brain before 187 says no window was recorded, to a key that cannot read too (${JSON.stringify(told)})`);
+    let before187: Win | null | undefined;
+    await sql.unsafe(windowsOfIn("183_window_reads.sql")); await sql.unsafe("ALTER TABLE thoughts RENAME COLUMN stated_until TO stated_until_away");
+    try { before187 = (await list()).find((h) => h.id === a.body.id)?.window; } finally {
+      await sql.unsafe("ALTER TABLE thoughts RENAME COLUMN stated_until_away TO stated_until"); await sql.unsafe(windowsOfIn("187_stated_window.sql"));
+    }
+    assert(JSON.stringify(before187) === JSON.stringify({ from: T("2026-03-01"), until: T("2026-06-01"), closedBy: null }) && (await list()).find((h) => h.id === a.body.id)?.window?.untilStated === true,
+      `on a brain before 187 each window is labelled as before, with neither mark (${JSON.stringify(before187)})`);
+
+    // Review pass 2: a start still to come is said by the page and by fetch's title; a superseded thought running to its
+    // stated end is said by the validity read to await the pass.
+    const soon = String((await cap("[51] stated window: Soylent takes the canteen", { valid_from: "2099-01-01" })).body.id);
+    const lease = String((await cap("[51] stated window: the lease is Acme's", { valid_until: "2099-06-01" })).body.id);
+    await cap("[51] stated window: the lease is Hooli's", { valid_from: "2026-02-01", supersedes: lease });
+    const soonList = await mcp("list_thoughts", { has_metadata: "c51", limit: 50 }, KEYS.reader), soonFetch = await mcp("fetch", { id: soon }, KEYS.reader), leaseLag = await mcp("validity", { ids: [lease] }, KEYS.reader);
+    assert(soonList.text.includes("⚠ Valid from 2099-01-01T00:00:00.000Z, a start its writer stated, still to come") && soonFetch.text.includes("[valid from 2099-01-01T00:00:00.000Z]") && leaseLag.text.includes("the end its writer stated (where the newer thought began before it, sleep's next window pass closes it there)"),
+      `a start to come and a close to come are said in words (${soonFetch.text.slice(0, 120)} | ${leaseLag.text.split("\n").find((l) => l.includes("window:"))})`);
+
+    // Review pass 3: a start the brain cannot give is said as either of its causes, by the validity read before and
+    // after a superseder closes the window (an end before the capture), and of an undated thought.
+    const old2 = String((await cap("[51] stated window: Raviga was the lender", { valid_until: "2020-01-01" })).body.id);
+    const oldBy = String((await cap("[51] stated window: Pied Piper is the lender", { valid_from: "2019-02-01", supersedes: old2 })).body.id), said = async () => (await mcp("validity", { ids: [old2] }, KEYS.reader)).text.split("\n").find((l) => l.includes("window:")) ?? "";
+    const unknownBefore = await said(); await drain(); const unknownAfter = await said();
+    assert([unknownBefore, unknownAfter].every((l) => l.includes("valid from an unknown time (it ended before it was captured, or is undated)")) && unknownBefore.includes("until 2020-01-01") && unknownAfter.includes(`until 2019-02-01T00:00:00.000Z, closed by ${oldBy}`),
+      `an unknown start is said as one, whatever closed the window (${unknownBefore.trim()} | ${unknownAfter.trim()})`);
+
+    // Over MCP, in words.
+    const mCap = await mcp("capture_thought", { content: "[51] stated window: over MCP", metadata: { c51: true }, valid_from: "2026-01-01", valid_until: "2026-02-01" }, KEYS.writer);
+    const mId = String(mCap.sc.id); made.push(mId);
+    const mEdit = await mcp("update_thought", { id: mId, valid_from: "2026-03-01" }, KEYS.writer), mBad = await mcp("update_thought", { id: mId, valid_until: "2026-01-01" }, KEYS.writer), mList = await mcp("list_thoughts", { has_metadata: "c51", limit: 50 }, KEYS.reader);
+    assert(/Valid window recorded as stated \(from 2026-01-01T00:00:00\.000Z until 2026-02-01T00:00:00\.000Z\)\./.test(mCap.text) && /valid from 2026-03-01T00:00:00\.000Z until 2026-03-01T00:00:00\.000Z \(the end stated; the start stated is after the window's end, so the end moved to it; the stated end, 2026-02-01T00:00:00\.000Z, is kept\)/.test(mEdit.text)
+        && mBad.isError === true && mBad.sc.validFrom === T("2026-03-01") && mBad.sc.validUntil === T("2026-01-01") && /REFUSED_WINDOW_ORDER\): `valid_until` 2026-01-01T00:00:00\.000Z is before the start the thought states, 2026-03-01/.test(mBad.text) && /⚠ Expired 2020-01-01T00:00:00\.000Z — the end its writer stated/.test(mList.text)
+        && (mEdit.sc.window as Win | undefined)?.statedUntil === T("2026-02-01"),
+      `MCP: the capture's line, the edit's clause, the refusal and the label say it in words (${mCap.text.split("\n").at(-1)} | ${mEdit.text.split("\n")[0]} | ${mBad.text})`);
+  } finally {
+    for (const id of made.reverse()) await sql`DELETE FROM thoughts WHERE id = ${id}::uuid`;
+    await drain();
+  }
+}
+
+console.log("\n[52] How a thought's content was obtained, through both doors (SMD-3895 PR 1, migration 188): `acquisition` (observed, reported, copied, inferred or unknown) lands on the write's audit event beside the stance; a word outside the five refused REFUSED_INPUT; acquisition inferred held to the grounding rule as stance inferred is (UNGROUNDED, DERIVED_FROM_MISSING; cites, derived_from or the override let it through); a capture-only key may send every word but inferred (403 REFUSED_GROUNDING_SCOPE, argument acquisition); the reply's grounding says it; an edit records it beside a change, a stance, a support record or nothing else, a no-op change included; a reader's re-capture records it, a capture-only key's nothing");
 {
   const ins = async (content: string) => String((await sql`INSERT INTO thoughts (content, metadata) VALUES (${content}, '{}'::jsonb) RETURNING id`)[0].id);
   const lastEvent = async (id: unknown) => (typeof id === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)
@@ -9503,60 +9642,60 @@ console.log("\n[51] How a thought's content was obtained, through both doors (SM
   const made: string[] = [];
   const keep = (...ids: unknown[]) => { for (const id of ids) if (typeof id === "string") made.push(id); };
   try {
-    const a = await ins("[51] acquisition: a test run's output");
+    const a = await ins("[52] acquisition: a test run's output");
     made.push(a);
 
     // Each word lands on the event, through both doors, the reply saying it; a sixth is refused by the schema.
-    const observed = await rest("POST", "/v1/thoughts", { content: "[51] acquisition: the suite passed", acquisition: "observed" });
-    const copied = await mcp("capture_thought", { content: "[51] acquisition: a line copied from the log", acquisition: "copied", stance: "retrieved" });
-    const unknown = await rest("POST", "/v1/thoughts", { content: "[51] acquisition: a note from somewhere", acquisition: "unknown" });
-    const heard = await rest("POST", "/v1/thoughts", { content: "[51] acquisition: heard it", acquisition: "heard" });
+    const observed = await rest("POST", "/v1/thoughts", { content: "[52] acquisition: the suite passed", acquisition: "observed" });
+    const copied = await mcp("capture_thought", { content: "[52] acquisition: a line copied from the log", acquisition: "copied", stance: "retrieved" });
+    const unknown = await rest("POST", "/v1/thoughts", { content: "[52] acquisition: a note from somewhere", acquisition: "unknown" });
+    const heard = await rest("POST", "/v1/thoughts", { content: "[52] acquisition: heard it", acquisition: "heard" });
     keep(observed.body.id, copied.sc?.id, unknown.body.id);
     const [eo, ec, eu] = [await lastEvent(observed.body.id), await lastEvent(copied.sc?.id), await lastEvent(unknown.body.id)];
     assert(observed.status === 201 && same(observed.body.grounding, { stance: null, acquisition: "observed", restsOn: 0, ungrounded: false }) && eo?.acquisition === "observed" && eo.stance === null
         && !copied.isError && copied.text.includes("\nDeclared retrieved, acquisition copied.") && ec?.acquisition === "copied" && ec.stance === "retrieved"
         && unknown.status === 201 && eu?.acquisition === "unknown"
-        && heard.status === 400 && heard.body.code === "REFUSED_INPUT" && await count("[51] acquisition: heard it") === 0,
+        && heard.status === 400 && heard.body.code === "REFUSED_INPUT" && await count("[52] acquisition: heard it") === 0,
       `each word lands on the write's audit event beside the stance, the reply saying it; a word outside the five is refused REFUSED_INPUT, nothing written (${JSON.stringify(observed.body.grounding)} ${JSON.stringify(ec)} ${heard.status} ${copied.text.slice(0, 160)})`);
 
     // Inferred: held to the grounding rule as stance inferred is.
-    const bare = await rest("POST", "/v1/thoughts", { content: "[51] acquisition: the flake is the cache", acquisition: "inferred" });
-    const bareMcp = await mcp("capture_thought", { content: "[51] acquisition: the flake is the cache, over MCP", acquisition: "inferred", stance: "stated" });
-    const gone = await ins("[51] acquisition: a source deleted before the digest");
+    const bare = await rest("POST", "/v1/thoughts", { content: "[52] acquisition: the flake is the cache", acquisition: "inferred" });
+    const bareMcp = await mcp("capture_thought", { content: "[52] acquisition: the flake is the cache, over MCP", acquisition: "inferred", stance: "stated" });
+    const gone = await ins("[52] acquisition: a source deleted before the digest");
     await sql`DELETE FROM thoughts WHERE id = ${gone}::uuid`;
-    const derivedGone = await rest("POST", "/v1/thoughts", { content: "[51] acquisition: a digest of a ghost", acquisition: "inferred", derived_from: [a, gone] });
-    const cited = await rest("POST", "/v1/thoughts", { content: "[51] acquisition: inferred from the run", acquisition: "inferred", cites: [a] });
-    const over = await mcp("capture_thought", { content: "[51] acquisition: from a page outside the brain", acquisition: "inferred", allow_ungrounded: true });
+    const derivedGone = await rest("POST", "/v1/thoughts", { content: "[52] acquisition: a digest of a ghost", acquisition: "inferred", derived_from: [a, gone] });
+    const cited = await rest("POST", "/v1/thoughts", { content: "[52] acquisition: inferred from the run", acquisition: "inferred", cites: [a] });
+    const over = await mcp("capture_thought", { content: "[52] acquisition: from a page outside the brain", acquisition: "inferred", allow_ungrounded: true });
     keep(cited.body.id, over.sc?.id);
     const [eci, eov] = [await lastEvent(cited.body.id), await lastEvent(over.sc?.id)];
     assert(bare.status === 422 && bare.body.code === "UNGROUNDED"
         && bareMcp.isError && bareMcp.sc.code === "UNGROUNDED" && bareMcp.text.includes("(or its acquisition `observed`, `reported` or `copied`)")
         && derivedGone.status === 422 && derivedGone.body.code === "DERIVED_FROM_MISSING" && same(derivedGone.body.positions, [1])
-        && await count("[51] acquisition: the flake is the cache%") === 0 && await count("[51] acquisition: a digest of a ghost") === 0
+        && await count("[52] acquisition: the flake is the cache%") === 0 && await count("[52] acquisition: a digest of a ghost") === 0
         && cited.status === 201 && same(cited.body.grounding, { stance: null, acquisition: "inferred", restsOn: 1, ungrounded: false }) && eci?.acquisition === "inferred" && same(eci.cites, [a])
         && !over.isError && over.text.includes("\nNote: Declared acquisition inferred, citing no thought in the brain — let through by allow_ungrounded, and recorded so.") && eov?.acquisition === "inferred" && eov.cites === null,
       `acquisition inferred resting on nothing is refused UNGROUNDED (a stated stance beside it no excuse), a derived_from naming no thought DERIVED_FROM_MISSING, nothing written; cites ground it; the override lets it through, loudly (${bare.status} ${bareMcp.text.slice(0, 80)} ${derivedGone.status} ${JSON.stringify(cited.body.grounding)} ${over.text.slice(-140)})`);
 
     // A capture-only key: every word but inferred, through both doors alike.
-    const hookReported = await rest("POST", "/v1/thoughts", { content: "[51] acquisition: a hook's reported note", acquisition: "reported" }, KEYS.hook);
-    const hookMcp = await mcp("capture_thought", { content: "[51] acquisition: a hook's observed note", acquisition: "observed" }, KEYS.hook);
-    const hookInferred = await rest("POST", "/v1/thoughts", { content: "[51] acquisition: a hook's inference", acquisition: "inferred", allow_ungrounded: false }, KEYS.hook);
-    const hookInferredMcp = await mcp("capture_thought", { content: "[51] acquisition: a hook's inference over MCP", acquisition: "inferred" }, KEYS.hook);
+    const hookReported = await rest("POST", "/v1/thoughts", { content: "[52] acquisition: a hook's reported note", acquisition: "reported" }, KEYS.hook);
+    const hookMcp = await mcp("capture_thought", { content: "[52] acquisition: a hook's observed note", acquisition: "observed" }, KEYS.hook);
+    const hookInferred = await rest("POST", "/v1/thoughts", { content: "[52] acquisition: a hook's inference", acquisition: "inferred", allow_ungrounded: false }, KEYS.hook);
+    const hookInferredMcp = await mcp("capture_thought", { content: "[52] acquisition: a hook's inference over MCP", acquisition: "inferred" }, KEYS.hook);
     keep(hookReported.body.id, hookMcp.sc?.id);
     assert(hookReported.status === 201 && same(hookReported.body.grounding, { stance: null, acquisition: "reported", restsOn: 0, ungrounded: false }) && (await lastEvent(hookReported.body.id))?.acquisition === "reported"
         && !hookMcp.isError && hookMcp.text.includes("\nDeclared acquisition observed.")
         && hookInferred.status === 403 && hookInferred.body.code === "REFUSED_GROUNDING_SCOPE" && hookInferred.body.argument === "acquisition"
         && hookInferredMcp.isError && hookInferredMcp.sc.argument === "acquisition" && hookInferredMcp.text.startsWith("Refused: `acquisition: inferred` needs a key that can read")
-        && await count("[51] acquisition: a hook's inference%") === 0,
+        && await count("[52] acquisition: a hook's inference%") === 0,
       `a capture-only key may declare every word but inferred, which is refused 403 REFUSED_GROUNDING_SCOPE naming acquisition through both doors, nothing written (${hookReported.status} ${hookInferred.status} ${String(hookInferred.body.argument)} ${hookInferredMcp.text.slice(0, 80)})`);
 
     // An edit: recorded beside a change of text, beside a stance, and alone (188's update_thought counts it a declared
     // event, review pass 1: a no-op change's acquisition was dropped while the reply said it was declared).
-    const note = await ins("[51] acquisition: a note an edit corrects");
+    const note = await ins("[52] acquisition: a note an edit corrects");
     made.push(note);
     await sql`UPDATE thoughts SET metadata = '{"topic": "flakes"}'::jsonb WHERE id = ${note}::uuid`;
     const events = async () => Number((await sql`SELECT count(*)::int AS n FROM thought_audit WHERE thought_id = ${note}::uuid`)[0].n);
-    const changed = await rest("PATCH", `/v1/thoughts/${note}`, { content: "[51] acquisition: a note an edit corrects, seen first-hand", acquisition: "observed" });
+    const changed = await rest("PATCH", `/v1/thoughts/${note}`, { content: "[52] acquisition: a note an edit corrects, seen first-hand", acquisition: "observed" });
     const ech = await lastEvent(note);
     const n1 = await events();
     const restated = await mcp("update_thought", { id: note, stance: "inferred", acquisition: "inferred", cites: [a] });
@@ -9567,12 +9706,12 @@ console.log("\n[51] How a thought's content was obtained, through both doors (SM
     const aloneMcp = await mcp("update_thought", { id: note, acquisition: "unknown" });
     const nAlone = await events();
     // A change that changes nothing: the same text, a patch the row already holds.
-    const sameText = await mcp("update_thought", { id: note, content: "[51] acquisition: a note an edit corrects, seen first-hand", acquisition: "copied" });
+    const sameText = await mcp("update_thought", { id: note, content: "[52] acquisition: a note an edit corrects, seen first-hand", acquisition: "copied" });
     const est = await lastEvent(note);
     const samePatch = await rest("PATCH", `/v1/thoughts/${note}`, { metadata_patch: { topic: "flakes" }, acquisition: "inferred", allow_ungrounded: true });
     const esp = await lastEvent(note);
     const nSame = await events();
-    const editBare = await rest("PATCH", `/v1/thoughts/${note}`, { content: "[51] acquisition: now a conclusion", acquisition: "inferred" });
+    const editBare = await rest("PATCH", `/v1/thoughts/${note}`, { content: "[52] acquisition: now a conclusion", acquisition: "inferred" });
     // Beside a support record alone: an edit, the record's source riding its event as cites; a record of a contradicting
     // source alone rides none, and the acquisition is recorded all the same, the record written.
     const withRecord = await rest("PATCH", `/v1/thoughts/${note}`, { acquisition: "copied", support: { entries: [{ source_id: a, relation: "supports", set: 1 }], coverage: "unknown" } });
@@ -9595,24 +9734,24 @@ console.log("\n[51] How a thought's content was obtained, through both doors (SM
     // the door first, so a re-capture moves no metadata and no vector and only the acquisition can make its event (review
     // pass 3: a raw INSERT's row, its metadata empty and no vector, gave the re-capture an event of its own); a
     // re-capture declaring nothing is the control.
-    const first = await rest("POST", "/v1/thoughts", { content: "[51] acquisition: a text captured twice" });
+    const first = await rest("POST", "/v1/thoughts", { content: "[52] acquisition: a text captured twice" });
     const held = String(first.body.id);
     keep(first.body.id);
     const heldEvents = async () => Number((await sql`SELECT count(*)::int AS n FROM thought_audit WHERE thought_id = ${held}::uuid`)[0].n);
     const h0 = await heldEvents();
-    const plainAgain = await rest("POST", "/v1/thoughts", { content: "[51] acquisition: a text captured twice" });
+    const plainAgain = await rest("POST", "/v1/thoughts", { content: "[52] acquisition: a text captured twice" });
     const hPlain = await heldEvents();
-    const again = await rest("POST", "/v1/thoughts", { content: "[51] acquisition: a text captured twice", acquisition: "observed" });
+    const again = await rest("POST", "/v1/thoughts", { content: "[52] acquisition: a text captured twice", acquisition: "observed" });
     const ea = (await sql`SELECT action, acquisition, diff FROM thought_audit WHERE thought_id = ${held}::uuid ORDER BY seq DESC LIMIT 1`)[0] as { action: string; acquisition: string | null; diff: unknown } | undefined;
     const h1 = await heldEvents();
-    const hookAgain = await rest("POST", "/v1/thoughts", { content: "[51] acquisition: a text captured twice", acquisition: "reported" }, KEYS.hook);
+    const hookAgain = await rest("POST", "/v1/thoughts", { content: "[52] acquisition: a text captured twice", acquisition: "reported" }, KEYS.hook);
     assert(first.status === 201 && first.body.existed === false && plainAgain.status === 201 && plainAgain.body.existed === true && hPlain === h0
         && again.status === 201 && again.body.existed === true && h1 === h0 + 1 && ea?.action === "update" && ea.acquisition === "observed" && same(ea.diff, {})
         && hookAgain.status === 201 && await heldEvents() === h1,
       `a reader's re-capture declaring acquisition alone records it, an update event with an empty diff, where one declaring nothing records nothing; a capture-only key's re-capture records nothing (${again.status} ${String(again.body.existed)} ${JSON.stringify(ea)} ${h0}/${hPlain}->${h1} ${hookAgain.status})`);
   } finally {
     for (const id of made) await sql`DELETE FROM thoughts WHERE id = ${id}::uuid`;
-    await sql`DELETE FROM thoughts WHERE content LIKE '[51] acquisition:%'`;
+    await sql`DELETE FROM thoughts WHERE content LIKE '[52] acquisition:%'`;
   }
 }
 

@@ -75,9 +75,13 @@ export type Refusal =
   | { code: "REFUSED_CITES_SHAPE"; retryable: false; value: string }  // a `cites` entry is not a thought id
   | { code: "CITES_MISSING"; retryable: false; named: { position: number; id: string }[] } // cites entries that name no thought (a reader's alone, so each named)
   | { code: "REFUSED_GROUNDING_SCOPE"; retryable: false; argument: "stance" | "acquisition" | "cites" | "allow_ungrounded" } // a capture-only key sent `inferred` (as its stance or its acquisition, SMD-3895), cites or the override
+  // A stated valid window (SMD-2011 PR 3, migration 187): the end before the start, as given or as the row states it
+  // (`standing`); and a region's clock Postgres could not read.
+  | { code: "REFUSED_WINDOW_ORDER"; retryable: false; validFrom?: string; validUntil?: string; standing?: true }
+  | { code: "REFUSED_WINDOW_TIME"; retryable: false; argument: "valid_from" | "valid_until" }
   | { code: "DERIVED_FROM_MISSING"; retryable: false; named: { position: number; id: string }[] } // derived_from entries that name no thought — empty for a key that cannot read (the existence-oracle rule)
   // update_thought and delete_thought: the store's refusals (018, 032, 042).
-  | { code: "REFUSED_NOTHING_TO_UPDATE"; retryable: false }           // none of content, metadata_patch, supersedes, support, stance or cites (SMD-1733)
+  | { code: "REFUSED_NOTHING_TO_UPDATE"; retryable: false }           // none of content, metadata_patch, supersedes, support, stance, cites (SMD-1733), valid_from or valid_until (SMD-2011)
   | { code: "REFUSED_STALE_READ"; retryable: false; id: string; currentUpdatedAt?: string } // changed since the if_unchanged_since passed
   | { code: "REFUSED_DUPLICATE_CONTENT"; retryable: false }           // the text is another thought's
   | { code: "REFUSED_WOULD_CYCLE"; retryable: false; id: string }     // the supersedes pointer would close a loop
@@ -339,6 +343,9 @@ const FACTS: Facts = {
   REFUSED_CITES_SHAPE: none,
   CITES_MISSING: (r) => ({ positions: r.named.map((n) => n.position) }),
   REFUSED_GROUNDING_SCOPE: (r) => ({ argument: r.argument }),
+  // A stated window (SMD-2011 PR 3): the two times out of order, and whether the start is the row's own.
+  REFUSED_WINDOW_ORDER: (r) => ({ ...(r.validFrom ? { validFrom: r.validFrom } : {}), ...(r.validUntil ? { validUntil: r.validUntil } : {}), ...(r.standing ? { standing: true } : {}) }),
+  REFUSED_WINDOW_TIME: (r) => ({ argument: r.argument }),
   REFUSED_NOTHING_TO_UPDATE: none,
   REFUSED_STALE_READ: (r) => (r.currentUpdatedAt ? { currentUpdatedAt: r.currentUpdatedAt } : {}),
   REFUSED_DUPLICATE_CONTENT: none,

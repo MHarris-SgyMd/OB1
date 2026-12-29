@@ -427,8 +427,8 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "gateBehind
    * Each was a body a by-hand 046, 055 or 184 puts back without it: the validator's refuses every write that declares
    * an acquisition, the rule's lets an inferred acquisition land with nothing it rests on, the append's records none.
    * And the writers that decide whether a write changing nothing is an event (upsert_thought's inserting forms,
-   * update_thought, the audit trigger), each counting acquisition a declared event since 188: one a by-hand 060, 061,
-   * 073, 080, 148 or 179 put back records none for such a write (review pass 1). A warning naming each one put back.
+   * update_thought, the audit trigger), each counting acquisition a declared event since 188 (187's bodies carried):
+   * one a by-hand 060, 061, 073, 080, 148, 179 or 187 put back records none for such a write (review pass 1). A warning naming each one put back.
    * Before 188 (no column), a skip.
    */
   {

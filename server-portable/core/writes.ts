@@ -24,6 +24,7 @@ import { SUPPORT_ENTRIES_MAX, supportUnavailable, type SupportRecordInput, type 
 import { EVIDENCE_LIMITS, META_BYTES_MAX, META_DEPTH_MAX, META_KEYS_MAX, META_SCALAR_KEYS, META_VALUE_MAX, SOURCE_RE, TICKET_META_KEYS, ok, refuse, type MetadataProblem, type Outcome, type Refusal } from "./refusal.ts";
 import type { Input } from "./schemas.ts";
 import { isoTime } from "./since.ts";
+import { statesWindow, windowEvent, windowRaised, type CapturedWindow, type EditedWindow } from "./windows.ts";
 import { PASS_SETTLED_PREFIX } from "../consolidate.ts";
 import type { Reviewer } from "../proposal-review.ts";
 import type { PartWriterFlag } from "../part-review.ts";
@@ -435,6 +436,8 @@ export type Captured = {
   support: SupportWrite | null;
   /** The stance the capture declared and how many thoughts it cites (SMD-1733); absent when it declared none. */
   grounding?: GroundingReport;
+  /** What became of the valid window the capture stated (SMD-2011 PR 3); absent when it stated none. */
+  window?: CapturedWindow;
 };
 
 /**
@@ -463,7 +466,7 @@ export function captureCallSeconds(cfg: Pick<EmbedConfig, "timeoutMs" | "chunkCo
   return Math.max(rounds * cfg.timeoutMs, jev ? requestTimeoutMs(jev, 1) : 0) / 1000;
 }
 
-export async function capture(ctx: Ctx, principal: Principal, { content, derived_from, supersedes, source, trust, metadata: clientMetadata, client_key, support, derived_from_versions, stance, acquisition, cites, allow_ungrounded }: Input<"capture_thought">, opts: { plugin?: string } = {}): Promise<Outcome<Captured>> {
+export async function capture(ctx: Ctx, principal: Principal, { content, derived_from, supersedes, source, trust, metadata: clientMetadata, client_key, support, derived_from_versions, stance, acquisition, cites, allow_ungrounded, valid_from, valid_until }: Input<"capture_thought">, opts: { plugin?: string } = {}): Promise<Outcome<Captured>> {
   // What a key that cannot read is told and allowed — decided once here
   // and read below, in the catch too (fifth review pass: six scattered
   // canRead tests; sixth: one survived in the catch).
@@ -507,6 +510,9 @@ export async function capture(ctx: Ctx, principal: Principal, { content, derived
     // The grounding arguments' shapes and scope (SMD-1733), before any name is read or model call paid for.
     const groundingBad = groundingProblem({ stance, acquisition, cites, allow_ungrounded }, reader);
     if (groundingBad) return refuse(groundingBad);
+    // The window it states (SMD-2011 PR 3): the two ends' order, before any model call.
+    const stated = windowEvent({ valid_from, valid_until });
+    if (!stated.ok) return refuse(stated.refusal);
     // The versions of derived_from's sources the caller read (SMD-5645 PR 1): its own arguments, checked before any
     // model call, so nothing of the brain is said. Not beside `support`, which names a record whole; each a source
     // derived_from names, as sent (an id or, for a reader, a client_key), case aside.
@@ -844,7 +850,8 @@ export async function capture(ctx: Ctx, principal: Principal, { content, derived
       // (046), which 073 clamps to the key's kind: a lowering stands, a raise
       // is filed as a claim on the audit row. Absent: the key's trust.
       // SMD-1733: the grounding beside it — the stance, the thoughts it rests on, the override (groundingEvent).
-      ...(trust !== undefined || grounded.value ? { event: { ...(trust !== undefined ? { trust } : {}), ...(grounded.value?.event ?? {}) } } : {}),
+      // SMD-2011 PR 3: and the valid window it states.
+      ...(trust !== undefined || grounded.value || statesWindow(stated.event) ? { event: { ...(trust !== undefined ? { trust } : {}), ...(grounded.value?.event ?? {}), ...stated.event } } : {}),
       // A capture-only key alters no thought it did not write (SMD-1298), and
       // a re-capture of text already in the brain lands on that thought's row:
       // "keep" has 080's upsert_thought leave it — no metadata, no source, no
@@ -971,12 +978,19 @@ export async function capture(ctx: Ctx, principal: Principal, { content, derived
       // written on a new thought alone, so its outcome would say whether the text was already captured.
       support: support === undefined && !reader ? null : supportWrite?.support ?? null,
       ...(grounded.value?.report ? { grounding: grounded.value.report } : {}),
+      // Whether the window stated is the row's: a reader's alone, as `existed` is (SMD-1298). That the brain is from
+      // before 187 is said to any key: it is so of new and held text alike (review pass 2).
+      ...(statesWindow(stated.event) ? { window: captured.window === undefined ? { written: null, why: "before_187" as const }
+        : reader ? captured.window : { written: null, why: "not_told" as const, from: captured.window.from, until: captured.window.until } } : {}),
     });
   } catch (err: unknown) {
     const msg = (err as Error)?.message ?? "";
     // 184's grounding rule, met by the database after the check above (a source deleted between them).
     const ungroundedRaised = groundingRaised(err);
     if (ungroundedRaised) return refuse(ungroundedRaised);
+    // A stated window only Postgres could read (a region's clock).
+    const badWindow = windowRaised(err, { valid_from, valid_until });
+    if (badWindow) return refuse(badWindow);
     // 139's refusal trigger: a forgotten text the ledger check above did not
     // see (a forget that landed between the two), a refusal and not a fault —
     // it reached the caller as a 500 (SMD-1723 PR 2).
@@ -1178,6 +1192,8 @@ export type Updated = {
   supportOnly?: true;
   /** The stance the edit declared and how many thoughts it cites (SMD-1733); absent when it declared none. */
   grounding?: GroundingReport;
+  /** The valid window as the edit left it (SMD-2011 PR 3); null from a brain before 187; absent when the edit named neither end. */
+  window?: EditedWindow | null;
 };
 
 /**
@@ -1206,7 +1222,7 @@ function forgottenRaised(e: unknown): { forgottenAt?: string } | null {
 }
 
 /** A store's refusal of an edit or a delete (018, 032, 042) as a typed refusal. */
-function storeRefusal(r: { error: string; currentUpdatedAt?: string; citedBy?: number; citations?: Citation[] }, id: string): Refusal {
+function storeRefusal(r: { error: string; currentUpdatedAt?: string; citedBy?: number; citations?: Citation[]; validFrom?: string; validUntil?: string }, id: string): Refusal {
   switch (r.error) {
     case "NOT_FOUND": return { code: "NOT_FOUND", retryable: false, id };
     case "STALE_READ": return { code: "REFUSED_STALE_READ", retryable: false, id, ...(r.currentUpdatedAt ? { currentUpdatedAt: r.currentUpdatedAt } : {}) };
@@ -1214,6 +1230,7 @@ function storeRefusal(r: { error: string; currentUpdatedAt?: string; citedBy?: n
     case "SUPERSEDES_NOT_FOUND": return { code: "REFUSED_SUPERSEDES_UNKNOWN", retryable: false };
     case "WOULD_CYCLE": return { code: "REFUSED_WOULD_CYCLE", retryable: false, id };
     case "CITED": return { code: "REFUSED_CITED", retryable: false, id, ...(r.citedBy !== undefined ? { citedBy: r.citedBy } : {}), ...(r.citations ? { citations: r.citations } : {}) };
+    case "WINDOW_ORDER": return { code: "REFUSED_WINDOW_ORDER", retryable: false, ...(r.validFrom ? { validFrom: r.validFrom } : {}), ...(r.validUntil ? { validUntil: r.validUntil } : {}), standing: true };
     default: return { code: "REFUSED", retryable: false, error: r.error };
   }
 }
@@ -1230,15 +1247,19 @@ export async function targetNamed(ctx: Ctx, principal: Principal, name: string):
   return id && id !== name.toLowerCase() ? { id, byClientKey: name.toLowerCase() } : { id: name };
 }
 
-export async function updateThought(ctx: Ctx, principal: Principal, { id: name, content, metadata_patch, if_unchanged_since, supersedes, support, stance, acquisition, cites, allow_ungrounded }: Input<"update_thought">, opts: { plugin?: string } = {}): Promise<Outcome<Updated>> {
+export async function updateThought(ctx: Ctx, principal: Principal, { id: name, content, metadata_patch, if_unchanged_since, supersedes, support, stance, acquisition, cites, allow_ungrounded, valid_from, valid_until }: Input<"update_thought">, opts: { plugin?: string } = {}): Promise<Outcome<Updated>> {
   // A support record alone is an update (SMD-3896 PR 2): of the record, not of the thought. A stance or cites alone is
   // one too (SMD-1733): the restatement, recorded as an audit event with an empty diff (046), and so is an acquisition
   // alone (SMD-3895: 188's update_thought counts it a declared event, as it counts a stance).
-  const declares = stance !== undefined || acquisition !== undefined || (cites?.length ?? 0) > 0;
+  // An end of the window alone is one (SMD-2011 PR 3), a clear among them.
+  const ends = { valid_from, valid_until }, windowed = statesWindow(ends);
+  const declares = stance !== undefined || acquisition !== undefined || (cites?.length ?? 0) > 0 || windowed;
   if (content === undefined && metadata_patch === undefined && supersedes === undefined && support === undefined && !declares) return refuse({ code: "REFUSED_NOTHING_TO_UPDATE", retryable: false });
   // The grounding arguments' shapes and scope (SMD-1733), before anything is read.
   const groundingBad = groundingProblem({ stance, acquisition, cites, allow_ungrounded }, canRead(principal));
   if (groundingBad) return refuse(groundingBad);
+  const stated = windowEvent(ends);
+  if (!stated.ok) return refuse(stated.refusal);
   // The shape here, as the two named refusals are; the function would raise on
   // it, and a raised message reads as a failure rather than a refusal. The
   // string "null" is not a clear — clearing is JSON null, and a client that
@@ -1301,7 +1322,7 @@ export async function updateThought(ctx: Ctx, principal: Principal, { id: name, 
   if (!grounded.ok && grounded.refusal.code === "UNGROUNDED" && !(await (await ctx.store()).thoughtVersion(id))) return refuse({ code: "NOT_FOUND", retryable: false, id });
   if (!grounded.ok) return grounded;
   // Cites that all named the edit's own thought, and nothing else to change: nothing to update (review pass 2).
-  if (grounded.value === null && content === undefined && metadata_patch === undefined && supersedes === undefined && support === undefined) return refuse({ code: "REFUSED_NOTHING_TO_UPDATE", retryable: false });
+  if (grounded.value === null && !windowed && content === undefined && metadata_patch === undefined && supersedes === undefined && support === undefined) return refuse({ code: "REFUSED_NOTHING_TO_UPDATE", retryable: false });
 
   // Only re-embed when the text actually changed. A metadata-only edit
   // must not spend two model calls, nor risk replacing a good vector.
@@ -1379,7 +1400,8 @@ export async function updateThought(ctx: Ctx, principal: Principal, { id: name, 
       // must stay absent, since null means CLEAR at the function.
       provenance: supersedes !== undefined ? { supersedes } : undefined,
       // 046's write event (SMD-1733): the edit's stance, what it rests on, the override; absent when it declares none.
-      ...(grounded.value ? { event: grounded.value.event } : {}),
+      // And the window's ends it names (SMD-2011 PR 3), a null clearing one.
+      ...(grounded.value || windowed ? { event: { ...(grounded.value?.event ?? {}), ...stated.event } } : {}),
     });
   } catch (e) {
     // 139's refusal trigger, as at capture.
@@ -1388,6 +1410,8 @@ export async function updateThought(ctx: Ctx, principal: Principal, { id: name, 
     // 184's grounding rule, met by the database after the check above.
     const ungroundedRaised = groundingRaised(e);
     if (ungroundedRaised) return refuse(ungroundedRaised);
+    const badWindow = windowRaised(e, ends);
+    if (badWindow) return refuse(badWindow);
     throw e;
   }
 
@@ -1455,6 +1479,7 @@ export async function updateThought(ctx: Ctx, principal: Principal, { id: name, 
     ...(gate && !gate.embeddings.allowed ? { noVectorReason: gate.embeddings.reason } : {}),
     support: supportWrite?.support ?? null,
     ...(grounded.value?.report ? { grounding: grounded.value.report } : {}),
+    ...(windowed ? { window: result.window ?? null } : {}),
   });
 }
 

@@ -53,7 +53,7 @@ chat only, beside Ollama:
 | `OB1_EMBEDDING_MODEL` / `OB1_EMBEDDING_DIM` | `openai/text-embedding-3-small` / 1536 | Must match the column; permanent once there is data |
 | `OB1_METADATA_MODEL` | `openai/gpt-4o-mini` | No schema dependency — safe to change anytime |
 | `OB1_JUDGE_MODEL` | the metadata model | The supersession judge's model (`db/consolidate.ts`), for running the judge — the harder task — on a stronger model than every capture's tagging; a model the chat endpoint serves. The pass key carries it, so a change starts a fresh pass (SMD-1901) |
-| `OB1_CONSOLIDATE_DECIDER` | unset (the judge decides) | Consolidation's decide mode: the typed-decision tier's model (its own at `OB1_CONSOLIDATE_DECIDER_URL`, else the shared tier at `OB1_JEV_BASE_URL`) gives each pair's verdict, and `OB1_JUDGE_MODEL` only writes the proposals it calls outdates at the pass's floor, both quotes checked in the texts without their markdown (SMD-3151). Since decide version 4 it first answers the mediated-pair test's link step for those pairs, and a pair linked only through a third subject or a passing mention is related at most, with no proposal (SMD-3203); since version 5 the tier's evolves is folded into related before a verdict is chosen, a work thread's edges giving evolves (SMD-3306). Since version 6 `OB1_JUDGE_MODEL` is asked for the settled parts of such a pair, each recorded as a proposal for review where its two quotes check out and are read back in the thoughts' own characters, and a whole-thought proposal is written only where it says a thought falls whole and such a part shows so (SMD-4446). The pass key names both models, so turning it on, or a new decide version, starts a fresh pass; preflight warns without a tier for it, or on the shared tier with `OB1_JEV_MODEL` naming another model, and `db/consolidate.ts` refuses to start then (SMD-3115) |
+| `OB1_CONSOLIDATE_DECIDER` | unset (the judge decides) | Consolidation's decide mode: the typed-decision tier's model (its own at `OB1_CONSOLIDATE_DECIDER_URL`, else the shared tier at `OB1_JEV_BASE_URL`) gives each pair's verdict, and `OB1_JUDGE_MODEL` only writes the proposals it calls outdates at the pass's floor, both quotes checked in the texts without their markdown (SMD-3151). Since decide version 4 it first answers the mediated-pair test's link step for those pairs, and a pair linked only through a third subject or a passing mention is related at most, with no proposal (SMD-3203); since version 5 the tier's evolves is folded into related before a verdict is chosen, a work thread's edges giving evolves (SMD-3306). Since version 6 `OB1_JUDGE_MODEL` is asked for the settled parts of such a pair, each recorded as a proposal for review where its two quotes check out and are read back in the thoughts' own characters, and since version 8 where its statement stands once in its thought (SMD-5667), and a whole-thought proposal is written only where it says a thought falls whole and such a part shows so (SMD-4446). The pass key names both models, so turning it on, or a new decide version, starts a fresh pass; preflight warns without a tier for it, or on the shared tier with `OB1_JEV_MODEL` naming another model, and `db/consolidate.ts` refuses to start then (SMD-3115) |
 | `OB1_CONSOLIDATE_DECIDER_URL` / `OB1_CONSOLIDATE_DECIDER_LOCAL` | unset (decide mode asks the shared tier at `OB1_JEV_BASE_URL`) | Decide mode's own tier (a tier per caller, SMD-3326): H2O-Lightning-4B served on the host by `jev/h2o/serve.py` (port 8022), reached as `http://host.containers.internal:8022` under podman machine, and `1` declaring it on this machine, as `OB1_JEV_LOCAL` declares the shared tier. Held to the decider, so an answer from another model is refused. Preflight's decide tier row dials it on every start and warns when it does not answer: the server starts, and the consolidation pass decides nothing until it does (`jev/h2o/README.md`, "When the tier is down") |
 | `OB1_LLM_LOCAL` / `OB1_CHAT_LOCAL` | unset (remote) | `1` declares the embeddings / chat endpoint on this machine or its private network, so the egress gate does not apply to it. Declared, never guessed from the address: a loopback URL with the flag unset is remote to the gate. A chat endpoint at the same base is the same box: either knob declares it (SMD-1903) |
 | `OB1_EGRESS_POLICY` | `deny` | What may leave the box for an endpoint not declared local: `deny` (only what an `OB1_EGRESS_ALLOW` term names), `allow` (everything but what an `OB1_EGRESS_DENY` term names), `off`. A knob that does not parse fails preflight and closes the gate |
@@ -767,15 +767,18 @@ field. `plan_context`'s hits carry none (SMD-5233), nor do `search` and
 
 `search_thoughts`, `search_thoughts_keyword`, `list_thoughts` and `fetch` give
 each result its `window`, migration 183's reading of the valid window 179 put
-on the row: `from` (its stated start, else when it was captured), `until`
+on the row: `from` (its stated start, else when it was captured; null where none is
+stated and it ended before that), `until`
 (when it stopped holding, null while open; where a pointer closed it, never
 before `from`) and `closedBy` (the thought it closed at: the earliest-starting
 thought whose pointer names it, ties by the lower id, where `supersededBy`
 names the newest; null while open). A closed window is a label: the thought is
 returned all the same, and nothing ranks by it. Over MCP a closed window adds
 `⚠ Expired <when> — closed by <id>` after the Superseded line (`⚠ Valid until`
-where the end is still to come), and `fetch`'s title carries `[expired <when>]`
-(or `[valid until <when>]`) after its other marks.
+where the end is still to come), or `— the end its writer stated` where that is
+what closed it (187); a stated start still to come adds `⚠ Valid from <when>`.
+`fetch`'s title carries `[expired <when>]`, `[valid until <when>]` or
+`[valid from <when>]` after its other marks.
 `fetch` and `search_thoughts_keyword` carry no `supersededBy`: there
 `closedBy` is the thought the window closed at, not the current replacement.
 The window closes at sleep's next window pass after a pointer is set, not with
@@ -783,7 +786,8 @@ the write, so a thought superseded since reads an open window until then; one
 whose pointers were cleared reads a closed window with no `closedBy`, and the
 line says no thought names it (where a pointer was cleared, the next pass
 reopens it; an end written by hand is never queued, and stays). With sleep off
-no window closes. One read a page, after the page's own (`ob1_windows_of`,
+no pointer closes a window; a stated end (187, below) closes one with the write.
+One read a page, after the page's own (`ob1_windows_of`,
 whose rule `validity` writes out); where it fails every result carries
 `window: null` and the log says why, once a reason (a result whose thought
 went between the two reads carries it too), and over MCP the page says
@@ -899,7 +903,7 @@ up. `bun api.ts` serves it on `PORT` (default 8000).
 Required in every environment:
 
 ```
-MCP_ACCESS_KEYS              name:scope:sha256 entries, scope read | write | capture | forward (no caller's; SMD-2284) | run, coordinate (no caller's: n8n's and the coordinator's, read by nothing yet; SMD-5499) — bun keygen.ts mints one (or the legacy MCP_ACCESS_KEY, one raw key, write scope)
+MCP_ACCESS_KEYS              name:scope:sha256 entries, scope read | write | capture | forward (no caller's; SMD-2284) | run (no caller's: n8n's, one for each plugin whose workflows provisioning loads; SMD-5501) | coordinate (no caller's: the coordinator's, read by nothing yet; SMD-5499) — bun keygen.ts mints one (or the legacy MCP_ACCESS_KEY, one raw key, write scope)
 DATABASE_URL                 the brain's postgres:// connection string — the SQL store, the default
 OPENROUTER_API_KEY           embeddings, and metadata extraction unless OB1_CHAT_BASE_URL gives chat its own endpoint — then OB1_CHAT_API_KEY (neither needed for a local endpoint)
 ```
@@ -3099,25 +3103,54 @@ alike:
   follow support records, so a write that should be re-checked when a source is
   corrected gives one (`support`); the reply says "citing N thoughts"; an inferred
   event with no cites is one the override let through, which nothing else writes.
-- **An edit** with a stance or cites and nothing else to change is recorded as a
-  restatement: an audit event with an empty diff (046), the text left as it is. An
-  empty `cites` declares nothing. An `acquisition` beside a support record alone is an
-  edit, as a stance is, the record's sources its cites. An `acquisition` alone, or
-  beside a record whose sources all contradict, with nothing else to change, is refused
-  `REFUSED_NOTHING_TO_UPDATE`, the record unwritten: the database records a restatement
-  by its stance or cites only (migration 188's NOT HERE), so it would write nothing. A
-  re-capture of a text already held likewise records its acquisition only beside a
-  stance or cites.
+- **An edit** with a stance, an acquisition or cites and nothing else to change is
+  recorded as a restatement: an audit event with an empty diff (046), the text left as
+  it is (migration 188 counts an acquisition a declared event, as 046 counts a stance).
+  An empty `cites` declares nothing. An `acquisition` beside a support record alone is
+  an edit, as a stance is, the record's sources its cites. A reader's re-capture of a
+  text already held, declaring an acquisition, records it the same way; a capture-only
+  key's re-capture leaves the row as it is.
 - **A support record refused after the thought** (`SOURCE_MOVED`, `THOUGHT_MOVED`)
   leaves the write grounded on the sources it named: the event records what the write
   claimed to rest on, and the reply's `support` says the record was not written.
 - **A write declaring no stance** is refused nothing new, and sends no stance.
 - Preflight's `grounding rule` row warns where 046 re-applied by hand put a validator
   without the rule back, and fails where 184's validator stands without
-  `ob1_write_event_grounded`; 046's remedy names 184 last (188 in its place where 188
-  stands). Its `acquisition` row warns where 188's column stands and a by-hand 046, 055
-  or 184 put back a body without it, naming each; 046's, 055's and 184's remedies name
-  188 last.
+  `ob1_write_event_grounded`; 046's remedy names 184, then 187. Its `acquisition` row
+  warns where 188's column stands and a by-hand file put back a body without it, naming
+  each; every remedy naming a file that holds one of those bodies names 188 after
+  everything, 187 included.
+
+### A stated valid window (SMD-2011 PR 3)
+
+`capture_thought` and `update_thought` take `valid_from` and `valid_until`, when what
+the thought says began and stopped being true (migration 187), over REST (in the
+body) and MCP alike. Each is a time with its zone, a day (its UTC midnight, so a fact
+true through 31 May ends at 1 June), or a local time and its IANA region
+(`2026-03-01T10:00 Europe/London`), which Postgres resolves (an hour a clock change
+skips is read an hour on, one it repeats as the later), kept to the millisecond; a
+clock with no zone, or a zone's abbreviation, is refused (`REFUSED_INPUT`, 400).
+
+- **Where the window closes:** at the stated end or the earliest start among the
+  thoughts that supersede it, whichever comes first. The stated end is kept
+  (`stated_until`) when the other comes first, and the window reopens to it when the
+  pointer is cleared. A stated end is applied with the write; a pointer's by sleep's
+  window pass.
+- **An edit** leaves an end it does not name and clears one given null. A start after
+  the window's end moves the end with it. An end before the start the thought states is
+  refused, `REFUSED_WINDOW_ORDER` (422, `standing` true), as are two ends out of order.
+  The reply's `window` is what the edit left: `from`, `until`, `closedBy`, `fromStated`,
+  `untilStated`, `statedUntil`, `endMoved` and `endDropped` (an end written to the row by
+  hand, which a start past it drops).
+- **A capture's** window is recorded on a new thought; text already held keeps its own,
+  as it keeps its provenance. The reply's `window.written` says which to a key that can
+  read, and is null (`why`: `not_told`) to one that cannot; its `from` and `until` are the
+  ends as the database read them.
+- **Any key may state one:** it says nothing of the brain.
+- **A passed end** is a label. It leaves the validity state and `eligible` as they were;
+  `valid_now` and `valid_at` read it. A fact that ended before its capture, with no start
+  stated, has `from` null and is taken to have begun.
+- A brain before 187 records the ends on the audit event alone, and the reply says so.
 
 ### What correcting a thought touches (SMD-3897)
 

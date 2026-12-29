@@ -80,6 +80,7 @@ import type { ChangesResult, ClaimedOn, FetchedThought, PriorityOn, KeywordResul
 import type { PlanContextResult, PlanGap } from "./core/plan.ts";
 import { marksOn, showsFailure, type Markable, type MarkItem, type Marks } from "./core/marks.ts";
 import type { Captured, Deleted, EvidenceAppended, EvidenceCode, ForgetCode, Forgotten, GroundingReport, HeadWindow, KeptKey, PartReview, PartReviewCode, ProposalReview, ProposalReviewCode, StampReset, StampResetCode, Updated } from "./core/writes.ts";
+import type { CapturedWindow, EditedWindow } from "./core/windows.ts";
 import type { Reviewer } from "./proposal-review.ts";
 import { holderOf, PART_GROUP_WORDS, PART_STATUSES, PARTS_LISTING_MISSING, partGroupOf, sideQuote, type PartGroup, type PartQuote, type PartSide, type PartStatus, type SettledPart } from "./part-listing.ts";
 import { PART_REVIEW_MISSING } from "./part-review.ts";
@@ -128,6 +129,8 @@ const SOURCE_REF = /^(?:[0-9a-f]{7,40}|(?:[A-Za-z0-9_.-]{1,39}\/[A-Za-z0-9_.-]{1
  */
 const TIME_KEY = /(?:At|_at)$|^(?:since|oldest|newest|notBefore)$/;
 const ID_KEY = /^(?:id|after|cursor|supersedes|supersededBy|supersedesBefore|supersedesAfter|duplicateOf|fingerprintHeldBy|onto|heldKey|byClientKey|clientKey|thought|item|proposal)$|Ids?$/;
+/** A stated window's time where only the database reads it (SMD-2011 PR 3): a local clock and its region, which carries no sentence. */
+const REGION_TIME = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?\s{1,3}[A-Za-z0-9_+-]{1,40}(?:\/[A-Za-z0-9_+-]{1,40}){1,3}$/;
 /** A sha256 in hex, as forget_thought's evidence names the record a thought was ingested as (139): no sentence fits. */
 const SHA256 = /^[0-9a-f]{64}$/;
 /** A thought's content fingerprint as a version carries it (SMD-3900 PR 2): the stored key, which a write outside the brain's functions may leave in capitals. */
@@ -165,6 +168,8 @@ function guard(v: unknown, key = ""): unknown {
   if (typeof v === "string" && key === "writer") return HOLDER.test(v) ? v : null;
   // The record a source was found outside in: its uuid, which withdraw_ticket_text takes.
   if (typeof v === "string" && key === "record") return UUID.test(v) ? v : null;
+  // REFUSED_WINDOW_ORDER's two times (SMD-2011 PR 3): each a time, or a region's clock as it was sent.
+  if (typeof v === "string" && (key === "validFrom" || key === "validUntil")) return TIME.test(v) || REGION_TIME.test(v) ? v : null;
   // A priority item's key (SMD-3664): a uuid, which carries no sentence; a ticket's key is a token already.
   if (typeof v === "string" && key === "key" && UUID.test(v)) return v;
   // A work thread's key (SMD-3306 PR 7a-2a): a ticket's, a pull request's or a version's shape; a phrase's is nulled.
@@ -207,7 +212,7 @@ function guard(v: unknown, key = ""): unknown {
   // `window`, and only those three: entity_path's `from` keeps its own rule, and search_thoughts' own `window`
   // (prefer_current's, 059) its keys' rules.
   if (key === "window" && v !== null && typeof v === "object" && !Array.isArray(v)) {
-    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, typeof x === "string" && (k === "from" || k === "until") ? (TIME.test(x) ? x : null)
+    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, typeof x === "string" && (k === "from" || k === "until" || k === "statedUntil" || k === "endDropped") ? (TIME.test(x) ? x : null)
       : typeof x === "string" && k === "closedBy" ? (UUID.test(x) ? x : null) : guard(x, k)]));
   }
   if (typeof v === "string") return (TIME_KEY.test(key) ? TIME : ID_KEY.test(key) ? UUID : TOKEN).test(v) ? v : null;
@@ -525,7 +530,9 @@ function windowRead(h: { window?: unknown }): ThoughtWindow | null | undefined {
   const time = (x: unknown) => x === null || (typeof x === "string" && TIME.test(x));
   if (!time(w.from) || !time(w.until) || !(w.closedBy === null || (typeof w.closedBy === "string" && UUID.test(w.closedBy)))) return null;
   if (w.until === null && w.closedBy !== null) return null;
-  return { from: w.from as string | null, until: w.until as string | null, closedBy: w.closedBy as string | null };
+  const said = w as { fromStated?: unknown; untilStated?: unknown };
+  return { from: w.from as string | null, until: w.until as string | null, closedBy: w.closedBy as string | null,
+    ...(typeof said.fromStated === "boolean" ? { fromStated: said.fromStated } : {}), ...(typeof said.untilStated === "boolean" ? { untilStated: said.untilStated } : {}) };
 }
 /** A result's `window` field: only where the value carries one, so plan_context's hits stay as they are. */
 const windowField = (h: { window?: unknown }): { window?: ThoughtWindow | null } => {
@@ -542,10 +549,23 @@ const windowField = (h: { window?: unknown }): { window?: ThoughtWindow | null }
  */
 export function expiredLine(h: { window?: unknown }, now: number = Date.now()): string | null {
   const r = windowRead(h);
-  if (!r || r.until === null) return null;
-  const word = windowEnded(r.until, now) ? "⚠ Expired" : "⚠ Valid until";
-  return r.closedBy ? `${word} ${r.until} — closed by ${r.closedBy}` : `${word} ${r.until} — no thought names it now (where its pointer was cleared, sleep's next window pass reopens it)`;
+  if (!r) return null;
+  const by = closerWords(r);
+  // SMD-2011 PR 3, review pass 2: a stated start still to come, which nothing said while the page read as current.
+  if (startsLater(r, now)) return `⚠ Valid from ${r.from}, a start its writer stated, still to come${r.until === null ? "" : `, until ${r.until} — ${by}`}`;
+  if (r.until === null) return null;
+  return `${windowEnded(r.until, now) ? "⚠ Expired" : "⚠ Valid until"} ${r.until} — ${by}`;
 }
+/**
+ * A start the brain cannot give (SMD-2011 PR 3): an undated thought's, or one whose end is before its capture; the window
+ * does not tell the two apart where there is an end (review passes 2 and 3). */
+const unknownStart = (w: ThoughtWindow): string => (w.until === null ? "an unknown time (undated)" : "an unknown time (it ended before it was captured, or is undated)");
+/** Whether a window's stated start is still ahead of the clock. */
+const startsLater = (w: ThoughtWindow, now: number): boolean => w.fromStated === true && w.from !== null && !windowEnded(w.from, now);
+/** A stated end in words (SMD-2011 PR 3): where the start stands at it, the end stated was no later than the start, which moved it. */
+const statedEnd = (w: ThoughtWindow): string => (w.from !== null && w.from === w.until ? "its start: the end its writer stated is not after it" : "the end its writer stated");
+/** What closed a window, in words, as the pages' label and the validity read say it: a thought, the end stated, or neither. */
+const closerWords = (w: ThoughtWindow): string => (w.closedBy ? `closed by ${w.closedBy}` : w.untilStated ? statedEnd(w) : "no thought names it now (where its pointer was cleared, sleep's next window pass reopens it)");
 /**
  * Whether a window's end has come: a time at or before now; `infinity`, never; `-infinity`, always. A time the guard
  * admits that JavaScript cannot read (a five-digit year unsigned, an hours-only offset) is not ended (review pass 2:
@@ -674,6 +694,8 @@ export function validLines(t: { notValidAt?: unknown; supersededBy?: unknown; wi
     out.push(`⚠ Not valid at ${r.at}: ${side}`);
   } else if (t.notValidAt === false) out.push(`✓ Held at ${r.at} by its valid window (the ⚠ lines say what holds now)`);
   if (typeof t.supersededBy === "string" && w && w.until === null) out.push("⚠ Its pointer says superseded, but its valid window is not closed yet: sleep's window pass has not run since, so it counts as holding");
+  // SMD-2011 PR 3: beside a stated end still to come the lag cannot be told from a superseder that starts after it.
+  else if (typeof t.supersededBy === "string" && w && w.until !== null && w.closedBy === null && w.untilStated && !windowEnded(w.until, Date.now())) out.push("⚠ Its pointer says superseded, and its valid window runs to the end its writer stated: where the newer thought began before that end, sleep's next window pass closes it there, and until then it counts as holding");
   return out;
 }
 /** A result's `notValidAt` field: only where the value carries a boolean one. */
@@ -2484,8 +2506,8 @@ function renderChange(c: AuditChange, n: number): string {
     if (c.changed.includes("metadata") && (keys.length || bare)) parts.push(bare ? "metadata" : `metadata: ${keys.map((k) => snipText(k, 40)).join(", ")}`);
     if (c.changed.includes("embedding_present")) parts.push("embedding");
     // 179 (SMD-2011): the valid window — the window pass closing, moving or reopening it as a supersedes pointer
-    // names the thought or stops naming it, or a raw write of either end.
-    const windowEnds = (["valid_from", "valid_until"] as const).filter((k) => c.changed.includes(k));
+    // names the thought or stops naming it, or a write that states an end (187: `stated_until` is the end as stated).
+    const windowEnds = (["valid_from", "valid_until", "stated_until"] as const).filter((k) => c.changed.includes(k));
     if (windowEnds.length) parts.push(`valid window (${windowEnds.join(", ")})`);
     if (parts.length) lines.push(`   ${parts.join("; ")}`);
     // 046: an unchanged edit that declared a stance, cites or a window is an
@@ -2735,10 +2757,43 @@ function groundingRefusal(r: Refusal, what: "capture" | "edit"): string | null {
   }
 }
 
+/** A stated window's refusals (SMD-2011 PR 3), alike for a capture and an edit: nothing was written either way. */
+function windowRefusal(r: Refusal): string | null {
+  switch (r.code) {
+    case "REFUSED_WINDOW_ORDER": return r.standing
+      ? `Refused (REFUSED_WINDOW_ORDER): \`valid_until\` ${r.validUntil ?? ""} is before the start the thought states, ${r.validFrom ?? "its valid_from"}. Nothing was written. Send \`valid_from\` too where that start is wrong.`
+      : `Refused (REFUSED_WINDOW_ORDER): \`valid_from\` ${r.validFrom ?? ""} is after \`valid_until\` ${r.validUntil ?? ""}. Nothing was written.`;
+    case "REFUSED_WINDOW_TIME": return `Refused (REFUSED_WINDOW_TIME): the database could not read \`${r.argument}\` (it may not know that region). Nothing was written. Send the time with its offset, or in UTC.`;
+    default: return null;
+  }
+}
+
+/** What a capture says of the window it stated (SMD-2011 PR 3), a line of its own. */
+function capturedWindowLine(w: CapturedWindow): string {
+  const ends = [w.from ? `from ${w.from}` : "", w.until ? `until ${w.until}` : ""].filter(Boolean).join(" "), read = ends ? ` (${ends})` : "";
+  if (w.written === null) return w.why === "not_told" ? `The valid window stated${read} is recorded where the text is new; a thought that held it already keeps its own.`
+    : "Note: the valid window was not recorded on the thought: this brain is from before migration 187, and only the audit event says it.";
+  return w.written ? `Valid window recorded as stated${read}.`
+    : "Note: the valid window was not recorded: this text was already a thought, whose window is its own. State it there with update_thought's `valid_from` and `valid_until`.";
+}
+
+/** What an edit says of the window it left (SMD-2011 PR 3), a clause of its reply. */
+function editedWindowClause(w: EditedWindow | null): string {
+  if (w === null) return "valid window NOT recorded: the thought's window is as it was: this brain is from before migration 187";
+  const from = w.from === null ? unknownStart(w) : `${w.from}${w.fromStated ? "" : " (its capture)"}`;
+  if (w.until === null) return `valid from ${from}, open${w.endDropped === null ? "" : `: the start stated is after the end it stood at, ${w.endDropped}, which no write stated, so that end is dropped`}`;
+  const by = w.closedBy ? `closed by ${w.closedBy}` : w.untilStated ? "the end stated" : "an end no write stated"; // written by hand, or a pointer cleared since the last pass
+  // The stated end is kept where a superseder's start, or a later start, stands in its place.
+  const kept = w.statedUntil !== null && w.statedUntil !== w.until ? `; the stated end, ${w.statedUntil}, is kept` : "";
+  return `valid from ${from} until ${w.until} (${by}${w.endMoved ? "; the start stated is after the window's end, so the end moved to it" : ""}${kept})`;
+}
+
 /** capture_thought's refusals, in the words the session hook has always read (SMD-1978). */
 function captureRefusal(r: Refusal): string {
   const grounding = groundingRefusal(r, "capture");
   if (grounding !== null) return grounding;
+  const window = windowRefusal(r);
+  if (window !== null) return window;
   switch (r.code) {
     case "REFUSED_SUPERSEDES_SHAPE": return supersedesShape(r.value, r.orNull);
     case "REFUSED_DERIVED_FROM_SHAPE": return `Refused: every \`derived_from\` entry must be a thought id (the ID: line of a search result), not "${r.value.slice(0, 40)}".`;
@@ -2924,6 +2979,8 @@ const safeCapture: Safe<Captured> = (v) => ({
   support: safeSupport(v.support),
   // The grounding (SMD-1733): the stance declared, how many thoughts it cites, and whether the override let it through.
   ...(v.grounding ? { grounding: v.grounding } : {}),
+  // What became of the window it stated (SMD-2011 PR 3).
+  ...(v.window ? { window: v.window } : {}),
 });
 
 export function renderCapture(o: Outcome<Captured>): Reply {
@@ -3083,6 +3140,7 @@ export function renderCapture(o: Outcome<Captured>): Reply {
     const supported = supportLine(v.support, "capture");
     // The grounding (SMD-1733), its own line: the override's is loud on purpose.
     if (v.grounding) confirmation += `\n${v.grounding.ungrounded ? "Note: " : ""}${groundingClause(v.grounding).replace(/^d/, "D")}.`;
+    if (v.window) confirmation += `\n${capturedWindowLine(v.window)}`;
     return supported ? `${confirmation}\n\n${supported}` : confirmation;
   }, captureRefusal, safeCapture);
 }
@@ -3095,9 +3153,11 @@ export function renderCapture(o: Outcome<Captured>): Reply {
 function mutationRefusalText(r: Refusal): string {
   const grounding = groundingRefusal(r, "edit");
   if (grounding !== null) return grounding;
+  const window = windowRefusal(r);
+  if (window !== null) return window;
   switch (r.code) {
     case "REFUSED_INPUT": return inputRefusal(r);
-    case "REFUSED_NOTHING_TO_UPDATE": return "Provide `content`, `metadata_patch`, `supersedes`, `support`, `stance`, `acquisition` or `cites`, or any of them — an update with none would do nothing.";
+    case "REFUSED_NOTHING_TO_UPDATE": return "Provide `content`, `metadata_patch`, `supersedes`, `support`, `stance`, `acquisition`, `cites`, `valid_from` or `valid_until`, or any of them — an update with none would do nothing.";
     // The patch's text and plugin-key refusals name its own argument (SMD-2534, SMD-5384); the others keep the words their rows hold.
     case "REFUSED_METADATA_SHAPE": return metadataShape(r, r.problem === "bad_text" || r.problem === "plugin_key" ? "metadata_patch" : "metadata");
     case "REFUSED_SOURCE_RESERVED": return r.plugin !== undefined
@@ -3179,6 +3239,7 @@ const safeUpdate: Safe<Updated> = (v) => ({
   support: safeSupport(v.support),
   ...(v.supportOnly ? { supportOnly: true } : {}),
   ...(v.grounding ? { grounding: v.grounding } : {}),
+  ...(v.window !== undefined ? { window: v.window } : {}),
 });
 
 /**
@@ -3244,6 +3305,7 @@ export function renderUpdate(o: Outcome<Updated>): Reply {
       v.contextFailures ? `${v.contextFailures} chunks without context` : null,
       // The grounding (SMD-1733) the edit declared: beside a change, or the restatement alone.
       v.grounding ? groundingClause(v.grounding) : null,
+      v.window !== undefined ? editedWindowClause(v.window) : null,
     ].filter(Boolean).join(", ");
     return `Updated ${v.id}${v.byClientKey ? `, named by its client_key ${v.byClientKey}` : ""} (${what}).\nupdated_at: ${v.updatedAt}\nPass that value as if_unchanged_since on your next edit.${explainPair(v)}${explainHeadWindow(v.headWindow)}${explainKept(v)}${
       v.noVectorReason !== undefined
@@ -4099,7 +4161,7 @@ const fetchedMarked = (v: FetchedThought): FetchedThought => {
   // SMD-2011 PR 2a: the valid window by the pages' reading, and a closed one said in the title, the last of the marks
   // (`[window not read]` where it was not read).
   const valid = windowRead(v);
-  const expired = valid === null ? WINDOWS_UNREAD_TITLE : valid?.until ? `[${windowEnded(valid.until, Date.now()) ? "expired" : "valid until"} ${valid.until}] ` : "";
+  const expired = valid === null ? WINDOWS_UNREAD_TITLE : valid && startsLater(valid, Date.now()) ? `[valid from ${valid.from}] ` : valid?.until ? `[${windowEnded(valid.until, Date.now()) ? "expired" : "valid until"} ${valid.until}] ` : "";
   return { ...rest, ...versionField(v), ...windowField(v), ...relations, ...settled, title: `${ingested ? "[ingested] " : ""}${held ? `[claimed: ${held}] ` : v.claimed === null ? CLAIMS_UNREAD_TITLE : ""}${prio ? `[priority: ${prio}] ` : priority === null ? PRIORITY_UNREAD_TITLE : ""}${parts ? `[settled in part: ${parts}] ` : read === null ? SETTLED_UNREAD_TITLE : ""}${expired}${v.title}`, ...(ingested ? { text: `${INGESTED_NOTICE}\n\n${v.text}` } : {}), ...(v.claimed === null ? { claimsNote: CLAIMS_UNREAD_COMPAT } : {}), ...priorityCompat(priority, priorityMore, priorityNotRead, unreviewedUnchecked), ...(priority === null ? { priorityNote: PRIORITY_UNREAD_COMPAT } : {}), ...unreviewedCompat([v]), ...(read === null ? { settledNote: unfit ? SETTLED_UNFIT_COMPAT : SETTLED_UNREAD_COMPAT } : {}) } as FetchedThought;
 };
 const inTheWay = (r: Extract<Refusal, { code: "WORK_CLAIMED" }>, own = OWN_KEY) =>
@@ -5581,11 +5643,15 @@ const validityWindowLines = (t: ValidityFound): string[] => {
   const r = windowRead(t.validity);
   if (r === undefined) return [];
   if (r === null) return ["  window: not read"];
-  const from = r.from ?? "an unknown time (undated)";
+  // SMD-2011 PR 3: a start is said as stated where it is, and as unknown where the fact ended before its capture.
+  const from = r.from === null ? unknownStart(r) : r.fromStated ? `${r.from} (stated)` : r.from;
   // Review pass 1: a superseded thought whose window is still open is the lag, said so (the state and the window read
   // as contradicting each other).
   if (r.until === null) return [`  window: valid from ${from}, open${t.validity.state === "superseded" ? " (sleep's window pass has not closed it)" : ""}`];
-  return [`  window: valid from ${from} until ${r.until}, ${r.closedBy ? `closed by ${r.closedBy}` : "no thought names it now (where its pointer was cleared, sleep's next window pass reopens it)"}`];
+  // …and beside a stated end still to come, the lag cannot be told from a superseder that starts after it.
+  const lag = !r.closedBy && r.untilStated && t.validity.state === "superseded" && !windowEnded(r.until, Date.now())
+    ? " (where the newer thought began before it, sleep's next window pass closes it there)" : "";
+  return [`  window: valid from ${from} until ${r.until}, ${closerWords(r)}${lag}`];
 };
 const validityFoundLines = (t: ValidityFound, m: MarkReading | undefined): string[] => {
   const parts = markCount(m);
