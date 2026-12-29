@@ -2525,7 +2525,7 @@ console.log("\n[15] Decide mode (SMD-3115): the tier's verdict; on its outdates 
       && !partStands({ ...chk[0], repeated: true }) && !partStands({ ...chk[0], sole: false }) && chk.every((c) => c.sole),
     "a part stands when both quotes passed, both were read back, it is the first naming of its statement and the statement is the only run of its words: not with any one of the six undone");
   // Version 8 (SMD-5667): a statement that is not the only run of its words in its thought does not stand. A read
-  // shows a part at the first run of its words, which can be about another item (on the canary, a status phrase used
+  // shows a part at one run of its words, the first in most texts, which can be about another item (on the canary, a status phrase used
   // for four tickets in one note). No rule asks the writer for it (a sentence that did was tried and taken out); the
   // check drops such a part, the dump says why, and the statement is kept as an aside, so a part that waits on it stays.
   const runsOlder = `${mdOlder}\n\n| Brain | Latency |\n| -- | -- |\n| stable | p95 is 240 ms |\n| canary | p95 is 240 ms |`;
@@ -2607,15 +2607,16 @@ console.log("\n[15] Decide mode (SMD-3115): the tier's verdict; on its outdates 
     "a whole said of a thought no standing part is in proposes nothing, as a proposal whose quotes failed did, and the part that stands is still recorded");
   // A whole against a part that stands the other way (review pass 4; the maintainer's decision, 2026-11-22). A
   // standing part of the other thought says that the thought said to fall holds a later statement, so the whole is
-  // held back, whichever thought it was said of, and both parts are still recorded. A part of the other thought that
-  // does not stand holds nothing back; nor does a second part in the thought said to fall (fallsA, above).
+  // held back, whichever thought it was said of, and both parts are still recorded. A part of the other thought whose
+  // quote fails holds nothing back (one dropped for a second run does, since version 8: runsAgainst, below); nor does
+  // a second part in the thought said to fall (fallsA, above).
   const againstA = parseParts(ans([A1, B1], "yes")), againstB = parseParts(ans([A1, B1], "no", "yes"));
   const heldA = partsJudgement(pp, againstA, checkParts(againstA, mdOlder, mdNewer), mdOlder, mdNewer), heldB = partsJudgement(pp, againstB, checkParts(againstB, mdOlder, mdNewer), mdOlder, mdNewer);
   const otherFails = parseParts(ans([A1, { ...B1, shown_by: "never written there" }], "yes")), stillWhole = partsJudgement(pp, otherFails, checkParts(otherFails, mdOlder, mdNewer), mdOlder, mdNewer);
   assert(heldA.verdict === "related" && proposalVerdict(heldA) === null && heldA.parts?.length === 2 && heldA.reason === "the writer said the older thought falls whole, and a part in the other thought is shown against it"
       && heldB.verdict === "related" && proposalVerdict(heldB) === null && heldB.parts?.length === 2 && heldB.reason === "the writer said the newer thought falls whole, and a part in the other thought is shown against it"
       && stillWhole.verdict === "outdates" && stillWhole.supersedes === "newer" && stillWhole.parts?.length === 1,
-    `a whole is held back by a standing part of the other thought, either thought falling, its parts still recorded; a part there that does not stand holds none back (${heldA.verdict}, ${heldB.verdict}, ${stillWhole.verdict})`);
+    `a whole is held back by a standing part of the other thought, either thought falling, its parts still recorded; a part there whose quote fails holds none back (${heldA.verdict}, ${heldB.verdict}, ${stillWhole.verdict})`);
   const wholes = [fallsA, wrongSide, againstA, againstB, named].map((a) => wholeOf(a, checkParts(a, mdOlder, mdNewer)));
   assert(wholes[0]?.shows?.stale === A1typed.stale && wholes[0].held === undefined && wholes[1]?.held === "no part" && wholes[1].shows === undefined && wholes[2]?.held === "against" && wholes[2].shows === undefined
       && wholes[3]?.held === "against" && wholes[4] === null,
@@ -2626,9 +2627,13 @@ console.log("\n[15] Decide mode (SMD-3115): the tier's verdict; on its outdates 
   const runsAgainst = parseParts(ans([B1, runsShort], "no", "yes")), runsAgainstChk = checkParts(runsAgainst, runsOlder, mdNewer), runsHeld = partsJudgement(pp, runsAgainst, runsAgainstChk, runsOlder, mdNewer);
   // A part of the other thought that passed both quotes and was not read back holds no whole back, as before version
   // 8 (review pass 2: a mutant reading "against" without the read-back terms passed the suite).
-  const runsNotBack = wholeOf(runsAgainst, checkParts(runsAgainst, mdOlder, mdNewer).map((c) => (c.holder === "older" ? { ...c, statement: null } : c)));
-  assert(checkParts(runsAgainst, mdOlder, mdNewer).every(partStands) && wholeOf(runsAgainst, checkParts(runsAgainst, mdOlder, mdNewer))?.held === "against" && runsNotBack?.held === undefined && runsNotBack?.shows?.holder === "newer",
-    `…and a part there that was not read back in its thought's own characters holds none back (${runsNotBack?.held ?? "shown"})`);
+  // Review pass 3: each half, the statement's and the showing words' (the row nulled the statement alone, and a
+  // mutant without `shown !== null` passed).
+  const runsHalfBack = (half: "statement" | "shown") => wholeOf(runsAgainst, checkParts(runsAgainst, mdOlder, mdNewer).map((c) => (c.holder === "older" ? { ...c, [half]: null } : c)));
+  const runsNotBack = [runsHalfBack("statement"), runsHalfBack("shown")];
+  assert(checkParts(runsAgainst, mdOlder, mdNewer).every(partStands) && wholeOf(runsAgainst, checkParts(runsAgainst, mdOlder, mdNewer))?.held === "against"
+      && runsNotBack.every((w) => w?.held === undefined && w?.shows?.holder === "newer"),
+    `…and a part there whose statement or whose showing words were not read back in the thought's own characters holds none back (${runsNotBack.map((w) => w?.held ?? "shown").join()})`);
   const runsFalls = parseParts(ans([runsShort], "yes")), runsNoShow = partsJudgement(pp, runsFalls, checkParts(runsFalls, runsOlder, mdNewer), runsOlder, mdNewer);
   assert(runsAgainstChk.map(partStands).join() === "true,false" && wholeOf(runsAgainst, runsAgainstChk)?.held === "against" && runsHeld.verdict === "related" && proposalVerdict(runsHeld) === null && runsHeld.parts?.length === 1
       && runsHeld.reason === "the writer said the newer thought falls whole, and a part in the other thought is shown against it" && partsNote("writer", runsAgainst, runsAgainstChk).against === true
@@ -2749,7 +2754,7 @@ console.log("\n[15] Decide mode (SMD-3115): the tier's verdict; on its outdates 
   const partOfAgainst = partJudged({ decide: { writer: noteAgainst } }, 1).decide.writer as Record<string, unknown>;
   assert(noteAgainst.falls === "newer" && noteAgainst.against === true && noteAgainst.current === undefined && noteAgainst.evidence === undefined && noteAgainst.reason === undefined && noteAgainst.parts?.length === 2
       && wholeNote.against === undefined && noteWrong.against === undefined && plainNote.against === undefined && noteB.against === undefined && partOfAgainst.against === true && partOfAgainst.falls === "newer",
-    `the note of a whole held back says which thought the writer said falls and that a part stands against it, with none of a whole's keys; a whole proposed, one no part shows and an answer with none carry no such mark (${JSON.stringify(Object.keys(noteAgainst))})`);
+    `the note of a whole held back says which thought the writer said falls and that a part is shown against it, with none of a whole's keys; a whole proposed, one no part shows and an answer with none carry no such mark (${JSON.stringify(Object.keys(noteAgainst))})`);
   // An item nested deeper than JSON.stringify descends is no part, and a word stands for its print (review pass 4:
   // the print threw, and the thought failed at an answer JSON.parse had read). The part beside it is read.
   const deep = parseParts(`{"parts":[${"[".repeat(40001)}${"]".repeat(40001)},${JSON.stringify(part)}],"a_falls":"no","b_falls":"no"}`);

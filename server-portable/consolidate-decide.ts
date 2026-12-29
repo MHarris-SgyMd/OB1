@@ -689,8 +689,9 @@ export const DECIDE_PROMPT = [RELATION_QUESTION, ...OFFERED.map((v) => DESCRIPTI
  * second run. One that waits (stale, or pending at a moved text) and is named again with a second run is kept, as for
  * any statement named in an item that makes no row, and its thought's claim fails, the second run among the causes
  * its words list (db/consolidate.ts, removeAfterJudgement). Kept where its row holds the run the pass reads back
- * (ownWords: the shortest, the earliest of the shortest): where the edit added a shorter or earlier run in other
- * characters, the row is another statement to the store and is removed as one not named (review pass 2). A whole is shown only by a part that stands, and held back by any part shown, a second run
+ * (ownWords: the shortest, the earliest of the shortest): where the edit added a shorter run, or an earlier one as
+ * short, in other characters, the row is another statement to the store and is removed as one not named (review
+ * passes 2 and 3). A whole is shown only by a part that stands, and held back by any part shown, a second run
  * or not (wholeOf, partShown: review pass 1). The test counts runs in the pass's fold of the text, which drops struck
  * words: the listing places a statement in the raw text, and can show it at a struck run the test did not count.
  */

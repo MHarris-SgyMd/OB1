@@ -5830,19 +5830,22 @@ tier gives each pair's verdict, not the judge:
       local-only parts and the kept parts it no longer names among them. The
       run summary's "already held" count and the dump's `result: "stands"`
       (`OB1_SLEEP_DUMP_DIR` or `--dump`, set before the first pass) are the
-      only record of which it named again.
+      only record of which it named again, but for a pair whose relation or
+      proposal version 8 records: that row's recipe holds every part read.
     - A part that waits, stale or pending at a moved text, is settled as
       before: replaced where version 8 records its statement, removed where
       it does not name it. Version 8 names fewer of the old statements, so
       more are removed than a version 7 judgement would have removed.
     - A waiting part version 8 names again with a second run is kept, and
       its thought's claim fails, the second run among the causes its words
-      list. Nothing retries it but `--retry-failed`, which fails the same
-      way until the text is edited, the pair is no longer judged, or a
-      reviewer decides the part and the claim is retried. It is kept where
-      its row holds the run the pass reads back; where the edit added a
-      shorter or earlier run in other characters, the row is removed as one
-      not named.
+      list. No run retries it of itself: `--retry-failed` or the
+      `retry_failed` tool does, and so does a rebuild that requeues the
+      thought under the part's own key. Each fails the same way until the
+      text is edited, the pair is no longer judged, or a reviewer decides
+      the part and the claim is retried. It is kept where its row holds the
+      run the pass reads back; where the edit added a shorter run, or an
+      earlier one as short, in other characters (a plain run beside the
+      row's bold one), the row is removed as one not named.
 - **Version 7** (`@p4d7`, SMD-4529), whose reading of a quote version 8
   keeps: version 6, each quote
   read back off one fold of the text that keeps where each folded character
