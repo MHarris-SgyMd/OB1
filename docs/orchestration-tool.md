@@ -43,10 +43,12 @@ decision 1, `operator-surface-tiers.md`):
   n8n reaches it by on `egress`, with the key in `x-brain-key`. It is not the
   MCP Client node: the brain's MCP server is for AI clients.
 - The key discipline is unchanged: a capture-scope key, attributed and
-  revocable, in a credential pinned to one host. The brain credential is
-  pinned to `api` (posture step 2), and provisioning refuses a brain
-  credential pinned to anything else (SMD-2295's second PR, with the eval's
-  re-aim to the REST core).
+  revocable, in a credential pinned to one host. A template's brain
+  credential is pinned to `api` (posture step 2), and provisioning refuses
+  one pinned to anything else (SMD-2295's second PR, with the eval's
+  re-aim to the REST core). A plugin's `run` credential is pinned to
+  `run.ob1.internal`, the REST core's run listener, and refused pinned
+  anywhere else (SMD-5502).
 - n8n stays on `egress` alone, as built (SMD-2583).
 - n8n's own MCP endpoint (the act tool, SMD-2212) is n8n's, not the brain's,
   and is unaffected.

@@ -5101,7 +5101,11 @@ setting, each with the value compose read, quoted afresh, but for these:
 - **stable's keys and the secrets that go with them** (SMD-2874, SMD-3032):
   its `MCP_ACCESS_KEYS` (and the legacy `MCP_ACCESS_KEY`), the forwarder's
   `OB1_FORWARDER_KEY`, the plugins' webhook secrets `OB1_HOOK_SECRETS`, and
-  their login roles' secret `OB1_PLUGIN_DB_PASSWORD`. In their place the
+  their login roles' secret `OB1_PLUGIN_DB_PASSWORD`. And the two
+  provisioning puts into n8n for plugins' workflows, `OB1_RUN_KEYS` and
+  `OB1_TRIGGER_KEY` (SMD-5502): a file made from here on takes neither
+  from stable's, one made before keeps what it has, and neither does
+  anything in a canary, which runs no n8n. In the other secrets' place the
   canary gets keys of its own (below) and, where stable sets one, a plugin
   secret of its own, from which every `up` derives each plugin login role's
   password and sets it, where the canary's Postgres has one (migrate.ts
@@ -5661,7 +5665,10 @@ The image is n8n's, pinned by digest and never vendored.
 
 n8n itself reaches the brain only through the REST core, `http://api:8000`
 on `egress` with the key in `x-brain-key` (SMD-2295, under SMD-2282's
-decision 1), with a capture-scope key, and holds no write key. A capture
+decision 1), with a capture-scope key, and holds no write key. A plugin's
+workflow, where provisioning loads one (below), calls the REST core's run
+listener instead, `http://run.ob1.internal:8001` on `runs`, with its
+plugin's `run` key (SMD-5502). A capture
 is `POST http://api:8000/v1/thoughts`; the REST core's contract is
 `GET http://api:8000/openapi.json`, which needs no key. The one exception is
 the profile's import runner (SMD-2212, below). It writes brain tables
@@ -5684,6 +5691,37 @@ cd server-portable && bun keygen.ts --name n8n --scope capture && cd ..
 #   then recreate the REST core, which reads the list, and provision again (compose up -d api;
 #   a restart keeps the old keys)
 ```
+
+**A plugin's workflows** (SMD-5502) load in the same run: those of the
+plugins `OB1_PLUGINS` names, from `plugins/<name>/workflows/` in the
+checkout, each read first against the rules check 31 reads
+([plugins/README.md](../plugins/README.md), "Loading into n8n", which has
+the whole of it). They need two kinds of key that `--init` does not write
+and nothing mints yet (SMD-5675): `OB1_TRIGGER_KEY`, one random value
+(`openssl rand -hex 32`), and in `OB1_RUN_KEYS` a `run`-scope brain key for
+each such plugin, as `plugin=key` pairs separated by spaces (`bun keygen.ts
+--name run-<plugin> --scope run`, its line into `MCP_ACCESS_KEYS`, then
+recreate the REST core, which reads the list: `compose up -d api`). A
+release from before the `run` scope does not start with such a line, so
+take it out before rolling back to one ([SETUP.md](../SETUP.md), "Access
+keys and scopes"). List one for a plugin whose workflows you load, and for
+no other. A plugin
+with a workflow file and no key refuses the run; a brain with no plugin
+workflow needs neither. Provision again after `OB1_PLUGINS` changes: a
+plugin taken out of it keeps its workflows published in n8n until then.
+A run refused before it writes, for a rule or a key, unloads nothing. The
+plugins' part comes last, so a run that fails there has loaded and
+unloaded the templates as before. It goes on past each failure it can and
+names them all at its end with what it unloaded. Where anything before
+its last step failed it deletes no plugin's credential: the next run
+with no such failure does. With no plugin workflow at all, two
+things still change: provisioning reads `OB1_PLUGINS`, from the env file
+alone, and refuses a name that is no plugin of the checkout or is given
+twice, and the n8n credential names
+`OB1 run trigger`, `OB1 run — <plugin>` and `OB1 plugin <plugin> — <id>`
+are its own, so a credential of yours under one is deleted at the next
+run and a published workflow that names it unpublished.
+Nothing starts a plugin's workflow yet (SMD-5504).
 
 `--url` names n8n's origin where it is not `http://127.0.0.1:$N8N_PORT`. A
 user and password in it (`http://user:pass@host`, for a front before n8n)
@@ -5710,7 +5748,9 @@ reads no further, and `--init` refuses a longer one. Without the key or the
 hash, the container exits at once with the reason in its log, and `ps` shows
 it restarting. The step reads `deploy/.env` alone. A shell variable of the
 same name overrides the file for compose, so an exported `N8N_OWNER_EMAIL`
-or `N8N_PORT` would split the two.
+or `N8N_PORT` would split the two, and an `OB1_PLUGINS` exported and not
+in the file would have this step unload the plugins' workflows the
+servers run.
 
 The provisioning step runs from a checkout against the loopback port. It
 signs in as the owner and keeps n8n's API key in `deploy/.env` with its id,
@@ -5731,7 +5771,9 @@ revokes them. A symlinked `deploy/.env` is written through, and stays a
 link. Then the step creates or patches each
 credential from `orchestration/credentials.template.json` with values from
 the env file, and creates or replaces each template. A replaced workflow
-loses edits made in the editor: the template is the source. Run it again
+loses edits made in the editor: the template is the source. A setting the
+file does not give is kept: n8n holds it through a write (measured on
+2.40.6). Run it again
 after changing a key in `deploy/.env` or a template. Before it writes
 anything, it refuses:
 - a brain key at write scope, or one `MCP_ACCESS_KEYS` does not list,
@@ -5741,7 +5783,10 @@ anything, it refuses:
   credential, a vendor's included, or inside a longer value: each does one
   job;
 - a template naming a credential no template declares, or a workflow
-  (`ob1wf:<template>`) no template is.
+  (`ob1wf:<template>`) no template is;
+- a credential under a name provisioning gives the credentials it makes
+  for plugins' workflows (`OB1 run trigger`, `OB1 run — …`,
+  `OB1 plugin … — …`).
 
 A credential marked `optional` whose value is unset is skipped, and so is
 every workflow that needs it. Without `N8N_LINEAR_API_KEY` the act tool is
@@ -5750,11 +5795,14 @@ produces:
 - a workflow skipped that way, and an import instance whose pipeline left
   `pipelines.json`, are unpublished (their endpoint, webhook and schedule
   stop; the workflow stays, with its history);
-- a skipped optional credential is deleted, with the key it held.
+- a skipped optional credential is deleted, with the key it held;
+- a plugin's workflows and credentials that the run no longer loads
+  (SMD-5502), told another way:
+  [plugins/README.md](../plugins/README.md), "Loading into n8n".
 
 A workflow counts as a template's when its name fits the template's and it
 carries one of the template's node ids. So a workflow of your own is never
-touched, but a copy of an OB1 workflow renamed to an instance's name counts
+touched as a template's, but a copy of an OB1 workflow renamed to an instance's name counts
 as that instance.
 
 No secret sits in n8n's environment but the encryption key and the owner's
