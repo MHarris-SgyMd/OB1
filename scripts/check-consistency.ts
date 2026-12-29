@@ -400,7 +400,8 @@
  *      of the service URL), says 404 for noop@internal, and names the
  *      overlay file for an overlay's router; a path a rule leaves out
  *      (` && !(…)`) has a row that says 404, names the overlay file and
- *      not the router's backend (SMD-5497)
+ *      not the router's backend (SMD-5497); a router whose rule names no
+ *      `Path` or `PathPrefix` fails (SMD-5671)
  *  28c. in check 28's tables, every router that may reach the REST core is
  *      one of two held shapes, each deleting X-Brain-Forwarder and a run's id
  *      (the REST core's RUN_HEADER) and never reaching the fetch of a run's
@@ -10107,7 +10108,10 @@ checkRouteTables();
 //       the backend the router sends the rest to; a rule that negates any
 //       other way, or whose part before the negation is not one group and
 //       holds `||` (Traefik's `&&` binds tighter), is one this cannot read,
-//       and fails.
+//       and fails;
+//   no path  a rule naming no `Path` or `PathPrefix` (a `PathRegexp`, or a
+//       `Host` or `Method` alone) is one this cannot read either, and fails
+//       (SMD-5671): it would need no row and have no backend checked.
 // What each row says beyond that — a path kept or stripped, a 502 — is prose
 // this check does not read.
 type PathRow = { paths: string[]; answer: string };
@@ -10138,6 +10142,8 @@ const oneGroup = (s: string) => {
   }
   return depth === 0;
 };
+/** What 28b says of a rule `rulePaths` reads no path from (SMD-5671); it learns no other matcher. */
+const PATHLESS = "names no path 28b can read: 28b reads only `Path` and `PathPrefix`";
 /**
  * A router's rule as the paths it routes and the paths it leaves out (SMD-5497): `A` routes A's paths, and `A && !(B)`, B
  * a group closing the rule with no `!` in A or B, and A one group or holding no `||`, leaves out B's. Any other use of `!`
@@ -10161,6 +10167,9 @@ function pathTableProblems(readme: string, tables: readonly (readonly [file: str
     for (const [name, router] of Object.entries(http.routers)) {
       const { paths, out: leftOut, unread } = ruleParts(router.rule);
       if (unread) out.push(`cannot read ${file}'s router ${name}: ${unread}`);
+      // A rule naming no path literal (a `PathRegexp`, or a `Host` or `Method` alone) would need no row and have no backend
+      // checked: it fails rather than pass unread (SMD-5671).
+      else if (paths.length === 0) out.push(`cannot read ${file}'s router ${name}: its rule ${JSON.stringify(router.rule)} ${PATHLESS}`);
       for (const p of paths) {
         routed.add(p);
         if (!rows.some((r) => r.paths.includes(p))) out.push(`names no row for \`${p}\`, which ${file}'s router ${name} routes`);
@@ -10214,6 +10223,13 @@ function checkPathTable() {
   // A router the README has never heard of, added to compose.yaml's table.
   const added = tables.map(([file, table]) => [file, file === "compose.yaml" ? table.replace("  routers:\n", `  routers:\n${routeRouter("probe", "PathPrefix(\`/probe/\`)", 30, "", "mcp")}`) : table] as const);
   if (!pathTableProblems(readme, added).some((p) => p.includes("`/probe`"))) fail(SELF, "check 28b no longer catches a router added to compose.yaml's table with no row (its own probe)");
+  // A router whose rule names no `Path` or `PathPrefix`, added to compose.yaml's table: each fails by name (SMD-5671).
+  const PATHLESS_RULES: [string, string][] = [["probe-regexp", "PathRegexp(`^/probe/[a-z]+$`)"], ["probe-host", "Host(`probe.example`)"], ["probe-method", "Method(`GET`)"]];
+  for (const [name, rule] of PATHLESS_RULES) {
+    // A function, not a string, so the regexp's `$` is no replacement pattern.
+    const planted = tables.map(([file, table]) => [file, file === "compose.yaml" ? table.replace("  routers:\n", () => `  routers:\n${routeRouter(name, rule, 30, "", "mcp")}`) : table] as const);
+    if (!pathTableProblems(readme, planted).some((p) => p.includes(`compose.yaml's router ${name}:`) && p.includes(PATHLESS))) fail(SELF, `check 28b no longer fails a router whose rule is ${rule}, which names no \`Path\` or \`PathPrefix\` (its own probe, SMD-5671)`);
+  }
 }
 checkPathTable();
 
