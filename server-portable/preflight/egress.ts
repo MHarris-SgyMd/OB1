@@ -79,7 +79,11 @@ export function check(ctx: Context): void {
   const EMB_REFUSED = MEND.intervalS > 0
     ? "captures land without a vector, findable by exact text only, until the gate allows the call (a changed policy takes a restart) — the servers' vector mender then embeds them (SMD-2889)"
     : "captures land without a vector, findable by exact text only — OB1_VECTOR_MEND_INTERVAL is off, so only a db/reembed.ts pass against an endpoint the gate allows embeds them";
-  const CHAT_REFUSED = "captures land untagged (no topics, no type), the entity and consolidation passes fail every row they claim, and an enabled plugin's model call (ctx.model) is refused unless an OB1_EGRESS_ALLOW plugin: term names it";
+  // A plugin: term releases a plugin's call only while the policy parses: until then the gate reads no term (SMD-4190).
+  const PLUGIN_REFUSED = egress.problems.length
+    ? "an enabled plugin's model call (ctx.model) is refused, whatever OB1_EGRESS_ALLOW plugin: term is set, until the policy parses"
+    : "an enabled plugin's model call (ctx.model) is refused unless an OB1_EGRESS_ALLOW plugin: term names it";
+  const CHAT_REFUSED = `captures land untagged (no topics, no type), the entity and consolidation passes fail every row they claim, and ${PLUGIN_REFUSED}`;
   if (chatEndpoint === embEndpoint) {
     // One endpoint, either knob declares it; the row names the one that did
     // (the endpoint carries it), or OB1_LLM_LOCAL as the one to set.

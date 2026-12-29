@@ -194,7 +194,8 @@ console.log("\n[3] The rules: every unit under deny and allow, with the reason n
   assert(!byGoodTerm.allowed && byGoodTerm.rule === "unparsed" && /OB1_EGRESS_ALLOW: `colour:red` is not unit:value/.test(byGoodTerm.reason) && !byGoodTerm.reason.includes("actor:chatgpt"),
          `a good mode with one bad allow term beside a good one refuses what the good one names (${byGoodTerm.reason})`);
   const byBadDeny = mayLeaveBox(chatgpt, remote, badDeny);
-  assert(!byBadDeny.allowed && byBadDeny.rule === "unparsed" && /OB1_EGRESS_DENY: `junk`/.test(byBadDeny.reason), `…and so does a bad deny term beside a good allow term (${byBadDeny.reason})`);
+  assert(!byBadDeny.allowed && byBadDeny.rule === "unparsed" && /OB1_EGRESS_DENY: `junk`/.test(byBadDeny.reason) && !/OB1_EGRESS_ALLOW|actor:chatgpt/.test(byBadDeny.reason),
+         `…and so does a bad deny term beside a good allow term, naming no allow term (${byBadDeny.reason})`);
   const both2 = resolveEgressPolicy({ OB1_EGRESS_POLICY: "alow", OB1_EGRESS_ALLOW: "actor:chatgpt,plugin:smart-ingest" });
   assert(!mayLeaveBox(chatgpt, remote, both2).allowed && !mayLeaveBox(ingest, remote, both2).allowed, "the ticket's own example: neither chatgpt's capture nor smart-ingest's call leaves");
   let asked2 = 0;
