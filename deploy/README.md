@@ -6644,7 +6644,8 @@ on macOS, `security`.
        a default retention of 35 days. A bucket has one default retention and
        it can't differ by prefix, so every copy is locked for its first 35
        days. A monthly copy then stays the full 400 days only because nothing
-       expires it sooner.
+       expires it sooner. SMD-5726 would have the job lock each monthly copy
+       for its 400 days.
      - **R2** keeps no versions and has no Object Lock. Use bucket lock
        rules instead, which do go by prefix: 35 days on
        `<PREFIX>/<project>/daily/` and 400 on `<PREFIX>/<project>/monthly/`.
