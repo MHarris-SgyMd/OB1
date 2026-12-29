@@ -56,8 +56,9 @@
  * provider that really does serve calls in parallel.
  *
  * One thought is extracted in at most OB1_EXTRACT_MAX_WINDOWS windows (24
- * unset), and runs chunk.ts cannot split are cut where the thought's text
- * reaches that many windows' worth (server-portable/entities.ts,
+ * unset), and a window of twice the size or more — which chunk.ts no longer
+ * makes, since it cuts a whitespace-free run (SMD-1974) — is cut where the
+ * thought's text reaches that many windows' worth (server-portable/entities.ts,
  * boundedWindows). A
  * longer one — an ingested PDF, a page, a long
  * session summary — is extracted over its first windows and its claim is
