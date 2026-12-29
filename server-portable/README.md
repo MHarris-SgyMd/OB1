@@ -778,7 +778,8 @@ returned all the same, and nothing ranks by it. Over MCP a closed window adds
 where the end is still to come), or `— the end its writer stated` where that is
 what closed it (187); a stated start still to come adds `⚠ Valid from <when>`.
 `fetch`'s title carries `[expired <when>]`, `[valid until <when>]` or
-`[valid from <when>]` after its other marks.
+`[valid from <when>]` (`, until <when>` after it where it also ends) after its
+other marks.
 All four carry `supersededBy` beside it, the newest thought whose pointer
 names it, read from the pointers and so not waiting for the window pass:
 `search_thoughts`, `list_thoughts` and `search_thoughts_keyword` give it on
@@ -797,8 +798,15 @@ whose rule `validity` writes out); where it fails every result carries
 `window: null` and the log says why, once a reason (a result whose thought
 went between the two reads carries it too), and over MCP the page says
 windows were not read (`[window not read]` in `fetch`'s title).
-`plan_context`'s hits and `search`'s results carry none. `validity` carries
-the same window beside the validity state, moving none.
+`plan_context`'s hits carry it too, with the same lines over MCP, where the
+compact value gives `window` only where it says something: it ended, or an end
+or a stated start is still to come (null when not read). `search`, which keeps
+ChatGPT's shape, gives a result its `window` in those cases alone and its title
+the marks `fetch`'s has, and `supersededBy` with `[superseded by <id>]` where a
+newer thought supersedes it (SMD-5728). The operator GUI's lists and its page
+for one thought say both. What a window says at an instant is one rule
+(`window-words.ts`). `validity` carries the same window beside the validity
+state, moving none.
 
 ### valid_now and valid_at (SMD-2011 PR 2b)
 

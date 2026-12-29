@@ -858,12 +858,12 @@ let searchWord = "";
   // The overview sends each thought's first line, not its content: ten large thoughts made it 18.8 MB (review pass 4).
   // Held by the data's structure — each listed thought's keys — not by a word, which a thought's own text can hold
   // (review pass 6: a first line reading `content:` failed a search for the word).
-  assert(listKeys(pages[2].html, "recent") === "created_at,id,line,superseded", `the overview's data lists each thought as its id, first line, time and flag alone (${listKeys(pages[2].html, "recent")})`);
+  assert(listKeys(pages[2].html, "recent") === "created_at,id,line,superseded,valid", `the overview's data lists each thought as its id, first line, time, flag and window's words alone (${listKeys(pages[2].html, "recent")})`);
   // Browse's and search's the same way (PR 2a): the fields each list shows, never a thought's content.
-  assert(listKeys(pages[4].html, "thoughts") === "created_at,id,line,superseded,trust,type", `browse's data lists each thought as its id, first line, time, flag, type and trust alone (${listKeys(pages[4].html, "thoughts")})`);
+  assert(listKeys(pages[4].html, "thoughts") === "created_at,id,line,superseded,trust,type,valid", `browse's data lists each thought as its id, first line, time, flag, window's words, type and trust alone (${listKeys(pages[4].html, "thoughts")})`);
   // The change feed's the same way (PR 2b): the core's fields for each change, its text one line.
   assert(listKeys(pages[8].html, "changes") === "action,at,changed,derivation,id,metadataKeys,metadataMore,present,supersedesAfter,supersedesBefore,text,thoughtId,who", `the change feed's data lists each change by its shown fields alone (${listKeys(pages[8].html, "changes")})`);
-  assert(searchWord === "" || listKeys(pages[6].html, "hits") === "created_at,exact,id,line,moved,occurrences,score,superseded,trust", `search's data lists each hit by its fields alone (${searchWord === "" ? "no word to search" : listKeys(pages[6].html, "hits")})`);
+  assert(searchWord === "" || listKeys(pages[6].html, "hits") === "created_at,exact,id,line,moved,occurrences,score,superseded,trust,valid", `search's data lists each hit by its fields alone (${searchWord === "" ? "no word to search" : listKeys(pages[6].html, "hits")})`);
   // The settled parts' the same way (SMD-4446 PR 3d-1): the page's own fields, each part's, each side's and each
   // quote's, and no other (review pass 1: the sides were never opened). Of a thought's text they hold what the page
   // prints: the part's quote with the context the listing gives, and the thought's first words, a hundred characters

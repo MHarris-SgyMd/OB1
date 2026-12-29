@@ -832,6 +832,14 @@ jobs:
         working-directory: dashboard
         run: bun test-approvals-page.ts
 
+      # SMD-5728: a thought whose valid window ended, whose end or stated start
+      # is still to come, or that a newer thought supersedes, marked on every
+      # page that lists or shows it, offline: the overview, browse, search in
+      # both modes and the thought's page, each page's own load and markup.
+      - name: The operator GUI's window and superseded marks, rendered offline
+        working-directory: dashboard
+        run: bun test-window-marks.ts
+
       # The MCP server as a client of the REST core (SMD-2287): its own suite
       # over the real REST app with a stub core. server-portable's suites that
       # drive an MCP server run each through it, with the REST core behind it

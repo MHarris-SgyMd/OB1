@@ -1,7 +1,7 @@
 import type { PageServerLoad } from './$types';
 import { base } from '$app/paths';
 import { listInput, pageLinks, readBrowse } from '$lib/browse';
-import { firstLine, shortWord } from '$lib/format';
+import { firstLine, shortWord, windowWords } from '$lib/format';
 import { read } from '$lib/server/rest';
 import { cookieOptions } from '$lib/server/session';
 import { deletedCookie, THOUGHT_ID } from '$lib/server/writes';
@@ -27,6 +27,7 @@ export const load: PageServerLoad = async (event) => {
 			line: firstLine(t.content),
 			created_at: t.created_at,
 			superseded: t.supersededBy !== null,
+			valid: windowWords(t.window),
 			type: shortWord(t.metadata.type),
 			trust: shortWord(t.metadata.trust),
 		})),

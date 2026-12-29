@@ -489,6 +489,7 @@ free_rows() {
   nodb dashboard          test-oauth.ts
   nodb dashboard          test-parts-page.ts
   nodb dashboard          test-approvals-page.ts
+  nodb dashboard          test-window-marks.ts
   nodb .                 deploy/edge/edge.ts --self-check
   nodb .                 deploy/federated/broker.ts --self-check
   nodb .                 deploy/federated/federated.ts --self-check
