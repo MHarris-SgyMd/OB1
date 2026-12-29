@@ -50,7 +50,7 @@
 // Everything is injected through env vars or CLI flags.
 
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync, appendFileSync, existsSync, realpathSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync, appendFileSync, existsSync, realpathSync, renameSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -154,7 +154,18 @@ function appendJsonl(path, record) {
   appendFileSync(path, JSON.stringify(record) + "\n");
 }
 
-function logFetched(record) { appendJsonl(FETCHED_LOG_PATH, record); }
+/**
+ * Mark a run's mails fetched, in one append: called only once its pack is
+ * written (SMD-5557). fetched.jsonl is the one log a rerun reads back, to skip
+ * what it holds, so a mail marked there with no pack holding it would be lost
+ * to every later run. One append, not one per row, so a run is not left half
+ * marked; a torn last row, from a hard kill, is skipped as malformed when read.
+ */
+function logFetched(records) {
+  if (records.length === 0) return;
+  mkdirSync(STATE_DIR, { recursive: true });
+  appendFileSync(FETCHED_LOG_PATH, records.map((r) => JSON.stringify(r) + "\n").join(""));
+}
 function logExtracted(record) { appendJsonl(EXTRACTED_LOG_PATH, record); }
 function logError(record) { appendJsonl(ERRORS_LOG_PATH, record); }
 
@@ -674,6 +685,11 @@ async function main() {
   let fetchErrors = 0;
 
   const emails = [];
+  // The fetched.jsonl rows of this run, its skipped mails' among them, as
+  // before: held here and written only after the pack (SMD-5557). A run
+  // stopped before then (Ctrl-C in the atomize phase, a crash) marks none,
+  // and the next run fetches them again.
+  const fetchedRecords = [];
   for (const ref of messageRefs) {
     if (fetchedIds.has(ref.id)) {
       alreadyFetched++;
@@ -702,7 +718,7 @@ async function main() {
       fetched_at: now(),
       run_id: runId,
     };
-    if (!args.dryRun) logFetched(fetchedRecord);
+    fetchedRecords.push(fetchedRecord);
 
     // Engagement gate. After fetch (to access labelIds for override).
     if (args.engagedOnly && !args.includeUnengaged) {
@@ -860,9 +876,15 @@ async function main() {
     return;
   }
 
+  // The pack first, then the marks (SMD-5557). Written to a tmp name and
+  // renamed, so a run stopped mid-write leaves no half pack at the pack's
+  // name; only a whole pack at its name lets its mails be marked fetched.
   mkdirSync(OUTPUT_DIR, { recursive: true });
   const packPath = join(OUTPUT_DIR, `${runId}.json`);
-  writeFileSync(packPath, JSON.stringify(pack, null, 2));
+  const packTmpPath = `${packPath}.tmp`;
+  writeFileSync(packTmpPath, JSON.stringify(pack, null, 2));
+  renameSync(packTmpPath, packPath);
+  logFetched(fetchedRecords);
 
   console.log("\n─── Summary ───");
   console.log(`Pack:             ${packPath}`);
