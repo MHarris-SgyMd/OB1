@@ -1007,6 +1007,13 @@ export async function selfCheck(): Promise<number> {
     const highPlan = await liveDrive({ argv: ["--ticket", "SMD-9", "--plan", "--publish"], stateDir: planState, git: stubGit().git, out: highOut, rules: [rule("draft", "In Review")] });
     writeFileSync(join(runnerDir, "config.json"), configText, { mode: 0o600 });
     await ok(() => highPlan.code === 0 && highOut.join("\n").includes("limits:   high: limits.runsPerDay is 40, ten times its default (3) or more"), "a limit past ten times its default: the plan warns of it, and plans all the same");
+    // The hours a tick starts a run in (SMD-4962): the default, and the config's own.
+    await ok(() => planText.includes("  hours:    a tick starts one on weekdays, 09:00 to 16:00 Central (the default)"), "the plan says the hours a tick starts a run in: here, the default");
+    writeFileSync(join(runnerDir, "config.json"), JSON.stringify({ ...JSON.parse(configText), hours: { to: "22:00" } }), { mode: 0o600 });
+    const hoursOut: string[] = [];
+    const hoursPlan = await liveDrive({ argv: ["--ticket", "SMD-9", "--plan", "--publish"], stateDir: planState, git: stubGit().git, out: hoursOut, rules: [rule("draft", "In Review")] });
+    writeFileSync(join(runnerDir, "config.json"), configText, { mode: 0o600 });
+    await ok(() => hoursPlan.code === 0 && hoursOut.join("\n").includes("  hours:    a tick starts one on weekdays, 09:00 to 22:00 Central (set in config.json)"), "and with hours in config.json, the plan says them");
     await ok(() => existsSync(join(planState, "repo.git.lock")) && planText.includes(`no probe stamp at ${join(planState, "probe-stamp.json")}`), "the plan took the lock, and read the stamp, of the self-check's own state directory, not the runner's");
     await ok(() => planText.includes("  packages: not read here: this checkout (") && planText.includes(`is not the runner's install, and the record is of the install's packages alone. There is no install at ${join(planState, INSTALL_DIR)} yet: \`setup.ts checkout\` makes one.`) && planText.includes("loads this checkout's own node_modules, which nothing checks") && !planText.includes("  packages: NO"), "the plan's line for the install's packages: from this checkout, which is not the state directory's install, it says they are not read here, that the state directory the plan was given has no install yet, and what a run from here would load (SMD-5376)");
     await ok(() => /\n {2}CLAUDE\.md: (imports no file: the sessions may load it|NO — .+)\n/.test(`${planText}\n`), "the plan says what an execute will make of main's CLAUDE.md, before the claim (SMD-5562 review pass 2)");

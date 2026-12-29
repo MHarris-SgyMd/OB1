@@ -23,6 +23,7 @@
 // each of the three imports nothing, from before that guard was a module of its own).
 
 import { cursorIn, TRUST_WORDS } from './browse';
+import { oneLine as sharedLine } from './format';
 import { addressOf, wholeIn, wordIn, wordOf } from './params';
 import type { PartsResult } from './types';
 import { INGESTED_NOTICE } from '../../../server-portable/core/filter.ts';
@@ -149,17 +150,16 @@ const QUOTE_SAID = {
 } as const;
 
 /**
- * Text a thought, a judge or a reviewer wrote, on one line as the listing's reply prints it, by the listing's own
- * cleaner (server-portable/one-line.ts's oneLine): each line break a space, the controls and the bidirectional
- * controls dropped, white space collapsed. Review pass 2: a copy of the cleaner stood here, typed by hand and held to
- * the listing's by nine texts. Cut at `max` code points, an ellipsis the last of them, as the dashboard's lists cut a
- * first line: a character of two UTF-16 units is kept or dropped whole. A cut can still part a cluster of several
- * code points, as every cut in this repository can.
+ * Text a thought, a judge or a reviewer wrote, on one line as the listing's reply prints it, by the dashboard's
+ * shared line (format.ts's oneLine), which cleans by the listing's own cleaner (server-portable/one-line.ts's
+ * oneLine): each line break a space, the controls and the bidirectional controls dropped, white space collapsed.
+ * Review pass 2: a copy of the cleaner stood here, typed by hand and held to the listing's by nine texts. Cut at `max`
+ * code points, an ellipsis the last of them, as the dashboard's lists cut a first line: a character of two UTF-16
+ * units is kept or dropped whole. SMD-4614: the cut was this page's own, and the dashboard's other lists folded white
+ * space alone; they share the one function now.
  */
 export function shownLine(text: string | null | undefined, max: number): string {
-	const line = oneLine(text ?? '');
-	const points = [...line];
-	return points.length <= max ? line : `${points.slice(0, max - 1).join('')}…`;
+	return sharedLine(text, max);
 }
 
 /**
