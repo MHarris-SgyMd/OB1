@@ -1080,22 +1080,47 @@ console.log("\n[4] The secret scan catches every shape it names and leaves the s
   // rule that finds nothing in a text longer than a window's read, as one whose budget is spent does: `capped4714` makes
   // one for searchFrom, and `spending4714` runs a whole scan or redaction with the credential rule so, by its `exec`,
   // since a scan that never came to searchFrom's windows passed every row on 1.5.0 (review pass 1). The sticky copy
-  // reads the whole text, as it does past a budget.
+  // reads the whole text, as it does past a budget. It does so in a process of its own (SMD-5695): assigning to
+  // `RegExp.prototype.exec`, even to put it back, leaves every regex of the process slower from then on, about twice for
+  // a redaction, on 1.4.3 and 1.5.0, and SMD-4781's timed row below went over its limit in CI. So nothing in this
+  // process may assign to it.
   const credential4714 = SECRET_PATTERNS.find(([name]) => name === "credential assignment")[1];
   const spent4714 = (t, from = 0) => { const g = new RegExp(credential4714.source, `${credential4714.flags}g`); g.lastIndex = from; return g.exec(t) === null; };
   const dense4714 = `OB1_API_KEY=${Array.from({ length: 4000 }, (_, i) => "abcdefghijklmnopqrstuvwxyz"[i % 26]).join(".")}\n`;
   const budget4714 = spent4714(dense4714.repeat(Math.ceil(2e6 / dense4714.length)) + key4714 + "\n");
   const capped4714 = (g) => ({ get lastIndex() { return g.lastIndex; }, set lastIndex(v) { g.lastIndex = v; }, exec: (t) => (t.length > SEARCH_LEAD + SEARCH_WINDOW + SEARCH_TAIL ? null : g.exec(t)) });
-  const spending4714 = (run) => {
-    const exec = RegExp.prototype.exec;
-    RegExp.prototype.exec = function (t) { return this.source === credential4714.source && !this.sticky && t.length > SEARCH_LEAD + SEARCH_WINDOW + SEARCH_TAIL ? null : exec.call(this, t); };
-    try { return run(); } finally { RegExp.prototype.exec = exec; }
+  // Each text goes as its parts, `[string, times]`, built by `text4714` on both sides. `capped` counts the searches the
+  // child's `exec` cut short: with none, the rows would hold nothing on a Bun with no budget.
+  const text4714 = (parts) => parts.map(([part, times]) => part.repeat(times)).join("");
+  const child4714 = `Promise.all([import(${JSON.stringify(new URL("lib/secrets.mjs", import.meta.url).href)}), import("node:fs")]).then(([lib, { readFileSync }]) => {
+    const { source } = lib.SECRET_PATTERNS.find(([name]) => name === "credential assignment")[1], most = lib.SEARCH_LEAD + lib.SEARCH_WINDOW + lib.SEARCH_TAIL;
+    const jobs = JSON.parse(readFileSync(0, "utf8")), exec = RegExp.prototype.exec;
+    let capped = 0;
+    RegExp.prototype.exec = function (t) { return this.source === source && !this.sticky && t.length > most ? (capped++, null) : exec.call(this, t); };
+    console.log(JSON.stringify(jobs.map(({ parts, every }) => {
+      const t = parts.map(([part, times]) => part.repeat(times)).join("");
+      capped = 0;
+      const found = lib.scanForSecrets(t, { every }), scan = capped;
+      return { found, text: lib.redactSecrets(t, { softWrap: true }).text, capped: Math.min(scan, capped - scan) };
+    })));
+  });`;
+  const spending4714 = (jobs) => {
+    const r = spawnSync(process.execPath, ["-e", child4714], { input: JSON.stringify(jobs), encoding: "utf8", timeout: 300_000, maxBuffer: 2 ** 28 });
+    try { return JSON.parse(r.stdout); } catch { return jobs.map(() => ({ found: [], text: `exit ${r.status}: ${(r.stderr ?? "").slice(0, 200)}`, capped: 0 })); }
   };
-  const after4714 = ["api_key=", "\"api_key\"=", "\"api_key\": ", "auth-token: ", "bearer=", "secret=", "x-brain-key: ", "MCP_ACCESS_KEY=", "OB1_A_B_KEY="]
-    .map((name) => `${name}a.b.c.d.e.f.g.h\n`).concat(`secret=${"a.".repeat(5000)}a\n`, `OB1_API_KEY=${"abcdefghijklmnopqrstuvwxyz".repeat(3).split("").join(".")}\n`).map((unit) => {
-      const t = unit.repeat(Math.ceil(3e6 / unit.length)) + key4714 + "\n", [f, r] = spending4714(() => [scanForSecrets(t), redactSecrets(t, { softWrap: true }).text]);
-      return { unit: unit.slice(0, 16), ok: spent4714(t) === budget4714 && f.length === 1 && f[0].reason === "credential assignment" && f[0].at === t.length - 21 && r === t.slice(0, -21) + marker4714 + "\n" };
-    });
+  const units4714 = ["api_key=", "\"api_key\"=", "\"api_key\": ", "auth-token: ", "bearer=", "secret=", "x-brain-key: ", "MCP_ACCESS_KEY=", "OB1_A_B_KEY="]
+    .map((name) => `${name}a.b.c.d.e.f.g.h\n`).concat(`secret=${"a.".repeat(5000)}a\n`, `OB1_API_KEY=${"abcdefghijklmnopqrstuvwxyz".repeat(3).split("").join(".")}\n`)
+    .map((unit) => [[unit, Math.ceil(3e6 / unit.length)], [key4714 + "\n", 1]]);
+  // SMD-4714 review pass 4's three keys, and the long key, are read in the same child: each is explained at its row below.
+  const longKey4714 = "Ab3dE5fG7h".repeat(20_000), dotted4714 = ["api_key=a.b.c.d.e.f.g.h\n", 125_000];
+  const past4714 = [dotted4714, ["SVC_TOKEN=" + longKey4714 + " end", 1]];
+  const keys4714 = ["api_key=zq8pw1234abcdefgh", key4714, "SVC_TOKEN=Zz9yY8xX7wW6vV5uU4tT"];
+  const three4714 = [[`${keys4714[0]}\n`, 1], dotted4714, [`${keys4714[1]}\n`, 1], dotted4714, [`${keys4714[2]}\n`, 1]];
+  const [pastRead4714, threeRead4714, ...unitReads4714] = spending4714([{ parts: past4714 }, { parts: three4714, every: true }, ...units4714.map((parts) => ({ parts }))]);
+  const after4714 = units4714.map((parts, i) => {
+    const t = text4714(parts), { found: f, text: r, capped } = unitReads4714[i];
+    return { unit: parts[0][0].slice(0, 16), capped, read: f.length ? undefined : r.slice(0, 200), ok: capped > 0 && spent4714(t) === budget4714 && f.length === 1 && f[0].reason === "credential assignment" && f[0].at === t.length - 21 && r === t.slice(0, -21) + marker4714 + "\n" };
+  });
   assert(after4714.every((x) => x.ok), `a key after 3 MB of lines of each name SMD-4663's review measured (\`api_key=\`, \`"api_key"=\`, \`"api_key": \`, \`auth-token: \`, \`bearer=\`, \`secret=\`, \`x-brain-key: \`, \`MCP_ACCESS_KEY=\`, \`OB1_A_B_KEY=\`) with a dotted value, of one long dotted value, or of \`OB1_API_KEY=\` and 78 dotted letters, each a text one search of the whole misses where Bun has a budget, is found at its offset and blanked, and nothing else is (SMD-4714) (${JSON.stringify(after4714.filter((x) => !x.ok))})`);
   // A window's read stays under the budget with room (review passes 2 and 3). The budget is the engine's and differs by
   // platform (Linux's about a tenth smaller than macOS's, on Bun 1.4.3), so it is measured here: the shortest run of
@@ -1116,16 +1141,14 @@ console.log("\n[4] The secret scan catches every shape it names and leaves the s
   // budget only hides a match. Searched a window at a time first, SMD-4713's chain of names was blanked from its last
   // window on, all before it sent. And a match a window finds runs on past it: it is matched again on the whole text.
   const chain4714 = redactSecrets("api_key=".repeat(50_000) + "zq8pw1234abcdefg end").text;
-  const longKey4714 = "Ab3dE5fG7h".repeat(20_000), past4714 = "api_key=a.b.c.d.e.f.g.h\n".repeat(125_000) + "SVC_TOKEN=" + longKey4714 + " end", runs4714 = spending4714(() => scanForSecrets(past4714));
-  assert(chain4714 === `api_key=${marker4714} end` && spent4714(past4714) === budget4714 && runs4714.length === 1 && runs4714[0].at === past4714.length - 4 - longKey4714.length && runs4714[0].end === past4714.length - 4,
+  const pastText4714 = text4714(past4714), runs4714 = pastRead4714.found;
+  assert(chain4714 === `api_key=${marker4714} end` && pastRead4714.capped > 0 && spent4714(pastText4714) === budget4714 && runs4714.length === 1 && runs4714[0].at === pastText4714.length - 4 - longKey4714.length && runs4714[0].end === pastText4714.length - 4,
     `a long text in which a search of the whole finds a match is read as before (SMD-4713's chain of 50,000 names is blanked from its first value), and a 200,000-character key after 3 MB of dotted lines, which one search of the whole misses where Bun has a budget, is found whole, its span longer than a window (SMD-4714) (${JSON.stringify({ chain: chain4714.slice(0, 60), runs: runs4714 })})`);
   // Past the budget every key is found, not the first alone (review pass 4): a key, 3 MB of dotted lines, a second key,
   // 3 MB more, a third. After a match each search starts past it, so its windows start there: with the windows skipped
   // after the first match, the second and third keys were sent.
-  const lines4714 = "api_key=a.b.c.d.e.f.g.h\n".repeat(125_000), keys4714 = ["api_key=zq8pw1234abcdefgh", key4714, "SVC_TOKEN=Zz9yY8xX7wW6vV5uU4tT"];
-  const three4714 = `${keys4714[0]}\n${lines4714}${keys4714[1]}\n${lines4714}${keys4714[2]}\n`;
-  const [found4714, blanked4714] = spending4714(() => [scanForSecrets(three4714, { every: true }).map((f) => `${f.reason}@${f.at}`).join(), redactSecrets(three4714, { softWrap: true }).text]);
-  assert(spent4714(three4714, keys4714[0].length) === budget4714 && found4714 === ["8", "3000036", "6000067"].map((at) => `credential assignment@${at}`).join()
+  const found4714 = threeRead4714.found.map((f) => `${f.reason}@${f.at}`).join(), blanked4714 = threeRead4714.text;
+  assert(threeRead4714.capped > 0 && spent4714(text4714(three4714), keys4714[0].length) === budget4714 && found4714 === ["8", "3000036", "6000067"].map((at) => `credential assignment@${at}`).join()
     && keys4714.every((k) => !blanked4714.includes(k.slice(k.indexOf("=") + 1))) && blanked4714.split(marker4714).length === 4,
     `past the budget, a key after a first key and 3 MB of dotted lines, and a third after 3 MB more, are each found at their offsets and blanked, the search after each match spending the budget (SMD-4714) (${found4714})`);
   // The window's edges, read through searchFrom with four small rules shaped as the credential rule is, each capped
