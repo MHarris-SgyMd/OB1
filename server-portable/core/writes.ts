@@ -1231,10 +1231,9 @@ export async function targetNamed(ctx: Ctx, principal: Principal, name: string):
 
 export async function updateThought(ctx: Ctx, principal: Principal, { id: name, content, metadata_patch, if_unchanged_since, supersedes, support, stance, acquisition, cites, allow_ungrounded }: Input<"update_thought">, opts: { plugin?: string } = {}): Promise<Outcome<Updated>> {
   // A support record alone is an update (SMD-3896 PR 2): of the record, not of the thought. A stance or cites alone is
-  // one too (SMD-1733): the restatement, recorded as an audit event with an empty diff (046). An acquisition alone is
-  // not (SMD-3895): the database records a restatement by its stance or cites (148's guard, which 185 does not carry),
-  // so an edit changing nothing and declaring acquisition alone would write nothing and be answered as one that did.
-  const declares = stance !== undefined || (cites?.length ?? 0) > 0;
+  // one too (SMD-1733): the restatement, recorded as an audit event with an empty diff (046), and so is an acquisition
+  // alone (SMD-3895: 185's update_thought counts it a declared event, as it counts a stance).
+  const declares = stance !== undefined || acquisition !== undefined || (cites?.length ?? 0) > 0;
   if (content === undefined && metadata_patch === undefined && supersedes === undefined && support === undefined && !declares) return refuse({ code: "REFUSED_NOTHING_TO_UPDATE", retryable: false });
   // The grounding arguments' shapes and scope (SMD-1733), before anything is read.
   const groundingBad = groundingProblem({ stance, acquisition, cites, allow_ungrounded }, canRead(principal));
@@ -1290,9 +1289,7 @@ export async function updateThought(ctx: Ctx, principal: Principal, { id: name, 
   // …and its once-in-a-set rule asked again on the names (review pass 2), before the thought or the record is written.
   const twice = support !== undefined ? supportTwice(support) : null;
   if (twice) return refuse(twice);
-  // An acquisition beside the record alone is an edit too (SMD-3895), as a stance is: the record's sources ride its event
-  // as cites, which the database records; on the record-alone path it was dropped unsaid.
-  if (support !== undefined && content === undefined && metadata_patch === undefined && supersedes === undefined && !declares && acquisition === undefined) {
+  if (support !== undefined && content === undefined && metadata_patch === undefined && supersedes === undefined && !declares) {
     return supportAlone(ctx, principal, { id, byClientKey, support, ifUnchangedSince: if_unchanged_since });
   }
   // The edit's grounding (SMD-1733): what it rests on — its cites and its support record's sources — and an
@@ -1304,10 +1301,6 @@ export async function updateThought(ctx: Ctx, principal: Principal, { id: name, 
   if (!grounded.ok) return grounded;
   // Cites that all named the edit's own thought, and nothing else to change: nothing to update (review pass 2).
   if (grounded.value === null && content === undefined && metadata_patch === undefined && supersedes === undefined && support === undefined) return refuse({ code: "REFUSED_NOTHING_TO_UPDATE", retryable: false });
-  // An acquisition with no stance, nothing it cites and nothing else to change (SMD-3895): the database would record no
-  // event (185's NOT HERE), so nothing to update, the record unwritten — a record whose sources all contradict, or that
-  // name only the edit's own thought, rides no cites.
-  if (acquisition !== undefined && stance === undefined && !grounded.value?.event.cites?.length && content === undefined && metadata_patch === undefined && supersedes === undefined) return refuse({ code: "REFUSED_NOTHING_TO_UPDATE", retryable: false });
 
   // Only re-embed when the text actually changed. A metadata-only edit
   // must not spend two model calls, nor risk replacing a good vector.

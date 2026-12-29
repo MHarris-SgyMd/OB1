@@ -754,7 +754,7 @@ export const SPECS = {
         .describe(`${SUPPORT_TEXT_WHAT} Written on the thought this capture lands on, a new one or one holding this text already; not when a client_key matches a thought holding other text, which writes nothing.`),
       // SMD-1733 (migration 184): the grounding rule's three arguments; SMD-3895 (migration 185): how it was obtained.
       stance: z.enum(STANCE).optional().describe(STANCE_TEXT),
-      acquisition: z.enum(ACQUISITION).optional().describe(`${ACQUISITION_TEXT} A re-capture of a text already held records it only beside a \`stance\` or \`cites\`, as those are recorded: alone, it is not.`),
+      acquisition: z.enum(ACQUISITION).optional().describe(`${ACQUISITION_TEXT} A re-capture of a text already held records it as a restatement, as it records a stance (not for a capture-only key, whose re-capture leaves the row as it is).`),
       cites: z.array(z.string()).max(200).optional().describe(CITES_TEXT),
       allow_ungrounded: z.boolean().optional().describe(ALLOW_UNGROUNDED_TEXT),
       // SMD-5645 PR 1: the version of each derived_from source the caller read, so the server records them. Open to a
@@ -797,7 +797,7 @@ export const SPECS = {
       // SMD-1733 (migration 184): the grounding rule's three arguments. A stance or cites with nothing else to change
       // is an edit all the same: the restatement is recorded, an audit event with an empty diff (046).
       stance: z.enum(STANCE).optional().describe(`${STANCE_TEXT} With nothing else to change, the edit records the restatement: an audit event with its stance and cites, the text left as it is.`),
-      acquisition: z.enum(ACQUISITION).optional().describe(`${ACQUISITION_TEXT} Recorded with an edit that writes an event: a change, or a restatement declaring \`stance\`, \`cites\` or a \`support\` record (its sources, but a contradicting one's, ride the event as cites); alone, or beside a record whose sources all contradict, with nothing else to change, it is refused REFUSED_NOTHING_TO_UPDATE, the record unwritten.`),
+      acquisition: z.enum(ACQUISITION).optional().describe(`${ACQUISITION_TEXT} With nothing else to change, the edit records the restatement, as \`stance\` alone does: an audit event with its acquisition, the text left as it is.`),
       cites: z.array(z.string()).max(200).optional().describe(CITES_TEXT),
       allow_ungrounded: z.boolean().optional().describe(ALLOW_UNGROUNDED_TEXT),
       // SMD-3896 PR 2 (migration 173): the support record, after the edit, or alone. No withdrawal: null is refused by

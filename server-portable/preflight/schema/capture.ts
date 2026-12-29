@@ -161,12 +161,17 @@ export const THEN_184 = " Then apply db/migrations/184_grounding_rule.sql — it
 
 /**
  * 185 (SMD-3895) last defines validate_write_event and ob1_write_event_grounded, on 184's bodies with the acquisition
- * key, and ob1_append_thought_event, on 055's with the acquisition column. 046 and 184 applied by hand alone put back a
- * validator that refuses the key, so every write declaring an acquisition fails; 055 an append that drops it, so none
- * is recorded. So where 185 stands (thought_audit.acquisition) and the ledger, if read, records it, 046's, 055's and
- * 184's remedies name 185 last, and 046's names it in 184's place: 185 holds both of 184's bodies.
+ * key; ob1_append_thought_event, on 055's with the acquisition column; and the writers that decide whether a write
+ * changing nothing is an event, with acquisition a declared one: upsert_thought's inserting forms (080's),
+ * update_thought (148's) and the audit trigger (179's). 046 and 184 applied by hand alone put back a validator that
+ * refuses the key, so every write declaring an acquisition fails; 055 an append that drops it; 060, 061, 073, 080, 148
+ * and 179 a writer that records none for a write changing nothing. So where 185 stands (thought_audit.acquisition) and
+ * the ledger, if read, records it, every remedy naming one of those files names 185 last (chain, below), as 179's
+ * remedy came to be named after 060's; 046's names it in 184's place: 185 holds both of 184's bodies.
  */
-export const THEN_185 = " Then apply db/migrations/185_acquisition.sql — it last defines validate_write_event and ob1_write_event_grounded (on 184's bodies, with the acquisition key), which 046 and 184 also hold, and ob1_append_thought_event (on 055's, with the acquisition column), which 055 holds, so any of them applied alone refuses every write that declares an acquisition, or records none";
+export const THEN_185 = " Then apply db/migrations/185_acquisition.sql — it last defines validate_write_event and ob1_write_event_grounded (on 184's bodies, with the acquisition key), ob1_append_thought_event (on 055's, with the acquisition column), upsert_thought (on 080's), update_thought (on 148's) and the audit trigger (on 179's), each counting an acquisition a declared event, so any of 046, 055, 060, 061, 073, 080, 148, 179 or 184 applied alone refuses every write that declares an acquisition, records none, or records none for a write that changes nothing";
+/** The files that hold a body 185 last defines (THEN_185): a remedy naming one names 185 last. */
+const HOLDS_185 = /db\/migrations\/(046|055|060|061|073|080|148|179|184)_\w+\.sql/;
 
 /**
  * 179 (SMD-2011) last defines the audit trigger and the projector, on 060's bodies with the valid window in the diff
@@ -378,7 +383,12 @@ export async function check(ctx: Context, s: Base) {
     // anyway, and its guard would refuse a hand apply ahead of the files
     // it needs, for the wrong reason (first review pass).
     const byHand = (file: string) => !(ledgerRead && !ledger.has(file));
-    const chain = (...then: string[]) => `${apply}${then.join(".")}${IN_ORDER}`;
+    // 185 last, where it stands, after any remedy naming a file that holds a body 185 last defines (HOLDS_185).
+    const last185 = laterFiles.has185 && byHand("185") ? [THEN_185] : [];
+    const chain = (...then: string[]) => {
+      const tail = last185.length > 0 && !then.includes(THEN_185) && [apply, ...then].some((t) => HOLDS_185.test(t)) ? [...then, THEN_185] : then;
+      return `${apply}${tail.join(".")}${IN_ORDER}`;
+    };
     // 046 and 055 applied by hand alone each put back their bodies of
     // functions later files last define (SMD-2115, SMD-5098): every
     // remedy that names 046 names 055 and 060 after it, one that names
@@ -419,7 +429,6 @@ export async function check(ctx: Context, s: Base) {
     // 184 last after 046 alone (SMD-1733): it last defines validate_write_event, which no other file a remedy names
     // holds. 185 (SMD-3895) in its place where 185 stands, which holds both of 184's bodies; and 185 last after 055,
     // whose ob1_append_thought_event it last defines, and after 184 itself (the grounding rule row's remedy).
-    const last185 = laterFiles.has185 && byHand("185") ? [THEN_185] : [];
     const last184 = last185.length > 0 ? last185 : laterFiles.has184 && byHand("184") ? [THEN_184] : [];
     const applied = migration === "046" ? chain(THEN_055, ...(writers ? [THEN_073] : []), ...forget, ...last162, ...last179, ...last184)
       : migration === "055" ? chain(THEN_060, ...(writers ? [THEN_073_AFTER_055] : []), ...forget, ...last162, ...last179, ...last185)
@@ -445,7 +454,9 @@ export async function check(ctx: Context, s: Base) {
       : migration === "144" && last181.length > 0 ? chain(...last181)
       // Likewise 073 before 080: the migrator applies 080 after it on a
       // brain whose ledger stops before 080 (SMD-2539).
-      : migration === "073" && byHand("080") ? chain(THEN_080) : apply;
+      : migration === "073" && byHand("080") ? chain(THEN_080)
+      // A remedy of a file holding a body 185 last defines, which names nothing after it otherwise (SMD-3895).
+      : last185.length > 0 && HOLDS_185.test(apply) ? chain() : apply;
     return ledgerRead || !ledgerPresent
       ? applied
       : `${applied} — or, if the ledger already records ${migration} (${whyUnread}): ${REAPPLY.charAt(0).toLowerCase()}${REAPPLY.slice(1)}${reapplied ? ` ${reapplied}` : ""}`;

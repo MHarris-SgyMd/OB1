@@ -9131,7 +9131,7 @@ console.log("\n[48] The grounding rule through both doors (SMD-1733, migration 1
   }
 }
 
-console.log("\n[49] How a thought's content was obtained, through both doors (SMD-3895 PR 1, migration 185): `acquisition` (observed, reported, copied, inferred or unknown) lands on the write's audit event beside the stance; a word outside the five refused REFUSED_INPUT; acquisition inferred held to the grounding rule as stance inferred is (UNGROUNDED, DERIVED_FROM_MISSING; cites, derived_from or the override let it through); a capture-only key may send every word but inferred (403 REFUSED_GROUNDING_SCOPE, argument acquisition); the reply's grounding says it; an edit records it beside a change or a stance, and alone with nothing else to change is nothing to update");
+console.log("\n[49] How a thought's content was obtained, through both doors (SMD-3895 PR 1, migration 185): `acquisition` (observed, reported, copied, inferred or unknown) lands on the write's audit event beside the stance; a word outside the five refused REFUSED_INPUT; acquisition inferred held to the grounding rule as stance inferred is (UNGROUNDED, DERIVED_FROM_MISSING; cites, derived_from or the override let it through); a capture-only key may send every word but inferred (403 REFUSED_GROUNDING_SCOPE, argument acquisition); the reply's grounding says it; an edit records it beside a change, a stance, a support record or nothing else, a no-op change included; a reader's re-capture records it, a capture-only key's nothing");
 {
   const ins = async (content: string) => String((await sql`INSERT INTO thoughts (content, metadata) VALUES (${content}, '{}'::jsonb) RETURNING id`)[0].id);
   const lastEvent = async (id: unknown) => (typeof id === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)
@@ -9188,9 +9188,11 @@ console.log("\n[49] How a thought's content was obtained, through both doors (SM
         && await count("[49] acquisition: a hook's inference%") === 0,
       `a capture-only key may declare every word but inferred, which is refused 403 REFUSED_GROUNDING_SCOPE naming acquisition through both doors, nothing written (${hookReported.status} ${hookInferred.status} ${String(hookInferred.body.argument)} ${hookInferredMcp.text.slice(0, 80)})`);
 
-    // An edit: recorded beside a change of text or a stance; alone, with nothing else to change, nothing to update.
+    // An edit: recorded beside a change of text, beside a stance, and alone (185's update_thought counts it a declared
+    // event, review pass 1: a no-op change's acquisition was dropped while the reply said it was declared).
     const note = await ins("[49] acquisition: a note an edit corrects");
     made.push(note);
+    await sql`UPDATE thoughts SET metadata = '{"topic": "flakes"}'::jsonb WHERE id = ${note}::uuid`;
     const events = async () => Number((await sql`SELECT count(*)::int AS n FROM thought_audit WHERE thought_id = ${note}::uuid`)[0].n);
     const changed = await rest("PATCH", `/v1/thoughts/${note}`, { content: "[49] acquisition: a note an edit corrects, seen first-hand", acquisition: "observed" });
     const ech = await lastEvent(note);
@@ -9199,22 +9201,46 @@ console.log("\n[49] How a thought's content was obtained, through both doors (SM
     const ers = await lastEvent(note);
     const nRestated = await events();
     const alone = await rest("PATCH", `/v1/thoughts/${note}`, { acquisition: "reported" });
-    const aloneMcp = await mcp("update_thought", { id: note, acquisition: "reported" });
+    const eal = await lastEvent(note);
+    const aloneMcp = await mcp("update_thought", { id: note, acquisition: "unknown" });
+    const nAlone = await events();
+    // A change that changes nothing: the same text, a patch the row already holds.
+    const sameText = await mcp("update_thought", { id: note, content: "[49] acquisition: a note an edit corrects, seen first-hand", acquisition: "copied" });
+    const est = await lastEvent(note);
+    const samePatch = await rest("PATCH", `/v1/thoughts/${note}`, { metadata_patch: { topic: "flakes" }, acquisition: "inferred", allow_ungrounded: true });
+    const esp = await lastEvent(note);
+    const nSame = await events();
     const editBare = await rest("PATCH", `/v1/thoughts/${note}`, { content: "[49] acquisition: now a conclusion", acquisition: "inferred" });
     // Beside a support record alone: an edit, the record's source riding its event as cites; a record of a contradicting
-    // source alone rides none, so nothing to update and the record unwritten.
+    // source alone rides none, and the acquisition is recorded all the same, the record written.
     const withRecord = await rest("PATCH", `/v1/thoughts/${note}`, { acquisition: "copied", support: { entries: [{ source_id: a, relation: "supports", set: 1 }], coverage: "unknown" } });
     const ewr = await lastEvent(note);
     const n2 = await events();
     const contraRecord = await rest("PATCH", `/v1/thoughts/${note}`, { acquisition: "reported", support: { entries: [{ source_id: a, relation: "contradicts" }], coverage: "complete" } });
+    const ecr = await lastEvent(note);
     const recordNow = (await sql`SELECT payload->>'coverage' AS coverage FROM thought_facets WHERE thought_id = ${note}::uuid AND kind = 'support' AND valid_until IS NULL AND superseded_by IS NULL`)[0]?.coverage;
     assert(changed.status === 200 && same(changed.body.grounding, { stance: null, acquisition: "observed", restsOn: 0, ungrounded: false }) && ech?.acquisition === "observed"
         && !restated.isError && restated.text.startsWith(`Updated ${note} (declared inferred, acquisition inferred, citing 1 thought).`) && nRestated === n1 + 1 && ers?.acquisition === "inferred" && same(ers.cites, [a])
-        && alone.status === 400 && alone.body.code === "REFUSED_NOTHING_TO_UPDATE" && aloneMcp.isError && aloneMcp.text.includes("`acquisition` alone records nothing")
-        && editBare.status === 422 && editBare.body.code === "UNGROUNDED" && n2 === n1 + 2
-        && withRecord.status === 200 && !withRecord.body.supportOnly && ewr?.acquisition === "copied" && same(ewr.cites, [a])
-        && contraRecord.status === 400 && contraRecord.body.code === "REFUSED_NOTHING_TO_UPDATE" && await events() === n2 && recordNow === "unknown",
-      `an edit records the acquisition beside a change of text, beside a stance as a restatement, and beside a support record alone, the record's source its cites; alone, or beside a record riding no cites, it is nothing to update, the record unwritten; an inferred edit resting on nothing is refused UNGROUNDED (${changed.status} ${JSON.stringify(ech)} ${restated.text.slice(0, 100)} ${alone.status} ${editBare.status} ${withRecord.status} ${JSON.stringify(ewr)} ${contraRecord.status} ${String(recordNow)})`);
+        && alone.status === 200 && eal?.acquisition === "reported" && eal.stance === null && !aloneMcp.isError && aloneMcp.text.startsWith(`Updated ${note} (declared acquisition unknown).`) && nAlone === nRestated + 2
+        && !sameText.isError && est?.acquisition === "copied" && samePatch.status === 200 && esp?.acquisition === "inferred" && esp.cites === null && nSame === nAlone + 2
+        && editBare.status === 422 && editBare.body.code === "UNGROUNDED"
+        && withRecord.status === 200 && !withRecord.body.supportOnly && ewr?.acquisition === "copied" && same(ewr.cites, [a]) && n2 === nSame + 1
+        && contraRecord.status === 200 && ecr?.acquisition === "reported" && ecr.cites === null && await events() === n2 + 1 && recordNow === "complete",
+      `an edit records the acquisition beside a change of text, beside a stance, alone, beside a change that changes nothing (the same text, a patch the row holds), and beside a support record alone (the record's source its cites, or none where it contradicts, the record written); an inferred edit resting on nothing is refused UNGROUNDED (${changed.status} ${JSON.stringify(ech)} ${restated.text.slice(0, 100)} ${alone.status} ${aloneMcp.text.slice(0, 80)} ${JSON.stringify(est)} ${JSON.stringify(esp)} ${editBare.status} ${withRecord.status} ${JSON.stringify(ewr)} ${contraRecord.status} ${JSON.stringify(ecr)} ${String(recordNow)}; events ${n1} ${nRestated} ${nAlone} ${nSame} ${n2})`);
+
+    // A re-capture of a text already held (review pass 1): a reader's records the acquisition alone as a restatement, with
+    // or without a trust beside it; a capture-only key's leaves the row as it is (080's keep), its reply as a fresh one's.
+    const held = await ins("[49] acquisition: a text captured twice");
+    made.push(held);
+    const heldEvents = async () => Number((await sql`SELECT count(*)::int AS n FROM thought_audit WHERE thought_id = ${held}::uuid`)[0].n);
+    const h0 = await heldEvents();
+    const again = await rest("POST", "/v1/thoughts", { content: "[49] acquisition: a text captured twice", acquisition: "observed" });
+    const ea = await lastEvent(held);
+    const h1 = await heldEvents();
+    const hookAgain = await rest("POST", "/v1/thoughts", { content: "[49] acquisition: a text captured twice", acquisition: "reported" }, KEYS.hook);
+    assert(again.status === 201 && again.body.existed === true && ea?.acquisition === "observed" && h1 === h0 + 1
+        && hookAgain.status === 201 && await heldEvents() === h1 && (await lastEvent(held))?.acquisition === "observed",
+      `a reader's re-capture declaring acquisition alone records it as a restatement; a capture-only key's re-capture records nothing (${again.status} ${String(again.body.existed)} ${JSON.stringify(ea)} ${h0}->${h1} ${hookAgain.status})`);
   } finally {
     for (const id of made) await sql`DELETE FROM thoughts WHERE id = ${id}::uuid`;
     await sql`DELETE FROM thoughts WHERE content LIKE '[49] acquisition:%'`;
