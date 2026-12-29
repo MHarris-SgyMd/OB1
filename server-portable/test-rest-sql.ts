@@ -20,6 +20,7 @@
  *   ../db/with-postgres.sh bun test-rest-sql.ts
  */
 
+import { readFileSync } from "node:fs";
 import { SQL } from "bun";
 import { childPort, createAssert, guarded, requireDatabaseUrl } from "../db/test-support.ts";
 import { axisFor, bootBrain, replyOf, stubFetch } from "./test-support.ts";
@@ -9570,6 +9571,17 @@ console.log("\n[51] A stated valid window through both doors (SMD-2011 PR 3, mig
     assert(oldHit?.from === null && oldHit.fromStated === false && oldHit.untilStated === true && await at("2019-06-01") === false && await at("2021-06-01") === true && !nowIds.includes(old)
         && JSON.stringify(validity?.[0]?.validity.window) === JSON.stringify(oldHit) && validity?.[0]?.validity.state === "unchallenged" && eligible.some((h) => h.id === old),
       `a fact that ended before its capture: its start unknown, held in 2019 and not in 2021, hidden by valid_now, its validity state and eligibility unmoved, the validity read saying what the page says (${JSON.stringify(oldHit)} / ${JSON.stringify(validity?.[0]?.validity)} ${eligible.length})`);
+
+    // A server on a brain before 187 (the column away, 183's own read of the window back): the labels stand, saying
+    // nothing of what was stated.
+    const windowsOfIn = (f: string) => { const t = readFileSync(new URL(`../db/migrations/${f}`, import.meta.url), "utf8"), i = t.indexOf("CREATE OR REPLACE FUNCTION ob1_windows_of("); return t.slice(i, t.indexOf("\n$$;\n", i) + 5); };
+    let before187: Win | null | undefined;
+    await sql.unsafe(windowsOfIn("183_window_reads.sql")); await sql.unsafe("ALTER TABLE thoughts RENAME COLUMN stated_until TO stated_until_away");
+    try { before187 = (await list()).find((h) => h.id === a.body.id)?.window; } finally {
+      await sql.unsafe("ALTER TABLE thoughts RENAME COLUMN stated_until_away TO stated_until"); await sql.unsafe(windowsOfIn("187_stated_window.sql"));
+    }
+    assert(JSON.stringify(before187) === JSON.stringify({ from: T("2026-03-01"), until: T("2026-06-01"), closedBy: null }) && (await list()).find((h) => h.id === a.body.id)?.window?.untilStated === true,
+      `on a brain before 187 each window is labelled as before, with neither mark (${JSON.stringify(before187)})`);
 
     // Over MCP, in words.
     const mCap = await mcp("capture_thought", { content: "[51] stated window: over MCP", metadata: { c51: true }, valid_from: "2026-01-01", valid_until: "2026-02-01" }, KEYS.writer);
