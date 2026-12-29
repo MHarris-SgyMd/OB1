@@ -432,7 +432,7 @@
  *      migrations/*.sql, workflows/*.json, a README and metadata.json alone;
  *      each workflow keeps the eleven rules of docs/brain-coordinator.md's
  *      "What n8n runs with" (deploy/orchestration/workflow-rules.ts, which
- *      provisioning is to read too: SMD-5502), and no two take one trigger
+ *      provisioning reads too: SMD-5502), and no two take one trigger
  *      path or one name;
  *      plugins/registry.ts imports and lists exactly the plugin directories,
  *      a manifest's name is its directory's, and its migration files are
@@ -3885,6 +3885,8 @@ const NOT_FORWARDED: Record<string, string> = {
  */
 const FILE_ONLY: Record<string, string> = {
   OB1_AUTH_OPERATOR_PASSWORD: "the operator's sign-in password, which deploy/auth/provision.ts --init hashes into OB1_AUTH_OPERATOR_PASSWORD_HASH; the auth container is given the hash alone (SMD-2285)",
+  OB1_RUN_KEYS: "the plugins' run keys, which deploy/orchestration/provision.ts puts into n8n's credentials (SMD-5502); the REST core is given their hashes alone, in MCP_ACCESS_KEYS, and no container the keys",
+  OB1_TRIGGER_KEY: "the run path's trigger key, which deploy/orchestration/provision.ts puts into n8n's credential for it (SMD-5502); nothing in the stack sends it until the coordinator's dispatch does (SMD-5504), which then takes it out of this list",
 };
 
 /** The names `type Env = { … }` declares in a server source, in order; null when the block is not there. */
@@ -10528,7 +10530,7 @@ checkHostIpTemplates();
 //    the coordinator: each is read against the eleven rules of
 //    docs/brain-coordinator.md's "What n8n runs with". The rules are
 //    deploy/orchestration/workflow-rules.ts's, one module that provisioning
-//    is to read too (the ticket's second PR), so the two read one text; its
+//    reads too (provision.ts, planPluginWorkflows), so the two read one text; its
 //    planted cases run here. A rule that needs the manifest's word reads the
 //    declaration that says least (the module's leastFacts) until a manifest
 //    can name a workflow's (the `workflow` kind, SMD-5503): not idempotent,
