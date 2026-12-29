@@ -1061,8 +1061,9 @@ for (const [dump, want] of [["multierr", "(second line)"], ["blankend", "(real e
   ok(r.code === 0 && !r.out.includes("another run holds") && dumps(b.dir).length === 2, `SIGKILL while waiting: the next run takes the lock (${r.code}: ${r.out.trim()})`);
 }
 {
-  // A timeout in the wait, then a failure of pg_dump's own: its own words, not the wait's timeout.
-  const r = run({ args: ["--step-timeout", "1", "--wait-runtime", "2", "--local-only", "run"], config: null, state: { psslowonce: "3", dump: "fails", steptimeout: "1" }, seed: seedOld, status: oldStatus });
+  // A timeout in the wait, then a failure of pg_dump's own: its own words, not the wait's timeout. The wait leaves
+  // room for a loaded machine: with 2 s the first answer's timeout used it all up there.
+  const r = run({ args: ["--step-timeout", "1", "--wait-runtime", "8", "--local-only", "run"], config: null, state: { psslowonce: "3", dump: "fails", steptimeout: "1" }, seed: seedOld, status: oldStatus });
   ok(r.code === 1 && r.err.includes("pg_dump failed (pg_dump: error: connection lost)") && !r.err.includes("ran past"), `a timeout in the wait, then pg_dump's own failure: its own words (${r.err.trim()})`);
 }
 
@@ -1077,9 +1078,10 @@ for (const [dump, want] of [["multierr", "(second line)"], ["blankend", "(real e
   if (process.getuid?.() !== 0) ok(read(join(b.dir, "open-brain.status")) === oldStatus, "a status file it can't read: left whole");
 }
 {
-  // The log's pipe closed (`run | head -n 1`): the run goes on to its end.
+  // The log's pipe closed before the first line (`run | true`: true reads nothing and is gone): the run goes on to
+  // its end. A reader that took a line first (head -n 1) could take them all before closing, and send no SIGPIPE.
   const b = sandbox({ args: [], config: null, seed: seedOld, status: oldStatus });
-  const p = Bun.spawnSync(["/bin/bash", "-c", '"$@" | head -n 1 > /dev/null', "bash", ...b.argv, "--local-only", "run"], { env: b.env });
+  const p = Bun.spawnSync(["/bin/bash", "-c", '"$@" | true', "bash", ...b.argv, "--local-only", "run"], { env: b.env });
   ok(status(b.dir).last_run === "ok" && dumps(b.dir).length === 2, `the log's pipe closed: the run ends well (${p.exitCode}, ${status(b.dir).last_run})`);
   // Standard output closed from the start: a good run, exit 0.
   const c = sandbox({ args: [], config: null, seed: seedOld, status: oldStatus });
