@@ -61,7 +61,7 @@
 					<li class="py-2 min-w-0">
 						<!-- Wraps anywhere: a URL or hash in a first line scrolled the page sideways (review pass 6). -->
 						<a class="hover:text-primary-light [overflow-wrap:anywhere]" href="{base}/thoughts/{t.id}">{t.line}</a>
-						<div class="text-xs text-text-muted">{t.created_at ? when(t.created_at) : 'undated'}{t.superseded ? ' · superseded' : ''}</div>
+						<div class="text-xs text-text-muted">{t.created_at ? when(t.created_at) : 'undated'}{t.superseded ? ' · superseded' : ''}{t.valid ? ` · ${t.valid}` : ''}</div>
 					</li>
 				{/each}
 			</ul>

@@ -27,7 +27,7 @@ import { fetchedThreads, type FetchedThread } from "./threads.ts";
 import { relationsLabel, relationsOf, relationsResult } from "./relations.ts";
 import { settledLabel, settledOnFetch, settledOnPage, settledResult } from "./settled.ts";
 import { versionLabel, versionsOf } from "./versions.ts";
-import { splitByWindow, validInstant, windowLabel, windowsFor, windowsOf, type ValidAtRead } from "./windows.ts";
+import { splitByWindow, validInstant, windowLabel, windowsFor, windowsOf, windowResult, type ValidAtRead } from "./windows.ts";
 import { eligibilityAmong, keepEligible, type LeftOut } from "./eligible-read.ts";
 import { SCAN_DEFAULT, SCAN_MAX, type Input } from "./schemas.ts";
 import { weightsRefused } from "./weights.ts";
@@ -255,12 +255,13 @@ const SEARCH_COMPAT_PREFER_CURRENT = false;
 /**
  * ChatGPT's search shape, with each result's trust (SMD-1724) and, where a
  * ticket it names moved, its moved tickets (SMD-2540) beside it — render.ts
- * marks the title with both and sends the shape, `moved` only where one moved.
+ * marks the title with both and sends the shape, `moved` only where one moved. Likewise the newest thought that
+ * supersedes a result, and its valid window where that says something (SMD-5728).
  * Absent, not empty, elsewhere: an MCP server older than this REST core passes
  * an unknown field through, and then only the results it is about carry it.
  */
 export type SearchResult = {
-  results: ({ id: string; title: string; url: string; trust: unknown; moved?: MovedType[]; movedNotRead?: number } & ReturnType<typeof claimedResult> & ReturnType<typeof priorityResult>)[];
+  results: ({ id: string; title: string; url: string; trust: unknown; moved?: MovedType[]; movedNotRead?: number; supersededBy?: string } & ReturnType<typeof windowResult> & ReturnType<typeof claimedResult> & ReturnType<typeof priorityResult>)[];
   /** Present only when the provider did not answer for the query, and the results are its exact matches alone (SMD-2891); with none, the search is refused EMBEDDING_PROVIDER_UNAVAILABLE. */
   vectorFailed?: QueryVectorFailed;
 };
@@ -285,7 +286,8 @@ export async function search(ctx: Ctx, principal: Principal, { query }: Input<"s
   const store = await ctx.store();
   // No relations here (review pass 1, the maintainer's call): ChatGPT's search shape is a list to fetch from, and fetch
   // carries them.
-  const [moved, claimed, priority] = await Promise.all([movedOf(store, r.rows, null), claimedOf(store, principal, r.rows), priorityOf(store, r.rows)]);
+  const [moved, claimed, priority, superseded, windows] = await Promise.all([movedOf(store, r.rows, null), claimedOf(store, principal, r.rows), priorityOf(store, r.rows),
+    newestSuperseders(store, r.rows.map((t) => t.id)), windowsOf(store, r.rows)]);
   return ok({
     results: r.rows.map((t) => ({
       id: t.id,
@@ -293,6 +295,8 @@ export async function search(ctx: Ctx, principal: Principal, { query }: Input<"s
       url: thoughtUrl(ctx.citationBase(), t.id),
       trust: t.metadata?.trust,
       ...resultLabel(moved[t.id]),
+      ...supersededResult(superseded, t.id),
+      ...windowResult(windows, t.id),
       ...claimedResult(claimed, t.id),
       ...priorityResult(priority, t.id),
     })),
@@ -311,7 +315,7 @@ export async function search(ctx: Ctx, principal: Principal, { query }: Input<"s
 export type FetchedThought = { id: string; title: string; text: string; url: string; metadata: Record<string, unknown>; supersededBy?: string; threads?: FetchedThread[] | null } & ReturnType<typeof versionLabel> & ReturnType<typeof windowLabel> & ReturnType<typeof claimedResult> & ReturnType<typeof relationsResult> & ReturnType<typeof priorityResult> & ReturnType<typeof settledResult>;
 
 /**
- * The newest thought that supersedes each of a read's thoughts, for fetch and keyword search (SMD-5664). The store
+ * The newest thought that supersedes each of a read's thoughts, for fetch, search and keyword search (SMD-5664). The store
  * answers none on any error today (SMD-4639); one that throws is said in the log and answers none too, so a label's
  * failed read is never the read's.
  */
@@ -319,10 +323,12 @@ async function newestSuperseders(store: Pick<ThoughtStore, "supersededAmong">, i
   try {
     return await store.supersededAmong(ids);
   } catch (e) {
-    console.error(`${readFailedLine("superseded: the superseding read failed", e)}; fetch and keyword search carry no superseder`);
+    console.error(`${readFailedLine("superseded: the superseding read failed", e)}; fetch, search and keyword search carry no superseder`);
     return {};
   }
 }
+/** The compat pair's `supersededBy` (search, fetch): only where a newer thought supersedes it; every other result keeps ChatGPT's shape. */
+const supersededResult = (all: Record<string, string>, id: string): { supersededBy?: string } => (all[id] ? { supersededBy: all[id] } : {});
 
 export async function fetchThought(ctx: Ctx, principal: Principal, { id }: Input<"fetch">): Promise<Outcome<FetchedThought>> {
   const store = await ctx.store();
@@ -348,7 +354,7 @@ export async function fetchThought(ctx: Ctx, principal: Principal, { id }: Input
     ...windowLabel(windows, thought.id),
     // SMD-5664: the newest thought that supersedes it, only where one does, so a current thought keeps its shape. A failed
     // read gives none, as on every read that carries the label (SMD-4639).
-    ...(superseded[thought.id] ? { supersededBy: superseded[thought.id] } : {}),
+    ...supersededResult(superseded, thought.id),
     ...claimedResult(claimed, thought.id),
     // SMD-2726: its judged relations, only where it has some, as `claimed` rides.
     ...relationsResult(related, thought.id),
@@ -1088,7 +1094,7 @@ export async function searchThoughts(ctx: Ctx, principal: Principal, input: Inpu
   // on the row rather than let it pass as current.
   // SMD-3900 PR 2: the version each hit was read at, read beside its labels (labelHits is plan_context's too, whose
   // hits carry none).
-  // SMD-2011 PR 2a: and each hit's valid window, which plan_context's hits do not carry either.
+  // SMD-2011 PR 2a: and each hit's valid window, which plan_context reads for its own hits (planSearch, SMD-5728).
   const store = await ctx.store();
   // SMD-2011 PR 2b: valid_now's windows label the page (no second read); valid_at alone reads the page's, a fault on
   // failure as the filter's, and marks each hit that did not hold then.
