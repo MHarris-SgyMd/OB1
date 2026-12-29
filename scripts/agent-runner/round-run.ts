@@ -155,14 +155,17 @@ export function writeRoundHead(publishedDir: string, n: number, run: string, hea
  * kept moving past STEP7_READS reads, which counts toward no cap either (`ReworkRound.step7End`; the maintainer's calls,
  * 2026-12-23 and 2026-12-28, and the defaults of review pass 4 and SMD-5327 PR 2c-2's review pass 2). From SMD-5327 PR
  * 2c-3a (round-push.ts `roundPush`): `again` marks a round step 8 ended `again` (`ReworkRound.again`); `step8End` one
- * step 8's reads or the claim's renewal ended, past their tries (`ReworkRound.step8End`), each counted toward no cap;
+ * step 8's reads or the claim's renewal ended, past their tries, or the claim's token unreadable, or the push's outages
+ * (not sent past its tries, not seen landed after its last, left `maybe` with the branch unread) (`ReworkRound.step8End`),
+ * each counted toward no cap; `acted` and `closed`, a hand-over that is someone's act and step 8's `closed` end
+ * (`ReworkRound.acted`, `ReworkRound.closed`; review pass 3);
  * `pushed`, what came of the push, written in this same write, so the push's outcome and the round's end are one;
  * `claimLost`, a claim the renewal before the push found no longer the runner's, written into the published run's
  * record in this same write too (kept where one is already there, as step 0 keeps one), so no stop leaves the claim
  * lost with the round's entry open, or the entry ended with the claim not said lost (SMD-5327 PR 2c-3a review pass 1).
  * Throws as updateRecord does.
  */
-export function endRoundEntry(publishedDir: string, n: number, run: string, at: string, ended: string, o: { outcome: Outcome; unstarted?: boolean; step7End?: boolean; again?: boolean; step8End?: boolean; pushed?: "yes" | "maybe" | "no"; claimLost?: { why: string; closed?: true; note: string } }): void {
+export function endRoundEntry(publishedDir: string, n: number, run: string, at: string, ended: string, o: { outcome: Outcome; unstarted?: boolean; step7End?: boolean; again?: boolean; step8End?: boolean; acted?: boolean; closed?: boolean; pushed?: "yes" | "maybe" | "no"; claimLost?: { why: string; closed?: true; note: string } }): void {
   updateRecord(publishedDir, (r) => {
     if (o.claimLost !== undefined) {
       const lost = o.claimLost;
@@ -175,6 +178,8 @@ export function endRoundEntry(publishedDir: string, n: number, run: string, at: 
     if (o.step7End === true) x.step7End = true;
     if (o.again === true) x.again = true;
     if (o.step8End === true) x.step8End = true;
+    if (o.acted === true) x.acted = true;
+    if (o.closed === true) x.closed = true;
     if (o.pushed !== undefined) x.pushed = o.pushed;
     x.endedAt = at;
     x.ended = oneLine(ended, 300);

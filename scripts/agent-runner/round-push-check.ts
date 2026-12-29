@@ -13,7 +13,7 @@
  */
 
 import { generateKeyPairSync } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { BriefTicket } from "./brief.ts";
@@ -31,7 +31,7 @@ import { classify, reconcile, type ReconcileDeps } from "./reconcile.ts";
 import { readReading } from "./reading.ts";
 import { readRecord, readRounds, recordFile, runDir, startRecord, updateRecord, type ReworkRound, type RunRecord } from "./record.ts";
 import { reportOf, RUN_MAX_MIN } from "./report.ts";
-import { ROUND_PUSH_WAITS_MIN, ROUND_TRIES, ROUND_WAITS_MS, roundPush, type RoundPushDeps, type RoundPushEnd } from "./round-push.ts";
+import { ROUND_PUSH_WAITS_MIN, ROUND_RETRIED_STEPS, ROUND_TRIES, ROUND_WAITS_MS, roundPush, type RoundPushDeps, type RoundPushEnd } from "./round-push.ts";
 import { writeRoundHead, type MainRead } from "./round-run.ts";
 import { besideClassify, type Fold } from "./run-events.ts";
 import { run, type RunDeps, type RunLimits, type RunSession, type SessionRequest } from "./run.ts";
@@ -407,7 +407,7 @@ export async function selfCheck(): Promise<number> {
     };
 
     await section("the constants: three tries, 30 s then 90 s apart, and a run's longest counting the waits (the maintainer's call, 2026-12-29)", () => {
-      ok(ROUND_TRIES === 3 && JSON.stringify(ROUND_WAITS_MS) === "[30000,90000]" && ROUND_PUSH_WAITS_MIN === 6 && RUN_MAX_MIN === 129, `3 tries, 30 s then 90 s; six minutes of waits for step 8, the renewal and the push; RUN_MAX_MIN 129 (${ROUND_TRIES}, ${JSON.stringify(ROUND_WAITS_MS)}, ${ROUND_PUSH_WAITS_MIN}, ${RUN_MAX_MIN})`);
+      ok(ROUND_TRIES === 3 && JSON.stringify(ROUND_WAITS_MS) === "[30000,90000]" && ROUND_RETRIED_STEPS === 3 && ROUND_PUSH_WAITS_MIN === 6 && RUN_MAX_MIN === 129, `3 tries, 30 s then 90 s; six minutes of waits for step 8, the renewal and the push; RUN_MAX_MIN 129 (${ROUND_TRIES}, ${JSON.stringify(ROUND_WAITS_MS)}, ${ROUND_PUSH_WAITS_MIN}, ${RUN_MAX_MIN})`);
     });
 
     await section("a round that pushes: its entry and its record, the push leased on the head it started from", async () => {
@@ -530,13 +530,15 @@ export async function selfCheck(): Promise<number> {
       const again = await scenario({ push: async (k, w) => { if (k === 2) { land(w); return { ok: true }; } return passing; } });
       ok(again.end?.kind === "pushed" && again.calls().pushes === 2 && JSON.stringify(again.sleeps) === "[30000]", `the branch still at the head it started from: pushed again, landing (${again.calls().pushes}, ${JSON.stringify(again.sleeps)})`);
       const stuck = await scenario({ push: async () => passing });
-      ok(stuck.end?.kind === "env" && stuck.end.pushed === "no" && stuck.calls().pushes === 3 && stuck.entry?.pushed === "no" && stuck.entry.step8End === true && JSON.stringify(counted(stuck.pub)) === "[]", `still there after three tries: no, an environment end marked step8End, counted toward no cap (${stuck.end?.kind}, ${stuck.calls().pushes})`);
+      ok(stuck.end?.kind === "env" && stuck.end.pushed === "maybe" && stuck.calls().pushes === 3 && stuck.calls().reads === 3 && stuck.entry?.pushed === "maybe" && stuck.entry.step8End === true && readRounds(stuck.pub).unsettled === 1, `still there as read right after each of three tries: \`maybe\`, the last try's push perhaps landing after its read, an environment end marked step8End, for step 0 to settle (review pass 3; ${stuck.end?.kind}, ${stuck.end?.pushed}, ${stuck.calls().pushes})`);
+      await stepZero(stuck.w);
+      ok(readRecord(stuck.w.pubDir).rounds?.at(-1)?.pushed === "no" && JSON.stringify(counted(readRecord(stuck.w.pubDir))) === "[]" && readRecord(stuck.w.dir).outcome === "env-failure", `... step 0 then reads the PR: not landed, no, counted toward no cap (item 12), the round an environment end (${readRecord(stuck.w.pubDir).rounds?.at(-1)?.pushed})`);
       const someone = await scenario({ push: async (_k, w) => { sh(["-C", w.gh, "update-ref", `refs/heads/${BRANCH}`, w.main0]); return passing; } });
       ok(someone.end?.kind === "handed-over" && someone.end.pushed === "maybe" && someone.entry?.pushed === "maybe" && someone.entry.step8End === undefined && someone.calls().pushes === 1 && readRounds(someone.pub).unsettled === 1, "at another commit: left `maybe`, handed over, for step 0 to settle from the PR (review pass 1)");
       const unread = await scenario({ push: async () => passing, branchHead: async () => ({ ok: false, detail: "GitHub didn't answer" }) });
       ok(unread.end?.kind === "env" && unread.end.pushed === "maybe" && unread.entry?.pushed === "maybe" && unread.entry.step8End === true && unread.entry.endedAt !== undefined && readRounds(unread.pub).unsettled === 1 && JSON.stringify(counted(unread.pub)) === "[1]" && unread.calls().pushes === 1, `where the branch is unread: left \`maybe\`, an environment end marked step8End, read while unsettled, for step 0 to settle from the PR (${unread.end?.kind})`);
       const threw = await scenario({ push: async () => { throw new Error("socket closed"); } });
-      ok(threw.end?.kind === "env" && threw.end.pushed === "no" && threw.calls().reads === 3, `a push that threw is read as one not known to have landed (${threw.end?.kind}, ${threw.calls().reads} reads)`);
+      ok(threw.end?.kind === "env" && threw.end.pushed === "maybe" && threw.calls().reads === 3, `a push that threw is read as one not known to have landed (${threw.end?.kind}, ${threw.end?.pushed}, ${threw.calls().reads} reads)`);
     });
 
     await section("the records as every reader takes them (record.ts `readRounds`)", async () => {
@@ -776,6 +778,90 @@ export async function selfCheck(): Promise<number> {
       // The list unread every time: tried as the renewal is, then an end marked step8End.
       const unlisted = await scenario({ w: leased("2026-12-22T00:00:00.000Z"), list: () => json({ message: "down" }, 503) });
       ok(unlisted.end?.kind === "step8End" && unlisted.end.labelKept === true && unlisted.calls().lists === 3 && JSON.stringify(unlisted.sleeps) === "[30000,90000]" && pushedNothing(unlisted) && unlisted.pub.claimLost === undefined && JSON.stringify(counted(unlisted.pub)) === "[]", `the claims unlisted three times: an end marked step8End, nothing pushed (${unlisted.end?.kind}, ${unlisted.calls().lists})`);
+    });
+
+    await section("review pass 3: a claim lost is step 0's hand-over, settled once at its next tick (`RoundPushEnd.claimLost`)", async () => {
+      // Reviewer B's p3: the renewal answers CLAIM_RELEASED.
+      const lost = await scenario({ renew: () => json({ code: "CLAIM_RELEASED", message: "released", ticketClosed: false }, 409) });
+      ok(lost.end?.kind === "handed-over" && lost.end.claimLost === true && lost.end.acted === true && lost.end.closed === false && lost.entry?.acted === true && lost.pub.claimLost !== undefined, `the renewal saying the claim was released: \`claimLost\` true, an act (${JSON.stringify(lost.end && { claimLost: lost.end.claimLost, acted: lost.end.acted })})`);
+      const first = await stepZero(lost.w);
+      const settled = readRecord(lost.w.pubDir);
+      const second = await stepZero(lost.w);
+      const after = readRecord(lost.w.pubDir);
+      const settles = [...first, ...second].filter((l) => l.includes("settled handed-over"));
+      ok(settled.outcome === "handed-over" && settled.prEnd?.state === "taken" && after.endedAt === settled.endedAt && settles.length === 1, `step 0's next tick settles the published run taken, once over two ticks, owing the release, the label and the comment itself (${settled.outcome}, ${settled.prEnd?.state}, ${settles.length})`);
+      const gone = await scenario({ w: world({ token: false }) });
+      ok(gone.end?.claimLost === true && gone.end.acted === true && gone.pub.claimLost === undefined, `the claim's token gone: \`claimLost\` true, nothing written into the published run's record (${gone.end?.claimLost})`);
+      await stepZero(gone.w);
+      ok(readRecord(gone.w.pubDir).outcome === "handed-over" && readRecord(gone.w.pubDir).prEnd?.state === "taken", `... step 0 settles it taken at its next tick (${readRecord(gone.w.pubDir).prEnd?.state})`);
+      const acted = await scenario({ step8: () => ({ ok: false, reason: "assigned to someone", acted: true }) });
+      ok(acted.end?.claimLost === false && (await scenario({ real: true })).end?.claimLost === false, "step 8's act, and a push that landed: `claimLost` false");
+    });
+
+    await section("review pass 3: step 8's `closed` and `acted` kept in the entry; its read limits said as nobody's act", async () => {
+      const closed = await scenario({ step8: () => ({ ok: false, reason: "SMD-9 was closed (Done)", closed: true }) });
+      ok(closed.end?.closed === true && closed.end.acted === false && closed.entry?.closed === true && closed.entry.acted === undefined && closed.entry.outcome === "handed-over", `\`closed\`: the end and the entry marked closed, not \`acted\` (${JSON.stringify(closed.entry && { closed: closed.entry.closed, acted: closed.entry.acted })})`);
+      // A stop between the entry's end and the round's own record (that record unwritable): step 0 settles it from the
+      // entry, the ticket's closing said.
+      const cw = world();
+      chmodSync(cw.dir, 0o500);
+      let stopped: Awaited<ReturnType<typeof scenario>> | null = null;
+      try {
+        stopped = await scenario({ w: cw, step8: () => ({ ok: false, reason: "SMD-9 was closed (Done)", closed: true }) });
+      } finally {
+        chmodSync(cw.dir, 0o700);
+      }
+      ok(process.getuid?.() === 0 || (stopped?.threw !== "" && stopped?.entry?.closed === true && readRecord(cw.dir).outcome === null), `stopped before the round's own record: the entry ended, marked closed, its record without an outcome (${stopped?.threw.slice(0, 60)})`);
+      await stepZero(cw);
+      ok(process.getuid?.() === 0 || (readRecord(cw.dir).outcome === "handed-over" && readRecord(cw.dir).notes.some((t) => t.includes("its ticket was found closed, deleted or archived, to be left as the person left it"))), `... step 0 settles the round from its entry, handed over, the closing said (${readRecord(cw.dir).outcome})`);
+      // The same stop on an act: step 0 settles it, the closing not said.
+      const aw = world();
+      chmodSync(aw.dir, 0o500);
+      try {
+        await scenario({ w: aw, step8: () => ({ ok: false, reason: "assigned to someone", acted: true }) });
+      } finally {
+        chmodSync(aw.dir, 0o700);
+      }
+      await stepZero(aw);
+      ok(process.getuid?.() === 0 || (readRecord(aw.dir).outcome === "handed-over" && readRecord(aw.dir).notes.some((t) => t.includes("its own record was never settled")) && !readRecord(aw.dir).notes.some((t) => t.includes("found closed"))), `... an act stopped so: settled from its entry, no closing said (${readRecord(aw.dir).outcome})`);
+      const acted = await scenario({ step8: () => ({ ok: false, reason: "assigned to someone", acted: true }) });
+      ok(acted.end?.acted === true && acted.end.closed === false && acted.entry?.acted === true && acted.entry.closed === undefined && acted.end.note.startsWith("step 8: assigned to someone"), `\`acted\`: the end and the entry marked acted (${acted.end?.acted}, ${acted.entry?.acted})`);
+      // Reviewer B's p2: read limits alone (neither `acted` nor `closed`).
+      const limit = await scenario({ step8: () => ({ ok: false, reason: "not nobody's work: its claim list was cut at 100" }) });
+      ok(limit.end?.kind === "handed-over" && limit.end.outcome === "handed-over" && limit.end.acted === false && limit.end.closed === false && limit.entry?.acted === undefined && limit.entry?.closed === undefined && limit.end.note.includes("couldn't confirm the ticket as the round left it") && limit.end.note.includes("nobody's act") && limit.end.note.includes("as a first run's publish hands back the same answer") && pushedNothing(limit), `read limits alone: handed over, \`acted\` false, said as nobody's act (${limit.end?.note.slice(0, 120)})`);
+    });
+
+    await section("review pass 3: an end that would leave the push `no` after a try sent reads where the branch is first", async () => {
+      const passing = { ok: false as const, final: false, detail: "the push failed of x: [remote failure] (timed out)" };
+      const tampered = { ok: false as const, final: true as const, unsent: true as const, detail: "refusing to push from a bare repository whose config sets core.sshCommand: tampered" };
+      const locked = { ok: false as const, final: true as const, detail: "GitHub refused the push of x: [remote rejected] (cannot lock ref)" };
+      const wf = { ok: false as const, final: true as const, workflow: true as const, detail: "[remote rejected] (refusing to allow a GitHub App to create or update workflow)" };
+      const startThen = (then: (w: World) => Awaited<ReturnType<RoundGitHub["branchHead"]>>) => async (k: number, w: World): ReturnType<RoundGitHub["branchHead"]> => (k === 1 ? { ok: true, sha: w.startHead } : then(w));
+      // Reviewer A's probe: try 1 sent, then lands late; try 2 refused for a tampered config.
+      const ta = await scenario({ push: async (k, w) => { if (k === 1) return passing; land(w); return tampered; }, branchHead: startThen((w) => ({ ok: true, sha: branchAt(w.gh) })) });
+      ok(ta.end?.kind === "pushed" && ta.end.outcome === "published" && ta.entry?.pushed === "yes" && ta.own.outcome === "published" && ta.calls().reads === 2 && ta.end.note.includes("tampered") && JSON.stringify(counted(ta.pub)) === "[1]", `a tampered config after a try sent that landed late: the branch read, at the round's head, pushed (${ta.end?.kind}, ${ta.entry?.pushed}, ${ta.calls().reads})`);
+      const tu = await scenario({ push: async (k) => (k === 1 ? passing : tampered), branchHead: startThen(() => ({ ok: false, detail: "GitHub didn't answer" })) });
+      ok(tu.end?.kind === "short" && tu.end.outcome === "work-failure" && tu.entry?.pushed === "maybe" && readRounds(tu.pub).unsettled === 1 && tu.end.labelKept === false, `... the branch unread: short, its push \`maybe\` for step 0 (${tu.end?.kind}, ${tu.entry?.pushed})`);
+      const ts = await scenario({ push: async (k) => (k === 1 ? passing : tampered), branchHead: async (_k, w) => ({ ok: true, sha: w.startHead }) });
+      ok(ts.end?.kind === "short" && ts.entry?.pushed === "no" && ts.calls().reads === 2 && ts.end.note.includes("still at"), `... still at the head it started from: short, no (${ts.end?.kind}, ${ts.entry?.pushed})`);
+      const tn = await scenario({ push: async () => tampered });
+      ok(tn.end?.kind === "short" && tn.entry?.pushed === "no" && tn.calls().reads === 0, "a tampered config with no try sent before: short, no, the branch unread");
+      // Reviewer B's: [remote failure], then GitHub refusing for its lock on the ref, the first push having landed.
+      const lk = await scenario({ push: async (k, w) => { if (k === 1) return passing; land(w); return locked; }, branchHead: startThen((w) => ({ ok: true, sha: branchAt(w.gh) })) });
+      ok(lk.end?.kind === "handed-over" && lk.end.pushed === "yes" && lk.entry?.pushed === "yes" && lk.end.acted === true && lk.end.note.includes("so the round's push landed"), `[remote failure] then \`cannot lock ref\`, the first push landed: handed over, \`pushed\` yes, the hand-over kept (${lk.end?.kind}, ${lk.end?.pushed})`);
+      const lo = await scenario({ push: async (k) => (k === 1 ? passing : locked), branchHead: startThen((w) => ({ ok: true, sha: w.off })) });
+      ok(lo.end?.kind === "handed-over" && lo.entry?.pushed === "maybe" && readRounds(lo.pub).unsettled === 1, `... the branch elsewhere: handed over, \`maybe\` (${lo.entry?.pushed})`);
+      const ls = await scenario({ push: async (k) => (k === 1 ? passing : locked), branchHead: async (_k, w) => ({ ok: true, sha: w.startHead }) });
+      ok(ls.end?.kind === "handed-over" && ls.entry?.pushed === "no" && ls.calls().reads === 2, `... still at the head it started from: handed over, no (${ls.entry?.pushed})`);
+      // A stale lease after a try sent, the branch at the round's head: that try's push landed late, the hand-over kept.
+      const staleOut = { ok: false as const, final: true as const, stale: true as const, detail: "the push was rejected of x: [rejected] (stale info)" };
+      const sl = await scenario({ push: async (k, w) => { if (k === 1) return passing; land(w); return staleOut; }, branchHead: startThen((w) => ({ ok: true, sha: branchAt(w.gh) })) });
+      ok(sl.end?.kind === "handed-over" && sl.entry?.pushed === "yes" && sl.end.note.includes("moved or gone") && sl.end.note.includes("so the round's push landed"), `a stale lease after a try sent, the branch at the round's head: handed over, \`pushed\` yes (${sl.end?.kind}, ${sl.entry?.pushed})`);
+      // A workflow refusal after a try sent: landed, pushed; unread, step7End kept, `maybe`.
+      const wl = await scenario({ push: async (k, w) => { if (k === 1) return passing; land(w); return wf; }, branchHead: startThen((w) => ({ ok: true, sha: branchAt(w.gh) })) });
+      ok(wl.end?.kind === "pushed" && wl.entry?.pushed === "yes" && wl.entry.step7End === undefined, `a workflow refusal after a try sent that landed: pushed (${wl.end?.kind})`);
+      const wu = await scenario({ push: async (k) => (k === 1 ? passing : wf), branchHead: startThen(() => ({ ok: false, detail: "GitHub didn't answer" })) });
+      ok(wu.end?.kind === "step7End" && wu.end.labelKept === true && wu.entry?.pushed === "maybe" && wu.entry.step7End === true && JSON.stringify(counted(wu.pub)) === "[1]", `... the branch unread: step7End, the label kept, \`maybe\`, read while unsettled (${wu.end?.kind}, ${wu.entry?.pushed})`);
     });
 
     await section("review pass 1: main's read throwing, and the descent check's git failing", async () => {

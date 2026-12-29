@@ -172,16 +172,23 @@ export const SESSION_UNENDED = "unknown";
  *     session, through no act of the work's, and a later tick takes the label again, so two such ends would otherwise
  *     spend the cap with nothing pushed;
  *   - `step8End`, set by round-push.ts `roundPush` when the round ends before its push because step 8's reads, or the
- *     claim's renewal, kept failing past their tries (SMD-5327 PR 2c-3a; the maintainer's calls, 2026-12-29,
- *     "Uncounted" and "3 tries, 30 s then 90 s"), as it writes `endedAt`; PR 2c-3b adds the feedback changed since the
- *     label's add. Read as `step7End` is: counted toward no cap, still counted against the day's runs and spend. Only
- *     `true` marks it;
+ *     claim's renewal, kept failing past their tries, or the claim's token couldn't be read (SMD-5327 PR 2c-3a; the
+ *     maintainer's calls, 2026-12-29, "Uncounted" and "3 tries, 30 s then 90 s"), and at its push for an outage: a push
+ *     not sent past its tries, one not seen landed by the read after its last try, one left `maybe` with where the
+ *     branch is unread (item 12 of 2026-12-29), as it writes `endedAt`; PR 2c-3b adds the feedback changed since the
+ *     label's add. Read as `step7End` is: counted toward no cap, still counted against the day's runs and spend, save a
+ *     head whose push isn't `no` (`readRounds`). Only `true` marks it;
+ *   - `acted` and `closed`, set by `roundPush` as it ends the round handed over (SMD-5327 PR 2c-3a review pass 3):
+ *     `acted`, someone acted on the ticket or its work (step 8's acts, the push's, a claim lost), absent on step 8's
+ *     read limits alone, nobody's act; `closed`, step 8 found the ticket closed, deleted or archived, which is to be left
+ *     as the person left it. Kept on the entry so a stop before the round's own record is written leaves them for step
+ *     0 and SMD-5328 to read. Neither counts or exempts a round. Only `true` marks either;
  *   - `outcome`, the outcome run.ts or round-push.ts is about to write into the round's own record, written with
  *     `endedAt` (round-run.ts `endRoundEntry`): a round stopped between the two writes is settled by step 0 with it and
  *     the entry's words (reconcile.ts `settleRound`, read through `roundEndOutcome`; SMD-5327 PR 2c-1 review pass 2).
  *     Absent on an entry step 0 ended, and on one written before.
  */
-export type ReworkRound = { n: number; run: string; readAt: string; sessionStarted: boolean; pushedHead: string | null; pushed?: "yes" | "maybe" | "no"; endedAt?: string; ended?: string; again?: true; step7End?: true; step8End?: true; outcome?: Outcome };
+export type ReworkRound = { n: number; run: string; readAt: string; sessionStarted: boolean; pushedHead: string | null; pushed?: "yes" | "maybe" | "no"; endedAt?: string; ended?: string; again?: true; step7End?: true; step8End?: true; acted?: true; closed?: true; outcome?: Outcome };
 
 /**
  * The outcomes a round's run can end with (run.ts `run`'s `end` before its push; round-push.ts `roundPush` at and after

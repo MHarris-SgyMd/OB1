@@ -22,7 +22,7 @@ import { loadPackagedForCheck, startedAgainWithFlags } from "./install.ts";
 import { FOLD_MAX_EVENTS, besideClassify, impliedEvents, type Fold } from "./run-events.ts";
 import { isPublished } from "./rework-reads.ts";
 import { readReading } from "./reading.ts";
-import { SESSION_UNENDED, clonePath, isFinished, prBodyFile, readRecord, recordFile, reportFile, reviewCheckout, roundPushOf, runDir, runsDir, startRecord, updateRecord, type RunRecord } from "./record.ts";
+import { SESSION_UNENDED, clonePath, isFinished, prBodyFile, readRecord, recordFile, reportFile, reviewCheckout, readRounds, roundPushOf, runDir, runsDir, startRecord, updateRecord, type RunRecord } from "./record.ts";
 import { keepReading, type ReportGitHub } from "./report.ts";
 
 const READY = "label-ready";
@@ -1157,7 +1157,26 @@ export async function selfCheck(): Promise<number> {
         } finally {
           chmodSync(c.rdir, 0o700);
         }
-        ok(readRecord(c.dir).outcome === "published" && readRecord(c.dir).prEnd?.state === "merged" && cx.fetchCalls.some((q) => q.url.includes("/release")) && cx.deletes.length === 1 && entryOf(c)?.pushed === "maybe" && reconcileLines(cres).some((l) => l.includes("left unknown")), "unreadable, its PR merged past the wait: settled published, released, its branch deleted, the push left unknown, said");
+        ok(readRecord(c.dir).outcome === "published" && readRecord(c.dir).prEnd?.state === "merged" && cx.fetchCalls.some((q) => q.url.includes("/release")) && cx.deletes.length === 1, "unreadable, its PR merged past the wait: settled published, released, its branch deleted");
+        // Past the wait, the PR showing the push landed: the entry written `yes` all the same, its outcome with it, and the
+        // record saying why the round's own record wasn't made one that pushed (review pass 3).
+        const cpub = readRecord(c.dir);
+        ok(entryOf(c)?.pushed === "yes" && entryOf(c)?.outcome === "published" && readRounds(cpub).unsettled === null && readRounds(cpub).pushedHead === X && cpub.notes.some((t) => t.includes("own record couldn't be made a round that pushed (") && t.includes("the wait for it over")) && readRecord(c.rdir).outcome === "env-failure" && reconcileLines(cres).some((l) => l.includes("its entry written landed all the same")), `... its entry's push written landed as the PR shows, its outcome too, the rounds settled, the record saying its own record couldn't be made published and why, that record left as it was (review pass 3; ${entryOf(c)?.pushed}, ${readRecord(c.rdir).outcome})`);
+        // Not landed, past the wait, its own record unreadable: the entry `no`, as before, nothing of its own record read.
+        const cn = roundWorld({ endedAt: "2026-11-30T00:00:00.000Z" });
+        chmodSync(cn.rdir, 0o000);
+        try {
+          await reconcile(pubDeps(cn, {}, {}, { pr: "merged", head: "f".repeat(40), commits: { shas: [H, "f".repeat(40)] } }).d);
+        } finally {
+          chmodSync(cn.rdir, 0o700);
+        }
+        ok(entryOf(cn)?.pushed === "no" && readRounds(readRecord(cn.dir)).unsettled === null && readRecord(cn.dir).outcome === "published" && readRecord(cn.rdir).outcome === "env-failure", `not landed, past the wait, its own record unreadable: the entry \`no\`, settled, its PR's end settled (${entryOf(cn)?.pushed})`);
+        // Unknown past the wait (its commits unread): said once in the record, at the first tick and not again.
+        const cu = roundWorld({ endedAt: "2026-11-30T00:00:00.000Z" });
+        await reconcile(pubDeps(cu, {}, {}, { pr: "open", head: "f".repeat(40), commits: "fail" }).d);
+        await reconcile(pubDeps(cu, {}, {}, { pr: "open", head: "f".repeat(40), commits: "fail" }).d);
+        const unknownNotes = readRecord(cu.dir).notes.filter((t) => t.startsWith("step 0: whether rework round 1's push landed is left unknown"));
+        ok(entryOf(cu)?.pushed === "maybe" && unknownNotes.length === 1 && unknownNotes[0].includes("couldn't be read (GitHub answered 502)"), `its commits unread past the wait: the push left unknown, said once in the record over two ticks (${unknownNotes.length})`);
         // The round's record readable but not writable: the same as unreadable.
         const d = roundWorld();
         chmodSync(d.rdir, 0o500);
