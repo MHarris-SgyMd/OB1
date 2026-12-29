@@ -15059,8 +15059,8 @@ console.log("\n[40b] The GUI's lists clean a text as the listing does (SMD-4614)
   // thought's first line (firstLine), the changes page its head (oneLine at 160), the proposals page a reason (oneLine
   // at 300). Each page's load names that call, read from its file.
   const thought = `Ship the exporter ${RLO}by Friday${NEL}and then ${ESC}[31mthe rest, ${RLO}reversed`;
-  const pageSource = (route: string) => readFileSync(new URL(`../dashboard/src/routes/${route}/+page.server.ts`, import.meta.url), "utf8");
-  const loads = { thoughts: pageSource("thoughts"), search: pageSource("search"), proposals: pageSource("proposals"), changes: pageSource("changes") };
+  const pageSource = (page: string) => readFileSync(new URL(`../dashboard/src/${page}/+page.server.ts`, import.meta.url), "utf8");
+  const loads = { thoughts: pageSource("routes/thoughts"), search: pageSource("routes/search"), proposals: pageSource("routes/proposals"), changes: pageSource("routes/changes") };
   assert(format.firstLine(thought) === "Ship the exporter by Friday" && format.oneLine(thought, 160) === "Ship the exporter by Friday and then [31mthe rest, reversed" && format.oneLine(thought, 300) === format.oneLine(thought, 160)
       && /line: firstLine\(t\.content\)/.test(loads.thoughts) && (loads.search.match(/line: firstLine\(h\.content\)/g) ?? []).length === 2
       && /line: firstLine\(s\.content\)/.test(loads.proposals) && /reason: p\.reason === null \? null : oneLine\(p\.reason, 300\)/.test(loads.proposals)
