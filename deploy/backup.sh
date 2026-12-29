@@ -590,8 +590,10 @@ DB="$(cat "$WORK/out")"
 [[ "$DB" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || fail "$PROJECT's postgres names no usable database (POSTGRES_DB)"
 qval() {  # qval SQL: QVAL is psql's one answer, or nothing, and QWHY the reason for nothing
   QVAL=""; QWHY=""
-  # INT, so psql cancels its query as it ends; a lock is waited on a minute at most, and psql says so.
-  if ! run_bg "$RUNTIME" exec "$PG" timeout -s INT "$STEP_TIMEOUT" psql -U postgres -d "$DB" -X -tAc "SET lock_timeout = '60s'; $1" > "$WORK/q"; then
+  # INT, so psql cancels its query as it ends; a lock is waited on a minute at most, and psql says so. The limit goes in
+  # PGOPTIONS, not a SET before the query: psql 15 and later prints each statement's result, so the answer would follow
+  # a line "SET".
+  if ! run_bg "$RUNTIME" exec -e "PGOPTIONS=-c lock_timeout=60s" "$PG" timeout -s INT "$STEP_TIMEOUT" psql -U postgres -d "$DB" -X -tAc "$1" > "$WORK/q"; then
     [ "$TIMED" = 0 ] || fail "psql ran past --step-timeout, $STEP_TIMEOUT s, and was stopped"
     QWHY="$(why)"
     return 0
