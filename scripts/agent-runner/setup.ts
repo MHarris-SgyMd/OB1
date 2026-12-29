@@ -64,7 +64,7 @@ import { NOT_JSON, SAFE_REQUEST, TIME_LIMITS, jsonOf, type Config, type Fetch } 
 import { APP_KEY_FILE, APP_PERMISSIONS, PEM_SHAPE, appJwt, botLogin, canSign, installationRepos, installationToken, revokeToken, said, type App } from "./github.ts";
 import { fixtureGit } from "./fixture-git.ts";
 import { START_FLAGS, startFlagsProblem } from "./guard.ts";
-import { isDefaultLimits, limitsText, limitsWarnings } from "./gates.ts";
+import { hoursText, isDefaultHours, isDefaultLimits, limitsText, limitsWarnings } from "./gates.ts";
 import type { GitRun } from "./gate.ts";
 import { CLAUDE_DIR, INSTALL_DIR, INSTALL_MAKING, INSTALL_REF, TIDY_PENDING, claudeVersion, copyClaude, hostNow, makeInstall, packagesLine, runPackagesProblem, scriptsProblem, stampReport } from "./install.ts";
 import { MANIFEST_KEYS, PACKAGES_DIR, PACKAGES_INSTALL_MS, PACKAGE_MAX_BYTES, PACKAGE_MAX_FILES, PACKAGES_MAKING, PACKAGES_RECORD, PACKAGES_RUNNER_DIR, STAGE_CACHE, STAGE_HOME, STAGE_WORK, bunPackagesInstall, dropStaged, packagesHeld, packagesProblem, packagesReport, pinsOf, putPackages, readPackagesRecord, stagePackages, treeDigest, type PackagesInstall } from "./install-packages.ts";
@@ -127,7 +127,7 @@ export function verifyOne(dir: string, which: Which): { ok: boolean; detail: str
 
 /**
  * `verify`'s line for the config: whether it reads, and the spending limits a run and the day are held to (SMD-4963),
- * so a change to its `limits` shows before the next tick. A config that is missing or refused is ✗, with why. A limit
+ * and the hours a run may start in (SMD-4962), so a change to its `limits` or `hours` shows before the next tick. A config that is missing or refused is ✗, with why. A limit
  * at ten times its default or more is a warning (gates.ts `limitsWarnings`): said, not a failure, since it is used.
  */
 export function configFinding(dir: string, home: string): { ok: boolean; text: string; warnings: string[] } {
@@ -137,7 +137,7 @@ export function configFinding(dir: string, home: string): { ok: boolean; text: s
     if (text === null) return { ok: false, text: `config.json: missing (${path})`, warnings: [] };
     const cfg = parseConfig(text, home);
     if ("error" in cfg) return { ok: false, text: `config.json: ${cfg.error}`, warnings: [] };
-    return { ok: true, text: `config.json: reads · limits ${limitsText(cfg.limits)}${isDefaultLimits(cfg.limits) ? " (the defaults)" : " (set in config.json)"}`, warnings: limitsWarnings(cfg.limits) };
+    return { ok: true, text: `config.json: reads · limits ${limitsText(cfg.limits)}${isDefaultLimits(cfg.limits) ? " (the defaults)" : " (set in config.json)"} · hours ${hoursText(cfg.hours)}${isDefaultHours(cfg.hours) ? " (the default)" : " (set in config.json)"}`, warnings: limitsWarnings(cfg.limits) };
   } catch (e) {
     return { ok: false, text: `config.json: ${(e as Error).message}`, warnings: [] };
   }
@@ -1843,10 +1843,10 @@ export function selfCheck(): number {
       ok(!missing.ok && missing.text.includes("missing"), "no config: ✗, missing");
       write({});
       const plain = configFinding(dir, root);
-      ok(plain.ok && plain.text.includes("$10 a worker and $3 a review") && plain.text.includes("3 run(s) and $40 a day") && plain.text.endsWith("(the defaults)"), `no limits: ✓, today's, said as the defaults (${plain.text})`);
+      ok(plain.ok && plain.text.includes("$10 a worker and $3 a review") && plain.text.includes("3 run(s) and $40 a day (the defaults) · hours weekdays, 09:00 to 16:00 Central (the default)"), `no limits: ✓, today's, said as the defaults (${plain.text})`);
       write({ limits: { runsPerDay: 6, usdPerDay: 80 } });
       const set = configFinding(dir, root);
-      ok(set.ok && set.text.includes("6 run(s) and $80 a day") && set.text.endsWith("(set in config.json)"), "limits set: ✓, the new ones, said as the config's");
+      ok(set.ok && set.text.includes("6 run(s) and $80 a day (set in config.json) · hours weekdays, 09:00 to 16:00 Central (the default)"), "limits set: ✓, the new ones, said as the config's");
       ok(set.warnings.length === 0 && plain.warnings.length === 0, "limits under ten times their defaults: no warning");
       write({ limits: { runsPerDay: 29 } });
       ok(configFinding(dir, root).warnings.length === 0, "a limit under ten times its default: no warning");
@@ -1856,6 +1856,12 @@ export function selfCheck(): number {
       write({ limits: { runsPerDay: 0 } });
       const bad = configFinding(dir, root);
       ok(!bad.ok && bad.text.includes("limits.runsPerDay"), "a bad limit: ✗, naming it");
+      write({ hours: { to: "22:00" } });
+      const evening = configFinding(dir, root);
+      ok(evening.ok && evening.text.endsWith("(the defaults) · hours weekdays, 09:00 to 22:00 Central (set in config.json)"), "hours set: ✓, the new ones, said as the config's (SMD-4962)");
+      write({ hours: { to: "10 pm" } });
+      const badHours = configFinding(dir, root);
+      ok(!badHours.ok && badHours.text.includes("hours.to"), "bad hours: ✗, naming the setting");
     });
 
     section("the App's key: installed as GitHub's download carries it, refused when it can't sign, and written whole or not at all", () => {
