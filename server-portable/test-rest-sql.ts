@@ -9228,22 +9228,26 @@ console.log("\n[49] How a thought's content was obtained, through both doors (SM
         && contraRecord.status === 200 && ecr?.acquisition === "reported" && ecr.cites === null && await events() === n2 + 1 && recordNow === "complete",
       `an edit records the acquisition beside a change of text, beside a stance, alone, beside a change that changes nothing (the same text, a patch the row holds), and beside a support record alone (the record's source its cites, or none where it contradicts, the record written); an inferred edit resting on nothing is refused UNGROUNDED (${changed.status} ${JSON.stringify(ech)} ${restated.text.slice(0, 100)} ${alone.status} ${aloneMcp.text.slice(0, 80)} ${JSON.stringify(est)} ${JSON.stringify(esp)} ${editBare.status} ${withRecord.status} ${JSON.stringify(ewr)} ${contraRecord.status} ${JSON.stringify(ecr)} ${String(recordNow)}; events ${n1} ${nRestated} ${nAlone} ${nSame} ${n2})`);
 
-    // A re-capture of a text already held (review pass 1): a reader's records the acquisition alone as a restatement, with
-    // or without a trust beside it; a capture-only key's leaves the row as it is (080's keep), its reply as a fresh one's.
-    // Its fingerprint set, as a capture sets it: a raw INSERT leaves it NULL, so the POST below made a new thought and
-    // the row read nothing of a re-capture (review pass 2).
-    const held = await ins("[49] acquisition: a text captured twice");
-    made.push(held);
-    await sql`UPDATE thoughts SET content_fingerprint = content_fingerprint_of(content) WHERE id = ${held}::uuid`;
+    // A re-capture of a text already held (review pass 1): a reader's records the acquisition alone as a restatement, an
+    // event with an empty diff; a capture-only key's leaves the row as it is (080's keep). The text is captured through
+    // the door first, so a re-capture moves no metadata and no vector and only the acquisition can make its event (review
+    // pass 3: a raw INSERT's row, its metadata empty and no vector, gave the re-capture an event of its own); a
+    // re-capture declaring nothing is the control.
+    const first = await rest("POST", "/v1/thoughts", { content: "[49] acquisition: a text captured twice" });
+    const held = String(first.body.id);
+    keep(first.body.id);
     const heldEvents = async () => Number((await sql`SELECT count(*)::int AS n FROM thought_audit WHERE thought_id = ${held}::uuid`)[0].n);
     const h0 = await heldEvents();
+    const plainAgain = await rest("POST", "/v1/thoughts", { content: "[49] acquisition: a text captured twice" });
+    const hPlain = await heldEvents();
     const again = await rest("POST", "/v1/thoughts", { content: "[49] acquisition: a text captured twice", acquisition: "observed" });
-    const ea = await lastEvent(held);
+    const ea = (await sql`SELECT action, acquisition, diff FROM thought_audit WHERE thought_id = ${held}::uuid ORDER BY seq DESC LIMIT 1`)[0] as { action: string; acquisition: string | null; diff: unknown } | undefined;
     const h1 = await heldEvents();
     const hookAgain = await rest("POST", "/v1/thoughts", { content: "[49] acquisition: a text captured twice", acquisition: "reported" }, KEYS.hook);
-    assert(again.status === 201 && again.body.existed === true && ea?.acquisition === "observed" && h1 === h0 + 1
-        && hookAgain.status === 201 && await heldEvents() === h1 && (await lastEvent(held))?.acquisition === "observed",
-      `a reader's re-capture declaring acquisition alone records it as a restatement; a capture-only key's re-capture records nothing (${again.status} ${String(again.body.existed)} ${JSON.stringify(ea)} ${h0}->${h1} ${hookAgain.status})`);
+    assert(first.status === 201 && first.body.existed === false && plainAgain.status === 201 && plainAgain.body.existed === true && hPlain === h0
+        && again.status === 201 && again.body.existed === true && h1 === h0 + 1 && ea?.action === "update" && ea.acquisition === "observed" && same(ea.diff, {})
+        && hookAgain.status === 201 && await heldEvents() === h1,
+      `a reader's re-capture declaring acquisition alone records it, an update event with an empty diff, where one declaring nothing records nothing; a capture-only key's re-capture records nothing (${again.status} ${String(again.body.existed)} ${JSON.stringify(ea)} ${h0}/${hPlain}->${h1} ${hookAgain.status})`);
   } finally {
     for (const id of made) await sql`DELETE FROM thoughts WHERE id = ${id}::uuid`;
     await sql`DELETE FROM thoughts WHERE content LIKE '[49] acquisition:%'`;

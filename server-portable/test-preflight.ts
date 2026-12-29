@@ -3747,8 +3747,9 @@ else {
   assert(/atomic capture\s+the 2- and 3-argument upsert_thought present, both shipped/.test((await run(SQL_ENV)).out), "…and 080 re-applied is the shipped set again");
   // SMD-3895 (185): the writers 185 carries, each counting acquisition a declared event — the acquisition row's check of
   // them survived every suite (review pass 2). 185 applied: ok. 148 by hand over it: the row names update_thought alone,
-  // and 185 as its remedy. 179 too: the audit trigger beside it. 185 again: ok. Then 073 and 080, the state the rows
-  // below read.
+  // and 185 as its remedy. 179 too: the audit trigger beside it. 185 again: ok. 080 by hand over it: the two inserting
+  // upsert_thought forms alone (review pass 3: their entries in the check survived). Then 073 and 080, the state the
+  // rows below read.
   {
     const only = (p: string) => applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith(p) });
     await only("185");
@@ -3759,14 +3760,17 @@ else {
     const pre179 = await run(SQL_ENV);
     await only("185");
     const again185 = await run(SQL_ENV);
+    await only("080");
+    const pre080w = await run(SQL_ENV);
     await only("073");
     await only("080");
     const files = (out: string) => [...(row(out, "acquisition") + fix(out, "acquisition")).matchAll(/db\/migrations\/(\d{3})_\w+\.sql/g)].map((m) => m[1]).join(" ");
     assert(/✓  acquisition\s+a write may declare how its content was obtained/.test(at185.out)
         && /!  acquisition\s+thought_audit\.acquisition stands \(185\) but a re-applied file put back a body without it: update_thought records no acquisition a write changing nothing declares/.test(row(pre148.out, "acquisition")) && files(pre148.out) === "185"
-        && /: update_thought, the audit trigger record no acquisition a write changing nothing declares/.test(row(pre179.out, "acquisition")) && files(pre179.out) === "185"
-        && /✓  acquisition\s+a write may declare/.test(again185.out),
-      `the acquisition row reads the writers 185 carries: ok under 185, 148 by hand names update_thought, 179 the audit trigger beside it, each with 185 as the remedy, and 185 again is ok (${row(pre148.out, "acquisition").trim().slice(0, 240)} | ${row(pre179.out, "acquisition").trim().slice(-120)} | ${files(pre148.out)}/${files(pre179.out)})`);
+        && /put back a body without it: update_thought, the audit trigger record no acquisition a write changing nothing declares/.test(row(pre179.out, "acquisition")) && files(pre179.out) === "185"
+        && /✓  acquisition\s+a write may declare/.test(again185.out)
+        && /put back a body without it: upsert_thought\(text, jsonb\), upsert_thought\(text, jsonb, vector\) record no acquisition a write changing nothing declares/.test(row(pre080w.out, "acquisition")) && files(pre080w.out) === "185",
+      `the acquisition row reads the writers 185 carries: ok under 185, 148 by hand names update_thought, 179 the audit trigger beside it, 080 the two inserting upsert_thought forms alone, each with 185 as the remedy, and 185 again is ok (${row(pre080w.out, "acquisition").trim().slice(-160)} | ${row(pre148.out, "acquisition").trim().slice(0, 240)} | ${row(pre179.out, "acquisition").trim().slice(-120)} | ${files(pre148.out)}/${files(pre179.out)})`);
   }
   // The same capture state — 060 re-applied by hand, so both capture bodies
   // are 060's — under three ledgers (SMD-2539 review pass 1): the cause names

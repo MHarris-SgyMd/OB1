@@ -61,7 +61,7 @@ BEGIN
   SELECT string_agg(p.name, ', ' ORDER BY p.ord) INTO v_missing FROM (VALUES
       (0, '046 (thought_audit.stance)', NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('thought_audit') AND attname = 'stance' AND NOT attisdropped)),
       (1, '055 (ob1_append_thought_event)', to_regprocedure('ob1_append_thought_event(uuid, text, text, jsonb, jsonb)') IS NULL),
-      (2, '060, 061 and 073 (ob1_refresh_thought_vector, ob1_record_derivation, ob1_declared_trust, ob1_actor_stamp)',
+      (2, '055, 060, 061 and 073 (ob1_actor_stamp_kept, ob1_refresh_thought_vector, ob1_record_derivation, ob1_declared_trust, ob1_actor_stamp)',
           to_regprocedure('ob1_declared_trust(jsonb, jsonb, jsonb)') IS NULL OR to_regprocedure('ob1_actor_stamp(jsonb, text)') IS NULL
           OR to_regprocedure('ob1_actor_stamp_kept(jsonb, jsonb)') IS NULL
           OR to_regprocedure('ob1_record_derivation(text, uuid, uuid[], text[], text, jsonb, uuid)') IS NULL
