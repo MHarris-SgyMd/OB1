@@ -561,7 +561,7 @@ fi
 # for, up to --wait-runtime.
 # The wait is by the clock from its start, so a runtime whose answers are slow can't stretch it; then postgres must
 # take connections (`pg_isready`), as one still starting or recovering does not.
-t0="$(date -u +%s)"
+t0="$t_start"  # one budget with the project read's wait above, as --wait-runtime says
 said=0
 while :; do
   if run_bg "$RUNTIME" ps -q --filter "label=com.docker.compose.project=$PROJECT" --filter "label=com.docker.compose.service=postgres" --filter "label=com.docker.compose.oneoff=False" > "$WORK/out"; then

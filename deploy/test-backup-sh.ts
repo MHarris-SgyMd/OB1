@@ -796,7 +796,7 @@ for (const [why, make] of [
 {
   // A run killed outright mid-dump: its command holds no copy of the lock, so the next run takes it and sweeps.
   const b = sandbox({ args: [], config: null, state: { dump: "hangs" }, status: freshStatus(), seed: seedOld });
-  const p = Bun.spawn([...b.argv.slice(0, -1), "--local-only", "run"], { env: b.env, stdout: "pipe", stderr: "pipe" });
+  const p = Bun.spawn([...b.argv, "--local-only", "run"], { env: b.env, stdout: "pipe", stderr: "pipe" });
   const t0 = Date.now();
   while (!existsSync(join(b.stub, "hanging")) && Date.now() - t0 < 10000) Bun.sleepSync(50);
   p.kill("SIGKILL"); await p.exited;
@@ -1033,6 +1033,11 @@ for (const [dump, want] of [["multierr", "(second line)"], ["blankend", "(real e
   // read_project asks the runtime's compose, then docker's, then podman's: three fail before the read does.
   const c = run({ args: ["--wait-runtime", "3", "--local-only", "run"], config: null, state: { composefails: "3" } });
   ok(c.code === 0 && dumps(c.dir).length === 1, `compose failing once at login: read again, then a dump (${c.code}: ${c.err.trim()})`);
+  // One budget for both waits: compose failing for the first 3 s, then the runtime down, ends at --wait-runtime 3,
+  // not at twice it.
+  const t1 = Date.now();
+  const w = run({ args: ["--wait-runtime", "3", "--local-only", "run"], config: null, state: { composefails: "3", runtime: "down" } });
+  ok(w.code === 1 && Date.now() - t1 < 5500, `compose late, then the runtime down: one --wait-runtime for both (${w.code}, ${Date.now() - t1} ms)`);
   const cs = run({ args: ["status"], state: { composefails: "3" } });
   ok(cs.code === 2, `compose failing once, status: no waiting, a usage error (${cs.code})`);
 }
