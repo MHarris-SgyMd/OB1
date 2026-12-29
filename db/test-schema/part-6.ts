@@ -7536,13 +7536,18 @@ console.log("\n[167] Migration 184: the grounding rule (SMD-1733) — validate_w
     assert(/^OB007 /.test(refusedEdit) && unchanged === "[167] a thought an edit restates" && restated.n === editAudits + 1 && restated.stance === "inferred" && J_(restated.cites) === J_([a1]),
       `update_thought refuses an ungrounded inference, the text left as it was; an edit that changes nothing and declares inferred with cites is recorded, an audit event with its stance and cites (${refusedEdit.slice(0, 60)}; ${restated.n - editAudits} event)`);
 
-    // A re-apply is a no-op: both bodies, their comments and settings.
+    // A re-apply is a no-op: both bodies, their comments and settings. A later file carries both (188, SMD-3895), so
+    // this file is applied once first and the shipped bodies put back after: a no-op is this file applied twice.
     const bodies = async () => J_(await q(`SELECT p.oid::regprocedure::text AS f, p.prosrc, p.provolatile, p.proconfig, p.proacl::text AS acl, obj_description(p.oid, 'pg_proc') AS c FROM pg_proc p
                                              WHERE p.oid IN ('validate_write_event(jsonb)'::regprocedure, 'ob1_write_event_grounded(jsonb, boolean)'::regprocedure) ORDER BY 1`));
-    const b0 = await bodies();
     let reapplied: string;
-    try { reapplied = await reapply(file); } catch (e) { reapplied = `threw: ${(e as Error).message}`; }
-    assert(reapplied === file && (await bodies()) === b0 && (await functionsNamed("validate_write_event")) === 1,
+    try {
+      await reapply(file);
+      const b0 = await bodies();
+      reapplied = await reapply(file);
+      if ((await bodies()) !== b0) reapplied = `changed: ${reapplied}`;
+    } catch (e) { reapplied = `threw: ${(e as Error).message}`; } finally { await restoreShipped("validate_write_event", "ob1_write_event_grounded"); }
+    assert(reapplied === file && (await functionsNamed("validate_write_event")) === 1,
       `a re-apply is a no-op: both bodies, their volatility, settings, grants and comments (${reapplied.slice(0, 80)})`);
   } catch (e) {
     assert(false, `the section ran to its end (it threw: ${(e as Error).message.slice(0, 300)})`);
@@ -8175,6 +8180,107 @@ console.log("\n[169] Migration 187: a stated valid window (SMD-2011 PR 3) — st
     assert((await reapply(file)) === file && (await snap()) === was, "a re-apply changes no window");
   } catch (e) {
     assert(false, `the section ran to its end (it threw: ${(e as Error).message.slice(0, 300)})`);
+  }
+}
+
+console.log("\n[170] Migration 188: how a thought's content was obtained (SMD-3895 PR 1) — thought_audit.acquisition, its five words held by a CHECK; validate_write_event takes acquisition and returns it, a bad word refused by name; acquisition inferred held to the grounding rule as stance inferred is (OB007 without cites, the override lets it through); ob1_append_thought_event writes it, NULL where none was declared; through upsert_thought and update_thought alike; an unchanged write declaring acquisition alone records an event with an empty diff — an edit, a re-capture through either inserting form, a raw UPDATE under the trigger — as one declaring a stance does; each comment names 188; a re-apply a no-op");
+{
+  // By name, not number: main may take the number.
+  const file = files.find((f) => f.endsWith("_acquisition.sql")) ?? "no NNN_acquisition.sql";
+  const J_ = (x: unknown) => JSON.stringify(x);
+  const raised = async (sql: string, params: unknown[] = []) => {
+    try { await db.query(sql, params); return ""; } catch (e) { const x = e as { code?: string; message: string }; return `${x.code ?? "?"} ${x.message}`; }
+  };
+  const event = async (e: unknown) => (await one<{ r: Record<string, unknown> | null }>(`SELECT validate_write_event($1::jsonb) AS r`, [J_(e)])).r;
+  const captureSql = `SELECT (upsert_thought($1::text, $2::jsonb, NULL::vector))->>'id' AS id`;
+  const editSql = `SELECT update_thought($1::uuid, $2::text, NULL::jsonb, NULL::vector, NULL::jsonb, NULL::timestamptz, '{"name": "[170] op"}'::jsonb, NULL::text, NULL::jsonb, $3::jsonb, NULL::jsonb) AS r`;
+  const lastAudit = async (id: string) => one<{ stance: string | null; acquisition: string | null; n: number }>(
+    `SELECT stance, acquisition, (SELECT count(*)::int FROM thought_audit WHERE thought_id = $1::uuid) AS n FROM thought_audit WHERE thought_id = $1::uuid ORDER BY seq DESC LIMIT 1`, [id]);
+  const made = async (content: string, ev?: unknown) => (await one<{ id: string }>(captureSql, [`[170] ${content}`, J_({ metadata: { source: "test" }, ...(ev === undefined ? {} : { event: ev }) })])).id;
+  try {
+    await restoreShipped("validate_write_event", "ob1_write_event_grounded", "ob1_append_thought_event");
+
+    // The shape: the column, its CHECK, its comment; the three functions name 188.
+    const col = await one<{ t: string; c: string | null }>(`SELECT format_type(a.atttypid, a.atttypmod) AS t, col_description(a.attrelid, a.attnum) AS c FROM pg_attribute a WHERE a.attrelid = 'thought_audit'::regclass AND a.attname = 'acquisition' AND NOT a.attisdropped`);
+    const chk = (await one<{ d: string | null }>(`SELECT pg_get_constraintdef(oid) AS d FROM pg_constraint WHERE conname = 'thought_audit_acquisition_check'`))?.d ?? "";
+    const comments = await q<{ c: string | null }>(`SELECT obj_description(p.oid, 'pg_proc') AS c FROM pg_proc p WHERE p.oid IN ('validate_write_event(jsonb)'::regprocedure, 'ob1_write_event_grounded(jsonb, boolean)'::regprocedure, 'ob1_append_thought_event(uuid, text, text, jsonb, jsonb)'::regprocedure)`);
+    assert(col?.t === "text" && /188 \/ SMD-3895/.test(col.c ?? "") && /'observed'.*'reported'.*'copied'.*'inferred'.*'unknown'/.test(chk)
+        && comments.length === 3 && comments.every((r) => /188/.test(r.c ?? "") && /SMD-3895/.test(r.c ?? "")),
+      `thought_audit.acquisition is text, its CHECK holds the five words, its comment and the three functions' name 188 (${chk.slice(0, 120)})`);
+
+    // The validator: each word returned; a bad one refused by name; inferred under the rule.
+    const src1 = await made("an acquisition's source");
+    const words = await Promise.all(["observed", "reported", "copied", "unknown"].map((w) => event({ acquisition: w })));
+    const bad = await raised(`SELECT validate_write_event($1::jsonb)`, [J_({ acquisition: "heard" })]);
+    const inferredBare = await raised(`SELECT validate_write_event($1::jsonb)`, [J_({ acquisition: "inferred" })]);
+    const inferredCited = await event({ acquisition: "inferred", cites: [src1] });
+    const inferredAllowed = await event({ acquisition: "inferred", allow_ungrounded: true });
+    assert(J_(words) === J_(["observed", "reported", "copied", "unknown"].map((w) => ({ acquisition: w })))
+        && /event\.acquisition must be observed, reported, copied, inferred or unknown/.test(bad)
+        && /^OB007 UNGROUNDED: /.test(inferredBare) && J_(inferredCited) === J_({ cites: [src1], acquisition: "inferred" }) && J_(inferredAllowed) === J_({ acquisition: "inferred" }),
+      `each of the four words is returned; a fifth is refused by name; acquisition inferred is refused OB007 with no cites and lands with them or the override (${inferredBare.slice(0, 60)})`);
+
+    // Through the writers: a capture records it, a declaring nothing records NULL, an edit that changes the text records
+    // it, an unchanged edit declaring acquisition alone records it too (188's update_thought), and the rule refuses a
+    // capture whole.
+    const copied = await made("a note copied from a report", { acquisition: "copied" });
+    const plain = await made("a note declaring nothing");
+    const [ac, ap] = [await lastAudit(copied), await lastAudit(plain)];
+    const edited = await made("a note an edit observes");
+    await db.query(editSql, [edited, "[170] a note an edit observes, seen first-hand", J_({ acquisition: "observed" })]);
+    const ae = await lastAudit(edited);
+    await db.query(editSql, [edited, null, J_({ acquisition: "reported" })]);
+    const ae2 = await lastAudit(edited);
+    const before = (await one<{ n: number }>(`SELECT count(*)::int AS n FROM thoughts WHERE content LIKE '[170]%'`)).n;
+    const refusedCap = await raised(captureSql, [`[170] an inference by acquisition alone`, J_({ metadata: { source: "test" }, event: { acquisition: "inferred" } })]);
+    const after = (await one<{ n: number }>(`SELECT count(*)::int AS n FROM thoughts WHERE content LIKE '[170]%'`)).n;
+    assert(ac.acquisition === "copied" && ac.stance === null && ap.acquisition === null
+        && ae.acquisition === "observed" && ae2.n === ae.n + 1 && ae2.acquisition === "reported"
+        && /^OB007 /.test(refusedCap) && after === before,
+      `a capture records its acquisition and one declaring nothing records NULL; an edit that changes the text records it; an unchanged edit declaring acquisition alone records it, an event of its own; acquisition inferred with nothing cited is refused whole (${J_({ ac, ap, ae, n2: ae2.n })} ${refusedCap.slice(0, 40)})`);
+
+    // The other writers that decide whether a write changing nothing is an event (188 carries them: review pass 1): a
+    // re-capture through each inserting form of upsert_thought, and a raw UPDATE that changes nothing under the trigger,
+    // each declaring acquisition alone, records it with an empty diff; the same with no event records nothing.
+    const again = await made("a text a re-capture restates");
+    const nA = (await lastAudit(again)).n;
+    await db.query(captureSql, [`[170] a text a re-capture restates`, J_({ metadata: { source: "test" }, event: { acquisition: "copied" } })]);
+    const r3 = await lastAudit(again);
+    await db.query(`SELECT upsert_thought($1::text, $2::jsonb)`, [`[170] a text a re-capture restates`, J_({ metadata: { source: "test" }, event: { acquisition: "unknown" } })]);
+    const r2 = await lastAudit(again);
+    await db.query(captureSql, [`[170] a text a re-capture restates`, J_({ metadata: { source: "test" } })]);
+    const rNone = await lastAudit(again);
+    const raw = await made("a row a raw writer restates");
+    const nR = (await lastAudit(raw)).n;
+    await db.transaction(async (tx) => {
+      await tx.exec(`SELECT set_config('ob1.event', '{"acquisition": "observed"}', true)`);
+      await tx.query(`UPDATE thoughts SET content = content WHERE id = $1::uuid`, [raw]);
+    });
+    const rr = await lastAudit(raw);
+    const diffs = (await one<{ d: string }>(`SELECT string_agg(COALESCE(diff::text, 'null'), ' | ' ORDER BY seq) AS d FROM thought_audit WHERE thought_id = ANY($1::uuid[]) AND acquisition IS NOT NULL AND action = 'update'`, [[again, raw]])).d;
+    assert(r3.n === nA + 1 && r3.acquisition === "copied" && r2.n === nA + 2 && r2.acquisition === "unknown" && rNone.n === nA + 2
+        && rr.n === nR + 1 && rr.acquisition === "observed" && diffs === "{} | {} | {}",
+      `a re-capture through upsert_thought's 3- and 2-argument forms declaring acquisition alone records it, one declaring nothing records nothing; a raw UPDATE changing nothing under ob1.event = {acquisition} records it; each an empty diff (${J_({ nA, r3, r2, rNone, nR, rr })} ${diffs})`);
+
+    // A re-apply is a no-op: the seven bodies, the column, its CHECK and comment, each read again after.
+    const SEVEN = ["validate_write_event(jsonb)", "ob1_write_event_grounded(jsonb, boolean)", "ob1_append_thought_event(uuid, text, text, jsonb, jsonb)",
+      "upsert_thought(text, jsonb)", "upsert_thought(text, jsonb, vector)", "update_thought(uuid, text, jsonb, vector, jsonb, timestamptz, jsonb, text, jsonb, jsonb, jsonb)", "thoughts_write_audit()"];
+    const shape = async () => J_([
+      await q(`SELECT p.oid::regprocedure::text AS f, p.prosrc, p.provolatile, p.proconfig, p.proacl::text AS acl, obj_description(p.oid, 'pg_proc') AS c FROM pg_proc p
+                WHERE p.oid = ANY($1::regprocedure[]) ORDER BY 1`, [SEVEN]),
+      (await one<{ d: string | null }>(`SELECT pg_get_constraintdef(oid) AS d FROM pg_constraint WHERE conname = 'thought_audit_acquisition_check'`))?.d ?? "",
+      (await one<{ c: string | null }>(`SELECT col_description('thought_audit'::regclass, a.attnum) AS c FROM pg_attribute a WHERE a.attrelid = 'thought_audit'::regclass AND a.attname = 'acquisition'`))?.c ?? null]);
+    const guards = await q<{ f: string; g: boolean; c: boolean }>(`SELECT p.oid::regprocedure::text AS f, p.prosrc LIKE '%''actor_kind'', ''acquisition''], false)%' AS g, obj_description(p.oid, 'pg_proc') LIKE '%188 (SMD-3895)%' AS c FROM pg_proc p WHERE p.oid = ANY($1::regprocedure[]) ORDER BY 1`, [SEVEN.slice(3)]);
+    const s0 = await shape();
+    let reapplied: string;
+    try { reapplied = await reapply(file); } catch (e) { reapplied = `threw: ${(e as Error).message}`; }
+    assert(reapplied === file && (await shape()) === s0 && JSON.parse(s0)[0].length === 7 && guards.length === 4 && guards.every((r) => r.g && r.c)
+        && (await functionsNamed("ob1_append_thought_event")) === 1 && (await functionsNamed("update_thought")) === 1 && (await functionsNamed("upsert_thought")) === 3,
+      `each carried writer counts acquisition a declared event and its comment names 188; a re-apply is a no-op: the seven bodies, their settings, grants and comments, the column's CHECK and comment, read again (${reapplied.slice(0, 80)}; ${J_(guards)})`);
+  } catch (e) {
+    assert(false, `the section ran to its end (it threw: ${(e as Error).message.slice(0, 300)})`);
+  } finally {
+    await db.exec(`DELETE FROM thoughts WHERE content LIKE '[170]%'`).catch(() => undefined);
   }
 }
 

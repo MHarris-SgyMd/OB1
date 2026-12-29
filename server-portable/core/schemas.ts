@@ -194,6 +194,14 @@ const ALLOW_UNGROUNDED_TEXT =
   "For an `inferred` write whose evidence is outside the brain (a page, a log, a conversation not captured): true lets it land with nothing it rests on in the brain. Loud on purpose — the reply says the write was let through, and its audit event reads inferred with no cites, which nothing else writes. " +
   "Cite a thought instead where one holds the evidence. A key that can read only (REFUSED_GROUNDING_SCOPE).";
 const STANCE = ["stated", "retrieved", "inferred"] as const;
+/**
+ * How the content was obtained (SMD-3895, migration 188), said once for capture_thought and update_thought: beside the
+ * stance, not in place of it (the maintainer, 2026-12-23), and recorded on the write's audit event.
+ */
+const ACQUISITION_TEXT =
+  "How the content was obtained: `observed` (seen first-hand: a test run, a file read, a command's output), `reported` (told by someone or something else: a user, a message, a page), `copied` (taken verbatim from a source), `inferred` (your own conclusion, drawn from other things) or `unknown`. " +
+  "Recorded on the write's audit event beside `stance`. `inferred` is held to the grounding rule as `stance: inferred` is: name what it was inferred from (`cites`, `derived_from` or a support record), or it is refused UNGROUNDED unless `allow_ungrounded` is true; and it needs a key that can read (REFUSED_GROUNDING_SCOPE). The other four are open to any key. Omitted: nothing recorded.";
+const ACQUISITION = ["observed", "reported", "copied", "inferred", "unknown"] as const;
 
 /** What the `support` argument does, said once for capture_thought and update_thought. */
 const SUPPORT_TEXT_WHAT =
@@ -775,8 +783,9 @@ export const SPECS = {
       // SMD-3896 PR 2 (migration 173): the support record, written after the thought (the maintainer, 2026-12-18).
       support: SUPPORT_INPUT.optional()
         .describe(`${SUPPORT_TEXT_WHAT} Written on the thought this capture lands on, a new one or one holding this text already; not when a client_key matches a thought holding other text, which writes nothing.`),
-      // SMD-1733 (migration 184): the grounding rule's three arguments.
+      // SMD-1733 (migration 184): the grounding rule's three arguments; SMD-3895 (migration 188): how it was obtained.
       stance: z.enum(STANCE).optional().describe(STANCE_TEXT),
+      acquisition: z.enum(ACQUISITION).optional().describe(`${ACQUISITION_TEXT} A re-capture of a text already held records it as a restatement, as it records a stance (not for a capture-only key, whose re-capture leaves the row as it is).`),
       cites: z.array(z.string()).max(200).optional().describe(CITES_TEXT),
       allow_ungrounded: z.boolean().optional().describe(ALLOW_UNGROUNDED_TEXT),
       // SMD-2011 PR 3: when the fact began and ended. Any key may state them: they say nothing of the brain.
@@ -792,7 +801,7 @@ export const SPECS = {
   update_thought: {
     title: "Update Thought",
     description:
-      "Correct or amend an existing thought by id. `search_thoughts`, `search_thoughts_keyword`, and `list_thoughts` print the id on an `ID:` line under each hit, and `capture_thought` reports it when it saves — so a thought found by search can be edited without re-capturing it. Provide `content` to replace the text — the embedding and its search chunks are regenerated to match. Provide `metadata_patch` to shallow-merge keys into the existing metadata, leaving unmentioned keys alone. Provide `supersedes` to record that this thought REPLACES an older one (search will label the older as superseded), or `null` to clear a pointer set wrongly. Pass `if_unchanged_since` with the `updated_at` you last read to avoid overwriting a concurrent edit. Provide `support` to record what the thought rests on (its support record), alone or beside an edit. Provide `stance` (and `cites`) to declare how it was arrived at: an `inferred` edit names what it was inferred from. Provide `valid_from` or `valid_until` to say when the fact began or stopped being true.",
+      "Correct or amend an existing thought by id. `search_thoughts`, `search_thoughts_keyword`, and `list_thoughts` print the id on an `ID:` line under each hit, and `capture_thought` reports it when it saves — so a thought found by search can be edited without re-capturing it. Provide `content` to replace the text — the embedding and its search chunks are regenerated to match. Provide `metadata_patch` to shallow-merge keys into the existing metadata, leaving unmentioned keys alone. Provide `supersedes` to record that this thought REPLACES an older one (search will label the older as superseded), or `null` to clear a pointer set wrongly. Pass `if_unchanged_since` with the `updated_at` you last read to avoid overwriting a concurrent edit. Provide `support` to record what the thought rests on (its support record), alone or beside an edit. Provide `stance` (and `cites`) to declare how it was arrived at, and `acquisition` how its content was obtained: an `inferred` edit names what it was inferred from. Provide `valid_from` or `valid_until` to say when the fact began or stopped being true.",
     annotations: {
       readOnlyHint: false,
       openWorldHint: false,
@@ -822,6 +831,7 @@ export const SPECS = {
       // SMD-1733 (migration 184): the grounding rule's three arguments. A stance or cites with nothing else to change
       // is an edit all the same: the restatement is recorded, an audit event with an empty diff (046).
       stance: z.enum(STANCE).optional().describe(`${STANCE_TEXT} With nothing else to change, the edit records the restatement: an audit event with its stance and cites, the text left as it is.`),
+      acquisition: z.enum(ACQUISITION).optional().describe(`${ACQUISITION_TEXT} With nothing else to change, the edit records the restatement, as \`stance\` alone does: an audit event with its acquisition, the text left as it is.`),
       cites: z.array(z.string()).max(200).optional().describe(CITES_TEXT),
       allow_ungrounded: z.boolean().optional().describe(ALLOW_UNGROUNDED_TEXT),
       // SMD-2011 PR 3 (migration 187): each tri-state, as supersedes is.

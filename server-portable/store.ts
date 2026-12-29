@@ -3355,9 +3355,10 @@ export function captureEnvelope(
  * What a write declares about itself (046's event): the content's trust (SMD-1724) and, since 184 (SMD-1733), its
  * stance, the thoughts it rests on (cites: the call's cites, derived_from and non-contradicting support sources,
  * folded by the core) and the override the grounding rule reads. Since 187 (SMD-2011) its valid_from and valid_until
- * are the row's window too: null clears one on an edit, and states nothing on a capture.
+ * are the row's window too: null clears one on an edit, and states nothing on a capture. Since 188 (SMD-3895), how its
+ * content was obtained.
  */
-export type WriteEvent = { trust?: string; stance?: "stated" | "retrieved" | "inferred"; cites?: string[]; allow_ungrounded?: boolean } & StatedWindow;
+export type WriteEvent = { trust?: string; stance?: "stated" | "retrieved" | "inferred"; acquisition?: "observed" | "reported" | "copied" | "inferred" | "unknown"; cites?: string[]; allow_ungrounded?: boolean } & StatedWindow;
 
 /** The event's keys the write names, or undefined for none: absent keys stay absent, so a write declaring nothing sends no event. */
 export function writeEventOf(event: WriteEvent | undefined): Record<string, unknown> | undefined {
@@ -3365,6 +3366,7 @@ export function writeEventOf(event: WriteEvent | undefined): Record<string, unkn
   const out: Record<string, unknown> = {};
   if (event.trust !== undefined) out.trust = event.trust;
   if (event.stance !== undefined) out.stance = event.stance;
+  if (event.acquisition !== undefined) out.acquisition = event.acquisition;
   if (event.cites !== undefined && event.cites.length) out.cites = event.cites;
   if (event.allow_ungrounded === true) out.allow_ungrounded = true;
   if (event.valid_from !== undefined) out.valid_from = event.valid_from;
