@@ -15076,7 +15076,7 @@ console.log("\n[40b] The GUI's lists clean a text as the listing does (SMD-4614)
     `a longer line is cut at the length asked with an ellipsis its last character, a line of that length is whole, the cut never parts a character of two UTF-16 units, and the Settled parts page's line is the shared one (${[...longLine].length}, ${[...atEmoji].length})`);
 }
 
-console.log("\n[41]review_settled_part, a settled part's decision over the contract (SMD-4446 PR 3b-2, migration 171): the core's argument rules, each refused by name before the store is asked; what it passes the store, the key's envelope and the read as given; each of the function's refusals as the core names it; the reply branch by branch, with the read a later decision passes back and who decided; the value's keys; the fault's hints; the tool's place in the manifest, the routes and the listing's words");
+console.log("\n[41] review_settled_part, a settled part's decision over the contract (SMD-4446 PR 3b-2, migration 171): the core's argument rules, each refused by name before the store is asked; what it passes the store, the key's envelope and the read as given; each of the function's refusals as the core names it; the reply branch by branch, with the read a later decision passes back and who decided; the value's keys; the fault's hints; the tool's place in the manifest, the routes and the listing's words");
 {
   const { createCore } = await import("./core/index.ts");
   const { renderReviewPart, partReviewHint, PARTS_DECIDED_BY, partBlock, partWriterWhy } = await import("./render.ts");
