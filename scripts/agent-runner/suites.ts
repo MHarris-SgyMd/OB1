@@ -31,7 +31,7 @@ import { PIPE_GRACE_MS, dirProblem, readTail, walkProblem } from "./packages.ts"
 import { maskTokens, oneLine, scrubNames, scrubPaths } from "./text.ts";
 
 /** The image the containers run: the repository's own Bun pin (deploy/compose.yaml), by digest. */
-export const SUITE_IMAGE = "docker.io/oven/bun:1.4.3-alpine@sha256:629e17411f1f129dbec3af78d5af9c9f2a937435c80349437206c6b0b7422373";
+export const SUITE_IMAGE = "docker.io/oven/bun:1.5.0-alpine@sha256:7e147893b5d516a55e86dddb9e2613c9ff255533f43d88ae870f5fc86e897645";
 /** The step's time, from the gate's pass: the checkout, the install and every suite (docs, "Limits"). */
 export const SUITES_MS = 5 * 60_000;
 /** How many suite containers run at once. */

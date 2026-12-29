@@ -259,10 +259,11 @@ async function liveSubset(store: ThoughtStore, ids: string[]): Promise<string[] 
  * name — what the agent was CALLED when it wrote, which a later rename would
  * otherwise erase — the stable id migration 010 resolved it to (absent when
  * the registry could not answer; see agents.ts), the door (046's origin), and
- * who carried it when it was forwarded (SMD-2284, `act`). One place, so a
+ * who carried it when it was forwarded (SMD-2284, `act`) or the `run` key that
+ * made it in a run, with the run's digest (SMD-5501, `run`). One place, so a
  * field added to the actor reaches every write.
  */
-export const actorOf = (ctx: Ctx, principal: Principal) => ({ name: principal.name, agentId: principal.agentId, via: ctx.door, ...(principal.act ? { act: principal.act } : {}) });
+export const actorOf = (ctx: Ctx, principal: Principal) => ({ name: principal.name, agentId: principal.agentId, via: ctx.door, ...(principal.act ? { act: principal.act } : {}), ...(principal.run ? { run: principal.run } : {}) });
 
 /** A whole-content embedding that fell back to the head window (embed.ts): what an edit or a capture reply says about it. */
 export type HeadWindow = { fellBack: boolean; refused: boolean; error?: string };
@@ -274,11 +275,11 @@ export type GateCall = { allowed: boolean; reason: string };
 
 /**
  * The grounding rule's arguments (SMD-1733, migration 184), as capture_thought and update_thought take them: the
- * write's stance, how its content was obtained (SMD-3895, migration 185), the thoughts it was inferred from, and the
+ * write's stance, how its content was obtained (SMD-3895, migration 188), the thoughts it was inferred from, and the
  * override for evidence outside the brain.
  */
 type Grounding = { stance?: "stated" | "retrieved" | "inferred"; acquisition?: Acquisition; cites?: string[]; allow_ungrounded?: boolean };
-/** How a thought's content was obtained (SMD-3895, migration 185's thought_audit.acquisition). */
+/** How a thought's content was obtained (SMD-3895, migration 188's thought_audit.acquisition). */
 export type Acquisition = "observed" | "reported" | "copied" | "inferred" | "unknown";
 
 /**
@@ -288,7 +289,7 @@ export type Acquisition = "observed" | "reported" | "copied" | "inferred" | "unk
  */
 export type GroundingReport = { stance: "stated" | "retrieved" | "inferred" | null; acquisition: Acquisition | null; restsOn: number; ungrounded: boolean };
 
-/** Whether a write declares its content inferred: by its stance, or by how it was obtained (SMD-3895: one rule, 185). */
+/** Whether a write declares its content inferred: by its stance, or by how it was obtained (SMD-3895: one rule, 188). */
 const declaresInferred = (g: Grounding) => g.stance === "inferred" || g.acquisition === "inferred";
 
 /**
@@ -318,7 +319,7 @@ function groundingProblem(g: Grounding, reader: boolean): Refusal | null {
  * ride the event the database checks (migration 184's validate_write_event, which refuses an inferred event with no
  * cites, OB007). An inferred write resting on nothing, and not let through, is refused here, before any model call.
  * A capture-only key's event carries its stance and acquisition alone (groundingProblem refused inferred and the rest).
- * Since 185 (SMD-3895) `acquisition` declares too, and an `inferred` acquisition is held to the rule as an inferred
+ * Since 188 (SMD-3895) `acquisition` declares too, and an `inferred` acquisition is held to the rule as an inferred
  * stance is (declaresInferred).
  * `cites` arrives named (an id, else the thought keeping it as its client_key). An empty `cites` declares nothing.
  * An inferred write's derived_from naming no thought is refused DERIVED_FROM_MISSING by position here, before the model
@@ -1232,7 +1233,7 @@ export async function targetNamed(ctx: Ctx, principal: Principal, name: string):
 export async function updateThought(ctx: Ctx, principal: Principal, { id: name, content, metadata_patch, if_unchanged_since, supersedes, support, stance, acquisition, cites, allow_ungrounded }: Input<"update_thought">, opts: { plugin?: string } = {}): Promise<Outcome<Updated>> {
   // A support record alone is an update (SMD-3896 PR 2): of the record, not of the thought. A stance or cites alone is
   // one too (SMD-1733): the restatement, recorded as an audit event with an empty diff (046), and so is an acquisition
-  // alone (SMD-3895: 185's update_thought counts it a declared event, as it counts a stance).
+  // alone (SMD-3895: 188's update_thought counts it a declared event, as it counts a stance).
   const declares = stance !== undefined || acquisition !== undefined || (cites?.length ?? 0) > 0;
   if (content === undefined && metadata_patch === undefined && supersedes === undefined && support === undefined && !declares) return refuse({ code: "REFUSED_NOTHING_TO_UPDATE", retryable: false });
   // The grounding arguments' shapes and scope (SMD-1733), before anything is read.

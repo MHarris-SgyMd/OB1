@@ -7,8 +7,9 @@
  *   - one reached through a settled ticket: two links through settled work is weak evidence that code next door is
  *     changing, and a settled ticket that many relate to made each a neighbour of all the others;
  *   - the runner's own, on a published run whose claim's token it keeps: its draft PR waits for review, no run
- *     changes its code (until SMD-5327's rework rounds, which decide then whether a round's claim holds), and the
- *     runner was held behind itself.
+ *     changes its code but a rework round on it (SMD-5327), and the runner was held behind itself. A round works
+ *     under that same claim, and the runner's lock runs one run or round at a time, so no fresh run is beside a round
+ *     at work: this stays unchanged for rounds (the maintainer's default, 2026-12-22).
  * Both stay in the worker's brief, as work next door (brief.ts `briefNeighbours`).
  *
  * The narrowing filters the read before select.ts's rule sees it, as the rework rule's does (rework.ts `runnersOwn`),

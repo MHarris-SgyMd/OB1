@@ -46,12 +46,12 @@ import { BACKLOG, comment, handBack, IN_PROGRESS, moveToInProgress, ticketNow } 
 import { SETTLED_STATE_TYPES } from "./select.ts";
 import { cut, handbackComment, labelSentence, LEASE_WEEK, owedStep, publishWith, stopWords, type LivePublish, type Relabelled, type Unpublished } from "./live.ts";
 import { prLinkComment, type PublishResult } from "./publish.ts";
-import { bundleFile, isFinished, isRound, lastPushedHead, listRuns, prBodyFile, readNoFollow, readRecord, readRounds, runDir, runsDir, STEPS, updateRecord, type CommentAbout, type Outcome, type OwedStep, type RunRecord } from "./record.ts";
+import { bundleFile, isFinished, isRound, lastPushedHead, listRuns, prBodyFile, readNoFollow, readRecord, readRounds, roundEndOutcome, roundWorkerBegan, runDir, runsDir, STEPS, updateRecord, type CommentAbout, type Outcome, type OwedStep, type RunRecord } from "./record.ts";
 import { readReading } from "./reading.ts";
 import { keepReading, keptOf, RUN_MAX_MIN, type ReportGitHub } from "./report.ts";
 import { removeWorkTrees } from "./run.ts";
 import { besideClassify, type Fold } from "./run-events.ts";
-import { maskTokens } from "./text.ts";
+import { maskTokens, oneLine } from "./text.ts";
 import type { Config, Fetch } from "./facts.ts";
 import type { Gql } from "../../db/linear-api.ts";
 
@@ -702,26 +702,37 @@ const RUN_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
 /**
  * A rework round that stopped without settling (SMD-5327 PR 2a; docs, "Responding to review", "A round that died"),
  * once its leftover processes are ended and its clone deleted. Its own record settles as a first run's death does, a
- * work failure once its worker session began (its session's entry written) and an environment failure before, but owes
- * nothing and releases nothing: the published run's record goes on holding the claim, and the PR is still the work.
- * In that record the round's entry ends too: its worker session counts once it began, and a head it wrote with no
+ * work failure once its worker session began (its session's entry written, record.ts `roundWorkerBegan`) and an
+ * environment failure before, but owes nothing and releases nothing: the published run's record goes on holding the
+ * claim, and the PR is still the work. In that record the round's entry ends too, marked started as its worker session
+ * began, whatever the entry said before (run.ts marks it before the session starts), and a head it wrote with no
  * outcome of its push is a `maybe`, which that record's read of the PR settles (`settleRoundPush`), this tick or the
  * next (step 0 reads the newest records first, so a round before its published run). A published record that can't be
  * read or written for a reason that may mend by a later tick (`MENDS`) leaves the round for that tick; one not named as
  * a run, not a directory, not there, or of another ticket ends no entry, said. What a round that pushed owes (its
  * comment, its label write, its stamp) is SMD-5328's.
+ *
+ * A round run.ts ended, stopped between its entry's end and its record's outcome, didn't die: its entry, ended, names
+ * the outcome run.ts meant (`ReworkRound.outcome`, read through `roundEndOutcome`), and that outcome and the entry's
+ * words settle its record, its entry left as run.ts wrote it (SMD-5327 PR 2c-1 review pass 2). The outcome from its
+ * sessions would be wrong there: a workflow `main` changed at step 7 is an environment end after the worker's session,
+ * a conflict at the merge a work failure before it, a worker that changed nothing a no-op.
  */
 function settleRound(state: string, dir: string, r: RunRecord, now: () => Date, did: string[]): void {
   const at = now().toISOString();
   // Its worker session began when run.ts wrote the session's entry, just before starting it, as the day's count reads
-  // it (gates.ts `dayUse`); not by its step, which run.ts sets to `work` before it builds the brief (review pass 1).
-  const started = r.sessions.some((x) => x.role === "worker");
+  // it (gates.ts `dayUse`); not by its step, which run.ts sets to `work` before it builds the brief (review pass 1). A
+  // session Anthropic left unanswered before its first tool call is no start (record.ts `roundWorkerBegan`, PR 2c-1
+  // review pass 1).
+  const started = roundWorkerBegan(r);
   const outcome: Outcome = started ? "work-failure" : "env-failure";
   const round = r.round as NonNullable<RunRecord["round"]>;
   const ended = `died at step ${r.step}`;
   // The published run's record, by the name the round's record gives it: a run id, never this record's own, and one
   // whose ticket is the round's. Anything else is written nowhere, and said.
   let entry = "";
+  // Set where run.ts ended the round's entry with the outcome it meant (above).
+  let taken: { outcome: Outcome; words: string; endedAt: string } | null = null;
   const named = typeof round.published === "string" && RUN_NAME.test(round.published) && round.published !== r.run ? runDir(state, round.published) : null;
   // A directory, never a link out of `runs/`, as listRuns reads one (review pass 6).
   const kind = named === null ? null : dirKind(named);
@@ -736,15 +747,23 @@ function settleRound(state: string, dir: string, r: RunRecord, now: () => Date, 
   else {
     try {
       const pub = readRecord(published);
+      // The round's own latest entry, ended by run.ts with the outcome it meant: that end settles the record.
+      const own = (Array.isArray(pub.rounds) ? pub.rounds : []).filter((x) => typeof x === "object" && x !== null && x.n === round.n && x.run === r.run).at(-1);
+      const meant = own !== undefined && own.endedAt !== undefined ? roundEndOutcome(own) : null;
       if (pub.ticket !== r.ticket) entry = `its published run's record ${round.published} is of ${shownTicket(pub.ticket)}, not ${r.ticket}, so no round entry was ended`;
-      else {
+      else if (own !== undefined && meant !== null) {
+        taken = { outcome: meant, words: typeof own.ended === "string" ? oneLine(own.ended, 300) : "", endedAt: typeof own.endedAt === "string" && !Number.isNaN(Date.parse(own.endedAt)) ? own.endedAt : at };
+      } else {
         let found = false;
         updateRecord(published, (rec) => {
           const mine = (Array.isArray(rec.rounds) ? rec.rounds : []).filter((x) => typeof x === "object" && x !== null && x.n === round.n && x.run === r.run);
           const x = mine.at(-1);
           if (x === undefined || x.endedAt !== undefined) return;
           found = true;
-          if (started) x.sessionStarted = true;
+          // Set either way: run.ts marks the entry started before it starts the session, so a round that stopped
+          // between the two, or whose session Anthropic left unanswered, has it marked with no session begun (PR 2c-1
+          // review pass 1).
+          x.sessionStarted = started;
           if (typeof x.pushedHead === "string" && x.pushedHead !== "" && x.pushed === undefined) x.pushed = "maybe";
           x.endedAt = at;
           x.ended = ended;
@@ -763,6 +782,18 @@ function settleRound(state: string, dir: string, r: RunRecord, now: () => Date, 
       // Not there, not a record (torn, or no run's), or a path no retry mends: nothing to end, said (review pass 4).
       entry = code === "ENOENT" ? `its published run's record ${round.published} isn't there, so no round entry was ended` : `its published run's record ${round.published} couldn't be read as one (${errLine(e, 120)}), so no round entry was ended`;
     }
+  }
+  if (taken !== null) {
+    const t = taken;
+    updateRecord(dir, (rec) => {
+      rec.outcome = t.outcome;
+      rec.endedAt = t.endedAt;
+      rec.workEndedAt = t.endedAt;
+      if (t.words !== "") rec.notes.push(t.words);
+      rec.notes.push(`step 0: rework round ${round.n} had ended (${t.outcome}), its entry in ${round.published}'s record says, but its own record was never settled: settled with that outcome, nothing released`);
+    });
+    did.push(`rework round ${round.n} settled ${t.outcome}, as its entry says run.ts ended it (its own record never got the outcome), nothing released`);
+    return;
   }
   updateRecord(dir, (rec) => {
     rec.outcome = outcome;

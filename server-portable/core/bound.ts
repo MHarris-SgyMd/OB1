@@ -1,9 +1,9 @@
 // A plugin operation's bound (SMD-5498; docs/brain-coordinator.md, "Identity",
 // "One bound for both implementations"): what a call made on its behalf may do.
 // It is the caller's scope intersected with the operation's, and the calls the
-// operation's declaration lists. A handler's ctx.call is held to it now. The run
-// path (SMD-5501, not built) is to hold a workflow's calls to it as well, so
-// swapping a handler for a workflow changes nothing a caller can do.
+// operation's declaration lists. A handler's ctx.call is held to it, and so is
+// a run's pair on the REST core's routes (SMD-5501, core/runs.ts), so swapping
+// a handler for a workflow changes nothing a caller can do.
 
 import type { Scope } from "../auth.ts";
 import { scopeOf, unlocks, type ToolName } from "../tools.ts";

@@ -14,6 +14,7 @@
 		{ href: `${base}/changes`, label: 'Changes' },
 		{ href: `${base}/proposals`, label: 'Proposals' },
 		{ href: `${base}/parts`, label: 'Settled parts' },
+		{ href: `${base}/approvals`, label: 'Approvals' },
 		{ href: `${base}/workers`, label: 'Workers' },
 		{ href: `${base}/query-log`, label: 'Query log' },
 		{ href: `${base}/status`, label: 'Status' },

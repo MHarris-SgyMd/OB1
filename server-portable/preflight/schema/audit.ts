@@ -422,14 +422,14 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "gateBehind
   }
 
   /**
-   * How a thought's content was obtained (185, SMD-3895): thought_audit.acquisition, which validate_write_event takes,
+   * How a thought's content was obtained (188, SMD-3895): thought_audit.acquisition, which validate_write_event takes,
    * ob1_write_event_grounded holds to the grounding rule where it is inferred, and ob1_append_thought_event writes.
    * Each was a body a by-hand 046, 055 or 184 puts back without it: the validator's refuses every write that declares
    * an acquisition, the rule's lets an inferred acquisition land with nothing it rests on, the append's records none.
    * And the writers that decide whether a write changing nothing is an event (upsert_thought's inserting forms,
-   * update_thought, the audit trigger), each counting acquisition a declared event since 185: one a by-hand 060, 061,
+   * update_thought, the audit trigger), each counting acquisition a declared event since 188: one a by-hand 060, 061,
    * 073, 080, 148 or 179 put back records none for such a write (review pass 1). A warning naming each one put back.
-   * Before 185 (no column), a skip.
+   * Before 188 (no column), a skip.
    */
   {
     const a = await sql.unsafe(`
@@ -444,8 +444,8 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "gateBehind
                      LEFT JOIN pg_proc p ON p.oid = to_regprocedure(w.sig)
                     WHERE p.oid IS NULL OR p.prosrc NOT LIKE '%''actor_kind'', ''acquisition''], false)%') AS writers_without`)
       .then((r) => (r as { validates: boolean | null; grounds: boolean | null; appends: boolean | null; writers_without: string | null }[])[0], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
-    if (!laterFiles.has185) {
-      add("acquisition", "skip", "not checked — thought_audit has no acquisition column (migration 185 not applied): a write that declares how its content was obtained is refused on a key the event's shape does not have");
+    if (!laterFiles.has188) {
+      add("acquisition", "skip", "not checked — thought_audit has no acquisition column (migration 188 not applied): a write that declares how its content was obtained is refused on a key the event's shape does not have");
     } else if (a instanceof Error) {
       add("acquisition", "warn", `could not verify: ${a.message}`, "The check reads validate_write_event, ob1_write_event_grounded and ob1_append_thought_event in pg_proc; the message says why it failed.");
     } else if (a.validates && a.grounds && a.appends && a.writers_without === null) {
@@ -458,8 +458,8 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "gateBehind
         ...(a.appends ? [] : ["ob1_append_thought_event records no acquisition a write declares"]),
         ...(a.writers_without === null ? [] : [`${a.writers_without} record${a.writers_without.includes(",") ? "" : "s"} no acquisition a write changing nothing declares`]),
       ];
-      add("acquisition", "warn", `thought_audit.acquisition stands (185) but a re-applied file put back a body without it: ${lost.join("; ")}`,
-          ledgerRemedy("185", "Apply db/migrations/185_acquisition.sql."));
+      add("acquisition", "warn", `thought_audit.acquisition stands (188) but a re-applied file put back a body without it: ${lost.join("; ")}`,
+          ledgerRemedy("188", "Apply db/migrations/188_acquisition.sql."));
     }
   }
 
