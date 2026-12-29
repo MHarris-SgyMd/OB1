@@ -37,7 +37,8 @@
  *    preflight names the one line that fixes it. `allow` (everything leaves
  *    unless an `OB1_EGRESS_DENY` term matches) and `off` (no gate) are the
  *    operator's to choose, in words. A knob that does not parse fails
- *    CLOSED: the effective mode is deny and preflight fails the row.
+ *    CLOSED: every call to an endpoint not declared local is refused, whatever
+ *    terms did parse (SMD-4190), and preflight fails the row.
  *
  * Nothing here dials a provider or reads a database. embed.ts's providerCall,
  * consolidate.ts's judgePair and entities.ts's extractEntities each call
@@ -120,8 +121,10 @@ export type EgressPolicy = {
   deny: EgressTerm[];
   /**
    * Every value that did not parse — a mode outside the three, a term that is
-   * not `unit:value`. Each one fails closed: the mode is deny, and preflight
-   * prints them as failures with the fix.
+   * not `unit:value`. Each one fails closed: the mode is deny, mayLeaveBox
+   * refuses every call to an endpoint not declared local without reading
+   * `allow` or `deny` (SMD-4190), and preflight prints them as failures with
+   * the fix.
    */
   problems: string[];
 };
@@ -197,7 +200,8 @@ export type EgressSubject = {
 export type EgressDecision = {
   allowed: boolean;
   /**
-   * Which rule decided, as a short token for a record: `local`, `off`,
+   * Which rule decided, as a short token for a record: `local`, `unparsed`
+   * (the policy did not parse, so everything is refused), `off`,
    * `allow-term`, `no-allow-term`, `deny-term`, `no-deny-term`,
    * `second-opinion`.
    */
@@ -271,8 +275,20 @@ export function mayLeaveBox(
   if (endpoint.local) {
     return { allowed: true, rule: "local", reason: `${host} is declared local — the text stays on the box` };
   }
+  // A policy that did not parse refuses everything, whatever terms did parse
+  // (SMD-4190, the maintainer's call: closed means closed). Its mode is deny,
+  // and deny read the allow terms that parsed, so an actor: or plugin: term
+  // let text out while refusesEverything, preflight and .env.example said
+  // every call was refused. No term is named as a way out: none is, until the
+  // policy parses. A refused subject is never put to the second opinion.
+  if (policy.problems.length) {
+    return {
+      allowed: false,
+      rule: "unparsed",
+      reason: `the egress policy did not parse (${policy.problems.join("; ")}), so the gate fails closed and refuses every call to ${host}, whatever terms did parse, until it does — the text was not sent to ${host}`,
+    };
+  }
   let decision: EgressDecision;
-  const closed = policy.problems.length ? ` (the policy did not parse — ${policy.problems.join("; ")} — so the gate fails closed)` : "";
   if (policy.mode === "off") {
     decision = { allowed: true, rule: "off", reason: `OB1_EGRESS_POLICY=off — the gate is off; the text leaves to ${host}` };
   } else if (policy.mode === "deny") {
@@ -284,7 +300,7 @@ export function mayLeaveBox(
       : {
           allowed: false,
           rule: "no-allow-term",
-          reason: `OB1_EGRESS_POLICY=deny${policy.configured === undefined && !closed ? " (the default)" : ""}${closed} and no OB1_EGRESS_ALLOW term matches this ${subject.kind}${policy.allow.length ? ` (${policy.allow.map(showTerm).join(", ")})` : " (none set)"}${pluginOnly} — the text was not sent to ${host}`,
+          reason: `OB1_EGRESS_POLICY=deny${policy.configured === undefined ? " (the default)" : ""} and no OB1_EGRESS_ALLOW term matches this ${subject.kind}${policy.allow.length ? ` (${policy.allow.map(showTerm).join(", ")})` : " (none set)"}${pluginOnly} — the text was not sent to ${host}`,
         };
   } else {
     const hit = policy.deny.find((t) => termMatches(t, subject));
@@ -393,13 +409,14 @@ export function localKnob(endpoints: { embeddings: ProviderEndpoint; chat: Provi
 export function describeEgress(endpoint: ProviderEndpoint, policy: EgressPolicy, knob: string): string {
   const host = hostOf(endpoint.base);
   if (endpoint.local) return `${host} is declared local (${knob}) — the gate does not apply`;
-  const closed = policy.problems.length ? `; the policy did not parse (${policy.problems.join("; ")}), so the gate fails closed` : "";
+  // The parsed allow terms are not named: the gate reads none of them while the policy does not parse (SMD-4190).
+  if (policy.problems.length) return `deny — the policy did not parse (${policy.problems.join("; ")}), so the gate fails closed and every call to ${host} is refused, whatever terms did parse`;
   switch (policy.mode) {
     case "off":
       return `off — every call carries the text to ${host}, which is not declared local`;
     case "allow":
       return `allow — every call carries the text to ${host} except under OB1_EGRESS_DENY (${policy.deny.length ? policy.deny.map(showTerm).join(", ") : "no terms"})`;
     case "deny":
-      return `deny${policy.configured === undefined && !closed ? " (the default)" : ""} — the text reaches ${host} only under OB1_EGRESS_ALLOW (${policy.allow.length ? policy.allow.map(showTerm).join(", ") : "no terms: every call is refused"})${closed}`;
+      return `deny${policy.configured === undefined ? " (the default)" : ""} — the text reaches ${host} only under OB1_EGRESS_ALLOW (${policy.allow.length ? policy.allow.map(showTerm).join(", ") : "no terms: every call is refused"})`;
   }
 }
