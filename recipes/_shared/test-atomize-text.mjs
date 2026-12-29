@@ -9,11 +9,13 @@
  * (atomizeEmail) is imported and held here too:
  * the email goes inside <INPUT>…</INPUT> with any closing tag in it escaped,
  * and a failed call's error carries no email or model text unless ATOMIZE_DEBUG=1.
+ * Cell 8b runs pull-gmail.mjs itself with fetch stubbed by a preload, and holds
+ * it marking a mail fetched only once a written pack holds it (SMD-5557).
  *
  * Run: bun recipes/_shared/test-atomize-text.mjs
  */
 
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createAssert } from "../../db/test-support.ts";
@@ -209,6 +211,121 @@ console.log("\n[8a] pull-gmail.mjs still runs as the entry script (this suite im
     const sanity = Bun.spawnSync([process.execPath, join(import.meta.dir, "..", "atomizer", "test-atomize.mjs"), "--provider=claude-cli"], { env, stdout: "pipe", stderr: "pipe" });
     const sanityOut = sanity.stdout.toString() + sanity.stderr.toString();
     assert(sanity.exitCode === 1 && sanityOut.includes("'codex' and 'claude-cli' providers were removed"), "the sanity test with claude-cli fails saying it was removed");
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+console.log("\n[8b] pull-gmail.mjs marks a mail fetched only once a written pack holds it: a run stopped (SIGINT) while atomizing marks none (SMD-5557)");
+{
+  // The script itself, as a child, with fetch replaced by a preload written to a scratch directory: Gmail answers from
+  // three synthetic messages, the atomizer's provider answers or hangs. m1 is long enough to atomize and m2 is kept
+  // whole, both in an engaged thread; m3's thread has no reply of the user's, so the engagement gate skips it.
+  const entry = join(import.meta.dir, "..", "gmail-smart-pull", "scripts", "pull-gmail.mjs");
+  const scratch = mkdtempSync(join(tmpdir(), "pull-gmail-fetched-"));
+  const b64url = (s) => Buffer.from(s, "utf8").toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  const message = (id, threadId, subject, body) => ({
+    id, threadId, labelIds: ["INBOX"], internalDate: String(Date.UTC(2026, 11, 1, 12)),
+    payload: {
+      mimeType: "text/plain",
+      headers: [{ name: "From", value: "Alice Example <alice@example.com>" }, { name: "To", value: "Bob Example <bob@example.com>" }, { name: "Subject", value: subject }],
+      body: { data: b64url(body) },
+    },
+  });
+  const messages = [
+    message("m1", "t1", "Planning notes", Array.from({ length: 200 }, (_, i) => `plan${i % 7}`).join(" ")),
+    message("m2", "t1", "Short follow-up", "Thanks for the notes, I will send the revised schedule by Friday afternoon."),
+    message("m3", "t2", "Unengaged thread", "A one-way message in a thread the user never answered, long enough to keep."),
+  ];
+  const ids = messages.map((m) => m.id);
+  const stub = join(scratch, "stub-fetch.mjs");
+  writeFileSync(stub, `
+import { readFileSync, writeFileSync } from "node:fs";
+const cfg = JSON.parse(readFileSync(process.env.PULL_GMAIL_STUB_CONFIG, "utf8"));
+const json = (o) => new Response(JSON.stringify(o), { status: 200, headers: { "Content-Type": "application/json" } });
+globalThis.fetch = async (input) => {
+  const u = new URL(String(input));
+  if (u.host === "gmail.googleapis.com") {
+    const path = u.pathname.replace("/gmail/v1/users/me", "");
+    if (path === "/labels") return json({ labels: [{ id: "INBOX", name: "INBOX" }] });
+    if (path === "/threads") return json({ threads: [{ id: "t1" }] });
+    if (path === "/messages") return json({ messages: cfg.messages.map((m) => ({ id: m.id, threadId: m.threadId })) });
+    const msg = cfg.messages.find((m) => path === "/messages/" + m.id);
+    if (msg) return json(msg);
+  }
+  if (u.host === "api.anthropic.com") {
+    if (cfg.atomize === "hang") {
+      writeFileSync(cfg.marker, "called");
+      await new Promise((r) => setTimeout(r, 600000));
+    }
+    return json({ content: [{ type: "text", text: JSON.stringify(["The first planning atom.", "The second planning atom."]) }] });
+  }
+  return new Response("stub: no such path " + u.href, { status: 404 });
+};
+`);
+  /** A fresh state, pack and token directory; `configure` sets whether the atomizer answers or hangs. */
+  const setup = (name) => {
+    const dir = join(scratch, name);
+    const s = { dir, out: join(dir, "out"), marker: join(dir, "atomize-called"), fetchedLog: join(dir, "state", "fetched.jsonl"), config: join(dir, "stub.json") };
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "token.json"), JSON.stringify({ access_token: "cached", token_type: "Bearer", expiry_date: Date.now() + 3_600_000 }), { mode: 0o600 });
+    s.env = { ...process.env };
+    for (const k of Object.keys(s.env)) if (k.startsWith("GMAIL_")) delete s.env[k];
+    Object.assign(s.env, {
+      GMAIL_STATE_DIR: join(dir, "state"), GMAIL_OUTPUT_DIR: s.out, GMAIL_TOKEN_PATH: join(dir, "token.json"),
+      GMAIL_OAUTH_CLIENT_ID: "stub-id.apps.example", GMAIL_OAUTH_CLIENT_SECRET: "stub-secret", GMAIL_ATOMIZE_PROVIDER: "anthropic",
+      CONTACTS_CACHE_PATH: join(dir, "contacts.json"), ENGAGED_THREADS_PATH: join(dir, "state", "engaged-threads.json"),
+      // Set, not deleted: an env file fills only a name that is absent.
+      ANTHROPIC_API_KEY: "test-key", OPENROUTER_API_KEY: "", ATOMIZE_DEBUG: "", PULL_GMAIL_STUB_CONFIG: s.config,
+    });
+    s.configure = (atomize) => writeFileSync(s.config, JSON.stringify({ messages, atomize, marker: s.marker }));
+    return s;
+  };
+  const argv = (extra = []) => [process.execPath, "--preload", stub, entry, "--labels=INBOX", "--window=all", "--limit=10", "--skip-contacts-refresh", ...extra];
+  const runToEnd = (s, extra) => {
+    const r = Bun.spawnSync(argv(extra), { cwd: s.dir, env: s.env, stdout: "pipe", stderr: "pipe" });
+    return { code: r.exitCode, out: r.stdout.toString() + r.stderr.toString() };
+  };
+  const marked = (s) => (existsSync(s.fetchedLog) ? readFileSync(s.fetchedLog, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
+  const markedIds = (s) => marked(s).map((r) => r.gmail_id);
+  const outFiles = (s) => (existsSync(s.out) ? readdirSync(s.out) : []);
+  const packs = (s) => outFiles(s).filter((f) => f.endsWith(".json")).map((f) => JSON.parse(readFileSync(join(s.out, f), "utf8")));
+  const packIds = (pack) => [...new Set((pack?.safe_memories ?? []).map((m) => m.context.gmail.gmail_id))];
+  try {
+    // Stopped: SIGINT once every mail is fetched and the run is atomizing.
+    const s = setup("stopped");
+    s.configure("hang");
+    const child = Bun.spawn(argv(), { cwd: s.dir, env: s.env, stdout: "pipe", stderr: "pipe" });
+    const deadline = Date.now() + 30_000;
+    while (!existsSync(s.marker) && Date.now() < deadline && child.exitCode === null) await Bun.sleep(25);
+    const reached = existsSync(s.marker);
+    child.kill("SIGINT");
+    await child.exited;
+    const out = (await new Response(child.stdout).text()) + (await new Response(child.stderr).text());
+    assert(reached && child.exitCode !== 0, "the stopped run had fetched every mail and was atomizing, and did not end as a completed one", { exitCode: child.exitCode, signalCode: child.signalCode, out: out.slice(-1500) });
+    assert(markedIds(s).length === 0 && outFiles(s).length === 0, "it leaves no mail in fetched.jsonl, and no pack, half or whole", { marked: markedIds(s), out: outFiles(s) });
+    s.configure("answer");
+    const rerun = runToEnd(s);
+    const [repack] = packs(s);
+    assert(rerun.code === 0 && rerun.out.includes("Found 3 messages. 0 already in fetched.jsonl."), "the next run fetches them again: none is in fetched.jsonl", rerun.out.slice(0, 1500));
+    assert(JSON.stringify(packIds(repack)) === JSON.stringify(["m1", "m2"]) && repack.stats.emails_atomized === 1 && repack.stats.skip_reasons.no_engagement === 1, "and packs them: both engaged mails, the long one atomized, the unengaged one skipped", repack?.stats);
+
+    // Completed: every mail in the pack is marked, as before, the skipped one too, each once, after the pack.
+    const c = setup("completed");
+    c.configure("answer");
+    const run = runToEnd(c);
+    const [pack] = packs(c);
+    assert(run.code === 0 && packIds(pack).length === 2 && packIds(pack).every((id) => markedIds(c).includes(id)), "a run that completes marks every mail in its pack", { code: run.code, pack: packIds(pack), marked: markedIds(c) });
+    assert(JSON.stringify(markedIds(c)) === JSON.stringify(ids) && marked(c).every((r) => r.run_id === pack.run_id), "fetched.jsonl holds each fetched mail once, the skipped one among them, each naming the run whose pack holds it", marked(c));
+    assert(outFiles(c).length === 1, "no tmp file is left beside the pack", outFiles(c));
+    const again = runToEnd(c);
+    assert(again.code === 0 && again.out.includes("Found 3 messages. 3 already in fetched.jsonl.") && JSON.stringify(markedIds(c)) === JSON.stringify(ids), "a rerun skips them all and marks nothing more", again.out.slice(0, 1500));
+
+    // Dry: marks nothing, writes no pack.
+    const d = setup("dry");
+    d.configure("answer");
+    const dry = runToEnd(d, ["--dry-run"]);
+    assert(dry.code === 0 && dry.out.includes("dry run — no pack file written") && !existsSync(d.fetchedLog) && outFiles(d).length === 0, "a dry run still marks nothing and writes no pack", { code: dry.code, marked: markedIds(d), out: outFiles(d) });
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }

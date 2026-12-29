@@ -122,7 +122,7 @@ This writes:
 - Pack file → `data/local-export/gmail/runs/<ISO-timestamp>.json`
 - Append-only state logs → `data/gmail-state/{fetched,extracted,errors}.jsonl`
 
-Incremental reruns read `fetched.jsonl` to skip already-seen Gmail IDs.
+Incremental reruns read `fetched.jsonl` to skip already-seen Gmail IDs. A run marks its mails there only once their pack is written, so a run stopped before its pack (a Ctrl-C during atomizing, a crash) marks none, and the next run fetches them again (SMD-5557).
 
 ### 6. (Optional) Install the migrations
 
