@@ -173,6 +173,8 @@ is Secure only on https. So the server must know the origin a browser sees:
 
 ## The pages
 
+A list prints a thought's first line, a reason, a note, a logged query, a change's text and every other text a key or a model wrote through `src/lib/format.ts`, cleaned as the listing's reply cleans it (`server-portable/one-line.ts`): the C0 and C1 controls and the bidirectional controls dropped, and every break the listing reads as one (NEL and the line and paragraph separators among them) a space in a one-line text and the end of a first line, so a text that holds U+202E or an escape sequence shows left to right on one line (SMD-4614). `server-portable/test-server.ts` [40b] holds the two cleaners to each other.
+
 | Path | What it reads and writes |
 |---|---|
 | `/dashboard/` | `thought_stats` (the counts, the date range, the largest types, topics and people) and `list_thoughts` (the ten newest; their links are not preloaded on hover, since each open is a click-through) |
