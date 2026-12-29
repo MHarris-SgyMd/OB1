@@ -233,7 +233,21 @@ function sandbox(o: Opts): Box {
   if (o.seed || o.status !== undefined) { mkdirSync(dir, { recursive: true, mode: 0o700 }); }
   if (o.status !== undefined) writeFileSync(join(dir, "open-brain.status"), o.status);
   o.seed?.(dir);
-  const env = { PATH: `${bin}:/usr/bin:/bin:/usr/sbin:/sbin`, HOME: home, STUB_DIR: stub, LANG: "C", ...(o.env ?? {}) };
+  // With no osascript stub, osascript must be absent, not the system's: /usr/bin/osascript would post a real
+  // notification on the machine running the suite. The system's tool directories are linked into one of the
+  // sandbox's own, osascript left out, and that stands in for them on PATH.
+  let sys = "/usr/bin:/bin:/usr/sbin:/sbin";
+  if (o.noOsascript) {
+    const own = join(sb, "sys");
+    mkdirSync(own);
+    for (const d of ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]) {
+      let names: string[] = [];
+      try { names = readdirSync(d); } catch { continue; }
+      for (const nm of names) if (nm !== "osascript" && !existsSync(join(own, nm))) symlinkSync(join(d, nm), join(own, nm));
+    }
+    sys = own;
+  }
+  const env = { PATH: `${bin}:${sys}`, HOME: home, STUB_DIR: stub, LANG: "C", ...(o.env ?? {}) };
   const argv = ["/bin/bash", SCRIPT, "--env-file", envFile, "--runtime", "docker", "--backups", backups, "--config", conf, ...o.args];
   return { sb, stub, bin, dir, backups, conf, envFile, env, argv };
 }
@@ -681,7 +695,10 @@ for (const [hours, due] of [[13, false], [21, true]] as [number, boolean][]) {
 {
   // A good run with no osascript: the warning on stderr alone.
   const st = `dump=${OLD}\ndump_at=${now() - 3600 * 10}\nupload=s3://${BUCKET}/open-brain/open-brain/daily/${OLD}.age\nupload_at=${now() - 3600 * 60}\n`;
-  const r = run({ args: ["--if-due", "run"], seed: seedOld, status: st, noOsascript: true });
+  const b = sandbox({ args: [], seed: seedOld, status: st, noOsascript: true });
+  const none = Bun.spawnSync(["/bin/sh", "-c", "command -v osascript || echo none"], { env: b.env }).stdout.toString().trim();
+  ok(none === "none", `no osascript: none on the row's PATH, so no real notification is posted (found ${none})`);
+  const r = again(b, ["--if-due", "run"]);
   ok(r.code === 1 && r.err.includes("backup: WARNING"), `no osascript: the warning on stderr (${r.err.trim()})`);
 }
 
