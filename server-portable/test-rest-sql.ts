@@ -9230,8 +9230,11 @@ console.log("\n[49] How a thought's content was obtained, through both doors (SM
 
     // A re-capture of a text already held (review pass 1): a reader's records the acquisition alone as a restatement, with
     // or without a trust beside it; a capture-only key's leaves the row as it is (080's keep), its reply as a fresh one's.
+    // Its fingerprint set, as a capture sets it: a raw INSERT leaves it NULL, so the POST below made a new thought and
+    // the row read nothing of a re-capture (review pass 2).
     const held = await ins("[49] acquisition: a text captured twice");
     made.push(held);
+    await sql`UPDATE thoughts SET content_fingerprint = content_fingerprint_of(content) WHERE id = ${held}::uuid`;
     const heldEvents = async () => Number((await sql`SELECT count(*)::int AS n FROM thought_audit WHERE thought_id = ${held}::uuid`)[0].n);
     const h0 = await heldEvents();
     const again = await rest("POST", "/v1/thoughts", { content: "[49] acquisition: a text captured twice", acquisition: "observed" });
