@@ -30,10 +30,10 @@ import { oneLine } from "./text.ts";
 
 /**
  * The flags every git call of a round's base starts with: live-run.ts LOCAL_GIT's (no credential helper, no auto gc or
- * maintenance, no hook, no fsmonitor), written here since live-run.ts imports dry-run.ts; round-check.ts holds the two
- * equal.
+ * maintenance, no hook, no fsmonitor, no global attributes file), written here since live-run.ts imports dry-run.ts;
+ * round-check.ts holds the two equal.
  */
-export const ROUND_GIT = ["-c", "credential.helper=", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"] as const;
+export const ROUND_GIT = ["-c", "credential.helper=", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.attributesFile=/dev/null"] as const;
 /**
  * commit-tree's flags besides: UTF-8 as the commit encoding, so a repository's `i18n.commitEncoding` can't put an
  * `encoding` header on the merge.
@@ -50,11 +50,20 @@ export type Bot = { name: string; email: string };
 export type MergeResult = { base: string; merged: boolean } | { conflict: string[] } | { error: string };
 
 /**
+ * Which merge a round makes: `base`, `main` into the PR's head for the round's base (round-run.ts `roundBase`); or
+ * `step7`, a newer `main` into the round's gated head once the gate has passed (round-run.ts `step7Merge`, SMD-5327
+ * PR 2c-2).
+ */
+export type MergeAt = "base" | "step7";
+
+/**
  * The merge's message, one line in the house grammar (scripts/commitlint.config.ts: `[core] …` ending in the ticket),
- * naming `main`'s commit, the head and the round. Deterministic, so the gate can hold the commit to it; `commit-tree -m`
+ * naming `main`'s commit, the head and the round, and, for step 7's merge (`at`), that it is that one, in words of its
+ * own, so neither merge's message is the other's. Deterministic, so the gate can hold the commit to it; `commit-tree -m`
  * ends it with a line end, as the object holds it.
  */
-export function mergeMessage(head: string, main: string, ticket: string, round: number): string {
+export function mergeMessage(head: string, main: string, ticket: string, round: number, at: MergeAt = "base"): string {
+  if (at === "step7") return `[core] Merge main ${main.slice(0, 9)} into rework round ${round}'s gated head ${head.slice(0, 9)} at step 7 (${ticket})\n`;
   return `[core] Merge main ${main.slice(0, 9)} into the PR's head ${head.slice(0, 9)} for rework round ${round} (${ticket})\n`;
 }
 
@@ -75,16 +84,27 @@ function inputProblem(o: { head: string; main: string; ticket?: string; round?: 
 const runner = (git: GitSpawn, repo: string, home: string, as?: Bot) => (args: string[]): Promise<GitOut> =>
   git([...ROUND_GIT, "-C", repo, ...args], { ...gitEnv(home), ...(as ? { GIT_AUTHOR_NAME: as.name, GIT_AUTHOR_EMAIL: as.email, GIT_COMMITTER_NAME: as.name, GIT_COMMITTER_EMAIL: as.email } : {}) });
 
-/** `merge-tree --write-tree` of `head` and `main`: the tree, the conflicted paths (exit 1), or why it failed. */
-async function mergedTree(g: (args: string[]) => Promise<GitOut>, head: string, main: string): Promise<{ tree: string } | { conflict: string[] } | { error: string }> {
-  // -z with --name-only: the tree, then each conflicted path once, NUL-ended; --no-messages leaves out git's words.
-  const r = await g(["merge-tree", "--write-tree", "--name-only", "-z", "--no-messages", head, main]);
+/**
+ * The args of `merge-tree --write-tree` of `head` and `main`, as every merge of a round makes and checks its tree:
+ * `mergedTree` here, and gate.ts `checkStep7Merge`, which remakes step 7's merge's tree with these same args (SMD-5327
+ * PR 2c-2 review pass 1). -z with --name-only: the tree, then each conflicted path once, NUL-ended; --no-messages
+ * leaves out git's words.
+ */
+export const mergeTreeArgs = (head: string, main: string): string[] => ["merge-tree", "--write-tree", "--name-only", "-z", "--no-messages", head, main];
+
+/** `merge-tree`'s answer (`mergeTreeArgs`) read: the tree, the conflicted paths (exit 1), or why it failed. */
+export function mergedTreeOf(r: GitOut, head: string, main: string): { tree: string } | { conflict: string[] } | { error: string } {
   const [tree = "", ...rest] = r.stdout.split("\0");
   if ((r.code !== 0 && r.code !== 1) || !OBJECT_ID.test(tree)) return { error: `merging main ${main.slice(0, 12)} into ${head.slice(0, 12)} failed: ${oneLine(r.stderr, 160) || `exit ${r.code}`}` };
   if (r.code === 0) return { tree };
   const paths = [...new Set(rest.filter((p) => p !== ""))];
   // mergeMain resolves both as commits first, so exit 1 is a conflict; one naming no path is git failing all the same.
   return paths.length > 0 ? { conflict: paths } : { error: `merging main ${main.slice(0, 12)} into ${head.slice(0, 12)} conflicted, naming no path` };
+}
+
+/** `merge-tree --write-tree` of `head` and `main`: the tree, the conflicted paths (exit 1), or why it failed. */
+async function mergedTree(g: (args: string[]) => Promise<GitOut>, head: string, main: string): Promise<{ tree: string } | { conflict: string[] } | { error: string }> {
+  return mergedTreeOf(await g(mergeTreeArgs(head, main)), head, main);
 }
 
 /** That `id` names a commit the repository holds, as itself. */
@@ -99,9 +119,9 @@ async function commitProblem(g: (args: string[]) => Promise<GitOut>, id: string,
  * (`merged: true`), held to `checkRunnerMerge` before it is answered. A conflict names its paths, and nothing is made.
  * The paths are read from git's output decoded as UTF-8 (github.ts realGitSpawn), so a path whose bytes aren't valid
  * UTF-8 is named with U+FFFD in their place, and two such names can collapse into one (`mergedTree` names each path
- * once). `home` is git's HOME, an empty directory.
+ * once). `home` is git's HOME, an empty directory. `at` names which merge it is, for its message (`mergeMessage`).
  */
-export async function mergeMain(git: GitSpawn, repo: string, home: string, o: { head: string; main: string; bot: Bot; ticket: string; round: number }): Promise<MergeResult> {
+export async function mergeMain(git: GitSpawn, repo: string, home: string, o: { head: string; main: string; bot: Bot; ticket: string; round: number; at?: MergeAt }): Promise<MergeResult> {
   const bad = inputProblem(o);
   if (bad) return { error: bad };
   const g = runner(git, repo, home);
@@ -115,7 +135,7 @@ export async function mergeMain(git: GitSpawn, repo: string, home: string, o: { 
   if (anc.code !== 1) return { error: `reading whether main ${o.main.slice(0, 12)} is in ${o.head.slice(0, 12)} failed: ${oneLine(anc.stderr, 160) || `exit ${anc.code}`}` };
   const merged = await mergedTree(g, o.head, o.main);
   if (!("tree" in merged)) return merged;
-  const message = mergeMessage(o.head, o.main, o.ticket, o.round);
+  const message = mergeMessage(o.head, o.main, o.ticket, o.round, o.at);
   const made = await runner(git, repo, home, o.bot)([...UTF8, "commit-tree", "--no-gpg-sign", "-p", o.head, "-p", o.main, "-m", message.slice(0, -1), merged.tree]);
   const id = made.stdout.trim();
   if (made.code !== 0 || !OBJECT_ID.test(id)) return { error: `making the merge of main ${o.main.slice(0, 12)} into ${o.head.slice(0, 12)} failed: ${oneLine(made.stderr, 160) || `exit ${made.code}`}` };
