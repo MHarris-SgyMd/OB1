@@ -213,8 +213,8 @@ marked() { printf '%s\n' "$2" | grep -E "^[[:space:]]*$1[[:space:]]" | grep -cvE
 # alone, so there is no second copy to drop as excerpt drops one. A suite
 # that printed no ✓ row says what failed alone, never "0 passed": a suite
 # that keeps counters of its own may print nothing for an assertion that
-# held, as deploy's test-tier-sh, test-forwarding-sh and test-canary-upgrade
-# do (db/'s suites and federated/test-broker count through createAssert,
+# held, as deploy's test-tier-sh, test-forwarding-sh, test-canary-upgrade and
+# test-backup-sh do (db/'s suites and federated/test-broker count through createAssert,
 # SMD-4719), so none printed is not none passed. A suite that
 # printed no header says its counts alone, one that printed no row its
 # section alone, and one that printed neither adds nothing. A raw line that
@@ -443,6 +443,7 @@ free_rows() {
   nodb .                 recipes/session-capture-hook/test-session-capture.mjs
   nodb server-portable    test-server.ts
   nodb .                 deploy/test-canary-upgrade.ts
+  nodb .                 deploy/test-backup-sh.ts
   nodb .                 deploy/operator-key.ts --self-check
   nodb mcp-server         test-mcp.ts
   nodb server-portable    test-thoughts.ts
