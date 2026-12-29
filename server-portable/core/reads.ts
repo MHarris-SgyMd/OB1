@@ -306,9 +306,23 @@ export async function search(ctx: Ctx, principal: Principal, { query }: Input<"s
  * could not be read — and `settled` where an accepted settled part stands on it (SMD-4446 PR 3c): each statement of
  * its text a later record settled, the words that show it and the thought they are from, null when not read; and its
  * `version`, the version it was read at (SMD-3900 PR 2), null when not given; and its valid `window` (SMD-2011 PR 2a),
- * null when not read.
+ * null when not read; and `supersededBy`, the newest thought that supersedes it (025), where one does (SMD-5664).
  */
-export type FetchedThought = { id: string; title: string; text: string; url: string; metadata: Record<string, unknown>; threads?: FetchedThread[] | null } & ReturnType<typeof versionLabel> & ReturnType<typeof windowLabel> & ReturnType<typeof claimedResult> & ReturnType<typeof relationsResult> & ReturnType<typeof priorityResult> & ReturnType<typeof settledResult>;
+export type FetchedThought = { id: string; title: string; text: string; url: string; metadata: Record<string, unknown>; supersededBy?: string; threads?: FetchedThread[] | null } & ReturnType<typeof versionLabel> & ReturnType<typeof windowLabel> & ReturnType<typeof claimedResult> & ReturnType<typeof relationsResult> & ReturnType<typeof priorityResult> & ReturnType<typeof settledResult>;
+
+/**
+ * The newest thought that supersedes each of a read's thoughts, for fetch and keyword search (SMD-5664). The store
+ * answers none on any error today (SMD-4639); one that throws is said in the log and answers none too, so a label's
+ * failed read is never the read's.
+ */
+async function newestSuperseders(store: Pick<ThoughtStore, "supersededAmong">, ids: string[]): Promise<Record<string, string>> {
+  try {
+    return await store.supersededAmong(ids);
+  } catch (e) {
+    console.error(`${readFailedLine("superseded: the superseding read failed", e)}; fetch and keyword search carry no superseder`);
+    return {};
+  }
+}
 
 export async function fetchThought(ctx: Ctx, principal: Principal, { id }: Input<"fetch">): Promise<Outcome<FetchedThought>> {
   const store = await ctx.store();
@@ -316,7 +330,7 @@ export async function fetchThought(ctx: Ctx, principal: Principal, { id }: Input
   if (!thought) return refuse({ code: "NOT_FOUND", retryable: false, id });
   // Click-through relevance (034): the caller opened this id after a
   // search. Only on a hit — a fetch of a missing id labels nothing.
-  const [, claimed, threads, related, priority, settled, versions, windows] = await Promise.all([ctx.logActions(principal, [{ tool: "fetch", targetId: id }]), claimedOf(store, principal, [thought]), fetchedThreads(store, thought.id), relationsOf(store, [thought], RELATIONS_FETCHED, true), priorityOf(store, [thought]), settledOnFetch(store, thought), versionsOf(store, [thought]), windowsOf(store, [thought])]);
+  const [, claimed, threads, related, priority, settled, versions, windows, superseded] = await Promise.all([ctx.logActions(principal, [{ tool: "fetch", targetId: id }]), claimedOf(store, principal, [thought]), fetchedThreads(store, thought.id), relationsOf(store, [thought], RELATIONS_FETCHED, true), priorityOf(store, [thought]), settledOnFetch(store, thought), versionsOf(store, [thought]), windowsOf(store, [thought]), newestSuperseders(store, [thought.id])]);
   return ok({
     id: thought.id,
     title: thoughtTitle(thought.content, thought.created_at),
@@ -332,6 +346,9 @@ export async function fetchThought(ctx: Ctx, principal: Principal, { id }: Input
     ...versionLabel(versions, thought.id),
     // SMD-2011 PR 2a: its valid window, always given (null where not read), as the version is.
     ...windowLabel(windows, thought.id),
+    // SMD-5664: the newest thought that supersedes it, only where one does, so a current thought keeps its shape. A failed
+    // read gives none, as on every read that carries the label (SMD-4639).
+    ...(superseded[thought.id] ? { supersededBy: superseded[thought.id] } : {}),
     ...claimedResult(claimed, thought.id),
     // SMD-2726: its judged relations, only where it has some, as `claimed` rides.
     ...relationsResult(related, thought.id),
@@ -1097,7 +1114,7 @@ export async function searchThoughts(ctx: Ctx, principal: Principal, input: Inpu
   });
 }
 
-export type KeywordHit = Pick<ThoughtKeywordMatch, "id" | "content" | "metadata" | "created_at" | "occurrences"> & ReturnType<typeof windowLabel> & ReturnType<typeof claimedLabel> & ReturnType<typeof relationsLabel> & ReturnType<typeof priorityLabel> & ReturnType<typeof settledLabel>;
+export type KeywordHit = Pick<ThoughtKeywordMatch, "id" | "content" | "metadata" | "created_at" | "occurrences"> & { supersededBy: string | null } & ReturnType<typeof windowLabel> & ReturnType<typeof claimedLabel> & ReturnType<typeof relationsLabel> & ReturnType<typeof priorityLabel> & ReturnType<typeof settledLabel>;
 export type KeywordResult = { query: string; offset: number; total: number | null; hits: KeywordHit[] };
 
 export async function searchThoughtsKeyword(ctx: Ctx, principal: Principal, input: Input<"search_thoughts_keyword">): Promise<Outcome<KeywordResult>> {
@@ -1110,14 +1127,14 @@ export async function searchThoughtsKeyword(ctx: Ctx, principal: Principal, inpu
   // arm='keyword' (034 logged only the semantic path).
   const { rows } = await runSearch(ctx, principal, { tool: "search_thoughts_keyword", arm: "keyword", query, limit, offset, filter: f.filter, minTrust: min_trust });
   const store = rows.length ? await ctx.store() : null;
-  // SMD-2011 PR 2a: each hit's valid window too.
-  const [claimed, related, prioritised, settled, windows] = store ? await Promise.all([claimedOf(store, principal, rows), relationsOf(store, rows), priorityOf(store, rows), settledOnPage(store, rows), windowsOf(store, rows)]) : [{}, {}, {}, {}, {}];
+  // SMD-2011 PR 2a: each hit's valid window too; SMD-5664: and the newest thought that supersedes it, as list_thoughts reads it.
+  const [claimed, related, prioritised, settled, windows, superseded] = store ? await Promise.all([claimedOf(store, principal, rows), relationsOf(store, rows), priorityOf(store, rows), settledOnPage(store, rows), windowsOf(store, rows), newestSuperseders(store, rows.map((t) => t.id))]) : [{}, {}, {}, {}, {}, {} as Record<string, string>];
   return ok({
     query,
     offset,
     // The whole match set, not the page: every row carries it. An empty first page is none; an empty later page (an offset past the end) says nothing of the set, so null (review pass 6).
     total: rows.length ? rows[0].totalCount : offset === 0 ? 0 : null,
-    hits: rows.map((t) => ({ id: t.id, content: t.content, metadata: t.metadata, created_at: t.created_at, occurrences: t.occurrences, ...windowLabel(windows, t.id), ...claimedLabel(claimed, t.id), ...relationsLabel(related, t.id), ...priorityLabel(prioritised, t.id), ...settledLabel(settled, t.id) })),
+    hits: rows.map((t) => ({ id: t.id, content: t.content, metadata: t.metadata, created_at: t.created_at, occurrences: t.occurrences, supersededBy: superseded[t.id] ?? null, ...windowLabel(windows, t.id), ...claimedLabel(claimed, t.id), ...relationsLabel(related, t.id), ...priorityLabel(prioritised, t.id), ...settledLabel(settled, t.id) })),
   });
 }
 

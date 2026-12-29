@@ -779,8 +779,13 @@ where the end is still to come), or `— the end its writer stated` where that i
 what closed it (187); a stated start still to come adds `⚠ Valid from <when>`.
 `fetch`'s title carries `[expired <when>]`, `[valid until <when>]` or
 `[valid from <when>]` after its other marks.
-`fetch` and `search_thoughts_keyword` carry no `supersededBy`: there
-`closedBy` is the thought the window closed at, not the current replacement.
+All four carry `supersededBy` beside it, the newest thought whose pointer
+names it, read from the pointers and so not waiting for the window pass:
+`search_thoughts`, `list_thoughts` and `search_thoughts_keyword` give it on
+every result (null where none does), with a `⚠ Superseded by a newer thought`
+line over MCP; `fetch` only on a superseded thought, its title then saying
+`[superseded by <id>]` before the settled mark (SMD-5664). A read of the
+pointers that fails gives none, and nothing says so (SMD-4639).
 The window closes at sleep's next window pass after a pointer is set, not with
 the write, so a thought superseded since reads an open window until then; one
 whose pointers were cleared reads a closed window with no `closedBy`, and the
@@ -1330,7 +1335,7 @@ thought that holds the statement**: `fetch` whole (PR 3c-1), and `search_thought
 (`parts-on.ts`). The `validity` read marks it too (PR 3c-3; Validity, below): migration 165's `thought_validity`
 makes the same read in the database. The accept supersedes and demotes nothing, and nothing ranks by a part: a
 search gives the same results, in the same order, with the same scores. A thought that another supersedes whole
-shows its parts all the same, and `fetch` does not name what supersedes it (SMD-4686).
+shows its parts all the same, and each of these reads names what supersedes it beside them (`supersededBy`).
 
 - **On `fetch`, `settled`** rides only where the thought holds one: the first 20 parts in the order its text says
   them, with `settledMore` for the rest. No tool lists the rest of one thought's parts yet (SMD-4685).
