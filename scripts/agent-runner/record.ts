@@ -157,13 +157,18 @@ export const SESSION_UNENDED = "unknown";
  *     round's number must be past every entry's, counted or not, so this entry is never read in place of another's:
  *     `readRounds` `lastN`, not the count of rounds counted (rework.ts `PublishedRun.rounds`), which an `again` round
  *     leaves behind. run.ts `run` numbers its round so (round-run.ts `roundStart`; SMD-5327 PR 2b review pass 4);
- *   - `step7End`, set by run.ts when step 7 ends the round because `main` changed a workflow since the round's merge,
- *     or couldn't be read (the maintainer's second call, 2026-12-23: "yes, it should be exempt"), or was force-pushed
- *     off the `main` the round merged (the runner's default, the maintainer's to overrule; SMD-5327 PR 2c-1 review
- *     pass 4) (round-run.ts `mainAtStep7`), as it writes `endedAt`. Read as `again` is (the maintainer's call, 2026-12-23:
- *     "treat it like an `again` round: not counted toward the cap, still counted against the day's runs and spend";
- *     SMD-5327 PR 2c-1 review pass 3): the round ends after its worker session, through no act of the work's, and a
- *     later tick takes the label again, so two such ends would otherwise spend the cap with nothing pushed;
+ *   - `step7End`, set by run.ts when step 7 ends the round because `main` couldn't be read (the maintainer's second
+ *     call, 2026-12-23: "yes, it should be exempt"), or was force-pushed off the `main` the round merged (the runner's
+ *     default, the maintainer's to overrule; SMD-5327 PR 2c-1 review pass 4) (round-run.ts `mainAtStep7`), or kept
+ *     changing its workflows past the merges step 7 makes (round-run.ts STEP7_MERGES; the maintainer's call,
+ *     2026-12-28, "loop, bounded", the bound the runner's default), or kept moving past the reads step 7 makes
+ *     (round-run.ts STEP7_READS; the runner's default, SMD-5327 PR 2c-2 review pass 2), as it writes `endedAt`. A
+ *     workflow `main` changed once is merged in since PR 2c-2, where 2c-1 ended the round so. From PR 2c-3, a push
+ *     GitHub refuses for a workflow ends so too (the maintainer's call, 2026-12-28, "Re-read main, refusal kept"). Read
+ *     as `again` is (the maintainer's call, 2026-12-23: "treat it like an `again` round: not counted toward the cap,
+ *     still counted against the day's runs and spend"; SMD-5327 PR 2c-1 review pass 3): the round ends after its worker
+ *     session, through no act of the work's, and a later tick takes the label again, so two such ends would otherwise
+ *     spend the cap with nothing pushed;
  *   - `outcome`, the outcome run.ts is about to write into the round's own record, written with `endedAt` (round-run.ts
  *     `endRoundEntry`): a round stopped between the two writes is settled by step 0 with it and the entry's words
  *     (reconcile.ts `settleRound`, read through `roundEndOutcome`; SMD-5327 PR 2c-1 review pass 2). Absent on an entry
@@ -181,14 +186,16 @@ export const roundEndOutcome = (x: ReworkRound): Outcome | null => (typeof x.out
  * What a rework round's own record says it is (`RunRecord.round`, SMD-5327 PR 2a): its number; the published run whose
  * PR it works (`published`, that run's id), the PR and the claim, both that run's; the PR's head it started from
  * (`startHead`); and `main` as GitHub had it when the round read it, with the merge of it the runner made (`merged`), each
- * null until the round has read or made it (none made when `main` was already in the head).
+ * null until the round has read or made it (none made when `main` was already in the head). `step7`, absent until step 7
+ * merges a newer `main` into the gated head (round-run.ts `step7Merge`, SMD-5327 PR 2c-2), lists each such merge in
+ * turn: that `main`, written before the merge is made, and the merge, null until it is made and held to the runner's.
  *
  * A round's record keeps its own `pr` and `claimId` null: the published run's record holds both. `classify` and
  * `isPublished` read a round first, and step 0's delete of a token left beside a settled record and its orphan sweep's
  * named claims skip one (`isRound`, review pass 6); but live-run.ts `heldAfterStepZero` and live.ts `recordOfClaim`
  * find a record by its claim alone, and would take a round naming the claim for its holder (review pass 4).
  */
-export type RoundOf = { n: number; published: string; pr: number; claimId: string; startHead: string; main: string | null; merged: string | null };
+export type RoundOf = { n: number; published: string; pr: number; claimId: string; startHead: string; main: string | null; merged: string | null; step7?: { main: string; merged: string | null }[] };
 
 /**
  * Whether a record is a rework round's own (`round` an object): every reader asks this one question, so a `round` of
@@ -215,9 +222,10 @@ export const roundPushOf = (x: ReworkRound): ReworkRound["pushed"] => x.pushed ?
  *     can't order them, since a round still running, or killed, has none;
  *   - `counted`, those whose worker session started, or that wrote a head to push (only a worker's commits make one),
  *     latest first: only they count toward the cap. A round that ended `again` with no head written is not among them
- *     (`ReworkRound.again`, the maintainer's call, 2026-12-18), nor one step 7 ended for a workflow `main` changed, for
- *     `main` unread, or for a `main` force-pushed off the round's (`ReworkRound.step7End`, the maintainer's calls,
- *     2026-12-23, and the default of review pass 4);
+ *     (`ReworkRound.again`, the maintainer's call, 2026-12-18), nor one step 7 ended for `main` unread, for a `main`
+ *     force-pushed off the round's, or for a `main` that kept changing its workflows or kept moving
+ *     (`ReworkRound.step7End`, the maintainer's calls, 2026-12-23 and 2026-12-28, and the defaults of review pass 4 and
+ *     SMD-5327 PR 2c-2's review pass 2);
  *   - the latest counted round whose push ran decides the head the runner last pushed: a `yes`, its `pushedHead`; a
  *     `maybe` may have landed or not, so the head is unknown (`unsettled`, that round's number) until step 0 settles it
  *     from the PR; a `no`, or no push, leaves the head before it, back to the record's own `head`. `pushedHead` is ""
@@ -422,7 +430,9 @@ export type RunRecord = {
    * The suites the runner ran itself after the gate, in containers with no network (SMD-4998, suites.ts): each suite's
    * path, whether it passed (null: no exit), its time and the runner's note on an ending not an exit; or why the step
    * didn't run. The outputs' tails go to the PR body, not here. A record without the field never passed the gate, or was
-   * made before it was built.
+   * made before it was built; or, in a rework round, its head moved at step 7 (a merge of a newer `main`, or back to the
+   * gated head), which clears the suites run on the head before, until they run on the new one (SMD-5327 PR 2c-2 review
+   * pass 2), or puts them back where the merge's gate fails and the head goes back (review pass 3).
    */
   suites?: { kind: "ran"; results: { suite: string; ok: boolean | null; ms: number; note: string | null }[] } | { kind: "not-run"; why: string };
   /** Each session's turns and cost. */
