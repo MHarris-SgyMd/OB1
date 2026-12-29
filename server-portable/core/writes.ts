@@ -1543,6 +1543,19 @@ export async function updateThought(ctx: Ctx, principal: Principal, { id: name, 
 }
 
 /**
+ * if_unchanged_since for a write that leaves the thought itself (a support record alone, upstream entries alone): the
+ * thought's version as it stands, read and compared at milliseconds as update_thought compares it (148). No thought:
+ * NOT_FOUND; one written since: a stale read. Else the version read, whose fingerprint a record names.
+ */
+async function unchangedSince(ctx: Ctx, id: string, ifUnchangedSince: string): Promise<{ fingerprint: string } | { refusal: Refusal }> {
+  const version = await (await ctx.store()).thoughtVersion(id);
+  if (!version) return { refusal: { code: "NOT_FOUND", retryable: false, id } };
+  const given = new Date(isoTime(ifUnchangedSince, false) ?? ifUnchangedSince).getTime();
+  if (version.at !== null && new Date(version.at).getTime() > given) return { refusal: { code: "REFUSED_STALE_READ", retryable: false, id, currentUpdatedAt: new Date(version.at).toISOString() } };
+  return version;
+}
+
+/**
  * update_thought with `support` alone (SMD-3896 PR 2): the record is written and the thought is not, so no embedding
  * and no update_thought call. if_unchanged_since guards the thought as it stands, read and compared at milliseconds as
  * update_thought compares it (148): a thought written since is a stale read, as an edit's would be. The check and the
@@ -1556,10 +1569,8 @@ export async function updateThought(ctx: Ctx, principal: Principal, { id: name, 
 async function supportAlone(ctx: Ctx, principal: Principal, a: { id: string; byClientKey?: string; support: SupportRecordInput; ifUnchangedSince?: string }): Promise<Outcome<Updated>> {
   let record = a.support;
   if (a.ifUnchangedSince !== undefined) {
-    const version = await (await ctx.store()).thoughtVersion(a.id);
-    if (!version) return refuse({ code: "NOT_FOUND", retryable: false, id: a.id });
-    const given = new Date(isoTime(a.ifUnchangedSince, false) ?? a.ifUnchangedSince).getTime();
-    if (version.at !== null && new Date(version.at).getTime() > given) return refuse({ code: "REFUSED_STALE_READ", retryable: false, id: a.id, currentUpdatedAt: new Date(version.at).toISOString() });
+    const version = await unchangedSince(ctx, a.id, a.ifUnchangedSince);
+    if ("refusal" in version) return refuse(version.refusal);
     if (record.fingerprint === undefined) record = { ...record, fingerprint: version.fingerprint };
   }
   const { support, cites } = await recordSupportOf(ctx, principal, a.id, record, "update_thought");
@@ -1579,10 +1590,8 @@ async function supportAlone(ctx: Ctx, principal: Principal, a: { id: string; byC
  */
 async function upstreamsAlone(ctx: Ctx, principal: Principal, a: { id: string; byClientKey?: string; upstreams: UpstreamInput[]; ifUnchangedSince?: string }): Promise<Outcome<Updated>> {
   if (a.ifUnchangedSince !== undefined) {
-    const version = await (await ctx.store()).thoughtVersion(a.id);
-    if (!version) return refuse({ code: "NOT_FOUND", retryable: false, id: a.id });
-    const given = new Date(isoTime(a.ifUnchangedSince, false) ?? a.ifUnchangedSince).getTime();
-    if (version.at !== null && new Date(version.at).getTime() > given) return refuse({ code: "REFUSED_STALE_READ", retryable: false, id: a.id, currentUpdatedAt: new Date(version.at).toISOString() });
+    const version = await unchangedSince(ctx, a.id, a.ifUnchangedSince);
+    if ("refusal" in version) return refuse(version.refusal);
   }
   const upstreams = await (await ctx.store()).recordUpstreams({ thought: a.id, entries: a.upstreams, actor: actorOf(ctx, principal), scope: writerScope(principal) });
   if (!upstreams.ok && (upstreams.error === "THOUGHT_NOT_FOUND" || upstreams.error === "FORGOTTEN")) return refuse({ code: "NOT_FOUND", retryable: false, id: a.id });

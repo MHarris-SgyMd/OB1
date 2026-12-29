@@ -3126,6 +3126,49 @@ alike:
   each; every remedy naming a file that holds one of those bodies names 188 after
   everything, 187 included.
 
+### Upstream entries (SMD-3895 PR 2)
+
+Where a thought's content came from (migration 189): its upstream entries, each a kind
+(`url`, `document`, `dataset`, `instrument`, `import` or `thought`), a ref, and where
+given a version and when it was observed. An argument writes them and two tools read
+and close them, over REST and MCP alike:
+
+| Tool | REST | Group | Answers |
+| --- | --- | --- | --- |
+| `capture_thought`'s `upstreams` | `POST /v1/thoughts`, in the body | capture (a capture-only key: no `thought` or `import` entry) | the capture's value with `upstreams`: record_thought_upstreams's answer, or null when none was sent |
+| `update_thought`'s `upstreams` | `PATCH /v1/thoughts/{id}`, in the body | write | the edit's value with `upstreams`; `upstreamsOnly` when it came alone (or beside `support` alone) |
+| `thought_upstreams` | `GET /v1/thoughts/{id}/upstreams` | read | `{thoughtId, found, forgottenAt, entries, history, more}` |
+| `withdraw_upstream` | `POST /v1/upstreams/{id}/withdraw`, `reason` in the body | write | `{outcome: withdrawn \| nothing_to_withdraw, entry}` |
+
+- **The status is the brain's.** `verified` only for an `import` entry whose ref
+  (`<system>:<identity>`) and version (the canonical's sha256) are the thought's own
+  `thought_sources` row; `asserted` for any key's word; `unknown` for a write naming no
+  key. A status the caller sends that differs is kept beside it (`askedStatus`).
+- **Each key owns its set.** Sent again, an entry is kept; one the key no longer sends
+  is closed `replaced`; another key's entries are never touched; an empty list closes
+  the key's own. `withdraw_upstream` closes one entry, `withdrawn` (into the history) or
+  `unavailable` (kept among the thought's upstreams, marked): an operator key any, any
+  other key its own (`REFUSED_UPSTREAM_NOT_YOURS`, 403, naming the writer).
+- **Written after the thought**, in a transaction of its own, as a support record is:
+  refusals (`BAD_ENTRIES`, `THOUGHT_NOT_FOUND`, `FORGOTTEN`, `UPSTREAM_NOT_FOUND`) and the
+  server's `UNAVAILABLE` (a raise, its reason one of the server's words) are values beside
+  a write that stands. Alone, an edit of `upstreams` is refused `NOT_FOUND` for no
+  thought, and checks `if_unchanged_since` as `support` alone does.
+- **A capture-only key** may send a url, a document, a dataset or an instrument, each
+  asserted, its scope `capture`; a `thought` entry (whether one exists is a reader's to
+  learn) or an `import` entry (the brain's own source row) is refused
+  `REFUSED_UPSTREAMS_SCOPE` (403, naming the kind) before anything is written.
+- **Marks are read, never stored**: `gone` or `forgotten` for a thought entry whose
+  thought is not there, `moved` for a verified import whose source row has changed,
+  `unavailable`. A thought's entries go with it when it is deleted or forgotten.
+- **Imports.** The board sync and the importers write the thought's own import as a
+  verified entry after its source row (`ingest-structure.ts`), the run's key its writer;
+  migration 189 backfilled one for every source row, its writer named `migration 189`.
+- A role without the support group's grants on `thought_upstreams` writes no entries
+  (the reply's `upstreams` `UNAVAILABLE`, `no_upstreams_grant`), and `thought_upstreams`
+  and `withdraw_upstream` fail. Preflight's `upstreams` row checks the functions, the
+  table and the grants: before 189 a skip, a piece missing where 189 stands a failure.
+
 ### A stated valid window (SMD-2011 PR 3)
 
 `capture_thought` and `update_thought` take `valid_from` and `valid_until`, when what
