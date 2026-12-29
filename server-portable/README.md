@@ -3075,11 +3075,13 @@ argument writes it and two tools read it, over REST and MCP alike:
 
 A write that declares its content inferred names the thoughts it was inferred from, or
 is refused (migration 184). `capture_thought` and `update_thought` take three arguments
-for it, over REST (in the body) and MCP alike:
+for it, and since 188 a fourth, `acquisition` (SMD-3895), over REST (in the body) and MCP
+alike:
 
 | Argument | Takes | What it does |
 | --- | --- | --- |
 | `stance` | `stated`, `retrieved` or `inferred` | recorded on the write's audit event; `inferred` must rest on something |
+| `acquisition` | `observed`, `reported`, `copied`, `inferred` or `unknown` | how the content was obtained, recorded beside the stance (`thought_audit.acquisition`); `inferred` must rest on something, as an inferred stance must |
 | `cites` | thought ids, or the client_key a thought keeps, up to 200 | what an inferred write rests on, beside `derived_from` and a support record's sources |
 | `allow_ungrounded` | `true` | lets an inferred write with nothing it rests on in the brain land, loudly |
 
@@ -3093,27 +3095,36 @@ for it, over REST (in the body) and MCP alike:
   before any model call, and nothing is written.
 - **Refusals:** a `cites` entry that is no id, `REFUSED_CITES_SHAPE` (400); one naming
   no thought, `CITES_MISSING` (422, its `positions`). A capture-only key may declare
-  `stated` or `retrieved`; `inferred`, `cites` and the override are refused it
+  `stated` or `retrieved`, and any acquisition but `inferred`; `inferred` (as a stance
+  or an acquisition), `cites` and the override are refused it
   (`REFUSED_GROUNDING_SCOPE`, 403, naming the `argument`): its answer would say whether
   a thought it named exists.
-- **The reply** carries `grounding: {stance, restsOn, ungrounded}` when the write
-  declared a stance or cites (`stance` null for cites alone). Over MCP a capture's reply
+- **The reply** carries `grounding: {stance, acquisition, restsOn, ungrounded}` when the
+  write declared a stance, an acquisition or cites (each of `stance` and `acquisition`
+  null where it declared none). Over MCP a capture's reply
   says it on a line of its own, the override's starting `Note:`; an edit's says it in
   the parentheses of its `Updated …` line. The audit event keeps the stance and what
   the write rests on, and only it: `thought_impact` and a delete's citation guard
   follow support records, so a write that should be re-checked when a source is
   corrected gives one (`support`); the reply says "citing N thoughts"; an inferred
   event with no cites is one the override let through, which nothing else writes.
-- **An edit** with a stance or cites and nothing else to change is recorded as a
-  restatement: an audit event with an empty diff (046), the text left as it is. An
-  empty `cites` declares nothing.
+- **An edit** with a stance, an acquisition or cites and nothing else to change is
+  recorded as a restatement: an audit event with an empty diff (046), the text left as
+  it is (migration 188 counts an acquisition a declared event, as 046 counts a stance).
+  An empty `cites` declares nothing. An `acquisition` beside a support record alone is
+  an edit, as a stance is, the record's sources its cites. A reader's re-capture of a
+  text already held, declaring an acquisition, records it the same way; a capture-only
+  key's re-capture leaves the row as it is.
 - **A support record refused after the thought** (`SOURCE_MOVED`, `THOUGHT_MOVED`)
   leaves the write grounded on the sources it named: the event records what the write
   claimed to rest on, and the reply's `support` says the record was not written.
 - **A write declaring no stance** is refused nothing new, and sends no stance.
 - Preflight's `grounding rule` row warns where 046 re-applied by hand put a validator
   without the rule back, and fails where 184's validator stands without
-  `ob1_write_event_grounded`; 046's remedy names 184 last.
+  `ob1_write_event_grounded`; 046's remedy names 184, then 187. Its `acquisition` row
+  warns where 188's column stands and a by-hand file put back a body without it, naming
+  each; every remedy naming a file that holds one of those bodies names 188 after
+  everything, 187 included.
 
 ### A stated valid window (SMD-2011 PR 3)
 
