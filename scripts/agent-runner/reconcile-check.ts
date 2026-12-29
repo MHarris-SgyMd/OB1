@@ -1171,6 +1171,18 @@ export async function selfCheck(): Promise<number> {
           chmodSync(cn.rdir, 0o700);
         }
         ok(entryOf(cn)?.pushed === "no" && readRounds(readRecord(cn.dir)).unsettled === null && readRecord(cn.dir).outcome === "published" && readRecord(cn.rdir).outcome === "env-failure", `not landed, past the wait, its own record unreadable: the entry \`no\`, settled, its PR's end settled (${entryOf(cn)?.pushed})`);
+        // The same past the wait with the PR still open: the entry written landed, the record saying why, the run going on.
+        const co = roundWorld({ endedAt: "2026-11-30T00:00:00.000Z" });
+        chmodSync(co.rdir, 0o000);
+        let cox;
+        try {
+          cox = pubDeps(co, {}, {}, { pr: "open", head: X });
+          await reconcile(cox.d);
+        } finally {
+          chmodSync(co.rdir, 0o700);
+        }
+        const copub = readRecord(co.dir);
+        ok(entryOf(co)?.pushed === "yes" && entryOf(co)?.outcome === "published" && readRounds(copub).unsettled === null && copub.notes.some((t) => t.includes("own record couldn't be made a round that pushed (") && t.includes("the wait for it over")) && copub.outcome === null && renewed(cox.seq) && readRecord(co.rdir).outcome === "env-failure", `past the wait, its own record unreadable, its PR open: the entry written landed, the record saying why, the run open, its claim renewed (the tidy; ${entryOf(co)?.pushed}, ${copub.outcome})`);
         // Unknown past the wait (its commits unread): said once in the record, at the first tick and not again.
         const cu = roundWorld({ endedAt: "2026-11-30T00:00:00.000Z" });
         await reconcile(pubDeps(cu, {}, {}, { pr: "open", head: "f".repeat(40), commits: "fail" }).d);
@@ -1246,6 +1258,13 @@ export async function selfCheck(): Promise<number> {
       ok((await settled({ head: H, commits: { shas: [H] } })).pushed === "no", "neither the head nor among the commits: it didn't land");
       ok((await settled({ head: H, commits: "fail" })).pushed === "maybe", "the commits can't be read: left a maybe, read again next tick");
       ok((await settled({ head: H, commits: { shas: [H], more: true } })).pushed === "maybe", "as many commits as GitHub lists, the head not among them: left a maybe");
+      const unknownNote = (w: { dir: string }): string[] => readRecord(w.dir).notes.filter((t) => t.startsWith("step 0: whether rework round 1's push landed is left unknown"));
+      const within = maybe();
+      await reconcile(pubDeps(within, {}, {}, { pr: "open", head: H, commits: "fail" }).d);
+      ok(readRecord(within.dir).rounds?.[0]?.pushed === "maybe" && unknownNote(within).length === 0, `the commits unread within the wait: no "left unknown" note, as it is read again (the tidy; ${unknownNote(within).length})`);
+      const listed = maybe();
+      await reconcile(pubDeps(listed, {}, {}, { pr: "open", head: H, commits: { shas: [H], more: true } }).d);
+      ok(unknownNote(listed).length === 1 && unknownNote(listed)[0].endsWith("PR #12 has as many commits as GitHub lists"), `as many commits as GitHub lists: the push left unknown, said in the record (the tidy; ${unknownNote(listed).length})`);
       ok((await settled({ head: X }, { pushed: undefined, endedAt: undefined })).pushed === "yes", "a head written with no outcome and no end (killed mid-push) is settled the same way");
       ok((await settled({ pr: "merged", head: X })).pushed === "yes" && (await settled({ pr: "closed", head: H, commits: { shas: [H] } })).pushed === "no", "the PR merged or closed meanwhile: settled all the same, before its end is settled, landed or not (review pass 1)");
       // Merged with its commits unread: the PR's end waits a tick, since it is settled once and a read again may settle the

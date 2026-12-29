@@ -531,12 +531,16 @@ export async function selfCheck(): Promise<number> {
       ok(again.end?.kind === "pushed" && again.calls().pushes === 2 && JSON.stringify(again.sleeps) === "[30000]", `the branch still at the head it started from: pushed again, landing (${again.calls().pushes}, ${JSON.stringify(again.sleeps)})`);
       const stuck = await scenario({ push: async () => passing });
       ok(stuck.end?.kind === "env" && stuck.end.pushed === "maybe" && stuck.calls().pushes === 3 && stuck.calls().reads === 3 && stuck.entry?.pushed === "maybe" && stuck.entry.step8End === true && readRounds(stuck.pub).unsettled === 1, `still there as read right after each of three tries: \`maybe\`, the last try's push perhaps landing after its read, an environment end marked step8End, for step 0 to settle (review pass 3; ${stuck.end?.kind}, ${stuck.end?.pushed}, ${stuck.calls().pushes})`);
+      ok(stuck.end?.labelKept === true, `... its label kept, the last try's \`maybe\` end (the tidy; ${stuck.end?.labelKept})`);
       await stepZero(stuck.w);
       ok(readRecord(stuck.w.pubDir).rounds?.at(-1)?.pushed === "no" && JSON.stringify(counted(readRecord(stuck.w.pubDir))) === "[]" && readRecord(stuck.w.dir).outcome === "env-failure", `... step 0 then reads the PR: not landed, no, counted toward no cap (item 12), the round an environment end (${readRecord(stuck.w.pubDir).rounds?.at(-1)?.pushed})`);
       const someone = await scenario({ push: async (_k, w) => { sh(["-C", w.gh, "update-ref", `refs/heads/${BRANCH}`, w.main0]); return passing; } });
       ok(someone.end?.kind === "handed-over" && someone.end.pushed === "maybe" && someone.entry?.pushed === "maybe" && someone.entry.step8End === undefined && someone.calls().pushes === 1 && readRounds(someone.pub).unsettled === 1, "at another commit: left `maybe`, handed over, for step 0 to settle from the PR (review pass 1)");
+      const deleted = await scenario({ push: async (k, w) => { if (k === 1) sh(["-C", w.gh, "update-ref", "-d", `refs/heads/${BRANCH}`]); return passing; } });
+      ok(deleted.end?.kind === "handed-over" && deleted.end.pushed === "maybe" && deleted.entry?.pushed === "maybe" && deleted.calls().pushes === 1 && deleted.end.note.includes("is gone"), `the branch gone: left \`maybe\`, handed over, never pushed again (the tidy; ${deleted.end?.kind}, ${deleted.end?.pushed}, ${deleted.calls().pushes})`);
       const unread = await scenario({ push: async () => passing, branchHead: async () => ({ ok: false, detail: "GitHub didn't answer" }) });
       ok(unread.end?.kind === "env" && unread.end.pushed === "maybe" && unread.entry?.pushed === "maybe" && unread.entry.step8End === true && unread.entry.endedAt !== undefined && readRounds(unread.pub).unsettled === 1 && JSON.stringify(counted(unread.pub)) === "[1]" && unread.calls().pushes === 1, `where the branch is unread: left \`maybe\`, an environment end marked step8End, read while unsettled, for step 0 to settle from the PR (${unread.end?.kind})`);
+      ok(unread.end?.labelKept === true, `... its label kept, the branch-unread \`maybe\` end (the tidy; ${unread.end?.labelKept})`);
       const threw = await scenario({ push: async () => { throw new Error("socket closed"); } });
       ok(threw.end?.kind === "env" && threw.end.pushed === "maybe" && threw.calls().reads === 3, `a push that threw is read as one not known to have landed (${threw.end?.kind}, ${threw.end?.pushed}, ${threw.calls().reads} reads)`);
     });
@@ -547,6 +551,8 @@ export async function selfCheck(): Promise<number> {
       ok(of({ pushed: "no", step7End: true }).counted.length === 0 && of({ pushed: "no", step8End: true }).counted.length === 0 && of({ pushed: "no" }).counted.length === 1, "a head refused for a workflow (`no`, marked step7End or step8End) counts toward no cap; one refused otherwise counts");
       ok(of({ pushed: "maybe", step7End: true }).unsettled === 1 && of({ pushed: "yes", step7End: true }).pushedHead === "a".repeat(40), "a head so marked whose push may have landed, or did, is still read (its push not `no`)");
       ok(of({ pushedHead: null, pushed: undefined, step8End: true }).counted.length === 0 && of({ pushedHead: null, pushed: undefined }).counted.length === 1, "a step8End round with no head counts toward no cap, as an `again` or step7End one doesn't");
+      const closed = await scenario({ step8: () => ({ ok: false, reason: "SMD-9 was closed (Done)", closed: true }) });
+      ok(of({ pushedHead: null, pushed: undefined, closed: true }).counted.length === 1 && closed.entry?.closed === true && JSON.stringify(counted(closed.pub)) === "[1]", `a \`closed\` round (step 8 found the ticket closed) counts toward the cap, as \`RoundPushEnd\` says (the tidy; ${JSON.stringify(counted(closed.pub))})`);
     });
 
     await section("a round whose records aren't run()'s pushable round: refused, nothing written", async () => {
@@ -851,6 +857,8 @@ export async function selfCheck(): Promise<number> {
       ok(lk.end?.kind === "handed-over" && lk.end.pushed === "yes" && lk.entry?.pushed === "yes" && lk.end.acted === true && lk.end.note.includes("so the round's push landed"), `[remote failure] then \`cannot lock ref\`, the first push landed: handed over, \`pushed\` yes, the hand-over kept (${lk.end?.kind}, ${lk.end?.pushed})`);
       const lo = await scenario({ push: async (k) => (k === 1 ? passing : locked), branchHead: startThen((w) => ({ ok: true, sha: w.off })) });
       ok(lo.end?.kind === "handed-over" && lo.entry?.pushed === "maybe" && readRounds(lo.pub).unsettled === 1, `... the branch elsewhere: handed over, \`maybe\` (${lo.entry?.pushed})`);
+      const lg = await scenario({ push: async (k) => (k === 1 ? passing : locked), branchHead: startThen(() => ({ ok: true, sha: null })) });
+      ok(lg.end?.kind === "handed-over" && lg.end.pushed === "maybe" && lg.entry?.pushed === "maybe" && readRounds(lg.pub).unsettled === 1 && lg.end.note.includes("is gone"), `... the branch gone: handed over, \`maybe\`, never \`no\` (the tidy; ${lg.entry?.pushed})`);
       const ls = await scenario({ push: async (k) => (k === 1 ? passing : locked), branchHead: async (_k, w) => ({ ok: true, sha: w.startHead }) });
       ok(ls.end?.kind === "handed-over" && ls.entry?.pushed === "no" && ls.calls().reads === 2, `... still at the head it started from: handed over, no (${ls.entry?.pushed})`);
       // A stale lease after a try sent, the branch at the round's head: that try's push landed late, the hand-over kept.
