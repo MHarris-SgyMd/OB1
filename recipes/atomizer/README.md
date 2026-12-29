@@ -70,7 +70,7 @@ SELF_EMAILS=you@example.com
 If you prefer the direct Anthropic API, set `ANTHROPIC_API_KEY` and pass `--provider anthropic` to `atomize-packs.mjs`, or `--provider=anthropic` to the Gmail tools. A `.env.example` template ships alongside this recipe; copy it to `.env.local` and fill in real values.
 
 > [!IMPORTANT]
-> `.env.local` is loaded script-relative (via `import.meta.url` → `fileURLToPath`), so you can run the scripts from any working directory — `node recipes/atomizer/test-atomize.mjs`, `node test-atomize.mjs` from the recipe folder, etc. Keys are UPPER_SNAKE_CASE and single-line values only; `process.env` takes precedence over file values. Bun itself loads `.env` and `.env.local` from the directory you run it in into `process.env`, so those beat this folder's file for the Gmail tools: run them from this folder, or as `bun --no-env-file <script>`.
+> `.env.local` is loaded script-relative (via `import.meta.url` → `fileURLToPath`), so you can run the scripts from any working directory — `node recipes/atomizer/test-atomize.mjs`, `node test-atomize.mjs` from the recipe folder, etc. Keys are UPPER_SNAKE_CASE and single-line values only; `process.env` takes precedence over file values. Bun itself loads `.env` and `.env.local` from the directory you run it in into `process.env`, so those beat this folder's file for the Gmail tools: run them from this folder, or as `bun --no-env-file <script>`. The two debugging switches, `ATOMIZE_DEBUG` and `ATOMIZE_DEBUG_ERRORS`, are not set here but in the shell (Troubleshooting, "Error log / response-body contains sensitive content").
 
 ### 4. Run the sanity test
 
@@ -132,7 +132,7 @@ Iterates known sources: instagram, grok, x-twitter, claude, journals, gemini, go
 | `--data-dir <path>` | Override the pack root (default `./data/atomic-memories`) |
 | `--provider <name>` | `openrouter` (default) or `anthropic` |
 
-Re-running `atomize-packs.mjs` on the same data is safe: children whose `memoryId` ends in `-split-N` or whose `metadata.atomization.parent_id` is set are skipped on subsequent runs (they are already atomic). By default, `atomization-errors.json` captures only a 60-char preview + fingerprint per failure; set `ATOMIZE_DEBUG_ERRORS=1` to persist full memory text for debugging.
+Re-running `atomize-packs.mjs` on the same data is safe: children whose `memoryId` ends in `-split-N` or whose `metadata.atomization.parent_id` is set are skipped on subsequent runs (they are already atomic). By default, `atomization-errors.json` captures only a 60-char preview + fingerprint per failure; set `ATOMIZE_DEBUG_ERRORS=1` in the shell, not in `.env.local`, to persist full memory text for debugging (Troubleshooting, "Error log / response-body contains sensitive content", says why).
 
 ## Workflow B — Gmail re-atomization and audit
 
@@ -289,8 +289,14 @@ The Gmail tools say each refusal by its operation, status, code and fixed words 
 
 Error-path logging now redacts sensitive payloads by default:
 
-- `atomize-text.mjs` gives raw model output and a provider's error body in thrown errors only as a length (its first 120 characters via `ATOMIZE_DEBUG=1`). That includes a reply that looks like an array but does not parse, and a provider's success reply that is not JSON: the parser's own message quotes the text, so it is left out.
-- `atomization-errors.json` persists only a 60-char preview + fingerprint per failure (full memory text via `ATOMIZE_DEBUG_ERRORS=1`).
+- `atomize-text.mjs` gives raw model output and a provider's error body in thrown errors only as a length (its first 120 characters via `ATOMIZE_DEBUG=1`, set in the shell). That includes a reply that looks like an array but does not parse, and a provider's success reply that is not JSON: the parser's own message quotes the text, so it is left out.
+- `atomization-errors.json` persists only a 60-char preview + fingerprint per failure (full memory text via `ATOMIZE_DEBUG_ERRORS=1`, set in the shell).
 - The Gmail tools log a thought by its id, and a refusal by its operation, status, code and fixed words, never the key, `BRAIN_URL` or a value. Some output is the mail's own: the audit prints the top correspondents' addresses, the first 240 characters of sample atoms, and the label names; a re-atomizer `--dry-run` prints each target's `[Email from … to … | Subject: …]` line and previews its first atoms' text. Keep those reports where you keep the mail.
 
-Flip each flag on only when actively debugging, then clear it.
+Set each switch in the shell, for the one run you are debugging, not in `.env.local`. Both are read from `process.env` alone, and the scripts read `.env.local` into their own settings, never into `process.env`, so under `node` a line for either there does nothing. Set on the command, a switch clears itself when the run ends:
+
+```bash
+ATOMIZE_DEBUG=1 node atomize-packs.mjs --source instagram --provider openrouter
+```
+
+`ATOMIZE_DEBUG_ERRORS=1` goes in front of the command the same way.
