@@ -173,6 +173,21 @@ export async function selfCheck(): Promise<number> {
       rmSync(repo, { recursive: true, force: true });
     }
   }, "gitRunner adds a call's own env over the runner's for that call alone: git's object store pointed elsewhere, then not");
+  await ok(() => {
+    // A call's own env wins over the runner's own (gitEnv sets GIT_CONFIG_GLOBAL=/dev/null): the gate's remake sets HOME
+    // over the runner user's this way (gate.ts `remadeTree`; the tidy: the row above set only a key gitEnv never sets).
+    const dir = mkdtempSync(join(tmpdir(), "obr-env-wins-"));
+    try {
+      const file = join(dir, "global");
+      writeFileSync(file, "[obr]\n\tseen = yes\n");
+      const g = gitRunner(dir);
+      const told = g(["config", "--global", "--get", "obr.seen"], { env: { GIT_CONFIG_GLOBAL: file } }).stdout.trim();
+      const plain = g(["config", "--global", "--get", "obr.seen"]).stdout.trim();
+      return told === "yes" && plain === "";
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, "gitRunner lets a call's own env win over the runner's own for that call: GIT_CONFIG_GLOBAL pointed at a file, then back at none");
 
   console.log("sessionLimitsFor builds a session's limits from its request's turns and budget, which its brief names (SMD-5313)");
   await ok(() => {

@@ -703,6 +703,11 @@ export async function selfCheck(): Promise<number> {
       const treeUnread = failing128((args) => args.includes("rev-parse") && args.at(-1) === `${M}^{tree}`);
       const remakeFails = failing128((args) => args.includes("merge-tree") && args.at(-2) === H && args.at(-1) === N);
       await ok(() => !treeUnread.pass && check(treeUnread, RUNNER_MERGE_TREE_CHECK)?.detail.includes("the merge's tree couldn't be read") === true && !remakeFails.pass && check(remakeFails, RUNNER_MERGE_TREE_CHECK)?.pass === false, `the merge's tree unread, or its parents' merge failing in git, fail the tree check (${check(remakeFails, RUNNER_MERGE_TREE_CHECK)?.detail})`);
+      // The merge's object read a second time, for the secret scan (readCommitTexts), and failing there alone: a failed
+      // read, never an object left unscanned (the tidy: the branch checks' read passing hid the scan's own guard).
+      let mergeReads = 0;
+      const secondUnread = failing128((args) => args.includes("cat-file") && args.includes("commit") && args.at(-1) === M && ++mergeReads === 2);
+      await ok(() => mergeReads >= 2 && !secondUnread.pass && check(secondUnread, "no secret in the commits, messages or report")?.pass === false && check(secondUnread, "no secret in the commits, messages or report")?.detail.includes("couldn't be read") === true, `the merge's object unread at the secret scan alone fails the scan as a failed read (${mergeReads} read(s); ${check(secondUnread, "no secret in the commits, messages or report")?.detail.slice(0, 80)})`);
       // The remake runs as run()'s merge does (round.ts mergeTreeArgs), its objects in a directory of the gate's own.
       const asked: { args: string[]; env?: Record<string, string> }[] = [];
       step7({ deps: deps({ git: (args, opts) => { asked.push({ args, env: opts?.env }); return git(args, fixture, opts); } }) });
