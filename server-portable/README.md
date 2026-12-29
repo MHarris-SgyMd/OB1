@@ -767,15 +767,18 @@ field. `plan_context`'s hits carry none (SMD-5233), nor do `search` and
 
 `search_thoughts`, `search_thoughts_keyword`, `list_thoughts` and `fetch` give
 each result its `window`, migration 183's reading of the valid window 179 put
-on the row: `from` (its stated start, else when it was captured), `until`
+on the row: `from` (its stated start, else when it was captured; null where none is
+stated and it ended before that), `until`
 (when it stopped holding, null while open; where a pointer closed it, never
 before `from`) and `closedBy` (the thought it closed at: the earliest-starting
 thought whose pointer names it, ties by the lower id, where `supersededBy`
 names the newest; null while open). A closed window is a label: the thought is
 returned all the same, and nothing ranks by it. Over MCP a closed window adds
 `⚠ Expired <when> — closed by <id>` after the Superseded line (`⚠ Valid until`
-where the end is still to come), and `fetch`'s title carries `[expired <when>]`
-(or `[valid until <when>]`) after its other marks.
+where the end is still to come), or `— the end its writer stated` where that is
+what closed it (187); a stated start still to come adds `⚠ Valid from <when>`.
+`fetch`'s title carries `[expired <when>]`, `[valid until <when>]` or
+`[valid from <when>]` after its other marks.
 `fetch` and `search_thoughts_keyword` carry no `supersededBy`: there
 `closedBy` is the thought the window closed at, not the current replacement.
 The window closes at sleep's next window pass after a pointer is set, not with
@@ -783,7 +786,8 @@ the write, so a thought superseded since reads an open window until then; one
 whose pointers were cleared reads a closed window with no `closedBy`, and the
 line says no thought names it (where a pointer was cleared, the next pass
 reopens it; an end written by hand is never queued, and stays). With sleep off
-no window closes. One read a page, after the page's own (`ob1_windows_of`,
+no pointer closes a window; a stated end (187, below) closes one with the write.
+One read a page, after the page's own (`ob1_windows_of`,
 whose rule `validity` writes out); where it fails every result carries
 `window: null` and the log says why, once a reason (a result whose thought
 went between the two reads carries it too), and over MCP the page says
@@ -3105,6 +3109,37 @@ for it, over REST (in the body) and MCP alike:
 - Preflight's `grounding rule` row warns where 046 re-applied by hand put a validator
   without the rule back, and fails where 184's validator stands without
   `ob1_write_event_grounded`; 046's remedy names 184 last.
+
+### A stated valid window (SMD-2011 PR 3)
+
+`capture_thought` and `update_thought` take `valid_from` and `valid_until`, when what
+the thought says began and stopped being true (migration 187), over REST (in the
+body) and MCP alike. Each is a time with its zone, a day (its UTC midnight, so a fact
+true through 31 May ends at 1 June), or a local time and its IANA region
+(`2026-03-01T10:00 Europe/London`), which Postgres resolves (an hour a clock change
+skips is read an hour on, one it repeats as the later), kept to the millisecond; a
+clock with no zone, or a zone's abbreviation, is refused (`REFUSED_INPUT`, 400).
+
+- **Where the window closes:** at the stated end or the earliest start among the
+  thoughts that supersede it, whichever comes first. The stated end is kept
+  (`stated_until`) when the other comes first, and the window reopens to it when the
+  pointer is cleared. A stated end is applied with the write; a pointer's by sleep's
+  window pass.
+- **An edit** leaves an end it does not name and clears one given null. A start after
+  the window's end moves the end with it. An end before the start the thought states is
+  refused, `REFUSED_WINDOW_ORDER` (422, `standing` true), as are two ends out of order.
+  The reply's `window` is what the edit left: `from`, `until`, `closedBy`, `fromStated`,
+  `untilStated`, `statedUntil`, `endMoved` and `endDropped` (an end written to the row by
+  hand, which a start past it drops).
+- **A capture's** window is recorded on a new thought; text already held keeps its own,
+  as it keeps its provenance. The reply's `window.written` says which to a key that can
+  read, and is null (`why`: `not_told`) to one that cannot; its `from` and `until` are the
+  ends as the database read them.
+- **Any key may state one:** it says nothing of the brain.
+- **A passed end** is a label. It leaves the validity state and `eligible` as they were;
+  `valid_now` and `valid_at` read it. A fact that ended before its capture, with no start
+  stated, has `from` null and is taken to have begun.
+- A brain before 187 records the ends on the audit event alone, and the reply says so.
 
 ### What correcting a thought touches (SMD-3897)
 

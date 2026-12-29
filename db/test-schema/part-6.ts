@@ -7325,7 +7325,7 @@ console.log("\n[166] Migration 183: the valid window on the reads — ob1_window
     const valComment = (await one<{ c: string | null }>(FUNCTION_COMMENT_SQL, ["thought_validity(uuid[])"])).c ?? "";
     assert(definedIn(file).join() === "ob1_windows_of,thought_validity"
         && meta.length === 2 && meta.every((m) => m.d === false && m.v === "s") && (await functionsNamed("thought_validity")) === 1
-        && new RegExp(`Migration ${NUM} / SMD-2011\\.$`).test(winComment) && new RegExp(`Since migration ${NUM} \\(SMD-2011\\) validity carries window beside its state`).test(valComment)
+        && new RegExp(`Migration ${NUM}(; \\d{3})* / SMD-2011\\.$`).test(winComment) && new RegExp(`Since migration ${NUM} \\(SMD-2011\\) validity carries window beside its state`).test(valComment)
         && /validity:\{state, found, records, settled, window\}/.test(valComment)
         && /ob1:window-closed-by-the-earliest/.test(await src("ob1_windows_of(uuid[])")) && /ob1:validity-carries-the-window/.test(await src("thought_validity(uuid[])")),
       `ob1_windows_of and thought_validity: the two functions this file defines, STABLE and SECURITY INVOKER, commented naming ${NUM}, each with its sentinel (${J(meta)}; ${lastDefinerOf("thought_validity")})`);
@@ -7448,17 +7448,18 @@ console.log("\n[166] Migration 183: the valid window on the reads — ob1_window
     const wv = withWindow[0].validity?.window;
     await reapply(markFile.slice(0, 4));
     const noWindow = await read([A, B, ghost]);
-    const restored = await reapply(file.slice(0, 4));
+    await restoreShipped("thought_validity");
+    const restored = lastDefinerOf("thought_validity");
     const lessWindow = withWindow.map((t) => (t.validity ? { ...t, validity: Object.fromEntries(Object.entries(t.validity).filter(([k]) => k !== "window")) } : t));
     assert(ts(wv?.from) === ts(ruleA.valid_from) && ts(wv?.until) === ts(ruleA.valid_until) && wv?.closed_by === B && withWindow[0].validity?.state === "superseded"
         && withWindow[1].validity?.window?.until === null && withWindow[1].validity?.window?.closed_by === null && withWindow[2].found === false && withWindow[2].validity === undefined
         && J(lessWindow) === J(noWindow) && noWindow.every((t) => !t.validity || !("window" in t.validity)) && J(await read([A, B, ghost])) === J(withWindow),
-      `thought_validity carries the rule's window beside the state, an id that is no thought none; ${markFile.slice(0, 3)} applied again answers as this file does less the one key, and this file puts it back (${J(wv)}; restored ${restored})`);
+      `thought_validity carries the rule's window beside the state, an id that is no thought none; ${markFile.slice(0, 3)} applied again answers as the last definer does less the one key, and the last definer puts it back (${J(wv)}; restored ${restored})`);
 
     // A re-apply is a no-op: the two functions, the answers the same.
     const was = J([await windows([A, B, C]), await read([A, B, C])]);
-    const again = await reapply(file.slice(0, 4));
-    assert(again === file && (await functionsNamed("ob1_windows_of")) === 1 && (await functionsNamed("thought_validity")) === 1 && J([await windows([A, B, C]), await read([A, B, C])]) === was,
+    const again = await reapply(String(lastDefinerOf("thought_validity")));
+    assert((await functionsNamed("ob1_windows_of")) === 1 && (await functionsNamed("thought_validity")) === 1 && J([await windows([A, B, C]), await read([A, B, C])]) === was,
       `a re-apply is a no-op: one function of each name, the answers as they were (${again})`);
   } catch (e) {
     assert(false, `the section ran to its end (it threw: ${(e as Error).message.slice(0, 300)})`);
@@ -7941,6 +7942,237 @@ console.log("\n[168] Migration 185: the agent decider's rule (SMD-5605) — ob1_
     let reapplied: string;
     try { reapplied = await reapply(file); } catch (e) { reapplied = `threw: ${(e as Error).message}`; }
     assert(reapplied === file && (await snapshot()) === snap, `a re-apply is a no-op: every approval reads as it did (${reapplied.slice(0, 80)})`);
+  } catch (e) {
+    assert(false, `the section ran to its end (it threw: ${(e as Error).message.slice(0, 300)})`);
+  }
+}
+
+console.log("\n[169] Migration 187: a stated valid window (SMD-2011 PR 3) — stated_until beside the window, the rule's two functions and the nine bodies carried, each commented naming 187; a fresh capture's row taking the window its event states, a re-capture's keeping its own and saying so; an edit stating, clearing and leaving each end, valid_until set with the write and not by the pass; the window closing at the earlier of the stated end and the earliest superseder's start, whichever came first in time, and reopening to the stated end when the pointer clears; a start stated after the close moving the end with it and saying so; an end stated before a standing start refused with nothing written; closed_by and from null where neither would be true; a raw stated_until queued and applied; a passed stated end moving no validity state; the log holding the row; a re-apply a no-op");
+{
+  type Win = { from: string | null; from_stated: boolean; until: string | null; until_stated?: boolean; stated_until: string | null; closed_by: string | null; end_moved: boolean; end_dropped?: string | null };
+  type Edit = { ok: boolean; error?: string; valid_from?: string; valid_until?: string; window?: Win; updated_at?: string };
+  type Row = { f: string | null; u: string | null; s: string | null };
+  const file = files.find((f) => /^\d{3}_stated_window\.sql$/.test(f)) ?? "no NNN_stated_window.sql";
+  const J = (v: unknown) => JSON.stringify(v);
+  const Z = (t: string | null | undefined) => (t == null ? null : new Date(t).toISOString());
+  const agent = async (seed: string, label: string) => (await one<{ r: { agent_id: string } }>(`SELECT resolve_agent($1, $2, 'write') AS r`, [seed.repeat(64), label])).r.agent_id;
+  const pass = async () => {
+    let r: Record<string, number> = {};
+    await db.transaction(async (tx) => {
+      await tx.query(`SELECT set_config('ob1.actor', '{"via":"db/sleep.ts","background":"windows"}', true)`);
+      r = (await tx.query<{ r: Record<string, number> }>(`SELECT ob1_close_windows(10000) AS r`)).rows[0].r;
+    });
+    return r;
+  };
+  try {
+    await reapply(file.slice(0, 3));
+    await pass();
+    const WRITER = { name: "writer-169", agent_id: await agent("a", "writer-169"), via: "test-door" };
+    const cap = async (text: string, event: unknown = undefined, extra: Record<string, unknown> = {}) =>
+      (await one<{ r: { id: string; existed: boolean; window?: { written: boolean } } }>(`SELECT upsert_thought($1::text, $2::jsonb, NULL) AS r`, [text, J({ actor: WRITER, ...(event === undefined ? {} : { event }), ...extra })])).r;
+    const edit = async (id: string, event: unknown, prov: unknown = null, content: string | null = null) =>
+      (await one<{ r: Edit }>(`SELECT update_thought($1::uuid, $4::text, NULL, NULL, NULL, NULL, $2::jsonb, NULL, $5::jsonb, $3::jsonb) AS r`, [id, J(WRITER), event === null ? null : J(event), content, prov === null ? null : J(prov)])).r;
+    const row = async (id: string): Promise<Row> => {
+      const r = await one<Row>(`SELECT valid_from AS f, valid_until AS u, stated_until AS s FROM thoughts WHERE id = $1::uuid`, [id]);
+      return { f: Z(r.f), u: Z(r.u), s: Z(r.s) };
+    };
+    const created = async (id: string) => Z((await one<{ c: string }>(`SELECT created_at AS c FROM thoughts WHERE id = $1::uuid`, [id])).c);
+    const read = async (id: string) => {
+      const w = await one<{ f: string | null; u: string | null; c: string | null }>(`SELECT valid_from AS f, valid_until AS u, closed_by::text AS c FROM ob1_windows_of(ARRAY[$1::uuid])`, [id]);
+      return { from: Z(w.f), until: Z(w.u), closed_by: w.c };
+    };
+    const validity = async (id: string) => (await one<{ v: { state: string; window: Win } }>(`SELECT thought_validity(ARRAY[$1::uuid])->'thoughts'->0->'validity' AS v`, [id])).v;
+    const events = async (id: string) => (await one<{ n: number }>(`SELECT count(*)::int AS n FROM thought_audit WHERE thought_id = $1::uuid`, [id])).n;
+    const last = async (id: string) => one<{ diff: Record<string, unknown>; vf: string | null; vu: string | null }>(`SELECT diff, valid_from AS vf, valid_until AS vu FROM thought_audit WHERE thought_id = $1::uuid ORDER BY seq DESC LIMIT 1`, [id]);
+    const T = (d: string) => `${d}T00:00:00.000Z`;
+
+    // The shape: the column, the functions, and what each body holds.
+    const sigs = ["ob1_window_close(uuid, timestamptz, timestamptz, timestamptz)", "ob1_window_close_of(uuid)", "ob1_capture_window(jsonb)", "thoughts_queue_window()", "ob1_project_thought_event(uuid, vector, text, boolean)", "thoughts_write_audit()",
+      "upsert_thought(text, jsonb)", "upsert_thought(text, jsonb, vector)", "update_thought(uuid, text, jsonb, vector, jsonb, timestamptz, jsonb, text, jsonb, jsonb, jsonb)", "ob1_windows_of(uuid[])", "thought_validity(uuid[])"];
+    const unnamed: string[] = [];
+    for (const s of sigs) if (!/\b187\b/.test((await one<{ c: string | null }>(FUNCTION_COMMENT_SQL, [s])).c ?? "")) unnamed.push(s);
+    const col = await one<{ t: string; n: boolean; c: string | null }>(`SELECT format_type(atttypid, atttypmod) AS t, NOT attnotnull AS n, col_description(attrelid, attnum) AS c FROM pg_attribute WHERE attrelid = 'thoughts'::regclass AND attname = 'stated_until'`);
+    assert(unnamed.length === 0 && col?.t === "timestamp with time zone" && col.n && /187 \/ SMD-2011/.test(col.c ?? ""), `stated_until is a nullable timestamptz commented naming 187, and so are the eleven functions (${J(col)}; not named: ${unnamed.join(", ") || "none"})`);
+    const holds: [string, RegExp][] = [[sigs[0], /ob1:window-closes-at-the-earlier/], [sigs[4], /ob1:stated-end-projected/], [sigs[4], /ob1:valid-window-projected/], [sigs[5], /ob1:stated-end-in-the-diff/], [sigs[5], /ob1:valid-window-in-the-diff/],
+      [sigs[6], /ob1:capture-states-its-window/], [sigs[7], /ob1:capture-states-its-window/], [sigs[7], /ob1:recapture-keep-leaves-the-row/], [sigs[8], /ob1:edit-states-the-window/], [sigs[8], /ob1:tags-row-settled-by-its-recipe/], [sigs[10], /ob1:validity-carries-the-window/]];
+    const lacks: string[] = [];
+    for (const [s, re] of holds) if (!re.test(await src(s))) lacks.push(`${s}: ${re.source}`);
+    assert(lacks.length === 0, `each body holds its sentinel, and a carried one keeps the earlier files' (${lacks.join("; ") || "all"})`);
+
+    // A fresh capture states both ends; its row, its event and the read agree, with no pass.
+    const c1 = await cap("[169] the lease ran for the spring", { valid_from: "2026-03-01", valid_until: "2026-06-01T00:00:00Z" });
+    const e1 = await last(c1.id);
+    assert(J(await row(c1.id)) === J({ f: T("2026-03-01"), u: T("2026-06-01"), s: T("2026-06-01") }) && c1.window?.written === true && J(await read(c1.id)) === J({ from: T("2026-03-01"), until: T("2026-06-01"), closed_by: null })
+        && Z(e1.vf) === T("2026-03-01") && Z(e1.vu) === T("2026-06-01") && ["valid_from", "valid_until", "stated_until"].every((k) => k in e1.diff),
+      `a fresh capture's row takes the window its event states, at once, closed by no thought (${J(await row(c1.id))}, ${J(c1.window)}, ${J(e1.diff)})`);
+    const c0 = await cap("[169] a capture that states nothing"), cNull = await cap("[169] a capture whose event is null at both ends", { valid_from: null, valid_until: null, stance: "stated" });
+    assert(c0.window === undefined && J(await row(c0.id)) === J({ f: null, u: null, s: null }) && cNull.window === undefined && J(await row(cNull.id)) === J({ f: null, u: null, s: null }), "a capture that states no window, or nulls, has none and is answered none");
+    const two = (await one<{ r: { id: string; window?: { written: boolean } } }>(`SELECT upsert_thought($1::text, $2::jsonb) AS r`, ["[169] the two-argument form states one", J({ actor: WRITER, event: { valid_until: "2026-05-01" } })])).r;
+    assert(two.window?.written === true && (await row(two.id)).s === T("2026-05-01"), `the 2-argument form states one too (${J(two)})`);
+
+    // A re-capture keeps the row's own window, the event recording what was declared.
+    const again = await cap("[169] the lease ran for the spring", { valid_until: "2026-09-01" });
+    const eAgain = await last(c1.id);
+    assert(again.existed && again.window?.written === false && (await row(c1.id)).u === T("2026-06-01") && Z(eAgain.vu) === T("2026-09-01") && !("valid_until" in eAgain.diff), `a re-capture's row keeps its window and says so; its event records the declaration (${J(again)}, ${J(eAgain)})`);
+    const nEv = await events(c1.id);
+    const kept = await cap("[169] the lease ran for the spring", { valid_until: "2026-10-01" }, { recapture: "keep" });
+    assert(kept.window?.written === false && (await events(c1.id)) === nEv && (await row(c1.id)).u === T("2026-06-01"), `…and under keep nothing is written at all (${J(kept)})`);
+
+    // An edit: stated, left, cleared, each its own key.
+    const a = await cap("[169] Acme is our vendor");
+    const s1 = await edit(a.id, { valid_until: "2027-06-01" });
+    assert(s1.ok && Z(s1.window?.until) === T("2027-06-01") && Z(s1.window?.stated_until) === T("2027-06-01") && s1.window?.closed_by === null && s1.window.from_stated === false && s1.window.end_moved === false && Z(s1.window.from) === await created(a.id),
+      `an edit states an end and the window has it with the write (${J(s1.window)})`);
+    const s2 = await edit(a.id, { valid_from: "2026-01-01" });
+    assert(J(await row(a.id)) === J({ f: T("2026-01-01"), u: T("2027-06-01"), s: T("2027-06-01") }) && s2.window?.from_stated === true, `…a start alone leaves the end (${J(await row(a.id))})`);
+    const s3 = await edit(a.id, null, null, "[169] Acme is our vendor, for now");
+    assert(s3.ok && s3.window === undefined && J(await row(a.id)) === J({ f: T("2026-01-01"), u: T("2027-06-01"), s: T("2027-06-01") }), "…an edit naming neither leaves both, and is answered no window");
+    const s4 = await edit(a.id, { valid_until: null });
+    assert(s4.ok && s4.window?.until === null && J(await row(a.id)) === J({ f: T("2026-01-01"), u: null, s: null }), `…a null end reopens the window and leaves the start (${J(await row(a.id))})`);
+    const s5 = await edit(a.id, { valid_from: null });
+    assert(s5.ok && s5.window?.from_stated === false && J(await row(a.id)) === J({ f: null, u: null, s: null }), "…a null start states none");
+    const nA = await events(a.id), stampA = (await edit(a.id, { valid_from: null, valid_until: null })).updated_at;
+    assert((await events(a.id)) === nA && Z(stampA) === Z(s5.updated_at), "clearing what is not stated is no event and moves no updated_at");
+
+    // Decision 1: the earlier of the two wins, whichever is stated first, and a cleared pointer reopens to the stated end.
+    const b1 = await cap("[169] the office is on Main Street", { valid_until: "2099-01-01" });
+    const n1 = await cap("[169] the office moved to Oak Street", { valid_from: "2026-07-01" }, { supersedes: b1.id });
+    const lag = await row(b1.id);
+    await pass();
+    assert(lag.u === T("2099-01-01") && J(await read(b1.id)) === J({ from: await created(b1.id), until: await created(b1.id), closed_by: n1.id }) && (await row(b1.id)).s === T("2099-01-01"),
+      `a superseder earlier than the stated end closes the window at the next pass, held to the thought's own start, the stated end kept (${J(await read(b1.id))})`);
+    await edit(n1.id, null, { supersedes: null });
+    const p1 = await pass();
+    assert((await row(b1.id)).u === T("2099-01-01") && p1.moved === 1 && p1.reopened === 0 && (await read(b1.id)).closed_by === null, `the pointer cleared, it reopens to the stated end, not to open (${J(await row(b1.id))}, ${J(p1)})`);
+    const b2 = await cap("[169] the printer is on floor two", { valid_from: "2026-01-01", valid_until: "2026-02-01" });
+    const n2 = await cap("[169] the printer is on floor three", { valid_from: "2026-05-01" }, { supersedes: b2.id });
+    const p2 = await pass();
+    assert((await row(b2.id)).u === T("2026-02-01") && p2.unchanged >= 1 && p2.closed === 0 && (await read(b2.id)).closed_by === null && (await validity(b2.id)).window.closed_by === null,
+      `a stated end earlier than the superseder stands, and no thought is named as its closer (${J(await read(b2.id))}, ${J(p2)})`);
+    const s6 = await edit(b2.id, { valid_until: "2026-08-01" });
+    assert(Z(s6.window?.until) === T("2026-05-01") && s6.window?.closed_by === n2.id && Z(s6.window.stated_until) === T("2026-08-01") && (await pass()).moved === 0, `an end restated past the superseder closes there with the write, naming it, and the pass finds it so (${J(s6.window)})`);
+    const s7 = await edit(b2.id, { valid_until: "2026-05-01" });
+    assert(Z(s7.window?.until) === T("2026-05-01") && s7.window?.closed_by === n2.id, `a stated end at the superseder's very start names the superseder (${J(s7.window)})`);
+
+    // Decision 2: a start stated after the close moves the end with it. Both ends are held to the new start then, and the
+    // stated one, the earlier as stated, is still what closed it: no thought is named.
+    await edit(b2.id, { valid_until: "2026-04-01" });
+    const s8 = await edit(b2.id, { valid_from: "2026-10-01" });
+    assert(s8.ok && s8.window?.end_moved === true && Z(s8.window.from) === T("2026-10-01") && Z(s8.window.until) === T("2026-10-01") && s8.window.closed_by === null && (await row(b2.id)).s === T("2026-04-01") && (await validity(b2.id)).window.closed_by === null,
+      `a start stated after the close moves the end with it, a window of no length, and says so (${J(s8.window)})`);
+    const b3 = await cap("[169] the standup is at nine", { valid_from: "2026-01-01" });
+    const n3 = await cap("[169] the standup is at ten", { valid_from: "2026-02-01" }, { supersedes: b3.id });
+    await pass();
+    const s9 = await edit(b3.id, { valid_from: "2026-03-15" });
+    assert(s9.ok && s9.window?.end_moved === true && Z(s9.window.until) === T("2026-03-15") && s9.window.closed_by === n3.id && (await pass()).moved === 0, `…naming the superseder where one closed it (179's check refused this write), the pass finding it so (${J(s9.window)})`);
+    const s10 = await edit(b3.id, { valid_from: "2026-01-15" });
+    assert(s10.window?.end_moved === false && Z(s10.window?.until) === T("2026-02-01"), `…and a start moved back gives the superseder's start again (${J(s10.window)})`);
+
+    // Review pass 1: the same, said before the pass has closed the window; both ends stated afresh are no move.
+    const b4 = await cap("[169] the retro is on Monday", { valid_from: "2026-01-01" });
+    const n4 = await cap("[169] the retro is on Tuesday", { valid_from: "2026-02-01" }, { supersedes: b4.id });
+    const s11 = await edit(b4.id, { valid_from: "2026-03-15" });
+    assert(s11.window?.end_moved === true && Z(s11.window.until) === T("2026-03-15") && s11.window.closed_by === n4.id, `a start stated past a superseder the pass has not taken yet says it moved the end (${J(s11.window)})`);
+    const b5 = await cap("[169] the audit ran in January", { valid_from: "2026-01-01", valid_until: "2026-02-01" });
+    const s12 = await edit(b5.id, { valid_from: "2026-05-01", valid_until: "2026-05-01" });
+    assert(s12.window?.end_moved === false && Z(s12.window.until) === T("2026-05-01"), `both ends stated afresh at one instant are the writer's, not a move (${J(s12.window)})`);
+
+    // …and until the pass runs, a superseder is not named as what closed a window standing at its stated end.
+    const b6 = await cap("[169] the gate code is 1234", { valid_from: "2026-01-01", valid_until: "2099-09-01" });
+    const n6 = await cap("[169] the gate code is 5678", { valid_from: "2026-02-01" }, { supersedes: b6.id });
+    const lag6 = await read(b6.id), lagV6 = (await validity(b6.id)).window;
+    await pass();
+    assert(J(lag6) === J({ from: T("2026-01-01"), until: T("2099-09-01"), closed_by: null }) && lagV6.closed_by === null && lagV6.until_stated === true && J(await read(b6.id)) === J({ from: T("2026-01-01"), until: T("2026-02-01"), closed_by: n6.id }),
+      `a window at its stated end names no superseder until the pass closes it there (${J(lag6)} → ${J(await read(b6.id))})`);
+
+    // …and an end written to the column by hand stays through an edit that does not name it.
+    const b7 = await cap("[169] a hand-written end");
+    await db.query(`UPDATE thoughts SET valid_until = '2027-01-01Z' WHERE id = $1::uuid`, [b7.id]);
+    const s13 = await edit(b7.id, { valid_from: "2026-05-01" });
+    assert(Z(s13.window?.until) === T("2027-01-01") && s13.window?.end_moved === false && (await validity(b7.id)).window.until_stated === false, `a start alone leaves an end written by hand (${J(s13.window)})`);
+    // Review pass 2: a start past it opens the window; moved, it stayed at the wrong start once that was put right.
+    const s14 = await edit(b7.id, { valid_from: "2062-05-01" }), s14b = await edit(b7.id, { valid_from: "2026-05-01" });
+    assert(s14.ok && s14.window?.until === null && s14.window.end_moved === false && Z(s14.window.end_dropped) === T("2027-01-01") && s14b.window?.until === null && s14b.window.end_dropped === null && s13.window?.end_dropped === null, `…and one past it opens the window, with no end left that nobody wrote (${J(s14.window)} ${J(s14b.window)})`);
+    // The same for a pointer cleared since the last pass: open at once, as the pass would leave it.
+    const b8 = await cap("[169] the desk is by the door", { valid_from: "2026-01-01" });
+    const n8 = await cap("[169] the desk is by the window", { valid_from: "2026-02-01" }, { supersedes: b8.id });
+    await pass();
+    await edit(n8.id, null, { supersedes: null });
+    const s16 = await edit(b8.id, { valid_from: "2026-03-01" });
+    await pass();
+    assert(s16.window?.until === null && s16.window.end_moved === false && (await row(b8.id)).u === null, `a start past the close of a pointer cleared since opens the window (${J(s16.window)})`);
+    await db.query(`UPDATE thoughts SET valid_until = '2027-01-01Z' WHERE id = $1::uuid`, [b7.id]);
+    const s15 = await edit(b7.id, { valid_until: null });
+    assert(s15.window?.until === null, "…and a null end clears it");
+
+    // An end stated before a standing start is refused; both ends out of order in one write raise.
+    const nB3 = await events(b3.id), before = await row(b3.id);
+    const bad = await edit(b3.id, { valid_until: "2025-12-31" }, null, "[169] text that must not land");
+    assert(!bad.ok && bad.error === "WINDOW_ORDER" && Z(bad.valid_from) === T("2026-01-15") && Z(bad.valid_until) === T("2025-12-31") && (await events(b3.id)) === nB3 && J(await row(b3.id)) === J(before)
+        && (await one<{ c: string }>(`SELECT content AS c FROM thoughts WHERE id = $1::uuid`, [b3.id])).c === "[169] the standup is at nine", `an end stated before the row's stated start is refused, nothing written (${J(bad)})`);
+    const raises = await refused(`SELECT update_thought($1::uuid, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, '{"valid_from":"2026-05-01","valid_until":"2026-04-01"}'::jsonb)`, [b3.id]);
+    assert(!!raises, "both ends stated out of order in one edit raise, as 046's rule has them");
+
+    // An end before the capture, no start stated: when it began is unknown, and the validity state does not move.
+    const past = await cap("[169] the old vendor was Globex", { valid_until: "2020-01-01" });
+    const vPast = await validity(past.id);
+    assert(J(await read(past.id)) === J({ from: null, until: T("2020-01-01"), closed_by: null }) && vPast.window.from === null && vPast.window.from_stated === false && vPast.state === "unchallenged",
+      `an end before the capture with no start: from is unknown, and a passed end moves no validity state (${J(await read(past.id))}, ${vPast.state})`);
+
+    // Review pass 1: its capture's time holds no superseder back either: the earlier of the two ends is still what closes it.
+    const past2 = await cap("[169] the older vendor was Initech", { valid_until: "2021-05-01" });
+    const past2By = await cap("[169] the next vendor was Hooli", { valid_from: "2021-02-01" }, { supersedes: past2.id });
+    await pass();
+    assert(J(await read(past2.id)) === J({ from: null, until: T("2021-02-01"), closed_by: past2By.id }), `a superseder before the stated end closes it, though both are before the capture (${J(await read(past2.id))})`);
+
+    // The two reads give one answer over every thought here, and a superseder with no date closes nothing.
+    const und = await cap("[169] the badge colour is green", { valid_until: "2098-01-01" });
+    const undBy = await cap("[169] the badge colour is blue", undefined, { supersedes: und.id });
+    await db.query(`UPDATE thoughts SET created_at = NULL WHERE id = $1::uuid`, [undBy.id]);
+    await pass();
+    assert((await read(und.id)).until === T("2098-01-01") && (await read(und.id)).closed_by === null, `an undated superseder closes nothing and is not named (${J(await read(und.id))})`);
+    const ids = (await q<{ id: string }>(`SELECT id::text AS id FROM thoughts WHERE content LIKE '[169]%'`)).map((r) => r.id);
+    const differ: string[] = [];
+    for (const id of ids) {
+      const w = (await validity(id)).window, r = await read(id), f = (await row(id)).f;
+      if (Z(w.from) !== r.from || Z(w.until) !== r.until || w.closed_by !== r.closed_by || w.from_stated !== (f !== null)
+        || w.until_stated !== ((await row(id)).s !== null && r.closed_by === null)) differ.push(`${id}: ${J(w)} / ${J(r)}`);
+    }
+    assert(ids.length > 12 && differ.length === 0, `thought_validity's window is ob1_windows_of's over the section's ${ids.length} thoughts, and says which starts and ends were stated (${differ.join("; ") || "all agree"})`);
+
+    // A raw write of the stated end is an event, is queued, and the pass applies it; so is a raw row stating one.
+    const raw = await cap("[169] a raw writer's thought");
+    await db.query(`UPDATE thoughts SET stated_until = '2026-04-01Z' WHERE id = $1::uuid`, [raw.id]);
+    const rawEv = await last(raw.id), rawLag = (await row(raw.id)).u;
+    const rawIn = (await one<{ id: string }>(`INSERT INTO thoughts (content, metadata, stated_until, valid_until) VALUES ('[169] a raw row stating an end', '{}', '2026-04-02Z', '2026-05-02Z') RETURNING id::text AS id`)).id;
+    await pass();
+    assert("stated_until" in rawEv.diff && rawLag === null && (await row(raw.id)).u === T("2026-04-01") && (await row(rawIn)).u === T("2026-04-02"), `a raw stated end is an event, queued, and applied by the pass (${J(rawEv.diff)}, ${J(await row(rawIn))})`);
+
+    // The log holds the row: each thought's window is what its events say, folded in order.
+    const astray = await q<{ id: string }>(`
+      SELECT t.id::text AS id FROM thoughts t
+       WHERE t.content LIKE '[169]%' AND EXISTS (
+         SELECT 1 FROM (VALUES ('valid_from', t.valid_from), ('valid_until', t.valid_until), ('stated_until', t.stated_until)) k(key, now)
+          WHERE k.now IS DISTINCT FROM (SELECT (CASE WHEN a.action = 'capture' THEN a.diff->>k.key ELSE a.diff->k.key->>'after' END)::timestamptz
+                                          FROM thought_audit a WHERE a.thought_id = t.id AND a.diff ? k.key ORDER BY a.seq DESC LIMIT 1))`);
+    assert(astray.length === 0, `every window column is its last event's word (${astray.length} astray)`);
+    const replay = await one<{ n: number }>(`SELECT count(*)::int AS n FROM thought_audit WHERE thought_id = $1::uuid`, [b2.id]);
+    const live = await row(b2.id);
+    await db.transaction(async (tx) => {
+      const evs = (await tx.query<{ id: string }>(`SELECT id::text AS id FROM thought_audit WHERE thought_id = $1::uuid ORDER BY seq`, [b2.id])).rows;
+      await tx.query(`UPDATE thoughts SET supersedes = NULL WHERE supersedes = $1::uuid`, [b2.id]);
+      await tx.query(`SELECT set_config('ob1.projecting_replay', 'on', true)`);
+      await tx.query(`ALTER TABLE thoughts DISABLE TRIGGER USER`);
+      await tx.query(`DELETE FROM thoughts WHERE id = $1::uuid`, [b2.id]);
+      await tx.query(`ALTER TABLE thoughts ENABLE TRIGGER USER`);
+      for (const e of evs) await tx.query(`SELECT ob1_project_thought_event($1::uuid, NULL, NULL, true)`, [e.id]);
+      const r = (await tx.query<Row>(`SELECT valid_from AS f, valid_until AS u, stated_until AS s FROM thoughts WHERE id = $1::uuid`, [b2.id])).rows[0];
+      assert(replay.n > 3 && J({ f: Z(r.f), u: Z(r.u), s: Z(r.s) }) === J(live), `a replay of its ${replay.n} events rebuilds the window (${J(r)} / ${J(live)})`);
+    });
+
+    const snap = async () => J(await q(`SELECT id, valid_from, valid_until, stated_until FROM thoughts WHERE content LIKE '[169]%' ORDER BY id`));
+    const was = await snap();
+    assert((await reapply(file)) === file && (await snap()) === was, "a re-apply changes no window");
   } catch (e) {
     assert(false, `the section ran to its end (it threw: ${(e as Error).message.slice(0, 300)})`);
   }
