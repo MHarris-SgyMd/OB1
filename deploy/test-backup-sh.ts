@@ -1207,12 +1207,15 @@ const lcCalls = (b: Box): string[] => lines(join(b.stub, "calls")).filter((c) =>
   ok(r.code === 1 && r.err.includes("its run at load exited 1") && r.err.includes("the backup failed: the reason") && existsSync(join(b.stub, "agentloaded")), `install, its run at load failing: exit 1, the log quoted, still loaded (${r.code}: ${r.err.trim()})`);
 }
 {
-  // An agent launchd won't let go of: uninstall says so after ten seconds, exit 1.
+  // An agent launchd won't let go of: uninstall says so after ten seconds, exit 1. The seconds are counted through a
+  // sleep stub that returns at once: ten real ones would cost CI's consistency job ten seconds it hasn't got.
   const b = sandbox({ args: [], state: { bootoutstuck: "1" } });
   writeFileSync(join(b.stub, "agentloaded"), "");
-  const t0 = Date.now();
+  writeFileSync(join(b.bin, "sleep"), `#!/bin/sh\nprintf 'sleep %s\\n' "$*" >> "$STUB_DIR/calls"\n`);
+  chmodSync(join(b.bin, "sleep"), 0o755);
   const r = again(b, ["uninstall"]);
-  ok(r.code === 1 && r.err.includes("still holds") && Date.now() - t0 >= 9000, `uninstall, launchd holding on: exit 1 after its ten seconds (${r.code}, ${Date.now() - t0} ms)`);
+  const sleeps = r.calls.filter((c) => c.startsWith("sleep "));
+  ok(r.code === 1 && r.err.includes("still holds") && sleeps.length === 10 && sleeps.every((c) => c === "sleep 1"), `uninstall, launchd holding on: exit 1 after its ten seconds (${r.code}, ${sleeps.length} x ${sleeps[0] ?? "no sleep"})`);
 }
 {
   // A directory where the agent goes: refused, by hand to remove.
