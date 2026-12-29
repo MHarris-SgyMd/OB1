@@ -916,9 +916,11 @@ for (const [freekb, good] of [["2450000", false], ["2600000", true]] as [string,
 
 // ── a runtime not up yet is waited for ───────────────────────────────────────────────────────────────────────────
 {
+  // The budget counts from the run's start, the project read included, so on a slow machine less of it is left for
+  // the sleep: 5 s leaves at least 2 s of waiting where reading the project takes up to 3.
   const t0 = Date.now();
-  const r = run({ args: ["--wait-runtime", "3", "--local-only", "run"], config: null, state: { downtimes: "1" } });
-  ok(r.code === 0 && r.out.includes("waiting up to 3 s") && dumps(r.dir).length === 1 && Date.now() - t0 >= 2500, `a runtime down once: waited for, then a dump (${r.code}: ${r.out.trim()})`);
+  const r = run({ args: ["--wait-runtime", "5", "--local-only", "run"], config: null, state: { downtimes: "1" } });
+  ok(r.code === 0 && r.out.includes("waiting up to 5 s") && dumps(r.dir).length === 1 && Date.now() - t0 >= 2000, `a runtime down once: waited for, then a dump (${r.code}, ${Date.now() - t0} ms: ${r.out.trim()})`);
   const f = run({ args: ["--wait-runtime", "2", "--local-only", "run"], config: null, state: { runtime: "down" } });
   ok(f.code === 1 && f.notified.length === 1 && f.notified[0].includes("does not answer"), `a runtime down past --wait-runtime: warned (${f.code})`);
 }
