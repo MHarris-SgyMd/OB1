@@ -44,6 +44,7 @@ import { central } from "./gates.ts";
 import { PUSH_BRANCH, botLogin, prReads, type PrReads } from "./github.ts";
 import { RUN_LIMITS, parseOptions } from "./limits.ts";
 import { USAGE_NOTE, findingsTextOf, readReading, sameSaid, shownReading, usageOf, type Reading, type ShownReading } from "./reading.ts";
+import { ROUND_PUSH_WAITS_MIN } from "./round-push.ts";
 import { STEP7_MERGES, STEP7_READS } from "./round-run.ts";
 import { DEFAULT_STATE, SESSION_UNENDED, STEPS, clonePath, isRound, lastPushedHead, listRuns, readRecord, readRounds, reportFile, reviewCheckout, runDir, suitesCheckout, suitesInstallCheckout, updateRecord, writeJsonWhole, type ReviewCounts, type RunRecord } from "./record.ts";
 
@@ -131,11 +132,14 @@ export async function githubFacts(gh: ReportGitHub, r: RunRecord): Promise<GitHu
  * or an outcome the runner writes only with a PR (`published`), in a record that names none.
  *
  * A rework round's own record (record.ts `isRound`, SMD-5327 PR 2c-1) fares as a round, by the same outcomes
- * (`roundFateOf`): `round pushable`, its gate and step 7 passed and its work ended (`workEndedAt`), its push to come
- * (PR 2c-3), with no outcome yet; `round ended short`, a work failure (the way out, a conflict at the merge, a limit,
- * the gate), whose label comes off; `round environment end`, an environment failure (a service not answering, the
- * install, `main` changing a workflow since its merge), whose label stays for a later tick; `round no-op`, its worker
- * made no change to the round's base's tree (run.ts `roundNoOp`).
+ * (`roundFateOf`): `round pushable`, its gate and step 7 passed and its work ended (`workEndedAt`), its push to come or
+ * under way (round-push.ts `roundPush`), with no outcome yet; `round ended short`, a work failure (the way out, a
+ * conflict at the merge, a limit, the gate, a push refused before it was sent), whose label comes off; `round
+ * environment end`, an environment failure (a service not answering, the install, `main` kept changing at step 7 or
+ * changed before the push, step 8 ending it `again` or past its tries, a push left unknown), whose label stays for a
+ * later tick; `round no-op`, its worker made no change to the round's base's tree (run.ts `roundNoOp`); `round pushed`,
+ * its push landed (`published`, SMD-5327 PR 2c-3a); `round handed over`, someone acted on the ticket or its work, or
+ * the claim is no longer the runner's (`handed-over`).
  */
 export const FATES = [
   "merged unchanged",
@@ -153,6 +157,8 @@ export const FATES = [
   "round ended short",
   "round environment end",
   "round no-op",
+  "round pushed",
+  "round handed over",
   "unsettled",
 ] as const;
 export type Fate = (typeof FATES)[number];
@@ -382,9 +388,12 @@ function roundFateOf(r: RunRecord): Fate | null {
   if (r.outcome === "work-failure") return "round ended short";
   if (r.outcome === "env-failure") return "round environment end";
   if (r.outcome === "no-op") return "round no-op";
+  if (r.outcome === "published") return "round pushed";
+  if (r.outcome === "handed-over") return "round handed over";
   // Its work ended at the gate's pass (run.ts `finish`, the one write of `workEndedAt` with no outcome): a round still
-  // at step 7 or its suites, or killed there, has none (SMD-5327 PR 2c-1 review pass 1).
-  if (r.outcome === null && r.step === "gate" && r.gate?.pass === true && r.died === undefined && typeof r.workEndedAt === "string") return "round pushable";
+  // at step 7 or its suites, or killed there, has none (SMD-5327 PR 2c-1 review pass 1). At `publish`, its push is under
+  // way (round-push.ts `roundPush` steps it there before git runs: SMD-5327 PR 2c-3a).
+  if (r.outcome === null && (r.step === "gate" || r.step === "publish") && r.gate?.pass === true && r.died === undefined && typeof r.workEndedAt === "string") return "round pushable";
   return null;
 }
 
@@ -418,11 +427,13 @@ const STEP7_READ_MIN = 2;
  * counted as often as a rework round's step 7 may run them (once, and once more for each of its STEP7_MERGES merges:
  * round-run.ts, run.ts `run`; SMD-5327 PR 2c-2 review pass 1), STEP7_READ_MIN for each of the STEP7_READS reads of
  * `main` step 7 may make (review pass 3), and 20 minutes over for the gates (step 7's merges' among them: local git
- * reads and commitlint, seconds each), the cleanup and a publish. An `endedAt` further from the start than this was
- * written by step 0, settling the record later; and a run with no outcome that started longer ago than this is not at
- * work.
+ * reads and commitlint, seconds each), the cleanup and a publish. A round's push (round-push.ts `roundPush`, SMD-5327
+ * PR 2c-3a) adds its waits between tries (ROUND_PUSH_WAITS_MIN: step 8's, the renewal's and the push's, two minutes
+ * each, six) and its read of `main` just before the push (one more STEP7_READ_MIN): 121 minutes to 129, each try's own
+ * time within the 20 over, as a first run's publish is. An `endedAt` further from the start than this was written by
+ * step 0, settling the record later; and a run with no outcome that started longer ago than this is not at work.
  */
-export const RUN_MAX_MIN = (RUN_LIMITS.prepareMs + RUN_LIMITS.workerMs + RUN_LIMITS.reviewMs + RUN_LIMITS.resumeMs + RUN_LIMITS.suitesMs * (STEP7_MERGES + 1)) / 60_000 + STEP7_READS * STEP7_READ_MIN + 20;
+export const RUN_MAX_MIN = (RUN_LIMITS.prepareMs + RUN_LIMITS.workerMs + RUN_LIMITS.reviewMs + RUN_LIMITS.resumeMs + RUN_LIMITS.suitesMs * (STEP7_MERGES + 1)) / 60_000 + (STEP7_READS + 1) * STEP7_READ_MIN + ROUND_PUSH_WAITS_MIN + 20;
 
 /** Whether a run with no outcome and no PR, short of its publish, may still be at work: it started less than RUN_MAX_MIN ago. One whose record gives no start is not. */
 const atWork = (r: RunRecord, now: Date): boolean => r.outcome === null && typeof r.pr !== "number" && r.step !== "publish" && now.getTime() - timeOf(r.startedAt) < RUN_MAX_MIN * 60_000;

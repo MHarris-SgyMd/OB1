@@ -4,9 +4,10 @@
  *
  *   - `roundStart` reads the published run's record before anything is written: the round's number, past every
  *     entry's (record.ts `readRounds` `lastN`, an `again` entry among them), and the facts the caller gave held to it.
- *   - `addRoundEntry`, `markRoundSessionStarted` and `endRoundEntry` write the round's entry in the published run's
- *     record: added once the round's own record is made, its session marked started before the worker session starts,
- *     and ended, in the runner's words, by any end before the push.
+ *   - `addRoundEntry`, `markRoundSessionStarted`, `writeRoundHead` and `endRoundEntry` write the round's entry in the
+ *     published run's record: added once the round's own record is made, its session marked started before the worker
+ *     session starts, its head written before the push (round-push.ts `roundPush`, SMD-5327 PR 2c-3a), and ended, in
+ *     the runner's words, by any end before the push, and by the push's end with what came of it.
  *   - `roundBase` makes the round's base before any session: the PR's head as GitHub has it, held to the head the
  *     runner last pushed; that commit fetched and held under the branch's ref, which the sweep keeps; `main` as GitHub
  *     has it, kept as its ref; `main` merged in (round.ts `mergeMain`); the bare branch set to the base; and the base
@@ -130,6 +131,21 @@ export function markRoundSessionStarted(publishedDir: string, n: number, run: st
 }
 
 /**
+ * Write the head the round would push into its entry, with no outcome of the push, before any git runs for it
+ * (record.ts `ReworkRound.pushedHead`; docs, "The push"; SMD-5327 PR 2c-3a): a round stopped after this write reads as a
+ * push that may have run (`roundPushOf`, a `maybe`) until step 0 reads the PR. Throws as updateRecord does, or when the
+ * entry is gone, already ended, or holds a head or a push's outcome already: a round writes its head once.
+ */
+export function writeRoundHead(publishedDir: string, n: number, run: string, head: string): void {
+  updateRecord(publishedDir, (r) => {
+    const x = entryOf(r.rounds, n, run);
+    if (x === undefined) throw new Error(`rework round ${n}'s entry is gone from its published run's record`);
+    if (x.endedAt !== undefined || x.pushed !== undefined || (typeof x.pushedHead === "string" && x.pushedHead !== "")) throw new Error(`rework round ${n}'s entry has ended or holds a push already, so its head isn't written again`);
+    x.pushedHead = head;
+  });
+}
+
+/**
  * End the round's entry, if still open, with the time, the runner's words and the outcome its record is about to get
  * (record.ts `ReworkRound.outcome`), so step 0 settles a round stopped between this write and its record's with that
  * outcome, not one guessed from its sessions (reconcile.ts `settleRound`; SMD-5327 PR 2c-1 review pass 2).
@@ -137,15 +153,21 @@ export function markRoundSessionStarted(publishedDir: string, n: number, run: st
  * which counts the round toward no cap (record.ts `roundWorkerBegan`). `step7End` marks a round step 7 ended because
  * `main` couldn't be read, was force-pushed off the round's, kept changing its workflows past STEP7_MERGES merges, or
  * kept moving past STEP7_READS reads, which counts toward no cap either (`ReworkRound.step7End`; the maintainer's calls,
- * 2026-12-23 and 2026-12-28, and the defaults of review pass 4 and SMD-5327 PR 2c-2's review pass 2). Throws as
- * updateRecord does.
+ * 2026-12-23 and 2026-12-28, and the defaults of review pass 4 and SMD-5327 PR 2c-2's review pass 2). From SMD-5327 PR
+ * 2c-3a (round-push.ts `roundPush`): `again` marks a round step 8 ended `again` (`ReworkRound.again`); `step8End` one
+ * step 8's reads or the claim's renewal ended, past their tries (`ReworkRound.step8End`), each counted toward no cap;
+ * `pushed`, what came of the push, written in this same write, so the push's outcome and the round's end are one.
+ * Throws as updateRecord does.
  */
-export function endRoundEntry(publishedDir: string, n: number, run: string, at: string, ended: string, o: { outcome: Outcome; unstarted?: boolean; step7End?: boolean }): void {
+export function endRoundEntry(publishedDir: string, n: number, run: string, at: string, ended: string, o: { outcome: Outcome; unstarted?: boolean; step7End?: boolean; again?: boolean; step8End?: boolean; pushed?: "yes" | "maybe" | "no" }): void {
   updateRecord(publishedDir, (r) => {
     const x = entryOf(r.rounds, n, run);
     if (x === undefined || x.endedAt !== undefined) return;
     if (o.unstarted === true) x.sessionStarted = false;
     if (o.step7End === true) x.step7End = true;
+    if (o.again === true) x.again = true;
+    if (o.step8End === true) x.step8End = true;
+    if (o.pushed !== undefined) x.pushed = o.pushed;
     x.endedAt = at;
     x.ended = oneLine(ended, 300);
     x.outcome = o.outcome;
@@ -289,10 +311,11 @@ export const STEP7_READS = 2 * STEP7_MERGES + 2;
  * into the round's entry so it counts toward no cap (record.ts `ReworkRound.step7End`; the maintainer's call,
  * 2026-12-23; the force-pushed `main` the runner's default, the maintainer's to overrule: this round pushed nothing,
  * and the next starts on the new `main`). A newer `main` not kept, or not compared, counts as any environment end
- * after the session does. The round's commits are never put on that `main` (run.ts `ontoMain`): a round's push is a
+ * after the session does. round-push.ts `roundPush` calls it once more, just before the push (the maintainer's call,
+ * 2026-12-28, item 18), where anything but carried on ends the round before its push. The round's commits are never put on that `main` (run.ts `ontoMain`): a round's push is a
  * fast-forward of the PR's head.
  */
-export async function mainAtStep7(a: { bareRepo: string; gated?: string; head: string; roundMain: string; merged?: string; git: GitRun; deps: RoundDeps }): Promise<{ end: null; note: string; merge?: string; back?: true } | { end: RoundEnd & { step7End?: true } }> {
+export async function mainAtStep7(a: { bareRepo: string; gated?: string; head: string; roundMain: string; merged?: string; git: GitRun; deps: RoundDeps | { github: Pick<RoundDeps["github"], "fetchMain"> } }): Promise<{ end: null; note: string; merge?: string; back?: true } | { end: RoundEnd & { step7End?: true } }> {
   const env = (note: string) => ({ end: { outcome: "env-failure" as const, note } });
   const last = a.merged ?? a.roundMain;
   const gated = a.gated ?? a.head;

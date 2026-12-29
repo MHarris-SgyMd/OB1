@@ -90,6 +90,7 @@ A round's model reads each item as `feedback-html.ts` builds it from GitHub's `b
 bun scripts/agent-runner/rework-check.ts --self-check                                    # the rule, offline, on fixtures; CI runs it
 bun scripts/agent-runner/feedback-html-check.ts --self-check                             # the feedback's walk from GitHub's HTML, offline; CI runs it
 bun scripts/agent-runner/round-run-check.ts --self-check                                 # a rework round in run(), on real git, GitHub stood in for; CI runs it
+bun scripts/agent-runner/round-push-check.ts --self-check                                # a rework round's step 8 and leased push, on real git; CI runs it
 ```
 
 ## The runner's files
@@ -534,7 +535,7 @@ It is read-only: it writes nothing and takes no lock, so it can run while a tick
   * `no-op`: it stopped before it claimed anything, or its ticket was closed before it published.
   * `gate passed, not published`: it was not asked to publish, or it was found dead after its gate passed (its last column says so). A PR a person then opens from its branch is not read: the record names no PR.
   * `publish unfinished`: at its publish, in flight or owed to step 0, which retries it.
-  * `unsettled`: no outcome yet. It is at work, or, when it started more than 121 minutes ago (a run's phases have 85 between them, the suites counted four times, as a rework round's step 7 may run them, 16 for step 7's eight reads of `main`, two minutes each, and 20 are allowed over), it is taken as dead with no tick having settled it: its last column says so, and its work trees are listed under what is left behind. That is judged by the clock alone, so see that no tick is running before deleting anything (`setup.ts verify`, the tick's log): a Mac that slept through a run could have it still going.
+  * `unsettled`: no outcome yet. It is at work, or, when it started more than 129 minutes ago (a run's phases have 85 between them, the suites counted four times, as a rework round's step 7 may run them, 18 for step 7's eight reads of `main` and a round's read of it just before its push, two minutes each, 6 for a round's waits between the tries of its step 8, its claim's renewal and its push, two minutes each, and 20 are allowed over), it is taken as dead with no tick having settled it: its last column says so, and its work trees are listed under what is left behind. That is judged by the clock alone, so see that no tick is running before deleting anything (`setup.ts verify`, the tick's log): a Mac that slept through a run could have it still going.
 * **Where it stopped** is the last column, for a run with no PR: found dead at a step, the gate's failed checks, a bound, the install, its publish, or the step it reached; `never settled` for a run taken as dead (`unsettled`, above). The summary counts the runs with no PR by it, within each of the outcomes above.
 * **The PR's cell** is its number and `+N`, the commits made on it after the commit the runner pushed, merges aside: a branch kept up with main gathers merges, and they count as no change.
   * `+0`: none.
@@ -558,7 +559,7 @@ It is read-only: it writes nothing and takes no lock, so it can run while a tick
   * A worker's check is each `bun` or `bunx` call it made, a red run before its fix among them, so one `not passed` on a merged PR is ordinary.
   * The suites are the runner's own container suites after the gate: `N of M passed`, or `not run` when the step couldn't start (no podman, say).
   * A finding's text and a command stay out of the record. `–` in these columns: the run stopped before its review ended, or its record was made before the install held this change; under suites, also a run whose gate failed.
-* **A record from before this change** has a time only when it has no PR, was not found dead, and its end is within 121 minutes of its start: its end is then taken as the end of the run's own work, though one step 0 settled within that time reads up to a tick long. A record made since has no time when its run stopped before its work ended.
+* **A record from before this change** has a time only when it has no PR, was not found dead, and its end is within 129 minutes of its start: its end is then taken as the end of the run's own work, though one step 0 settled within that time reads up to a tick long. A record made since has no time when its run stopped before its work ended.
 * **Each ticket** is a table under the summary: a ticket's runs, their cost together, their time together when every one of them has a time, and how its latest run fared.
 * **Left behind**, as far as a record shows. The count is of lines, and each names the run:
   * a work tree still in `runs/<run>/` under the runner's state (the clone, the review checkout, the suites' two): delete it there;

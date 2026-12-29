@@ -399,6 +399,37 @@ export function releaseOf(reply: ClaimReply, reason: string): "released" | "ende
   return reply.claim?.releaseReason === reason ? "released" : "ended";
 }
 
+/** A lapse during which another claim was made or renewed on the work (`renewalOf`, and step 0's list of the claims, reconcile.ts). */
+export const LAPSED_OTHERS = "The claim had lapsed, and another claim was made or renewed on its work meanwhile, so someone else may have worked on it";
+
+/**
+ * What a renewal of a published or publishing run's claim says (cut 3b-3b, as step 8 reads one, publish.ts
+ * renewVerdict), read by step 0 (reconcile.ts) and by a rework round before its push (round-push.ts `roundPush`; moved
+ * here from reconcile.ts by SMD-5327 PR 2c-3a, as round code imports no reconcile.ts): held, so the runner carries on;
+ * retried next tick (the brain unreachable, the registry not yet able to attribute the key, an operator who must act,
+ * or a refusal of the runner's own key: until one is mended it neither renews nor releases, CLAUDE.md step 4); or
+ * taken, in the runner's words: the claim is no longer the runner's to hold (`closed`: its ticket closed, so its PR is
+ * read again first; `gone`: the brain has no such claim, so none is owed).
+ */
+export function renewalOf(reply: ClaimReply): { held: true } | { held: false; retry: string } | { held: false; taken: string; closed?: true; gone?: true } {
+  if (reply.kind === "renewed") {
+    if (reply.ticketClosed) return { held: false, taken: "The ticket closed while its PR was open", closed: true };
+    const rv = reply.revived;
+    if (rv && (rv.others.length > 0 || rv.more > 0)) return { held: false, taken: LAPSED_OTHERS };
+    if (rv?.unreadable) return { held: false, taken: "The claim had lapsed, and the claims made or renewed on its work meanwhile couldn't be read, so someone else may have worked on it" };
+    return { held: true };
+  }
+  if (reply.kind === "ended") return reply.ticketClosed ? { held: false, taken: "Board-sync released the claim because the ticket closed while its PR was open", closed: true } : { held: false, taken: "The claim was released by someone else, or taken over after it lapsed" };
+  if (reply.kind === "work-claimed") return { held: false, taken: "The claim had lapsed, and another claim now holds its work" };
+  if (reply.kind === "unattributed") return { held: false, retry: reply.retryable ? "the registry can't attribute the key yet" : "an operator must act: the registry can't attribute the key" };
+  if (reply.kind === "error") return { held: false, retry: `the renewal couldn't reach the brain: ${maskTokens(reply.detail).slice(0, 160)}` };
+  // A claim the brain has no more is no longer the runner's to hold: nothing to release. Any other refusal (the claim
+  // not this key's, a key refused or not allowed to claim) is the runner's own setup at fault, not the work's: retried,
+  // and said, until a person mends it, rather than taking every open PR for someone else's at once (review pass 2).
+  if (reply.kind === "refused") return reply.code === "CLAIM_NOT_FOUND" ? { held: false, taken: "The brain has no such claim any more", gone: true } : { held: false, retry: `the brain refused the renewal (${reply.code}): a person must mend the runner's key or claim` };
+  return { held: false, retry: `the brain answered the renewal as ${reply.kind}` };
+}
+
 /**
  * What is at a claim's token path, read without following a link (cut 3b-3a): a file, nothing, or something odd (a
  * link, a directory). Step 0's reconcile reads it so: a run that died still holds its claim, its token kept; one that

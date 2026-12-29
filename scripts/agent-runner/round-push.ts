@@ -1,0 +1,301 @@
+/**
+ * round-push.ts — a rework round's step 8 and its leased push (SMD-5327 PR 2c-3a; docs/agent-runner.md, "Responding to
+ * review", "Before the push" and "The push"; "Decided by the maintainer, 2026-12-29"). run.ts `run` leaves a round that
+ * passed its gate and step 7 at its gate with no outcome, its entry in the published run's record open, and hands back
+ * `RoundResult.pushable`; `roundPush` takes it from there, in the same tick and under the same hold of the runner's lock
+ * (PR 2d's `live-run --rework` calls it), in this order:
+ *
+ *   1. step 8 (precheck.ts `preRoundPushCheck`), tried again while it throws: ROUND_TRIES tries, ROUND_WAITS_MS apart
+ *      (the maintainer's call, 2026-12-29, "3 tries, 30 s then 90 s"), then an environment end marked `step8End`;
+ *   2. the new reads PR 2c-3b adds (an approval after the label's add, the PR closed and reopened, the feedback read
+ *      again): a seam, no code yet;
+ *   3. the claim's renewal with the published run's token (claims.ts `renewClaim`, read by `renewalOf`), tried again as
+ *      step 8 is; a claim no longer the runner's is written into the published run's record (`claimLost`, as step 0
+ *      writes one) and hands the round over;
+ *   4. `main` read again (round-run.ts `mainAtStep7`; the maintainer's call, 2026-12-28, item 18): anything but carried
+ *      on ends the round before its push, an environment end marked `step7End`;
+ *   5. the head written into the round's entry (round-run.ts `writeRoundHead`) and the round's record stepped to
+ *      `publish`, before any git runs for the push;
+ *   6. the leased push (github.ts `appClient` `pushRound`), read as `pushOf` says, then one write of the entry's end
+ *      with what came of the push (`pushed`, `endedAt`, `ended`, `outcome`), then the round's own record's outcome.
+ *
+ * Each end is data (`RoundPushEnd`): what SMD-5328 writes for it (the label, the comment, the claim's release, stamp or
+ * lease) is not done here, and no fate is written. A round's record and entry are written as run.ts writes them (the
+ * entry first, so step 0 settles a round stopped between the two by the entry's outcome: reconcile.ts `settleRound`).
+ *
+ * This module imports nothing that imports reconcile.ts, report.ts or dry-run.ts, and round.ts, record.ts,
+ * rework-reads.ts and round-run.ts never import it.
+ */
+
+import { basename } from "node:path";
+import { claimsDir, readToken, renewalOf, renewClaim, tokenState, type StoredToken } from "./claims.ts";
+import type { GitRun } from "./gate.ts";
+import { PUSH_BRANCH, type RoundGitHub } from "./github.ts";
+import { shownText } from "./guard.ts";
+import { preRoundPushCheck, type Briefed, type RoundLabels, type RoundPrecheckAnswer, type RoundPrecheckDeps, type RoundWork } from "./precheck.ts";
+import { OBJECT_ID } from "./rebase.ts";
+import { isRound, readRecord, updateRecord, type Outcome, type ReworkRound } from "./record.ts";
+import { endRoundEntry, mainAtStep7, writeRoundHead, type MainRead } from "./round-run.ts";
+import type { RoundPushable } from "./run.ts";
+import { maskTokens, oneLine } from "./text.ts";
+
+/** How many times step 8, the claim's renewal and the push are each tried before the round ends (the maintainer's call, 2026-12-29). */
+export const ROUND_TRIES = 3;
+/** The waits between those tries, in turn: 30 seconds, then 90 (the maintainer's call, 2026-12-29: "about 2 minutes in all"). */
+export const ROUND_WAITS_MS: readonly number[] = [30_000, 90_000];
+/**
+ * The longest the waits of `roundPush` last, in minutes: step 8's, the renewal's and the push's, each ROUND_WAITS_MS
+ * (two minutes) at most, six in all. report.ts RUN_MAX_MIN counts it, beside step 8's read of `main` (one more of step
+ * 7's, STEP7_READ_MIN there); each try's own time is within the minutes RUN_MAX_MIN allows over, as a first run's
+ * publish is.
+ */
+export const ROUND_PUSH_WAITS_MIN = (3 * ROUND_WAITS_MS.reduce((a, b) => a + b, 0)) / 60_000;
+
+/**
+ * What `roundPush` takes: the round's own record's directory (run.ts `RunResult.dir`) and number (`RoundResult.n`);
+ * from `RoundResult.pushable`, the head to push, the head the round started from (the lease), the `main` the head
+ * holds last and step 7's merge; the published run, its record's directory, its PR, branch and claim; the ticket as the
+ * round's brief carried it and the labels it was taken with (precheck.ts `roundLabelsOf`, read from the same board row,
+ * kept in memory: docs, "Before the push"); the App's login, which owns the PR; the runner's bare repository; and the
+ * runner's directory, where the claim's token is (claims.ts `claimsDir`).
+ */
+export type RoundPushInput = {
+  dir: string;
+  n: number;
+  pushable: Pick<RoundPushable, "head" | "startHead" | "ciBase" | "step7Merge">;
+  published: { dir: string; pr: number; branch: string; claimId: string };
+  briefed: Briefed;
+  labels: RoundLabels;
+  bot: string | null;
+  bareRepo: string;
+  runnerDir: string;
+};
+
+/**
+ * What `roundPush` reads and writes with: step 8's readers (`precheck`, whose fetch and brain key renew the claim too),
+ * and step 8's check itself (`step8`, precheck.ts `preRoundPushCheck` where not given: a self-check stands one in);
+ * GitHub through the App (`github`: the push, where the branch is, and `main` read again, the very client run() was
+ * given, under the same hold of the bare repository's lock); the runner's git, for `mainAtStep7`'s reads; the brain's
+ * readiness (claims.ts `brainReady`, its base); and the clock and a sleep, so the waits between tries can be stood in.
+ */
+export type RoundPushDeps = {
+  precheck: RoundPrecheckDeps;
+  step8?: (input: { briefed: Briefed; labels: RoundLabels; own: RoundWork }, deps: RoundPrecheckDeps) => Promise<RoundPrecheckAnswer>;
+  github: Pick<RoundGitHub, "pushRound" | "branchHead"> & { fetchMain: () => Promise<MainRead> };
+  git: GitRun;
+  brain: () => Promise<{ ok: true; base: string } | { ok: false; detail: string }>;
+  sleep: (ms: number) => Promise<void>;
+  now: () => Date;
+};
+
+/**
+ * How a round's push ended, for SMD-5328 to act on:
+ *   - `pushed`: the push landed; `published`, `agent-rework` to come off;
+ *   - `again`: step 8 answered `again` (`agent-rework` added again, nothing else found); an environment end, the label
+ *     kept, its entry marked `again`, counted toward no cap;
+ *   - `step8End`: step 8's reads, or the claim's renewal, kept failing past their tries (or the claim's token couldn't be
+ *     read); an environment end, the label kept, its entry marked `step8End`, counted toward no cap;
+ *   - `step7End`: `main` read again just before the push answered anything but carried on, or GitHub refused the push for
+ *     a workflow; an environment end, the label kept, its entry marked `step7End`, counted toward no cap;
+ *   - `env`: the push couldn't be sent, or landed nowhere, past its tries, or may have landed with where the branch is
+ *     unread (`pushed` `maybe`, which step 0 settles from the PR); an environment end, the label kept, counted;
+ *   - `short`: the push refused before it was sent, for good (the head doesn't descend from the one the round started
+ *     from, or the bare repository's config was tampered with); a work failure, the label off, counted;
+ *   - `handed-over`: someone acted (step 8's reasons; the push's lease found the branch moved, GitHub refused it, or it
+ *     overwrote the branch; the branch at another commit after a push not known to have landed), or the claim is no
+ *     longer the runner's (`claimLost` written); the label off, the claim to release, counted;
+ *   - `closed`: step 8 found the ticket closed, deleted or archived: handed over, the claim to release, the ticket left
+ *     as the person left it (`labelKept`: nothing written to it), counted.
+ * `pushed` is what the entry says of the push (null where none was tried), and `note` the runner's words, which the
+ * entry and the round's record keep.
+ */
+export type RoundPushEnd = { kind: "pushed" | "again" | "step8End" | "step7End" | "env" | "short" | "handed-over" | "closed"; outcome: Outcome; labelKept: boolean; pushed: "yes" | "no" | "maybe" | null; note: string };
+
+/** A clean one-line fragment of an error's or a reply's words, for a note. */
+const trunc = (s: string, n = 200): string => oneLine(maskTokens(s ?? ""), n);
+const errOf = (e: unknown): string => trunc(String((e as Error)?.message ?? e));
+
+/**
+ * Tries `f` up to ROUND_TRIES times, waiting ROUND_WAITS_MS between, while it answers `again`, with the words of each
+ * failed try; the first `done` is the answer.
+ */
+async function tried<T>(sleep: (ms: number) => Promise<void>, f: () => Promise<{ done: T } | { again: string }>): Promise<{ done: T } | { failed: string[] }> {
+  const why: string[] = [];
+  for (let k = 0; k < ROUND_TRIES; k++) {
+    if (k > 0) await sleep(ROUND_WAITS_MS[k - 1] ?? ROUND_WAITS_MS[ROUND_WAITS_MS.length - 1]);
+    const r = await f();
+    if ("done" in r) return r;
+    why.push(r.again);
+  }
+  return { failed: why };
+}
+
+/** The tries' words for a note: how many, and the last's. */
+const failedWords = (why: string[]): string => `${why.length} tries, the last: ${trunc(why.at(-1) ?? "no words", 240)}`;
+
+/**
+ * The round's step 8, its renewal, its read of `main` and its push (the module's header says each in turn), returning how
+ * it ended. Throws, writing nothing, where the records aren't those of a round left pushable by run(): the round's own
+ * record a round's of this number, of the published run given, at its gate with no outcome and a gate that passed, its
+ * head and start head the pushable's; the published run's record naming the PR, branch and claim given, and holding the
+ * round's entry open with no head written. A write that throws (the record unwritable) propagates, as run()'s do, for
+ * step 0 to settle.
+ */
+export async function roundPush(input: RoundPushInput, deps: RoundPushDeps): Promise<RoundPushEnd> {
+  const { dir, n, pushable, published } = input;
+  const { head, startHead } = pushable;
+  const refuse = (why: string): never => {
+    throw new Error(`rework round ${n} can't be pushed: ${why}`);
+  };
+  // The records first, nothing written: a difference is a caller's or the records', as round-run.ts `roundStart` reads it.
+  if (!OBJECT_ID.test(head) || !OBJECT_ID.test(startHead)) refuse("its head, or the head it started from, is no full commit id");
+  if (!PUSH_BRANCH.test(published.branch)) refuse(`${shownText(published.branch, 80)} is no branch the runner pushes`);
+  const own = readRecord(dir);
+  const round = own.round;
+  if (!isRound(own) || round === undefined) refuse("its record is no round's");
+  else {
+    if (round.n !== n) refuse(`its record is round ${shownText(round.n, 20)}'s`);
+    if (round.published !== basename(published.dir)) refuse(`its record is of the published run ${shownText(round.published, 80)}, not ${basename(published.dir)}`);
+    if (round.startHead !== startHead) refuse("its record started from another head");
+  }
+  if (own.outcome !== null || own.step !== "gate" || own.gate?.pass !== true) refuse(`its record isn't at a gate that passed with no outcome (step ${shownText(own.step, 20)}, outcome ${shownText(own.outcome, 20)})`);
+  if (own.head !== head) refuse(`its record's head is ${shownText(own.head, 12)}, not ${head.slice(0, 12)}`);
+  const pub = readRecord(published.dir);
+  if (pub.pr !== published.pr || pub.branch !== published.branch || pub.claimId !== published.claimId) refuse("the published run's record names another PR, branch or claim");
+  const entry: ReworkRound | undefined = (Array.isArray(pub.rounds) ? pub.rounds : []).filter((x) => typeof x === "object" && x !== null && x.n === n && x.run === own.run).at(-1);
+  if (entry === undefined) refuse("its entry isn't in the published run's record");
+  else if (entry.endedAt !== undefined || entry.pushed !== undefined || (typeof entry.pushedHead === "string" && entry.pushedHead !== "")) refuse("its entry has ended, or holds a head or a push already");
+
+  const at = (): string => deps.now().toISOString();
+  /** Its record's notes, as the round goes. */
+  const said = (note: string): void => {
+    updateRecord(dir, (r) => { r.notes.push(note); });
+  };
+  /**
+   * End the round: its entry first, with the time, the words, the outcome and what came of the push in one write, then
+   * its own record's outcome (as run.ts `run`'s `end`), its step left where the round was.
+   */
+  const end = (kind: RoundPushEnd["kind"], outcome: Outcome, note: string, o: { labelKept: boolean; pushed?: "yes" | "no" | "maybe"; again?: true; step7End?: true; step8End?: true }): RoundPushEnd => {
+    const when = at();
+    endRoundEntry(published.dir, n, own.run, when, note, { outcome, ...(o.pushed ? { pushed: o.pushed } : {}), ...(o.again ? { again: true } : {}), ...(o.step7End ? { step7End: true } : {}), ...(o.step8End ? { step8End: true } : {}) });
+    updateRecord(dir, (r) => {
+      r.outcome = outcome;
+      r.endedAt = when;
+      r.notes.push(note);
+    });
+    return { kind, outcome, labelKept: o.labelKept, pushed: o.pushed ?? null, note };
+  };
+  const uncounted = "the round ends before its push, its label kept, for a later round, counted toward no cap";
+
+  // 1. Step 8, tried again while its reads throw (the maintainer's call, 2026-12-29, "3 tries, 30 s then 90 s").
+  const check = deps.step8 ?? preRoundPushCheck;
+  const work: RoundWork = { claimId: published.claimId, branch: published.branch, pr: published.pr, startHead, bot: input.bot, since: own.startedAt };
+  const step8 = await tried<RoundPrecheckAnswer>(deps.sleep, async () => {
+    try {
+      return { done: await check({ briefed: input.briefed, labels: input.labels, own: work }, deps.precheck) };
+    } catch (e) {
+      return { again: errOf(e) };
+    }
+  });
+  if ("failed" in step8) return end("step8End", "env-failure", `step 8's reads failed (${failedWords(step8.failed)}): ${uncounted}`, { labelKept: true, step8End: true });
+  const answer = step8.done;
+  if (!answer.ok) {
+    const reason = trunc(answer.reason, 600);
+    if ("again" in answer && answer.again === true) return end("again", "env-failure", `step 8: ${reason}: the round ends before its push, its label kept, for a round on the newer feedback, counted toward no cap`, { labelKept: true, again: true });
+    if ("closed" in answer && answer.closed === true) return end("closed", "handed-over", `step 8: ${reason}: the round ends before its push, handed over, the ticket left as it is`, { labelKept: true });
+    return end("handed-over", "handed-over", `step 8: ${reason}: the round ends before its push, handed over`, { labelKept: false });
+  }
+  said("step 8 found nothing to stop the push");
+
+  // 2. SMD-5327 PR 2c-3b: the new reads go here, after step 8 and before the renewal: an approval by the maintainer's
+  //    GitHub login made after the label's add, the PR closed and reopened since that add (each ending the round short,
+  //    no push), and the feedback read again, an item edited or withdrawn since the add ending the round as `step8End`
+  //    ("Decided by the maintainer, 2026-12-29", items 2 and 3, and the defaults there). Nothing is read here yet.
+
+  // 3. The claim's renewal, with the published run's token and its stored lease (a week while the PR is open).
+  let stored: StoredToken;
+  try {
+    stored = readToken(claimsDir(input.runnerDir), published.claimId);
+    if (stored.id !== published.claimId) throw new Error(`it holds claim ${shownText(stored.id, 40)}'s token`);
+  } catch (e) {
+    // A token gone can renew nothing and release nothing: the claim is no longer the runner's to hold, as step 0 reads
+    // a published run whose token is gone. One that can't be read may mend: an environment end, uncounted.
+    if (tokenState(claimsDir(input.runnerDir), published.claimId) === "none") return end("handed-over", "handed-over", "the runner's token for the published run's claim is gone, so the claim can't be renewed: the round ends before its push, handed over", { labelKept: false });
+    return end("step8End", "env-failure", `the published run's claim's token couldn't be read (${errOf(e)}): ${uncounted}`, { labelKept: true, step8End: true });
+  }
+  const renewal = await tried<Exclude<ReturnType<typeof renewalOf>, { retry: string }>>(deps.sleep, async () => {
+    const b = await deps.brain().catch((e: unknown) => ({ ok: false as const, detail: errOf(e) }));
+    if (!b.ok) return { again: `the brain isn't ready (${trunc(b.detail)})` };
+    if (!deps.precheck.brainKey) return { again: "the runner has no brain key" };
+    const v = renewalOf(await renewClaim(deps.precheck.fetch, b.base, deps.precheck.brainKey, { id: published.claimId, token: stored.token, lease_seconds: stored.lease_seconds, branch: published.branch }));
+    return "retry" in v ? { again: v.retry } : { done: v };
+  });
+  if ("failed" in renewal) return end("step8End", "env-failure", `the claim's renewal didn't land (${failedWords(renewal.failed)}): ${uncounted}`, { labelKept: true, step8End: true });
+  const v = renewal.done;
+  if ("taken" in v) {
+    // Kept in the published run's record as step 0 keeps one (reconcile.ts `keepHeld`), so its read of the PR settles
+    // the run taken; the claim is renewed no more.
+    const when = at();
+    updateRecord(published.dir, (r) => {
+      r.claimLost ??= { at: when, why: v.taken, ...(v.closed ? { closed: true as const } : {}) };
+      r.notes.push(`rework round ${n}: ${v.taken}; its claim is renewed no more`);
+    });
+    return end("handed-over", "handed-over", `the claim's renewal: ${v.taken}: the round ends before its push, handed over`, { labelKept: false });
+  }
+  said(`the claim ${published.claimId} renewed for ${stored.lease_seconds} s before the push`);
+
+  // 4. `main` read again just before the push (the maintainer's call, 2026-12-28, item 18): carried on, or the round
+  //    ends, marked `step7End`. run()'s gate and suites are behind it, so no `merge` or `back` is taken here.
+  const roundMain = typeof round?.main === "string" ? round.main : "";
+  let mainNow: Awaited<ReturnType<typeof mainAtStep7>>;
+  try {
+    mainNow = await mainAtStep7({ bareRepo: input.bareRepo, head, roundMain, ...(pushable.step7Merge ? { merged: pushable.step7Merge.main } : {}), git: deps.git, deps: { github: { fetchMain: deps.github.fetchMain } } });
+  } catch (e) {
+    mainNow = { end: { outcome: "env-failure", note: `main couldn't be read again before the push: ${errOf(e)}` } };
+  }
+  if (mainNow.end !== null) return end("step7End", "env-failure", `just before the push: ${trunc(mainNow.end.note, 400)}; ${uncounted}`, { labelKept: true, step7End: true });
+  if (mainNow.merge !== undefined || mainNow.back === true) return end("step7End", "env-failure", `just before the push, main changed since step 7's last read (${trunc(mainNow.note, 300)}): ${uncounted}`, { labelKept: true, step7End: true });
+  said(`just before the push: ${mainNow.note}`);
+
+  // 5. The head into the entry, its push not yet settled, and the round's record to its push's step: before git runs.
+  writeRoundHead(published.dir, n, own.run, head);
+  updateRecord(dir, (r) => { r.step = "publish"; });
+
+  // 6. The push, leased on the head the round started from, read as the docs' "The push" says.
+  const pushedWords = (how: string): string => `${how} ${head.slice(0, 12)} to ${published.branch}, PR #${published.pr}`;
+  const why: string[] = [];
+  for (let k = 0; ; k++) {
+    if (k > 0) await deps.sleep(ROUND_WAITS_MS[k - 1] ?? ROUND_WAITS_MS[ROUND_WAITS_MS.length - 1]);
+    const tries = k + 1;
+    let res: Awaited<ReturnType<RoundPushDeps["github"]["pushRound"]>> | { ok: false; detail: string; threw: true };
+    try {
+      res = await deps.github.pushRound({ branch: published.branch, commit: head, expect: startHead });
+    } catch (e) {
+      res = { ok: false, detail: `the push threw: ${errOf(e)}`, threw: true };
+    }
+    if (res.ok) return end("pushed", "published", pushedWords("the round pushed"), { labelKept: false, pushed: "yes" });
+    const detail = trunc(res.detail, 400);
+    if ("workflow" in res && res.workflow === true) return end("step7End", "env-failure", `GitHub refused the push for a workflow, as main changed one since step 7 (${detail}): the round ends, nothing pushed, its label kept, for a later round on that main, counted toward no cap`, { labelKept: true, pushed: "no", step7End: true });
+    if ("unsent" in res && res.unsent === true) {
+      if ("final" in res && res.final === true) return end("short", "work-failure", `the push was refused before it was sent, for good (${detail}): the round ends short, nothing pushed`, { labelKept: false, pushed: "no" });
+      why.push(detail);
+      if (tries < ROUND_TRIES) continue;
+      return end("env", "env-failure", `the push couldn't be sent (${failedWords(why)}): the round ends, nothing pushed, its label kept`, { labelKept: true, pushed: "no" });
+    }
+    if ("overwritten" in res && res.overwritten === true) return end("handed-over", "handed-over", `${pushedWords("the round pushed")}, but as a forced update that overwrote the branch (${detail}): handed over, as only a person can sort out what was overwritten`, { labelKept: false, pushed: "yes" });
+    if ("final" in res && res.final === true) {
+      const words = "stale" in res && res.stale === true ? `the push's lease found ${published.branch} moved or gone since the round read it` : "GitHub refused the push";
+      return end("handed-over", "handed-over", `${words} (${detail}): the round ends, nothing pushed, the other push kept, handed over`, { labelKept: false, pushed: "no" });
+    }
+    // Sent, and not known to have landed (a passing failure, or a push that threw): where the branch is now settles it.
+    const now = await deps.github.branchHead(published.branch).catch((e: unknown) => ({ ok: false as const, detail: errOf(e) }));
+    if (!now.ok) return end("env", "env-failure", `the push may have landed (${detail}), and where ${published.branch} is couldn't be read (${trunc(now.detail)}): its push left unknown for step 0 to settle from the PR, the round ends, its label kept`, { labelKept: true, pushed: "maybe" });
+    if (now.sha === head) return end("pushed", "published", `${pushedWords("the round pushed")}: the push answered ${detail}, and the branch is at the round's head`, { labelKept: false, pushed: "yes" });
+    if (now.sha === startHead) {
+      why.push(detail);
+      if (tries < ROUND_TRIES) continue;
+      return end("env", "env-failure", `the push didn't land (${failedWords(why)}): the branch still at ${startHead.slice(0, 12)}, the round ends, nothing pushed, its label kept`, { labelKept: true, pushed: "no" });
+    }
+    return end("handed-over", "handed-over", `the push answered ${detail}, and ${published.branch} is ${now.sha === null ? "gone" : `at ${now.sha.slice(0, 12)}`}, neither the round's head nor the one it started from: someone pushed, nothing of the round's landed, handed over`, { labelKept: false, pushed: "no" });
+  }
+}
