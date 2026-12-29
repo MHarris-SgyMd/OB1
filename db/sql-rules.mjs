@@ -1,7 +1,8 @@
 /**
  * sql-rules.mjs — how the repo reads a .sql file's text.
  *
- * stripSqlComments blanks a file's comments in place; supersededStatements
+ * stripSqlComments blanks a file's comments in place, and blankSqlLiterals the
+ * inside of its literals; supersededStatements
  * finds the statements `migrate.ts --reapply` leaves to a later migration; and
  * two rule lists hold what a .sql file may not run: the Supabase-isms
  * (SUPABASE_SQL_RULES, supabaseIsmsIn) and the statements that destroy rows
@@ -390,7 +391,7 @@ export const DESTRUCTIVE_SQL_RULES = Object.freeze([
  */
 const TRUNCATE_TARGET = String.raw`\bTRUNCATE\b\s*(?:(?:TABLE|ONLY)\s+)*(?:"|%(?:\d+\$)?[Is]|(?:'|\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$)\s*\|\||(?!(?:ON|OR|TO|FROM|AND|THEN|ELSE|END|IN|IS|WHEN)\b)[\p{L}_][\p{L}\p{N}_$.]*)`; // \p: an unquoted name may be non-ASCII (`TRUNCATE Übersicht`), matched with the u flag
 /** What blankSqlLiterals writes over the inside of a quoted identifier, so a caller can tell one from a string literal (blanked to spaces). */
-const IDENT_FILL = "~";
+export const IDENT_FILL = "~";
 /**
  * `sql` (comments already stripped) with the inside of every string literal
  * blanked to spaces and of every quoted identifier to IDENT_FILL, the quotes
@@ -400,9 +401,11 @@ const IDENT_FILL = "~";
  * so a `(`, `)`, `;` or WHERE inside a literal moves no statement boundary and
  * qualifies nothing (first review pass), and a keyword inside `"…"` is known
  * for the column name it is. The quote rules are stripSqlComments's: `''`
- * doubled, an E'…' string escaping with a backslash, `$tag$` grammar.
+ * doubled, an E'…' string escaping with a backslash, `$tag$` grammar. Check
+ * 69 in check-consistency.ts reads a migration's brackets and commas through
+ * it too, so a `')'` default moves no argument list (SMD-5690).
  */
-function blankSqlLiterals(sql) {
+export function blankSqlLiterals(sql) {
   let out = "";
   let i = 0;
   const n = sql.length;
