@@ -106,6 +106,11 @@
  *   published may name one. A workflow whose trigger's path changes is
  *   unpublished ahead of its load, so two that trade paths each find the
  *   path free: n8n refuses a write or a publish onto a held path (409).
+ * - A load replaces the plugin's own workflow of the name and no other: one
+ *   n8n holds under that name with no credential of the plugin's and no
+ *   node id of the file is an operator's, and is left as it is. The file is
+ *   then not loaded, and the run fails at its end naming the clash
+ *   (SMD-5708).
  * - A plugin's workflow is published only while n8n holds the settings its
  *   file gives, as given, and no other: n8n keeps a setting a write leaves
  *   out, so one set in n8n's editor would outlive every load.
@@ -1169,25 +1174,27 @@ export async function provision(o: Options): Promise<{ steps: string[]; key: Key
   const servedPath = (w: any) => triggerPath({ nodes: servedNodes(w) });
   const credentialPlugins = (w: any) => servedNodes(w).flatMap((node) => Object.values(node?.credentials ?? {}) as any[]).map((c) => pluginCredentials.get(c?.id)?.plugin).filter((p) => p !== undefined);
   const unpublish = (w: { id: string; name: string }) => api(o.base, k, "POST", `/workflows/${w.id}/unpublish`, {}).then(() => true, (e) => { failures.push(`"${w.name}" could not be unpublished: ${told(e)}`); return false; });
-  // The workflow each load is to replace, by n8n's id (null: none, it is made). Of those n8n holds under the name
-  // and has not archived, it is the one most surely the plugin's own from an earlier run:
-  // - one that names a credential of the file's own plugin;
-  // - failing that, one that carries a node id of the file, as a workflow of a plugin not loaded is told: that finds
-  //   it again once its credentials are gone, as they are after its plugin was turned off and on;
-  // - then one that names another credential made for plugin workflows, the trigger key's.
-  // Of two alike in that, the published one. Failing all three, the first n8n lists, as a template's is: n8n lists
-  // by its ids, which fall as they may (run), so that last step takes an operator's own workflow of the name
-  // (SMD-5708). What an archived workflow answers to a write was not measured; one is left alone.
+  // The workflow each load is to replace, by n8n's id (null: none, it is made): the plugin's own from an earlier
+  // run, and no other. Of those n8n holds under the name and has not archived, it is one that names a credential of
+  // the file's own plugin, or one that carries a node id of the file, as a workflow of a plugin not loaded is told:
+  // that finds it again once its credentials are gone, as they are after its plugin was turned off and on. Of two,
+  // the one with both signs, then the published one. Where n8n holds workflows of the name and none shows either
+  // sign, they are an operator's: none is replaced or unpublished, the file is not loaded, and the run fails at its
+  // end naming the clash (decided by the maintainer, 2026-12-29: SMD-5708). The trigger key's credential is no sign:
+  // every plugin's workflow names it, and so may an operator's. What an archived workflow answers to a write was
+  // not measured; one is left alone.
   const heldAs = new Map<string, string | null>();
+  const clashes = new Map<string, number>();
   for (const f of plan.flows) {
     const fileIds = new Set<string>(((f.workflow.nodes ?? []) as any[]).map((node) => node?.id).filter((id) => typeof id === "string" && id !== ""));
     const sure = (w: any) => {
-      const of = credentialPlugins(w);
-      const signs = (of.includes(f.plugin) ? 4 : 0) + (shares(w, fileIds) ? 2 : 0) + (of.length ? 1 : 0);
+      const signs = (credentialPlugins(w).includes(f.plugin) ? 2 : 0) + (shares(w, fileIds) ? 1 : 0);
       return signs ? signs * 2 + (w.active !== false ? 1 : 0) : 0;
     };
     const ofName = inN8n.filter((w) => w.name === f.workflow.name && w.isArchived !== true);
-    heldAs.set(f.workflow.name as string, (ofName.reduce<any>((best, w) => (best === undefined || sure(w) > sure(best) ? w : best), undefined)?.id as string | undefined) ?? null);
+    const own = ofName.filter((w) => sure(w) > 0).reduce<any>((best, w) => (best === undefined || sure(w) > sure(best) ? w : best), undefined);
+    heldAs.set(f.workflow.name as string, (own?.id as string | undefined) ?? null);
+    if (own === undefined && ofName.length) clashes.set(f.workflow.name as string, ofName.length);
   }
   // Those of them n8n had published when this part began, and those unpublished ahead of their load for a path.
   const publishedBefore = new Set<string>();
@@ -1203,7 +1210,8 @@ export async function provision(o: Options): Promise<{ steps: string[]; key: Key
   // - it has the name a file of the checkout gives a workflow of a plugin this run does not load, and carries a node
   //   id of that file, as a template's workflow is told: that tells one whose credentials were deleted by hand, and
   //   leaves an operator's own workflow that only shares the name, and a template's.
-  // Of the workflows under the name of one this run loads, the one it replaces stays and any other is unpublished.
+  // Of the workflows under the name of one this run loads, the one it replaces stays and any other is unpublished;
+  // where it replaces none of them, a clash, none is touched.
   // They go before the plugins' workflows load: n8n serves a trigger's path from one workflow, and refuses a write
   // or a publish that would put a second on it (409, measured on 2.40.6), and a renamed workflow's old self holds
   // its path. So does a workflow about to be replaced whose path changes: it is unpublished ahead of its load, so two
@@ -1211,7 +1219,7 @@ export async function provision(o: Options): Promise<{ steps: string[]; key: Key
   // will be tried: with the credentials not made, a workflow under a loaded name is left as it is.
   for (const w of inN8n) {
     if (heldAs.has(w.name)) {
-      if (!pluginBodies.length || w.active === false) continue;
+      if (!pluginBodies.length || w.active === false || clashes.has(w.name)) continue;
       if (heldAs.get(w.name) !== w.id) {
         if (await unpublish(w)) unpublished.push({ name: w.name, why: "n8n holds another workflow of that name, which this run loads from its file" });
         continue;
@@ -1240,6 +1248,11 @@ export async function provision(o: Options): Promise<{ steps: string[]; key: Key
   const publishFailed = (e: unknown) => /^POST \/api\/v1\/workflows\/[^/ ]+\/publish → /.test(told(e));
   const reloaded = new Set<string>();
   for (const body of pluginBodies) {
+    const clash = clashes.get(body.name);
+    if (clash !== undefined) {
+      failures.push(`"${body.name}": n8n holds ${clash === 1 ? "a workflow" : `${clash} workflows`} of that name, and ${clash === 1 ? "it is not" : "none is"} this plugin's own from an earlier run (${clash === 1 ? "it names no credential of the plugin's and carries no node id of the file" : "none names a credential of the plugin's or carries a node id of the file"}) — nothing of ${clash === 1 ? "it" : "them"} is changed and the file is not loaded: rename or delete ${clash === 1 ? "it" : "them"} in n8n, or give the file's workflow another name`);
+      continue;
+    }
     const serving = publishedBefore.has(body.name) && !moved.has(body.name);
     try {
       if ((await load(body, settingsKept(body, serving), heldAs.get(body.name) ?? null)).replaced) n.pluginReplaced++; else n.pluginCreated++;
@@ -2264,18 +2277,29 @@ async function selfCheckIn(scratch: string): Promise<number> {
       const backOn = await prun(penv, "example");
       expect(`a plugin turned off and on has its own workflow replaced, not an operator's of the name that n8n lists first (${f.s.workflows.get("a-own")?.nodes.length} node(s))`, f.s.workflows.get("a-own")?.nodes.length === 1 && f.s.active.has(own) && f.s.workflows.get(own)?.nodes.length === 4 && [...f.s.workflows].filter(([, w]) => w.name === "example: a thought").length === 2 && backOn.steps.includes("plugin workflows: 0 created, 1 replaced, 1 published, of example"));
       f.s.workflows.delete("a-own");
-      // With nothing to tell the plugin's own by, the first n8n lists under the name is replaced, as a template's
-      // is; an archived one is passed over.
+      // A workflow n8n holds under the name of one the run loads, with no sign of being the plugin's own, is an
+      // operator's: none is replaced or unpublished, the file is not loaded, the others load, and the run fails at its
+      // end naming the clash (SMD-5708). The trigger key's credential is no sign. An archived one is no clash.
       const neverFile = join(pdir, "example", "workflows", "never-loaded.json");
       { const w = JSON.parse(PASSING_TEXT); w.name = "example: never loaded"; w.nodes[0].parameters.path = "example/never"; writeFileSync(neverFile, JSON.stringify(w)); }
+      const ofNever = () => [...f.s.workflows].filter(([, w]) => w.name === "example: never loaded").map(([id, w]) => `${id}:${w.nodes.length}:${f.s.active.has(id)}`).join();
+      const clashOf = (many: boolean) => `"example: never loaded": n8n holds ${many ? "2 workflows" : "a workflow"} of that name, and ${many ? "none is" : "it is not"} this plugin's own from an earlier run (${many ? "none names a credential of the plugin's or carries a node id of the file" : "it names no credential of the plugin's and carries no node id of the file"}) — nothing of ${many ? "them" : "it"} is changed and the file is not loaded: rename or delete ${many ? "them" : "it"} in n8n, or give the file's workflow another name`;
       f.s.workflows.set("a-archived", { name: "example: never loaded", isArchived: true, nodes: [{ id: "operator-n1", name: "x" }] });
-      f.s.workflows.set("b-first", { name: "example: never loaded", nodes: [{ id: "operator-n2", name: "x" }] });
+      f.s.workflows.set("b-first", { name: "example: never loaded", nodes: [{ id: "operator-n2", name: "x" }] }); f.s.active.add("b-first");
       f.s.workflows.set("c-second", { name: "example: never loaded", nodes: [{ id: "operator-n3", name: "x" }] });
-      await prun(penv, "example");
-      expect(`with nothing to tell the plugin's own by, the first under the name that is not archived is replaced (${["a-archived", "b-first", "c-second"].map((id) => f.s.workflows.get(id)?.nodes.length).join(",")})`, f.s.workflows.get("a-archived")?.nodes.length === 1 && f.s.workflows.get("b-first")?.nodes.length === 4 && f.s.active.has("b-first") && f.s.workflows.get("c-second")?.nodes.length === 1);
+      f.s.events.length = 0;
+      const clashed = await said(() => prun(penv, "example"));
+      expect(`an operator's workflows under a loaded name are left as they are, the file not loaded and the clash named (${ofNever()}; ${f.s.events.join(", ")}; ${clashed.slice(0, 200)})`, clashed === notFinished(1, clashOf(true)) && ofNever() === "a-archived:1:false,b-first:1:true,c-second:1:false" && f.s.events.join() === "publish example: a thought");
+      for (const map of [f.s.workflows, f.s.published]) map.delete("c-second");
+      f.s.workflows.set("b-first", { name: "example: never loaded", nodes: [{ id: "operator-n2", name: "x", credentials: { httpHeaderAuth: { id: credId(TRIGGER_CREDENTIAL_NAME), name: "anything" } } }] });
+      const clashedOnTrigger = await said(() => prun(penv, "example"));
+      expect(`and so is one made by hand on the trigger key's credential (${ofNever()}; ${clashedOnTrigger.slice(0, 160)})`, clashedOnTrigger === notFinished(1, clashOf(false)) && ofNever() === "a-archived:1:false,b-first:1:true");
+      f.s.workflows.delete("b-first"); f.s.active.delete("b-first");
+      const besideArchived = await said(() => prun(penv, "example"));
+      expect(`an archived workflow of the name is no clash: the file's is made beside it (${ofNever()}; ${besideArchived.slice(0, 120)})`, besideArchived === "" && /^a-archived:1:false,w\d+:4:true$/.test(ofNever()));
       rmSync(neverFile);
       await prun(penv, "example");
-      for (const id of ["a-archived", "b-first", "c-second"]) { f.s.workflows.delete(id); f.s.active.delete(id); f.s.paths.delete(id); f.s.published.delete(id); }
+      for (const [id, w] of [...f.s.workflows]) if (w.name === "example: never loaded") { f.s.workflows.delete(id); f.s.active.delete(id); f.s.paths.delete(id); f.s.published.delete(id); }
       // A file that gave the execution order and gives it no longer: n8n keeps it, and that is no setting beside the
       // file's, since the rules read it and ask for no value of it.
       { const w = JSON.parse(readFileSync(exampleFile, "utf8")); const { executionOrder: _order, ...rest } = w.settings; w.settings = rest; writeFileSync(exampleFile, JSON.stringify(w)); }
