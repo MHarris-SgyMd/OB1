@@ -121,7 +121,7 @@ const BARRED: [RegExp, string][] = [
 
 // The keys each part of a workflow may hold. Anything else is a setting these rules do not read.
 const FILE_KEYS = ["name", "nodes", "connections", "settings"];
-const SETTING_KEYS = ["executionOrder", "saveDataSuccessExecution", "saveDataErrorExecution", "saveManualExecutions", "saveExecutionProgress", "executionTimeout"];
+export const SETTING_KEYS = ["executionOrder", "saveDataSuccessExecution", "saveDataErrorExecution", "saveManualExecutions", "saveExecutionProgress", "executionTimeout"];
 const NODE_KEYS = ["id", "name", "type", "typeVersion", "position", "parameters", "credentials", "webhookId", "notes", "notesInFlow", "disabled", "onError", "continueOnFail", "retryOnFail", "maxTries", "waitBetweenTries", "alwaysOutputData", "executeOnce"];
 const TRIGGER_KEYS = ["httpMethod", "path", "authentication", "responseMode", "responseData", "options"];
 const HTTP_KEYS = [

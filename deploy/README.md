@@ -5771,9 +5771,9 @@ revokes them. A symlinked `deploy/.env` is written through, and stays a
 link. Then the step creates or patches each
 credential from `orchestration/credentials.template.json` with values from
 the env file, and creates or replaces each template. A replaced workflow
-loses edits made in the editor: the template is the source. The one thing
-kept is a setting the file does not give, which n8n holds through a write
-(measured on 2.40.6). Run it again
+loses edits made in the editor: the template is the source. A setting the
+file does not give is kept: n8n holds it through a write (measured on
+2.40.6). Run it again
 after changing a key in `deploy/.env` or a template. Before it writes
 anything, it refuses:
 - a brain key at write scope, or one `MCP_ACCESS_KEYS` does not list,
@@ -5783,7 +5783,10 @@ anything, it refuses:
   credential, a vendor's included, or inside a longer value: each does one
   job;
 - a template naming a credential no template declares, or a workflow
-  (`ob1wf:<template>`) no template is.
+  (`ob1wf:<template>`) no template is;
+- a credential under a name provisioning gives the credentials it makes
+  for plugins' workflows (`OB1 run trigger`, `OB1 run — …`,
+  `OB1 plugin … — …`).
 
 A credential marked `optional` whose value is unset is skipped, and so is
 every workflow that needs it. Without `N8N_LINEAR_API_KEY` the act tool is
