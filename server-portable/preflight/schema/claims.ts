@@ -12,7 +12,7 @@ import { ROLE_GRANTS } from "../../../db/grants.mjs";
 import type { Context } from "../context.ts";
 import type { Base } from "./state.ts";
 import type { Out as CaptureOut } from "./capture.ts";
-import { REAPPLY } from "./shared.ts";
+import { REAPPLY, WINDOW_READS_FILE } from "./shared.ts";
 
 /** The rows this area adds, in the order it first adds each: its part of DIRECT_CHECKS (index.ts). */
 export const CHECKS = ["worker claims", "ticket claims", "claim place", "review list", "priority", "open items", "deliverables", "approvals", "text provenance", "support", "impact", "link words", "validity", "subject repository", "thought mentions"];
@@ -145,8 +145,14 @@ const APPLY_MARK_READ = `Apply db/migrations/${MARK_READ_HELPERS_FILE}, then db/
 
 const GRANT_MARK_READ = "Grant the server's role EXECUTE on what is closed to it (GRANT EXECUTE ON FUNCTION <name> TO <role>): a function is PUBLIC's to run unless a REVOKE took that away.";
 
-/** 149's by-hand remedy, by what the schema holds: the parts' table (151), and 164's read of the parts standing on a thought. */
-const apply149 = (hasParts: boolean, hasPartsOn: boolean): string => (!hasParts ? APPLY_149 : hasPartsOn ? APPLY_149_MARK : APPLY_149_PARTS);
+const APPLY_149_WINDOW = `Apply db/migrations/${WINDOW_READS_FILE} — it last defines thought_validity and carries the read whole (165's, with the partly settled mark, and the valid window beside the validity state), so the file alone restores it. 149, 154 or 165 applied after it puts back a read without the window.`;
+
+/**
+ * 149's by-hand remedy, by what the schema holds: the parts' table (151), 164's read of the parts standing on a
+ * thought, and 183's window read (SMD-2011 PR 2a), whose file is then the read's last definer.
+ */
+const apply149 = (hasParts: boolean, hasPartsOn: boolean, hasWindows: boolean): string =>
+  (!hasParts ? APPLY_149 : !hasPartsOn ? APPLY_149_PARTS : hasWindows ? APPLY_149_WINDOW : APPLY_149_MARK);
 
 /**
  * A grant group's row, as each group's grants query reads it: whether its table stands, the group's functions that
@@ -505,6 +511,12 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "SIG_SQL" |
    * signatures, and the server role's grants on 174's two tables — the claims group's, which 174 carries to every
    * role holding INSERT on work_claims; a role granted the group in pieces lacks them. Soft, as 174's PRIVILEGES
    * says: a role without them is refused the approval calls alone, naming the table. Nothing to read before 174: a skip.
+   * Once 185's rule stands (SMD-5605), approve_ticket and ob1_approval_read must call it: 174 or 176 applied by hand
+   * puts back a body that holds an agent decider to no operator record, every function still present (review pass 1).
+   * Each body is matched on its own call, exactly, with no LIKE wildcard: a body that names the rule in a comment, or
+   * calls it and drops the answer, is not 185's (review pass 2). So a later migration that carries either body keeps
+   * that call's text, or updates the two strings here (review pass 3). The rule's two helpers must stand beside it, or
+   * an agent decider's approval or read of text trusted by its sources raises (review pass 4).
    */
   {
     const APPROVAL_FNS = ["approve_ticket(text,text,text,text,text,jsonb)", "withdraw_ticket_approval(text,jsonb)", "ticket_approvals(text,bigint)"];
@@ -516,16 +528,41 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "SIG_SQL" |
                    CASE WHEN to_regclass('public.ticket_approvals') IS NULL THEN NULL
                         ELSE ARRAY(SELECT g.o || ' ' || g.p FROM (VALUES ${APPROVAL_GRANTS.map(([o, p]) => `('${o}', '${p}')`).join(", ")}) g(o, p)
                                     WHERE CASE WHEN to_regclass('public.' || g.o) IS NULL THEN true
-                                               ELSE NOT has_table_privilege('public.' || g.o, g.p) END) END AS ungranted`)
-      .then((r) => r as GrantsRow[], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
+                                               ELSE NOT has_table_privilege('public.' || g.o, g.p) END) END AS ungranted,
+                   to_regprocedure('public.ob1_agent_decider_rule(text,text,text,uuid,jsonb)') IS NOT NULL AS has_rule,
+                   ARRAY(SELECT f FROM unnest(ARRAY['ob1_agent_decider_own_records(text,text,text,uuid,boolean)', 'ob1_agent_decider_ticket_passes(text,uuid)']) f
+                          WHERE to_regprocedure('public.' || f) IS NULL) AS helpers_missing,
+                   ARRAY(SELECT c.f FROM (VALUES ('approve_ticket(text,text,text,text,text,jsonb)', 'v_rule := ob1_agent_decider_rule(v_issue, v_copy.title_sha256, v_copy.description_sha256, v_who.agent_id, v_class)'),
+                                                 ('ob1_approval_read(ticket_approvals,text,text)', 'ob1_agent_decider_rule(a.issue, a.title_sha256, a.description_sha256, a.decider_agent_id, c.cls)')) c(f, call)
+                          WHERE to_regprocedure('public.' || c.f) IS NOT NULL
+                            AND strpos((SELECT p.prosrc FROM pg_proc p WHERE p.oid = to_regprocedure('public.' || c.f)), c.call) = 0) AS unruled`)
+      .then((r) => r as (GrantsRow & { has_rule: boolean; helpers_missing: string[]; unruled: string[] })[], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
     const ap = Array.isArray(aRows) ? aRows[0] : null;
     if (!ap) {
       add("approvals", "warn", `could not verify: ${(aRows as Error).message}`, "The check reads ticket_approvals and 174's functions in public; the message says why it failed.");
     } else if (!ap.has_table) {
       add("approvals", "skip", "not checked — ticket_approvals does not exist (migration 174 not applied)");
     } else if (ap.missing.length) {
+      // 174 by hand puts its approve_ticket and ob1_approval_read back over 176's and 185's (SMD-5001, SMD-5605), which
+      // hold an agent decider to its text: the files after it name them, unless the ledger reads one not applied yet.
+      const with176 = !(ledgerRead && !ledger.has("176"));
+      const with185 = with176 && !(ledgerRead && !ledger.has("185"));
       add("approvals", "fail", `migration 174's ${ap.missing.join(", ")} missing under 174's signature; the approval tools call them`,
-          ledgerRemedy("174", "Apply db/migrations/174_ticket_approvals.sql."));
+          ledgerRemedy("174", with185
+            ? "Apply db/migrations/174_ticket_approvals.sql, then 176_ticket_text_provenance.sql and 185_agent_decider_rule.sql (185 the last definer of approve_ticket and ob1_approval_read)."
+            : with176
+            ? "Apply db/migrations/174_ticket_approvals.sql, then 176_ticket_text_provenance.sql (176 the last definer of approve_ticket and ob1_approval_read)."
+            : "Apply db/migrations/174_ticket_approvals.sql."));
+    } else if (ap.has_rule && ap.helpers_missing.length) {
+      // The rule calls its two helpers: without them an agent decider's approval or read of text trusted by its sources
+      // raises (review pass 4).
+      add("approvals", "fail", `migration 185's ${ap.helpers_missing.join(" and ")} missing beside its ob1_agent_decider_rule, which calls them: an agent decider's approval and read of text trusted by its sources fail`,
+          ledgerRemedy("185", "Apply db/migrations/185_agent_decider_rule.sql."));
+    } else if (ap.has_rule && ap.unruled.length) {
+      // The grants said too, so a role short of them is not found only at the next start (review pass 3).
+      add("approvals", "fail", `${ap.unruled.join(" and ")} ${ap.unruled.length > 1 ? "do" : "does"} not call migration 185's ob1_agent_decider_rule: an agent decider's approval is not held to an operator's record of its text (174 or 176 applied by hand over 185, or a later file that carries the body without 185's call)`
+          + (ap.ungranted?.length ? `; and the server's role holds no ${ap.ungranted.join(", ")}` : ""),
+          ledgerRemedy("185", "Apply db/migrations/185_agent_decider_rule.sql.") + (ap.ungranted?.length ? " Then grant the claims group (SMD-5000): cd db && bun migrate.ts --url <the owner's connection string> --grant <role> --groups claims." : ""));
     } else if (ap.ungranted?.length) {
       // What each grant breaks: a SELECT every tool (each reads the tables); UPDATE both writers (an approval
       // closes the one it replaces, a withdrawal closes); INSERT approve_ticket alone (review pass 1).
@@ -534,7 +571,7 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "SIG_SQL" |
       add("approvals", "warn", `the server's role holds no ${ap.ungranted.join(", ")}: ${fails} naming the table, and nothing else does`,
           "Grant the claims group (SMD-5000): cd db && bun migrate.ts --url <the owner's connection string> --grant <role> --groups claims (db/README.md, Grants for a capturing role).");
     } else {
-      add("approvals", "ok", "approve_ticket, withdraw_ticket_approval and ticket_approvals present; the server's role holds the claims group's grants on ticket_approvals and approval_deciders");
+      add("approvals", "ok", `approve_ticket, withdraw_ticket_approval and ticket_approvals present${ap.has_rule ? ", both approval bodies calling migration 185's agent decider's rule" : ""}; the server's role holds the claims group's grants on ticket_approvals and approval_deciders`);
     }
   }
 
@@ -561,8 +598,13 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "SIG_SQL" |
     } else if (!pv.has_table) {
       add("text provenance", "skip", "not checked — ticket_text_provenance does not exist (migration 176 not applied)");
     } else if (pv.missing.length) {
+      // 176 by hand puts its approve_ticket and ob1_approval_read back over 185's (SMD-5605), which hold an agent
+      // decider to an operator's record: 185 named after it, unless the ledger reads it not applied yet.
+      const with185 = !(ledgerRead && !ledger.has("185"));
       add("text provenance", "fail", `migration 176's ${pv.missing.join(", ")} missing under 176's signature; the provenance tools call them`,
-          ledgerRemedy("176", "Apply db/migrations/176_ticket_text_provenance.sql."));
+          ledgerRemedy("176", with185
+            ? "Apply db/migrations/176_ticket_text_provenance.sql, then 185_agent_decider_rule.sql (185 the last definer of approve_ticket and ob1_approval_read)."
+            : "Apply db/migrations/176_ticket_text_provenance.sql."));
     } else if (pv.ungranted?.length) {
       // What each grant breaks: SELECT every provenance tool, and an approval by a decider not of operator kind
       // (approve_ticket classes its text, ticket_approvals reads that class); UPDATE both writers (a record is
@@ -792,13 +834,17 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "SIG_SQL" |
                    to_regclass('public.settled_parts') IS NOT NULL AS has_parts,
                    to_regprocedure('public.settled_parts_on(uuid[], int)') IS NOT NULL AS has_parts_on,
                    COALESCE((SELECT p.prosrc LIKE '%ob1:partly-settled-sits-beside-the-state%' FROM pg_proc p WHERE p.oid = to_regprocedure('public.thought_validity(uuid[])')), false) AS has_mark,
+                   to_regprocedure('public.ob1_windows_of(uuid[])') IS NOT NULL AS has_windows,
+                   CASE WHEN to_regprocedure('public.ob1_windows_of(uuid[])') IS NULL THEN false
+                        ELSE NOT has_function_privilege(to_regprocedure('public.ob1_windows_of(uuid[])'), 'EXECUTE') END AS windows_closed,
+                   COALESCE((SELECT p.prosrc LIKE '%ob1:validity-carries-the-window%' FROM pg_proc p WHERE p.oid = to_regprocedure('public.thought_validity(uuid[])')), false) AS has_window,
                    ARRAY(SELECT f FROM unnest(ARRAY[${MARK_READ_FUNCTIONS.map((f) => `'${f}'`).join(", ")}]) f WHERE to_regprocedure('public.' || f) IS NULL) AS mark_read_missing,
                    ARRAY(SELECT f FROM unnest(ARRAY[${MARK_READ_FUNCTIONS.map((f) => `'${f}'`).join(", ")}]) f
                           WHERE to_regprocedure('public.' || f) IS NOT NULL AND NOT has_function_privilege(to_regprocedure('public.' || f), 'EXECUTE')) AS mark_read_closed,
                    -- CASE, not OR: the text form raises for a table not there.
                    ARRAY(SELECT t FROM unnest(ARRAY[${VALIDITY_TABLES.map((t) => `'${t}'`).join(", ")}]) t
                           WHERE CASE WHEN to_regclass('public.' || t) IS NULL THEN false ELSE NOT has_table_privilege('public.' || t, 'SELECT') END) AS unreadable`)
-      .then((r) => r as { has_fn: boolean; has_parts: boolean; has_parts_on: boolean; has_mark: boolean; mark_read_missing: string[]; mark_read_closed: string[]; unreadable: string[] }[], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
+      .then((r) => r as { has_fn: boolean; has_parts: boolean; has_parts_on: boolean; has_mark: boolean; has_windows: boolean; windows_closed: boolean; has_window: boolean; mark_read_missing: string[]; mark_read_closed: string[]; unreadable: string[] }[], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
     const vl = Array.isArray(vRows) ? vRows[0] : null;
     if (!vl) {
       add("validity", "warn", `could not verify: ${(vRows as Error).message}`, "The check reads thought_validity and the tables it reads in public; the message says why it failed.");
@@ -810,7 +856,7 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "SIG_SQL" |
     } else if (!vl.has_fn && ledgerPresent && !ledgerRead) {
       // Missing, and this role cannot read whether the ledger records 149: a warning, the remedy naming both.
       add("validity", "warn", `thought_validity(uuid[]) missing, and ${whyUnread}, so whether migration 149 is recorded is unknown; the validity and revalidate tools fault until it is there`,
-          ledgerRemedy("149", apply149(vl.has_parts, vl.has_parts_on)));
+          ledgerRemedy("149", apply149(vl.has_parts, vl.has_parts_on, vl.has_windows)));
     } else if (!vl.has_fn) {
       add("validity", "skip", "not checked — thought_validity does not exist (migration 149 not applied); the validity and revalidate tools fault until it is");
     } else if (vl.unreadable.includes("thoughts")) {
@@ -828,9 +874,31 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "SIG_SQL" |
         ? { what: `the read under its partly settled mark cannot run: ${[missing.length ? `${missing.join(", ")} missing` : "", closed.length ? `${closed.join(", ")} closed to the server's role` : ""].filter(Boolean).join("; ")}. The validity tool answers partly settled not read, and fetch and the search and list pages answer settled: null`,
             remedy: [missing.length ? ledgerRemedy(MARK_READ_FILE.slice(0, 3), APPLY_MARK_READ) : "", closed.length ? GRANT_MARK_READ : ""].filter(Boolean).join(" ") }
         : null;
-      if (tables && mark) add("validity", "warn", `${tables.what}; and ${mark.what}`, `${tables.remedy} ${mark.remedy}`);
-      else if (tables) add("validity", "warn", tables.what, tables.remedy);
-      else if (mark) add("validity", "warn", `thought_validity present, but ${mark.what}`, mark.remedy);
+      // SMD-2011 PR 2a: 183's window read stands, and thought_validity is a body from before it (149, 154 or 165
+      // applied by hand over 183): the validity tool carries no window, where the pages label one.
+      const window = vl.has_windows && !vl.has_window
+        ? { what: `thought_validity is from before ${WINDOW_READS_FILE.slice(0, 3)} (an earlier file applied by hand over it): the validity tool answers with no valid window, where the search and list pages and fetch carry one`,
+            remedy: ledgerRemedy(WINDOW_READS_FILE.slice(0, 3), APPLY_149_WINDOW) }
+        : null;
+      // Review pass 1: the body that carries the window stands, and the pages' read of it (ob1_windows_of) is missing or
+      // closed to the server's role: the validity tool answers whole (it writes the rule out), and every search, list
+      // and fetch result carries `window: null`, which the server logs once.
+      const pages = vl.has_window && (!vl.has_windows || vl.windows_closed)
+        ? !vl.has_windows
+          ? { what: `${WINDOW_READS_FILE.slice(0, 3)}'s ob1_windows_of(uuid[]) is missing: every search, list and fetch result carries window: null, where the validity tool carries the window`,
+              remedy: ledgerRemedy(WINDOW_READS_FILE.slice(0, 3), APPLY_149_WINDOW) }
+          : { what: "ob1_windows_of(uuid[]) is closed to the server's role: every search, list and fetch result carries window: null, where the validity tool carries the window",
+              remedy: GRANT_MARK_READ }
+        : null;
+      // Review pass 2: the ledger records the window reads' file and neither its function nor thought_validity's window
+      // stands (both taken back by hand): the pages carry window: null and the validity tool none, which no row above
+      // says, since each reads one piece against the other.
+      const gone = ledger.has(WINDOW_READS_FILE.slice(0, 3)) && !vl.has_windows && !vl.has_window
+        ? { what: `the ledger records ${WINDOW_READS_FILE.slice(0, 3)}, and neither its ob1_windows_of(uuid[]) nor thought_validity's window stands: every search, list and fetch result carries window: null, and the validity tool carries none`,
+            remedy: ledgerRemedy(WINDOW_READS_FILE.slice(0, 3), APPLY_149_WINDOW) }
+        : null;
+      const said = [tables, mark, window, pages, gone].filter((x) => x !== null);
+      if (said.length) add("validity", "warn", `${tables ? "" : "thought_validity present, but "}${said.map((x) => x.what).join("; and ")}`, said.map((x) => x.remedy).join(" "));
       else add("validity", "ok", "thought_validity present; the server's role reads every table it reads");
     }
   }

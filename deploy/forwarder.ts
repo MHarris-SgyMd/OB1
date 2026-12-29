@@ -199,13 +199,14 @@ async function joinCases(): Promise<[string, boolean][]> {
   }
   big.stop();
   // A client that never ends its side, after the proxy ended its own: let go once the linger is over, so
-  // its write after it is refused.
+  // its writes after it are refused. Two of them: from Bun 1.5 the first only brings the reset back, and the
+  // second is the one that fails (1.4.3 failed the first; the forwarder lets go at the same time on both).
   const ends = await via((s) => { s.once("data", () => s.end()); });
   const freed = await new Promise<boolean>((ok) => {
     const c = net.connect({ host: "127.0.0.1", port: ends.port, allowHalfOpen: true });
     c.on("error", () => {});
     c.on("close", () => ok(true));
-    setTimeout(() => c.write("more"), 400);
+    for (const at of [400, 600]) setTimeout(() => { if (!c.destroyed) c.write("more"); }, at);
     setTimeout(() => ok(false), 1500);
   });
   ends.stop();

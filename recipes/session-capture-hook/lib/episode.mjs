@@ -30,6 +30,15 @@ export const LIMITS = {
 // line, SMD-2483), so an id line its text quotes is not one, and is never claimed as provenance.
 const RETRIEVED_ID_RE = new RegExp(`^[ \\t]*ID:\\s*(${UUID})\\b`, "gim");
 const CAPTURED_ID_RE = new RegExp(`^Captured as [^\\n]*?\\bid (${UUID})\\b`, "gim");
+// The version a read hit was read at (SMD-3900 PR 2): search_thoughts prints `Version: fingerprint <64 hex>, seq …` on the
+// line under its `ID:` line, list_thoughts after its `ID:` and `By:` lines, each inside the hit's own block. Read line by
+// line (SMD-5645 PR 2): an `ID:` line opens a hit, its first `Version:` line is the version, and a hit's header or
+// another `ID:` closes it. A thought's text is fenced (`│ `), so a `Version:` line it quotes starts with the fence and
+// is never one. update_thought answers `Updated <id> (…)` (server-portable/render.ts), its edit's own line.
+const ID_LINE_RE = new RegExp(`^[ \\t]*ID:\\s*(${UUID})\\b`, "i");
+const VERSION_LINE_RE = /^[ \t]*Version: fingerprint ([0-9a-fA-F]{64})\b/;
+const UPDATED_LINE_RE = new RegExp(`^Updated (${UUID})\\b`, "i");
+const HIT_HEAD_RE = /^(?:--- Result \d+|\d+\. \[)/;
 
 // ── Small helpers ────────────────────────────────────────────────────────────
 
@@ -61,12 +70,38 @@ function emptySummary(n = 0) {
   // `assistant` holds the episode's assistant messages, the most recent kept
   // (LIMITS.modelMsgs), for the opt-in model summary alone (SMD-2014); it never
   // reaches a derived payload, so a session with the option off is byte-identical.
-  return { harness: "", sessionId: "", title: "", cwd: "", branch: "", roots: new Set(), prompts: [], outcome: "", assistant: [], files: new Set(), commits: 0, prs: [], retrieved: new Set(), captured: new Set(), first: "", last: "", pushed: false, checkpoint: undefined, n, named: new Set(), about: new Set(), opened: undefined, closed: undefined, episodes: [] };
+  // `versions` holds the version each retrieved thought was read at, by its id, the last read of it kept, or none once
+  // a later read printed none or the session edited it (SMD-5645 PR 2).
+  return { harness: "", sessionId: "", title: "", cwd: "", branch: "", roots: new Set(), prompts: [], outcome: "", assistant: [], files: new Set(), commits: 0, prs: [], retrieved: new Set(), captured: new Set(), versions: new Map(), first: "", last: "", pushed: false, checkpoint: undefined, n, named: new Set(), about: new Set(), opened: undefined, closed: undefined, episodes: [] };
 }
 
 function harvestIds(text, s) {
   for (const m of text.matchAll(CAPTURED_ID_RE)) s.captured.add(m[1].toLowerCase());
   for (const m of text.matchAll(RETRIEVED_ID_RE)) { const id = m[1].toLowerCase(); if (!s.captured.has(id)) s.retrieved.add(id); }
+  readVersions(text, s.versions);
+}
+
+/**
+ * The versions one brain reply's hits were read at, onto `into` by id (SMD-5645 PR 2): a thought read twice keeps the
+ * later read, the one the session went on from. A later read printing no version (`none given`, a keyword hit, an
+ * older brain's page) or the session's own edit of it (`Updated <id>`) drops the earlier one: the brain then stamps
+ * the thought as it stands at the capture, which is what the session last saw, where a version the session read
+ * past would make the brain refuse the summary's whole support record (SOURCE_MOVED; review pass 1, cold read).
+ */
+export function readVersions(text, into = new Map()) {
+  let open = null, found = false;
+  const close = () => { if (open && !found) into.delete(open); open = null; };
+  for (const line of String(text).split("\n")) {
+    const id = ID_LINE_RE.exec(line);
+    if (id) { close(); open = id[1].toLowerCase(); found = false; continue; }
+    const edited = UPDATED_LINE_RE.exec(line);
+    if (edited) { close(); into.delete(edited[1].toLowerCase()); continue; }
+    if (HIT_HEAD_RE.test(line)) { close(); continue; }
+    const v = open && !found && VERSION_LINE_RE.exec(line);
+    if (v) { into.set(open, v[1].toLowerCase()); found = true; }
+  }
+  close();
+  return into;
 }
 
 // ── Episodes ─────────────────────────────────────────────────────────────────
@@ -591,6 +626,17 @@ export function scanSummary(s, text) {
 /** The ids sent as derived_from: what the session retrieved, then what it captured, capped. */
 export function provenanceOf(s) {
   return [...s.retrieved, ...s.captured].slice(0, LIMITS.derived);
+}
+
+/**
+ * The versions sent beside them as derived_from_versions (SMD-5645 PR 2): each id of `ids` whose version a read printed,
+ * by its id; undefined when none did (prepare() then sends the map empty). The brain records each at that version, and
+ * one the session captured itself and never read back, or read where no version was printed, at its version now.
+ */
+export function versionsOf(s, ids) {
+  const out = {};
+  for (const id of ids) if (s.versions?.has(id)) out[id] = s.versions.get(id);
+  return Object.keys(out).length ? out : undefined;
 }
 
 /**

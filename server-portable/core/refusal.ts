@@ -10,7 +10,7 @@ import type { ItemProblem } from "../open-items.ts";
 import type { StandingFlag } from "../standing.ts";
 import type { FindingInputError } from "../priority-kinds.ts";
 import type { FindingSelection, PartSelection, ProposalSelection } from "./list-cursor.ts";
-import type { TextClassWord, TextOutside, TextSource } from "../approvals.ts";
+import type { AgentDeciderRule, TextClassWord, TextOutside, TextSource } from "../approvals.ts";
 
 /**
  * Every refusal an operation returns. The SMD-1978 codes the session hook keys
@@ -68,9 +68,16 @@ export type Refusal =
   | { code: "SUPERSEDES_UNJUDGED"; retryable: true; cause: "check_failed"; detail: string; noPrivilege: boolean } // the target's capture record, or whether it stands, could not be read
   | { code: "SUPERSEDES_UNJUDGED"; retryable: true; cause: "registry_away" }  // a capture key's id is not to hand while the registry may answer — whatever the target (SMD-2473)
   | { code: "REFUSED_SUPERSEDES_UNKNOWN"; retryable: false }          // the supersedes names no thought
+  // The grounding rule (SMD-1733, migration 184): capture_thought's and update_thought's stance, cites and
+  // allow_ungrounded. `inferred`, cites and the override are a reader's alone: a refusal of a capture-only key's
+  // grounding would say whether a thought it named exists.
+  | { code: "UNGROUNDED"; retryable: false; sourcesMissing?: string[] } // stance inferred, and nothing it rests on: no cites, derived_from or support source (but contradicts) besides the write's own thought, and no allow_ungrounded; the support sources named that are no thought, to a reader
+  | { code: "REFUSED_CITES_SHAPE"; retryable: false; value: string }  // a `cites` entry is not a thought id
+  | { code: "CITES_MISSING"; retryable: false; named: { position: number; id: string }[] } // cites entries that name no thought (a reader's alone, so each named)
+  | { code: "REFUSED_GROUNDING_SCOPE"; retryable: false; argument: "stance" | "cites" | "allow_ungrounded" } // a capture-only key sent `inferred`, cites or the override
   | { code: "DERIVED_FROM_MISSING"; retryable: false; named: { position: number; id: string }[] } // derived_from entries that name no thought — empty for a key that cannot read (the existence-oracle rule)
   // update_thought and delete_thought: the store's refusals (018, 032, 042).
-  | { code: "REFUSED_NOTHING_TO_UPDATE"; retryable: false }           // none of content, metadata_patch, supersedes, support
+  | { code: "REFUSED_NOTHING_TO_UPDATE"; retryable: false }           // none of content, metadata_patch, supersedes, support, stance or cites (SMD-1733)
   | { code: "REFUSED_STALE_READ"; retryable: false; id: string; currentUpdatedAt?: string } // changed since the if_unchanged_since passed
   | { code: "REFUSED_DUPLICATE_CONTENT"; retryable: false }           // the text is another thought's
   | { code: "REFUSED_WOULD_CYCLE"; retryable: false; id: string }     // the supersedes pointer would close a loop
@@ -160,8 +167,9 @@ export type Refusal =
   | { code: "REFUSED_NO_ACTIVE_KEY"; retryable: false; key: string } // the key's agent holds no key that is not revoked, so its approval would not be live, or its provenance record would not count (176)
   | { code: "APPROVAL_NO_BOARD_COPY"; retryable: false; ticket: string; problem: "no_copy" | "media_type" | "not_json" | "shape" } // the brain holds no readable copy of the ticket's text: not copied yet, or never (no_copy: a board board-sync does not read), or a malformed copy
   | { code: "APPROVAL_TEXT_DIFFERS"; retryable: false; ticket: string; differs: ("title" | "description")[]; copy: { titleSha256: string; descriptionSha256: string; copiedAt: string; linearUpdatedAt: string | null } } // a pinned hash the brain's copy does not match
-  | { code: "REFUSED_APPROVAL_INPUT"; retryable: false; problem: "ticket" | "policy" | "reasons" | "pin" | "cursor" | "other"; message: string } // an argument 174 refused (SQLSTATE 22023); message: the database's words
+  | { code: "REFUSED_APPROVAL_INPUT"; retryable: false; problem: "ticket" | "policy" | "reasons" | "pin" | "cursor" | "include_text" | "other"; message: string } // an argument 174 refused (SQLSTATE 22023), or the core before it (cursor, include_text); message: the database's words, or the core's
   | { code: "REFUSED_UNTRUSTED_TEXT"; retryable: false; ticket: string; textClass: TextClassWord; why: string; outside: TextOutside[]; unchecked: TextSource[] } // 176 (SMD-5001): a decider not of operator kind approving text whose provenance is not trusted (outside, or unknown: no record counts)
+  | { code: "REFUSED_AGENT_DECIDER_RULE"; retryable: false; ticket: string; rules: AgentDeciderRule[]; recordIds: string[]; tickets: string[] } // 185 (SMD-5605): a decider not of operator kind approving text trusted by its sources that no operator-kind key recorded (no_operator_record), that its own agent recorded (decider_recorded_text; recordIds: its agent's records' ids, the open one and outside ones it closed itself, a name the MCP guard holds to a uuid), or that cites a ticket whose text breaks the rule (cited_ticket_breaks_rule; tickets: their keys); a vouched text breaks none
   // Ticket text provenance (176, SMD-5001 PR 2): the writers' refusals beside REFUSED_NO_ACTIVE_KEY above, and
   // REFUSED_PROVENANCE_INPUT, record_ticket_text's and the read's. WRITE_SCOPE_REQUIRED answers a key without write
   // scope, asked before the store.
@@ -325,6 +333,12 @@ const FACTS: Facts = {
   // The derived_from indices to drop — present only for a caller allowed to
   // know they exist (SMD-1978); what the session hook mends by.
   DERIVED_FROM_MISSING: (r) => (r.named.length ? { positions: r.named.map((n) => n.position) } : {}),
+  // The grounding rule (SMD-1733): the support sources that name no thought, the cites positions to drop, and which
+  // argument a capture-only key may not send.
+  UNGROUNDED: (r) => (r.sourcesMissing?.length ? { sourcesMissing: r.sourcesMissing } : {}),
+  REFUSED_CITES_SHAPE: none,
+  CITES_MISSING: (r) => ({ positions: r.named.map((n) => n.position) }),
+  REFUSED_GROUNDING_SCOPE: (r) => ({ argument: r.argument }),
   REFUSED_NOTHING_TO_UPDATE: none,
   REFUSED_STALE_READ: (r) => (r.currentUpdatedAt ? { currentUpdatedAt: r.currentUpdatedAt } : {}),
   REFUSED_DUPLICATE_CONTENT: none,
@@ -398,6 +412,7 @@ const FACTS: Facts = {
   PROVENANCE_NO_BOARD_COPY: (r) => ({ ticket: r.ticket, problem: r.problem }),
   REFUSED_PROVENANCE_INPUT: (r) => ({ problem: r.problem }),
   REFUSED_UNTRUSTED_TEXT: (r) => ({ ticket: r.ticket, textClass: r.textClass, why: r.why, outside: r.outside, unchecked: r.unchecked }),
+  REFUSED_AGENT_DECIDER_RULE: (r) => ({ ticket: r.ticket, rules: r.rules, recordIds: r.recordIds, tickets: r.tickets }),
   CLAIMS_UNREADABLE: none,
   ORDER_UNAVAILABLE: none,
   // The weights it names, from the known names alone: the database's words ride the text.

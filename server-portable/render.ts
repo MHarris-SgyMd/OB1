@@ -35,6 +35,8 @@ import { INGESTED_NOTICE, ingestedNotice, SAID_BY, TRUST } from "./core/filter.t
 import { parseEntitiesCursor, parseEntityCursor, parseListCursor, parsePartsCursor, parseProposalCursor, parseRelationsCursor, parseThoughtEntitiesCursor, parseThreadCursor } from "./core/list-cursor.ts";
 import type { EntityCountsResult, EntityListResult, EntityPathResult, EntityResult, ThoughtEntitiesResult } from "./core/graph.ts";
 import type { EntityNeighbour, EntityPathLink } from "./store.ts";
+import type { ThoughtWindow } from "./store.ts";
+import type { ValidAtRead } from "./core/windows.ts";
 import { judgeKeyText, PASS_KEY_CHARS } from "./pass-key.ts";
 import { adviceFor, type EmbeddingProviderError } from "./core/provider-refusal.ts";
 import { EVIDENCE_LIMITS, failure, META_BYTES_MAX, META_DEPTH_MAX, META_KEYS_MAX, META_SCALAR_KEYS, META_VALUE_MAX, TICKET_META_KEYS_TEXT, ok, refusalValue, type HeldClaim, type Outcome, type Refusal, type RefusalCode } from "./core/refusal.ts";
@@ -77,7 +79,7 @@ import { PARTS_ON_FETCH } from "./parts-on.ts";
 import type { ChangesResult, ClaimedOn, FetchedThought, PriorityOn, KeywordResult, ListThoughtsResult, PartsResult, PriorityRanking, ProposalsResult, QueryVectorFailed, SearchHit, SearchResult, SearchThoughtsResult, WorkerStatusResult } from "./core/reads.ts";
 import type { PlanContextResult, PlanGap } from "./core/plan.ts";
 import { marksOn, showsFailure, type Markable, type MarkItem, type Marks } from "./core/marks.ts";
-import type { Captured, Deleted, EvidenceAppended, EvidenceCode, ForgetCode, Forgotten, HeadWindow, KeptKey, PartReview, PartReviewCode, ProposalReview, ProposalReviewCode, StampReset, StampResetCode, Updated } from "./core/writes.ts";
+import type { Captured, Deleted, EvidenceAppended, EvidenceCode, ForgetCode, Forgotten, GroundingReport, HeadWindow, KeptKey, PartReview, PartReviewCode, ProposalReview, ProposalReviewCode, StampReset, StampResetCode, Updated } from "./core/writes.ts";
 import type { Reviewer } from "./proposal-review.ts";
 import { holderOf, PART_GROUP_WORDS, PART_STATUSES, PARTS_LISTING_MISSING, partGroupOf, sideQuote, type PartGroup, type PartQuote, type PartSide, type PartStatus, type SettledPart } from "./part-listing.ts";
 import { PART_REVIEW_MISSING } from "./part-review.ts";
@@ -197,6 +199,17 @@ function guard(v: unknown, key = ""): unknown {
   // Held here, whatever a picker hands over, to what the text's `note:` line prints: one line, no control character,
   // cut at the listing's bound (snipText).
   if (typeof v === "string" && key === "reviewNote") return snipText(v, PROPOSAL_TEXT_MAX);
+  // A read's valid instant (SMD-2011 PR 2b): `validAt.at` a time; its counts are numbers, which pass as they are.
+  if (key === "validAt" && v !== null && typeof v === "object" && !Array.isArray(v)) {
+    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, typeof x === "string" && k === "at" ? (TIME.test(x) ? x : null) : guard(x, k)]));
+  }
+  // A result's valid window (SMD-2011 PR 2a): `from` and `until` times, `closedBy` a thought's uuid. Only under
+  // `window`, and only those three: entity_path's `from` keeps its own rule, and search_thoughts' own `window`
+  // (prefer_current's, 059) its keys' rules.
+  if (key === "window" && v !== null && typeof v === "object" && !Array.isArray(v)) {
+    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, typeof x === "string" && (k === "from" || k === "until") ? (TIME.test(x) ? x : null)
+      : typeof x === "string" && k === "closedBy" ? (UUID.test(x) ? x : null) : guard(x, k)]));
+  }
   if (typeof v === "string") return (TIME_KEY.test(key) ? TIME : ID_KEY.test(key) ? UUID : TOKEN).test(v) ? v : null;
   if (Array.isArray(v)) return v.map((x) => guard(x, key));
   if (v !== null && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, guard(x, k)]));
@@ -499,6 +512,55 @@ export function versionLine(h: { version?: unknown }): string | null {
   return `Version: fingerprint ${r.fingerprint}, seq ${r.seq === null ? "null (no event in its log)" : r.seq}`;
 }
 
+/**
+ * A result's valid window as the reply reads it (SMD-2011 PR 2a): undefined where the value carries none (plan_context's
+ * hits, a REST core older than this MCP server), null where it was not read or is of no window's shape: `from` and
+ * `until` each a time or null, `closedBy` a uuid or null, and no `closedBy` beside an open window. One reading for the
+ * line and the field.
+ */
+function windowRead(h: { window?: unknown }): ThoughtWindow | null | undefined {
+  if (h.window === undefined) return undefined;
+  const w = h.window as { from?: unknown; until?: unknown; closedBy?: unknown } | null;
+  if (w === null || typeof w !== "object") return null;
+  const time = (x: unknown) => x === null || (typeof x === "string" && TIME.test(x));
+  if (!time(w.from) || !time(w.until) || !(w.closedBy === null || (typeof w.closedBy === "string" && UUID.test(w.closedBy)))) return null;
+  if (w.until === null && w.closedBy !== null) return null;
+  return { from: w.from as string | null, until: w.until as string | null, closedBy: w.closedBy as string | null };
+}
+/** A result's `window` field: only where the value carries one, so plan_context's hits stay as they are. */
+const windowField = (h: { window?: unknown }): { window?: ThoughtWindow | null } => {
+  const r = windowRead(h);
+  return r === undefined ? {} : { window: r };
+};
+/**
+ * A result's `⚠ Expired` line, beside the Superseded line (SMD-2011, decided 2026-12-22): when its valid window closed
+ * and the thought that closed it, the earliest-starting thought naming it, where `Superseded by` names the newest. None
+ * for an open window, or where the value carries none or it was not read (the reply's note says so once).
+ * Review pass 1: an end still ahead of the clock (a superseder whose stated start is to come) is `⚠ Valid until`, not
+ * expired; and a closed window no thought names any more says so without promising a reopening, which comes at the
+ * next window pass only where a pointer was cleared (an end written by hand is never queued).
+ */
+export function expiredLine(h: { window?: unknown }, now: number = Date.now()): string | null {
+  const r = windowRead(h);
+  if (!r || r.until === null) return null;
+  const word = windowEnded(r.until, now) ? "⚠ Expired" : "⚠ Valid until";
+  return r.closedBy ? `${word} ${r.until} — closed by ${r.closedBy}` : `${word} ${r.until} — no thought names it now (where its pointer was cleared, sleep's next window pass reopens it)`;
+}
+/**
+ * Whether a window's end has come: a time at or before now; `infinity`, never; `-infinity`, always. A time the guard
+ * admits that JavaScript cannot read (a five-digit year unsigned, an hours-only offset) is not ended (review pass 2:
+ * it read as ended, so a far end printed Expired).
+ */
+const windowEnded = (until: string, now: number): boolean => {
+  if (until === "-infinity") return true;
+  const at = Date.parse(until);
+  return until !== "infinity" && !Number.isNaN(at) && at <= now;
+};
+/** The reply's note where a result's window was not read: its closed window, if any, is not labelled. */
+const WINDOWS_UNREAD = "⚠ Valid windows not read for some results: a thought whose window closed carries no `⚠ Expired` line there.";
+const WINDOWS_UNREAD_TITLE = "[window not read] ";
+const windowsUnreadNote = (rows: readonly { window?: unknown }[]): string => (rows.some((t) => windowRead(t) === null) ? `\n${WINDOWS_UNREAD}` : "");
+
 const REASON_AXES = new Set(["thought", "validity", "review", "freshness"]);
 /**
  * A reason of the rule's as a reply reads it (eligible.ts's IneligibleReason): an axis it knows, and a state that is a
@@ -520,13 +582,15 @@ function leftOutRead(v: { leftOut?: unknown }): LeftOut | null | undefined {
   return { read: l.read, kept: l.kept, total: l.total, reasons: (l.reasons as ReasonCount[]).map((r) => ({ axis: r.axis, state: r.state, count: r.count }) as ReasonCount) };
 }
 /**
- * The priority note's word on the mode (review pass 3): the ranking read the whole window's priorities, and the mode
- * left the unfit out of its order or its floor. Nothing without the mode, where its value is of no shape, or where it
- * left none out.
+ * The priority note's word on the modes (review pass 3; SMD-2011 PR 2b): the ranking read the whole window's
+ * priorities, and valid_now left what did not hold, and the eligible mode the unfit, out of its order or its floor.
+ * Nothing for a mode that is off, whose value is of no shape, or that left none out.
  */
-const modeBeforeRanking = (v: { leftOut?: unknown }): string => {
-  const r = leftOutRead(v);
-  return r && r.total > 0 ? ` The eligible mode left the ${r.total} not fit to act on out of its order.` : "";
+const modeBeforeRanking = (v: { leftOut?: unknown; validAt?: unknown }): string => {
+  const r = leftOutRead(v), w = validAtRead(v);
+  // Review pass 1: valid_now leaves out of the order what did not hold, before the eligible rule.
+  const valid = w && (w.hidden ?? 0) > 0 ? ` valid_now left the ${w.hidden} that did not hold at ${w.at} out of its order.` : "";
+  return `${valid}${r && r.total > 0 ? ` The eligible mode left the ${r.total} not fit to act on out of its order.` : ""}`;
 };
 /** A page's `leftOut` field: only under the mode, so a default read's value is as it was. */
 const leftOutField = (v: { leftOut?: unknown }): { leftOut?: LeftOut | null } => {
@@ -550,6 +614,71 @@ export function leftOutNote(v: { leftOut?: unknown }): string | null {
   return `Eligible mode: only thoughts fit to act on; ${r.total} of the ${r.read} read left out (${r.reasons.map((x) => `${reasonWords(x)} ${x.count}`).join(", ")}${counted > r.total ? "; a thought with two reasons counted under each" : ""}); a higher limit does not bring those back.`;
 }
 
+/**
+ * A page's `validAt` as the reply reads it (SMD-2011 PR 2b): undefined with neither valid_now nor valid_at (or from a
+ * REST core before them), null where it is of no such shape: a time, a count read, exactly one of `hidden` (under
+ * valid_now) and `notValidAt` (valid_at alone), neither above `read`, and any `window` a count not below it. One
+ * reading for the note, the field and an empty page's reply.
+ */
+function validAtRead(v: { validAt?: unknown }): ValidAtRead | null | undefined {
+  if (v.validAt === undefined) return undefined;
+  const a = v.validAt as { at?: unknown; read?: unknown; hidden?: unknown; notValidAt?: unknown; window?: unknown } | null;
+  if (a === null || typeof a !== "object" || typeof a.at !== "string" || !TIME.test(a.at) || !isCount(a.read)) return null;
+  const hidden = a.hidden, marked = a.notValidAt;
+  if ((hidden === undefined) === (marked === undefined)) return null;
+  const n = hidden ?? marked;
+  if (!isCount(n) || n > a.read) return null;
+  if (a.window !== undefined && (!isCount(a.window) || a.window < a.read)) return null;
+  return { at: a.at, read: a.read, ...(hidden !== undefined ? { hidden: n } : { notValidAt: n }), ...(a.window !== undefined ? { window: a.window } : {}) };
+}
+/** A page's `validAt` field: only under valid_now or valid_at, so a default read's value is as it was. */
+const validAtField = (v: { validAt?: unknown }): { validAt?: ValidAtRead | null } => {
+  const r = validAtRead(v);
+  return r === undefined ? {} : { validAt: r };
+};
+/**
+ * The valid instant's line (SMD-2011 PR 2b): under valid_now what it left out of what it read; valid_at alone how many
+ * of those shown it marked; a read of nothing said so, and a value of no shape said as not read; none with neither.
+ */
+export function validAtNote(v: { validAt?: unknown; leftOut?: unknown }, search = false, shown: number | null = null): string | null {
+  const r = validAtRead(v);
+  if (r === undefined) return null;
+  if (r === null) return "Valid time: what it judged could not be read.";
+  // Review pass 1: valid_at alone marks the page returned, which another filter (eligible) may have emptied: "nothing
+  // was read" then stood beside that filter's count of what it read.
+  if (r.read === 0) return r.hidden !== undefined ? `Valid at ${r.at}: nothing was read.` : `Valid at ${r.at}: no result to mark.`;
+  if (r.hidden === undefined) return r.notValidAt === 0 ? `Valid at ${r.at}: by their valid windows, every one of the ${r.read} shown held then.` : `Valid at ${r.at}: by their valid windows, ${r.notValidAt} of the ${r.read} shown did not hold then, each marked \`⚠ Not valid at\`.`;
+  // Review pass 1: by the window, not "held" as a fact (the window lags its pointer until sleep's pass); and a search
+  // says the window it read, so a page valid_now thinned or emptied is not taken for all there is. Review pass 2: only
+  // where the window filled (read its size, under 100): where the matches ran out first, no limit reads more.
+  const wider = search && r.window !== undefined && r.read >= r.window && r.window < 100 ? ` The search read its top ${r.read} matches, the window for this limit; a higher limit reads more, up to 100.` : "";
+  // Review pass 2: what held beyond the page the limit cut is said, so a short page is not taken for all that held.
+  const held = r.read - r.hidden;
+  const cut = search && shown !== null && v.leftOut === undefined && shown < held ? ` ${held} held; the first ${shown} are shown (limit).` : "";
+  return r.hidden === 0 ? `Valid at ${r.at}: by their valid windows, every one of the ${r.read} read held then.${cut}` : `Valid at ${r.at}: by their valid windows, ${r.hidden} of the ${r.read} read did not hold then (not begun, or ended) and ${r.hidden === 1 ? "is" : "are"} left out.${cut}${wider}`;
+}
+/**
+ * A result's lines under valid_now or valid_at (SMD-2011 PR 2b). valid_at alone: a result that did not hold is marked,
+ * saying which side of its window the instant fell on (review pass 2: an agent had to work it out from the value),
+ * and one that held says so, since its `⚠ Superseded` and `⚠ Expired` lines say what holds now (review pass 2: an agent
+ * that read the ⚠ lines dropped the right answer). Either flag: a result whose pointer says superseded while its window
+ * is still open is the lag, said (review pass 2: valid_now kept the old fact beside the new one with no word of why).
+ */
+export function validLines(t: { notValidAt?: unknown; supersededBy?: unknown; window?: unknown }, r: ValidAtRead | null | undefined): string[] {
+  if (!r) return [];
+  const out: string[] = [];
+  const w = windowRead(t);
+  if (t.notValidAt === true) {
+    const at = Date.parse(r.at);
+    const side = w && w.from !== null && Date.parse(w.from) > at ? `its valid window had not begun (it holds from ${w.from})` : w && w.until !== null ? `its valid window had ended (at ${w.until})` : "its valid window had not begun or had ended then";
+    out.push(`⚠ Not valid at ${r.at}: ${side}`);
+  } else if (t.notValidAt === false) out.push(`✓ Held at ${r.at} by its valid window (the ⚠ lines say what holds now)`);
+  if (typeof t.supersededBy === "string" && w && w.until === null) out.push("⚠ Its pointer says superseded, but its valid window is not closed yet: sleep's window pass has not run since, so it counts as holding");
+  return out;
+}
+/** A result's `notValidAt` field: only where the value carries a boolean one. */
+const notValidField = (t: { notValidAt?: unknown }): { notValidAt?: boolean } => (typeof t.notValidAt === "boolean" ? { notValidAt: t.notValidAt } : {});
+
 /** search_thoughts: per hit its id, date, scores, the newer thought that supersedes it, why it was demoted, its trust, its moved tickets, its claims and its version; the window prefer_current read. */
 const safeSearch = (f: MarkFacts): Safe<SearchThoughtsResult> => (v) => ({
   preferCurrent: v.preferCurrent,
@@ -562,7 +691,10 @@ const safeSearch = (f: MarkFacts): Safe<SearchThoughtsResult> => (v) => ({
   // refuses the inputs this one always sends, as it does prefer_current's, so it never answers without the field.)
   priority: v.priority ?? null,
   // SMD-3900 PR 2: each hit's version, which plan_context's hits (safeHit's other reader) do not carry.
-  hits: v.hits.map((h) => ({ ...safeHit(h), ...versionField(h) })),
+  // SMD-2011 PR 2a: and its valid window, which plan_context's hits do not carry either.
+  hits: v.hits.map((h) => ({ ...safeHit(h), ...versionField(h), ...windowField(h), ...notValidField(h) })),
+  // SMD-2011 PR 2b: the valid instant, under valid_now or valid_at.
+  ...validAtField(v),
   ...unreviewedReadField(f),
   // SMD-3900 PR 3: what the eligible mode left out, only under the mode.
   ...leftOutField(v),
@@ -581,16 +713,17 @@ function safeHit(h: SearchHit) {
 /** search_thoughts_keyword: the page's place in the whole match set, and per hit its id, date, occurrence count, trust and claims. */
 const safeKeyword = (f: MarkFacts): Safe<KeywordResult> => (v) => ({
   offset: v.offset, total: v.total,
-  hits: v.hits.map((h) => ({ id: h.id, created_at: h.created_at, occurrences: h.occurrences, trust: trustOf(h.metadata), ...claimedFields(h), ...relationsFields(h), ...priorityFields(h), ...settledFields(h) })),
+  hits: v.hits.map((h) => ({ id: h.id, created_at: h.created_at, occurrences: h.occurrences, trust: trustOf(h.metadata), ...windowField(h), ...claimedFields(h), ...relationsFields(h), ...priorityFields(h), ...settledFields(h) })),
   ...unreviewedReadField(f),
 });
 /** list_thoughts: per thought its id, date, the newer thought that supersedes it, its trust, its claims and its version; the page's sort and the next page's cursor (SMD-2995). */
 const safeList = (f: MarkFacts): Safe<ListThoughtsResult> => (v) => ({
-  thoughts: v.thoughts.map((t) => ({ id: t.id, created_at: t.created_at, supersededBy: t.supersededBy, trust: trustOf(t.metadata), ...versionField(t), ...claimedFields(t), ...relationsFields(t), ...priorityFields(t), ...settledFields(t) })),
+  thoughts: v.thoughts.map((t) => ({ id: t.id, created_at: t.created_at, supersededBy: t.supersededBy, trust: trustOf(t.metadata), ...versionField(t), ...windowField(t), ...notValidField(t), ...claimedFields(t), ...relationsFields(t), ...priorityFields(t), ...settledFields(t) })),
   sort: v.sort,
   cursor: v.cursor,
   ...unreviewedReadField(f),
   ...leftOutField(v),
+  ...validAtField(v),
 });
 /**
  * list_supersession_proposals: per proposal its ids, verdict, numbers, dates and the pass that judged it — the sides and the
@@ -1256,7 +1389,7 @@ export const renderFetch = (o: Outcome<FetchedThought>): Reply =>
  * search_thoughts' hit blocks, one a hit: its header, labels, who wrote it, its metadata one value a line, and its text
  * fenced. Shared with plan_context's knowledge section (SMD-2684), so a hit reads the same in both.
  */
-function hitBlocks(data: readonly (SearchHit & { version?: unknown })[], literal: string | null): string[] {
+function hitBlocks(data: readonly (SearchHit & { version?: unknown; window?: unknown; notValidAt?: unknown })[], literal: string | null, validAt?: ValidAtRead | null): string[] {
   const onPage = new Map(data.map((t, i) => [t.id, `Result ${i + 1}`]));
   return data.map(
     (t, i) => {
@@ -1280,6 +1413,11 @@ function hitBlocks(data: readonly (SearchHit & { version?: unknown })[], literal
       // 025: mark a hit a newer thought replaces, and name the replacement,
       // so the reader is not left ranking a superseded version as current.
       if (t.supersededBy) parts.push(`⚠ Superseded by a newer thought — ID ${t.supersededBy}`);
+      // SMD-2011 PR 2a: when its valid window closed, and by which thought; a label, so the rank above is unchanged.
+      const expired = expiredLine(t);
+      if (expired) parts.push(expired);
+      // SMD-2011 PR 2b: under valid_now or valid_at, what its window says at the instant.
+      parts.push(...validLines(t, validAt));
       // 059: a row prefer_current demoted says by what and why.
       const demotion = demotedLine(t);
       if (demotion) parts.push(demotion);
@@ -1357,13 +1495,16 @@ export function renderSearchThoughts(o: Outcome<SearchThoughtsResult>, askedPref
       // SMD-3668: a floor that kept none of the window's matches.
       const prio = priorityNote(v.priority);
       if (prio && v.priority!.read > 0) why.push(`${prio}${modeBeforeRanking(v)}`);
+      // SMD-2011 PR 2b: under valid_now, what it read and left out; before eligible's line, the order they run in.
+      const valid = validAtNote(v, true, 0);
+      if (valid) why.push(valid);
       // SMD-3900 PR 3: under the eligible mode, what it read and left out.
       const left = leftOutNote(v);
       if (left) why.push(left);
       return `No thoughts found matching "${query}".${why.length ? ` ${why.join(" ")}` : ""}`;
     }
 
-    const results = hitBlocks(data, literal);
+    const results = hitBlocks(data, literal, validAtRead(v));
 
     // What the query was taken to mean, from the first row (every row
     // carries the same three): which literals were searched for exactly —
@@ -1398,8 +1539,12 @@ export function renderSearchThoughts(o: Outcome<SearchThoughtsResult>, askedPref
     if (data.some((t) => t.priority === null)) notes.push(PRIORITY_UNREAD);
     notes.push(...unreviewedNotes(marks));
     if (data.some((t) => t.relations === null)) notes.push(RELATIONS_UNREAD);
+    if (data.some((t) => windowRead(t) === null)) notes.push(WINDOWS_UNREAD);
     notes.push(...settledNotes(data));
     if (anyStale(data)) notes.push(STALE_KEY);
+    // SMD-2011 PR 2b: the valid instant's line, before eligible's: the order they run in.
+    const valid = validAtNote(v, true, data.length);
+    if (valid) notes.push(valid);
     // SMD-3900 PR 3: under the eligible mode, what it read and left out.
     const left = leftOutNote(v);
     if (left) notes.push(left);
@@ -1463,6 +1608,9 @@ export function renderSearchThoughtsKeyword(o: Outcome<KeywordResult>): Reply {
       if (by) parts.push(by);
       const notice = ingestedNotice(m);
       if (notice) parts.push(notice);
+      // SMD-2011 PR 2a: when its valid window closed, the line search_thoughts prints.
+      const expired = expiredLine(t);
+      if (expired) parts.push(expired);
       // SMD-4446 PR 3c-2: the accepted parts that stand on it, the line search_thoughts prints.
       const settled = settledWords(t, onPage);
       if (settled) parts.push(`⚠ Settled in part: ${settled}`);
@@ -1489,7 +1637,7 @@ export function renderSearchThoughtsKeyword(o: Outcome<KeywordResult>): Reply {
         ? ` Call again with offset=${offset + data.length} for the next page.`
         : "";
 
-    return `Showing ${shown} thought(s) containing "${query}".${more}${data.some((t) => t.claimed === null) ? `\n${CLAIMS_UNREAD}` : ""}${data.some((t) => t.priority === null) ? `\n${PRIORITY_UNREAD}` : ""}${unreviewedNotes(marks).map((n) => `\n${n}`).join("")}${data.some((t) => t.relations === null) ? `\n${RELATIONS_UNREAD}` : ""}${settledNotes(data).map((n) => `\n${n}`).join("")}${anyStale(data) ? `\n${STALE_KEY}` : ""}${data.some((t) => (t.claimed?.length ?? 0) > 0) ? `\n${CLAIMED_KEY}` : ""}\n\n${results.join("\n\n")}`;
+    return `Showing ${shown} thought(s) containing "${query}".${more}${data.some((t) => t.claimed === null) ? `\n${CLAIMS_UNREAD}` : ""}${data.some((t) => t.priority === null) ? `\n${PRIORITY_UNREAD}` : ""}${unreviewedNotes(marks).map((n) => `\n${n}`).join("")}${data.some((t) => t.relations === null) ? `\n${RELATIONS_UNREAD}` : ""}${windowsUnreadNote(data)}${settledNotes(data).map((n) => `\n${n}`).join("")}${anyStale(data) ? `\n${STALE_KEY}` : ""}${data.some((t) => (t.claimed?.length ?? 0) > 0) ? `\n${CLAIMED_KEY}` : ""}\n\n${results.join("\n\n")}`;
   }, (r) => searchRefusal(r), safeKeyword(marks));
 }
 
@@ -1499,9 +1647,16 @@ export function renderListThoughts(o: Outcome<ListThoughtsResult>): Reply {
     const { thoughts: data, sort, cursor } = v;
     // SMD-3900 PR 3: under the eligible mode, what this page left out; a page it emptied still gives its cursor.
     const left = leftOutNote(v);
+    // SMD-2011 PR 2b: the valid instant's line, beside the eligible mode's.
+    const valid = validAtNote(v);
+    const validRead = validAtRead(v);
     const walkOn = cursor ? `\n\nMore follow. Cursor: ${cursor} — pass it as \`after\`${sort === "oldest" ? " with `sort: oldest` and" : " with"} the same filters for the next page.` : "";
     // Review pass 2: a page that read nothing is no page the mode emptied, so it says what the default read says.
-    if (!data.length) return left && leftOutRead(v)?.read !== 0 ? `No thoughts fit to act on in this page.\n${left}${walkOn}` : `No thoughts found.${walkOn}`;
+    if (!data.length) {
+      if (left && leftOutRead(v)?.read !== 0) return `No thoughts fit to act on in this page.\n${valid ? `${valid}\n` : ""}${left}${walkOn}`;
+      if (valid && validRead && validRead.read !== 0) return `No thoughts in this page held at ${validRead.at}.\n${valid}${walkOn}`;
+      return `No thoughts found.${walkOn}`;
+    }
     const onPage = new Map(data.map((t, i) => [t.id, `item ${i + 1}`]));
     const results = data.map(
       (t, i) => {
@@ -1519,7 +1674,11 @@ export function renderListThoughts(o: Outcome<ListThoughtsResult>): Reply {
         const related = relationsWords(t.relations, t.relationsMore ?? 0, t.id, onPage);
         // SMD-4446 PR 3c-2: the accepted parts that stand on it, after the superseded mark.
         const settled = settledWords(t, onPage);
-        const mark = `${t.supersededBy ? `\n   ⚠ Superseded by a newer thought — ID ${t.supersededBy}` : ""}${settled ? `\n   ⚠ Settled in part: ${settled}` : ""}${held ? `\n   ⚠ Claimed: ${held}` : ""}${prio ? `\n   Priority: ${prio}` : ""}${related ? `\n   ↔ Relations: ${related}` : ""}`;
+        // SMD-2011 PR 2a: when its valid window closed, after the Superseded line, as search_thoughts prints it.
+        const expired = expiredLine(t);
+        // SMD-2011 PR 2b: under valid_now or valid_at, what its window says at the instant.
+        const valids = validLines(t, validRead).map((l) => `\n   ${l}`).join("");
+        const mark = `${t.supersededBy ? `\n   ⚠ Superseded by a newer thought — ID ${t.supersededBy}` : ""}${expired ? `\n   ${expired}` : ""}${valids}${settled ? `\n   ⚠ Settled in part: ${settled}` : ""}${held ? `\n   ⚠ Claimed: ${held}` : ""}${prio ? `\n   Priority: ${prio}` : ""}${related ? `\n   ↔ Relations: ${related}` : ""}`;
         // SMD-1726: who wrote it, AFTER the id line, indented as the block
         // is — the content-then-ID adjacency stays, which this repo's own
         // e2e suite ([8]) matched on and a client may too.
@@ -1545,7 +1704,7 @@ export function renderListThoughts(o: Outcome<ListThoughtsResult>): Reply {
     const more = walkOn;
     // Newest first keeps main's header, which the old SvelteKit dashboard's parser read until SMD-3310 retired it;
     // oldest first says its order, since a page deep in the walk is not the oldest (review pass 3).
-    return `${data.length} ${sort === "oldest" ? "thought(s), oldest first" : "recent thought(s)"}:${left ? `\n${left}` : ""}${data.some((t) => t.claimed === null) ? `\n${CLAIMS_UNREAD}` : ""}${data.some((t) => t.priority === null) ? `\n${PRIORITY_UNREAD}` : ""}${unreviewedNotes(marks).map((n) => `\n${n}`).join("")}${data.some((t) => t.relations === null) ? `\n${RELATIONS_UNREAD}` : ""}${settledNotes(data).map((n) => `\n${n}`).join("")}${anyStale(data) ? `\n${STALE_KEY}` : ""}${data.some((t) => (t.claimed?.length ?? 0) > 0) ? `\n${CLAIMED_KEY}` : ""}\n\n${results.join("\n\n")}${more}`;
+    return `${data.length} ${sort === "oldest" ? "thought(s), oldest first" : "recent thought(s)"}:${valid ? `\n${valid}` : ""}${left ? `\n${left}` : ""}${data.some((t) => t.claimed === null) ? `\n${CLAIMS_UNREAD}` : ""}${data.some((t) => t.priority === null) ? `\n${PRIORITY_UNREAD}` : ""}${unreviewedNotes(marks).map((n) => `\n${n}`).join("")}${data.some((t) => t.relations === null) ? `\n${RELATIONS_UNREAD}` : ""}${windowsUnreadNote(data)}${settledNotes(data).map((n) => `\n${n}`).join("")}${anyStale(data) ? `\n${STALE_KEY}` : ""}${data.some((t) => (t.claimed?.length ?? 0) > 0) ? `\n${CLAIMED_KEY}` : ""}\n\n${results.join("\n\n")}${more}`;
   }, (r) => r.code === "REFUSED_CURSOR"
     ? r.reason === "sort"
       ? `Refused: that cursor was made with \`sort: ${r.sort}\` — pass the same sort with it, or leave out \`after\` to start the list again.`
@@ -2549,8 +2708,34 @@ function inputRefusal(r: Extract<Refusal, { code: "REFUSED_INPUT" }>): string {
   return `Refused: ${r.issues.map((i) => `${i.path || "input"}: ${i.message}`).join("; ")}. Nothing was written.`;
 }
 
+/** The grounding rule's refusals (SMD-1733), alike for a capture and an edit: nothing was written either way. */
+function groundingRefusal(r: Refusal, what: "capture" | "edit"): string | null {
+  const nothing = what === "capture" ? "Nothing was written." : "Nothing was written; the thought keeps its text.";
+  switch (r.code) {
+    case "UNGROUNDED":
+      if (r.sourcesMissing?.length) return `Refused (UNGROUNDED): the ${what} declares its content \`inferred\`, and the support record's source${r.sourcesMissing.length > 1 ? "s" : ""} ${r.sourcesMissing.join(", ")} name${r.sourcesMissing.length > 1 ? "" : "s"} no thought, so it names nothing it was inferred from. ${nothing} Name sources that exist.`;
+      return `Refused (UNGROUNDED): the ${what} declares its content \`inferred\` and names nothing it was inferred from (a thought's own id, and a contradicting source, ground nothing). ${nothing} Name the thoughts you inferred it from in \`cites\`${what === "capture" ? " (or \`derived_from\`, or a support record)" : " (or a support record)"}, declare it \`stated\` if it is a fact said rather than a conclusion, or pass \`allow_ungrounded: true\` where the evidence is outside the brain.`;
+    case "REFUSED_CITES_SHAPE": return `Refused: every \`cites\` entry must be a thought id (the ID: line of a search result) or the client_key a thought keeps, not "${r.value.slice(0, 40)}". ${nothing}`;
+    case "CITES_MISSING": return r.named.length
+      ? `Refused: ${r.named.map((n) => `cites[${n.position}] (${n.id})`).join(", ")} name${r.named.length > 1 ? "" : "s"} no thought. ${nothing} Each entry must be an existing thought id (the ID: line of a search result).`
+      // The race (core/writes.ts groundingRaised): a thought the write rests on was deleted while it was written.
+      : `Refused: a thought this ${what} rests on was deleted while it was written. ${nothing} Read its sources again and send it once more.`;
+    // Each argument's own way out (review pass 4: "declare stated or retrieved" did not lift a refusal of cites, and
+    // nudged a conclusion to be relabelled stated).
+    case "REFUSED_GROUNDING_SCOPE":
+      return r.argument === "stance"
+        ? `Refused: \`stance: inferred\` needs a key that can read — a capture-only key's answer would say whether the thoughts it rests on exist. ${nothing} If it is your own conclusion, leave \`stance\` out; declare \`stated\` or \`retrieved\` only where it is one.`
+        : r.argument === "cites"
+          ? `Refused: \`cites\` needs a key that can read — a capture-only key's answer would say whether a thought it names exists. ${nothing} Leave \`cites\` out.`
+          : `Refused: \`allow_ungrounded\` needs a key that can read, as \`inferred\` does, which it lets through. ${nothing} Leave \`allow_ungrounded\` out.`;
+    default: return null;
+  }
+}
+
 /** capture_thought's refusals, in the words the session hook has always read (SMD-1978). */
 function captureRefusal(r: Refusal): string {
+  const grounding = groundingRefusal(r, "capture");
+  if (grounding !== null) return grounding;
   switch (r.code) {
     case "REFUSED_SUPERSEDES_SHAPE": return supersedesShape(r.value, r.orNull);
     case "REFUSED_DERIVED_FROM_SHAPE": return `Refused: every \`derived_from\` entry must be a thought id (the ID: line of a search result), not "${r.value.slice(0, 40)}".`;
@@ -2704,6 +2889,20 @@ function supportLine(s: SupportWrite | null | undefined, after: "capture" | "edi
   return `${what}; it reads ${s.state}.${fallen}${moved}`;
 }
 
+/**
+ * What a write declared about its grounding (SMD-1733), in words: the stance, how many thoughts it cites, and,
+ * loudly, an inferred write the override let through with none. Cites sent with no stance: the count alone.
+ */
+function groundingClause(g: GroundingReport): string {
+  // "declared", not "recorded" (review pass 3): a capture-only key's re-capture of a text already held writes no event
+  // (080's keep), and its reply must read as a fresh capture's.
+  // "citing", not "resting on" (review pass 4): the cites are recorded on the write's audit event alone, which
+  // thought_impact and the delete guard do not follow; a support record is what they follow.
+  if (g.ungrounded) return "declared inferred, citing no thought in the brain — let through by allow_ungrounded, and recorded so";
+  const rests = `citing ${g.restsOn} thought${g.restsOn === 1 ? "" : "s"}`;
+  return g.stance === null ? `declared ${rests}` : `declared ${g.stance}${g.restsOn ? `, ${rests}` : ""}`;
+}
+
 /** capture_thought's value: the id, what the text was (a reader's only), and whether the vector's call was made. */
 const safeCapture: Safe<Captured> = (v) => ({
   id: v.id, ...(v.existed === undefined ? {} : { existed: v.existed }),
@@ -2718,6 +2917,8 @@ const safeCapture: Safe<Captured> = (v) => ({
   ...(v.keyed ? { keyed: v.keyed, ...(v.heldKey ? { heldKey: v.heldKey } : {}) } : {}),
   // The support record's write (SMD-3896 PR 2): a reader's alone, as only a reader may send one.
   support: safeSupport(v.support),
+  // The grounding (SMD-1733): the stance declared, how many thoughts it cites, and whether the override let it through.
+  ...(v.grounding ? { grounding: v.grounding } : {}),
 });
 
 export function renderCapture(o: Outcome<Captured>): Reply {
@@ -2875,6 +3076,8 @@ export function renderCapture(o: Outcome<Captured>): Reply {
         (reader ? `Check the chat endpoint (${chat.base}), its credential, and the server logs.` : `The operator can check the chat endpoint, its credential, and the server logs.`);
     }
     const supported = supportLine(v.support, "capture");
+    // The grounding (SMD-1733), its own line: the override's is loud on purpose.
+    if (v.grounding) confirmation += `\n${v.grounding.ungrounded ? "Note: " : ""}${groundingClause(v.grounding).replace(/^d/, "D")}.`;
     return supported ? `${confirmation}\n\n${supported}` : confirmation;
   }, captureRefusal, safeCapture);
 }
@@ -2885,9 +3088,11 @@ export function renderCapture(o: Outcome<Captured>): Reply {
  * refetching — so the message says what to do rather than only what went wrong.
  */
 function mutationRefusalText(r: Refusal): string {
+  const grounding = groundingRefusal(r, "edit");
+  if (grounding !== null) return grounding;
   switch (r.code) {
     case "REFUSED_INPUT": return inputRefusal(r);
-    case "REFUSED_NOTHING_TO_UPDATE": return "Provide `content`, `metadata_patch`, `supersedes`, `support`, or any of them — an update with none would do nothing.";
+    case "REFUSED_NOTHING_TO_UPDATE": return "Provide `content`, `metadata_patch`, `supersedes`, `support`, `stance` or `cites`, or any of them — an update with none would do nothing.";
     // The patch's text and plugin-key refusals name its own argument (SMD-2534, SMD-5384); the others keep the words their rows hold.
     case "REFUSED_METADATA_SHAPE": return metadataShape(r, r.problem === "bad_text" || r.problem === "plugin_key" ? "metadata_patch" : "metadata");
     case "REFUSED_SOURCE_RESERVED": return r.plugin !== undefined
@@ -2968,6 +3173,7 @@ const safeUpdate: Safe<Updated> = (v) => ({
   ...(v.fingerprintHeldBy ? { fingerprintHeldBy: v.fingerprintHeldBy } : {}),
   support: safeSupport(v.support),
   ...(v.supportOnly ? { supportOnly: true } : {}),
+  ...(v.grounding ? { grounding: v.grounding } : {}),
 });
 
 /**
@@ -3031,6 +3237,8 @@ export function renderUpdate(o: Outcome<Updated>): Reply {
       // half-contextualized state a capture can, and is worth the same
       // sentence rather than a silent partial rewrite.
       v.contextFailures ? `${v.contextFailures} chunks without context` : null,
+      // The grounding (SMD-1733) the edit declared: beside a change, or the restatement alone.
+      v.grounding ? groundingClause(v.grounding) : null,
     ].filter(Boolean).join(", ");
     return `Updated ${v.id}${v.byClientKey ? `, named by its client_key ${v.byClientKey}` : ""} (${what}).\nupdated_at: ${v.updatedAt}\nPass that value as if_unchanged_since on your next edit.${explainPair(v)}${explainHeadWindow(v.headWindow)}${explainKept(v)}${
       v.noVectorReason !== undefined
@@ -3883,7 +4091,11 @@ const fetchedMarked = (v: FetchedThought): FetchedThought => {
   // helper's rule widened).
   const settled = read ? { settled: read.parts.map((p) => { const notice = ingestedNotice({ trust: p.by.trust }); return notice ? { ...p, shownBy: `${notice}\n\n${p.shownBy}`, by: otherMarked(p.by) } : p; }), ...(read.more > 0 ? { settledMore: read.more } : {}) } : read === null ? { settled: null } : {};
   // SMD-3900 PR 2: the version by the pages' reading (versionRead): null where it is of no version's shape.
-  return { ...rest, ...versionField(v), ...relations, ...settled, title: `${ingested ? "[ingested] " : ""}${held ? `[claimed: ${held}] ` : v.claimed === null ? CLAIMS_UNREAD_TITLE : ""}${prio ? `[priority: ${prio}] ` : priority === null ? PRIORITY_UNREAD_TITLE : ""}${parts ? `[settled in part: ${parts}] ` : read === null ? SETTLED_UNREAD_TITLE : ""}${v.title}`, ...(ingested ? { text: `${INGESTED_NOTICE}\n\n${v.text}` } : {}), ...(v.claimed === null ? { claimsNote: CLAIMS_UNREAD_COMPAT } : {}), ...priorityCompat(priority, priorityMore, priorityNotRead, unreviewedUnchecked), ...(priority === null ? { priorityNote: PRIORITY_UNREAD_COMPAT } : {}), ...unreviewedCompat([v]), ...(read === null ? { settledNote: unfit ? SETTLED_UNFIT_COMPAT : SETTLED_UNREAD_COMPAT } : {}) } as FetchedThought;
+  // SMD-2011 PR 2a: the valid window by the pages' reading, and a closed one said in the title, the last of the marks
+  // (`[window not read]` where it was not read).
+  const valid = windowRead(v);
+  const expired = valid === null ? WINDOWS_UNREAD_TITLE : valid?.until ? `[${windowEnded(valid.until, Date.now()) ? "expired" : "valid until"} ${valid.until}] ` : "";
+  return { ...rest, ...versionField(v), ...windowField(v), ...relations, ...settled, title: `${ingested ? "[ingested] " : ""}${held ? `[claimed: ${held}] ` : v.claimed === null ? CLAIMS_UNREAD_TITLE : ""}${prio ? `[priority: ${prio}] ` : priority === null ? PRIORITY_UNREAD_TITLE : ""}${parts ? `[settled in part: ${parts}] ` : read === null ? SETTLED_UNREAD_TITLE : ""}${expired}${v.title}`, ...(ingested ? { text: `${INGESTED_NOTICE}\n\n${v.text}` } : {}), ...(v.claimed === null ? { claimsNote: CLAIMS_UNREAD_COMPAT } : {}), ...priorityCompat(priority, priorityMore, priorityNotRead, unreviewedUnchecked), ...(priority === null ? { priorityNote: PRIORITY_UNREAD_COMPAT } : {}), ...unreviewedCompat([v]), ...(read === null ? { settledNote: unfit ? SETTLED_UNFIT_COMPAT : SETTLED_UNREAD_COMPAT } : {}) } as FetchedThought;
 };
 const inTheWay = (r: Extract<Refusal, { code: "WORK_CLAIMED" }>, own = OWN_KEY) =>
   `Refused: ${workText(r.ticket, r.piece)} is covered by ${r.heldBy.length === 1 ? "a live claim" : `${r.heldBy.length} live claims`}: ${r.heldBy.map(heldLine).join("; ")}. A whole ticket and any of its pieces are the same work. ${r.heldBy.some((c) => c.ownKey) ? own : "Leave it to its holder, or claim other work."}`;
@@ -5079,12 +5291,28 @@ const approvalRefusal = (r: Refusal) =>
         ? "No record of where its text came from counts: there is none, or each was written by a key now revoked. "
         : `What is outside: ${r.outside.slice(0, 3).map((e) => quoted(`${e.ref ?? e.writer ?? "a record"}: ${e.why}`, 160)).join("; ")}`
           + (r.outside.length > 3 ? `; and ${r.outside.length - 3} more, each with its record id in the refusal's value` : "") + ". ")
-      + "Ask the operator to approve the ticket, or to vouch for its text (record_ticket_text citing no source, by an operator key)."
+      + "Ask the operator to approve the ticket, or to vouch for its text (record_ticket_text citing no source, by an operator key). "
+      + "A record of it by your own agent never lets you approve it (SMD-5605)."
+  : r.code === "REFUSED_AGENT_DECIDER_RULE"
+    ? `Refused: ${oneLine(snipText(r.ticket, 40))}'s text is trusted by its sources, but `
+      + [r.rules.includes("no_operator_record") ? "no operator key has recorded it" : "",
+         r.rules.includes("decider_recorded_text") ? `your agent recorded it (record${r.recordIds.length === 1 ? "" : "s"} ${r.recordIds.map((id) => oneLine(snipText(id, 40))).join(", ")})` : "",
+         r.rules.includes("cited_ticket_breaks_rule") ? `a ticket it cites breaks the rule (${r.tickets.slice(0, 10).map((k) => oneLine(snipText(k, 40))).join(", ")})` : ""].filter(Boolean).join(", and ")
+      + ". Unless the operator vouched for it, an agent decider approves only text an operator key recorded with its sources, none of it recorded by its own agent, and citing no ticket whose text breaks either (SMD-5605). "
+      // What the operator can do: a record of the sources mends no_operator_record alone; a vouch or the operator's own
+      // approval mends any word (review pass 1: a record asked for where the operator's stood already changed nothing);
+      // cited_ticket_breaks_rule without the other two is mended too by a vouch for each ticket named, or a record of
+      // its sources where none stands and the decider's agent has none (review passes 2 and 4).
+      + (r.rules.length === 1 && r.rules[0] === "no_operator_record"
+        ? "Ask the operator to record the text's sources (record_ticket_text by an operator key), to vouch for it, or to approve the ticket."
+        : r.rules.includes("cited_ticket_breaks_rule") && !r.rules.includes("decider_recorded_text")
+        ? `Ask the operator to vouch for this text or approve the ticket${r.rules.includes("no_operator_record") ? "" : ", or to vouch for the text of each ticket named (or, where no operator key has recorded it and your agent has no record of it, to record its sources)"}.`
+        : "Ask the operator to vouch for the text, or to approve the ticket.")
   : `Refused (${r.code}).`;
 
 export const renderApproveTicket = (o: Outcome<ApproveTicketResult, ApproveTicketCode>): Reply => render(o, (v) =>
   `${v.outcome === "unchanged" ? "Already approved, unchanged" : v.replaced ? `Approved, replacing your earlier approval ${v.replaced}` : "Approved"}: ${approvalLine(v.approval)}. `
-  + (v.provenance ? `Its text is ${v.provenance.class}${v.provenance.unchecked.length ? `, resting on ${uncheckedSources(v.provenance.unchecked.length)}` : ""}; the approval holds while the text stays trusted. ` : "")
+  + (v.provenance ? `Its text is ${v.provenance.class}${v.provenance.unchecked.length ? `, resting on ${uncheckedSources(v.provenance.unchecked.length)}` : ""}; the approval holds while the text stays trusted${v.provenance.by === "sources" ? " and an operator key's record of it stands, none by your agent, and each ticket its records cite passes the same (SMD-5605)" : ""}. ` : "")
   + "The runner takes it while the approval is live and the ticket's text in Linear still hashes the same; an edit to the title or description voids it, "
   + (v.approval.linearUpdatedAt
     ? "and so does one made before board-sync copied it: if the ticket's updatedAt in Linear is later than the one above, approve again once board-sync has copied it."
@@ -5096,10 +5324,25 @@ export const renderWithdrawTicketApproval = (o: Outcome<WithdrawTicketApprovalRe
   : [`Withdrew ${v.withdrawn.length} approval${v.withdrawn.length === 1 ? "" : "s"}; each stays in the ticket's history:`, ...v.withdrawn.map((a) => `- ${approvalLine(a)}`)].join("\n"),
   approvalRefusal, AS_JSON);
 
-export const renderTicketApprovals = (o: Outcome<TicketApprovalsResult, TicketApprovalsCode>): Reply => render(o, (v) =>
+// SMD-5658 (review pass 1): the copy's text is served over REST alone, to a client that shows it to a person (the
+// operator GUI). An MCP answer carries neither field, in its lines or its value: the value is structuredContent, which
+// Claude Code, VS Code and Codex hand the model alone (this file's header), and an approvals read is no place for a
+// ticket's whole text, of any length, unmarked. An agent reads a ticket's words where the brain already gives them,
+// its board-sync thought, with the trust its writer has, or in Linear (review pass 2: the brain keeps them from no
+// model). The lines say where the text is instead.
+const COPY_TEXT_OVER_REST = " Its title and description, asked with include_text, are served over REST alone (GET /v1/approvals?ticket=…&include_text=true), for a client that shows them to a person; an MCP answer carries neither, and the ticket's words are in its board-sync thought.";
+const withoutCopyText = (v: TicketApprovalsResult): TicketApprovalsResult =>
+  v.ticket === null || "problem" in v.copy ? v
+  : { ...v, copy: { titleSha256: v.copy.titleSha256, descriptionSha256: v.copy.descriptionSha256, copiedAt: v.copy.copiedAt, linearUpdatedAt: v.copy.linearUpdatedAt } };
+export const renderTicketApprovals = (o: Outcome<TicketApprovalsResult, TicketApprovalsCode>): Reply => {
+  const textAsked = o.ok && o.value.ticket !== null && !("problem" in o.value.copy) && o.value.copy.title !== undefined;
+  return renderTicketApprovalsOf(o.ok ? { ...o, value: withoutCopyText(o.value) } : o, textAsked);
+};
+const renderTicketApprovalsOf = (o: Outcome<TicketApprovalsResult, TicketApprovalsCode>, textAsked: boolean): Reply => render(o, (v) =>
   v.ticket !== null
     ? [
-      "problem" in v.copy ? `${v.ticket}: the brain holds no readable copy of its text (${v.copy.problemCode}).` : `${v.ticket}: its text as board-sync copied it at ${v.copy.copiedAt}${v.copy.linearUpdatedAt ? `, the ticket as Linear held it at ${quoted(v.copy.linearUpdatedAt, 40)}` : ""} (title ${v.copy.titleSha256.slice(0, 12)}…, description ${v.copy.descriptionSha256.slice(0, 12)}…).`,
+      "problem" in v.copy ? `${v.ticket}: the brain holds no readable copy of its text (${v.copy.problemCode}).` : `${v.ticket}: its text as board-sync copied it at ${v.copy.copiedAt}${v.copy.linearUpdatedAt ? `, the ticket as Linear held it at ${quoted(v.copy.linearUpdatedAt, 40)}` : ""} (title ${v.copy.titleSha256.slice(0, 12)}…, description ${v.copy.descriptionSha256.slice(0, 12)}…).`
+        + (textAsked ? COPY_TEXT_OVER_REST : ""),
       v.approvals.length ? `Approvals, oldest first (${v.approvals.length}${v.historyTruncated ? `; ${v.closedMore} older closed ones not shown` : ""}):` : "No approvals.",
       ...v.approvals.map((a) => `- ${approvalLine(a)}; ${approvalState(a)}`),
     ].join("\n")
@@ -5134,7 +5377,10 @@ const recordState = (r: ProvenanceRecord, textRead: boolean) =>
 const classText = (c: TextClass) =>
   `${c.class}${c.by === "operator" ? " (the operator vouched for it)" : c.by === "sources" ? ` (by the sources of ${c.records ?? 0} record${c.records === 1 ? "" : "s"})` : ""}: ${quoted(c.why, 200)}`
   + (c.outside.length ? `; outside: ${c.outside.slice(0, 3).map((e) => `${e.record ? `record ${e.record} ` : ""}${quoted(`${e.ref ?? e.writer ?? "a record"}: ${e.why}`, 160)}`).join("; ")}${c.outside.length > 3 ? `; and ${c.outside.length - 3} more in the value` : ""}` : "")
-  + (c.unchecked.length ? `; resting on ${uncheckedSources(c.unchecked.length)}` : "");
+  + (c.unchecked.length ? `; resting on ${uncheckedSources(c.unchecked.length)}` : "")
+  // Trusted by its sources is not yet approvable by an agent decider (SMD-5605 review pass 3: a filing session read
+  // "trusted" as ready for one).
+  + (c.class === "trusted" && c.by === "sources" ? "; an agent decider approves it only where an operator key's record of it stands, none by the decider's own agent, and each ticket its records cite passes the same (SMD-5605)" : "");
 /** What changes a class that is not trusted, said once under the read's class (review passes 1 and 2). */
 const classRemedy = (c: TextClass) =>
   c.class === "outside" ? "A record is withdrawn (withdraw_ticket_text, by its id, by its own agent or the operator) only when it was made in error: an outside source the text drew on stays, and the operator decides, approving the ticket or vouching for its text (record_ticket_text citing no source, by an operator key)."
@@ -5320,6 +5566,22 @@ const validityPartsMore = (m: MarkReading | undefined, parts: number): string[] 
   const listed = listedParts(m).length, more = parts - Math.min(listed, TEXT_RECORDS);
   return more > 0 ? [`  partly settled: ${more} more settled part(s) (the value lists ${listed < parts ? `the first ${listed} of the ${parts}` : "them"})`] : [];
 };
+/**
+ * The valid window beside the validity state (migration 183, SMD-2011 PR 2a), by the pages' reading (windowRead): when
+ * it began (valid_from, else the capture's time) and, where it closed, when and by which thought. Nothing where the
+ * answer carries none (a brain before 183, a core of another release); not read where the thought went during the call
+ * or the window is of no shape this server reads. It moves no state.
+ */
+const validityWindowLines = (t: ValidityFound): string[] => {
+  const r = windowRead(t.validity);
+  if (r === undefined) return [];
+  if (r === null) return ["  window: not read"];
+  const from = r.from ?? "an unknown time (undated)";
+  // Review pass 1: a superseded thought whose window is still open is the lag, said so (the state and the window read
+  // as contradicting each other).
+  if (r.until === null) return [`  window: valid from ${from}, open${t.validity.state === "superseded" ? " (sleep's window pass has not closed it)" : ""}`];
+  return [`  window: valid from ${from} until ${r.until}, ${r.closedBy ? `closed by ${r.closedBy}` : "no thought names it now (where its pointer was cleared, sleep's next window pass reopens it)"}`];
+};
 const validityFoundLines = (t: ValidityFound, m: MarkReading | undefined): string[] => {
   const parts = markCount(m);
   return [
@@ -5328,6 +5590,7 @@ const validityFoundLines = (t: ValidityFound, m: MarkReading | undefined): strin
       + `; version ${t.version.fingerprint.slice(0, 12)}${t.version.seq === null ? "" : `, seq ${t.version.seq}`}`,
     ...t.validity.records.slice(0, TEXT_RECORDS).map(validityRecordLine),
     ...(t.validity.records.length > TEXT_RECORDS ? [`  validity: ${t.validity.records.length - TEXT_RECORDS} more record(s) (the value lists them)`] : []),
+    ...validityWindowLines(t),
     ...listedParts(m).slice(0, TEXT_RECORDS).map(validityPartLine),
     ...validityPartsMore(m, parts ?? 0),
     ...newestFirst(t.review.records).slice(0, TEXT_RECORDS).map(reviewRecordLine),

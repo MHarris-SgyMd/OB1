@@ -21,8 +21,7 @@ The result: knowledge you captured Tuesday shows up Thursday when you're working
 ### Credential Tracker
 
 ```
-From your existing Daemonic Brain setup:
-- Project URL: _______________
+From your Daemonic Brain setup (your AI client's brain connector):
 - Daemonic Brain MCP server connected: yes / no
 
 No additional credentials needed for this recipe.

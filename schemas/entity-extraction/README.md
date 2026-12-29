@@ -30,9 +30,9 @@ The `recipes/ob-graph/` manual graph this README used to compare itself with ret
 ENTITY EXTRACTION -- CREDENTIAL TRACKER
 --------------------------------------
 
-SUPABASE (from your Open Brain setup)
-  Project URL:           ____________
-  Secret key:            ____________
+FROM YOUR DAEMONIC BRAIN SETUP
+  Postgres URL:          ____________  (DATABASE_URL — for psql and migrate.ts)
+  Your server's role:    ____________  (the <role> for migrate.ts --grant)
 
 --------------------------------------
 ```

@@ -158,6 +158,36 @@ export async function selfCheck(): Promise<number> {
       rmSync(repo, { recursive: true, force: true });
     }
   }, "gitRunner counts stdout's bytes as git wrote them: ten 0xFF bytes are ten, not the thirty they decode to");
+  await ok(() => {
+    // A call's own env reaches git for that call alone (gate.ts `GitRun`, the gate's remade merge tree: SMD-5327 PR 2c-2).
+    const repo = mkdtempSync(join(tmpdir(), "obr-env-"));
+    try {
+      const g = gitRunner(repo);
+      g(["init", "-q", "--bare", repo]);
+      const own = join(repo, "elsewhere");
+      mkdirSync(own);
+      const told = g(["-C", repo, "rev-parse", "--git-path", "objects"], { env: { GIT_OBJECT_DIRECTORY: own } }).stdout.trim();
+      const after = g(["-C", repo, "rev-parse", "--git-path", "objects"]).stdout.trim();
+      return told === own && after !== own && after.endsWith("objects");
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
+  }, "gitRunner adds a call's own env over the runner's for that call alone: git's object store pointed elsewhere, then not");
+  await ok(() => {
+    // A call's own env wins over the runner's own (gitEnv sets GIT_CONFIG_GLOBAL=/dev/null): the gate's remake sets HOME
+    // over the runner user's this way (gate.ts `remadeTree`; the tidy: the row above set only a key gitEnv never sets).
+    const dir = mkdtempSync(join(tmpdir(), "obr-env-wins-"));
+    try {
+      const file = join(dir, "global");
+      writeFileSync(file, "[obr]\n\tseen = yes\n");
+      const g = gitRunner(dir);
+      const told = g(["config", "--global", "--get", "obr.seen"], { env: { GIT_CONFIG_GLOBAL: file } }).stdout.trim();
+      const plain = g(["config", "--global", "--get", "obr.seen"]).stdout.trim();
+      return told === "yes" && plain === "";
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, "gitRunner lets a call's own env win over the runner's own for that call: GIT_CONFIG_GLOBAL pointed at a file, then back at none");
 
   console.log("sessionLimitsFor builds a session's limits from its request's turns and budget, which its brief names (SMD-5313)");
   await ok(() => {

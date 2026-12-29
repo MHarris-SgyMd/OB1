@@ -978,7 +978,7 @@ else {
       assert(/✓  ticket claims\s+claim_work, renew_work_claim, release_work_claim and list_work_claims present; the server's role holds the claims group; the logging settings read print no bind value/.test(whole.out),
              `on a brain at 115 the four claim functions, the claims grant and no token-printing log: ok (${line(whole.out).trim()})`);
       // 174's approvals (SMD-5000 PR 1b): on the whole brain the three functions and the claims group's grants on its two tables.
-      assert(/✓  approvals\s+approve_ticket, withdraw_ticket_approval and ticket_approvals present; the server's role holds the claims group's grants on ticket_approvals and approval_deciders/.test(whole.out),
+      assert(/✓  approvals\s+approve_ticket, withdraw_ticket_approval and ticket_approvals present, both approval bodies calling migration 185's agent decider's rule; the server's role holds the claims group's grants on ticket_approvals and approval_deciders/.test(whole.out),
              `on a whole brain the approvals row is ok: 174's three functions and the claims group's grants on its two tables (${whole.out.split("\n").find((l) => /\bapprovals\s/.test(l))?.trim()})`);
       // 176's provenance (SMD-5001 PR 2): the three functions and the claims group's grants on its table; one of them
       // missing is a fail naming it and 176's file, the server not starting.
@@ -987,8 +987,83 @@ else {
       await ticket.unsafe("ALTER FUNCTION withdraw_ticket_text(uuid, jsonb) RENAME TO withdraw_ticket_text_away");
       let noWithdraw: { code: number; out: string };
       try { noWithdraw = await run({ ...BASE_OK, ...NO_DB, OB1_STORE: "sql", DATABASE_URL: LIVE }); } finally { await ticket.unsafe("ALTER FUNCTION withdraw_ticket_text_away(uuid, jsonb) RENAME TO withdraw_ticket_text"); }
-      assert(noWithdraw.code === 1 && /text provenance\s+migration 176's withdraw_ticket_text\(uuid,jsonb\) missing under 176's signature; the provenance tools call them/.test(noWithdraw.out) && /176_ticket_text_provenance\.sql/.test(noWithdraw.out),
-             `withdraw_ticket_text missing under 176's signature: does not start, naming it and 176's file (exit ${noWithdraw.code}; ${noWithdraw.out.split("\n").find((l) => /\btext provenance\s/.test(l))?.trim().slice(0, 160)})`);
+      assert(noWithdraw.code === 1 && /text provenance\s+migration 176's withdraw_ticket_text\(uuid,jsonb\) missing under 176's signature; the provenance tools call them/.test(noWithdraw.out)
+             && /176_ticket_text_provenance\.sql, then 185_agent_decider_rule\.sql \(185 the last definer of approve_ticket and ob1_approval_read\)/.test(noWithdraw.out),
+             `withdraw_ticket_text missing under 176's signature: does not start, naming it and 176's file, then 185's, the last definer of the approval's two functions (exit ${noWithdraw.code}; ${noWithdraw.out.split("\n").find((l) => /\btext provenance\s/.test(l))?.trim().slice(0, 240)})`);
+      // One of 174's missing (SMD-5605): 174 by hand alone would put approve_ticket and ob1_approval_read back over
+      // 176's and 185's, so the remedy names both after it, in order.
+      await ticket.unsafe("ALTER FUNCTION withdraw_ticket_approval(text, jsonb) RENAME TO withdraw_ticket_approval_away");
+      let noApprovalWithdraw: { code: number; out: string };
+      try { noApprovalWithdraw = await run({ ...BASE_OK, ...NO_DB, OB1_STORE: "sql", DATABASE_URL: LIVE }); } finally { await ticket.unsafe("ALTER FUNCTION withdraw_ticket_approval_away(text, jsonb) RENAME TO withdraw_ticket_approval"); }
+      assert(noApprovalWithdraw.code === 1 && /approvals\s+migration 174's withdraw_ticket_approval\(text,jsonb\) missing under 174's signature; the approval tools call them/.test(noApprovalWithdraw.out)
+             && /174_ticket_approvals\.sql, then 176_ticket_text_provenance\.sql and 185_agent_decider_rule\.sql \(185 the last definer of approve_ticket and ob1_approval_read\)/.test(noApprovalWithdraw.out),
+             `withdraw_ticket_approval missing under 174's signature: does not start, and a by-hand remedy names 174, then 176 and 185, the last definer (exit ${noApprovalWithdraw.code}; ${noApprovalWithdraw.out.split("\n").find((l) => /\bapprovals\s/.test(l))?.trim().slice(0, 240)})`);
+      // Each remedy names the files after it only where a ledger, if read, does not stop before them (review pass 1): a
+      // ledger stopping at 173 is told 174 alone; one holding 176 but not 174 or 185, 174 then 176; one stopping at 175,
+      // 176 alone.
+      const ledgerAway = async (away: string, back: string, names: string[]) => {
+        await ticket.unsafe(away);
+        await ticket.unsafe(`CREATE TABLE schema_migrations (name text PRIMARY KEY, sha256 text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())`);
+        try {
+          for (const n of names) await ticket.unsafe(`INSERT INTO schema_migrations (name, sha256) VALUES ('${n}', 'test')`);
+          return await run({ ...BASE_OK, ...NO_DB, OB1_STORE: "sql", DATABASE_URL: LIVE });
+        } finally { await ticket.unsafe(`DROP TABLE schema_migrations`); await ticket.unsafe(back); }
+      };
+      const AWAY_174 = ["ALTER FUNCTION withdraw_ticket_approval(text, jsonb) RENAME TO withdraw_ticket_approval_away", "ALTER FUNCTION withdraw_ticket_approval_away(text, jsonb) RENAME TO withdraw_ticket_approval"] as const;
+      const AWAY_176 = ["ALTER FUNCTION withdraw_ticket_text(uuid, jsonb) RENAME TO withdraw_ticket_text_away", "ALTER FUNCTION withdraw_ticket_text_away(uuid, jsonb) RENAME TO withdraw_ticket_text"] as const;
+      const at173 = fix((await ledgerAway(...AWAY_174, ["173_support_records.sql"])).out, "approvals");
+      const at176only = fix((await ledgerAway(...AWAY_174, ["176_ticket_text_provenance.sql"])).out, "approvals");
+      const at175 = fix((await ledgerAway(...AWAY_176, ["175_rejudge_proposal.sql"])).out, "text provenance");
+      assert(/→ Apply db\/migrations\/174_ticket_approvals\.sql\.$/.test(at173.trim()) && !/176_|185_/.test(at173)
+             && /→ Apply db\/migrations\/174_ticket_approvals\.sql, then 176_ticket_text_provenance\.sql \(176 the last definer of approve_ticket and ob1_approval_read\)\./.test(at176only) && !/185_/.test(at176only)
+             && /→ Apply db\/migrations\/176_ticket_text_provenance\.sql\.$/.test(at175.trim()) && !/185_/.test(at175),
+             `a remedy names a later definer only where a ledger read does not stop before it: 174 alone at 173, 174 then 176 with 176 alone recorded, 176 alone at 175 (${at173.trim()} | ${at176only.trim()} | ${at175.trim()})`);
+      // …and names it where the ledger records it (review pass 2): 174's names 176 and 185, 176's names 185.
+      const at185 = fix((await ledgerAway(...AWAY_174, ["176_ticket_text_provenance.sql", "185_agent_decider_rule.sql"])).out, "approvals");
+      const at185prov = fix((await ledgerAway(...AWAY_176, ["185_agent_decider_rule.sql"])).out, "text provenance");
+      assert(/→ Apply db\/migrations\/174_ticket_approvals\.sql, then 176_ticket_text_provenance\.sql and 185_agent_decider_rule\.sql \(185 the last definer of approve_ticket and ob1_approval_read\)\./.test(at185)
+             && /→ Apply db\/migrations\/176_ticket_text_provenance\.sql, then 185_agent_decider_rule\.sql \(185 the last definer of approve_ticket and ob1_approval_read\)\./.test(at185prov),
+             `a ledger recording 185 has each remedy name it: 174 then 176 and 185, 176 then 185 (${at185.trim()} | ${at185prov.trim()})`);
+      // A helper the rule calls missing (review pass 4): the row fails, naming it and 185.
+      await ticket.unsafe("ALTER FUNCTION ob1_agent_decider_ticket_passes(text, uuid) RENAME TO ob1_agent_decider_ticket_passes_away");
+      let noHelper: { code: number; out: string };
+      try { noHelper = await run({ ...BASE_OK, ...NO_DB, OB1_STORE: "sql", DATABASE_URL: LIVE }); } finally { await ticket.unsafe("ALTER FUNCTION ob1_agent_decider_ticket_passes_away(text, uuid) RENAME TO ob1_agent_decider_ticket_passes"); }
+      assert(noHelper.code === 1 && /✗  approvals\s+migration 185's ob1_agent_decider_ticket_passes\(text,uuid\) missing beside its ob1_agent_decider_rule, which calls them: an agent decider's approval and read of text trusted by its sources fail/.test(noHelper.out)
+             && /→ Apply db\/migrations\/185_agent_decider_rule\.sql\./.test(fix(noHelper.out, "approvals")),
+             `a helper of 185's rule missing: does not start, naming it and 185 (exit ${noHelper.code}; ${noHelper.out.split("\n").find((l) => /\bapprovals\s/.test(l))?.trim().slice(0, 200)})`);
+      // 176 applied by hand over 185 (SMD-5605 review pass 1): every function present, but approve_ticket and
+      // ob1_approval_read are 176's, holding an agent decider to no operator record; a fail naming them and 185, and 185
+      // applied again makes the row green.
+      await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => /^\d{3}_ticket_text_provenance\.sql$/.test(f) });
+      let unruled: { code: number; out: string };
+      let named: { code: number; out: string };
+      let reruled185 = "", byHand185 = "";
+      let before185: { code: number; out: string } = { code: -1, out: "" };
+      try {
+        unruled = await run({ ...BASE_OK, ...NO_DB, OB1_STORE: "sql", DATABASE_URL: LIVE });
+        // 176's bodies with the rule named in a comment in each (review pass 2): a name is not a call, so still a fail.
+        for (const fn of ["approve_ticket(text,text,text,text,text,jsonb)", "ob1_approval_read(ticket_approvals,text,text)"]) {
+          const [{ def }] = (await ticket.unsafe(`SELECT pg_get_functiondef('${fn}'::regprocedure) AS def`)) as { def: string }[];
+          await ticket.unsafe(def.replace("AS $function$", "AS $function$\n-- ob1_agent_decider_rule(a.issue) is not read here\n"));
+        }
+        named = await run({ ...BASE_OK, ...NO_DB, OB1_STORE: "sql", DATABASE_URL: LIVE });
+        // A ledger recording 185 gets the re-run, not a hand apply (review pass 2).
+        reruled185 = fix((await ledgerAway("SELECT 1", "SELECT 1", ["176_ticket_text_provenance.sql", "185_agent_decider_rule.sql"])).out, "approvals");
+        // …and one recording 176 but not 185, its rule applied by hand, is told to apply 185 (the remedy keyed on 185).
+        byHand185 = fix((await ledgerAway("SELECT 1", "SELECT 1", ["176_ticket_text_provenance.sql"])).out, "approvals");
+        // With the rule's function gone, as on a brain before 185, the row reads the bodies no further, green.
+        await ticket.unsafe("ALTER FUNCTION ob1_agent_decider_rule(text, text, text, uuid, jsonb) RENAME TO ob1_agent_decider_rule_away");
+        try { before185 = await run({ ...BASE_OK, ...NO_DB, OB1_STORE: "sql", DATABASE_URL: LIVE }); }
+        finally { await ticket.unsafe("ALTER FUNCTION ob1_agent_decider_rule_away(text, text, text, uuid, jsonb) RENAME TO ob1_agent_decider_rule"); }
+      } finally { await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => /^\d{3}_agent_decider_rule\.sql$/.test(f) }); }
+      const reruled = await run({ ...BASE_OK, ...NO_DB, OB1_STORE: "sql", DATABASE_URL: LIVE });
+      assert(unruled.code === 1 && /✗  approvals\s+approve_ticket\(text,text,text,text,text,jsonb\) and ob1_approval_read\(ticket_approvals,text,text\) do not call migration 185's ob1_agent_decider_rule: an agent decider's approval is not held to an operator's record of its text/.test(unruled.out)
+             && /→ Apply db\/migrations\/185_agent_decider_rule\.sql\./.test(fix(unruled.out, "approvals")) && /✓  approvals\s/.test(reruled.out)
+             && named.code === 1 && /✗  approvals\s+approve_ticket\(text,text,text,text,text,jsonb\) and ob1_approval_read\(ticket_approvals,text,text\) do not call migration 185's ob1_agent_decider_rule/.test(named.out)
+             && /→ The ledger records that migration but the schema installed is older/.test(reruled185)
+             && /→ Apply db\/migrations\/185_agent_decider_rule\.sql\./.test(byHand185) && !/ledger records that migration/.test(byHand185)
+             && /✓  approvals\s/.test(before185.out),
+             `176 applied by hand over 185: does not start, naming both bodies and 185, and so with the rule named in a comment in each; a ledger recording 185 told to re-run, one recording 176 alone to apply 185; with the rule's function gone, as before 185, the row green; 185 applied again, the row is green (exit ${unruled.code}, ${named.code}, ${before185.code}; unruled → ${fix(unruled.out, "approvals").trim()} | rerun → ${reruled185.trim()} | by hand → ${byHand185.trim()} | before → ${before185.out.split("\n").find((l) => /\bapprovals\s/.test(l))?.trim().slice(0, 120)} | ${unruled.out.split("\n").find((l) => /\bapprovals\s/.test(l))?.trim().slice(0, 200)})`);
       // 143 redefined list_work_claims with the eight-argument keyset-cursor signature; its own, not 115's four, is what the check reads now.
       await ticket.unsafe("ALTER FUNCTION list_work_claims(text[], text, boolean, integer, text, text, timestamptz, uuid) RENAME TO list_work_claims_away");
       const missing = await run({ ...BASE_OK, ...NO_DB, OB1_STORE: "sql", DATABASE_URL: LIVE });
@@ -3544,16 +3619,31 @@ else {
   // 055 and 060, the writers' last definers, then 139 and 144 (SMD-5098: it
   // said 055 last defined the refusal trigger and named nothing after 060).
   const audit046Fix = fix(reapplied025.out, "audit events");
-  assert([...audit046Fix.matchAll(/db\/migrations\/(\d{3})_\w+\.sql/g)].map((m) => m[1]).join(" ") === "046 055 060 073 080 148 139 144 181 162 179"
+  assert([...audit046Fix.matchAll(/db\/migrations\/(\d{3})_\w+\.sql/g)].map((m) => m[1]).join(" ") === "046 055 060 073 080 148 139 144 181 162 179 184"
+      && /Then apply db\/migrations\/184_grounding_rule\.sql — it last defines validate_write_event, which 046 also holds, so 046 applied alone puts back a validator without the grounding rule, under which a write the override lets through fails on a key the shape does not have/.test(audit046Fix)
       && /Then apply db\/migrations\/055_capture_event_payload\.sql and db\/migrations\/060_append_then_project\.sql — 055 puts the payload arm in the amendment gate and 060 last defines the audit trigger, which 046 also holds, so 046 alone puts back a trigger that records no payload and a gate with no payload arm\. Then apply db\/migrations\/073_/.test(audit046Fix)
       && /— 139 last defines the refusal trigger [^\n]* so 139 alone puts back a forget that runs as its caller and a reading of the forget's setting that can raise in every guard that asks\. Then apply db\/migrations\/181_forget_and_support\.sql — it last defines forget_thought[^\n]*?\. Then apply db\/migrations\/162_thought_mentions\.sql — it last defines record_thought_entities [^\n]* \(bun migrate\.ts --reapply runs every file in order\)\.\s*$/.test(audit046Fix)
       && !/055 last defines/.test(audit046Fix),
-    `…046's remedy, with no ledger, names 055 and 060, then 073, 080 and 148, then 139 and 144, then 181 (SMD-5472), then 162 (SMD-3339), then 179 (SMD-2011) (${audit046Fix.trim().slice(0, 600)})`);
+    `…046's remedy, with no ledger, names 055 and 060, then 073, 080 and 148, then 139 and 144, then 181 (SMD-5472), then 162 (SMD-3339), then 179 (SMD-2011), then 184 (SMD-1733) (${audit046Fix.trim().slice(0, 600)})`);
   await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("046") });
   // 046 re-applied over 055 puts 046's audit trigger back: the event shape is
   // whole, the payload is not — a warning naming 055 (SMD-2115); 055
   // re-applied is the shipped body again.
   const pre055 = await run(SQL_ENV);
+  // SMD-1733 (184): 046 re-applied put its validator back over 184's, which asks the grounding rule: the row warns,
+  // naming 184 by hand where the ledger is not read.
+  assert(/!  grounding rule\s+validate_write_event is 046's where 184 stands: a re-applied 046 put it back, so a write the override \(allow_ungrounded\) lets through fails on a key the event's shape does not have, and a raw SQL writer's inferred write lands with nothing it rests on/.test(pre055.out)
+      && /Apply db\/migrations\/184_grounding_rule\.sql\./.test(row(pre055.out, "grounding rule") + fix(pre055.out, "grounding rule")),
+    `…and 046 re-applied over 184 puts back a validator without the grounding rule: the grounding rule row warns, naming 184 (${row(pre055.out, "grounding rule").trim().slice(0, 240)})`);
+  // …and with 184's function gone too, the brain reads as one before 184: a skip naming 184 (review pass 2; pass 3 moved
+  // it here, under 046's validator, where it is that brain's).
+  {
+    await claims.unsafe(`ALTER FUNCTION ob1_write_event_grounded(jsonb, boolean) RENAME TO ob1_write_event_grounded_held`);
+    let before184: Awaited<ReturnType<typeof run>>;
+    try { before184 = await run(SQL_ENV); } finally { await claims.unsafe(`ALTER FUNCTION ob1_write_event_grounded_held(jsonb, boolean) RENAME TO ob1_write_event_grounded`); }
+    assert(/·  grounding rule\s+not checked — ob1_write_event_grounded does not exist \(migration 184 not applied\)/.test(before184.out),
+      `the grounding rule row is a skip on a brain before 184 (046's validator, no 184 function) (${row(before184.out, "grounding rule").trim().slice(0, 160)})`);
+  }
   assert(/!  audit events\s+046's event shape present and every key classified, but the audit trigger's body is from before 055 \(migration 055 not yet applied, or 046 re-applied by hand\): a capture records no content and an update no key move/.test(pre055.out) && /Apply db\/migrations\/055_capture_event_payload\.sql\. Then apply db\/migrations\/060_append_then_project\.sql — it last defines the audit trigger 055 also holds/.test(pre055.out),
          "…046 re-applied over 055 puts a trigger back that records no payload: the event check warns beside the census — the kind and the event are recorded, the content is not — naming 055 then 060 and both causes (SMD-2115, SMD-2116)");
   // The files a remedy line names, in its order, by number. 046 and 055 each
@@ -3847,10 +3937,14 @@ else {
   // defines review_settled_part, and 151 by hand makes the older form again beside it. Its name is read from the tree.
   const DECISIONS_067 = readdirSync(join(HERE, "..", "db", "migrations")).find((n) => n.endsWith("_part_decisions.sql")) ?? "no _part_decisions.sql";
   const THEN_DECISIONS_067 = ` Then apply db/migrations/${DECISIONS_067}: it last defines review_settled_part, under one more argument, and 151 applied by hand makes its six-argument form again beside that one, where a decision called with six arguments or fewer is refused as not unique.`;
+  // …and last the window reads' file (SMD-2011 PR 2a), where it stands: it last defines thought_validity, which the
+  // partly settled file in the chain also defines. Its name is read from the tree.
+  const WINDOWS_067 = readdirSync(join(HERE, "..", "db", "migrations")).find((n) => n.endsWith("_window_reads.sql")) ?? "no _window_reads.sql";
+  const THEN_WINDOWS_067 = ` Then apply db/migrations/${WINDOWS_067}: it last defines thought_validity (${MARK_067.slice(0, 3)}'s read, with the valid window beside the validity state), so ${MARK_067.slice(0, 3)} applied by hand leaves a read without the window.`;
   const WHY_067 = "151 last defines rebuild_derived (on 150's body, and so 067's), derivation_descendants and ob1_record_derivation, which 063 also holds, so 067 alone leaves bodies that requeue no stale tags row and know no settled part: a moved text sets no pending part stale and a part's write is refused;";
   assert(pre067.code === 0 && /!  lineage\s+every derived row has its lineage row, but rebuild_derived is from before 067 \(063 re-applied by hand over it\): a proposal the consolidation pass settled is kept as a person's decision on a later text move, so the pair is never judged again \(SMD-2297\)/.test(pre067.out)
-         && fix(pre067.out, "lineage").includes(`${CHAIN_067}, then db/migrations/${MARK_067} — ${WHY_067} ${STALE_PARTS_067.slice(0, 3)} amends three catalog comments 151 writes, which 151 alone leaves naming no removal of a part; and ${MARK_067.slice(0, 3)} last defines thought_validity, which ${STALE_PARTS_067.slice(0, 3)} also defines, so ${STALE_PARTS_067.slice(0, 3)} applied by hand leaves a validity read without the partly settled mark until ${MARK_067.slice(0, 3)} follows it (bun migrate.ts --reapply runs every file in order).${THEN_DECISIONS_067}`),
-         `063 re-applied over 067 is a warning on rebuild_derived, naming 067, then the settled parts' file, the last definer of the three bodies 063 put back, then the stale parts' file, which amends three comments that file writes, then the partly settled file, the validity read's last definer, and after the chain the part decisions' file, the decision's (${(pre067.out.split("\n").find((l) => /^\s*[✓✗!·]\s+lineage\s/.test(l)) ?? "").trim().slice(0, 200)}; ${fix(pre067.out, "lineage").trim().slice(0, 300)})`);
+         && fix(pre067.out, "lineage").includes(`${CHAIN_067}, then db/migrations/${MARK_067} — ${WHY_067} ${STALE_PARTS_067.slice(0, 3)} amends three catalog comments 151 writes, which 151 alone leaves naming no removal of a part; and ${MARK_067.slice(0, 3)} defines thought_validity, which ${STALE_PARTS_067.slice(0, 3)} also defines, so ${STALE_PARTS_067.slice(0, 3)} applied by hand leaves a validity read without the partly settled mark until ${MARK_067.slice(0, 3)} follows it (bun migrate.ts --reapply runs every file in order).${THEN_DECISIONS_067}${THEN_WINDOWS_067}`),
+         `063 re-applied over 067 is a warning on rebuild_derived, naming 067, then the settled parts' file, the last definer of the three bodies 063 put back, then the stale parts' file, which amends three comments that file writes, then the partly settled file, a definer of the validity read too, and after the chain the part decisions' file, the decision's, and last the window reads' file, the validity read's last definer now (${(pre067.out.split("\n").find((l) => /^\s*[✓✗!·]\s+lineage\s/.test(l)) ?? "").trim().slice(0, 200)}; ${fix(pre067.out, "lineage").trim().slice(0, 300)})`);
   // On a brain from before the parts' file, where the migrator applies it in its turn, the remedy is 067 then 150,
   // which last defines rebuild_derived there (SMD-2298).
   const parts067 = new SQL({ url: LIVE, max: 1 });
@@ -3866,11 +3960,12 @@ else {
          `…and on a brain where the read of the parts on a thought does not stand, the chain ends at the stale parts' file, the part decisions' file after it as before (${pre067NoRead ? fix(pre067NoRead.out, "lineage").trim().slice(0, 200) : "preflight did not run"})`);
   // SMD-4446 PR 3b-1. On a brain from before the part decisions' file, where the seven-argument decision does not
   // stand, nothing follows the chain: the migrator applies the file in its turn, and its guard would refuse a hand
-  // apply ahead of 166's helpers.
+  // apply ahead of 166's helpers. Such a brain is from before the window reads' file too (SMD-2011 PR 2a), so its
+  // function is away for the run as well, or the remedy would name that file after the chain.
   const SEVEN_067 = "uuid, text, text, jsonb, boolean, text, timestamptz";
-  await parts067.unsafe(`ALTER FUNCTION review_settled_part(${SEVEN_067}) RENAME TO review_settled_part_away`);
+  await parts067.unsafe(`ALTER FUNCTION review_settled_part(${SEVEN_067}) RENAME TO review_settled_part_away; ALTER FUNCTION ob1_windows_of(uuid[]) RENAME TO ob1_windows_of_away`);
   let pre067NoDecisions: Awaited<ReturnType<typeof run>> | null = null;
-  try { pre067NoDecisions = await run(SQL_ENV); } catch { /* said by the row below */ } finally { await parts067.unsafe(`ALTER FUNCTION review_settled_part_away(${SEVEN_067}) RENAME TO review_settled_part`); }
+  try { pre067NoDecisions = await run(SQL_ENV); } catch { /* said by the row below */ } finally { await parts067.unsafe(`ALTER FUNCTION review_settled_part_away(${SEVEN_067}) RENAME TO review_settled_part; ALTER FUNCTION ob1_windows_of_away(uuid[]) RENAME TO ob1_windows_of`); }
   assert(pre067NoDecisions !== null && pre067NoDecisions.code === 0 && fix(pre067NoDecisions.out, "lineage").includes(`${CHAIN_067}, then db/migrations/${MARK_067} — `)
          && !fix(pre067NoDecisions.out, "lineage").includes("_part_decisions.sql") && !fix(pre067NoDecisions.out, "lineage").includes("Then apply"),
          `…and on a brain where the seven-argument decision does not stand, the chain is the whole remedy: the part decisions' file is not named (${pre067NoDecisions ? fix(pre067NoDecisions.out, "lineage").trim().slice(-160) : "preflight did not run"})`);
@@ -4268,9 +4363,21 @@ else {
   const [{ gate, definer }] = (await claims`SELECT (SELECT prosrc FROM pg_proc WHERE proname = 'thought_audit_refuse_mutation') AS gate,
                                                    (SELECT prosecdef FROM pg_proc WHERE proname = 'forget_thought') AS definer`) as { gate: string; definer: boolean }[];
   const afterRemedy = await run(SQL_ENV);
-  // Eleven since 179 (SMD-2011) and 181 (SMD-5472): 181 last defines forget_thought, 144's wrapper followed by 181's.
-  assert(pre046Files.length === 11 && pre046Files[8] === "db/migrations/181_forget_and_support.sql" && /✓  audit events\s+046's event shape present/.test(afterRemedy.out) && /✓  window pass/.test(afterRemedy.out) && /ob1:audit-amend-redacts-forgotten-only/.test(gate) && definer === true,
-    `…and the remedy's ${pre046Files.length} files, applied in its order, put the column and the trigger back (060's body over 055's over 046's — SMD-2115, SMD-2116), the refusal trigger 139's with the redact arm and forget_thought 181's (144's wrapper), run as its owner, and 179's window pass row ok (SMD-5098, SMD-2011; gate ${/ob1:audit-amend-redacts-forgotten-only/.test(gate) ? "139's" : "not 139's"}, definer ${definer})`);
+  // Twelve since 179 (SMD-2011), 181 (SMD-5472) and 184 (SMD-1733): 181 last defines forget_thought, 144's wrapper
+  // followed by 181's; 184 the validator 046 holds, named last.
+  assert(pre046Files.length === 12 && pre046Files[8] === "db/migrations/181_forget_and_support.sql" && pre046Files[11] === "db/migrations/184_grounding_rule.sql"
+      && /✓  grounding rule\s+validate_write_event refuses a write that declares its content inferred/.test(afterRemedy.out) && /✓  audit events\s+046's event shape present/.test(afterRemedy.out) && /✓  window pass/.test(afterRemedy.out) && /ob1:audit-amend-redacts-forgotten-only/.test(gate) && definer === true,
+    `…and the remedy's ${pre046Files.length} files, applied in its order, put the column and the trigger back (060's body over 055's over 046's — SMD-2115, SMD-2116), the refusal trigger 139's with the redact arm and forget_thought 181's (144's wrapper), run as its owner, 179's window pass row ok, and 184 last, the grounding rule row ok (SMD-5098, SMD-2011, SMD-1733; gate ${/ob1:audit-amend-redacts-forgotten-only/.test(gate) ? "139's" : "not 139's"}, definer ${definer})`);
+  // SMD-1733 (184): the rule's function gone while 184's validator stands, which calls it — every write carrying an
+  // event fails: a failure naming 184 (review pass 3: it read as a brain before 184, a skip).
+  {
+    await claims.unsafe(`ALTER FUNCTION ob1_write_event_grounded(jsonb, boolean) RENAME TO ob1_write_event_grounded_held`);
+    let helperGone: Awaited<ReturnType<typeof run>>;
+    try { helperGone = await run(SQL_ENV); } finally { await claims.unsafe(`ALTER FUNCTION ob1_write_event_grounded_held(jsonb, boolean) RENAME TO ob1_write_event_grounded`); }
+    assert(/✗  grounding rule\s+validate_write_event is 184's but ob1_write_event_grounded does not exist: every write that carries a write event \(a trust or a stance\) fails calling it/.test(helperGone.out)
+        && /184_grounding_rule\.sql/.test(fix(helperGone.out, "grounding rule")),
+      `184's validator without its rule's function fails the grounding rule row, naming 184 (${row(helperGone.out, "grounding rule").trim().slice(0, 160)})`);
+  }
   // SMD-2011 (179): the window queue's oldest row a day old says nothing drains it — a warning naming sleep and its
   // groups; the same row fresh is ok, its age said; the queue empty reads empty.
   {
@@ -4528,6 +4635,9 @@ else {
       // function stands before it asks anything of a table, so a run of its own with that table standing printed the
       // same row, and one clause read it.
       let noFnUnread: { out: string }, noFnNoParts: { out: string }, noFnNoPartsOn: { out: string }, noPartsRecorded: { out: string }, noPartsUnrecorded: { out: string }, refusedBesideLedger: { out: string };
+      // SMD-2011 PR 2a: and with the window reads' function away, a brain before that file (its name from the tree).
+      let noFnNoWindows: { out: string } = { out: "(not run)" };
+      const WINDOW_READS_FILE = readdirSync(join(HERE, "..", "db", "migrations")).find((n) => n.endsWith("_window_reads.sql")) ?? "no _window_reads.sql";
       /** The partly settled migration as the tree names it (PR 3c-3): the read's last definer, the remedy's one file where 164's read stands. */
       const PARTLY_SETTLED_FILE = readdirSync(join(HERE, "..", "db", "migrations")).find((n) => n.endsWith("_partly_settled.sql")) ?? "no _partly_settled.sql";
       // This suite's brain keeps no ledger: plant one recording 149 (as [ledger] below plants 014's), removed after.
@@ -4541,6 +4651,8 @@ else {
       try {
         if (roleReads) await claims.unsafe("REVOKE SELECT ON schema_migrations FROM ob1_pf_capture");
         noFnUnread = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL });
+        await claims.unsafe("ALTER FUNCTION ob1_windows_of(uuid[]) RENAME TO ob1_windows_of_away_pf");
+        try { noFnNoWindows = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL }); } finally { await claims.unsafe("ALTER FUNCTION ob1_windows_of_away_pf(uuid[]) RENAME TO ob1_windows_of"); }
         // A brain between the parts' table and 164's read of the parts standing on a thought: the by-hand remedy
         // stops at the stale parts' file (the partly settled file's guard would refuse a hand apply ahead of 164).
         await claims.unsafe("ALTER FUNCTION settled_parts_on(uuid[], int) RENAME TO settled_parts_on_away_pf");
@@ -4591,6 +4703,51 @@ else {
         if (plantedLedger) await claims.unsafe(`DROP TABLE schema_migrations`);
         else if (added) await claims.unsafe(`DELETE FROM schema_migrations WHERE name = '149_thought_validity.sql' AND sha256 = 'test'`);
       }
+      // SMD-2011 PR 2a: the partly settled file applied by hand over the window reads' file, whose function stands: the
+      // validity tool answers with no window, where the pages carry one. A warning naming that file, and none once it
+      // is applied again.
+      await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f === PARTLY_SETTLED_FILE });
+      let beforeWindows: { out: string } = { out: "(not run)" }, windowsBack: { out: string } = { out: "(not run)" };
+      try { beforeWindows = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL }); } finally {
+        await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f === WINDOW_READS_FILE });
+      }
+      windowsBack = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL });
+      assert(new RegExp(`!  validity\\s+.*thought_validity is from before ${WINDOW_READS_FILE.slice(0, 3)} \\(an earlier file applied by hand over it\\): the validity tool answers with no valid window, where the search and list pages and fetch carry one`).test(beforeWindows.out)
+             && fix(beforeWindows.out, "validity").includes(`Apply db/migrations/${WINDOW_READS_FILE} — it last defines thought_validity`)
+             && !/thought_validity is from before/.test(windowsBack.out),
+             `…and the partly settled file applied by hand over the window reads' file warns that the validity tool answers with no window, naming that file; applied again, nothing of it is said (${validityLine(beforeWindows.out)} | ${fix(beforeWindows.out, "validity").trim().slice(0, 160)} | ${validityLine(windowsBack.out)})`);
+      // Review pass 1: the body that carries the window stands and the pages' read of it does not, missing or closed to
+      // the server's role: a warning each, the file or the grant its remedy (the validity tool answers whole, its rule
+      // written out; the pages carry window: null).
+      let pagesMissing: { out: string } = { out: "(not run)" }, pagesClosed: { out: string } = { out: "(not run)" };
+      await claims.unsafe("ALTER FUNCTION ob1_windows_of(uuid[]) RENAME TO ob1_windows_of_away_pf2");
+      try { pagesMissing = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL }); } finally { await claims.unsafe("ALTER FUNCTION ob1_windows_of_away_pf2(uuid[]) RENAME TO ob1_windows_of"); }
+      await claims.unsafe("REVOKE EXECUTE ON FUNCTION ob1_windows_of(uuid[]) FROM PUBLIC");
+      try { pagesClosed = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL }); } finally { await claims.unsafe("GRANT EXECUTE ON FUNCTION ob1_windows_of(uuid[]) TO PUBLIC"); }
+      assert(validityLine(pagesMissing.out).startsWith("!  validity") && validityLine(pagesMissing.out).includes(`${WINDOW_READS_FILE.slice(0, 3)}'s ob1_windows_of(uuid[]) is missing: every search, list and fetch result carries window: null, where the validity tool carries the window`)
+             && fix(pagesMissing.out, "validity").includes(`Apply db/migrations/${WINDOW_READS_FILE} — it last defines thought_validity`)
+             && validityLine(pagesClosed.out).startsWith("!  validity") && validityLine(pagesClosed.out).includes("ob1_windows_of(uuid[]) is closed to the server's role: every search, list and fetch result carries window: null")
+             && fix(pagesClosed.out, "validity").includes("GRANT EXECUTE ON FUNCTION <name> TO <role>") && !fix(pagesClosed.out, "validity").includes("db/migrations/"),
+             `…and with the window reads' body standing, its function missing warns naming that file, and closed to the server's role warns with the grant (${validityLine(pagesMissing.out).slice(0, 160)} | ${validityLine(pagesClosed.out).slice(0, 160)})`);
+      // Review pass 2: the ledger records the window reads' file and neither piece stands (its function dropped, the
+      // partly settled file applied by hand over it): a warning, the re-run its remedy. Each row above reads one piece
+      // against the other, so before this pass this state read ok.
+      const windowLedgerAbsent = (await claims`SELECT to_regclass('schema_migrations') IS NULL AS absent`)[0].absent as boolean;
+      if (windowLedgerAbsent) await claims.unsafe(`CREATE TABLE schema_migrations (name text PRIMARY KEY, sha256 text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())`);
+      const windowRowAdded = (await claims.unsafe(`INSERT INTO schema_migrations (name, sha256) VALUES ('${WINDOW_READS_FILE}', 'test') ON CONFLICT DO NOTHING RETURNING name`)).length > 0;
+      let bothGone: { out: string } = { out: "(not run)" };
+      try {
+        await claims.unsafe("DROP FUNCTION ob1_windows_of(uuid[])");
+        await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f === PARTLY_SETTLED_FILE });
+        bothGone = await run({ ...SQL_ENV, DATABASE_URL: LIVE });
+      } finally {
+        await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f === WINDOW_READS_FILE });
+        if (windowLedgerAbsent) await claims.unsafe(`DROP TABLE schema_migrations`);
+        else if (windowRowAdded) await claims.unsafe(`DELETE FROM schema_migrations WHERE name = '${WINDOW_READS_FILE}' AND sha256 = 'test'`);
+      }
+      assert(validityLine(bothGone.out).startsWith("!  validity") && validityLine(bothGone.out).includes(`the ledger records ${WINDOW_READS_FILE.slice(0, 3)}, and neither its ob1_windows_of(uuid[]) nor thought_validity's window stands`)
+             && /The ledger records that migration but the schema installed is older/.test(fix(bothGone.out, "validity")),
+             `…and where the ledger records the window reads' file and neither its function nor the validity read's window stands, a warning whose remedy is the re-run (${validityLine(bothGone.out).slice(0, 200)} | ${fix(bothGone.out, "validity").trim().slice(0, 120)})`);
       // The lineage census reads the parts too (PR 2b-2): a role that may not is told so in the coverage, the check
       // standing, where its read unasked made the whole row a skip; a brain without the table has no such clause.
       const lineageLine = (out: string) => out.split("\n").find((l) => /^\s*\S+\s+lineage\s/.test(l))?.trim() ?? "(no lineage row)";
@@ -4670,13 +4827,18 @@ else {
              // is the partly settled file, which carries the read whole. Each file's name is read from the tree, so a
              // file renumbered when main takes its number fails this row until the remedy names it (review pass 1: a
              // pattern for any number passed a remedy that named a file no longer there).
-             && noFnUnread.out.includes(`Apply db/migrations/${PARTLY_SETTLED_FILE} — it last defines thought_validity and carries the read whole (149's, with ${STALE_PARTS_FILE.slice(0, 3)}'s arm for a settled part's lineage row and the partly settled mark), so the file alone restores it. 149 or ${STALE_PARTS_FILE.slice(0, 3)} applied after it puts back a read without the mark, which the validity tool then says it did not read.`)
+             // SMD-2011 PR 2a: where the window reads' file stands it is that file, which carries the partly settled
+             // file's read whole with the window; on a brain before it (its function away), the partly settled file.
+             && noFnUnread.out.includes(`Apply db/migrations/${WINDOW_READS_FILE} — it last defines thought_validity and carries the read whole (${PARTLY_SETTLED_FILE.slice(0, 3)}'s, with the partly settled mark, and the valid window beside the validity state), so the file alone restores it. 149, ${STALE_PARTS_FILE.slice(0, 3)} or ${PARTLY_SETTLED_FILE.slice(0, 3)} applied after it puts back a read without the window.`)
+             && !noFnUnread.out.includes(`Apply db/migrations/${PARTLY_SETTLED_FILE}`)
+             && noFnNoWindows.out.includes(`Apply db/migrations/${PARTLY_SETTLED_FILE} — it last defines thought_validity and carries the read whole (149's, with ${STALE_PARTS_FILE.slice(0, 3)}'s arm for a settled part's lineage row and the partly settled mark), so the file alone restores it. 149 or ${STALE_PARTS_FILE.slice(0, 3)} applied after it puts back a read without the mark, which the validity tool then says it did not read.`)
+             && !noFnNoWindows.out.includes(WINDOW_READS_FILE)
              && !noFnUnread.out.includes("Apply db/migrations/149_thought_validity.sql, then")
              // Without 164's read it is the stale parts' file, and the migrator applies the rest.
              && /!  validity\s+thought_validity\(uuid\[\]\) missing, and /.test(noFnNoPartsOn.out) && !noFnNoPartsOn.out.includes(`db/migrations/${PARTLY_SETTLED_FILE}`)
              && noFnNoPartsOn.out.includes(`Apply db/migrations/${STALE_PARTS_FILE} — it carries thought_validity whole (149's read, with an arm for a settled part's lineage row), so the file alone restores it, where 149 alone leaves a read that takes a part's row as standing whatever a reviewer decided. The migrator then applies the files after it that the ledger does not record, ${PARTLY_SETTLED_FILE.slice(0, 3)} among them, the read's last definer. Where the ledger records ${PARTLY_SETTLED_FILE.slice(0, 3)}, this file by hand leaves a read without the partly settled mark: take the re-run.`)
              && /!  validity\s+thought_validity\(uuid\[\]\) missing, and /.test(noFnNoParts.out) && /Apply db\/migrations\/149_thought_validity\.sql\./.test(noFnNoParts.out) && !/_stale_parts\.sql/.test(noFnNoParts.out) && !/_partly_settled\.sql/.test(noFnNoParts.out),
-             `…and the validity row names a table its read cannot SELECT, a warning, the settled parts' among them; with every table readable, ok; the function gone while the ledger records 149, a failure, and to a role that cannot read the ledger a warning whose by-hand remedy names one file, the read's last definer the brain can take: the partly settled file, the stale parts' file on a brain without 164's read, and 149 on one without the parts' table (${validityLine(noAudit.out)} | ${validityLine(noParts.out)} | ${validityLine(missingBoth.out)} | ${validityLine(noPartsUnrecorded.out)} | ${validityLine(noFnUnread.out)} | ${validityLine(noFnNoPartsOn.out).slice(0, 80)})`);
+             `…and the validity row names a table its read cannot SELECT, a warning, the settled parts' among them; with every table readable, ok; the function gone while the ledger records 149, a failure, and to a role that cannot read the ledger a warning whose by-hand remedy names one file, the read's last definer the brain can take: the window reads' file, the partly settled file on a brain before it, the stale parts' file on a brain without 164's read, and 149 on one without the parts' table (${validityLine(noAudit.out)} | ${validityLine(noParts.out)} | ${validityLine(missingBoth.out)} | ${validityLine(noPartsUnrecorded.out)} | ${validityLine(noFnUnread.out)} | ${validityLine(noFnNoPartsOn.out).slice(0, 80)})`);
       // SMD-4446 PR 3c-3, review pass 3: the read under the partly settled mark, in the two states the 067 row above
       // does not make. With a ledger that records the read's file and the function away, the remedy is the re-run.
       // With EXECUTE on it closed to the server's role, the row names the function and the grant.
@@ -4747,13 +4909,17 @@ else {
         `…and both of one kind: two functions away are each named, with the files and no grant, as one away has none; two closed are each named, with the grant and no file (${twoAway ? validityLine(twoAway.out).slice(60, 200) : "preflight did not run"} | ${twoClosed ? validityLine(twoClosed.out).slice(60, 200) : "preflight did not run"})`);
       // …and the warning is for a thought_validity that carries the mark. A read from before it (a brain between the
       // parts' table and the mark's file), with 164's function away, has no mark to read: its row is ok. A function
-      // of that name without the mark's sentinel stands in for the older read here.
+      // of that name without the mark's sentinel stands in for the older read here. Such a brain is from before the
+      // window reads' file too (SMD-2011 PR 2a), so its function is away for the run as well, or the row would warn
+      // that the read is from before that file.
       let noMarkBody: { out: string } | null = null;
       await claims.unsafe(`ALTER FUNCTION thought_validity(uuid[]) RENAME TO thought_validity_away_pf;
         CREATE FUNCTION thought_validity(p_ids uuid[]) RETURNS jsonb LANGUAGE sql STABLE AS $f$ SELECT jsonb_build_object('ok', true, 'cap', 100, 'thoughts', '[]'::jsonb) $f$;
-        ALTER FUNCTION settled_parts_on(uuid[], int) RENAME TO settled_parts_on_away_pf`);
+        ALTER FUNCTION settled_parts_on(uuid[], int) RENAME TO settled_parts_on_away_pf;
+        ALTER FUNCTION ob1_windows_of(uuid[]) RENAME TO ob1_windows_of_away_pf`);
       try { noMarkBody = await run({ ...SQL_ENV, DATABASE_URL: LIVE }); } catch { /* said by the row below */ } finally {
-        await claims.unsafe(`ALTER FUNCTION settled_parts_on_away_pf(uuid[], int) RENAME TO settled_parts_on; DROP FUNCTION thought_validity(uuid[]); ALTER FUNCTION thought_validity_away_pf(uuid[]) RENAME TO thought_validity`);
+        await claims.unsafe(`ALTER FUNCTION settled_parts_on_away_pf(uuid[], int) RENAME TO settled_parts_on; DROP FUNCTION thought_validity(uuid[]); ALTER FUNCTION thought_validity_away_pf(uuid[]) RENAME TO thought_validity;
+          ALTER FUNCTION ob1_windows_of_away_pf(uuid[]) RENAME TO ob1_windows_of`);
       }
       assert(noMarkBody !== null && /✓  validity\s+thought_validity present; the server's role reads every table it reads/.test(noMarkBody.out) && !noMarkBody.out.includes("the read under its partly settled mark"),
         `…and a thought_validity that carries no mark is not told its mark cannot be read, with 164's function away: its row is ok (${noMarkBody ? validityLine(noMarkBody.out).slice(0, 120) : "preflight did not run"})`);

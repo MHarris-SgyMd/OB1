@@ -394,7 +394,7 @@ guards against the accident (`plugins/README.md`).
 `./with-postgres.sh bun test-schema.ts` prints `N assertions: N passed, 0 failed` and `PASS`. The
 wiki's [Test-counts](https://github.com/MHarris-SgyMd/OB1/wiki/Test-counts)
 page has N as main's last run counted it (SMD-3614).
-Against a real database, `bun migrate.ts` reports one hundred and eighty-two (182) migrations applied, and
+Against a real database, `bun migrate.ts` reports one hundred and eighty-six (186) migrations applied, and
 `\d thoughts` shows twelve columns and thirteen indexes — twelve of our own plus
 the primary key, which `\d` also lists. Twelve with `OB1_TRGM_INDEX=off`. `\d
 thought_chunks` shows five columns since 013 added `context`.
@@ -435,7 +435,7 @@ Migrations 024 onward are described in `changes/`, one numbered change each
 045 SMD-1490, 046 SMD-1730, 047 SMD-1492, 048 SMD-1804, 049 SMD-1298, 050 SMD-1726,
 051 SMD-1804, 052 SMD-1296, 053 SMD-1867, 054 SMD-2090, 055 SMD-2115, 056 SMD-1935, 057 SMD-1804,
 058 SMD-2074, 059 SMD-2255, 060 SMD-2116, 061 SMD-1731, 062 SMD-1804, 063 SMD-1732, 064 SMD-1812, 065 SMD-2300, 066 SMD-2292, 067 SMD-2297,
-068 SMD-2256, 069 SMD-2318, 070 SMD-2313, 071 SMD-2267, 072 SMD-1804, 073 SMD-1724, 074 SMD-1724, 075 SMD-1724, 076 SMD-1804, 077 SMD-2271, 078 SMD-2284, 079 SMD-2448, 080 SMD-2539, 081 SMD-1804, 082 SMD-2638, 083 SMD-1804, 084 SMD-1873, 085 SMD-2664, 086 SMD-2744, 087 SMD-2681, 088 SMD-2744, 089 SMD-1804, 090 SMD-2898, 091 SMD-2913, 092 SMD-2708, 093 SMD-2694, 094 SMD-2707, 095 SMD-2540, 096 SMD-1849, 097 SMD-3035, 098 SMD-2540, 099 SMD-3045, 100 SMD-3056, 101 SMD-3060, 102 SMD-3117, 103 SMD-1804, 104 SMD-3046, 105 SMD-2935, 106 SMD-2891, 107 SMD-3036, 108 SMD-3160, 109 SMD-3248, 110 SMD-3249, 111 SMD-3306, 112 SMD-3314, 113 SMD-3306, 114 SMD-2608, 115 SMD-3597, 116 SMD-3663, 117 SMD-3665, 118 SMD-3600, 119 SMD-3778, 120 SMD-3306, 121 SMD-1804, 122 SMD-3667, 123 SMD-3669, 124 SMD-4162, 125 SMD-4149, 126 SMD-2684, 127 SMD-4177, 128 SMD-4194, 129 SMD-4192, 130 SMD-3306, 131 SMD-4193, 132 SMD-4193, 133 SMD-4127, 134 SMD-1715, 135 SMD-3306, 136 SMD-3711, 137 SMD-4264, 138 SMD-4238, 139 SMD-1723, 140 SMD-3606, 141 SMD-4241, 142 SMD-3671, 143 SMD-3606, 144 SMD-1723, 145 SMD-3606, 146 SMD-1804, 147 SMD-1804, 148 SMD-2298, 149 SMD-3887, 150 SMD-2298, 151 SMD-4446, 152 SMD-4540, 153 SMD-3887, 154 SMD-4446, 155 SMD-3887, 156 SMD-4594, 157 SMD-4594, 158 SMD-4596, 159 SMD-4596, 160 SMD-4493, 161 SMD-4716, 162 SMD-3339, 163 SMD-4446, 164 SMD-4446, 165 SMD-4446, 166 SMD-4742, 167 SMD-5193, 168 SMD-1804, 169 SMD-5218, 170 SMD-2993, 171 SMD-4446, 172 SMD-5390, 173 SMD-3896, 174 SMD-5000, 175 SMD-4446, 176 SMD-5001, 177 SMD-3897, 178 SMD-5632, 179 SMD-2011, 180 SMD-5500, 181 SMD-5472, 182 SMD-5645).
+068 SMD-2256, 069 SMD-2318, 070 SMD-2313, 071 SMD-2267, 072 SMD-1804, 073 SMD-1724, 074 SMD-1724, 075 SMD-1724, 076 SMD-1804, 077 SMD-2271, 078 SMD-2284, 079 SMD-2448, 080 SMD-2539, 081 SMD-1804, 082 SMD-2638, 083 SMD-1804, 084 SMD-1873, 085 SMD-2664, 086 SMD-2744, 087 SMD-2681, 088 SMD-2744, 089 SMD-1804, 090 SMD-2898, 091 SMD-2913, 092 SMD-2708, 093 SMD-2694, 094 SMD-2707, 095 SMD-2540, 096 SMD-1849, 097 SMD-3035, 098 SMD-2540, 099 SMD-3045, 100 SMD-3056, 101 SMD-3060, 102 SMD-3117, 103 SMD-1804, 104 SMD-3046, 105 SMD-2935, 106 SMD-2891, 107 SMD-3036, 108 SMD-3160, 109 SMD-3248, 110 SMD-3249, 111 SMD-3306, 112 SMD-3314, 113 SMD-3306, 114 SMD-2608, 115 SMD-3597, 116 SMD-3663, 117 SMD-3665, 118 SMD-3600, 119 SMD-3778, 120 SMD-3306, 121 SMD-1804, 122 SMD-3667, 123 SMD-3669, 124 SMD-4162, 125 SMD-4149, 126 SMD-2684, 127 SMD-4177, 128 SMD-4194, 129 SMD-4192, 130 SMD-3306, 131 SMD-4193, 132 SMD-4193, 133 SMD-4127, 134 SMD-1715, 135 SMD-3306, 136 SMD-3711, 137 SMD-4264, 138 SMD-4238, 139 SMD-1723, 140 SMD-3606, 141 SMD-4241, 142 SMD-3671, 143 SMD-3606, 144 SMD-1723, 145 SMD-3606, 146 SMD-1804, 147 SMD-1804, 148 SMD-2298, 149 SMD-3887, 150 SMD-2298, 151 SMD-4446, 152 SMD-4540, 153 SMD-3887, 154 SMD-4446, 155 SMD-3887, 156 SMD-4594, 157 SMD-4594, 158 SMD-4596, 159 SMD-4596, 160 SMD-4493, 161 SMD-4716, 162 SMD-3339, 163 SMD-4446, 164 SMD-4446, 165 SMD-4446, 166 SMD-4742, 167 SMD-5193, 168 SMD-1804, 169 SMD-5218, 170 SMD-2993, 171 SMD-4446, 172 SMD-5390, 173 SMD-3896, 174 SMD-5000, 175 SMD-4446, 176 SMD-5001, 177 SMD-3897, 178 SMD-5632, 179 SMD-2011, 180 SMD-5500, 181 SMD-5472, 182 SMD-5645, 183 SMD-2011, 184 SMD-1733, 185 SMD-5605, 186 SMD-5688).
 
 Migration 044 records `schema_version` in `ob1_config` — the version the brain was
 migrated under (`MAJOR.MINOR.PATCH`, plain from 2.0.0, SMD-3317; the releases before
@@ -453,7 +453,7 @@ that writes its version as the last file of the range it freezes: 048 writes
 `1.8.0+upstream.9543c29`, the ninth (`084..089`), and 103 writes
 `1.9.0+upstream.9543c29`, the tenth (`090..103`), and 121 writes
 `2.0.0`, the eleventh (`104..121`), the first plain version (SMD-3317), and 146 writes
-`2.1.0`, the twelfth (`122..146`), and 147 writes `2.2.0`, the thirteenth (`147..147`), and 168 writes `2.3.0`, the fourteenth (`148..168`), and 178 writes `2.4.0`, the fifteenth (`169..178`). `preflight` prints the
+`2.1.0`, the twelfth (`122..146`), and 147 writes `2.2.0`, the thirteenth (`147..147`), and 168 writes `2.3.0`, the fourteenth (`148..168`), and 178 writes `2.4.0`, the fifteenth (`169..178`), and 186 writes `2.5.0`, the sixteenth (`179..186`). `preflight` prints the
 value beside the ledger's highest migration and warns when a server is older than
 the brain, or a brain has run past its version's range. Both are introduced by a
 fragment or a cut rather than a hand-numbered change, so they are named here by
@@ -485,7 +485,7 @@ and it stamps `backfilled_at`. Preflight's `audit events` counts the keys and
 rows still waiting. `source` keeps its name and now carries one vocabulary, the
 row's own `metadata.source`. The event rides `p_payload.event` on both
 inserting `upsert_thought` forms and a tenth, defaulted `p_event` on
-`update_thought`. Over MCP one key is sent: `capture_thought`'s `trust` (SMD-1724), the content's trust as the write declares it, which since 073 is also the row's (`metadata.trust`, below); nothing sends the rest yet (SMD-1725, 1733).
+`update_thought`. Over MCP `capture_thought` sends `trust` (SMD-1724), the content's trust as the write declares it, which since 073 is also the row's (`metadata.trust`, below); since 184 `capture_thought` and `update_thought` send `stance`, `cites` and `allow_ungrounded` too (SMD-1733); nothing sends the window (SMD-1725) or `actor_kind` yet.
 
 Migration 049 widens `ob1_agent_keys.scope`'s CHECK from `read, write` to
 `read, write, capture` (dropping every CHECK on the column first, whatever name a
@@ -2779,6 +2779,26 @@ and every remedy that applies 144 or 173 names 181 after it. Needs 008, 042,
 050, 139, 144 and 173, refusing by name without them; a re-apply is a no-op.
 test-schema [164], test-live [6m].
 
+Migration 184 is the grounding rule (SMD-1733). 046 put a stance (`stated`,
+`retrieved`, `inferred`) and `cites` on the write event, and nothing asked an
+inference to cite. `validate_write_event` (046's, carried whole; the one copy
+of the event's shape rule, which the write functions call) now refuses an event that
+declares `inferred` with no cites, SQLSTATE `OB007` (`OB005` and `OB006` are
+139's), its message beginning `UNGROUNDED`. One new key, `allow_ungrounded` (a
+boolean), lets such a write through where its evidence is outside the brain;
+it is read and not returned, so the audit row keeps what the write declared,
+and an inferred row with no cites is one the override let through, as nothing
+else writes one. What grounds a write is its event's cites: the REST core
+puts there the call's `cites`, its `derived_from` and its support record's
+sources (every relation but `contradicts`), those that exist, so a support
+record written after the thought still grounds it; a raw SQL writer that
+declares `inferred` names its sources in cites. A write that declares no
+stance is refused nothing new. `ob1_write_event_grounded(event, allow)` is the
+rule, which the validator calls; preflight's `grounding rule` row reads that
+call to tell 184's validator from 046's re-applied by hand, and 046's remedy
+names 184 last. Needs 032 and 046, refusing by name without them; a re-apply
+is a no-op. test-schema [167].
+
 Migration 180 records runs (SMD-5500, the first build step of SMD-3477's
 runs: `docs/brain-coordinator.md`). A run is one call of a plugin operation,
 hook or task carried out as an n8n workflow, and `coordinator_runs` holds one
@@ -2834,8 +2854,11 @@ sweep refused for one run closes none. `prune_coordinator_runs(days)` (7 by
 default) deletes the runs closed longer ago, a root once every child of it is
 closed and as old. The `runs` group grants the four DML verbs on both tables to
 the REST core's role and no other group grants them; a plain `--grant` leaves
-it out, and nothing is carried to a role granted before 180. No server calls
-them yet: SMD-5501 opens, resolves and closes runs, and adds preflight's row.
+it out, and nothing is carried to a role granted before 180. The REST core
+opens a run, serves its input once per handle, and resolves a run's pair to its
+caller, holding the run's row through each of the pair's calls (SMD-5501 PR 1,
+`server-portable/core/runs.ts`); closing a run, the sweep and preflight's row
+are SMD-5501's PR 2.
 Needs nothing beyond Postgres's `sha256()`; a re-apply keeps every row.
 test-schema [163], test-upgrade [20dh].
 
@@ -2906,8 +2929,37 @@ entry admitted with set null (sentinel `ob1:derived-from-in-no-set`), and
 pre-check comparing it, and the sources it says fell those in a set alone.
 `support_of` needs nothing: a record with no set reads state none.
 `capture_thought`'s `derived_from_versions` writes such records, and SMD-5645's
-backfill will. Needs 173; a re-apply replaces the functions as they were.
+backfill (below) does. Needs 173; a re-apply replaces the functions as they were.
 test-schema [165].
+
+`backfill-support.ts` (SMD-5645 PR 3) writes a support record for each derived
+thought that has none, at the versions its sources had when it named them, so
+`thought_impact` reads it exact rather than loose. Its sources are the ones
+`thought_support_entries` lists for it, each in no set, relation `derived_from`,
+coverage `unknown`, marked backfilled (writer `backfill-support`, recipe
+`{model: "backfill", prompt_version: "backfill-support/1"}`). A source's version
+is read from `thought_audit`: the event that last added it to the thought's
+`derived_from` gives a place in the log's order, the one a fold replays
+(`ob1_thought_events_in_order`: `seq` since 055's recorded boundary, the time
+and then `seq` before it), and the source's first later event that moved its
+text or key gives the version before it (the fingerprint it records, else that
+of the text it records), or, with none, the version now. A thought nothing dates
+(a forget redacted the text a version would be read from, or no event adds a
+source) is left loose and counted. It writes the facet itself, since
+`record_support` refuses a source's earlier version (`SOURCE_MOVED`): the plan
+read once with no lock, then a transaction a thought under `record_support`'s
+advisory lock, leaving a record written meanwhile as it is and a thought whose
+`derived_from` moved since for the next run. Board-sync's dated sections are
+recorded too, and board-sync replaces each with its own record when it next
+visits the ticket. Needs 182:
+
+```bash
+bun backfill-support.ts --url … --dry-run --list   # what it would write, a line a thought; writes nothing
+bun backfill-support.ts --url …                    # writes them
+```
+
+A second run takes only the thoughts still without a record; `--limit N` writes at
+most N records a run, every thought still planned and counted. test-rest-sql [49].
 
 Migration 173 adds support records for derived thoughts (SMD-3896 PR 1;
 [docs/support-records.md](../docs/support-records.md)). A thought's sources were a
@@ -3378,9 +3430,72 @@ trigger's insert. Preflight's `window pass` row checks that the bodies stand
 and reads what the queue holds. It warns once the oldest row is a day old:
 sleep is not running, its pass stopped, or one period has held it that long.
 Sleep wants every group (`migrate.ts --grant <role>`), the pass the worker
-and capture groups among them. The reads that label a closed window, a
-valid-now flag and a `valid_at` read are SMD-2011's next PR. A re-apply
+and capture groups among them. The reads label a closed window since 183;
+a valid-now flag and a `valid_at` read are SMD-2011's next PR. A re-apply
 moves no window. test-schema [162].
+
+Migration 183 puts the valid window on the reads (SMD-2011's PR 2a).
+`ob1_windows_of(ids)` gives each thought's window as the reads state it:
+its start, `valid_from`, else `created_at` (an unknown start read as the
+capture's time); its end, `valid_until`, NULL while open; and `closed_by`,
+the thought whose start closed it: the earliest-starting thought whose
+`supersedes` names it,
+the one 179's rule takes the close from, where 068's `ob1_superseded_by`
+names the newest. The server's labels read it (search_thoughts,
+search_thoughts_keyword, list_thoughts and fetch carry `window`), and
+`thought_validity`, carried whole from 165, carries it under `validity`
+beside the state, moving none, by the same rule written out in its body, so
+the read needs no function beside `thoughts` (test-schema holds the two to
+one answer). A window lags its pointer until sleep's pass runs, so until then
+`closed_by` can be NULL on a closed window or name a thought other than the
+one `until` came from; where the pass closed it, `until` is never before
+`from`. No grant changes: both read the window from `thoughts` alone.
+Preflight's validity row warns where `ob1_windows_of` is missing or closed to
+the server's role beside a body that carries the window (every page then
+carries `window: null`), and where the ledger records 183 and neither piece
+stands. 183 is `thought_validity`'s last definer: 149, 154 or 165 applied by
+hand over it puts back a read with no window, and preflight's validity row
+says so. A re-apply is a no-op. test-schema [166].
+
+Migration 185 holds an agent decider's approval to an operator's record of
+the text (SMD-5605, the maintainer's decisions of 2026-12-22). Since 176 an
+agent's record made a text trusted when every source it cites is, though none
+has to bear on the text: an agent manipulated by outside text could file a
+ticket from it and record it citing any operator-trust thought or vouched
+ticket, and an agent decider could approve text its own agent recorded.
+`ob1_agent_decider_rule` reads, for a text trusted by its sources, what an
+agent decider's approval of it breaks: `no_operator_record` when no open
+record of the text was written by a key of operator kind (the lower of the
+kind stored and the kind now) whose agent holds a key not revoked;
+`decider_recorded_text` when the decider's own agent has an open record of
+the text, or wrote one 176 would class outside and closed it itself (withdrew
+it, or replaced it with its own; `ob1_agent_decider_own_records`), with those
+records' ids; and `cited_ticket_breaks_rule` when a ticket any counted record
+of the text cites has copied text that breaks the rule itself for the same
+decider (no copy; or, not vouched for by the operator, no open operator-kind
+record, or one by the decider's agent that the second word counts), with the
+tickets' keys. Since the text is trusted by its sources, each such ticket is
+trusted already, so the rule reads only the ticket's records of two kinds, the
+operator's and the decider's agent's, with no class read and no recursion.
+None applies to a text the operator vouched for, whose vouch stands whatever
+another record says, nor to one not trusted, which `untrusted_text` already
+covers. A record of trusted sources the decider's agent withdrew counts for
+nothing, nor one another key withdrew: the operator's record is what keeps
+outside text out. 185 carries 176's `approve_ticket` and `ob1_approval_read`
+whole with the rule added, only for a decider not of operator kind: such a
+decider's approval of text trusted by its sources that breaks the rule is
+refused `AGENT_DECIDER_RULE`, with the words as `rules`, its agent's records,
+the cited tickets and the class, asked after `UNTRUSTED_TEXT`; and its
+approval is not live, the words in `not_live`, while the rule does not hold,
+so an operator's record withdrawn, a record by the decider's agent made after
+the approval, or a cited ticket's text that stops passing suspends it. An
+operator's approval reads no provenance, as before. A rule that an operator
+wrote a cited source would close nothing, an operator-trust thought being an
+operator key's by definition. Once 185 is applied, an open agent approval of
+text trusted by its sources reads not live unless the rule holds for it. Three
+new functions: the rule, the own-records helper and the cited-ticket test both
+call. Needs 115, 174 and 176; no grant is new; a re-apply is a no-op.
+test-schema [168], test-upgrade [20di].
 
 Migration 157 has the agenda name a blocked item at or above its first row's
 level (SMD-4594's second PR). A blocks link takes the blocked item off the
@@ -3933,7 +4048,7 @@ rows, as it does for every worker; narrowing it would take row-level policy.
 | **server** — the server's soft extras, beyond capture; never fatal to a bare capture (the `SELECT` on `ob1_agents` 046 made hard is in capture, above), but `resolve_agent` *upserts* the agent tables, so attribution needs the writes, not just `SELECT` | `ob1_config` (006) | `SELECT` |
 | | `ob1_agents` (010) | `SELECT, INSERT, UPDATE` |
 | | `ob1_agent_keys` (010) | `SELECT, INSERT, UPDATE` |
-| | `thought_sources` (053) | `SELECT` — `search_thoughts`' opt-in `prefer_current` runs 059's wrapper, which at 059 read the source rows through 058's node_state (SMD-2255); since 068 its columns come from the projection and on PostgreSQL 16 and 17 it runs without this (a removed join's tables go unchecked — observed, not documented), so keep it |
+| | `thought_sources` (053) | `SELECT` — `search_thoughts`' opt-in `prefer_current` runs 059's wrapper, which at 059 read the source rows through 058's node_state (SMD-2255); since 068 its columns come from the projection and on PostgreSQL 16 and 17 it runs without this (a removed join's tables go unchecked — observed, not documented), so keep it. The approvals read needs it outright: 174's `ob1_approval_copy` reads a ticket's copy here under the caller's role, and since SMD-5658 the server's own `ticket_approvals` read with `include_text` reads the copy's text here too |
 | | `thought_audit` (008) | `SELECT` — a capture-only key may supersede only a thought whose capture row is its own (SMD-1298); without this the server refuses that pointer and names the grant; `thought_changes` (052, SMD-1296) reads the log for the MCP tool of the same name, and names the grant too |
 | | `supersession_proposals` (029) | `SELECT, UPDATE` — `brain_info` (so keyed `/health` and `GET /v1/brain`) counts the proposal queue, `list_supersession_proposals` lists it, and preflight's `proposals` row reads it; without `SELECT` `brain_info` reports the queue unread and preflight's `proposals` row names this grant (SMD-2680), and the listing is refused — over MCP its reply names this grant, not the migrations (SMD-4632). `UPDATE`: `review_supersession_proposal` decides a proposal through 029's review function, which runs as the caller (SMD-3338); without it a decision is refused — over MCP its reply names this grant, over REST it is a `FAILED` 500 with Postgres's "permission denied". Recording a proposal (`INSERT`) stays the worker group's. A role granted before SMD-2680 needs `--grant` again, and one granted before SMD-3338 needs `--grant <role> --groups server` for decisions |
 | | `settled_parts` (151) | `SELECT, UPDATE` — a settled part (SMD-4446) is listed and decided as a proposal is, through `review_settled_part` (151's, under 171's argument list), which runs as the caller. An accept reads both thoughts' texts, which the capture group grants, and so does the listing: with this group alone a reject is made, and an accept and the listing are refused on `thoughts`. The server's role reads the table for each of these: `brain_info` (so keyed `/health` and `GET /v1/brain`) counts the parts' queue, which preflight's `settled parts` row says too (SMD-4446 PR 3a-3); `list_settled_parts` lists the parts through 163's function, which runs as the caller and reads each part's two thoughts (SMD-4446 PR 3a-2); `fetch` and the search and list pages read the accepted parts standing on a thought through 164's function, which runs as the caller (SMD-4446 PR 3c); the validity read takes a part's lineage row by its part (154) and marks a thought with its accepted parts (165); preflight's `lineage` row counts the parts that wait and looks for one with no lineage row; and on a judge-mode server its `proposals` row counts the stale proposals on a pair that holds an undecided part (SMD-4446 PR 2b-2). Where the role may not, `brain_info` reports the queue unread and the `settled parts` row names this grant, the listing fails with Postgres's "permission denied", a fetch and a page go on with `settled: null` (over MCP each also says the parts were not read), the validity read and the `lineage` row say so, and the `proposals` row counts none. The surface that decides a part comes later in SMD-4446. 151 carries this grant to every role holding `SELECT` and `UPDATE` on `supersession_proposals`, so such a role granted before 151 needs nothing more. One granted before SMD-3338 holds `SELECT` alone there, gains nothing from 151, and needs `--grant <role> --groups server` as it does for a proposal's decisions. Recording a part (`INSERT`, `DELETE`) stays the worker group's |
@@ -10083,7 +10198,7 @@ and a `pg_dump`/`pg_restore`, `pg_dump` at a major version of at least both
 servers' (the source's for the dump, `--to`'s for the probe), and
 no image the stack runs has both — the pgvector image has the client and no Bun,
 `oven/bun` the reverse. **`deploy/tier.sh` is the runnable form** (SMD-2036): it
-builds `db/tier.Dockerfile` (`oven/bun:1.4.3-alpine` + `postgresql16-client`, the
+builds `db/tier.Dockerfile` (`oven/bun:1.5.0-alpine` + `postgresql16-client`, the
 stack server's major) as `<project>-tier` and runs this checkout's `tier.ts` in
 it (the code as git lists it, copied in, never mounted), so a refresh migrates
 forward with the tree it was run from —
@@ -11078,7 +11193,11 @@ A plain-JavaScript module a `.ts` file here imports needs a `.d.mts` beside it
 (`config.d.mts` beside `config.mjs`, `version.d.mts` beside `version.mjs`) —
 without one the import is an implicit `any` and the check refuses it, which is
 how SMD-1806's ingester met the step when it imported two `scripts/*.mjs`
-(TypeScript since SMD-1870, so their declaration files went).
+(TypeScript since SMD-1870, so their declaration files went). The typecheck
+reads the `.d.mts` alone, never the module, so `check-consistency` 68 reads
+the exports of each `.mjs` here that has a `.d.mts` beside it with Bun's
+parser, running none of its code, and fails on a value the module exports and
+its `.d.mts` does not declare, or one declared and not exported (SMD-5303). A declared type is still compared with nothing.
 
 `test-search-path.ts` relocates pgvector into a schema off the connection's
 `search_path` — how several managed providers ship it, where

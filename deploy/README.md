@@ -311,10 +311,15 @@ there.
 - **Any 502 becomes a bare 404 on that brain's host alone.** That covers a
   brain that is down, and also a running brain whose own proxy answers 502,
   such as while its server restarts. An unknown host gets the edge's 404.
-- **The edge deletes `X-Brain-Forwarder` and `X-OB1-Legacy-Route`** from each
-  request. A brain's proxy treats the first as its own, and a v1.x brain's
-  server read the second as its legacy route's (a v2.0.0 brain ignores it);
-  the edge deletes it for the older brains it can front.
+- **The edge deletes `X-Brain-Forwarder`, `X-Brain-Run` and
+  `X-OB1-Legacy-Route`** from each request. A brain's proxy treats the first
+  as its own. The second is a run's id, which only n8n inside a brain's stack
+  presents (SMD-5497). A v1.x brain's server read the third as its legacy
+  route's (a v2.0.0 brain ignores it); the edge deletes it for the older
+  brains it can front.
+- **The edge does not route `/api/v1/run-input`** or anything under it, on
+  any brain's host: that is the fetch of a run's input, served inside a
+  brain's stack only (SMD-5497). Such a request gets the edge's 404.
 - **Sign-in (OAuth) is not served through the edge yet. Keys are.** Each
   brain's host on the edge would be its origin, with its challenge, its
   discovery documents and its authorization server its own. But MCP SDK v2
@@ -1072,6 +1077,9 @@ nothing is on compose's default network:
 - `auth-egress`, outward: the authorization server's alone.
 - `front`, internal: the forwarder, the break-glass listener and the proxy
   alone, where each reaches the proxy as `proxy.ob1.internal`.
+- `runs`, internal: the REST core and n8n alone, for run calls. The REST
+  core's run listener answers there alone, as `run.ob1.internal:8001`, and
+  its main listener refuses run calls, so a run call is n8n's (SMD-5670).
 - `telemetry`, internal: the observability profile's collector and its
   Postgres exporter alone, where the collector scrapes it as
   `pg-exporter.ob1.internal` (SMD-1849 PR 3b).
@@ -1093,12 +1101,12 @@ network of its own, `postgres-port`, for its loopback port, and
 | `proxy` | `proxy.ob1.internal:8000` on `front`, which the forwarder dials, and `proxy:8000` on `mesh`; its break-glass entrypoint listens on 8001 on both, which the break-glass listener dials on `front` (the mesh's servers reach it too, as they reach the GUI itself); it dials every backend on the `mesh` network, by a name resolved with no search domains: the MCP server (`mcp`) as `mcp.ob1.internal:8000`, the operator GUI (`app`) as `app.ob1.internal:8000`, `auth.ob1.internal:3000`, and — with `compose.api-public.yaml` named — `api.ob1.internal:8000`, and with `compose.grafana-public.yaml` `lgtm.ob1.internal:3000` | Nothing of its own: the forwarder's port, and under the `auth` profile the break-glass port | Through the forwarder, or on this machine the break-glass listener |
 | `mcp` | `mcp.ob1.internal:8000` on the `mesh` network alone — the proxy. It dials the REST core as `api.ob1.internal:8000` and, on a stack configured with the authorization server, `auth.ob1.internal:3000` to trade a token, both on the mesh: no Postgres, no model provider, nothing outward (SMD-2287) | Nothing of its own: `/mcp`, `/health` and the protected-resource document on the proxy's port | Through the proxy |
 | `app` | `app.ob1.internal:8000` on the `mesh` network alone — the proxy. It dials the REST core as `api.ob1.internal:8000` with each visitor's own key: no Postgres, no model provider, nothing outward (SMD-2280) | Nothing of its own: `/dashboard` on the proxy's port, and under the `auth` profile on the break-glass port. With `OB1_PUBLIC_ORIGIN` set, sign-in through the proxy works at that origin only, not here, nor through the edge proxy's host for the brain | Through the proxy; behind TLS, set `OB1_PUBLIC_ORIGIN`, or its sign-in form is refused, its origin not the one the GUI reads (`dashboard/README.md`, "The origin") |
-| `api` | `api.ob1.internal:8000` on the `mesh` network, and `api:8000` on `data` and `egress`, which every container there can reach — a key is still required for anything but `/health` and `/openapi.json`. It dials `postgres:5432` and the model provider as the server does | Nothing of its own: `/api` on the proxy's port, only with `compose.api-public.yaml` named ("The REST core" below) | Through the proxy, as the server, when `/api` is on |
+| `api` | `api.ob1.internal:8000` on the `mesh` network, and `api:8000` on `data` and `egress`, which every container there can reach — a key is still required for anything but `/health` and `/openapi.json`. Its run listener, `run.ob1.internal:8001`, is on `runs` alone, where n8n makes run calls; the main listener refuses them (SMD-5670). It dials `postgres:5432` and the model provider as the server does | Nothing of its own: `/api` on the proxy's port, only with `compose.api-public.yaml` named ("The REST core" below) | Through the proxy, as the server, when `/api` is on |
 | `postgres` | `postgres:5432` on `data` alone — the migrator, the REST core, the coordinator's passes and the import runner; from `egress` the name does not resolve and its address does not answer (CI's "Postgres answers on the data network alone") | Nothing. `compose exec postgres psql -U postgres openbrain` for psql, `compose exec -T postgres pg_dump -U postgres openbrain > dump.sql` for a backup. A tool run from a checkout (`db/reembed.ts`, `db/extract-entities.ts`, `db/consolidate.ts`, the evals) adds `-f deploy/compose.host-ports.yaml`, which publishes it on `127.0.0.1:${POSTGRES_PORT:-5432}` — choose that when the stack comes up: adding or dropping the file later recreates `postgres` and, through `depends_on`, `api` | Never. `POSTGRES_BIND` exists for a firewalled host you have looked at; it is the superuser on the whole brain |
 | `ollama` (`--profile local-models`) | `ollama:11434` on `egress` — the server and `ollama-pull` | Nothing. `compose exec ollama ollama pull <model>`; the host-ports file publishes it on `127.0.0.1:${OLLAMA_PORT:-11434}` for an eval run from a checkout | Not intended; an unauthenticated model API |
 | `jev` (`--profile jev`) | `jev:8020` on `egress` — the server's preflight, and a spike run in a container | Nothing. The host-ports file publishes it on `127.0.0.1:${JEV_PORT:-8020}` for a spike run from a checkout (`OB1_JEV_BASE_URL=http://127.0.0.1:8020`) | Not intended; an unauthenticated model API, as Ollama's is |
 | `coordinator` | Listens on nothing; its passes (`OB1_PASSES`: board-sync, the workers, the sleep scheduler) dial `postgres:5432` on `data`, and the model provider and Linear's API on `egress` | Nothing | Nothing |
-| `n8n` (`--profile orchestration`) | `n8n:5678` on `egress`, which nothing in the stack dials; n8n dials `orchestration-runner:8090` and the vendors its workflows name, and its brain calls go to the REST core as `api:8000` (SMD-2295), all on `egress`. Not the mesh, where every backend the proxy reaches is (a tier of another project joined it, its server `server` too, from SMD-2294 to SMD-2874) | `127.0.0.1:${N8N_PORT:-5678}`: the editor, the public API (`/api/v1`), webhooks (`/webhook/…`) and MCP endpoints (`/mcp/…`), behind the owner's password and the keys provisioning stores | Through a TLS proxy, as the server. `N8N_BIND=0.0.0.0` only for a proxy on another machine, and then its keys ride every request in clear until the proxy |
+| `n8n` (`--profile orchestration`) | `n8n:5678` on `egress`, which nothing in the stack dials; n8n dials `orchestration-runner:8090` and the vendors its workflows name, and its brain calls go to the REST core as `api:8000` (SMD-2295), all on `egress`. A run's calls go to the REST core's run listener, `run.ob1.internal:8001`, on `runs`, which it and the REST core alone join (SMD-5670). Not the mesh, where every backend the proxy reaches is (a tier of another project joined it, its server `server` too, from SMD-2294 to SMD-2874) | `127.0.0.1:${N8N_PORT:-5678}`: the editor, the public API (`/api/v1`), webhooks (`/webhook/…`) and MCP endpoints (`/mcp/…`), behind the owner's password and the keys provisioning stores | Through a TLS proxy, as the server. `N8N_BIND=0.0.0.0` only for a proxy on another machine, and then its keys ride every request in clear until the proxy |
 | `orchestration-runner` (`--profile orchestration`) | `orchestration-runner:8090` on `egress`, which n8n's import templates dial with `OB1_RUNNER_KEY`; it dials `postgres:5432` on `data` as its own role, `ob1_orchestration_runner`, and the model provider, and for a live-API emitter the hosts its pipeline names. Its emitters dial nothing (SMD-2289) | Nothing | Nothing |
 | `lgtm` (`--profile observability`) | `lgtm.ob1.internal` on the `mesh` network: the MCP server and the REST core send their OTLP to `:4318` there, and with `compose.grafana-public.yaml` the proxy dials its Grafana at `:3000` for `/grafana`. On the internal `telemetry` network its collector scrapes `pg-exporter` every 30 s. Its Prometheus, Tempo, Loki and Pyroscope listen on its own loopback. It dials nothing else by itself — a data source its admin adds reaches any name on `mesh` or `telemetry` ("The observability profile" below) — and shares no network with Postgres or the model providers | Nothing by default. `compose.grafana-port.yaml` publishes its Grafana on `${GRAFANA_BIND:-127.0.0.1}:${GRAFANA_PORT:-3000}`, an origin of its own; `compose.grafana-public.yaml` routes `/grafana` on the proxy's port | Grafana's own sign-in, anonymous access off: through a TLS proxy to the loopback port (`GRAFANA_ORIGIN` its https origin), or at `/grafana` with `compose.grafana-public.yaml`, which shares the stack's origin ("The observability profile" below) |
 | `pg-exporter` (`--profile observability`) | `pg-exporter.ob1.internal:9187` on the internal `telemetry` network, where lgtm's collector scrapes it at `/cgi-bin/metrics`, the one path that answers; nothing on `data` reaches that port, and the exporter itself listens on the container's loopback (SMD-3023). It dials `postgres:5432` on `data` as `ob1_monitor` (a member of `pg_monitor` alone). It shares no network with the model providers or the mesh | Nothing | Nothing |
@@ -1156,7 +1164,8 @@ paths today:
 | Path | Answered by |
 | --- | --- |
 | `/auth` and everything under it, `/.well-known/oauth-authorization-server/auth`, `/.well-known/openid-configuration/auth`, the bare `/.well-known/oauth-authorization-server` | `auth` (`--profile auth`), as `auth.ob1.internal` on the `mesh` network — the issuer, sign-in, registration and the three discovery documents outside the issuer's path (the bare one is the only one Claude Code reads). Only while it answers: with the profile off, the server stopped or still starting, the proxy's own bodiless 404, so an origin without it says "no OAuth here" as before. Its own answers pass through untouched, the registration cap's 503 and `Retry-After` included |
-| `/api` and everything under it | the proxy's bodiless 404 by default. With `compose.api-public.yaml` named (below), `api` — the REST core, as `api.ob1.internal` on the `mesh` network — with `/api` stripped: `/api/v1/stats` reaches it as `/v1/stats`, and the links it answers carry `/api` back |
+| `/api` and everything under it | the proxy's bodiless 404 by default. With `compose.api-public.yaml` named (below), `api` — the REST core, as `api.ob1.internal` on the `mesh` network — with `/api` stripped: `/api/v1/stats` reaches it as `/v1/stats`, and the links it answers carry `/api` back. The one exception is the next row's path |
+| `/api/v1/run-input` and everything under it | the proxy's bodiless 404, whether `compose.api-public.yaml` is named or not: its router leaves this path out. It is the fetch of a run's input, which the REST core serves inside the stack only (SMD-5497; the route is SMD-5501's) |
 | `/hooks` and everything under it | the proxy's bodiless 404 by default. With `compose.hooks-public.yaml` named ("Plugins' webhooks" below), `api` — the REST core — path kept: `/hooks/<plugin>/<name>` is a plugin's inbound webhook, served only for a plugin `OB1_HOOKS` names (SMD-2310) |
 | `/mcp` and everything under it | `mcp` — the MCP server built on the REST core (SMD-2287), as `mcp.ob1.internal` on the `mesh` network: the MCP endpoint (POST), `GET /mcp/health`, `/mcp/worker-status`, `/mcp/jobs/<id>`; `GET /mcp` is its 405. Every tool is a call on the REST core, the caller's key beside this server's own forward key |
 | `/dashboard` and everything under it | `app` — the operator GUI (SMD-2280), as `app.ob1.internal` on the `mesh` network, path kept: sign in with a read or write access key, then the brain's counts and newest thoughts, every thought a page at a time by its filters, search by meaning or by exact text, what changed, supersession proposals, settled parts, the worker queue and the query log, its status (`brain_info`), any thought and an enabled plugin's pages, each read from the REST core under that key. Key sign-in is off here while `COMPOSE_PROFILES` names `auth`, and on only at the break-glass port (`dashboard/README.md`). While `app` is stopped or starting, the proxy's own 502 |
@@ -1585,6 +1594,9 @@ reads that header. Inside the stack whoever holds the forwarder's key can ask
 it of any key's digest whether that key is revoked or still listed, and of any
 caller's name whether, and when, an operator has ordered that name's listen
 streams ended, so the forwarder's key is guarded as the stack's env file is.
+The proxy also deletes `x-brain-run`, a run's id, and does not route
+`/api/v1/run-input`, the fetch of a run's input: both stay inside the stack,
+where n8n presents the one and makes the other (SMD-5497).
 The REST core's writes record their door as `open-brain-api`
 (`thought_audit.origin`), the MCP server's at `/mcp` among them, carried by it,
 and the jobs it
@@ -1641,8 +1653,9 @@ sent to `/api/hooks/…` is the REST core's 404.
   signature is over the bytes. It takes POST alone. A plugin with no secret
   set is answered 503 before its handler runs, and a handler's fault is
   `FAILED` to the sender, its message in the REST core's log alone.
-- **The proxy.** It deletes `x-brain-forwarder` on the way in, as `/api`'s
-  route does.
+- **The proxy.** It deletes `x-brain-forwarder` and `x-brain-run` on the way
+  in, as `/api`'s route does. The path is kept, so nothing under `/hooks`
+  reaches the fetch of a run's input (SMD-5497).
 - **No rate limit.** Nothing limits the rate of deliveries: a sender that
   floods a webhook is the plugin's to refuse.
 - **Turning it off.** Keep naming the file on every `up` that names the proxy,
@@ -2042,12 +2055,13 @@ bun scripts/podman-forwarding.ts probe --project open-brain \
   network of the project, from an image the machine already holds (the
   stack's own server image, which has `bun`), opens one connection to
   HOST:PORT. A connection that opens reaches. One refused at once passes
-  too, so a provider that is down fails no probe: a network that forwards
-  nothing gives no answer at all, not a refusal. Five seconds with no
-  answer says the network does not reach. bun 1.4.3 gives a connection with
-  no route the code of a refusal, so at a refusal the container reads its
-  own route table: where that holds no route to the address the network was
-  not probed, since a sound network can be made with no default route. A
+  too, and so does one told that the host can't be reached, so a provider
+  that is down, or its machine off, fails no probe: a network that forwards
+  nothing gives no answer at all. Five seconds with no answer says the
+  network does not reach. Where the container has no route to the address
+  the network was not probed, since a sound network can be made with no
+  default route: bun 1.5 gives that its own code, and bun 1.4.3 a refusal's,
+  so at a refusal the container reads its own route table too. A
   name the container could not look up says nothing of the network either:
   that probe was not made. HOST is one outside the container: `localhost`
   and the 127 addresses are refused. With
@@ -4712,7 +4726,7 @@ Each pass's banner is said once there, not at every period; progress lines
 `pg_dump` / `pg_restore`, `pg_dump` at least both servers' major (it reads
 `--to` too, to show it reaches it before the reset), and no image here
 carries both. `tier.sh` is the runnable form. It builds `db/tier.Dockerfile`
-(`oven/bun:1.4.3-alpine` plus `postgresql16-client`, the major of the postgres
+(`oven/bun:1.5.0-alpine` plus `postgresql16-client`, the major of the postgres
 service) as `<project>-tier:latest`, the `--to` side's project, and runs this
 checkout's `tier.ts` in it as two halves, each in a container of its own
 (SMD-2875). Neither mounts the checkout: each is handed, by `cp`, every file git

@@ -35,9 +35,7 @@ Takes any unstructured text (voice transcripts, ChatGPT exports, freeform notes,
 ### Credential Tracker
 
 ```
-From your existing Daemonic Brain setup:
-- Project URL: _______________
-- OpenRouter API key: _______________
+From your Daemonic Brain setup (your AI client's brain connector):
 - Daemonic Brain MCP server connected: yes / no
 
 No additional credentials needed for this recipe.

@@ -41,7 +41,7 @@ delete process.env.OB1_BRAIN_URL;
 delete process.env.OB1_CAPTURE_KEY;
 
 const {
-  stripInjected, sniffHarness, summariseTranscript, renderSummary, headerTickets, provenanceOf,
+  stripInjected, sniffHarness, summariseTranscript, renderSummary, headerTickets, provenanceOf, readVersions, versionsOf,
   scanForSecrets, scanSummary, SECRET_PATTERNS, redactSecrets, redactEpisode, cleanEpisode, secretMode, SECRET_MODES, redactionMarker, describeRedactions, parseRpcBody, postCapture, CaptureError, prepare, postPending, hookJson, shellWord, readState, LIMITS, checkpointOf, EVENTS, HOOK_EVENTS, DEFAULT_EVENTS, eventSpec, HARNESS, HARNESSES, TRIGGER_EVENTS, INTERVAL_EVENTS, aheadOf, newerInFlight, landedBefore, landedAfter, pointerFor, segment, ticketsIn, episodeChain, RUN_MAX, verdictOf,
   loadConfig, modelSummary, egressRefusalForModel, modelStatusLine, assistantExcerpt, endpointOf, shownUrl, gateFindings,
   loadBrains, useStateRoot, HOOK_VERSION, VERSION_RE,
@@ -176,6 +176,25 @@ const fake = Bun.serve({
       if (/\[\[refuse-metadata\]\]/.test(content) && args.metadata && !refusedOnce.has(`metadata ${content}`)) {
         refusedOnce.add(`metadata ${content}`); // keyed apart from [[refuse-derived]]'s, so one capture can be refused on both // a reserved-key clash, or a brain from before the metadata argument: the first call with metadata is refused (prose only, no code, as the real server's is), the retry without it lands
         return err("Refused: `metadata.redactions` is set by the server, not the caller — drop it.", null);
+      }
+      // SMD-5645 PR 2: a refusal naming derived_from_versions, coded, in prose alone and in the SDK's strict-parse
+      // words (no brain from before the argument sends one: its MCP server strips the argument unread), and the map
+      // itself refused, coded — each mended by the hook dropping the versions.
+      if (/\[\[refuse-versions\]\]/.test(content) && args.derived_from_versions && !refusedOnce.has(`versions ${content}`)) {
+        refusedOnce.add(`versions ${content}`);
+        return err("Refused: capture_thought does not take derived_from_versions (an argument this server does not know).", { code: "REFUSED_INPUT", retryable: false });
+      }
+      if (/\[\[refuse-versions-prose\]\]/.test(content) && args.derived_from_versions && !refusedOnce.has(`versions ${content}`)) {
+        refusedOnce.add(`versions ${content}`);
+        return err("Refused: derived_from_versions is not an argument this brain takes.", null);
+      }
+      if (/\[\[refuse-versions-sdk\]\]/.test(content) && args.derived_from_versions && !refusedOnce.has(`versions ${content}`)) {
+        refusedOnce.add(`versions ${content}`);
+        return err('MCP error -32602: Input validation error: Invalid arguments for tool capture_thought: Unrecognized key: "derived_from_versions"', null);
+      }
+      if (/\[\[refuse-versions-coded\]\]/.test(content) && args.derived_from_versions && !refusedOnce.has(`versions ${content}`)) {
+        refusedOnce.add(`versions ${content}`);
+        return err("Refused: `derived_from_versions` names a source `derived_from` does not.", { code: "REFUSED_DERIVED_VERSIONS", retryable: false, reason: "not_in_derived_from" });
       }
       if (/\[\[refuse-hard\]\]/.test(content)) return err("Refused: the content is not a thought this brain will hold."); // a Refused the server did not code: the hook falls back to the prose rule
       if (/\[\[fn-missing\]\]/.test(content)) return err("Error: function upsert_thought(text, jsonb, vector) not found; a function must be defined before it is called", { code: "STORE_UNAVAILABLE", retryable: true });
@@ -1054,52 +1073,90 @@ console.log("\n[4] The secret scan catches every shape it names and leaves the s
   // the densest shape found, which the window's test below measures.
   const { searchFrom, SEARCH_WINDOW, SEARCH_LEAD, SEARCH_TAIL } = await import(join(HERE, "lib", "secrets.mjs"));
   const key4714 = "SVC_TOKEN=Ab3dE5fG7hI9jK1lM3nO", marker4714 = "[redacted:credential assignment]";
-  // Each text below checked by `spent4714` is one that a search of the whole misses, so its keys are the windows' to
-  // find: a Bun whose budget grew past these texts fails here rather than passing without the windows.
+  // Bun 1.4.3 misses the key in each text below checked by `spent4714`, so there the keys are the windows' to find. Bun
+  // 1.5.0 has no such budget that 48 MB of either unit spends, on macOS or Linux (SMD-5689), and finds each in the
+  // whole text; the hook runs on whatever Bun its user has, so the windows stay. `budget4714` says which kind this Bun
+  // is, by the densest text's 2 MB: where it has one, each text must spend it. On every Bun the windows are held by a
+  // rule that finds nothing in a text longer than a window's read, as one whose budget is spent does: `capped4714` makes
+  // one for searchFrom, and `spending4714` runs a whole scan or redaction with the credential rule so, by its `exec`,
+  // since a scan that never came to searchFrom's windows passed every row on 1.5.0 (review pass 1). The sticky copy
+  // reads the whole text, as it does past a budget. It does so in a process of its own (SMD-5695): assigning to
+  // `RegExp.prototype.exec`, even to put it back, leaves every regex of the process slower from then on, about twice for
+  // a redaction, on 1.4.3 and 1.5.0, and SMD-4781's timed row below went over its limit in CI. So nothing in this
+  // process may assign to it.
   const credential4714 = SECRET_PATTERNS.find(([name]) => name === "credential assignment")[1];
   const spent4714 = (t, from = 0) => { const g = new RegExp(credential4714.source, `${credential4714.flags}g`); g.lastIndex = from; return g.exec(t) === null; };
-  const after4714 = ["api_key=", "\"api_key\"=", "\"api_key\": ", "auth-token: ", "bearer=", "secret=", "x-brain-key: ", "MCP_ACCESS_KEY=", "OB1_A_B_KEY="]
-    .map((name) => `${name}a.b.c.d.e.f.g.h\n`).concat(`secret=${"a.".repeat(5000)}a\n`, `OB1_API_KEY=${"abcdefghijklmnopqrstuvwxyz".repeat(3).split("").join(".")}\n`).map((unit) => {
-      const t = unit.repeat(Math.ceil(3e6 / unit.length)) + key4714 + "\n", f = scanForSecrets(t), r = redactSecrets(t, { softWrap: true }).text;
-      return { unit: unit.slice(0, 16), ok: spent4714(t) && f.length === 1 && f[0].reason === "credential assignment" && f[0].at === t.length - 21 && r === t.slice(0, -21) + marker4714 + "\n" };
-    });
-  assert(after4714.every((x) => x.ok), `a key after 3 MB of lines of each name SMD-4663's review measured (\`api_key=\`, \`"api_key"=\`, \`"api_key": \`, \`auth-token: \`, \`bearer=\`, \`secret=\`, \`x-brain-key: \`, \`MCP_ACCESS_KEY=\`, \`OB1_A_B_KEY=\`) with a dotted value, of one long dotted value, or of \`OB1_API_KEY=\` and 78 dotted letters, each a text one search of the whole misses, is found at its offset and blanked, and nothing else is (SMD-4714) (${JSON.stringify(after4714.filter((x) => !x.ok))})`);
+  const dense4714 = `OB1_API_KEY=${Array.from({ length: 4000 }, (_, i) => "abcdefghijklmnopqrstuvwxyz"[i % 26]).join(".")}\n`;
+  const budget4714 = spent4714(dense4714.repeat(Math.ceil(2e6 / dense4714.length)) + key4714 + "\n");
+  const capped4714 = (g) => ({ get lastIndex() { return g.lastIndex; }, set lastIndex(v) { g.lastIndex = v; }, exec: (t) => (t.length > SEARCH_LEAD + SEARCH_WINDOW + SEARCH_TAIL ? null : g.exec(t)) });
+  // Each text goes as its parts, `[string, times]`, built by `text4714` on both sides. `capped` counts the searches the
+  // child's `exec` cut short: with none, the rows would hold nothing on a Bun with no budget.
+  const text4714 = (parts) => parts.map(([part, times]) => part.repeat(times)).join("");
+  const child4714 = `Promise.all([import(${JSON.stringify(new URL("lib/secrets.mjs", import.meta.url).href)}), import("node:fs")]).then(([lib, { readFileSync }]) => {
+    const { source } = lib.SECRET_PATTERNS.find(([name]) => name === "credential assignment")[1], most = lib.SEARCH_LEAD + lib.SEARCH_WINDOW + lib.SEARCH_TAIL;
+    const jobs = JSON.parse(readFileSync(0, "utf8")), exec = RegExp.prototype.exec;
+    let capped = 0;
+    RegExp.prototype.exec = function (t) { return this.source === source && !this.sticky && t.length > most ? (capped++, null) : exec.call(this, t); };
+    console.log(JSON.stringify(jobs.map(({ parts, every }) => {
+      const t = parts.map(([part, times]) => part.repeat(times)).join("");
+      capped = 0;
+      const found = lib.scanForSecrets(t, { every }), scan = capped;
+      return { found, text: lib.redactSecrets(t, { softWrap: true }).text, capped: Math.min(scan, capped - scan) };
+    })));
+  });`;
+  const spending4714 = (jobs) => {
+    const r = spawnSync(process.execPath, ["-e", child4714], { input: JSON.stringify(jobs), encoding: "utf8", timeout: 300_000, maxBuffer: 2 ** 28 });
+    try { return JSON.parse(r.stdout); } catch { return jobs.map(() => ({ found: [], text: `exit ${r.status}: ${(r.stderr ?? "").slice(0, 200)}`, capped: 0 })); }
+  };
+  const units4714 = ["api_key=", "\"api_key\"=", "\"api_key\": ", "auth-token: ", "bearer=", "secret=", "x-brain-key: ", "MCP_ACCESS_KEY=", "OB1_A_B_KEY="]
+    .map((name) => `${name}a.b.c.d.e.f.g.h\n`).concat(`secret=${"a.".repeat(5000)}a\n`, `OB1_API_KEY=${"abcdefghijklmnopqrstuvwxyz".repeat(3).split("").join(".")}\n`)
+    .map((unit) => [[unit, Math.ceil(3e6 / unit.length)], [key4714 + "\n", 1]]);
+  // SMD-4714 review pass 4's three keys, and the long key, are read in the same child: each is explained at its row below.
+  const longKey4714 = "Ab3dE5fG7h".repeat(20_000), dotted4714 = ["api_key=a.b.c.d.e.f.g.h\n", 125_000];
+  const past4714 = [dotted4714, ["SVC_TOKEN=" + longKey4714 + " end", 1]];
+  const keys4714 = ["api_key=zq8pw1234abcdefgh", key4714, "SVC_TOKEN=Zz9yY8xX7wW6vV5uU4tT"];
+  const three4714 = [[`${keys4714[0]}\n`, 1], dotted4714, [`${keys4714[1]}\n`, 1], dotted4714, [`${keys4714[2]}\n`, 1]];
+  const [pastRead4714, threeRead4714, ...unitReads4714] = spending4714([{ parts: past4714 }, { parts: three4714, every: true }, ...units4714.map((parts) => ({ parts }))]);
+  const after4714 = units4714.map((parts, i) => {
+    const t = text4714(parts), { found: f, text: r, capped } = unitReads4714[i];
+    return { unit: parts[0][0].slice(0, 16), capped, read: f.length ? undefined : r.slice(0, 200), ok: capped > 0 && spent4714(t) === budget4714 && f.length === 1 && f[0].reason === "credential assignment" && f[0].at === t.length - 21 && r === t.slice(0, -21) + marker4714 + "\n" };
+  });
+  assert(after4714.every((x) => x.ok), `a key after 3 MB of lines of each name SMD-4663's review measured (\`api_key=\`, \`"api_key"=\`, \`"api_key": \`, \`auth-token: \`, \`bearer=\`, \`secret=\`, \`x-brain-key: \`, \`MCP_ACCESS_KEY=\`, \`OB1_A_B_KEY=\`) with a dotted value, of one long dotted value, or of \`OB1_API_KEY=\` and 78 dotted letters, each a text one search of the whole misses where Bun has a budget, is found at its offset and blanked, and nothing else is (SMD-4714) (${JSON.stringify(after4714.filter((x) => !x.ok))})`);
   // A window's read stays under the budget with room (review passes 2 and 3). The budget is the engine's and differs by
   // platform (Linux's about a tenth smaller than macOS's, on Bun 1.4.3), so it is measured here: the shortest run of
   // the densest near-miss found, `OB1_API_KEY=` and 4,000 dotted letters a line, after which one search of the
-  // credential rule misses a key must be three windows' reads or more, and the miss must come by 2 MB.
-  const dense4714 = `OB1_API_KEY=${Array.from({ length: 4000 }, (_, i) => "abcdefghijklmnopqrstuvwxyz"[i % 26]).join(".")}\n`;
+  // credential rule misses a key must be three windows' reads or more. A Bun with no
+  // budget misses none by 2 MB: there the reads are counted against the smallest floor measured, Bun 1.4.3's on Linux,
+  // 352,528 characters (macOS's is 384,576), since a window grown past it is no use to the Buns it is for (review pass 1).
   const hides4714 = (lines) => {
     const g = new RegExp(credential4714.source, `${credential4714.flags}g`), t = dense4714.repeat(lines) + key4714 + "\n";
     return g.exec(t)?.index !== t.length - key4714.length - 1;
   };
   let fits4714 = 1, hides4714At = Math.ceil(2e6 / dense4714.length);
-  const spends4714 = !hides4714(fits4714) && hides4714(hides4714At);
+  const first4714 = hides4714(fits4714), spends4714 = !first4714 && hides4714(hides4714At);
   if (spends4714) while (hides4714At - fits4714 > 1) { const mid = (fits4714 + hides4714At) >> 1; if (hides4714(mid)) hides4714At = mid; else fits4714 = mid; }
-  const floor4714 = hides4714At * dense4714.length, reads4714 = floor4714 / (SEARCH_LEAD + SEARCH_WINDOW + SEARCH_TAIL);
-  assert(spends4714 && reads4714 >= 3, `one search of the credential rule over \`OB1_API_KEY=\` and 4,000 dotted letters a line, the densest near-miss found, misses the key after it only past three windows' reads, measured on this platform (SMD-4714) (${spends4714 ? `${floor4714} characters, ${reads4714.toFixed(2)} reads` : "no miss by 2 MB, or one at the first line"})`);
+  const floor4714 = spends4714 ? hides4714At * dense4714.length : 352_528, reads4714 = floor4714 / (SEARCH_LEAD + SEARCH_WINDOW + SEARCH_TAIL);
+  assert(!first4714 && spends4714 === budget4714 && reads4714 >= 3, `one search of the credential rule over \`OB1_API_KEY=\` and 4,000 dotted letters a line, the densest near-miss found, misses the key after it only past three windows' reads, measured on this platform, or on 1.4.3 where this Bun misses none by 2 MB (SMD-4714) (${first4714 ? "missed at the first line" : `${spends4714 ? "" : "no miss by 2 MB; 1.4.3's "}${floor4714} characters, ${reads4714.toFixed(2)} reads`})`);
   // A search that finds a match finds the one it always did: the whole text is searched first, as before, and a spent
   // budget only hides a match. Searched a window at a time first, SMD-4713's chain of names was blanked from its last
   // window on, all before it sent. And a match a window finds runs on past it: it is matched again on the whole text.
   const chain4714 = redactSecrets("api_key=".repeat(50_000) + "zq8pw1234abcdefg end").text;
-  const longKey4714 = "Ab3dE5fG7h".repeat(20_000), past4714 = "api_key=a.b.c.d.e.f.g.h\n".repeat(125_000) + "SVC_TOKEN=" + longKey4714 + " end", runs4714 = scanForSecrets(past4714);
-  assert(chain4714 === `api_key=${marker4714} end` && spent4714(past4714) && runs4714.length === 1 && runs4714[0].at === past4714.length - 4 - longKey4714.length && runs4714[0].end === past4714.length - 4,
-    `a long text in which a search of the whole finds a match is read as before (SMD-4713's chain of 50,000 names is blanked from its first value), and a 200,000-character key after 3 MB of dotted lines, which one search of the whole misses, is found whole, its span longer than a window (SMD-4714) (${JSON.stringify({ chain: chain4714.slice(0, 60), runs: runs4714 })})`);
+  const pastText4714 = text4714(past4714), runs4714 = pastRead4714.found;
+  assert(chain4714 === `api_key=${marker4714} end` && pastRead4714.capped > 0 && spent4714(pastText4714) === budget4714 && runs4714.length === 1 && runs4714[0].at === pastText4714.length - 4 - longKey4714.length && runs4714[0].end === pastText4714.length - 4,
+    `a long text in which a search of the whole finds a match is read as before (SMD-4713's chain of 50,000 names is blanked from its first value), and a 200,000-character key after 3 MB of dotted lines, which one search of the whole misses where Bun has a budget, is found whole, its span longer than a window (SMD-4714) (${JSON.stringify({ chain: chain4714.slice(0, 60), runs: runs4714 })})`);
   // Past the budget every key is found, not the first alone (review pass 4): a key, 3 MB of dotted lines, a second key,
   // 3 MB more, a third. After a match each search starts past it, so its windows start there: with the windows skipped
   // after the first match, the second and third keys were sent.
-  const lines4714 = "api_key=a.b.c.d.e.f.g.h\n".repeat(125_000), keys4714 = ["api_key=zq8pw1234abcdefgh", key4714, "SVC_TOKEN=Zz9yY8xX7wW6vV5uU4tT"];
-  const three4714 = `${keys4714[0]}\n${lines4714}${keys4714[1]}\n${lines4714}${keys4714[2]}\n`;
-  const found4714 = scanForSecrets(three4714, { every: true }).map((f) => `${f.reason}@${f.at}`).join(), blanked4714 = redactSecrets(three4714, { softWrap: true }).text;
-  assert(spent4714(three4714, keys4714[0].length) && found4714 === ["8", "3000036", "6000067"].map((at) => `credential assignment@${at}`).join()
+  const found4714 = threeRead4714.found.map((f) => `${f.reason}@${f.at}`).join(), blanked4714 = threeRead4714.text;
+  assert(threeRead4714.capped > 0 && spent4714(text4714(three4714), keys4714[0].length) === budget4714 && found4714 === ["8", "3000036", "6000067"].map((at) => `credential assignment@${at}`).join()
     && keys4714.every((k) => !blanked4714.includes(k.slice(k.indexOf("=") + 1))) && blanked4714.split(marker4714).length === 4,
     `past the budget, a key after a first key and 3 MB of dotted lines, and a third after 3 MB more, are each found at their offsets and blanked, the search after each match spending the budget (SMD-4714) (${found4714})`);
-  // The window's edges, read through searchFrom with four small rules whose guard spends the budget as the credential
-  // rule's does: after 4.2 MB of dotted values a search of the whole text finds nothing, so each match is found by a
-  // window alone. Each text puts what the rule must read just before `at` (`before`), and the rest after; `at` is a
+  // The window's edges, read through searchFrom with four small rules shaped as the credential rule is, each capped
+  // (capped4714) so a search of the whole text finds nothing after 4.2 MB of dotted values, and each match is found by
+  // a window alone. Each text puts what the rule must read just before `at` (`before`), and the rest after; `at` is a
   // window's start in every case but the fourth.
   const edge4714 = (src, before, after, at = Math.ceil(4.2e6 / SEARCH_WINDOW) * SEARCH_WINDOW) => {
-    const g = new RegExp(src, "g"), y = new RegExp(src, "y"), unit = `k=${"a.".repeat(300)}a\n`;
+    const g = capped4714(new RegExp(src, "g")), y = new RegExp(src, "y"), unit = `k=${"a.".repeat(300)}a\n`;
     const head = unit.repeat(Math.floor((at - before.length) / unit.length)), t = head + " ".repeat(at - before.length - head.length) + before + after;
     g.lastIndex = 0;
     const spent = g.exec(t) === null, m = searchFrom(t, g, y, 0);
@@ -3416,7 +3473,7 @@ console.log("\n[9] The printed hook carries no secret; --check tells a capture k
   const dry = await run(["--dry-run", CLAUDE_T]);
   assert(dry.code === 0 && dry.out.startsWith(`--- ${VERSION_LINE}: what it would send; nothing is sent\n\nSession summary — claude-code`) && /would send: source=claude-code, derived_from=3 id/.test(dry.out) && /secret scan: clean/.test(dry.out), "--dry-run prints the summary and what it would send");
   // Review pass 6 (mutant: a null word named lived): a summary whose header lists no ticket names no word.
-  assert(new RegExp(`^--- would send: source=claude-code, derived_from=3 id\\(s\\)(?: \\[[^\\]]*\\])?, metadata\\.hook_version=${META_VERSION.replaceAll(".", "\\.")}$`, "m").test(dry.out), `…a header listing no ticket names no metadata.tickets_from, and the line names metadata.hook_version, which every summary carries (SMD-4378 review pass 1) (${dry.out.split("\n").find((l) => l.startsWith("--- would send"))})`);
+  assert(new RegExp(`^--- would send: source=claude-code, derived_from=3 id\\(s\\)(?: \\[[^\\]]*\\])?, derived_from_versions=0, metadata\\.hook_version=${META_VERSION.replaceAll(".", "\\.")}$`, "m").test(dry.out), `…a header listing no ticket names no metadata.tickets_from, and the line names metadata.hook_version, which every summary carries (SMD-4378 review pass 1) (${dry.out.split("\n").find((l) => l.startsWith("--- would send"))})`);
   assert(!/Checkpoint:/.test(dry.out), "…with no checkpoint line: a dry run has no event");
   // SMD-4292: the dry run's line per episode lists the tickets as the text would send them, so a ticket-shaped password
   // a blanked ask held is printed nowhere, the segmentation's lines included.
@@ -3458,7 +3515,7 @@ console.log("\n[9] The printed hook carries no secret; --check tells a capture k
   // Review pass 5 (mutants: the line naming no word, or always `asks`, lived): each episode's would-send line names its
   // word, as its payload carries it; one with no ticket in its header names none.
   const sends = dryEp.out.split("\n").filter((l) => l.startsWith("--- would send"));
-  const sentWords = sends.map((l) => l.replace(/^.*derived_from=[0-9]+ id\(s\)(?: \[[^\]]*\])?/, ""));
+  const sentWords = sends.map((l) => l.replace(/^.*derived_from=[0-9]+ id\(s\)(?: \[[^\]]*\])?(?:, derived_from_versions=[0-9]+)?/, ""));
   assert(JSON.stringify(sentWords) === JSON.stringify(["place", "asks", "asks", "place"].map((w) => `, metadata.tickets_from=${w}, metadata.hook_version=${META_VERSION}`)),
     `--dry-run's would-send line names each episode's metadata.tickets_from (SMD-3306 review pass 5: ${JSON.stringify(sentWords)})`);
   const dryEpCp = await run(["--dry-run", EPISODES_T, "--event", "PreCompact", "--trigger", "manual"]);
@@ -7613,6 +7670,167 @@ try {
   assert(phCodex.code === 2 && /Claude Code's/.test(phCodex.err) && phMixed.code === 2 && phMixed2.code === 2, "Codex, and --restore beside --claims or --fan-out, are refused");
 } catch (e) {
   assert(false, `section [15] threw before its end: ${e?.stack ?? e?.message ?? e}`);
+}
+
+console.log("\n[16] The versions a session read (SMD-5645 PR 2): each search or list hit's Version line is harvested beside its ID line — a list hit's past its By line, a quoted one inside a fenced text never, the later read of a thought kept, one the session read past (its own edit, a re-read printing none) dropped — and sent as derived_from_versions for the ids derived_from sends alone, empty where none printed one, each episode its own reads; a dropped source's version goes with it; a brain that refuses the versions, coded or by an argument it does not know, gets the summary with derived_from alone");
+try {
+  const F = (c) => c.repeat(64);
+  const searchHits = [
+    `--- Result 1 (89% match) ---`, `ID: ${uuid(161)}`, `Version: fingerprint ${F("a")}, seq 4`, `│ a decision`,
+    `--- Result 2 (70% match) ---`, `ID: ${uuid(162)}`, `│ a hit whose version was not printed, its text quoting one:`, `│ Version: fingerprint ${F("e")}, seq 9`,
+  ].join("\n");
+  const listHits = [
+    `1. [2026-09-01] (idea)`, `   │ a text quoting a hit:`, `   │ Version: fingerprint ${F("d")}, seq 1`, `   ID: ${uuid(163)}`, `   By: writer (agent)`, `   Version: fingerprint ${F("b")}, seq null (no event in its log)`,
+    `2. [2026-09-02] (idea)`, `   │ another`, `   ID: ${uuid(164)}`,
+  ].join("\n");
+  const reread = [`--- Result 1 (91% match) ---`, `ID: ${uuid(161)}`, `Version: fingerprint ${F("C")}, seq 5`].join("\n");
+  const T16 = join(TMP, "versions.jsonl");
+  writeFileSync(T16, [
+    user("look up the decision and its notes", { origin: { kind: "human" } }),
+    assistant([toolUse("v1", "mcp__open-brain__search_thoughts", { query: "decision" })]),
+    user([toolResult("v1", searchHits)]),
+    assistant([toolUse("v2", "mcp__open-brain__list_thoughts", {})]),
+    user([toolResult("v2", listHits)]),
+    assistant([toolUse("v3", "mcp__open-brain__search_thoughts", { query: "decision again" })]),
+    user([toolResult("v3", reread)]),
+    assistant([toolUse("v4", "mcp__open-brain__capture_thought", { content: "the outcome" })]),
+    user([toolResult("v4", `Captured as idea — id ${uuid(165)} — decisions`)]),
+    assistant([{ type: "text", text: "Done." }]),
+  ].join("\n") + "\n");
+  const s = summariseTranscript(T16);
+  const ids = provenanceOf(s);
+  const versions = versionsOf(s, ids);
+  assert(JSON.stringify(versions) === JSON.stringify({ [uuid(161)]: F("c"), [uuid(163)]: F("b") }) && ids.includes(uuid(162)) && ids.includes(uuid(164)) && ids.includes(uuid(165))
+      && versionsOf(s, [uuid(162)]) === undefined && JSON.stringify(versionsOf(s, [uuid(163)])) === JSON.stringify({ [uuid(163)]: F("b") }),
+    `each hit's version is read beside its id — a list hit's past its By line, the quoted one in a fenced text not, a thought read twice at its later read, lowered — and none for a hit that printed none or the session's own capture; versionsOf keeps the ids asked for alone (${JSON.stringify(versions)})`);
+
+  // A version the session read past is dropped (review pass 1, cold read): its own edit of the thought, a later read
+  // printing none (a keyword hit, `none given`). Kept, it made the brain refuse the summary's whole support record.
+  const T16b = join(TMP, "versions-stale.jsonl");
+  writeFileSync(T16b, [
+    user("check the three notes and fix the first", { origin: { kind: "human" } }),
+    assistant([toolUse("w1", "mcp__open-brain__search_thoughts", { query: "notes" })]),
+    user([toolResult("w1", [`--- Result 1 (90% match) ---`, `ID: ${uuid(166)}`, `Version: fingerprint ${F("a")}, seq 1`,
+      `--- Result 2 (80% match) ---`, `ID: ${uuid(167)}`, `Version: fingerprint ${F("b")}, seq 2`,
+      `--- Result 3 (70% match) ---`, `ID: ${uuid(168)}`, `Version: fingerprint ${F("d")}, seq 3`].join("\n"))]),
+    assistant([toolUse("w2", "mcp__open-brain__update_thought", { id: uuid(166), content: "fixed" })]),
+    user([toolResult("w2", `Updated ${uuid(166)} (content).\nupdated_at: 2026-12-22T00:00:00.000Z`)]),
+    assistant([toolUse("w3", "mcp__open-brain__search_thoughts_keyword", { query: "notes" })]),
+    user([toolResult("w3", `--- Result 1 ---\nID: ${uuid(167)}\n│ the second note`)]),
+    assistant([toolUse("w4", "mcp__open-brain__list_thoughts", {})]),
+    user([toolResult("w4", `1. [2026-09-01] (idea)\n   │ the third note\n   ID: ${uuid(168)}\n   By: writer (agent)\n   Version: none given (it moved as the page read it, or its version could not be read): revalidate checks it by id alone`)]),
+    assistant([{ type: "text", text: "Fixed." }]),
+  ].join("\n") + "\n");
+  const sb = summariseTranscript(T16b);
+  const idsB = provenanceOf(sb);
+  const direct = readVersions(`ID: ${uuid(170)}\nVersion: fingerprint ${F("a")}, seq 1\n--- Result 2 ---\nID: ${uuid(171)}\nVersion: fingerprint ${F("b")}, seq 1`);
+  readVersions(`Updated ${uuid(170)} (tags).`, direct);
+  readVersions(`ID: ${uuid(171)}\n│ Version: fingerprint ${F("d")}, seq 9`, direct);
+  // A quoted edit line is no edit, and an id printed in capitals is the same thought.
+  const kept = readVersions(`ID: ${uuid(173).toUpperCase()}\nVersion: fingerprint ${F("a")}, seq 1\n--- Result 2 ---\nID: ${uuid(174)}\nVersion: fingerprint ${F("b")}, seq 1\n│ Updated ${uuid(173)} (content).`);
+  assert([uuid(166), uuid(167), uuid(168)].every((id) => idsB.includes(id)) && versionsOf(sb, idsB) === undefined && direct.size === 0
+      && JSON.stringify([...kept]) === JSON.stringify([[uuid(173), F("a")], [uuid(174), F("b")]]),
+    `a version the session read past is dropped — its own edit of the thought, a keyword re-read, a re-read saying none given, a re-read whose text quotes one — so the brain stamps each as it stands; an edit line a text quotes drops none, and an id in capitals is keyed as the thought (${JSON.stringify([versionsOf(sb, idsB), [...direct], [...kept]])})`);
+
+  // prepare() queues the map empty for a session whose sources printed no version: the brain records each at its version
+  // now (review pass 2, cold read: with no map it wrote no record).
+  const pb = prepare({ session_id: "s-versions-16b", transcript_path: T16b, cwd: "/repo/proj", hook_event_name: "SessionEnd" });
+  const queuedB = pb.payloadPath ? JSON.parse(readFileSync(pb.payloadPath, "utf8")) : null;
+  assert(queuedB && queuedB.derived_from.length === 3 && JSON.stringify(queuedB.derived_from_versions) === "{}",
+    `a session whose sources printed no version queues the map empty beside them (${JSON.stringify([queuedB?.derived_from?.length, queuedB?.derived_from_versions])})`);
+  if (pb.payloadPath) rmSync(pb.payloadPath, { force: true });
+
+  // Each episode is sent the versions it read: one the session moved in a later episode stays as the earlier episode read
+  // it, and the brain writes that episode no record (SMD-5645's decision A), where stamping it now would say the earlier
+  // episode rests on a text it never read.
+  const onB = (content) => line({ type: "assistant", sessionId: SID, timestamp: "2026-09-22T13:20:00.000Z", cwd: "/repo/proj", gitBranch: "smd-20-b", message: { role: "assistant", content } });
+  const T16c = join(TMP, "versions-episodes.jsonl");
+  writeFileSync(T16c, [
+    user("look up the decision for SMD-10", { origin: { kind: "human" }, gitBranch: "smd-10-a" }),
+    line({ type: "assistant", sessionId: SID, timestamp: "2026-09-22T13:20:00.000Z", cwd: "/repo/proj", gitBranch: "smd-10-a", message: { role: "assistant", content: [toolUse("x1", "mcp__open-brain__search_thoughts", { query: "d" })] } }),
+    user([toolResult("x1", `--- Result 1 (90% match) ---\nID: ${uuid(172)}\nVersion: fingerprint ${F("a")}, seq 1`)], { gitBranch: "smd-10-a" }),
+    user("now on SMD-20, fix that decision note", { origin: { kind: "human" }, gitBranch: "smd-20-b" }),
+    onB([toolUse("x2", "mcp__open-brain__update_thought", { id: uuid(172), content: "fixed" })]),
+    user([toolResult("x2", `Updated ${uuid(172)} (content).`)], { gitBranch: "smd-20-b" }),
+    onB([toolUse("x3", "mcp__open-brain__search_thoughts", { query: "d" })]),
+    user([toolResult("x3", `--- Result 1 (90% match) ---\nID: ${uuid(172)}\nVersion: fingerprint ${F("b")}, seq 2`)], { gitBranch: "smd-20-b" }),
+    onB([{ type: "text", text: "Fixed." }]),
+  ].join("\n") + "\n");
+  const pc = prepare({ session_id: "s-versions-16c", transcript_path: T16c, cwd: "/repo/proj", hook_event_name: "SessionEnd" });
+  const epV = (pc.payloadPaths ?? []).map((p) => JSON.parse(readFileSync(p, "utf8")).derived_from_versions);
+  assert(epV.length === 2 && JSON.stringify(epV) === JSON.stringify([{ [uuid(172)]: F("a") }, { [uuid(172)]: F("b") }]),
+    `each episode is queued with the version it read, the earlier one's kept after a later episode moved the thought (${JSON.stringify(epV)})`);
+  for (const p of pc.payloadPaths ?? []) rmSync(p, { force: true });
+
+  // The post: the versions beside derived_from, for its ids alone. A source dropped by a mend takes its version with it.
+  const cfg16 = { url: URL_, key: "cap-key" };
+  const at = received.length;
+  const r1 = await postCapture(cfg16, { text: "summary with versions", harness: "claude-code", derived_from: ids, derived_from_versions: { ...versions, [uuid(169)]: F("e") } });
+  const sent1 = received[at]?.args;
+  const at2 = received.length;
+  const r2 = await postCapture(cfg16, { text: "[[refuse-derived-at:0]] summary losing its first source", harness: "claude-code", derived_from: [uuid(161), uuid(163)], derived_from_versions: versions });
+  const sent2 = received.slice(at2).map((x) => x.args);
+  const at3 = received.length;
+  const r3 = await postCapture(cfg16, { text: "[[refuse-derived-at:0]] summary losing its only versioned source", harness: "claude-code", derived_from: [uuid(161), uuid(162)], derived_from_versions: { [uuid(161)]: F("c") } });
+  const sent3 = received.slice(at3).map((x) => x.args);
+  const atOld = received.length;
+  await postCapture(cfg16, { text: "summary queued by 1.15.0", harness: "claude-code", derived_from: [uuid(161)] });
+  const sentOld = received[atOld]?.args;
+  assert(r1.id && JSON.stringify(sent1?.derived_from_versions) === JSON.stringify(versions) && JSON.stringify(sent1?.derived_from) === JSON.stringify(ids)
+      && r2.id && sent2.length === 2 && JSON.stringify(sent2[1].derived_from) === JSON.stringify([uuid(163)]) && JSON.stringify(sent2[1].derived_from_versions) === JSON.stringify({ [uuid(163)]: F("b") })
+      && r3.id && sent3.length === 2 && JSON.stringify(sent3[1].derived_from) === JSON.stringify([uuid(162)]) && JSON.stringify(sent3[1].derived_from_versions) === "{}"
+      && sentOld && JSON.stringify(sentOld.derived_from) === JSON.stringify([uuid(161)]) && !("derived_from_versions" in sentOld),
+    `the versions go beside derived_from for its own ids alone (one the payload holds for no source of it not sent); a source a mend drops takes its version, and the map is sent empty beside the sources left, each recorded at its version now (review pass 2: with no map the brain wrote no record); a payload queued before the versions posts as it was (${JSON.stringify([sent1?.derived_from_versions && Object.keys(sent1.derived_from_versions).length, sent2[1]?.derived_from_versions, sent3[1]?.derived_from_versions, sentOld && "derived_from_versions" in sentOld])})`);
+
+  // A brain that refuses the versions: an argument it does not know (coded, in prose alone or by the SDK's strict
+  // parse), or the map coded; each time the summary lands with derived_from alone, the note saying so. With no
+  // derived_from, no versions are sent.
+  const at4 = received.length;
+  const r4 = await postCapture(cfg16, { text: "[[refuse-versions]] summary to a brain refusing the argument", harness: "claude-code", derived_from: [uuid(161)], derived_from_versions: { [uuid(161)]: F("c") } });
+  const sent4 = received.slice(at4).map((x) => x.args);
+  const at5 = received.length;
+  const r5 = await postCapture(cfg16, { text: "[[refuse-versions-coded]] summary the brain's map refused", harness: "claude-code", derived_from: [uuid(161)], derived_from_versions: { [uuid(161)]: F("c") } });
+  const sent5 = received.slice(at5).map((x) => x.args);
+  const at5p = received.length;
+  const r5p = await postCapture(cfg16, { text: "[[refuse-versions-prose]] summary refused in prose", harness: "claude-code", derived_from: [uuid(161), uuid(163)], derived_from_versions: { [uuid(161)]: F("c") } });
+  const sent5p = received.slice(at5p).map((x) => x.args);
+  const atSdk = received.length;
+  const rSdk = await postCapture(cfg16, { text: "[[refuse-versions-sdk]] summary to a strict parse", harness: "claude-code", derived_from: [uuid(161)], derived_from_versions: { [uuid(161)]: F("c") } });
+  const sentSdk = received.slice(atSdk).map((x) => x.args);
+  const at6 = received.length;
+  await postCapture(cfg16, { text: "summary with no sources", harness: "claude-code", derived_from: [], derived_from_versions: { [uuid(161)]: F("c") } });
+  const sent6 = received[at6]?.args;
+  assert(r4.id && sent4.length === 2 && sent4[0].derived_from_versions && sent4[1].derived_from_versions === undefined && JSON.stringify(sent4[1].derived_from) === JSON.stringify([uuid(161)]) && /versions dropped/.test(r4.note ?? "")
+      && r5.id && sent5.length === 2 && sent5[1].derived_from_versions === undefined && JSON.stringify(sent5[1].derived_from) === JSON.stringify([uuid(161)]) && /versions dropped/.test(r5.note ?? "")
+      && r5p.id && sent5p.length === 2 && sent5p[1].derived_from_versions === undefined && JSON.stringify(sent5p[1].derived_from) === JSON.stringify([uuid(161), uuid(163)]) && /versions dropped/.test(r5p.note ?? "")
+      && rSdk.id && sentSdk.length === 2 && sentSdk[1].derived_from_versions === undefined && JSON.stringify(sentSdk[1].derived_from) === JSON.stringify([uuid(161)]) && /versions dropped/.test(rSdk.note ?? "")
+      && sent6 && sent6.derived_from === undefined && sent6.derived_from_versions === undefined,
+    `a brain refusing the versions — the argument named, coded, in prose alone (whose words hold derived_from's) or by the SDK's strict parse, or its map coded — gets the summary again with derived_from whole and no versions, the note saying so; a payload with no sources sends no versions (${JSON.stringify([r4.note, r5.note, r5p.note, rSdk.note])})`);
+
+  // A coded refusal is mended as its code says, even where its words quote the argument's name; the words name the
+  // versions only for a code no rule knows (review pass 3, cold read: read first, a derived refusal dropped the versions
+  // and its retry, refused the same, had nothing left to drop). Every source dropped takes the map with it.
+  const vq = (code, positions) => verdictOf({ isError: true, structuredContent: { code, retryable: false, ...(positions ? { positions } : {}) } }, "Refused: derived_from[0] names no thought, so its derived_from_versions entry goes too; metadata kept.").mend;
+  const atAll = received.length;
+  const rAll = await postCapture(cfg16, { text: "[[refuse-derived-old]] summary losing every source", harness: "claude-code", derived_from: [uuid(161), uuid(162)], derived_from_versions: { [uuid(161)]: F("c") } });
+  const sentAll = received.slice(atAll).map((x) => x.args);
+  assert(vq("DERIVED_FROM_MISSING", [0]) === "derived" && vq("REFUSED_SUPERSEDES_UNKNOWN") === "supersedes" && vq("REFUSED_METADATA_SHAPE") === "metadata" && vq("REFUSED_DERIVED_VERSIONS") === "versions" && vq("REFUSED_INPUT") === "versions"
+      && rAll.id && sentAll.length === 2 && sentAll[0].derived_from_versions && sentAll[1].derived_from === undefined && !("derived_from_versions" in sentAll[1]),
+    `a coded refusal quoting the argument's name is mended as its code says, the words naming the versions for an unknown code alone; every source dropped takes the map (${JSON.stringify([vq("DERIVED_FROM_MISSING", [0]), vq("REFUSED_METADATA_SHAPE"), vq("REFUSED_INPUT"), sentAll[1]])})`);
+
+  // --dry-run says the count it would send, 0 where no source has a version: the map is sent all the same (review pass 3).
+  const dryV = await spawnScript(["--dry-run", T16]), dryB = await spawnScript(["--dry-run", T16b]);
+  assert(/derived_from=5 id\(s\)[^\n]*, derived_from_versions=2,/.test(dryV.out) && /derived_from=3 id\(s\)[^\n]*, derived_from_versions=0,/.test(dryB.out),
+    `--dry-run's line counts the versions it would send, 0 beside sources none of which printed one (${[dryV.out, dryB.out].map((o) => (o.match(/derived_from_versions=\d+/) ?? ["none"])[0]).join(" | ")})`);
+
+  // prepare() queues them: the payload of a session that read versioned hits carries them for its derived_from.
+  const pv = prepare({ session_id: "s-versions-16", transcript_path: T16, cwd: "/repo/proj", hook_event_name: "SessionEnd" });
+  const queued = pv.payloadPath ? JSON.parse(readFileSync(pv.payloadPath, "utf8")) : null;
+  assert(queued && JSON.stringify(queued.derived_from_versions) === JSON.stringify(versionsOf(s, queued.derived_from)) && Object.keys(queued.derived_from_versions ?? {}).length === 2,
+    `prepare() queues the versions beside derived_from (${JSON.stringify(queued?.derived_from_versions)})`);
+  if (pv.payloadPath) rmSync(pv.payloadPath, { force: true });
+} catch (e) {
+  assert(false, `section [16] threw before its end: ${e?.stack ?? e?.message ?? e}`);
 }
 
 assert(slowForgotten === 0, `every slow post was let through by its case, none by the gate's 10 s fallback (${slowForgotten} by the fallback) (SMD-3197)`);

@@ -340,9 +340,12 @@ function _refusals(d: LastDefiner, r: Restored, file: string): void {
  * 182 is 173's thought_facets_validate and record_support with a
  * derived_from source in no set (SMD-5645), and carries 173: a restore of
  * either re-runs 173, which holds the table's comment, support_of and the
- * rest of the record's file, then 182.
+ * rest of the record's file, then 182. 185 is 176's approve_ticket and
+ * ob1_approval_read with the agent decider's rule (SMD-5605), and carries
+ * 176: a restore of either re-runs 176 (and, through it, 174), whose class
+ * and helpers 185's bodies call, then 185.
  */
-const CARRIES: Record<string, string[]> = { "148": ["073"], "120": ["102", "111"], "134": ["120"], "137": ["129"], "139": ["055"], "141": ["061"], "151": ["067", "111", "154"], "152": ["115", "140"], "153": ["130"], "155": ["153"], "156": ["137"], "157": ["156"], "161": ["158"], "162": ["052", "095", "139", "141"], "167": ["152"], "169": ["134"], "176": ["174"], "181": ["144", "173"], "182": ["173"] };
+const CARRIES: Record<string, string[]> = { "148": ["073"], "120": ["102", "111"], "134": ["120"], "137": ["129"], "139": ["055"], "141": ["061"], "151": ["067", "111", "154"], "152": ["115", "140"], "153": ["130"], "155": ["153"], "156": ["137"], "157": ["156"], "161": ["158"], "162": ["052", "095", "139", "141"], "167": ["152"], "169": ["134"], "176": ["174"], "181": ["144", "173"], "182": ["173"], "185": ["176"] };
 /** The text of the file that last defines `fn`: [20] reads its `requires:` header, as migrate.ts does. */
 export function lastDefinerText(fn: string): string {
   return readFileSync(join(MIGRATIONS, lastDefinerFile(fn)), "utf8");
@@ -428,10 +431,11 @@ export function brainHelpers(db: Brain) {
    * Run `body` with the walk's HNSW index dropped, then build it again from its
    * own definition. Grown a row at a time the graph was most of [8c]–[8e]'s run
    * time, and a VACUUM under it repaired it at length (SMD-2097: 28.6 s to load
-   * [8c] with it, 1.2 s without, 4.8 s to build it after). No behavioural
-   * assertion of those sections needs the index today — with no ANALYZE the
-   * walk is a GIN bitmap and a sort (SMD-2151) — so the rebuild keeps the
-   * shipped state, which [8e] reads back against the first definition read here.
+   * [8c] with it, 1.2 s without, 4.8 s to build it after). A section that
+   * needs a walk to read this index runs ANALYZE after it, or pins the plan, so
+   * the planner does not answer from an earlier section's statistics with a
+   * sort (SMD-2151); the rebuild keeps the shipped state, which [8e] reads back
+   * against the first definition read here.
    */
   async function withoutWalkIndex(body: () => Promise<void>): Promise<void> {
     const def = (await db.query<{ def: string }>(`SELECT pg_get_indexdef('thoughts_embedding_idx'::regclass) AS def`)).rows[0].def;
@@ -445,5 +449,24 @@ export function brainHelpers(db: Brain) {
   }
   /** The index's definition the first withoutWalkIndex call read, or null before one. */
   const shippedWalkIndex = () => walkIndexAsShipped;
-  return { q, one, src, refused, captureAs, reapply, fpOf, functionsNamed, restoreShipped, applyLastDefiner, withoutWalkIndex, shippedWalkIndex };
+  /**
+   * One statement's rows and the scans of thoughts_embedding_idx it made, so a row can hold that a call walked the
+   * index and did not answer from a sort of the matching rows (SMD-2151). In one transaction: pg_stat_get_xact_numscans
+   * reads the backend's pending count, which is flushed only when the backend is idle outside a transaction, so the
+   * two reads around the statement differ by its scans alone. `pinned` is for a row that holds a call OFF the walk:
+   * the call is planned afresh with sorting off (SET LOCAL, gone at the commit), so a call that reaches the walk can
+   * only plan it as the index's scan and is counted. Otherwise a small table's walk is a sort of its rows, an exact
+   * answer, chosen from the statistics or kept in a generic plan plpgsql cached from the statement's sixth execution
+   * since the function was compiled (review pass 2).
+   */
+  async function withWalkScans<T>(sql: string, params: unknown[] = [], { pinned = false } = {}): Promise<{ rows: T[]; scans: number }> {
+    return await db.transaction(async (tx) => {
+      if (pinned) await tx.exec(`SET LOCAL plan_cache_mode = force_custom_plan; SET LOCAL enable_sort = off`);
+      const count = async () => (await tx.query<{ n: number }>(`SELECT pg_stat_get_xact_numscans('thoughts_embedding_idx'::regclass)::int AS n`)).rows[0].n;
+      const before = await count();
+      const rows = (await tx.query<T>(sql, params)).rows;
+      return { rows, scans: (await count()) - before };
+    });
+  }
+  return { q, one, src, refused, captureAs, reapply, fpOf, functionsNamed, restoreShipped, applyLastDefiner, withoutWalkIndex, shippedWalkIndex, withWalkScans };
 }

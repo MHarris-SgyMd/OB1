@@ -14,7 +14,7 @@
 // shows it the id alone, where a page gives that thought's trust, time and superseder as well (review pass 1: "one
 // shape for a client that reads both" stood here, and the two differ in `by`). It moves no state.
 
-import { isoTimestamp } from "./store.ts";
+import { isoTimestamp, type ThoughtWindow } from "./store.ts";
 import { isRecord } from "./is-record.ts";
 import { partGroupOf } from "./part-listing.ts";
 import type { SettledMark } from "./core/settled.ts";
@@ -100,7 +100,13 @@ export type ValidityFound = {
    * neither key, which the MCP reply tells from this (review pass 3). Which of these a call met is the value's
    * `settledUnread` to say, in words (review pass 4): absent here does not mean "none", as it does on fetch.
    */
-  validity: { state: ValidityState; found: Exclude<ValidityState, "unknown">; records: ValidityRecord[]; settled?: ValidityPart[] | null; settledMore: number };
+  /**
+   * `window` is the thought's valid window (migration 183, SMD-2011 PR 2a), as the search and list pages and fetch
+   * label it (store.ts's ThoughtWindow): from, until (null while open) and closedBy. Beside the state, as the mark is,
+   * moving none. Null: the thought went during the call. Absent: the brain's read carries no window, a
+   * thought_validity from before 183.
+   */
+  validity: { state: ValidityState; found: Exclude<ValidityState, "unknown">; records: ValidityRecord[]; settled?: ValidityPart[] | null; settledMore: number; window?: ThoughtWindow | null };
   review: { state: ReviewState; records: ValidityRecord[] };
   freshness: { state: FreshnessState; kinds: FreshnessKind[]; records: ValidityRecord[] };
   /** The record kinds the server's role could not read. */
@@ -168,6 +174,21 @@ function markOf(v: unknown, what: string): { settled?: ValidityPart[] | null; se
   return { settled: (o.parts as unknown[]).map((p) => partOf(p, what)), settledMore: total - o.parts.length };
 }
 
+/**
+ * 183's `validity.window` as the field the pages give (store.ts's ThoughtWindow): absent (a thought_validity from
+ * before 183) left out; null kept; else {from, until, closed_by}, each time put in the API's form, checked whole.
+ */
+function windowOf(v: unknown, what: string): { window?: ThoughtWindow | null } {
+  if (v === undefined) return {};
+  if (v === null) return { window: null };
+  const o = obj(v);
+  const time = (x: unknown) => x === null || typeof x === "string";
+  if (!o || !time(o.from) || !time(o.until) || !(o.closed_by === null || typeof o.closed_by === "string") || (o.until === null && o.closed_by !== null)) {
+    throw new Error(`${what} answered a valid window this server cannot read`);
+  }
+  return { window: { from: o.from === null ? null : isoTimestamp(o.from as string), until: o.until === null ? null : isoTimestamp(o.until as string), closedBy: o.closed_by as string | null } };
+}
+
 function thoughtOf(v: unknown, what: string): ValidityThought {
   const o = obj(v);
   const unread = strings(o?.unread);
@@ -190,7 +211,7 @@ function thoughtOf(v: unknown, what: string): ValidityThought {
   return {
     id: o.id, found: true,
     version: { fingerprint: version.fingerprint, seq },
-    validity: { state: vState, found: vFound, records: vRecords, ...markOf(validity?.settled, what) },
+    validity: { state: vState, found: vFound, records: vRecords, ...markOf(validity?.settled, what), ...windowOf(validity?.window, what) },
     review: { state: rState, records: rRecords },
     freshness: { state: fState, kinds: (freshness.kinds as unknown[]).map((k) => kindOf(k, what)), records: fRecords },
     unread,

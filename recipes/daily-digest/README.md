@@ -113,6 +113,8 @@ A fully self-contained approach: one HTTP server under Bun, on the shape every s
 ### Prerequisites (planned)
 
 - [Bun](https://bun.sh) 1.4+ and a checkout of this repository
+- The brain's REST core reachable from that machine at `/api`: `deploy/compose.api-public.yaml` named on the stack's `up` ([deploy/README.md](../../deploy/README.md), "The REST core and its opt-in `/api`")
+- A read-scoped brain access key for the server, its own
 - OpenRouter API key (for generating the summary)
 - Email service: Resend or SendGrid (free tier)
 
@@ -123,8 +125,12 @@ DAILY DIGEST -- CREDENTIAL TRACKER
 --------------------------------------
 
 FROM YOUR DAEMONIC BRAIN SETUP
-  Postgres URL:          ____________
-  OpenRouter API key:    ____________
+  Brain REST URL:        ____________  (BRAIN_URL — https://<brain-host>/api)
+  Brain access key:      ____________  (BRAIN_KEY — read-scoped, the server's own)
+
+PROVIDER KEY (for generating the summary)
+  OpenRouter API key:    ____________  (OPENROUTER_API_KEY — your brain's own,
+                                        if it runs hosted models; else a new one)
 
 DELIVERY METHOD
   Email service (Resend/SendGrid): ____________

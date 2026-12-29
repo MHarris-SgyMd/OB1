@@ -535,10 +535,16 @@ const FUNCTIONS = [
   "ob1_text_pins(text, text, text)",
   "ob1_text_writer_named(jsonb, text)",
   "ob1_text_writer_kind(text, text)",
+  // 185 (SMD-5605): the agent decider's rule and its two helpers.
+  "ob1_agent_decider_rule(text, text, text, uuid, jsonb)",
+  "ob1_agent_decider_own_records(text, text, text, uuid, boolean)",
+  "ob1_agent_decider_ticket_passes(text, uuid)",
   // 179 (SMD-2011): the window's queue trigger, its rule and its pass (the audit trigger and the projector are 060's names).
   "thoughts_queue_window()",
   "ob1_window_close_of(uuid)",
   "ob1_close_windows(integer)",
+  // 183 (SMD-2011 PR 2a): a thought's window and the thought that closed it, as the reads label it.
+  "ob1_windows_of(uuid[])",
   "ob1_priority_projection_drift()",
   "ob1_rebuild_priority_projection()",
   "ob1_priority_assertions_guard()",
@@ -731,6 +737,8 @@ const FUNCTIONS = [
   // 181 (SMD-5472): the sources a forget stripped that stand stripped, run as its owner, and one pair's question, run as its caller.
   "ob1_forget_stripped(uuid, uuid)",
   "ob1_forget_pair_stands(uuid, uuid, timestamp with time zone, uuid)",
+  // 184 (SMD-1733): the grounding rule validate_write_event asks.
+  "ob1_write_event_grounded(jsonb, boolean)",
 ];
 
 /**

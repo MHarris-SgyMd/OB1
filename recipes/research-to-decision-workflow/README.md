@@ -31,12 +31,9 @@ The canonical reusable skills live here:
 RESEARCH-TO-DECISION WORKFLOW -- CREDENTIAL TRACKER
 ---------------------------------------------------
 
-FROM YOUR OPEN BRAIN SETUP
-  Project URL:           ____________
-  Secret key:            ____________
-  OpenRouter API key:    ____________
-  Search tool available: yes / no
-  Capture tool available: yes / no
+FROM YOUR DAEMONIC BRAIN SETUP (optional: your AI client's brain connector)
+  Search tool available: yes / no   (search_thoughts; a read or write key)
+  Capture tool available: yes / no  (capture_thought; a write key)
 
 GENERATED DURING SETUP
   Workspace path:        ____________

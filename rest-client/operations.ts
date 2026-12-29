@@ -53,6 +53,7 @@ export const OPERATIONS = {
   review_priority_finding: { method: "POST", path: "/v1/priority-findings/{id}/review" },
   review_settled_part: { method: "POST", path: "/v1/settled-parts/{id}/review" },
   review_supersession_proposal: { method: "POST", path: "/v1/proposals/{id}/review" },
+  run_input: { method: "POST", path: "/v1/run-input" },
   run_worker: { method: "POST", path: "/v1/workers/run" },
   scan_thoughts: { method: "POST", path: "/v1/scans" },
   search: { method: "POST", path: "/v1/search/compat" },

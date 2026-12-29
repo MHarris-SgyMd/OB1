@@ -279,6 +279,15 @@
         "returned": 34,
         "chars": 2664
       },
+      "+grounding": {
+        "survival": 0.667,
+        "catch": 1,
+        "coverage": 1,
+        "contested": 5,
+        "unseen_errors": 0,
+        "returned": 31,
+        "chars": 2238
+      },
       "default (blind reader)": {
         "survival": 0.926,
         "catch": 0,
@@ -337,6 +346,19 @@
           "helped": 2,
           "hurt": 0,
           "p": 0.5
+        },
+        "mixed_p": 1
+      },
+      "grounding": {
+        "facts": {
+          "helped": 1,
+          "hurt": 0,
+          "p": 1
+        },
+        "errors": {
+          "helped": 0,
+          "hurt": 0,
+          "p": 1
         },
         "mixed_p": 1
       }

@@ -5,12 +5,12 @@
 # deploy's pages and fetches through its guard, and every piece reads the
 # deploy's layout: deploy/auth/'s three dependency-free modules sit at the path
 # the imports name. The root .dockerignore lets these files in.
-FROM oven/bun:1.4.3-alpine AS deps
+FROM oven/bun:1.5.0-alpine AS deps
 WORKDIR /app/evals/auth
 COPY evals/auth/package.json evals/auth/bun.lock ./
 RUN bun install --frozen-lockfile --production
 
-FROM oven/bun:1.4.3-alpine
+FROM oven/bun:1.5.0-alpine
 # Bun with auto-install off, as the server's image has it and for its reason
 # (SMD-4872; check 60): deploy/auth/'s three modules have no node_modules
 # directory above them here, so Bun would fetch from npm a package one of them

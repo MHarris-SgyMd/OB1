@@ -16,6 +16,11 @@ __pycache__/
 .env
 .env.local
 .env.*.local
+# An env file mid-write (deploy/env-file.ts and deploy/operator-key.ts write
+# through <file>.<pid>.tmp and a rename), left behind by a crash between the two:
+# a whole copy of its secrets.
+.env*.tmp
+*.env.*.tmp
 credentials.json
 token.json
 # A Gmail recipe's token mid-write (recipes/_shared/gmail.mjs saves through

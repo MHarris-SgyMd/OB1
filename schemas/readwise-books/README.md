@@ -35,9 +35,9 @@ Copy this block into a text editor and fill it in as you go.
 READWISE BOOKS -- CREDENTIAL TRACKER
 --------------------------------------
 
-SUPABASE (from your Open Brain setup)
-  Project URL:           ____________
-  Secret key:            ____________
+FROM YOUR DAEMONIC BRAIN SETUP
+  Postgres URL:          ____________  (DATABASE_URL — for psql and migrate.ts)
+  Your server's role:    ____________  (the <role> for migrate.ts --grant)
 
 --------------------------------------
 ```

@@ -11,7 +11,9 @@
 # against the secret OB1_HOOK_SECRETS gives its plugin, and runs as a caller of
 # capture scope alone. The forwarder slot (x-brain-forwarder) is deleted on the
 # way in, as /api's is (`hooks-no-forwarder`: an empty value deletes the
-# header). Nothing limits the rate of
+# header), and so is a run's id (x-brain-run, SMD-5497). The path is kept, so
+# nothing here reaches the fetch of a run's input (/v1/run-input), which is
+# served inside the stack only. Nothing limits the rate of
 # deliveries here; a sender
 # that floods one is the plugin's to refuse. Dropping the file and running
 # `up -d` again recreates the proxy without it (the label below changes,
@@ -35,6 +37,7 @@ x-hooks-route: &hooks-route |
         headers:
           customRequestHeaders:
             X-Brain-Forwarder: ""
+            X-Brain-Run: ""
     services:
       hooks:
         loadBalancer:
