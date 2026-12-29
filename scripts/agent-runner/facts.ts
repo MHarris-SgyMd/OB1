@@ -13,7 +13,7 @@
 
 import { createHash } from "node:crypto";
 import { strict, type Gql } from "../../db/linear-api.ts";
-import type { Limits } from "./gates.ts";
+import type { Hours, Limits } from "./gates.ts";
 import { CLAIMS_LIMIT, DEFAULT_BRANCH, TICKET_ID, type Branch, type BranchPrs, type Claim, type ClaimsRead, type HistoryEntry, type Neighbour, type NeighboursRead, type OpenPr, type Ticket, type Worktree } from "./select.ts";
 
 /** Runs a command and answers its exit code and output: dry-run.ts's spawner, or a stub in the self-check. */
@@ -65,6 +65,11 @@ export type Config = {
    * values (gates.ts `parseLimits`). Always whole once read: a key the file leaves out holds its default.
    */
   limits: Limits;
+  /**
+   * The hours a run may start in (SMD-4962): the file's optional `hours` over the default, weekdays from 09:00 to 16:00
+   * Central (gates.ts `parseHours`). Always whole once read, as the limits are.
+   */
+  hours: Hours;
 };
 
 /** Linear issues are read this many at a time: a page with its relations and history stays under Linear's query complexity cap. */

@@ -328,7 +328,7 @@ The money limits below are settings with these defaults (SMD-4963): `config.json
   * The spend is each session's reported cost. A resumed session reports its total since its first run, so the resume, and the review's second read, each count as that total minus the first run's.
   * A session that ends before it reports is counted from the usage in its stream, once per message id, since a message's usage can repeat across its entries.
   * The API key's workspace limit in the Anthropic Console is the ceiling past all of these, whatever `limits` sets (SMD-4089).
-* **Hours:** a run starts on a weekday between 09:00 and 16:00 Central, so a run started at 16:00 ends by 17:00. The runner holds `caffeinate -i` through it; this Mac otherwise sleeps after a minute idle.
+* **Hours:** a run starts on a weekday between 09:00 and 16:00 Central, by default, so a run started at 16:00 ends by 17:00. `hours` in config.json sets the days, the first and last start, and the time zone (SMD-4962), read at each tick; a window never crosses midnight, and the day's runs and spend stay counted by the Central day. A run started by hand asks no gate. The runner holds `caffeinate -i` through it; this Mac otherwise sleeps after a minute idle.
 
 ## The bar
 
@@ -950,7 +950,7 @@ Each its own PR, in order:
 4. Each run's summary is also captured on stable as a thought.
 5. The model: `claude-opus-5-5` at `xhigh`.
 6. The cost ceilings: $10 for the worker session and $3 for the review session (`--max-budget-usd`, Claude Code's own estimate, which can overshoot), and $40 a day, counted from each run's reported cost.
-7. The hours and the daily cap: runs start on weekdays between 09:00 and 16:00 Central, at most 3 a day, one at a time. With the 60-minute wall-clock limit, a run started at 16:00 ends by 17:00. The pilot's numbers (SMD-4091) can justify widening either.
+7. The hours and the daily cap: runs start on weekdays between 09:00 and 16:00 Central, at most 3 a day, one at a time. With the 60-minute wall-clock limit, a run started at 16:00 ends by 17:00. The pilot's numbers (SMD-4091) can justify widening either. Both are settings now, these their defaults: `limits` (SMD-4963) and `hours` (SMD-4962).
 8. The reviews' changes 1 to 5 (below):
    * the runner runs none of the agent's code, and GitHub CI is the code gate (amended 2026-12-09: it runs the stub-server suites after the gate, each in a container with no network, SMD-4998; CI is still the gate);
    * each run works in a standalone clone and hands back a bundle;

@@ -416,6 +416,18 @@ export async function selfCheck(): Promise<number> {
       ok(!off.sent.some((u) => u.startsWith("https://api.github.com/")), "and the selection isn't read");
       const night = await drive({ now: NIGHT });
       ok(night.code === 0 && night.out.includes("no run: hours:") && night.ran.length === 0, "outside the hours: no run, said");
+      ok(!night.out.includes("hours: runs start on"), "hours the config doesn't set: the tick says none in force");
+      // The tick reads config.json's hours (SMD-4962), before it starts and again before the claim: Monday 2026-12-07,
+      // 21:00 Central, out by the default and in with a last start of 22:00.
+      const EVENING = new Date("2026-12-08T03:00:00.000Z");
+      const shut = await drive({ now: EVENING });
+      const { runner: rw, state: sw } = dirs({ hours: { to: "22:00" } });
+      const open = await drive({ runner: rw, state: sw, now: EVENING });
+      const noon = await drive({});
+      ok(shut.out.includes("no run: hours: it is outside 09:00 to 16:00 Central") && shut.ran.length === 0 && open.code === noon.code && open.ran.length === noon.ran.length && noon.ran.length > 0 && open.out.includes("hours: runs start on weekdays, 09:00 to 22:00 Central (set in config.json)"), "21:00 on a weekday: no run by the default, and a run with hours to 22:00 in config.json, which the tick says");
+      const { runner: rb, state: sb } = dirs({ hours: { to: "25:00" } });
+      const refused = await drive({ runner: rb, state: sb });
+      ok(refused.code === 2 && refused.err.includes("hours.to") && refused.ran.length === 0, "hours the runner refuses stop the tick at its start, naming the setting");
       const threeRuns = (state: string): void => {
         for (const run of ["r1", "r2", "r3"]) {
           mkdirSync(join(state, "runs", run), { recursive: true, mode: 0o700 });
