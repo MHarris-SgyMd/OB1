@@ -494,9 +494,9 @@
  *      longer has is reported too. A sharded suite's SHARDS (SHARDED_SUITES:
  *      db/test-live.ts, server-portable/test-preflight.ts), its keys and the
  *      rest, is the shards the workflow's runs of it name and ci-parity.sh's
- *      rows name, both ways, so a shard neither runs is not run nowhere while
- *      the two agree (SMD-4439); a suite CI runs that declares SHARDS is one
- *      SHARDED_SUITES names
+ *      rows name, both ways, so a shard neither runs fails the checker,
+ *      though the two agree (SMD-4439); a suite CI runs that declares SHARDS
+ *      is one SHARDED_SUITES names
  *  36. the edge proxy (SMD-2876): deploy/edge/compose.yaml is EDGE_COMPOSE,
  *      value for value — compose.yaml's proxy's Traefik and access log, no
  *      trusted PROXY line, read-only and confined, the bridge shape on a
