@@ -56,8 +56,9 @@
  * origin (rule 10). By default the node follows the redirect itself, to
  * another host of the stack too. Where the credential is pinned to its host
  * in n8n, n8n refuses a redirect to another host outright (both run on
- * 2.40.6); the rules cannot see that pin, and provisioning makes it for
- * every credential but the trigger key's. A compromised n8n holds every credential whatever
+ * 2.40.6); the rules cannot see that pin, and provisioning makes it for a
+ * plugin's `run` credential and refuses an outside one that has none. A
+ * compromised n8n holds every credential whatever
  * a workflow says ("What n8n can do").
  *
  * Pure: no file, no network, no environment.
