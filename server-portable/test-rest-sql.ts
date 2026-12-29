@@ -9581,6 +9581,14 @@ console.log("\n[51] A stated valid window through both doors (SMD-2011 PR 3, mig
     // A server on a brain before 187 (the column away, 183's own read of the window back): the labels stand, saying
     // nothing of what was stated.
     const windowsOfIn = (f: string) => { const t = readFileSync(new URL(`../db/migrations/${f}`, import.meta.url), "utf8"), i = t.indexOf("CREATE OR REPLACE FUNCTION ob1_windows_of("); return t.slice(i, t.indexOf("\n$$;\n", i) + 5); };
+    // …and its capture, which keeps no window, says so to any key, a capture-only one too (review pass 3).
+    const captureIn = (f: string) => { const t = readFileSync(new URL(`../db/migrations/${f}`, import.meta.url), "utf8"), i = t.indexOf("CREATE OR REPLACE FUNCTION upsert_thought(\n  p_content   text,\n  p_payload   jsonb,\n  p_embedding vector({{EMBEDDING_DIM}})\n)"); return t.slice(i, t.indexOf("\n$$;\n", i) + 5).replaceAll("{{EMBEDDING_DIM}}", String(EMBEDDING_DIM)); };
+    let told: unknown[] = [];
+    await sql.unsafe(captureIn("080_recapture_keep.sql"));
+    try {
+      told = [(await cap("[51] stated window: on an older brain, a reader's", { valid_until: "2026-10-01" })).body.window, (await cap("[51] stated window: on an older brain, a hook's", { valid_until: "2026-10-01" }, KEYS.hook)).body.window];
+    } finally { await sql.unsafe(captureIn("187_stated_window.sql")); }
+    assert(told.every((x) => JSON.stringify(x) === '{"written":null,"why":"before_187"}'), `a capture on a brain before 187 says no window was recorded, to a key that cannot read too (${JSON.stringify(told)})`);
     let before187: Win | null | undefined;
     await sql.unsafe(windowsOfIn("183_window_reads.sql")); await sql.unsafe("ALTER TABLE thoughts RENAME COLUMN stated_until TO stated_until_away");
     try { before187 = (await list()).find((h) => h.id === a.body.id)?.window; } finally {
@@ -9590,13 +9598,21 @@ console.log("\n[51] A stated valid window through both doors (SMD-2011 PR 3, mig
       `on a brain before 187 each window is labelled as before, with neither mark (${JSON.stringify(before187)})`);
 
     // Review pass 2: a start still to come is said by the page and by fetch's title; a superseded thought running to its
-    // stated end is said by the validity read to await the pass, and its unknown start as one.
+    // stated end is said by the validity read to await the pass.
     const soon = String((await cap("[51] stated window: Soylent takes the canteen", { valid_from: "2099-01-01" })).body.id);
     const lease = String((await cap("[51] stated window: the lease is Acme's", { valid_until: "2099-06-01" })).body.id);
     await cap("[51] stated window: the lease is Hooli's", { valid_from: "2026-02-01", supersedes: lease });
     const soonList = await mcp("list_thoughts", { has_metadata: "c51", limit: 50 }, KEYS.reader), soonFetch = await mcp("fetch", { id: soon }, KEYS.reader), leaseLag = await mcp("validity", { ids: [lease] }, KEYS.reader);
     assert(soonList.text.includes("⚠ Valid from 2099-01-01T00:00:00.000Z, a start its writer stated, still to come") && soonFetch.text.includes("[valid from 2099-01-01T00:00:00.000Z]") && leaseLag.text.includes("the end its writer stated (where the newer thought began before it, sleep's next window pass closes it there)"),
       `a start to come and a close to come are said in words (${soonFetch.text.slice(0, 120)} | ${leaseLag.text.split("\n").find((l) => l.includes("window:"))})`);
+
+    // Review pass 3: a start the brain cannot give is said as either of its causes, by the validity read before and
+    // after a superseder closes the window (an end before the capture), and of an undated thought.
+    const old2 = String((await cap("[51] stated window: Raviga was the lender", { valid_until: "2020-01-01" })).body.id);
+    const oldBy = String((await cap("[51] stated window: Pied Piper is the lender", { valid_from: "2019-02-01", supersedes: old2 })).body.id), said = async () => (await mcp("validity", { ids: [old2] }, KEYS.reader)).text.split("\n").find((l) => l.includes("window:")) ?? "";
+    const unknownBefore = await said(); await drain(); const unknownAfter = await said();
+    assert([unknownBefore, unknownAfter].every((l) => l.includes("valid from an unknown time (it ended before it was captured, or is undated)")) && unknownBefore.includes("until 2020-01-01") && unknownAfter.includes(`until 2019-02-01T00:00:00.000Z, closed by ${oldBy}`),
+      `an unknown start is said as one, whatever closed the window (${unknownBefore.trim()} | ${unknownAfter.trim()})`);
 
     // Over MCP, in words.
     const mCap = await mcp("capture_thought", { content: "[51] stated window: over MCP", metadata: { c51: true }, valid_from: "2026-01-01", valid_until: "2026-02-01" }, KEYS.writer);

@@ -7949,7 +7949,7 @@ console.log("\n[168] Migration 185: the agent decider's rule (SMD-5605) — ob1_
 
 console.log("\n[169] Migration 187: a stated valid window (SMD-2011 PR 3) — stated_until beside the window, the rule's two functions and the nine bodies carried, each commented naming 187; a fresh capture's row taking the window its event states, a re-capture's keeping its own and saying so; an edit stating, clearing and leaving each end, valid_until set with the write and not by the pass; the window closing at the earlier of the stated end and the earliest superseder's start, whichever came first in time, and reopening to the stated end when the pointer clears; a start stated after the close moving the end with it and saying so; an end stated before a standing start refused with nothing written; closed_by and from null where neither would be true; a raw stated_until queued and applied; a passed stated end moving no validity state; the log holding the row; a re-apply a no-op");
 {
-  type Win = { from: string | null; from_stated: boolean; until: string | null; until_stated?: boolean; stated_until: string | null; closed_by: string | null; end_moved: boolean };
+  type Win = { from: string | null; from_stated: boolean; until: string | null; until_stated?: boolean; stated_until: string | null; closed_by: string | null; end_moved: boolean; end_dropped?: string | null };
   type Edit = { ok: boolean; error?: string; valid_from?: string; valid_until?: string; window?: Win; updated_at?: string };
   type Row = { f: string | null; u: string | null; s: string | null };
   const file = files.find((f) => /^\d{3}_stated_window\.sql$/.test(f)) ?? "no NNN_stated_window.sql";
@@ -8092,7 +8092,7 @@ console.log("\n[169] Migration 187: a stated valid window (SMD-2011 PR 3) — st
     assert(Z(s13.window?.until) === T("2027-01-01") && s13.window?.end_moved === false && (await validity(b7.id)).window.until_stated === false, `a start alone leaves an end written by hand (${J(s13.window)})`);
     // Review pass 2: a start past it opens the window; moved, it stayed at the wrong start once that was put right.
     const s14 = await edit(b7.id, { valid_from: "2062-05-01" }), s14b = await edit(b7.id, { valid_from: "2026-05-01" });
-    assert(s14.ok && s14.window?.until === null && s14.window.end_moved === false && s14b.window?.until === null, `…and one past it opens the window, with no end left that nobody wrote (${J(s14.window)} ${J(s14b.window)})`);
+    assert(s14.ok && s14.window?.until === null && s14.window.end_moved === false && Z(s14.window.end_dropped) === T("2027-01-01") && s14b.window?.until === null && s14b.window.end_dropped === null && s13.window?.end_dropped === null, `…and one past it opens the window, with no end left that nobody wrote (${J(s14.window)} ${J(s14b.window)})`);
     // The same for a pointer cleared since the last pass: open at once, as the pass would leave it.
     const b8 = await cap("[169] the desk is by the door", { valid_from: "2026-01-01" });
     const n8 = await cap("[169] the desk is by the window", { valid_from: "2026-02-01" }, { supersedes: b8.id });

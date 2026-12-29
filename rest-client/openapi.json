@@ -393,7 +393,7 @@
                     "type": "boolean"
                   },
                   "valid_from": {
-                    "description": "When what the thought says began to be true, where that is known and is not the time of this write: a time with its zone, a day (UTC midnight), or a local time and its IANA region (`2026-03-01T10:00 Europe/London`; the reply gives the instant it was read as: an hour a clock change skips is read an hour on, one it repeats as the later), to the millisecond. It is the start of the thought's valid `window`. Pass null to clear a start stated wrongly; omit to leave it. A start after the window's end moves the end with it, and the reply says so.",
+                    "description": "When what the thought says began to be true, where that is known and is not the time of this write: a time with its zone, a day (UTC midnight), or a local time and its IANA region (`2026-03-01T10:00 Europe/London`; the reply gives the instant it was read as: an hour a clock change skips is read an hour on, one it repeats as the later), to the millisecond. It is the start of the thought's valid `window`. Pass null to clear a start stated wrongly; omit to leave it. A start after the window's end moves the end with it, and the reply says so (an end no write stated is dropped instead, and said).",
                     "anyOf": [
                       {
                         "type": "string",

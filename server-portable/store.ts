@@ -1610,13 +1610,13 @@ export function msUp(v: unknown): string | null {
 function editedWindowOf(v: unknown): EditedWindow | undefined {
   if (v === undefined || v === null) return undefined;
   const time = (x: unknown) => x === null || typeof x === "string";
-  if (!isRecord(v) || !time(v.from) || !time(v.until) || !time(v.stated_until) || !(v.closed_by === null || typeof v.closed_by === "string") || typeof v.from_stated !== "boolean" || typeof v.end_moved !== "boolean") {
+  if (!isRecord(v) || !time(v.from) || !time(v.until) || !time(v.stated_until) || !time(v.end_dropped ?? null) || !(v.closed_by === null || typeof v.closed_by === "string") || typeof v.from_stated !== "boolean" || typeof v.end_moved !== "boolean") {
     throw new Error(`update_thought answered a valid window this server cannot read: ${JSON.stringify(v).slice(0, 160)}`);
   }
   return {
     from: msUp(v.from), until: msUp(v.until), closedBy: v.closed_by as string | null,
     fromStated: v.from_stated, untilStated: v.stated_until !== null && v.closed_by === null,
-    statedUntil: msUp(v.stated_until), endMoved: v.end_moved,
+    statedUntil: msUp(v.stated_until), endMoved: v.end_moved, endDropped: msUp(v.end_dropped ?? null),
   };
 }
 

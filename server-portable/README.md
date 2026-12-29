@@ -774,10 +774,11 @@ before `from`) and `closedBy` (the thought it closed at: the earliest-starting
 thought whose pointer names it, ties by the lower id, where `supersededBy`
 names the newest; null while open). A closed window is a label: the thought is
 returned all the same, and nothing ranks by it. Over MCP a closed window adds
-`⚠ Expired <when> — closed by <id>`, or `— the end its writer stated` (187), after the Superseded line, and
-a stated start still to come `⚠ Valid from <when>` (`⚠ Valid until`
-where the end is still to come), and `fetch`'s title carries `[expired <when>]`
-(or `[valid until <when>]`) after its other marks.
+`⚠ Expired <when> — closed by <id>` after the Superseded line (`⚠ Valid until`
+where the end is still to come), or `— the end its writer stated` where that is
+what closed it (187); a stated start still to come adds `⚠ Valid from <when>`.
+`fetch`'s title carries `[expired <when>]`, `[valid until <when>]` or
+`[valid from <when>]` after its other marks.
 `fetch` and `search_thoughts_keyword` carry no `supersededBy`: there
 `closedBy` is the thought the window closed at, not the current replacement.
 The window closes at sleep's next window pass after a pointer is set, not with
@@ -3127,7 +3128,8 @@ zone's abbreviation, is refused (`REFUSED_INPUT`, 400).
   the window's end moves the end with it. An end before the start the thought states is
   refused, `REFUSED_WINDOW_ORDER` (422, `standing` true), as are two ends out of order.
   The reply's `window` is what the edit left: `from`, `until`, `closedBy`, `fromStated`,
-  `untilStated`, `statedUntil` and `endMoved`.
+  `untilStated`, `statedUntil`, `endMoved` and `endDropped` (an end written to the row by
+  hand, which a start past it drops).
 - **A capture's** window is recorded on a new thought; text already held keeps its own,
   as it keeps its provenance. The reply's `window.written` says which to a key that can
   read, and is null (`why`: `not_told`) to one that cannot; its `from` and `until` are the

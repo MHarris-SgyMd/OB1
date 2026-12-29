@@ -212,7 +212,7 @@ function guard(v: unknown, key = ""): unknown {
   // `window`, and only those three: entity_path's `from` keeps its own rule, and search_thoughts' own `window`
   // (prefer_current's, 059) its keys' rules.
   if (key === "window" && v !== null && typeof v === "object" && !Array.isArray(v)) {
-    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, typeof x === "string" && (k === "from" || k === "until" || k === "statedUntil") ? (TIME.test(x) ? x : null)
+    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, typeof x === "string" && (k === "from" || k === "until" || k === "statedUntil" || k === "endDropped") ? (TIME.test(x) ? x : null)
       : typeof x === "string" && k === "closedBy" ? (UUID.test(x) ? x : null) : guard(x, k)]));
   }
   if (typeof v === "string") return (TIME_KEY.test(key) ? TIME : ID_KEY.test(key) ? UUID : TOKEN).test(v) ? v : null;
@@ -556,6 +556,8 @@ export function expiredLine(h: { window?: unknown }, now: number = Date.now()): 
   if (r.until === null) return null;
   return `${windowEnded(r.until, now) ? "⚠ Expired" : "⚠ Valid until"} ${r.until} — ${by}`;
 }
+/** A start the brain cannot give (SMD-2011 PR 3): an undated thought's, or one whose end is before its capture; the window does not tell the two apart where there is an end (review passes 2 and 3). */
+const unknownStart = (w: ThoughtWindow): string => (w.until === null ? "an unknown time (undated)" : "an unknown time (it ended before it was captured, or is undated)");
 /** Whether a window's stated start is still ahead of the clock. */
 const startsLater = (w: ThoughtWindow, now: number): boolean => w.fromStated === true && w.from !== null && !windowEnded(w.from, now);
 /** A stated end in words (SMD-2011 PR 3): where the start stands at it, the end stated was at or before the start, which moved it. */
@@ -2771,8 +2773,8 @@ function capturedWindowLine(w: CapturedWindow): string {
 /** What an edit says of the window it left (SMD-2011 PR 3), a clause of its reply. */
 function editedWindowClause(w: EditedWindow | null): string {
   if (w === null) return "valid window NOT recorded: the thought's window is as it was: this brain is from before migration 187";
-  const from = w.from === null ? "an unknown time (it ended before it was captured)" : `${w.from}${w.fromStated ? "" : " (its capture)"}`;
-  if (w.until === null) return `valid from ${from}, open`;
+  const from = w.from === null ? unknownStart(w) : `${w.from}${w.fromStated ? "" : " (its capture)"}`;
+  if (w.until === null) return `valid from ${from}, open${w.endDropped === null ? "" : `: the start stated is after the end it stood at, ${w.endDropped}, which no write stated, so that end is dropped`}`;
   const by = w.closedBy ? `closed by ${w.closedBy}` : w.untilStated ? "the end stated" : "an end no write stated"; // written by hand, or a pointer cleared since the last pass
   // The stated end is kept where a superseder's start, or a later start, stands in its place.
   const kept = w.statedUntil !== null && w.statedUntil !== w.until ? `; the stated end, ${w.statedUntil}, is kept` : "";
@@ -5633,8 +5635,7 @@ const validityWindowLines = (t: ValidityFound): string[] => {
   if (r === undefined) return [];
   if (r === null) return ["  window: not read"];
   // SMD-2011 PR 3: a start is said as stated where it is, and as unknown where the fact ended before its capture.
-  // With an end, an unknown start is that, or an undated thought's: the window does not tell them apart (review pass 2).
-  const from = r.from === null ? (r.until === null ? "an unknown time (undated)" : r.untilStated ? "an unknown time (it ended before it was captured)" : "an unknown time (it ended before it was captured, or is undated)") : r.fromStated ? `${r.from} (stated)` : r.from;
+  const from = r.from === null ? unknownStart(r) : r.fromStated ? `${r.from} (stated)` : r.from;
   // Review pass 1: a superseded thought whose window is still open is the lag, said so (the state and the window read
   // as contradicting each other).
   if (r.until === null) return [`  window: valid from ${from}, open${t.validity.state === "superseded" ? " (sleep's window pass has not closed it)" : ""}`];

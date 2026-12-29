@@ -823,7 +823,7 @@ export const SPECS = {
       cites: z.array(z.string()).max(200).optional().describe(CITES_TEXT),
       allow_ungrounded: z.boolean().optional().describe(ALLOW_UNGROUNDED_TEXT),
       // SMD-2011 PR 3 (migration 187): each tri-state, as supersedes is.
-      valid_from: statedInput.nullable().optional().describe(`${VALID_FROM_TEXT} Pass null to clear a start stated wrongly; omit to leave it. A start after the window's end moves the end with it, and the reply says so.`),
+      valid_from: statedInput.nullable().optional().describe(`${VALID_FROM_TEXT} Pass null to clear a start stated wrongly; omit to leave it. A start after the window's end moves the end with it, and the reply says so (an end no write stated is dropped instead, and said).`),
       valid_until: statedInput.nullable().optional().describe(`${VALID_UNTIL_TEXT} Pass null to clear an end stated wrongly; omit to leave it. An end before the start the thought states is refused (REFUSED_WINDOW_ORDER).`),
       // SMD-3896 PR 2 (migration 173): the support record, after the edit, or alone. No withdrawal: null is refused by
       // the schema (the maintainer, 2026-12-18; SMD-5523).

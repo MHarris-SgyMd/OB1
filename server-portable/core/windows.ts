@@ -163,5 +163,5 @@ export function windowRaised(e: unknown, w: StatedWindow): Refusal | null {
 export type CapturedWindow = ({ written: boolean } | { written: null; why: "not_told" | "before_187" }) & Partial<StatedEnds>;
 /** The ends as the database read them (a region's clock is an instant only there), null for one not stated. */
 export type StatedEnds = { from: string | null; until: string | null };
-/** What an edit says of the window it stated: as it left it, or null from a brain before 187, whose row has none. */
-export type EditedWindow = ThoughtWindow & { statedUntil: string | null; endMoved: boolean };
+/** What an edit says of the window it stated: as it left it (`endDropped`: an end no write stated, that a start past it opened), or null from a brain before 187, whose row has none. */
+export type EditedWindow = ThoughtWindow & { statedUntil: string | null; endMoved: boolean; endDropped: string | null };
