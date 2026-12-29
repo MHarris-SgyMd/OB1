@@ -71,8 +71,9 @@ export const ROLE_GRANTS = Object.freeze({
     Object.freeze({ table: "subject_repo_settings", privileges: Object.freeze(["SELECT"]),                        since: "153" }),
     // 179's queue trigger (SMD-2011) runs as the caller on every write that
     // sets, moves or clears a supersedes pointer, and on a delete of a row
-    // holding one or named by one: it inserts the thought whose window may
-    // move. A write that moves no window returns before the INSERT, so a role
+    // holding one or named by one (and, since 187, on an edit that moves a
+    // stated end, or a start beside one): it inserts the thought whose window
+    // may move. A write that moves no window returns before the INSERT, so a role
     // without it still captures and edits, and those writes alone fail. 179
     // carries it to every role inserting into thoughts. INSERT alone: the
     // pass, not the writer, reads and deletes.

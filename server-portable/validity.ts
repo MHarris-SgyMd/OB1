@@ -176,17 +176,19 @@ function markOf(v: unknown, what: string): { settled?: ValidityPart[] | null; se
 
 /**
  * 183's `validity.window` as the field the pages give (store.ts's ThoughtWindow): absent (a thought_validity from
- * before 183) left out; null kept; else {from, until, closed_by}, each time put in the API's form, checked whole.
+ * before 183) left out; null kept; else {from, until, closed_by} and, since 187, from_stated and until_stated, each time put in the API's form, checked whole.
  */
 function windowOf(v: unknown, what: string): { window?: ThoughtWindow | null } {
   if (v === undefined) return {};
   if (v === null) return { window: null };
   const o = obj(v);
   const time = (x: unknown) => x === null || typeof x === "string";
-  if (!o || !time(o.from) || !time(o.until) || !(o.closed_by === null || typeof o.closed_by === "string") || (o.until === null && o.closed_by !== null)) {
+  if (!o || !time(o.from) || !time(o.until) || !(o.closed_by === null || typeof o.closed_by === "string") || (o.until === null && o.closed_by !== null)
+    || !(o.from_stated === undefined || typeof o.from_stated === "boolean") || !(o.until_stated === undefined || typeof o.until_stated === "boolean")) {
     throw new Error(`${what} answered a valid window this server cannot read`);
   }
-  return { window: { from: o.from === null ? null : isoTimestamp(o.from as string), until: o.until === null ? null : isoTimestamp(o.until as string), closedBy: o.closed_by as string | null } };
+  return { window: { from: o.from === null ? null : isoTimestamp(o.from as string), until: o.until === null ? null : isoTimestamp(o.until as string), closedBy: o.closed_by as string | null,
+    ...(typeof o.from_stated === "boolean" ? { fromStated: o.from_stated } : {}), ...(typeof o.until_stated === "boolean" ? { untilStated: o.until_stated } : {}) } };
 }
 
 function thoughtOf(v: unknown, what: string): ValidityThought {
