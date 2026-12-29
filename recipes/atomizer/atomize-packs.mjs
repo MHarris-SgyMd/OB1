@@ -20,7 +20,10 @@
  * Env (loaded from recipes/atomizer/.env.local or process.env):
  *   OPENROUTER_API_KEY   Required when --provider openrouter (default)
  *   ANTHROPIC_API_KEY    Required when --provider anthropic
- *   ATOMIZE_DEBUG_ERRORS Set to 1 to persist full memory text into atomization-errors.json
+ *
+ * Env read from the shell alone (process.env; loadEnv never writes .env.local into it, so a line there does nothing under node):
+ *   ATOMIZE_DEBUG_ERRORS Set to 1 to persist full memory text into atomization-errors.json,
+ *                        as in `ATOMIZE_DEBUG_ERRORS=1 node atomize-packs.mjs --source <name>`
  */
 
 import fs from "node:fs";

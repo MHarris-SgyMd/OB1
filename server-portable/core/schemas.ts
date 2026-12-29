@@ -18,7 +18,7 @@ import { DEPENDENTS_DEFAULT, DEPENDENTS_MAX, SUPPORT_COVERAGE, SUPPORT_ENTRIES_M
 import { IMPACT_DEPTH_DEFAULT, IMPACT_DEPTH_MAX, IMPACT_LIMIT_DEFAULT, IMPACT_LIMIT_MAX, IMPACT_WORK_DEFAULT, IMPACT_WORK_MAX } from "../impact.ts";
 import { subjectRepoValid } from "../subject-repo.ts";
 import { MENTION_LIMITS, MENTION_ROLES, MENTION_SOURCE_RE, MENTION_TYPES, mentionNameLength } from "../mentions.ts";
-import { isoTime } from "./since.ts";
+import { isoTime, statedTime } from "./since.ts";
 import { AGENDA_ORDERS, RELATION_WORDS, RELATIONS_FETCHED, RELATIONS_SHOWN, type PriorityWeights } from "../store.ts";
 import { PARTS_ON_FETCH, PARTS_ON_PAGE } from "../parts-on.ts";
 import { PART_STATUSES } from "../part-listing.ts";
@@ -71,8 +71,8 @@ const RELATION_NOT_READ = "`relations: null` says they could not be read";
 const VALID_AT_TEXT =
   "`valid_at` (an ISO-8601 time with its zone, or a date: the start of that day, UTC; give a time for the day's end) asks which results held at that time by their valid window: a result whose window had not begun or had ended then carries `notValidAt: true`, the rest `false`, and the reply's `validAt` gives the time, how many it judged (`read`) and how many it marked (`notValidAt`). " +
   "`valid_now` leaves those out instead, at `valid_at`'s time or, without one, now, and counts them in `validAt.hidden` (on search_thoughts, `validAt.window` gives the window's size). " +
-  "This is valid time, judged by the windows and pointers as the brain holds them now: a thought captured after the time had not begun then, and one whose superseder (by its own start) began before the time had ended, whenever that supersession was recorded. It is not what the brain believed at that time: that is a replay of the log to then, an operator's command (db/fold.ts --as-of); thought_changes lists when each change was recorded. " +
-  "It is read from the window, which sleep's window pass closes after a pointer is set and reopens after one is cleared: until that pass a thought superseded since still holds and one whose pointer was cleared still does not, and with sleep off nothing ends. " +
+  "This is valid time, judged by the windows and pointers as the brain holds them now: a thought had begun by the time where its stated start is no later (or, with none stated, its capture; one that ended before its capture is taken to have begun), and had ended where its stated end or its superseder's own start is no later, whenever either was recorded. It is not what the brain believed at that time: that is a replay of the log to then, an operator's command (db/fold.ts --as-of); thought_changes lists when each change was recorded. " +
+  "It is read from the window, which sleep's window pass closes after a pointer is set and reopens after one is cleared: until that pass a thought superseded since still holds and one whose pointer was cleared still does not, and with sleep off no pointer ends one (a stated end does). " +
   "Without `valid_at`, valid_now's now is each call's own: to judge a walk of pages at one instant, pass the first page's `validAt.at` as `valid_at`. `prefer_current` ranks what is superseded now lower, so with a past `valid_at` leave it off. " +
   "An undated thought is taken to have begun. A call that asks for either gets it or an error, never a page judged by nothing";
 /**
@@ -80,8 +80,8 @@ const VALID_AT_TEXT =
  * other three reads that label it point there) and in the validity read's, which carries it beside its state.
  */
 const WINDOW_TEXT =
-  "its valid window, `window`: `from`, when it began to hold (its stated start; until one is stated, when it was captured), `until`, when it stopped because another thought superseded it (null while open; where a pointer closed it, never before `from`: where a thought superseding it began earlier, it closes where it opened), and `closedBy`, the thought it closed at (the earliest-starting that supersedes it, ties by the lower id, where `supersededBy` names the newest; null while open). " +
-  "A closed window is a label: the thought is returned all the same. The window closes at sleep's next window pass after a pointer is set, not with the write, and reopens there once a cleared pointer leaves no thought naming it (an end written by hand stays); with sleep off it never closes. Until that pass the window and the pointers can disagree: a thought superseded since reads an open window, and `closedBy` is read from the pointers standing now, so it can be null on a closed window or name another thought";
+  "its valid window, `window`: `from`, when it began to hold (its stated start, `fromStated` true; until one is stated, when it was captured, or null where it ended before that), `until`, when it stopped: the end a writer stated (`untilStated`) or where another thought superseded it, whichever came first (null while open; where a pointer closed it, never before `from`: where a thought superseding it began earlier, it closes where it opened), and `closedBy`, the thought it closed at (the earliest-starting that supersedes it, ties by the lower id, where `supersededBy` names the newest; null while open, and where the stated end came first). " +
+  "A closed window is a label: the thought is returned all the same. The window closes at sleep's next window pass after a pointer is set, not with the write, and reopens there once a cleared pointer leaves no thought naming it (to the stated end where one was stated; an end written by hand stays); with sleep off no pointer closes it. A stated end closes it with the write, no pass needed. Until that pass the window and the pointers can disagree: a thought superseded since reads an open window, and `closedBy` is read from the pointers standing now, so it can be null on a closed window or name another thought";
 
 /** The reference async job (scan_thoughts, SMD-2273): how many thoughts a scan walks by default and at most. Bounded so the demo job is finite; a larger corpus job is a follow-up. */
 export const SCAN_DEFAULT = 1_000;
@@ -125,6 +125,12 @@ const validAtInput = z.string().max(64).refine((s) => isoTime(s, true) !== null,
   .describe("A time to judge each result's valid window at: an ISO-8601 time with its zone, or a date (UTC midnight). Alone it marks each result `notValidAt`; with `valid_now` it leaves those out.");
 const validNowInput = z.boolean().optional().default(false)
   .describe("Leave out results whose valid window does not hold at `valid_at`, or now without it, and count them (`validAt.hidden`). Off (default): every result, its window a label.");
+
+// SMD-2011 PR 3 (migration 187): a stated end of the valid window, capture_thought's and update_thought's alike.
+const statedInput = z.string().max(100).refine((s) => statedTime(s) !== null, "must be a time with its zone (2026-03-01T10:00:00Z, or an offset), a day (2026-03-01), read as UTC midnight, or a local time and its IANA region (2026-03-01T10:00 Europe/London); a clock with none, or a zone's abbreviation (EST), is refused");
+/** …said once for the two tools: what each end is, and how it meets a supersession. */
+const VALID_FROM_TEXT = "When what the thought says began to be true, where that is known and is not the time of this write: a time with its zone, a day (UTC midnight), or a local time and its IANA region (`2026-03-01T10:00 Europe/London`; the reply gives the instant it was read as: an hour a clock change skips is read an hour on, one it repeats as the later), to the millisecond. It is the start of the thought's valid `window`.";
+const VALID_UNTIL_TEXT = "When what the thought says stopped, or will stop, being true, in `valid_from`'s forms; a day is its first moment, so a fact true through 31 May ends at 1 June. The window closes at this or where a thought that supersedes it starts, whichever comes first; it is kept when the other comes first. An ended thought is still returned: search_thoughts, search_thoughts_keyword, list_thoughts, fetch and validity label it; plan_context and search do not. It stays fit to act on by `eligible`; `valid_now` and `valid_at` read its window.";
 
 /** No lone UTF-16 surrogate: JSON.stringify writes one as an escape jsonb refuses (SMD-3669 review pass 6). */
 const WELL_FORMED = (v: string) => !/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(v);
@@ -255,7 +261,7 @@ export const SPECS = {
     title: "Fetch Daemonic Brain Thought",
     description:
       "Fetch one Daemonic Brain thought by ID after using search. Read-only, for compatibility: its full text and metadata, to cite. " +
-      "It carries `version` (give it to revalidate before acting on it) and `window` as search_thoughts' hits do; a closed window marks its title `[expired <when>]`. " +
+      "It carries `version` (give it to revalidate before acting on it) and `window` as search_thoughts' hits do; its window may mark its title (`[expired <when>]`). " +
       "A thought naming a ticket with an unreleased work claim carries `claimed`, `claimedMore` and `claimedNotRead` as search's results do, and its title starts `[claimed: …]` as theirs does, or `[claims not read]` beside a `claimsNote` when they could not be read. It is a prompt, not the check: before starting work, still list the ticket's claims with the brain's list_claims and include_ended, and look for its branches and open PRs. " +
       "A thought that is, or names, an item with a known priority carries `priority`, `priorityMore` and `priorityNotRead` as search's results do, and its title starts `[priority: …]` after any claimed prefix, or `[priority not read]` beside a `priorityNote` when the priorities could not be read; each item's `unreviewed` and `override` marks as search's (said in the title, `unreviewedNote` beside). " +
       `A thought with judged relations carries \`relations\`, its first ${RELATIONS_FETCHED} strongest first and \`relationsMore\` the rest: ${RELATION_TEXT}; ${RELATION_TITLE_TEXT}. A thought with none carries no \`relations\`; ${RELATION_NOT_READ}. The brain's \`relations\` tool pages a thought's whole set. ` +
@@ -287,7 +293,7 @@ export const SPECS = {
       `Every hit carries \`settled\`, its first ${PARTS_ON_PAGE} in the order its text says them, and \`settledMore\` the rest: the accepted settled parts standing on it (list_settled_parts), each a statement of the hit's text that the other thought of a pair shows is no longer true or no longer open, as a reviewer accepted it. The hit stands, and nothing ranks by a part. A part is one pair's judgement, so a statement that several thoughts each show settled counts once for each. Each gives its id, \`group\` (no_longer_holds or done_or_settled; null for one this server does not know), \`word\` (MCP's value gives null for one it does not know, as for the group), \`otherIs\` (whether the thought that shows it is the older or the newer of the pair), \`by\` (that thought: its id, trust, capture time and \`supersededBy\`; neither its title nor its words, which fetch gives), \`acceptedAt\`, \`editedSince\` (the hit's text has moved since the part was judged) and \`shownByInText\` (the other thought's text still holds the words that showed it); [] for none, and null when the parts could not be read, or from a REST core older than this server, which sends no such field and whose reply's text then carries no note. It is not the \`settled\` of a priority item, which says a ticket is finished. REST's answer gives each \`statement\` too. Over MCP it stands in the text, on a \`⚠ Settled in part:\` line that quotes each statement, with the mark edited since judged beside it where the hit's text has moved, and names the thought that shows it by its place on the page, any other by ID and its id, with that thought's marks (that thought superseded, its text no longer holding the words that showed it), and the value carries no statement. ` +
       "`eligible` returns only the hits fit to act on, and counts what it left out by reason (`leftOut`). " +
       `${VALID_AT_TEXT}; under valid_now the search reads a window of min(100, 4 × limit) hits, as eligible does, so the page it keeps is full where the window holds enough. ` +
-      `Every hit carries ${WINDOW_TEXT}; over MCP an \`⚠ Expired <when> — closed by <id>\` line (\`⚠ Valid until\` for an end still to come; \`no thought names it now\` in place of the closer where none does), and \`window: null\` where it could not be read. ` +
+      `Every hit carries ${WINDOW_TEXT}; over MCP an \`⚠ Expired <when> — closed by <id>\` line (\`⚠ Valid until\` for an end still to come; in place of the closer, \`the end its writer stated\`, or \`no thought names it now\` where none does), \`⚠ Valid from <when>\` for a stated start still to come, and \`window: null\` where it could not be read. ` +
       "Every hit carries `version`, the version it was read at, which revalidate takes: `fingerprint` (its content fingerprint), `seq` (the seq of its newest audit event; null where its log holds none) and `auditUnread` (true where the audit log could not be read: then there is no seq: given whole, revalidate compares the fingerprint alone); over MCP a `Version:` line under its id. Hold it, and before acting on the hit give it to revalidate beside the id (`{id, ...version}`), which answers whether the thought moved since and whether it is fit to act on. null where it moved between the search and the read of its version, or its version could not be read: revalidate then checks it by id alone. " +
       "While the embedding provider does not answer, the hits are the query's exact matches alone (no similarity) — its identifiers and quoted spans, then, those matching nothing, the query as one text — and `vectorFailed` says so (over MCP the text too; over REST the empty answer's `facts` say why nothing was found).",
     annotations: {
@@ -369,7 +375,7 @@ export const SPECS = {
       "Each hit carries its judged `relations` and `relationsMore` as search_thoughts' hits do. " +
       "Each hit carries its `settled` and `settledMore`, the accepted settled parts standing on it, as search_thoughts' hits do, with the same `⚠ Settled in part:` line over MCP. " +
       "Each carries `priority` too, the known priorities of itself and the tickets it names, as search_thoughts' hits do, each item's `unreviewed` and `override` marks with them (over MCP a `Priority: …` line). " +
-      "Each hit carries its valid `window` as search_thoughts' hits do, with the same `⚠ Expired` line over MCP. It carries no `supersededBy`: `closedBy` is the thought the window closed at, not the current replacement, and a thought superseded since sleep's last window pass shows nothing here (search_thoughts, list_thoughts and validity say it).",
+      "Each hit carries its valid `window` as search_thoughts' hits do, with the same `⚠ Expired` line over MCP. It carries no `supersededBy`: `closedBy` is the thought the window closed at, not the current replacement, and nothing here says a thought was superseded since sleep's last window pass (search_thoughts, list_thoughts and validity say it): its window is open, or runs to its stated end.",
     annotations: {
       readOnlyHint: true,
     },
@@ -771,6 +777,9 @@ export const SPECS = {
       stance: z.enum(STANCE).optional().describe(STANCE_TEXT),
       cites: z.array(z.string()).max(200).optional().describe(CITES_TEXT),
       allow_ungrounded: z.boolean().optional().describe(ALLOW_UNGROUNDED_TEXT),
+      // SMD-2011 PR 3: when the fact began and ended. Any key may state them: they say nothing of the brain.
+      valid_from: statedInput.optional().describe(`${VALID_FROM_TEXT} Recorded when the thought is new; for text already captured, state it on that thought with update_thought.`),
+      valid_until: statedInput.optional().describe(`${VALID_UNTIL_TEXT} Recorded when the thought is new, as \`valid_from\` is.`),
       // SMD-5645 PR 1: the version of each derived_from source the caller read, so the server records them. Open to a
       // capture-only key (the maintainer's option 1, 2026-12-22), which `support` is not.
       derived_from_versions: z.record(z.string().max(100), z.string().trim().regex(/^[0-9a-fA-F]{64}$/, "64 hex digits").toLowerCase())
@@ -781,7 +790,7 @@ export const SPECS = {
   update_thought: {
     title: "Update Thought",
     description:
-      "Correct or amend an existing thought by id. `search_thoughts`, `search_thoughts_keyword`, and `list_thoughts` print the id on an `ID:` line under each hit, and `capture_thought` reports it when it saves — so a thought found by search can be edited without re-capturing it. Provide `content` to replace the text — the embedding and its search chunks are regenerated to match. Provide `metadata_patch` to shallow-merge keys into the existing metadata, leaving unmentioned keys alone. Provide `supersedes` to record that this thought REPLACES an older one (search will label the older as superseded), or `null` to clear a pointer set wrongly. Pass `if_unchanged_since` with the `updated_at` you last read to avoid overwriting a concurrent edit. Provide `support` to record what the thought rests on (its support record), alone or beside an edit. Provide `stance` (and `cites`) to declare how it was arrived at: an `inferred` edit names what it was inferred from.",
+      "Correct or amend an existing thought by id. `search_thoughts`, `search_thoughts_keyword`, and `list_thoughts` print the id on an `ID:` line under each hit, and `capture_thought` reports it when it saves — so a thought found by search can be edited without re-capturing it. Provide `content` to replace the text — the embedding and its search chunks are regenerated to match. Provide `metadata_patch` to shallow-merge keys into the existing metadata, leaving unmentioned keys alone. Provide `supersedes` to record that this thought REPLACES an older one (search will label the older as superseded), or `null` to clear a pointer set wrongly. Pass `if_unchanged_since` with the `updated_at` you last read to avoid overwriting a concurrent edit. Provide `support` to record what the thought rests on (its support record), alone or beside an edit. Provide `stance` (and `cites`) to declare how it was arrived at: an `inferred` edit names what it was inferred from. Provide `valid_from` or `valid_until` to say when the fact began or stopped being true.",
     annotations: {
       readOnlyHint: false,
       openWorldHint: false,
@@ -813,6 +822,9 @@ export const SPECS = {
       stance: z.enum(STANCE).optional().describe(`${STANCE_TEXT} With nothing else to change, the edit records the restatement: an audit event with its stance and cites, the text left as it is.`),
       cites: z.array(z.string()).max(200).optional().describe(CITES_TEXT),
       allow_ungrounded: z.boolean().optional().describe(ALLOW_UNGROUNDED_TEXT),
+      // SMD-2011 PR 3 (migration 187): each tri-state, as supersedes is.
+      valid_from: statedInput.nullable().optional().describe(`${VALID_FROM_TEXT} Pass null to clear a start stated wrongly; omit to leave it. A start after the window's end moves the end with it, and the reply says so (an end no write stated is dropped instead, and said).`),
+      valid_until: statedInput.nullable().optional().describe(`${VALID_UNTIL_TEXT} Pass null to clear an end stated wrongly; omit to leave it. An end before the start the thought states is refused (REFUSED_WINDOW_ORDER).`),
       // SMD-3896 PR 2 (migration 173): the support record, after the edit, or alone. No withdrawal: null is refused by
       // the schema (the maintainer, 2026-12-18; SMD-5523).
       support: SUPPORT_INPUT.optional()
