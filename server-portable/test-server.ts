@@ -15028,6 +15028,54 @@ console.log("\n[40] The GUI's settled parts page reads the listing's row (SMD-44
     `the page says what a decision did from the core's own value: the status it replaced, whether force waived a moved text, and the writer's flag it waived, by that flag's side and causes (${doneOf.map((s) => s.slice(0, 40)).join(" | ")})`);
 }
 
+console.log("\n[40b] The GUI's lists clean a text as the listing does (SMD-4614): dashboard/src/lib/format.ts's oneLine is the listing's cleaner, cut; its firstLine breaks a thought's text where that cleaner breaks one and drops what it drops; and the Settled parts page cuts through the same oneLine");
+{
+  const { oneLine: listingLine, LINE_BREAK } = await import("./one-line.ts");
+  const format = await import("../dashboard/src/lib/format.ts");
+  const gui = await import("../dashboard/src/lib/parts.ts");
+  const { readFileSync } = await import("node:fs");
+  // Characters a thought's text can hold that a line must not keep, by code point (no escape is typed here).
+  const ch = (...points: number[]) => String.fromCodePoint(...points);
+  const RLO = ch(0x202e), LRO = ch(0x202d), LRI = ch(0x2066), PDI = ch(0x2069), ALM = ch(0x61c), RLM = ch(0x200f), NEL = ch(0x85), LS = ch(0x2028), PS = ch(0x2029), ESC = ch(0x1b), C1 = ch(0x9b), ZWJ = ch(0x200d), NBSP = ch(0xa0);
+  const SAMPLES = [
+    "plain words", `two\nlines\r\nand a third${NEL}fourth${LS}fifth${PS}sixth\vseventh\feighth`, `tabs\tand  runs   of space ${NBSP} kept as one`,
+    `${RLO}reversed${PDI} and ${LRI}isolated${PDI}, ${ALM}marks${RLM} and an escape ${ESC}[31m and a C1 ${C1}0m`, `a joiner ${ZWJ} stays, as the listing keeps it`,
+    `${ch(0x1c)}separators${ch(0x1d)}of${ch(0x1e)}files${ch(0x1f)} and DEL ${ch(0x7f)} and NUL ${ch(0)}`, `  leading and trailing  ${RLO}`, "", `${ch(0x1f600)} astral ${ch(0x1f600)}`,
+    `${RLO}${NEL}${ESC}[0m\n  the first line that shows anything${LRO}`, ` \r\n${ch(0x1c)}${NBSP}\t`, `${ZWJ}\nafter a joiner`,
+  ];
+  // What no line may keep, by code point: the C0 and C1 controls but the tab, DEL, and the bidirectional controls.
+  const unshown = (text: string) => [...text].filter((c) => { const p = c.codePointAt(0) ?? 0; return p <= 0x08 || (p >= 0x0b && p <= 0x1f) || (p >= 0x7f && p <= 0x9f) || p === 0x61c || p === 0x200e || p === 0x200f || (p >= 0x202a && p <= 0x202e) || (p >= 0x2066 && p <= 0x2069); }).length;
+  // A break the listing's cleaner reads as one (LINE_BREAK has no `g`, so a `.test` carries nothing between calls).
+  const broken = (text: string) => LINE_BREAK.test(text);
+  // The two cleaners held to each other: the GUI's line is the listing's, uncut; its first line is the listing's line
+  // of the text's first piece, by the listing's breaks, that cleans to anything.
+  const firstPiece = (s: string) => listingLine(s.split(LINE_BREAK).find((p) => listingLine(p) !== "") ?? "");
+  assert(SAMPLES.every((s) => format.oneLine(s, 10_000) === listingLine(s)) && format.oneLine(null) === "" && format.oneLine(undefined) === ""
+      && SAMPLES.every((s) => listingLine(format.firstLine(s, 10_000)) === firstPiece(s))
+      && unshown(SAMPLES.join("")) >= 20 && SAMPLES.every((s) => unshown(format.oneLine(s, 10_000)) === 0 && unshown(format.firstLine(s, 10_000)) === 0 && unshown(format.shortWord(s) ?? "") === 0)
+      && SAMPLES.every((s) => !broken(format.oneLine(s, 10_000)) && !broken(format.firstLine(s, 10_000))),
+    `the GUI's lists clean a text as the listing's reply does, for ${SAMPLES.length} texts holding line breaks of every kind, controls, an escape sequence and the bidirectional controls: of ${unshown(SAMPLES.join(""))} such characters none is left, and no line holds a break (${SAMPLES.map((s) => JSON.stringify(format.firstLine(s, 10_000))).join(" | ")})`);
+  // The Verify item's thought, through what each page prints it by: the thoughts, search and proposals pages print a
+  // thought's first line (firstLine), the changes page its head (oneLine at 160), the proposals page a reason (oneLine
+  // at 300). Each page's load names that call, read from its file.
+  const thought = `Ship the exporter ${RLO}by Friday${NEL}and then ${ESC}[31mthe rest, ${RLO}reversed`;
+  const pageSource = (page: string) => readFileSync(new URL(`../dashboard/src/${page}/+page.server.ts`, import.meta.url), "utf8");
+  const loads = { thoughts: pageSource("routes/thoughts"), search: pageSource("routes/search"), proposals: pageSource("routes/proposals"), changes: pageSource("routes/changes") };
+  assert(format.firstLine(thought) === "Ship the exporter by Friday" && format.oneLine(thought, 160) === "Ship the exporter by Friday and then [31mthe rest, reversed" && format.oneLine(thought, 300) === format.oneLine(thought, 160)
+      && /line: firstLine\(t\.content\)/.test(loads.thoughts) && (loads.search.match(/line: firstLine\(h\.content\)/g) ?? []).length === 2
+      && /line: firstLine\(s\.content\)/.test(loads.proposals) && /reason: p\.reason === null \? null : oneLine\(p\.reason, 300\)/.test(loads.proposals)
+      && /text: c\.head === null \? null : oneLine\(c\.head, 160\)/.test(loads.changes)
+      && Object.values(loads).every((src) => /from '\$lib\/format'/.test(src)),
+    `a thought holding U+202E, a NEL and an ESC sequence is one line, left to right, as the thoughts, search, proposals and changes pages print it, each page's load printing it through the shared functions (${JSON.stringify(format.firstLine(thought))}; ${JSON.stringify(format.oneLine(thought, 160))})`);
+  // The cut: at the length asked, the ellipsis its last character, never through a character of two UTF-16 units; and
+  // the Settled parts page's line is the shared one at every length it asks.
+  const longLine = format.oneLine("w".repeat(1000), 300), atEmoji = format.oneLine(`${"a".repeat(298)}${ch(0x1f600)}${ch(0x1f600)}b`, 300), firstAtEmoji = format.firstLine(`${"a".repeat(158)}${ch(0x1f600)}${ch(0x1f600)}tail`);
+  assert([...longLine].length === 300 && longLine.endsWith("…") && atEmoji === `${"a".repeat(298)}${ch(0x1f600)}…` && format.oneLine("b".repeat(300), 300) === "b".repeat(300)
+      && firstAtEmoji === `${"a".repeat(158)}${ch(0x1f600)}…` && format.shortWord(`${"t".repeat(50)}\nmore`) === `${"t".repeat(39)}…` && format.shortWord(7) === null
+      && SAMPLES.every((s) => [10, 40, 80, gui.PART_TEXT_MAX, gui.PART_QUOTE_MAX].every((m) => gui.shownLine(s, m) === format.oneLine(s, m))),
+    `a longer line is cut at the length asked with an ellipsis its last character, a line of that length is whole, the cut never parts a character of two UTF-16 units, and the Settled parts page's line is the shared one (${[...longLine].length}, ${[...atEmoji].length})`);
+}
+
 console.log("\n[41] review_settled_part, a settled part's decision over the contract (SMD-4446 PR 3b-2, migration 171): the core's argument rules, each refused by name before the store is asked; what it passes the store, the key's envelope and the read as given; each of the function's refusals as the core names it; the reply branch by branch, with the read a later decision passes back and who decided; the value's keys; the fault's hints; the tool's place in the manifest, the routes and the listing's words");
 {
   const { createCore } = await import("./core/index.ts");
