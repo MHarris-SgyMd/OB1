@@ -145,8 +145,10 @@ export function windowEvent(w: StatedWindow): { ok: true; event: StatedWindow } 
  */
 export function windowRaised(e: unknown, w: StatedWindow): Refusal | null {
   const msg = String((e as Error)?.message ?? e);
+  // Each end in the form it was sent on in, not as the caller spelled it (review pass 2: MCP's value nulled the rest).
+  const sent = (t: string) => statedTime(t)?.time ?? t;
   if (/event\.valid_from \(.*\) is after valid_until \(/.test(msg)) {
-    return { code: "REFUSED_WINDOW_ORDER", retryable: false, ...(w.valid_from ? { validFrom: w.valid_from } : {}), ...(w.valid_until ? { validUntil: w.valid_until } : {}) };
+    return { code: "REFUSED_WINDOW_ORDER", retryable: false, ...(w.valid_from ? { validFrom: sent(w.valid_from) } : {}), ...(w.valid_until ? { validUntil: sent(w.valid_until) } : {}) };
   }
   const bad = /event\.(valid_from|valid_until) must be a timestamp/.exec(msg);
   return bad ? { code: "REFUSED_WINDOW_TIME", retryable: false, argument: bad[1] as "valid_from" | "valid_until" } : null;

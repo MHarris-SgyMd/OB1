@@ -767,13 +767,15 @@ field. `plan_context`'s hits carry none (SMD-5233), nor do `search` and
 
 `search_thoughts`, `search_thoughts_keyword`, `list_thoughts` and `fetch` give
 each result its `window`, migration 183's reading of the valid window 179 put
-on the row: `from` (its stated start, else when it was captured), `until`
+on the row: `from` (its stated start, else when it was captured; null where none is
+stated and it ended before that), `until`
 (when it stopped holding, null while open; where a pointer closed it, never
 before `from`) and `closedBy` (the thought it closed at: the earliest-starting
 thought whose pointer names it, ties by the lower id, where `supersededBy`
 names the newest; null while open). A closed window is a label: the thought is
 returned all the same, and nothing ranks by it. Over MCP a closed window adds
-`⚠ Expired <when> — closed by <id>` after the Superseded line (`⚠ Valid until`
+`⚠ Expired <when> — closed by <id>`, or `— the end its writer stated` (187), after the Superseded line, and
+a stated start still to come `⚠ Valid from <when>` (`⚠ Valid until`
 where the end is still to come), and `fetch`'s title carries `[expired <when>]`
 (or `[valid until <when>]`) after its other marks.
 `fetch` and `search_thoughts_keyword` carry no `supersededBy`: there

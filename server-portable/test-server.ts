@@ -17115,7 +17115,7 @@ console.log("\n[50] The valid window on each result (SMD-2011 PR 2a, migration 1
   assert(/Every hit carries its valid window, `window`: `from`/.test(d("search_thoughts")) && /`⚠ Expired <when> — closed by <id>`/.test(d("search_thoughts")) && /sleep's next window pass/.test(d("search_thoughts"))
       && /Each hit carries its valid `window`/.test(d("search_thoughts_keyword")) && /It carries no `supersededBy`: `closedBy` is the thought the window closed at, not the current replacement/.test(d("search_thoughts_keyword"))
       && /never before `from`/.test(d("search_thoughts")) && /with sleep off no pointer closes it/.test(d("search_thoughts")) && /`⚠ Valid until` for an end still to come/.test(d("search_thoughts")) && /Each item carries its valid `window`/.test(d("list_thoughts"))
-      && /and `window` as search_thoughts' hits do; a closed window marks its title `\[expired <when>\]`/.test(d("fetch")) && /validity carries its valid window/.test(d("validity")) && /it moves no state/.test(d("validity")),
+      && /and `window` as search_thoughts' hits do; its window may mark its title \(`\[expired <when>\]`\)/.test(d("fetch")) && /validity carries its valid window/.test(d("validity")) && /it moves no state/.test(d("validity")),
     "the descriptions say what `window` holds, its Expired and Valid until lines, that it lags its pointer and with sleep off no pointer closes, and that keyword's hits carry no supersededBy, on the four reads and the validity read");
 }
 
@@ -17262,7 +17262,8 @@ console.log("\n[52] A stated valid window in the core and the words (SMD-2011 PR
     "an end not named is absent and a null is kept to clear with; two instants out of order are refused and a region's clock is left to the database; the event sends a null and nothing for none");
   const raised = (m: string) => windowRaised(new Error(m), { valid_from: "a", valid_until: "b" });
   assert(J(raised("event.valid_from (2026-05-01 09:00:00+00) is after valid_until (2026-04-01 00:00:00+00).")) === J({ code: "REFUSED_WINDOW_ORDER", retryable: false, validFrom: "a", validUntil: "b" })
-      && J(raised("event.valid_until must be a timestamp, got \"2026-03-01 10:00 X/Y\".")) === J({ code: "REFUSED_WINDOW_TIME", retryable: false, argument: "valid_until" }) && raised("connection reset") === null,
+      && J(raised("event.valid_until must be a timestamp, got \"2026-03-01 10:00 X/Y\".")) === J({ code: "REFUSED_WINDOW_TIME", retryable: false, argument: "valid_until" }) && raised("connection reset") === null
+      && J(windowRaised(new Error("event.valid_from (x) is after valid_until (y)."), { valid_from: " 2026-05-01 10:00     Europe/London ", valid_until: "2026-04-01t10:00z" })) === J({ code: "REFUSED_WINDOW_ORDER", retryable: false, validFrom: "2026-05-01 10:00 Europe/London", validUntil: "2026-04-01T10:00:00.000Z" }),
     "the database's two refusals of a window are values, any other error none");
 
   // The store's reading of the edit's answer.
@@ -17290,6 +17291,12 @@ console.log("\n[52] A stated valid window in the core and the words (SMD-2011 PR
   const label = (x: object) => expiredLine({ window: { from: null, until: "2020-01-01T00:00:00.000Z", closedBy: null, ...x } }, Date.parse("2026-01-01T00:00:00Z")) ?? "";
   assert(/⚠ Expired 2020-01-01T00:00:00\.000Z — the end its writer stated$/.test(label({ fromStated: false, untilStated: true })) && /no thought names it now/.test(label({ untilStated: false })) && /no thought names it now/.test(label({})) && label({ closedBy: BY, untilStated: false }).endsWith(`closed by ${BY}`),
     "the label says a stated end is its writer's, and keeps the words for a cleared pointer's, an older core's value among them");
+  // Review pass 2: a stated start still to come is said, with its end where it has one; a capture's future time is not one.
+  const ahead = { from: "2030-01-01T00:00:00.000Z", until: null, closedBy: null, fromStated: true, untilStated: false }, now26 = Date.parse("2026-01-01T00:00:00Z");
+  assert(expiredLine({ window: ahead }, now26) === "⚠ Valid from 2030-01-01T00:00:00.000Z, a start its writer stated, still to come" && expiredLine({ window: ahead }, Date.parse("2030-01-01T00:00:00Z")) === null && expiredLine({ window: { ...ahead, fromStated: false } }, now26) === null
+      && expiredLine({ window: { ...ahead, until: "2031-01-01T00:00:00.000Z", untilStated: true } }, now26) === "⚠ Valid from 2030-01-01T00:00:00.000Z, a start its writer stated, still to come, until 2031-01-01T00:00:00.000Z — the end its writer stated"
+      && expiredLine({ window: { ...ahead, until: "2031-01-01T00:00:00.000Z", closedBy: BY } }, now26)?.endsWith(`until 2031-01-01T00:00:00.000Z — closed by ${BY}`) === true,
+    `a stated start still to come is a line of its own, until it comes (${expiredLine({ window: ahead }, now26)})`);
   // Review pass 1: a start past the stated end; the refusal's times in the value; the lag beside a stated end.
   const { validLines } = await import("./render.ts");
   const refusal = (validFrom: string, validUntil: string) => (renderUpdate({ ok: false, refusal: { code: "REFUSED_WINDOW_ORDER", retryable: false, validFrom, validUntil } } as never) as { structuredContent?: Record<string, unknown> }).structuredContent;

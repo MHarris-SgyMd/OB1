@@ -8089,8 +8089,19 @@ console.log("\n[169] Migration 187: a stated valid window (SMD-2011 PR 3) — st
     const b7 = await cap("[169] a hand-written end");
     await db.query(`UPDATE thoughts SET valid_until = '2027-01-01Z' WHERE id = $1::uuid`, [b7.id]);
     const s13 = await edit(b7.id, { valid_from: "2026-05-01" });
-    const s14 = await edit(b7.id, { valid_from: "2027-02-01" });
-    assert(Z(s13.window?.until) === T("2027-01-01") && s13.window?.end_moved === false && (await validity(b7.id)).window.until_stated === false && Z(s14.window?.until) === T("2027-02-01") && s14.window?.end_moved === true, `a start alone leaves an end written by hand, and moves it when past it (${J(s13.window)} ${J(s14.window)})`);
+    assert(Z(s13.window?.until) === T("2027-01-01") && s13.window?.end_moved === false && (await validity(b7.id)).window.until_stated === false, `a start alone leaves an end written by hand (${J(s13.window)})`);
+    // Review pass 2: a start past it opens the window; moved, it stayed at the wrong start once that was put right.
+    const s14 = await edit(b7.id, { valid_from: "2062-05-01" }), s14b = await edit(b7.id, { valid_from: "2026-05-01" });
+    assert(s14.ok && s14.window?.until === null && s14.window.end_moved === false && s14b.window?.until === null, `…and one past it opens the window, with no end left that nobody wrote (${J(s14.window)} ${J(s14b.window)})`);
+    // The same for a pointer cleared since the last pass: open at once, as the pass would leave it.
+    const b8 = await cap("[169] the desk is by the door", { valid_from: "2026-01-01" });
+    const n8 = await cap("[169] the desk is by the window", { valid_from: "2026-02-01" }, { supersedes: b8.id });
+    await pass();
+    await edit(n8.id, null, { supersedes: null });
+    const s16 = await edit(b8.id, { valid_from: "2026-03-01" });
+    await pass();
+    assert(s16.window?.until === null && s16.window.end_moved === false && (await row(b8.id)).u === null, `a start past the close of a pointer cleared since opens the window (${J(s16.window)})`);
+    await db.query(`UPDATE thoughts SET valid_until = '2027-01-01Z' WHERE id = $1::uuid`, [b7.id]);
     const s15 = await edit(b7.id, { valid_until: null });
     assert(s15.window?.until === null, "…and a null end clears it");
 
@@ -8133,7 +8144,7 @@ console.log("\n[169] Migration 187: a stated valid window (SMD-2011 PR 3) — st
     const raw = await cap("[169] a raw writer's thought");
     await db.query(`UPDATE thoughts SET stated_until = '2026-04-01Z' WHERE id = $1::uuid`, [raw.id]);
     const rawEv = await last(raw.id), rawLag = (await row(raw.id)).u;
-    const rawIn = (await one<{ id: string }>(`INSERT INTO thoughts (content, metadata, stated_until) VALUES ('[169] a raw row stating an end', '{}', '2026-04-02Z') RETURNING id::text AS id`)).id;
+    const rawIn = (await one<{ id: string }>(`INSERT INTO thoughts (content, metadata, stated_until, valid_until) VALUES ('[169] a raw row stating an end', '{}', '2026-04-02Z', '2026-05-02Z') RETURNING id::text AS id`)).id;
     await pass();
     assert("stated_until" in rawEv.diff && rawLag === null && (await row(raw.id)).u === T("2026-04-01") && (await row(rawIn)).u === T("2026-04-02"), `a raw stated end is an event, queued, and applied by the pass (${J(rawEv.diff)}, ${J(await row(rawIn))})`);
 

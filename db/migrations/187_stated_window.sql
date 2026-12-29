@@ -33,7 +33,8 @@
 --   update_thought: p_event's valid_from and valid_until. An absent key leaves
 --   the row's, a JSON null clears it, a value states it (032's three states).
 --   An end written to valid_until by hand, with no stated end and no pointer,
---   stays through an edit that does not name the end (179 left it so).
+--   stays through an edit that does not name the end (179 left it so), unless
+--   that edit states a start past it: the window then opens.
 --   An end stated before the start the row already states is refused,
 --   WINDOW_ORDER, nothing written: only a start moves an end.
 --   upsert_thought (the 2- and 3-argument forms; the 4-argument one delegates):
@@ -119,7 +120,7 @@ LANGUAGE sql
 STABLE
 AS $$
   -- ob1:window-closes-at-the-earlier — a CONTRACT SENTINEL, not prose (the 014
-  -- convention); preflight's `window pass` row and test-schema [169] read it.
+  -- convention); test-schema [169] reads it.
   -- The stated end, never before a stated start; the earliest superseder's
   -- start (025's partial index on supersedes; an undated one closes nothing),
   -- never before the thought's own start, stated or captured (179's clamp).
@@ -183,7 +184,7 @@ BEGIN
   IF TG_OP = 'INSERT' THEN
     v_ids := ARRAY[NEW.supersedes];
     -- 187: a raw row stating an end and not closed there: the pass applies it.
-    IF NEW.stated_until IS NOT NULL AND NEW.valid_until IS NULL THEN
+    IF NEW.stated_until IS NOT NULL AND NEW.valid_until IS DISTINCT FROM NEW.stated_until THEN
       v_ids := v_ids || NEW.id;
     END IF;
   ELSIF TG_OP = 'DELETE' THEN
@@ -385,7 +386,7 @@ BEGIN
       valid_from          = CASE WHEN e.diff ? 'valid_from' THEN (e.diff->'valid_from'->>'after')::timestamptz ELSE t.valid_from END,
       valid_until         = CASE WHEN e.diff ? 'valid_until' THEN (e.diff->'valid_until'->>'after')::timestamptz ELSE t.valid_until END,
       -- ob1:stated-end-projected — a CONTRACT SENTINEL, not prose (the 014
-      -- convention); preflight's `window pass` row and test-schema [169] read it.
+      -- convention); test-schema [169] reads it.
       stated_until        = CASE WHEN e.diff ? 'stated_until' THEN (e.diff->'stated_until'->>'after')::timestamptz ELSE t.stated_until END,
       embedding           = CASE WHEN e.diff ? 'content' AND NOT p_replay THEN v_vec
                                  WHEN e.diff ? 'content' AND (e.diff->>'embedding_present') = 'false' THEN NULL
@@ -516,7 +517,7 @@ BEGIN
       v_diff := v_diff || jsonb_build_object('valid_until', NEW.valid_until);
     END IF;
     -- ob1:stated-end-in-the-diff — a CONTRACT SENTINEL, not prose (the 014
-    -- convention); preflight's `window pass` row and test-schema [169] read it.
+    -- convention); test-schema [169] reads it.
     IF NEW.stated_until IS NOT NULL THEN
       v_diff := v_diff || jsonb_build_object('stated_until', NEW.stated_until);
     END IF;
@@ -835,8 +836,7 @@ BEGIN
       v_diff     := ob1_thought_diff('capture', NULL, p_content, NULL, v_new_meta, false, false,
                                      NULL, NULL, NULL, NULL, NULL, v_fingerprint);
       -- ob1:capture-states-its-window — a CONTRACT SENTINEL, not prose (the 014
-      -- convention); preflight's `window pass` row and test-schema [169] read
-      -- it. 187 (SMD-2011): the window the event states is the row's.
+      -- convention); test-schema [169] reads it. 187 (SMD-2011): the window the event states is the row's.
       v_diff     := v_diff || COALESCE(ob1_capture_window(v_event), '{}'::jsonb);
       v_ev       := ob1_append_thought_event(v_id, 'capture', v_new_meta->>'source', v_diff, v_decl);
       IF v_ev IS NULL THEN
@@ -1068,8 +1068,7 @@ BEGIN
       v_diff     := ob1_thought_diff('capture', NULL, p_content, NULL, v_new_meta, false, p_embedding IS NOT NULL,
                                      NULL, v_supersedes::uuid, NULL, v_derived, NULL, v_fingerprint);
       -- ob1:capture-states-its-window — a CONTRACT SENTINEL, not prose (the 014
-      -- convention); preflight's `window pass` row and test-schema [169] read
-      -- it. 187 (SMD-2011): the window the event states is the row's.
+      -- convention); test-schema [169] reads it. 187 (SMD-2011): the window the event states is the row's.
       v_diff     := v_diff || COALESCE(ob1_capture_window(v_event), '{}'::jsonb);
       v_ev       := ob1_append_thought_event(v_id, 'capture', v_new_meta->>'source', v_diff, v_decl);
       IF v_ev IS NULL THEN
@@ -1412,7 +1411,7 @@ BEGIN
   END IF;
 
   -- ob1:edit-states-the-window — a CONTRACT SENTINEL, not prose (the 014
-  -- convention); preflight's `window pass` row and test-schema [169] read it.
+  -- convention); test-schema [169] reads it.
   -- 187 (SMD-2011): the window this edit leaves, by the one rule
   -- (ob1_window_close) over the pointers standing. It reads the thoughts
   -- naming this one and locks none of them (179's header says why): a pointer
@@ -1435,11 +1434,12 @@ BEGIN
     v_end := ob1_window_close(p_id, NULL, NULL, v_new_stated);
     -- Nothing closes it by the rule and it stands closed: an end written to the
     -- column by hand, or a pointer cleared since the last pass. An edit that
-    -- does not name the end leaves it, held to the start; the pass reopens the
-    -- second, which is queued (review pass 1: a start alone erased the first).
-    IF v_new_until IS NULL AND NOT v_set_until AND v_existing.valid_until IS NOT NULL THEN
-      v_end       := v_existing.valid_until;
-      v_new_until := GREATEST(v_existing.valid_until, v_new_from);
+    -- does not name the end leaves it (the pass reopens the second, which is
+    -- queued), unless the start stated is past it: then it opens. Moving it
+    -- would keep an end nobody wrote, the one written lost, whatever start is
+    -- stated next (review passes 1 and 2).
+    IF v_new_until IS NULL AND NOT v_set_until AND v_existing.valid_until >= COALESCE(v_new_from, v_existing.valid_until) THEN
+      v_new_until := v_existing.valid_until;
     END IF;
   END IF;
 

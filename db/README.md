@@ -3453,7 +3453,7 @@ one `until` came from; where the pass closed it, `until` is never before
 Preflight's validity row warns where `ob1_windows_of` is missing or closed to
 the server's role beside a body that carries the window (every page then
 carries `window: null`), and where the ledger records 183 and neither piece
-stands. 183 is `thought_validity`'s last definer: 149, 154 or 165 applied by
+stands. 187 is `thought_validity`'s last definer since: 149, 154 or 165 applied by
 hand over it puts back a read with no window, and preflight's validity row
 says so. A re-apply is a no-op. test-schema [166].
 
@@ -4061,7 +4061,7 @@ rows, as it does for every worker; narrowing it would take row-level policy.
 | | `thought_facets` (042) | `SELECT, UPDATE` — the delete guard reads the citations that name a thought and, detaching, writes them, on every delete |
 | | `subject_repo_settings` (153) | `SELECT` — the operator's subject-key repository (SMD-3887): `record_thought_subjects`, run as the caller, reads it to scope a bare `pr:` or `version:` key it writes, and the thread read resolves a bare key by it (SMD-3887 PR 3b-1). 153 carries it to every role reading or writing `thought_facets` |
 | | `ob1_agents` (046) | `SELECT` — the audit trigger reads the key's kind on every write that carries an actor (SMD-1730) |
-| | `ob1_window_queue` (179) | `INSERT` — the queue trigger runs as the caller on every write that sets, moves or clears a `supersedes` pointer, and on a delete of a row holding one or named by one, and queues the thought whose valid window may move (SMD-2011). A write that moves no window returns before the insert, so without it those writes alone fail. 179 carries it to every role inserting into `thoughts` |
+| | `ob1_window_queue` (179) | `INSERT` — the queue trigger runs as the caller on every write that sets, moves or clears a `supersedes` pointer, on a delete of a row holding one or named by one, and, since 187, on an edit that moves a stated end or a start beside one, and queues the thought whose valid window may move (SMD-2011). A write that moves no window returns before the insert, so without it those writes alone fail. 179 carries it to every role inserting into `thoughts` |
 | | `ob1_embedding_snapshot` (060) | `SELECT, INSERT, UPDATE` — the snapshot trigger upserts the row's vector under its key on every write of a vector, a label or a key (SMD-2116). `ob1_project_thought_event` and `ob1_refresh_thought_vector` keep PUBLIC's EXECUTE, as the SECURITY INVOKER writers that call them require; the audit trigger holds what either may do, and a replay is the owner's |
 | | `derivations` (061) | `SELECT, INSERT, UPDATE, DELETE` — the vector lineage trigger upserts the vector's row (and deletes it when the vector is cleared) on every write; the write functions upsert the windows' and the tags' rows and delete a replaced set's; `record_thought_entities` and `record_supersession_proposal` write theirs as the caller too, so the workers' role reads the same row (SMD-1731) |
 | | `ob1_ticket_head` (068) | `SELECT, INSERT, UPDATE, DELETE` — 068's triggers reconcile the node_state projection as the writer on a write that moves an issue key, a ticket's status or watermark, or a `supersedes` pointer, and `node_lifecycle()` reads it (SMD-2256); a plain capture never touches it |

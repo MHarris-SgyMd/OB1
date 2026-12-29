@@ -961,8 +961,9 @@ export async function capture(ctx: Ctx, principal: Principal, { content, derived
       // written on a new thought alone, so its outcome would say whether the text was already captured.
       support: support === undefined && !reader ? null : supportWrite?.support ?? null,
       ...(grounded.value?.report ? { grounding: grounded.value.report } : {}),
-      // Whether the window stated is the row's: a reader's alone, as `existed` is (SMD-1298).
-      ...(statesWindow(stated.event) ? { window: captured.window === undefined ? { written: null, why: reader ? "before_187" as const : "not_told" as const }
+      // Whether the window stated is the row's: a reader's alone, as `existed` is (SMD-1298). That the brain is from
+      // before 187 is said to any key: it is so of new and held text alike (review pass 2).
+      ...(statesWindow(stated.event) ? { window: captured.window === undefined ? { written: null, why: "before_187" as const }
         : reader ? captured.window : { written: null, why: "not_told" as const, from: captured.window.from, until: captured.window.until } } : {}),
     });
   } catch (err: unknown) {

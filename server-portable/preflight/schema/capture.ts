@@ -831,7 +831,7 @@ export async function check(ctx: Context, s: Base) {
         + (lineageMiss ? " (061's vector lineage trigger and the write functions record derivations as the caller on every capture and edit, and drop a replaced set's row)" : ""));
       if (missingByTable.has("thought_facets")) fails.push("every delete of a thought (042's citation guard reads and writes thought_facets as the caller)");
       // 179's queue trigger inserts the thought whose window may move, as the caller, on every pointer write (SMD-2011).
-      if (missingByTable.has("ob1_window_queue")) fails.push("a write that sets, moves or clears a supersedes pointer, and a delete of a thought that holds one or that one names (179's queue trigger inserts into ob1_window_queue as the caller)");
+      if (missingByTable.has("ob1_window_queue")) fails.push("a write that sets, moves or clears a supersedes pointer, a delete of a thought that holds one or that one names, and an edit that states or clears an end of a valid window, or a start beside one (179's queue trigger inserts into ob1_window_queue as the caller)");
       // 068's triggers reconcile the node_state projection as the caller on
       // a write of a ticket row or a pointer, and node_lifecycle() reads it:
       // a plain capture returns before touching it (SMD-2256).
