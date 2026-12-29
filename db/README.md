@@ -5791,17 +5791,20 @@ tier gives each pair's verdict, not the judge:
     `PARTS_RULES_SHA256`).
   - **A statement that is the only run of its words.** A part is recorded
     only when its statement stands once in its thought, read as the quote
-    check reads (`evidenceRuns`). A read shows a part at the first run of its
-    words. Of those 660 parts 16 quoted words with a second run: 12 said one
-    claim twice, and 4 named another item at the other run (a status phrase
-    used for four tickets in one note). The maintainer chose to drop them all.
+    check reads (`evidenceRuns`). A read shows a part at one run of its
+    words, the first in most texts (below, the listing's place). Of those 660
+    parts 16 quoted words with a second run: 12 said one claim twice, and 4
+    named another item at the other run (a status phrase used for four
+    tickets in one note). The maintainer chose that from version 8 such a
+    statement is dropped, whichever of the two it is; the 16 recorded stand.
     A dropped part is in the dump (`more_runs`), and its statement is kept as
     an aside, so a part that waits on that statement is not removed.
   - **Measured** (2026-12-23, the 27B as the pass calls it, the canary's 381
     marked pairs and version 5's 41): 8 of the 9 local-only parts and 2 of the
     4 mixed lists are no longer named. All 13 are in the 40 pairs the wording
-    was tried on, and no other pair holds such a part, so this is not a
-    held-out result. The rules also change which other statements the writer
+    was tried on, and no other pair holds a part refused for either reason
+    (the first reading's 90 refusals carry no reason, and kept parts were not
+    classed), so this is not a held-out result. The rules also change which other statements the writer
     names: 97 kept parts are not named again, and 110 new parts stand (163
     are named). Read blind, once each, 96 of the 97 and 83 of the 110 were
     good, so the parts that stand went from 78% good to 80%. The run's two
@@ -5821,10 +5824,25 @@ tier gives each pair's verdict, not the judge:
   - **The key moves:** on a brain that runs decide mode the upgrade starts a
     fresh pass over every thought. A part an earlier version recorded stands,
     a repeated statement among them: the store keys a part by its pair, its
-    side and its statement, and no migration removes one for a second run. A
-    pending part whose text has moved is settled as before. One the new
-    answer names again with a second run is kept, and its thought's claim
-    fails saying so at each retry, until a reviewer decides the part.
+    side and its statement, and no migration removes one for a second run.
+    - A pending part at unmoved texts stays pending under its old key,
+      whether version 8 names its statement again or not: the 8 of 9
+      local-only parts and the kept parts it no longer names among them. The
+      run summary's "already held" count and the dump's `result: "stands"`
+      (`OB1_SLEEP_DUMP_DIR` or `--dump`, set before the first pass) are the
+      only record of which it named again.
+    - A part that waits, stale or pending at a moved text, is settled as
+      before: replaced where version 8 records its statement, removed where
+      it does not name it. Version 8 names fewer of the old statements, so
+      more are removed than a version 7 judgement would have removed.
+    - A waiting part version 8 names again with a second run is kept, and
+      its thought's claim fails, the second run among the causes its words
+      list. Nothing retries it but `--retry-failed`, which fails the same
+      way until the text is edited, the pair is no longer judged, or a
+      reviewer decides the part and the claim is retried. It is kept where
+      its row holds the run the pass reads back; where the edit added a
+      shorter or earlier run in other characters, the row is removed as one
+      not named.
 - **Version 7** (`@p4d7`, SMD-4529), whose reading of a quote version 8
   keeps: version 6, each quote
   read back off one fold of the text that keeps where each folded character
@@ -6030,13 +6048,15 @@ tier gives each pair's verdict, not the judge:
     the pool unrecorded; anything else is the thought's.
   - **A whole-thought proposal** is written only when the writer says a
     thought falls whole and a part in that thought stands: both its quotes
-    checked out and were read back. That part is the proposal's evidence, as
+    checked out and were read back, and since version 8 its statement stands
+    once in its thought. That part is the proposal's evidence, as
     the two quotes were through version 5, and the proposal is recorded as
     before, at the tier's P(outdates). Its reason is that part's, said to be
     one part's. The parts are recorded beside it: a reviewer who rejects the
     whole can still accept them. A whole said with no such part proposes
-    nothing. Nor does one said against a part of the other thought that
-    stands: such a part shows that the thought said to fall holds a later
+    nothing. Nor does one said against a part of the other thought that is
+    shown (both quotes checked out and read back, whether it stands or,
+    since version 8, was dropped for a second run): such a part shows that the thought said to fall holds a later
     statement, which the rules' own test for a whole excludes. The whole is
     held back, its parts are recorded all the same, each one's lineage says
     so (`against`), and the summary counts it (the maintainer's decision,
@@ -6066,7 +6086,7 @@ tier gives each pair's verdict, not the judge:
     - The summary has a line for the writer's calls: with a settled part,
       with no part named, with parts named and none that stands, unparsed,
       and the wholes it said: how many were proposed, and how many were held
-      back by a part that stands the other way. It counts judgements: a pair
+      back by a part shown the other way. It counts judgements: a pair
       judged again after a put-back is counted again.
     - A second line has the parts read, by what became of each: recorded
       (with those written in place of an earlier judgement, which leave one
@@ -6088,7 +6108,7 @@ tier gives each pair's verdict, not the judge:
       judges it again.
   - **Kept only in the dump:** an item that was no part and an unparsed
     answer are in no table. A part that was not recorded, its quote failed or
-    not read back, is in a table only where the pair's proposal or relation
+    not read back or its statement standing more than once, is in a table only where the pair's proposal or relation
     is recorded: that row's recipe holds every part read. A pair the writer
     is asked about usually holds no relation, the tier's outdates leaving the
     relation words under the floor, so its judgement is then in the database

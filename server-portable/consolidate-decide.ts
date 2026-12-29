@@ -265,8 +265,8 @@ export type PartWord = (typeof PART_WORDS)[number];
  * Since decide version 8 (SMD-5667) two rules more, frozen on 2026-12-23 before their one full run: work on a branch
  * or in a local commit is not the change made, and one statement holds one claim. A review of the canary's 660 parts
  * had refused parts of both kinds: 9 and 4, every one in the 40 pairs the wording was tried on, where the two rules
- * leave 1 of the 9 and 2 of the 4 standing. No pair outside those 40 holds such a part, so that is not a held-out
- * result. The rules also change which other statements the writer names: 97 kept parts are no longer named, and 110
+ * leave 1 of the 9 and 2 of the 4 standing. No pair outside those 40 holds a part refused for either reason, so that
+ * is not a held-out result. The rules also change which other statements the writer names: 97 kept parts are no longer named, and 110
  * new ones stand. Read blind, once each, 96 of the 97 and 83 of the 110 were good, so the parts that stand went from
  * 78% good to 80%. The run's two registered bars counted marked parts named again and standing, and were missed (406
  * of 514 on the canary; 18 of the maintainer's 29, where the earlier rules reach 24); the maintainer shipped the
@@ -666,7 +666,7 @@ export const DECIDE_PROMPT = [RELATION_QUESTION, ...OFFERED.map((v) => DESCRIPTI
  * about a part and 7 neither (docs/subject-anchored-claims.md, rows 8 to 11). Each part whose two quotes pass and
  * are read back in their thoughts' own characters (checkParts, partStands) is recorded as a proposal for review
  * (record_settled_part, migration 151), both thoughts standing; a whole-thought proposal is written only when the
- * writer says a thought falls whole, such a part in it stands and none in the other thought does (partsJudgement,
+ * writer says a thought falls whole, such a part in it stands and none in the other thought is shown (partsJudgement,
  * wholeOf). It changes what the writer is asked and what a judgement records, so it moves the key. 7
  * (key `@p4d7`, SMD-4529): version 6, each quote read back in its thought's own characters off one fold of the text
  * that keeps where each folded character came from (ownWords), where version 6 searched candidate runs. The writer is
@@ -679,15 +679,18 @@ export const DECIDE_PROMPT = [RELATION_QUESTION, ...OFFERED.map((v) => DESCRIPTI
  * canary every pending part, 85 of 85, read back to its stored run, both quotes (SMD-4529's review, 2026-12-15).
  * 8, the pass's (key `@p4d8`, SMD-5667): version 7, the writer's rules with two more (PARTS_RULES: local work is not
  * the change made; one statement, one claim), and a part recorded only when its statement is the only run of its
- * words in its thought (checkParts, `sole`; evidenceRuns). A read shows a part at the first run of its words: of the
- * canary's 660 recorded parts 16 quoted words with a second run, 12 saying one claim twice and 4 naming another item
- * there, and the maintainer chose to drop them all (2026-12-22). A dropped one is kept in the dump (`more_runs`) and
+ * words in its thought (checkParts, `sole`; evidenceRuns). A read shows a part at one run of its words, the first in
+ * most texts: of the canary's 660 recorded parts 16 quoted words with a second run, 12 saying one claim twice and 4
+ * naming another item there, and the maintainer chose that from version 8 such a statement is dropped, whichever of
+ * the two it is (2026-12-22); the 16 recorded stand. A dropped one is kept in the dump (`more_runs`) and
  * as an aside, so a part that waits on its statement stays. Both change what the writer is asked or what a judgement
  * records, so they move the key. A part an earlier version recorded stands (14 of the 16 are version 7's, 2 version
  * 6's): the store keys a part by its pair, its side and its statement, and no migration removes one for having a
- * second run. One that waits at a moved text and is named again with a second run is kept, as for any statement
- * named in an item that makes no row, and its thought's claim fails saying so (db/consolidate.ts,
- * removeAfterJudgement). A whole is shown only by a part that stands, and held back by any part shown, a second run
+ * second run. One that waits (stale, or pending at a moved text) and is named again with a second run is kept, as for
+ * any statement named in an item that makes no row, and its thought's claim fails, the second run among the causes
+ * its words list (db/consolidate.ts, removeAfterJudgement). Kept where its row holds the run the pass reads back
+ * (ownWords: the shortest, the earliest of the shortest): where the edit added a shorter or earlier run in other
+ * characters, the row is another statement to the store and is removed as one not named (review pass 2). A whole is shown only by a part that stands, and held back by any part shown, a second run
  * or not (wholeOf, partShown: review pass 1). The test counts runs in the pass's fold of the text, which drops struck
  * words: the listing places a statement in the raw text, and can show it at a struck run the test did not count.
  */
@@ -739,8 +742,8 @@ export type DecideNote = {
    * ("none" for neither, "unparsed" when the answer was not the JSON asked for); `parts`, every part it named, in its
    * order, with both quotes as it typed them, both checks, whether each span was read back in its thought's own
    * characters (`own`), whether it repeats an earlier one, and since version 8 whether its statement's words stand
-   * more than once in its thought (`more_runs`); and `dropped`, the items of its list that were no part. When a whole is proposed (wholeOf: a thought falls whole, a part in it stands and none of the other
-   * thought's does), the six keys `current` to `reason` are kept too, from that part: `current` the thought that
+   * more than once in its thought (`more_runs`); and `dropped`, the items of its list that were no part. When a whole is proposed (wholeOf: a thought falls whole, a part in it stands and none is shown in the other:
+   * partShown), the six keys `current` to `reason` are kept too, from that part: `current` the thought that
    * stands, `evidence` its words that show it, `stale` the statement, so a reader of an earlier version's proposal
    * reads this one the same way.
    */
@@ -748,7 +751,7 @@ export type DecideNote = {
     model: string;
     current?: Proposal["current"] | "unparsed"; evidence?: string; evidence_found?: boolean; stale?: string; stale_found?: boolean; reason?: string;
     falls?: "older" | "newer" | "none" | "unparsed";
-    /** A whole the writer said, held back because a part of the other thought stands (wholeOf): absent otherwise. */
+    /** A whole the writer said, held back because a part of the other thought is shown, standing or dropped for a second run (wholeOf, partShown): absent otherwise. */
     against?: true;
     parts?: PartNote[];
     dropped?: number;
@@ -831,7 +834,7 @@ export function wholeOf(answer: PartsAnswer, checked: CheckedPart[]): { shows: C
  * The judgement H2O's distribution and the writer's parts answer come to (version 6, SMD-4446). The parts that
  * stand (partStands) are the judgement's `parts`, for the pass to record, whatever the verdict. The verdict is an
  * outdates only when the writer says a thought falls whole, a part in that thought stands AND no part in the other
- * thought stands against it (wholeOf): the part in it is the proposal's evidence, its showing words the quote from
+ * thought is shown against it (wholeOf, partShown: one that stands, or since version 8 one dropped for a second run): the part in it is the proposal's evidence, its showing words the quote from
  * the thought that stands, as a proposal's two quotes were through version 5 (docs/subject-anchored-claims.md, row
  * 10: the whole-thought supersession stays, as the reviewed exception). A whole the writer says that is held back
  * proposes nothing, as a proposal whose quotes failed did. Anything else is H2O's best verdict that proposes nothing,
@@ -862,7 +865,7 @@ export function partsJudgement(p: Record<Verdict, number>, answer: PartsAnswer, 
     };
   }
   const writer = answer.malformed ? "the writer's answer was not JSON of the expected shape"
-    : whole?.held === "against" ? `the writer said the ${answer.falls} thought falls whole, and a part in the other thought stands against it`
+    : whole?.held === "against" ? `the writer said the ${answer.falls} thought falls whole, and a part in the other thought is shown against it`
     : answer.falls ? `the writer said the ${answer.falls} thought falls whole, and no part in it stands`
     : standing.length ? `the writer named ${standing.length} settled part${standing.length === 1 ? "" : "s"}, and neither thought falls whole`
     : checked.some((c) => partShown(c) && !c.sole) ? "a part the writer named quotes words that stand more than once in its thought"

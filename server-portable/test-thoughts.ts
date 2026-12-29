@@ -2612,8 +2612,8 @@ console.log("\n[15] Decide mode (SMD-3115): the tier's verdict; on its outdates 
   const againstA = parseParts(ans([A1, B1], "yes")), againstB = parseParts(ans([A1, B1], "no", "yes"));
   const heldA = partsJudgement(pp, againstA, checkParts(againstA, mdOlder, mdNewer), mdOlder, mdNewer), heldB = partsJudgement(pp, againstB, checkParts(againstB, mdOlder, mdNewer), mdOlder, mdNewer);
   const otherFails = parseParts(ans([A1, { ...B1, shown_by: "never written there" }], "yes")), stillWhole = partsJudgement(pp, otherFails, checkParts(otherFails, mdOlder, mdNewer), mdOlder, mdNewer);
-  assert(heldA.verdict === "related" && proposalVerdict(heldA) === null && heldA.parts?.length === 2 && heldA.reason === "the writer said the older thought falls whole, and a part in the other thought stands against it"
-      && heldB.verdict === "related" && proposalVerdict(heldB) === null && heldB.parts?.length === 2 && heldB.reason === "the writer said the newer thought falls whole, and a part in the other thought stands against it"
+  assert(heldA.verdict === "related" && proposalVerdict(heldA) === null && heldA.parts?.length === 2 && heldA.reason === "the writer said the older thought falls whole, and a part in the other thought is shown against it"
+      && heldB.verdict === "related" && proposalVerdict(heldB) === null && heldB.parts?.length === 2 && heldB.reason === "the writer said the newer thought falls whole, and a part in the other thought is shown against it"
       && stillWhole.verdict === "outdates" && stillWhole.supersedes === "newer" && stillWhole.parts?.length === 1,
     `a whole is held back by a standing part of the other thought, either thought falling, its parts still recorded; a part there that does not stand holds none back (${heldA.verdict}, ${heldB.verdict}, ${stillWhole.verdict})`);
   const wholes = [fallsA, wrongSide, againstA, againstB, named].map((a) => wholeOf(a, checkParts(a, mdOlder, mdNewer)));
@@ -2624,9 +2624,14 @@ console.log("\n[15] Decide mode (SMD-3115): the tier's verdict; on its outdates 
   // for a second run still says the other thought holds a later statement, and holds the whole back as under version
   // 7 (the pass proposed that whole). The part that shows a whole must stand: the whole is written beside its row.
   const runsAgainst = parseParts(ans([B1, runsShort], "no", "yes")), runsAgainstChk = checkParts(runsAgainst, runsOlder, mdNewer), runsHeld = partsJudgement(pp, runsAgainst, runsAgainstChk, runsOlder, mdNewer);
+  // A part of the other thought that passed both quotes and was not read back holds no whole back, as before version
+  // 8 (review pass 2: a mutant reading "against" without the read-back terms passed the suite).
+  const runsNotBack = wholeOf(runsAgainst, checkParts(runsAgainst, mdOlder, mdNewer).map((c) => (c.holder === "older" ? { ...c, statement: null } : c)));
+  assert(checkParts(runsAgainst, mdOlder, mdNewer).every(partStands) && wholeOf(runsAgainst, checkParts(runsAgainst, mdOlder, mdNewer))?.held === "against" && runsNotBack?.held === undefined && runsNotBack?.shows?.holder === "newer",
+    `…and a part there that was not read back in its thought's own characters holds none back (${runsNotBack?.held ?? "shown"})`);
   const runsFalls = parseParts(ans([runsShort], "yes")), runsNoShow = partsJudgement(pp, runsFalls, checkParts(runsFalls, runsOlder, mdNewer), runsOlder, mdNewer);
   assert(runsAgainstChk.map(partStands).join() === "true,false" && wholeOf(runsAgainst, runsAgainstChk)?.held === "against" && runsHeld.verdict === "related" && proposalVerdict(runsHeld) === null && runsHeld.parts?.length === 1
-      && runsHeld.reason === "the writer said the newer thought falls whole, and a part in the other thought stands against it" && partsNote("writer", runsAgainst, runsAgainstChk).against === true
+      && runsHeld.reason === "the writer said the newer thought falls whole, and a part in the other thought is shown against it" && partsNote("writer", runsAgainst, runsAgainstChk).against === true
       && wholeOf(runsFalls, checkParts(runsFalls, runsOlder, mdNewer))?.held === "no part" && runsNoShow.verdict === "related" && proposalVerdict(runsNoShow) === null && runsNoShow.parts === undefined
       && runsNoShow.reason === "the writer said the older thought falls whole, and no part in it stands",
     `a part dropped for a second run still holds a whole back, and shows none: no whole is written without the row beside it (${runsHeld.verdict}: ${runsHeld.reason}; ${runsNoShow.verdict}: ${runsNoShow.reason})`);

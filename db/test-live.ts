@@ -21076,7 +21076,7 @@ if (want("16")) {
       const banner = ddry.out.split("\n").filter((l) => /^\s*(job|decide|tier):/.test(l));
       assert(ddry.code === 0 && banner.some((l) => /^\s*job:\s+/.test(l) && l.trim().endsWith(DKEY)) && banner.some((l) => /^\s*decide: h2o-stub through the typed-decision tier at http:\/\/127\.0\.0\.1:\d+ gives each verdict/.test(l))
           && banner.some((l) => /^\s*decide: .*an evolves is stored as related, folded into it before the choice, the work threads giving evolves \(OB1_CONSOLIDATE_DECIDER/.test(l))
-          && banner.some((l) => /^\s*decide: .*on an outdates at >= 0\.5, stub-writer names the settled parts, .*recorded for review when both its quotes are found, read without markdown, and read back in its thoughts' own characters, and a whole-thought proposal only where it says a thought falls whole and such a part in it shows so; .*caps the pair at related with no part asked for/.test(l))
+          && banner.some((l) => /^\s*decide: .*on an outdates at >= 0\.5, stub-writer names the settled parts, .*recorded for review when both its quotes are found, read without markdown, and read back in its thoughts' own characters, and its statement stands once in its thought, and a whole-thought proposal only where it says a thought falls whole and such a part in it shows so; .*caps the pair at related with no part asked for/.test(l))
           && banner.some((l) => /^\s*tier:\s+/.test(l)) && /add 12 thoughts to the pool/.test(ddry.out) && tierCalls === 0 && writerCalls === 0 && linkCalls === 0
           && /judge 12 thought\(s\) against up to \d+ older neighbour\(s\) each with h2o-stub through the tier, stub-writer naming the settled parts of each pair it calls outdates at >= 0\.5, and \d+ worker\(s\)/.test(ddry.out),
         `a dry run names decide mode's key, its decider and the tier's egress, says what the writer is asked since version 6, and asks neither model (exit ${ddry.code}: ${banner.join(" | ").trim().slice(0, 300)})`);
@@ -21162,7 +21162,7 @@ if (want("16")) {
         .find((l) => l.newer === tenNew && l.older === tenOld);
       assert(tierCalls === 6 && writerCalls === 2 && linkCalls === 3 && writerModels.size === 1 && writerModels.has(WRITER) && writerPartsAsked === 2
           && /1 under confidence 0\.55 not recorded/.test(drun.out) && /^\s*12\/12 .* 6 pairs judged, 1 proposed, 1 settled part\(s\) recorded/m.test(drun.out)
-          && /decide: the writer asked 2 time\(s\), a pair judged again counted again — 1 with a settled part, 1 with no part named, 0 with parts named and none that stands, 0 unparsed; it said a thought falls whole on 1, 1 of them proposed, shown by a part in it, and 0 held back by a part that stands the other way; 1 outdates under the floor 0\.55, the writer not asked/.test(drun.out)
+          && /decide: the writer asked 2 time\(s\), a pair judged again counted again — 1 with a settled part, 1 with no part named, 0 with parts named and none that stands, 0 unparsed; it said a thought falls whole on 1, 1 of them proposed, shown by a part in it, and 0 held back by a part shown the other way; 1 outdates under the floor 0\.55, the writer not asked/.test(drun.out)
           && /decide: 1 settled part\(s\) read — 1 recorded for review, 0 already held, 0 with a quote that did not check out$/m.test(drun.out)
           && /decide: the writer's link step asked on 3 pair\(s\) — 1 capped at related with no proposal \(0 of them unparsed\), 2 direct or unlinked/.test(drun.out)
           && tenLine?.falls === "older" && tenLine.dropped === 0 && tenLine.parts?.length === 1 && tenLine.parts[0].result === "recorded" && tenLine.parts[0].id === tenParts[0]?.id && tenLine.parts[0].status === "pending" && tenLine.parts[0].stale === "runs 30 days",
@@ -21415,7 +21415,7 @@ if (want("16")) {
           // No worker ends holding a thought: each in hand ended judged, failed, put back or deleted. (A thought wrongly
           // ended as deleted keeps its claim until its worker's end, and whether the other worker then judges it is
           // timing's: the line a worker prints when it returns such a row is what tells, whichever way that goes.)
-          assert(prun.code === 1 && /decide: the writer asked 21 time\(s\), a pair judged again counted again — 18 with a settled part, 1 with no part named, 1 with parts named and none that stands, 1 unparsed; it said a thought falls whole on 4, 3 of them proposed, shown by a part in it, and 0 held back by a part that stands the other way; 0 outdates under the floor 0\.5, the writer not asked$/m.test(prun.out)
+          assert(prun.code === 1 && /decide: the writer asked 21 time\(s\), a pair judged again counted again — 18 with a settled part, 1 with no part named, 1 with parts named and none that stands, 1 unparsed; it said a thought falls whole on 4, 3 of them proposed, shown by a part in it, and 0 held back by a part shown the other way; 0 outdates under the floor 0\.5, the writer not asked$/m.test(prun.out)
               && /decide: 41 settled part\(s\) read — 8 recorded for review, 0 already held, 13 with a quote that did not check out, 1 whose words were not read back in the thought's own characters, 1 named twice in one answer, 1 whose statement stands more than once in its thought, 4 with a thought gone, 13 of a text that moved while the pair was judged; 1 item\(s\) of an answer were no part, 1 item\(s\) came after the 12 an answer is read to$/m.test(prun.out)
               && / thought\(s\) judged, 2 failed, \d+ deleted mid-pass, 7 put back by the pass for a text that moved while the thought was in hand \(each named above; a thought put back twice is two\), in /.test(prun.out) && / 1 proposal\(s\) recorded /.test(prun.out)
               && !/unfinished row\(s\) to the pool/.test(prun.out),
@@ -21523,7 +21523,7 @@ if (want("16")) {
           const causeNotes = causeParts.map((r) => (r.recipe as { judged?: { decide?: { writer?: { falls?: string; against?: boolean; current?: string } } } } | null)?.judged?.decide?.writer);
           assert(parts6.calls.causeway === 1 && causeClaim?.status === "succeeded" && causeProposals === 0 && causeParts.map((r) => `${r.holder}:${r.statement}`).sort().join("|") === "newer:toll was one pound before|older:causeway is closed"
               && causeNotes.every((w) => w?.falls === "newer" && w.against === true && w.current === undefined)
-              && /it said a thought falls whole on 1, 0 of them proposed, shown by a part in it, and 1 held back by a part that stands the other way;/.test(heldBack.out) && / 0 proposal\(s\) recorded /.test(heldBack.out),
+              && /it said a thought falls whole on 1, 0 of them proposed, shown by a part in it, and 1 held back by a part shown the other way;/.test(heldBack.out) && / 0 proposal\(s\) recorded /.test(heldBack.out),
             `a whole the writer says of a thought, with a standing part of the other thought against it, is held back: no proposal, both parts recorded and marked so, and the summary counts it (writer calls ${parts6.calls.causeway}; claim ${JSON.stringify(causeClaim ?? null)}; ${causeProposals} proposal(s); ${plain(causeParts)}; ${said(heldBack.out).slice(0, 420)})`);
 
           // Judged again after an edit of the newer text: each statement's row, pending at the earlier fingerprints, is no
@@ -23550,7 +23550,7 @@ if (want("16")) {
                 && marinaClaim.last_error === `1 of 1 pair(s) not judged or with a settled part unrecorded: pair with ${marinaOld}: 2 settled parts were refused — record_settled_part must run under READ COMMITTED; this transaction is REPEATABLE READ`
                 && (await partRowsOf(marinaNew)) === 0 && (await proposalsOf(marinaNew)).length === 0 && (await relationsOf(marinaNew)) === 0
                 && /decide: 2 settled part\(s\) read — 0 recorded for review, 0 already held, 0 with a quote that did not check out, 2 refused by the store$/m.test(refusedRun.out)
-                && /it said a thought falls whole on 1, 1 of them proposed, shown by a part in it, and 0 held back by a part that stands the other way;/.test(refusedRun.out) && / 0 proposal\(s\) recorded /.test(refusedRun.out)
+                && /it said a thought falls whole on 1, 1 of them proposed, shown by a part in it, and 0 held back by a part shown the other way;/.test(refusedRun.out) && / 0 proposal\(s\) recorded /.test(refusedRun.out)
                 && results(marinaLine) === "refused,refused" && marinaLine?.proposal === null && marinaLine.relation === null,
               `parts the store refuses are counted and said once for the pair on the claim, in the store's own words, and nothing else of the judgement is recorded, so the pair is still a candidate once the cause is mended (exit ${refusedRun.code}: claim ${JSON.stringify(marinaClaim ?? null)}; ${said(refusedRun.out)})`);
             // The settle the store refused: its words on the claim, which fails, so no later run pools the thought for

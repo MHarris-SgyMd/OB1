@@ -174,7 +174,8 @@ export type Judgement = {
   /**
    * Decide version 6 (SMD-4446 PR 2b-2): the statements the writer's answer quotes in items that make no row, each
    * read back in its thought's own characters, as a recorded part's statement is (consolidate-decide.ts's asidesOf).
-   * An item whose quotes fail the check, one of the wrong shape, one past the cap. The pass asks the store which
+   * An item whose quotes fail the check, one whose statement stands more than once in its thought (decide version
+   * 8), one of the wrong shape, one past the cap. The pass asks the store which
    * settled part waiting on the pair such an item names again, and keeps that part. `asideUnread`: the thoughts in
    * which such an item quotes a statement that is there and could not be read back, so the pass cannot say which
    * statement it names: every part of that thought that waits on the pair and is not recorded again is kept.
@@ -404,7 +405,7 @@ export function evidenceIn(evidence: string, content: string, other?: string): b
 
 /**
  * How many places `evidence` stands in `content`, read as evidenceIn reads both, `limit` at most (SMD-5667). A
- * settled part's statement must be the only run of its words in its thought: a read shows a part at the first run,
+ * settled part's statement must be the only run of its words in its thought: a read shows a part at one run,
  * and of the canary's 660 recorded parts 16 quoted words with a second run, 4 of them about another item there
  * (one status phrase for four tickets in an inventory, a number that is a release range at one run and a brain's
  * migration at the next).

@@ -17,7 +17,8 @@
  * fallback from its outdates). In decide mode, since decide version 6
  * (SMD-4446), the writer names the settled parts of a pair the tier calls
  * outdates, and each whose two quotes pass and are read back in their
- * thoughts' own characters is a pending row in `settled_parts` (151), a
+ * thoughts' own characters (and, since version 8, whose statement stands
+ * once in its thought) is a pending row in `settled_parts` (151), a
  * proposal for review with both thoughts standing;
  * a whole-thought proposal is written only where the writer says a thought
  * falls whole and a part in it shows so. Nothing here
@@ -769,7 +770,7 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
   // value the resolver treats as unset (empty, or the metadata model's own name)
   // is the metadata model here too, however it was spelled.
   if (!REVIEW_ONLY) say(`  model:  ${cfg.judgeModel}${cfg.judgeModel !== cfg.metadataModel ? " (OB1_JUDGE_MODEL)" : " (the metadata model; OB1_JUDGE_MODEL gives the judge its own)"} via ${cfg.chat.base}, temperature ${cfg.metadataTemperature}; up to ${K} older neighbour(s) per thought at cosine >= ${MIN_SIM}; outdates recorded at confidence >= ${MIN_CONFIDENCE}, the token probability where the endpoint returns one`);
-  if (jev) say(`  decide: ${cfg.decider} through the typed-decision tier at ${jev.endpoint.base} gives each verdict, its P(outdates) the confidence; on an outdates at >= ${MIN_CONFIDENCE}, ${cfg.judgeModel} names the settled parts, each a statement in one thought that the other shows is no longer true or no longer open, recorded for review when both its quotes are found, read without markdown, and read back in its thoughts' own characters, and a whole-thought proposal only where it says a thought falls whole and such a part in it shows so; it is first asked the mediated-pair test's link step of those pairs, and an H or F link caps the pair at related with no part asked for; an evolves is stored as related, folded into it before the choice, the work threads giving evolves (OB1_CONSOLIDATE_DECIDER, SMD-3115, SMD-3151, SMD-3203, SMD-3306, SMD-4446)`);
+  if (jev) say(`  decide: ${cfg.decider} through the typed-decision tier at ${jev.endpoint.base} gives each verdict, its P(outdates) the confidence; on an outdates at >= ${MIN_CONFIDENCE}, ${cfg.judgeModel} names the settled parts, each a statement in one thought that the other shows is no longer true or no longer open, recorded for review when both its quotes are found, read without markdown, and read back in its thoughts' own characters, and its statement stands once in its thought, and a whole-thought proposal only where it says a thought falls whole and such a part in it shows so; it is first asked the mediated-pair test's link step of those pairs, and an H or F link caps the pair at related with no part asked for; an evolves is stored as related, folded into it before the choice, the work threads giving evolves (OB1_CONSOLIDATE_DECIDER, SMD-3115, SMD-3151, SMD-3203, SMD-3306, SMD-4446)`);
   // What may leave the box (SMD-1903): a pair either row of which the gate
   // refuses is not judged, and the thought's claim fails naming the rule.
   if (!REVIEW_ONLY) say(`  egress: ${egressDescription(cfg.chat, cfg.egress, localKnob(cfg, "chat"))}`);
@@ -1122,10 +1123,10 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
     writerAsked: 0, writerStood: 0, writerDeclined: 0, writerQuotesFailed: 0, writerUnparsed: 0, gated: 0, linkAsked: 0, linkCapped: 0, linkUnparsed: 0,
     // Decide version 6 (SMD-4446). By pair: one whose writer named a part that stands, and one it said holds a thought
     // that falls whole (writerStood: of those, the ones proposed, an outdates; wholeAgainst: the ones held back by a
-    // part of the other thought that stands). By part: every one named, the
+    // part of the other thought that is shown, standing or dropped for a second run). By part: every one named, the
     // items of an answer's list that were no part, a quote that did not check out, a part whose words were not read
     // back in its thought's own characters (review pass 2: not recorded, where it had been kept in another form), a
-    // statement named twice in one answer; then what its write came to: a new row (of them, one in place of an older
+    // statement named twice in one answer, one that stands more than once in its thought (version 8); then what its write came to: a new row (of them, one in place of an older
     // undecided row), a row that already holds the statement, a thought gone, a text moved while the pair was judged,
     // a write the store refused.
     // Review pass 1: of the rows that already held a statement, the ones a reviewer had rejected; the items past the
@@ -2328,7 +2329,7 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
           // Since decide version 6 (SMD-4446), when the writer was asked: the thought it said falls whole, and every
           // part it named, kept or not: both quotes as it typed them, their checks, whether each span was read back in
           // its thought's own characters, and what the part's write came to (`result` null: none was made, a quote
-          // having failed or the statement being named twice), with the row it made or met; and how many items of its
+          // having failed or not been read back, the statement being named twice or standing more than once in its thought), with the row it made or met; and how many items of its
           // list were no part.
           ...(writer?.parts ? { falls: writer.falls ?? null, dropped: writer.dropped ?? 0, over: writer.over ?? 0, parts: writer.parts.map((p, i) => ({ ...p, ...(partResults.get(i) ?? { result: null }) })) } : {}),
           // What the answer held that was not read as a part (review pass 1): the answer itself when it was not the
@@ -2764,7 +2765,7 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
     // time, in this line and the next (review pass 1: the line said "pair(s)", and read 7 for 4 pairs).
     out(
       `  decide: the writer asked ${totals.writerAsked} time(s), a pair judged again counted again — ${totals.writerParts} with a settled part, ${totals.writerDeclined} with no part named, ${totals.writerQuotesFailed} with parts named and none that stands, ` +
-        `${totals.writerUnparsed} unparsed; it said a thought falls whole on ${totals.wholeSaid}, ${totals.writerStood} of them proposed, shown by a part in it, and ${totals.wholeAgainst} held back by a part that stands the other way; ${totals.gated} outdates under the floor ${MIN_CONFIDENCE}, the writer not asked`
+        `${totals.writerUnparsed} unparsed; it said a thought falls whole on ${totals.wholeSaid}, ${totals.writerStood} of them proposed, shown by a part in it, and ${totals.wholeAgainst} held back by a part shown the other way; ${totals.gated} outdates under the floor ${MIN_CONFIDENCE}, the writer not asked`
     );
     // Decide version 6 (SMD-4446): the parts read, by what became of each. A part recorded is a proposal for review.
     // The numbers after the dash add up to the parts read; an item of an answer that was no part, or that came after
