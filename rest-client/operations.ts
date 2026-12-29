@@ -72,6 +72,7 @@ export const OPERATIONS = {
   thought_impact: { method: "GET", path: "/v1/thoughts/{id}/impact" },
   thought_stats: { method: "GET", path: "/v1/stats" },
   thought_support: { method: "GET", path: "/v1/thoughts/{id}/support" },
+  thought_upstreams: { method: "GET", path: "/v1/thoughts/{id}/upstreams" },
   thread: { method: "GET", path: "/v1/thread" },
   ticket_approvals: { method: "GET", path: "/v1/approvals" },
   ticket_text_provenance: { method: "GET", path: "/v1/provenance/{ticket}" },
@@ -82,6 +83,7 @@ export const OPERATIONS = {
   whoami: { method: "GET", path: "/v1/whoami" },
   withdraw_ticket_approval: { method: "DELETE", path: "/v1/approvals/{ticket}" },
   withdraw_ticket_text: { method: "DELETE", path: "/v1/provenance/records/{id}" },
+  withdraw_upstream: { method: "POST", path: "/v1/upstreams/{id}/withdraw" },
   worker_status: { method: "GET", path: "/v1/workers" },
 } as const;
 

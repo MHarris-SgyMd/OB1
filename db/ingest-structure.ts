@@ -20,6 +20,7 @@ import { createHash } from "node:crypto";
 import type { Identity, Ingested, Link } from "./ingest-contract.ts";
 import { structuredRecipe } from "../server-portable/lineage.ts";
 import type { SupportRecordInput } from "../server-portable/support.ts";
+import { normaliseUpstreamsWrite, upstreamsCounted, upstreamsUnavailable } from "../server-portable/upstreams.ts";
 
 /**
  * A part's support record (SMD-3896 PR 3, docs/support-records.md): a ticket's dated section rests on the ticket's
@@ -61,8 +62,12 @@ export function runName(tool: string, at: Date = new Date()): string {
   return `${tool}@${at.toISOString()}`;
 }
 
-/** The counts one structure write reports. */
-export type StructureResult = { canonical: string; links: { added: number; closed: number; kept: number; dropped: number }; mentions: number };
+/**
+ * The counts one structure write reports. `upstream`: what became of the thought's verified import entry (SMD-3895 PR
+ * 2, migration 189), as upstreamsCounted words it (`written`, `unchanged`, `refused <code>`, `not written <reason>`);
+ * absent on a brain before 189.
+ */
+export type StructureResult = { canonical: string; links: { added: number; closed: number; kept: number; dropped: number }; mentions: number; upstream?: string };
 
 /** record_thought_source refused: another thought holds the (system, identity). */
 export class IdentityHeld extends Error {
@@ -134,5 +139,31 @@ export async function recordStructure(sql: SQL, thoughtId: string, s: Structure,
   // deterministic — recorded with its rows (SMD-1731).
   const [ent] = (await sql`SELECT record_thought_entities(${thoughtId}::uuid, ${`source:${s.identity.system}`}, ${JSON.stringify(entities)}::text::jsonb, '[]'::jsonb, NULL, NULL, ${structuredRecipe(s.identity.system)}::jsonb) AS r`) as { r: { ok: boolean; mentions?: number; error?: string } }[];
   if (!ent.r.ok) throw new Error(`record_thought_entities(source:${s.identity.system}) on ${thoughtId}: ${ent.r.error}`);
-  return { canonical: src.r.outcome ?? "unchanged", links: { added: lnk.r.added, closed: lnk.r.closed, kept: lnk.r.kept, dropped: lnk.r.dropped }, mentions: ent.r.mentions ?? 0 };
+  const upstream = await recordImportUpstream(sql, thoughtId);
+  return { canonical: src.r.outcome ?? "unchanged", links: { added: lnk.r.added, closed: lnk.r.closed, kept: lnk.r.kept, dropped: lnk.r.dropped }, mentions: ent.r.mentions ?? 0, ...(upstream !== undefined ? { upstream } : {}) };
+}
+
+/**
+ * The thought's own import as a verified upstream entry (SMD-3895 PR 2, migration 189; the maintainer, 2026-12-29):
+ * written from the thought_sources row just recorded, its ref `<system>:<identity>` and its version the canonical's
+ * hash, so 189 sets it verified. The writer is the transaction's actor (ob1.actor, as the caller set it), whose set on
+ * the thought it replaces: a canonical that moved closes the entry for the old hash. Under a savepoint on a
+ * transaction, so a write that raises (a role without the grant) leaves the row, the canonical, the links and the
+ * mentions standing, and is said in the result instead. Undefined on a brain before 189.
+ */
+async function recordImportUpstream(sql: SQL, thoughtId: string): Promise<string | undefined> {
+  const [has] = (await sql`SELECT to_regprocedure('record_thought_upstreams(uuid, jsonb)') IS NOT NULL AS ok`) as { ok: boolean }[];
+  if (!has?.ok) return undefined;
+  const write = async (q: SQL) => (await q`
+    SELECT record_thought_upstreams(${thoughtId}::uuid, jsonb_build_array(jsonb_build_object('kind', 'import', 'ref', s.system || ':' || s.identity, 'version', s.canonical_hash))) AS r
+      FROM thought_sources s WHERE s.thought_id = ${thoughtId}::uuid`) as { r: unknown }[];
+  try {
+    const tx = sql as SQL & { savepoint?: (f: (sp: SQL) => Promise<unknown>) => Promise<unknown> };
+    const rows = (typeof tx.savepoint === "function" ? await tx.savepoint(write) : await write(sql)) as { r: unknown }[];
+    // The thought holds no source row (none recorded for it): nothing to say.
+    if (rows.length === 0) return undefined;
+    return upstreamsCounted(normaliseUpstreamsWrite(rows[0]?.r, "record_thought_upstreams"));
+  } catch (e) {
+    return upstreamsCounted(upstreamsUnavailable(e));
+  }
 }

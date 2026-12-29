@@ -425,6 +425,9 @@ const WORDS: Record<ToolName, Words> = {
   // Support records (SMD-3896 PR 2): the id asked for, which an id that is no thought answers without.
   thought_support: { render: (o, input: Input<"thought_support">) => say.renderThoughtSupport(o, input.id), fault: readFault() },
   thought_dependents: { render: (o, input: Input<"thought_dependents">) => say.renderThoughtDependents(o, input.id), fault: readFault() },
+  // Upstream entries (SMD-3895 PR 2, migration 189).
+  thought_upstreams: { render: (o, input: Input<"thought_upstreams">) => say.renderThoughtUpstreams(o, input.id), fault: readFault() },
+  withdraw_upstream: { render: (o) => say.renderWithdrawUpstream(o), fault: writeFault("withdraw_upstream failed: ") },
   // What correcting a thought touches (SMD-3897 PR 2): the id asked for, which an id that is no thought answers without.
   thought_impact: { render: (o, input: Input<"thought_impact">) => say.renderThoughtImpact(o, input.id), fault: readFault() },
   // The agenda (SMD-3669).

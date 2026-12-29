@@ -39,6 +39,7 @@ import { APPROVAL_SERVER_RAISE, ApprovalInputRefused, approvalProblemOf, normali
 import { normaliseValidity, type ValidityAnswer } from "./validity.ts";
 import { normaliseImpact, type ImpactRead } from "./impact.ts";
 import { normaliseSupportDependent, normaliseSupportOf, normaliseSupportWrite, type SupportDependent, type SupportRead, type SupportRecordInput, type SupportWrite } from "./support.ts";
+import { normaliseUpstreamsRead, normaliseUpstreamsWrite, normaliseWithdrawUpstream, type UpstreamInput, type UpstreamsRead, type UpstreamsWrite, type WithdrawUpstreamAnswer } from "./upstreams.ts";
 import { visibleIn } from "./one-line.ts";
 import { MENTION_ROLES, MENTION_TYPES } from "./mentions.ts";
 import { faultCode, missingFunction, readFailedLine, sqlState } from "./sqlstate.ts";
@@ -273,6 +274,25 @@ export async function recordSupportOn(sql: SQL, opts: SupportWriteOpts): Promise
                                                         ELSE ${opts.record}::jsonb || jsonb_build_object('fingerprint', content_fingerprint_of(${text}::text)) END) AS r`;
   });
   return normaliseSupportWrite(rows[0]?.r, "record_support");
+}
+
+/** What an upstream write takes: the thought, the entries, the key's actor and its scope. */
+export type UpstreamsWriteOpts = { thought: string; entries: UpstreamInput[]; actor?: Actor; scope: "write" | "capture" | undefined };
+
+/**
+ * 189's writer after the thought's write, in a short transaction of its own (SMD-3895 PR 2; the maintainer,
+ * 2026-12-29), as recordSupportOn is: record_thought_upstreams stamps the writer from ob1.actor alone, and replaces that
+ * writer's set, so the key's envelope, its scope stated, is set for the transaction first; without it the entries name
+ * no writer and read unknown. The store's recordUpstreams, and the importers' through ingest-structure.ts (which call
+ * 189 on their own transaction, the actor theirs).
+ */
+export async function recordUpstreamsOn(sql: SQL, opts: UpstreamsWriteOpts): Promise<UpstreamsWrite> {
+  const envelope = itemEnvelope(opts.actor, opts.scope, undefined);
+  const rows = await sql.begin(async (tx) => {
+    if (envelope) await tx`SELECT set_config('ob1.actor', ${JSON.stringify(envelope)}::text, true)`;
+    return await tx`SELECT record_thought_upstreams(${opts.thought}::uuid, (${JSON.stringify(opts.entries)}::text)::jsonb) AS r`;
+  });
+  return normaliseUpstreamsWrite(rows[0]?.r, "record_thought_upstreams");
 }
 
 /** A raise 117 means as a refused argument: its 22023, or a uuid Postgres could not cast (22P02); any other, the store's fault. */
@@ -2231,6 +2251,22 @@ export class SqlStore implements ThoughtStore {
     const r = rows[0];
     if (!r) return null;
     return { at: r.at == null ? null : isoTimestamp(r.at), fingerprint: String(r.fingerprint) };
+  }
+
+  // SMD-3895 PR 2: 189's writer after the thought's write (recordUpstreamsOn); the withdrawal with the write scope
+  // stated, as 176's writers send it; the read, one statement.
+  async recordUpstreams(opts: UpstreamsWriteOpts): Promise<UpstreamsWrite> {
+    return recordUpstreamsOn(this.sql, opts);
+  }
+
+  async withdrawUpstream(opts: { id: string; reason: "withdrawn" | "unavailable"; actor?: Actor }): Promise<WithdrawUpstreamAnswer> {
+    const rows = await this.sql`SELECT withdraw_thought_upstream(${opts.id}::uuid, ${opts.reason}::text, ${itemEnvelope(opts.actor, "write", undefined)}::jsonb) AS r`;
+    return normaliseWithdrawUpstream(rows[0]?.r, "withdraw_thought_upstream");
+  }
+
+  async upstreamsOf(thought: string): Promise<UpstreamsRead> {
+    const rows = await this.sql`SELECT thought_upstreams(${thought}::uuid) AS r`;
+    return normaliseUpstreamsRead(rows[0]?.r, "thought_upstreams");
   }
 
   async supportOf(thought: string): Promise<SupportRead> {

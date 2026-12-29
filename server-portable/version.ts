@@ -10,4 +10,4 @@ export const BRAIN_VERSION = "2.5.0";
 export const RELEASE_RANGE: readonly [number, number] | null = [179, 186];
 
 /** The highest migration file in the tree this server was built from — what a brain migrated for it has applied. */
-export const LATEST_MIGRATION = 188;
+export const LATEST_MIGRATION = 189;

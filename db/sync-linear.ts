@@ -2428,7 +2428,8 @@ async function main(): Promise<void> {
     // edge-less until it next moved when the second failed (third review pass,
     // independent read).
     ...(has053 ? {
-      structure: async (id: string, s: Structure) => { await sql.begin(async (tx) => { await recordStructure(tx, id, s, run, { take: true }); }); },
+      // The run's actor for the transaction (SMD-3895 PR 2): the verified import entry recordStructure writes names it.
+      structure: async (id: string, s: Structure) => { await sql.begin(async (tx) => { await tx`SELECT set_config('ob1.actor', ${JSON.stringify(actorPayload(actor))}, true)`; await recordStructure(tx, id, s, run, { take: true }); }); },
       // A ticket's dated sections find their row by identity (SMD-2059).
       holderOfIdentity: async (system: string, key: string) => {
         const [r] = await sql`SELECT ${rowColumns(sql)} FROM thoughts WHERE id = source_thought(${system}, ${key})`;

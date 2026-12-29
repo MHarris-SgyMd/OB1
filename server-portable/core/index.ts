@@ -26,6 +26,7 @@ import * as textProvenance from "./text-provenance.ts";
 import * as validityRead from "./validity.ts";
 import * as revalidateRead from "./revalidate.ts";
 import * as supportRead from "./support.ts";
+import * as upstreamsOps from "./upstreams.ts";
 import * as impactRead from "./impact.ts";
 import * as agendaRead from "./agenda.ts";
 import * as reviewRead from "./review.ts";
@@ -141,6 +142,8 @@ export function createCore(deps: CoreDeps) {
     revalidate: bind(ctx, revalidateRead.revalidate),
     thoughtSupport: bind(ctx, supportRead.thoughtSupport),
     thoughtDependents: bind(ctx, supportRead.thoughtDependents),
+    thoughtUpstreams: bind(ctx, upstreamsOps.thoughtUpstreams),
+    withdrawUpstream: bind(ctx, upstreamsOps.withdrawUpstream),
     thoughtImpact: bind(ctx, impactRead.thoughtImpact),
     agenda: bind(ctx, agendaRead.agenda),
     planContext: bind(ctx, planRead.planContext),

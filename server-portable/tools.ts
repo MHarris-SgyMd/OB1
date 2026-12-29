@@ -68,6 +68,8 @@ export const TOOLS = [
   // Support records (SMD-3896 PR 2, migration 173): a thought's support and its dependents, one level deep.
   { name: "thought_support", scope: "read" },
   { name: "thought_dependents", scope: "read" },
+  // Upstream entries (SMD-3895 PR 2, migration 189): the read is any key's; withdraw_upstream below a write key's.
+  { name: "thought_upstreams", scope: "read" },
   // What correcting a thought touches (SMD-3897 PR 2, migration 177): every recorded dependency, walked down and paged.
   { name: "thought_impact", scope: "read" },
   // The agenda (SMD-3669, migration 123): a read over every kind of open item, ranked by effective priority.
@@ -122,6 +124,7 @@ export const TOOLS = [
   { name: "withdraw_ticket_approval", scope: "write" },
   { name: "record_ticket_text", scope: "write" },
   { name: "withdraw_ticket_text", scope: "write" },
+  { name: "withdraw_upstream", scope: "write" },
   { name: "review_supersession_proposal", scope: "write" },
   // SMD-4446 PR 3b-2 (migration 171): a reviewer's decision on a settled part, open to any write key as a proposal's is.
   { name: "review_settled_part", scope: "write" },

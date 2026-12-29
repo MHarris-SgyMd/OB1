@@ -1213,6 +1213,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/thoughts/{id}/upstreams": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Thought Upstreams
+         * @description Read where one thought's content came from: its upstream entries, each a kind (url, document, dataset, instrument, import, thought), a ref, a version and when it was observed where given, its `status` as the brain set it (`verified`: an import that is the thought's own source row, which the brain read; `asserted`: a key's word; `unknown`: written with no key named) and the status the writer asked for where it differs (`askedStatus`), the key that wrote it, and when. `entries` holds the open entries and those closed `unavailable` (the source cannot be reached), in the order written; `history` the newest 100 closed otherwise (`replaced` by their writer's later set, or `withdrawn`), newest first, and `more` how many older ones were left out. Each entry's `mark` is read now: `unavailable`; `gone` or `forgotten` for a thought entry whose thought is not there; `moved` for a verified import whose source row has changed or gone; else null. `found` says whether the thought stands; a deleted thought's entries went with it, and `forgottenAt` says when the brain forgot it.
+         */
+        get: operations["thought_upstreams"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/upstreams/{id}/withdraw": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Withdraw Upstream
+         * @description Close one upstream entry by its id (thought_upstreams', capture_thought's or update_thought's answer): an operator key any entry, any other key its own. `reason` `withdrawn` (the default: the entry was wrong) moves it to the thought's history; `unavailable` (the source cannot be reached) keeps it among the thought's upstreams, marked. `nothing_to_withdraw` when it was closed already. To correct an entry, send your key's set again with update_thought's `upstreams`: the old one closes `replaced`. Refused: a key without write scope (FORBIDDEN for a read key; WRITE_SCOPE_REQUIRED through a caller of the core's own), an id that names no entry (NOT_FOUND), another key's entry (REFUSED_UPSTREAM_NOT_YOURS).
+         */
+        post: operations["withdraw_upstream"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/thoughts/{id}/impact": {
         parameters: {
             query?: never;
@@ -1525,7 +1565,7 @@ export interface operations {
                     "application/json": components["schemas"]["Refusal"];
                 };
             };
-            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_UPSTREAMS_SCOPE, REFUSED_UPSTREAM_NOT_YOURS, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -1630,7 +1670,7 @@ export interface operations {
                     "application/json": components["schemas"]["Refusal"];
                 };
             };
-            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_UPSTREAMS_SCOPE, REFUSED_UPSTREAM_NOT_YOURS, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -1737,7 +1777,7 @@ export interface operations {
                     "application/json": components["schemas"]["Refusal"];
                 };
             };
-            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_UPSTREAMS_SCOPE, REFUSED_UPSTREAM_NOT_YOURS, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -1873,6 +1913,25 @@ export interface operations {
                             prompt_version: string;
                         };
                     };
+                    /** @description Where the content came from (SMD-3895): up to 20 upstream entries, each a kind, a ref, and where known a version and when it was observed. They are your key's set on this thought: sent again, an entry is kept; one you no longer send is closed `replaced`; another key's entries are never touched; an empty list closes yours. The brain sets each entry's status: `verified` only for an `import` entry that is the thought's own source row (the brain read it), `asserted` for any key's word, `unknown` for a write naming no key; a status you ask for that differs is kept beside it. Written after the thought, in a write of its own: the reply's `upstreams` says what it did (added, closed, kept, your open entries) or why not: BAD_ENTRIES, THOUGHT_NOT_FOUND or FORGOTTEN (the thought deleted or forgotten between the two writes), UPSTREAM_NOT_FOUND (a thought entry naming no thought), UNAVAILABLE (no answer this server reads; the thought stands). A capture-only key may not name a `thought` or an `import` entry (REFUSED_UPSTREAMS_SCOPE). thought_upstreams reads them back; withdraw_upstream closes one. Written after the edit, or alone: then the thought is not written, if_unchanged_since is checked against its updated_at, and an id that is no thought is refused NOT_FOUND. */
+                    upstreams?: {
+                        /**
+                         * @description What the upstream is: `url` (a page), `document`, `dataset`, `instrument` (a sensor, a meter, a tool that measured it), `import` (the brain's own import of it: ref `<system>:<identity>`, version the canonical's sha256, as thought_sources names them) or `thought` (another thought of this brain, by its id)
+                         * @enum {string}
+                         */
+                        kind: "url" | "document" | "dataset" | "instrument" | "import" | "thought";
+                        /** @description Which one: the URL, the document's or dataset's name or id, the instrument, `<system>:<identity>` for an import, a thought's id */
+                        ref: string;
+                        /** @description The version read, where the upstream has versions: an edition, a revision, a commit, an import's canonical sha256 */
+                        version?: string;
+                        /** @description When the upstream was read or the thing observed: an ISO 8601 time */
+                        observed_at?: string;
+                        /**
+                         * @description A status you would give it. The brain sets the status itself (verified only for an import that is the thought's own source row; asserted for any key's word; unknown for a write naming no key) and keeps a word of yours that differs beside it, as `askedStatus`
+                         * @enum {string}
+                         */
+                        status?: "verified" | "asserted" | "unknown";
+                    }[];
                 };
             };
         };
@@ -1904,7 +1963,7 @@ export interface operations {
                     "application/json": components["schemas"]["Refusal"];
                 };
             };
-            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_UPSTREAMS_SCOPE, REFUSED_UPSTREAM_NOT_YOURS, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -2100,7 +2159,7 @@ export interface operations {
                     "application/json": components["schemas"]["Refusal"];
                 };
             };
-            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_UPSTREAMS_SCOPE, REFUSED_UPSTREAM_NOT_YOURS, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -2236,7 +2295,7 @@ export interface operations {
                     "application/json": components["schemas"]["Refusal"];
                 };
             };
-            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_UPSTREAMS_SCOPE, REFUSED_UPSTREAM_NOT_YOURS, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -2354,7 +2413,7 @@ export interface operations {
                     "application/json": components["schemas"]["Refusal"];
                 };
             };
-            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_UPSTREAMS_SCOPE, REFUSED_UPSTREAM_NOT_YOURS, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -2479,6 +2538,25 @@ export interface operations {
                             prompt_version: string;
                         };
                     };
+                    /** @description Where the content came from (SMD-3895): up to 20 upstream entries, each a kind, a ref, and where known a version and when it was observed. They are your key's set on this thought: sent again, an entry is kept; one you no longer send is closed `replaced`; another key's entries are never touched; an empty list closes yours. The brain sets each entry's status: `verified` only for an `import` entry that is the thought's own source row (the brain read it), `asserted` for any key's word, `unknown` for a write naming no key; a status you ask for that differs is kept beside it. Written after the thought, in a write of its own: the reply's `upstreams` says what it did (added, closed, kept, your open entries) or why not: BAD_ENTRIES, THOUGHT_NOT_FOUND or FORGOTTEN (the thought deleted or forgotten between the two writes), UPSTREAM_NOT_FOUND (a thought entry naming no thought), UNAVAILABLE (no answer this server reads; the thought stands). A capture-only key may not name a `thought` or an `import` entry (REFUSED_UPSTREAMS_SCOPE). thought_upstreams reads them back; withdraw_upstream closes one. Written on the thought this capture lands on, a new one or one holding this text already; not when a client_key matches a thought holding other text, which writes nothing. */
+                    upstreams?: {
+                        /**
+                         * @description What the upstream is: `url` (a page), `document`, `dataset`, `instrument` (a sensor, a meter, a tool that measured it), `import` (the brain's own import of it: ref `<system>:<identity>`, version the canonical's sha256, as thought_sources names them) or `thought` (another thought of this brain, by its id)
+                         * @enum {string}
+                         */
+                        kind: "url" | "document" | "dataset" | "instrument" | "import" | "thought";
+                        /** @description Which one: the URL, the document's or dataset's name or id, the instrument, `<system>:<identity>` for an import, a thought's id */
+                        ref: string;
+                        /** @description The version read, where the upstream has versions: an edition, a revision, a commit, an import's canonical sha256 */
+                        version?: string;
+                        /** @description When the upstream was read or the thing observed: an ISO 8601 time */
+                        observed_at?: string;
+                        /**
+                         * @description A status you would give it. The brain sets the status itself (verified only for an import that is the thought's own source row; asserted for any key's word; unknown for a write naming no key) and keeps a word of yours that differs beside it, as `askedStatus`
+                         * @enum {string}
+                         */
+                        status?: "verified" | "asserted" | "unknown";
+                    }[];
                     /**
                      * @description How the content was arrived at: `stated` (a fact said, by you or the user), `retrieved` (read from a source, such as a document or a page) or `inferred` (your own conclusion, drawn from other things). Declare `inferred` for a conclusion you reached, and name what you reached it from: an inferred write that names nothing it rests on — no `cites`, no `derived_from` (capture_thought's), no support record source but a contradicting one — is refused UNGROUNDED and nothing is written, unless `allow_ungrounded` is true. Recorded on the write's audit event. Omitted: no stance, and the write is refused nothing new. `inferred` needs a key that can read (REFUSED_GROUNDING_SCOPE): a capture-only key's answer would say whether a thought exists.
                      * @enum {string}
@@ -2532,7 +2610,7 @@ export interface operations {
                     "application/json": components["schemas"]["Refusal"];
                 };
             };
-            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_UPSTREAMS_SCOPE, REFUSED_UPSTREAM_NOT_YOURS, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -2640,7 +2718,7 @@ export interface operations {
                     "application/json": components["schemas"]["Refusal"];
                 };
             };
-            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_UPSTREAMS_SCOPE, REFUSED_UPSTREAM_NOT_YOURS, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -2748,7 +2826,7 @@ export interface operations {
                     "application/json": components["schemas"]["Refusal"];
                 };
             };
-            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_UPSTREAMS_SCOPE, REFUSED_UPSTREAM_NOT_YOURS, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -2856,7 +2934,7 @@ export interface operations {
                     "application/json": components["schemas"]["Refusal"];
                 };
             };
-            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_UPSTREAMS_SCOPE, REFUSED_UPSTREAM_NOT_YOURS, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -2967,7 +3045,7 @@ export interface operations {
                     "application/json": components["schemas"]["Refusal"];
                 };
             };
-            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_UPSTREAMS_SCOPE, REFUSED_UPSTREAM_NOT_YOURS, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -3079,7 +3157,7 @@ export interface operations {
                     "application/json": components["schemas"]["Refusal"];
                 };
             };
-            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_UPSTREAMS_SCOPE, REFUSED_UPSTREAM_NOT_YOURS, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -3186,7 +3264,7 @@ export interface operations {
                     "application/json": components["schemas"]["Refusal"];
                 };
             };
-            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_UPSTREAMS_SCOPE, REFUSED_UPSTREAM_NOT_YOURS, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -3293,7 +3371,7 @@ export interface operations {
                     "application/json": components["schemas"]["Refusal"];
                 };
             };
-            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_UPSTREAMS_SCOPE, REFUSED_UPSTREAM_NOT_YOURS, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -3399,7 +3477,7 @@ export interface operations {
                     "application/json": components["schemas"]["Refusal"];
                 };
             };
-            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_UPSTREAMS_SCOPE, REFUSED_UPSTREAM_NOT_YOURS, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -3505,7 +3583,7 @@ export interface operations {
                     "application/json": components["schemas"]["Refusal"];
                 };
             };
-            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_UPSTREAMS_SCOPE, REFUSED_UPSTREAM_NOT_YOURS, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -3614,7 +3692,7 @@ export interface operations {
                     "application/json": components["schemas"]["Refusal"];
                 };
             };
-            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_UPSTREAMS_SCOPE, REFUSED_UPSTREAM_NOT_YOURS, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -3722,7 +3800,7 @@ export interface operations {
                     "application/json": components["schemas"]["Refusal"];
                 };
             };
-            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_UPSTREAMS_SCOPE, REFUSED_UPSTREAM_NOT_YOURS, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -3825,7 +3903,7 @@ export interface operations {
                     "application/json": components["schemas"]["Refusal"];
                 };
             };
-            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_UPSTREAMS_SCOPE, REFUSED_UPSTREAM_NOT_YOURS, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -3934,7 +4012,7 @@ export interface operations {
                     "application/json": components["schemas"]["Refusal"];
                 };
             };
-            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_UPSTREAMS_SCOPE, REFUSED_UPSTREAM_NOT_YOURS, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -4037,7 +4115,7 @@ export interface operations {
                     "application/json": components["schemas"]["Refusal"];
                 };
             };
-            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_UPSTREAMS_SCOPE, REFUSED_UPSTREAM_NOT_YOURS, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -4140,7 +4218,7 @@ export interface operations {
                     "application/json": components["schemas"]["Refusal"];
                 };
             };
-            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_UPSTREAMS_SCOPE, REFUSED_UPSTREAM_NOT_YOURS, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -4243,7 +4321,7 @@ export interface operations {
                     "application/json": components["schemas"]["Refusal"];
                 };
             };
-            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_UPSTREAMS_SCOPE, REFUSED_UPSTREAM_NOT_YOURS, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -4348,7 +4426,7 @@ export interface operations {
                     "application/json": components["schemas"]["Refusal"];
                 };
             };
-            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_UPSTREAMS_SCOPE, REFUSED_UPSTREAM_NOT_YOURS, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -4458,7 +4536,7 @@ export interface operations {
                     "application/json": components["schemas"]["Refusal"];
                 };
             };
-            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_UPSTREAMS_SCOPE, REFUSED_UPSTREAM_NOT_YOURS, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -4572,7 +4650,7 @@ export interface operations {
                     "application/json": components["schemas"]["Refusal"];
                 };
             };
-            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_UPSTREAMS_SCOPE, REFUSED_UPSTREAM_NOT_YOURS, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -4681,7 +4759,7 @@ export interface operations {
                     "application/json": components["schemas"]["Refusal"];
                 };
             };
-            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_UPSTREAMS_SCOPE, REFUSED_UPSTREAM_NOT_YOURS, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -4802,7 +4880,7 @@ export interface operations {
                     "application/json": components["schemas"]["Refusal"];
                 };
             };
-            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_UPSTREAMS_SCOPE, REFUSED_UPSTREAM_NOT_YOURS, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -4928,7 +5006,7 @@ export interface operations {
                     "application/json": components["schemas"]["Refusal"];
                 };
             };
-            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_UPSTREAMS_SCOPE, REFUSED_UPSTREAM_NOT_YOURS, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -5052,7 +5130,7 @@ export interface operations {
                     "application/json": components["schemas"]["Refusal"];
                 };
             };
-            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_UPSTREAMS_SCOPE, REFUSED_UPSTREAM_NOT_YOURS, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -5178,7 +5256,7 @@ export interface operations {
                     "application/json": components["schemas"]["Refusal"];
                 };
             };
-            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_UPSTREAMS_SCOPE, REFUSED_UPSTREAM_NOT_YOURS, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -5288,7 +5366,7 @@ export interface operations {
                     "application/json": components["schemas"]["Refusal"];
                 };
             };
-            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_UPSTREAMS_SCOPE, REFUSED_UPSTREAM_NOT_YOURS, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -5402,7 +5480,7 @@ export interface operations {
                     "application/json": components["schemas"]["Refusal"];
                 };
             };
-            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_UPSTREAMS_SCOPE, REFUSED_UPSTREAM_NOT_YOURS, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -5516,7 +5594,7 @@ export interface operations {
                     "application/json": components["schemas"]["Refusal"];
                 };
             };
-            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_UPSTREAMS_SCOPE, REFUSED_UPSTREAM_NOT_YOURS, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -5634,7 +5712,7 @@ export interface operations {
                     "application/json": components["schemas"]["Refusal"];
                 };
             };
-            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_UPSTREAMS_SCOPE, REFUSED_UPSTREAM_NOT_YOURS, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -5758,7 +5836,7 @@ export interface operations {
                     "application/json": components["schemas"]["Refusal"];
                 };
             };
-            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_UPSTREAMS_SCOPE, REFUSED_UPSTREAM_NOT_YOURS, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -5863,7 +5941,7 @@ export interface operations {
                     "application/json": components["schemas"]["Refusal"];
                 };
             };
-            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_UPSTREAMS_SCOPE, REFUSED_UPSTREAM_NOT_YOURS, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -5983,7 +6061,7 @@ export interface operations {
                     "application/json": components["schemas"]["Refusal"];
                 };
             };
-            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_UPSTREAMS_SCOPE, REFUSED_UPSTREAM_NOT_YOURS, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -6099,7 +6177,7 @@ export interface operations {
                     "application/json": components["schemas"]["Refusal"];
                 };
             };
-            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_UPSTREAMS_SCOPE, REFUSED_UPSTREAM_NOT_YOURS, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -6222,7 +6300,7 @@ export interface operations {
                     "application/json": components["schemas"]["Refusal"];
                 };
             };
-            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_UPSTREAMS_SCOPE, REFUSED_UPSTREAM_NOT_YOURS, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -6358,7 +6436,7 @@ export interface operations {
                     "application/json": components["schemas"]["Refusal"];
                 };
             };
-            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_UPSTREAMS_SCOPE, REFUSED_UPSTREAM_NOT_YOURS, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -6464,7 +6542,7 @@ export interface operations {
                     "application/json": components["schemas"]["Refusal"];
                 };
             };
-            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_UPSTREAMS_SCOPE, REFUSED_UPSTREAM_NOT_YOURS, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -6591,7 +6669,7 @@ export interface operations {
                     "application/json": components["schemas"]["Refusal"];
                 };
             };
-            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_UPSTREAMS_SCOPE, REFUSED_UPSTREAM_NOT_YOURS, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -6697,7 +6775,7 @@ export interface operations {
                     "application/json": components["schemas"]["Refusal"];
                 };
             };
-            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_UPSTREAMS_SCOPE, REFUSED_UPSTREAM_NOT_YOURS, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -6836,7 +6914,7 @@ export interface operations {
                     "application/json": components["schemas"]["Refusal"];
                 };
             };
-            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_UPSTREAMS_SCOPE, REFUSED_UPSTREAM_NOT_YOURS, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -6946,7 +7024,7 @@ export interface operations {
                     "application/json": components["schemas"]["Refusal"];
                 };
             };
-            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_UPSTREAMS_SCOPE, REFUSED_UPSTREAM_NOT_YOURS, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -7058,7 +7136,7 @@ export interface operations {
                     "application/json": components["schemas"]["Refusal"];
                 };
             };
-            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_UPSTREAMS_SCOPE, REFUSED_UPSTREAM_NOT_YOURS, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -7170,7 +7248,7 @@ export interface operations {
                     "application/json": components["schemas"]["Refusal"];
                 };
             };
-            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_UPSTREAMS_SCOPE, REFUSED_UPSTREAM_NOT_YOURS, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -7282,7 +7360,7 @@ export interface operations {
                     "application/json": components["schemas"]["Refusal"];
                 };
             };
-            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_UPSTREAMS_SCOPE, REFUSED_UPSTREAM_NOT_YOURS, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -7390,7 +7468,7 @@ export interface operations {
                     "application/json": components["schemas"]["Refusal"];
                 };
             };
-            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_UPSTREAMS_SCOPE, REFUSED_UPSTREAM_NOT_YOURS, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -7513,7 +7591,7 @@ export interface operations {
                     "application/json": components["schemas"]["Refusal"];
                 };
             };
-            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_UPSTREAMS_SCOPE, REFUSED_UPSTREAM_NOT_YOURS, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -7622,7 +7700,7 @@ export interface operations {
                     "application/json": components["schemas"]["Refusal"];
                 };
             };
-            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_UPSTREAMS_SCOPE, REFUSED_UPSTREAM_NOT_YOURS, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -7742,7 +7820,7 @@ export interface operations {
                     "application/json": components["schemas"]["Refusal"];
                 };
             };
-            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_UPSTREAMS_SCOPE, REFUSED_UPSTREAM_NOT_YOURS, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -7886,7 +7964,7 @@ export interface operations {
                     "application/json": components["schemas"]["Refusal"];
                 };
             };
-            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_UPSTREAMS_SCOPE, REFUSED_UPSTREAM_NOT_YOURS, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -8001,7 +8079,7 @@ export interface operations {
                     "application/json": components["schemas"]["Refusal"];
                 };
             };
-            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_UPSTREAMS_SCOPE, REFUSED_UPSTREAM_NOT_YOURS, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -8106,7 +8184,7 @@ export interface operations {
                     "application/json": components["schemas"]["Refusal"];
                 };
             };
-            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_UPSTREAMS_SCOPE, REFUSED_UPSTREAM_NOT_YOURS, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -8222,7 +8300,7 @@ export interface operations {
                     "application/json": components["schemas"]["Refusal"];
                 };
             };
-            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_UPSTREAMS_SCOPE, REFUSED_UPSTREAM_NOT_YOURS, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -8339,7 +8417,7 @@ export interface operations {
                     "application/json": components["schemas"]["Refusal"];
                 };
             };
-            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_UPSTREAMS_SCOPE, REFUSED_UPSTREAM_NOT_YOURS, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -8461,7 +8539,7 @@ export interface operations {
                     "application/json": components["schemas"]["Refusal"];
                 };
             };
-            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_UPSTREAMS_SCOPE, REFUSED_UPSTREAM_NOT_YOURS, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -8575,7 +8653,7 @@ export interface operations {
                     "application/json": components["schemas"]["Refusal"];
                 };
             };
-            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_UPSTREAMS_SCOPE, REFUSED_UPSTREAM_NOT_YOURS, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -8689,7 +8767,7 @@ export interface operations {
                     "application/json": components["schemas"]["Refusal"];
                 };
             };
-            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_UPSTREAMS_SCOPE, REFUSED_UPSTREAM_NOT_YOURS, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -8794,7 +8872,7 @@ export interface operations {
                     "application/json": components["schemas"]["Refusal"];
                 };
             };
-            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_UPSTREAMS_SCOPE, REFUSED_UPSTREAM_NOT_YOURS, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -8899,7 +8977,7 @@ export interface operations {
                     "application/json": components["schemas"]["Refusal"];
                 };
             };
-            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_UPSTREAMS_SCOPE, REFUSED_UPSTREAM_NOT_YOURS, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -9018,7 +9096,7 @@ export interface operations {
                     "application/json": components["schemas"]["Refusal"];
                 };
             };
-            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_UPSTREAMS_SCOPE, REFUSED_UPSTREAM_NOT_YOURS, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -9123,7 +9201,7 @@ export interface operations {
                     "application/json": components["schemas"]["Refusal"];
                 };
             };
-            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_UPSTREAMS_SCOPE, REFUSED_UPSTREAM_NOT_YOURS, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -9230,7 +9308,227 @@ export interface operations {
                     "application/json": components["schemas"]["Refusal"];
                 };
             };
-            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_UPSTREAMS_SCOPE, REFUSED_UPSTREAM_NOT_YOURS, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description Nothing there: NOT_FOUND, ENTITY_NOT_FOUND, CLAIM_NOT_FOUND, ITEM_NOT_FOUND, ORIGIN_NOT_FOUND, EVIDENCE_NOT_FOUND, PROPOSAL_NOT_FOUND, NOT_A_DELIVERABLE. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A method this path does not take (METHOD_NOT_ALLOWED); `Allow` names those it does. */
+            405: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The state conflicts: REFUSED_STALE_READ, REFUSED_DUPLICATE_CONTENT, REFUSED_WOULD_CYCLE, REFUSED_CITED, FORGOTTEN, REFUSED_NOT_CAPTURE_STAMP, REFUSED_THOUGHT_EVIDENCE, WORK_CLAIMED, CLAIM_LIMIT, CLAIM_RELEASED, SUBJECT_REPO_TOO_MANY_KEYS, LISTEN_ORDER_TOO_SOON, ITEM_SETTLED, PROPOSAL_DECIDED, SPEC_IS_SELF, ALREADY_A_DELIVERABLE, OUTPUT_EXISTS, ILLEGAL_TRANSITION, APPROVAL_TEXT_DIFFERS, REFUSED_FINDING_DECISION, REFUSED_EDITED_SINCE, REFUSED_LINEAGE_PAIR, REFUSED_WRITER, REFUSED_ALREADY_ACCEPTED, REFUSED_ALREADY_SUPERSEDES, REFUSED_PROPOSAL_WOULD_CYCLE, REFUSED_PART_STALE_READ, REFUSED_PART_ALREADY_DECIDED, REFUSED_PART_WRITER. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A reference to nothing, or a refusal the store named: REFUSED_SUPERSEDES_UNKNOWN, DERIVED_FROM_MISSING, UNGROUNDED, CITES_MISSING, REFUSED_WINDOW_ORDER, REFUSED_WINDOW_TIME, REFUSED, SPEC_NOT_FOUND, APPROVAL_NO_BOARD_COPY, PROVENANCE_NO_BOARD_COPY, REFUSED_SUPERSEDED_GONE. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A fault (FAILED, with its message; no retryable until SMD-2461). A run's call whose hold on its run ended while it ran (RUN_HOLD_LOST): not retryable, since it may have acted. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description Retry, after Retry-After: the agent registry is busy (BUSY, naming the caller's key as `name` to a forwarder; with `credential: "forwarder"` on the forwarder's lookup), capture's store fault (STORE_UNAVAILABLE), a bearer token while the authorization server's keys cannot be read (BUSY with `credential: "token"`, Retry-After 30), or EMBEDDING_PROVIDER_UNAVAILABLE, EMBEDDING_PROVIDER_ERROR, SUPERSEDES_UNJUDGED, REPLAYING, THOUGHT_EVIDENCE_BUSY, THOUGHT_MENTIONS_BUSY, CLAIM_UNATTRIBUTED, CLAIM_CAP_UNATTRIBUTED, SUBJECT_REPO_UNATTRIBUTED, RELEASE_HOLDER_UNATTRIBUTED, LISTEN_ORDER_UNATTRIBUTED, LOGGED_SEARCHES_UNATTRIBUTED, PRIORITY_UNATTRIBUTED, ITEM_UNATTRIBUTED, APPROVAL_UNATTRIBUTED, PROVENANCE_UNATTRIBUTED, CLAIMS_UNREADABLE, ORDER_UNAVAILABLE — CLAIM_UNATTRIBUTED, PRIORITY_UNATTRIBUTED, ITEM_UNATTRIBUTED, CLAIM_CAP_UNATTRIBUTED, RELEASE_HOLDER_UNATTRIBUTED, SUBJECT_REPO_UNATTRIBUTED, LISTEN_ORDER_UNATTRIBUTED, LOGGED_SEARCHES_UNATTRIBUTED, APPROVAL_UNATTRIBUTED and PROVENANCE_UNATTRIBUTED with Retry-After for `registry_away` alone, and EMBEDDING_PROVIDER_ERROR while the embedding provider does not answer; their other causes, EMBEDDING_PROVIDER_ERROR's provider answering an error (its key, its model, its address, a gateway's body, or a setting it will not take), and CLAIMS_UNREADABLE (the database role lacks the claims group) and ORDER_UNAVAILABLE (order due on a brain before migration 129), wait on an operator and carry none. A run's call whose hold on its run could not be taken (STORE_UNAVAILABLE): nothing ran. */
+            503: {
+                headers: {
+                    /** @description Seconds to wait before retrying. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+        };
+    };
+    thought_upstreams: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The operation's value. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, unknown>;
+                };
+            };
+            /** @description The input does not fit the schema, or is sent the way the route does not read it (REFUSED_INPUT); or a refusal the caller can mend: REFUSED_FILTER, REFUSED_SINCE, REFUSED_CURSOR, REFUSED_THREAD_INPUT, REFUSED_SUPERSEDES_SHAPE, REFUSED_DERIVED_FROM_SHAPE, REFUSED_METADATA_SHAPE, REFUSED_CLIENT_KEY_SHAPE, REFUSED_DERIVED_VERSIONS, REFUSED_SOURCE_RESERVED, REFUSED_CITES_SHAPE, REFUSED_NOTHING_TO_UPDATE, REFUSED_CONFIRM, REFUSED_MENTION, REFUSED_CLAIM_INPUT, REFUSED_SUBJECT_REPO_INPUT, REFUSED_PRIORITY_INPUT, REFUSED_ITEM_INPUT, REFUSED_APPROVAL_INPUT, REFUSED_PROVENANCE_INPUT, REFUSED_WEIGHTS, REFUSED_FINDING_INPUT, REFUSED_REVIEW_ARGUMENT, REFUSED_DIRECTION_REQUIRED, REFUSED_EMPTY_WORK_TYPE, REFUSED_LIVE_LEASE_NEEDS_WORKER. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description No key, a wrong key (UNAUTHORIZED) or a revoked one (REVOKED, naming the key as `name` where the forwarder slot holds a forward-scope key); with `credential: "forwarder"`, the forwarder slot held something other than a forward-scope key, or a revoked one; with `credential: "token"` (and `WWW-Authenticate: Bearer error="invalid_token"`), a bearer token that is not one the authorization server issued for this REST core (SMD-2286); and REVOKED with `credential: "token"`, a token whose subject the agent registry revoked, which no new sign-in clears. A run's pair, on the run listener: a run's id with no `run` key (RUN_ID_ALONE, `credential: "run"`), a revoked `run` key (REVOKED, `credential: "run"`), an id that names no open run (NO_SUCH_RUN), a run past its deadline (RUN_PAST_DEADLINE), an execution a newer handle ended (RUN_SUPERSEDED), or a run whose caller is revoked or no longer listed at a scope covering the run's (RUN_CALLER_REVOKED). */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_UPSTREAMS_SCOPE, REFUSED_UPSTREAM_NOT_YOURS, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description Nothing there: NOT_FOUND, ENTITY_NOT_FOUND, CLAIM_NOT_FOUND, ITEM_NOT_FOUND, ORIGIN_NOT_FOUND, EVIDENCE_NOT_FOUND, PROPOSAL_NOT_FOUND, NOT_A_DELIVERABLE. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A method this path does not take (METHOD_NOT_ALLOWED); `Allow` names those it does. */
+            405: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The state conflicts: REFUSED_STALE_READ, REFUSED_DUPLICATE_CONTENT, REFUSED_WOULD_CYCLE, REFUSED_CITED, FORGOTTEN, REFUSED_NOT_CAPTURE_STAMP, REFUSED_THOUGHT_EVIDENCE, WORK_CLAIMED, CLAIM_LIMIT, CLAIM_RELEASED, SUBJECT_REPO_TOO_MANY_KEYS, LISTEN_ORDER_TOO_SOON, ITEM_SETTLED, PROPOSAL_DECIDED, SPEC_IS_SELF, ALREADY_A_DELIVERABLE, OUTPUT_EXISTS, ILLEGAL_TRANSITION, APPROVAL_TEXT_DIFFERS, REFUSED_FINDING_DECISION, REFUSED_EDITED_SINCE, REFUSED_LINEAGE_PAIR, REFUSED_WRITER, REFUSED_ALREADY_ACCEPTED, REFUSED_ALREADY_SUPERSEDES, REFUSED_PROPOSAL_WOULD_CYCLE, REFUSED_PART_STALE_READ, REFUSED_PART_ALREADY_DECIDED, REFUSED_PART_WRITER. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A reference to nothing, or a refusal the store named: REFUSED_SUPERSEDES_UNKNOWN, DERIVED_FROM_MISSING, UNGROUNDED, CITES_MISSING, REFUSED_WINDOW_ORDER, REFUSED_WINDOW_TIME, REFUSED, SPEC_NOT_FOUND, APPROVAL_NO_BOARD_COPY, PROVENANCE_NO_BOARD_COPY, REFUSED_SUPERSEDED_GONE. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A fault (FAILED, with its message; no retryable until SMD-2461). A run's call whose hold on its run ended while it ran (RUN_HOLD_LOST): not retryable, since it may have acted. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description Retry, after Retry-After: the agent registry is busy (BUSY, naming the caller's key as `name` to a forwarder; with `credential: "forwarder"` on the forwarder's lookup), capture's store fault (STORE_UNAVAILABLE), a bearer token while the authorization server's keys cannot be read (BUSY with `credential: "token"`, Retry-After 30), or EMBEDDING_PROVIDER_UNAVAILABLE, EMBEDDING_PROVIDER_ERROR, SUPERSEDES_UNJUDGED, REPLAYING, THOUGHT_EVIDENCE_BUSY, THOUGHT_MENTIONS_BUSY, CLAIM_UNATTRIBUTED, CLAIM_CAP_UNATTRIBUTED, SUBJECT_REPO_UNATTRIBUTED, RELEASE_HOLDER_UNATTRIBUTED, LISTEN_ORDER_UNATTRIBUTED, LOGGED_SEARCHES_UNATTRIBUTED, PRIORITY_UNATTRIBUTED, ITEM_UNATTRIBUTED, APPROVAL_UNATTRIBUTED, PROVENANCE_UNATTRIBUTED, CLAIMS_UNREADABLE, ORDER_UNAVAILABLE — CLAIM_UNATTRIBUTED, PRIORITY_UNATTRIBUTED, ITEM_UNATTRIBUTED, CLAIM_CAP_UNATTRIBUTED, RELEASE_HOLDER_UNATTRIBUTED, SUBJECT_REPO_UNATTRIBUTED, LISTEN_ORDER_UNATTRIBUTED, LOGGED_SEARCHES_UNATTRIBUTED, APPROVAL_UNATTRIBUTED and PROVENANCE_UNATTRIBUTED with Retry-After for `registry_away` alone, and EMBEDDING_PROVIDER_ERROR while the embedding provider does not answer; their other causes, EMBEDDING_PROVIDER_ERROR's provider answering an error (its key, its model, its address, a gateway's body, or a setting it will not take), and CLAIMS_UNREADABLE (the database role lacks the claims group) and ORDER_UNAVAILABLE (order due on a brain before migration 129), wait on an operator and carry none. A run's call whose hold on its run could not be taken (STORE_UNAVAILABLE): nothing ran. */
+            503: {
+                headers: {
+                    /** @description Seconds to wait before retrying. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+        };
+    };
+    withdraw_upstream: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": {
+                    /**
+                     * @description withdrawn (the default) or unavailable
+                     * @enum {string}
+                     */
+                    reason?: "withdrawn" | "unavailable";
+                };
+            };
+        };
+        responses: {
+            /** @description The operation's value. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, unknown>;
+                };
+            };
+            /** @description The input does not fit the schema, or is sent the way the route does not read it (REFUSED_INPUT); or a refusal the caller can mend: REFUSED_FILTER, REFUSED_SINCE, REFUSED_CURSOR, REFUSED_THREAD_INPUT, REFUSED_SUPERSEDES_SHAPE, REFUSED_DERIVED_FROM_SHAPE, REFUSED_METADATA_SHAPE, REFUSED_CLIENT_KEY_SHAPE, REFUSED_DERIVED_VERSIONS, REFUSED_SOURCE_RESERVED, REFUSED_CITES_SHAPE, REFUSED_NOTHING_TO_UPDATE, REFUSED_CONFIRM, REFUSED_MENTION, REFUSED_CLAIM_INPUT, REFUSED_SUBJECT_REPO_INPUT, REFUSED_PRIORITY_INPUT, REFUSED_ITEM_INPUT, REFUSED_APPROVAL_INPUT, REFUSED_PROVENANCE_INPUT, REFUSED_WEIGHTS, REFUSED_FINDING_INPUT, REFUSED_REVIEW_ARGUMENT, REFUSED_DIRECTION_REQUIRED, REFUSED_EMPTY_WORK_TYPE, REFUSED_LIVE_LEASE_NEEDS_WORKER. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description No key, a wrong key (UNAUTHORIZED) or a revoked one (REVOKED, naming the key as `name` where the forwarder slot holds a forward-scope key); with `credential: "forwarder"`, the forwarder slot held something other than a forward-scope key, or a revoked one; with `credential: "token"` (and `WWW-Authenticate: Bearer error="invalid_token"`), a bearer token that is not one the authorization server issued for this REST core (SMD-2286); and REVOKED with `credential: "token"`, a token whose subject the agent registry revoked, which no new sign-in clears. A run's pair, on the run listener: a run's id with no `run` key (RUN_ID_ALONE, `credential: "run"`), a revoked `run` key (REVOKED, `credential: "run"`), an id that names no open run (NO_SUCH_RUN), a run past its deadline (RUN_PAST_DEADLINE), an execution a newer handle ended (RUN_SUPERSEDED), or a run whose caller is revoked or no longer listed at a scope covering the run's (RUN_CALLER_REVOKED). */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_UPSTREAMS_SCOPE, REFUSED_UPSTREAM_NOT_YOURS, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -9341,7 +9639,7 @@ export interface operations {
                     "application/json": components["schemas"]["Refusal"];
                 };
             };
-            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_UPSTREAMS_SCOPE, REFUSED_UPSTREAM_NOT_YOURS, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -9460,7 +9758,7 @@ export interface operations {
                     "application/json": components["schemas"]["Refusal"];
                 };
             };
-            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_UPSTREAMS_SCOPE, REFUSED_UPSTREAM_NOT_YOURS, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -9578,7 +9876,7 @@ export interface operations {
                     "application/json": components["schemas"]["Refusal"];
                 };
             };
-            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_UPSTREAMS_SCOPE, REFUSED_UPSTREAM_NOT_YOURS, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -9683,7 +9981,7 @@ export interface operations {
                     "application/json": components["schemas"]["Refusal"];
                 };
             };
-            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_UPSTREAMS_SCOPE, REFUSED_UPSTREAM_NOT_YOURS, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -9790,7 +10088,7 @@ export interface operations {
                     "application/json": components["schemas"]["Refusal"];
                 };
             };
-            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_UPSTREAMS_SCOPE, REFUSED_UPSTREAM_NOT_YOURS, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -9898,7 +10196,7 @@ export interface operations {
                     "application/json": components["schemas"]["Refusal"];
                 };
             };
-            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_UPSTREAMS_SCOPE, REFUSED_UPSTREAM_NOT_YOURS, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -10021,7 +10319,7 @@ export interface operations {
                     "application/json": components["schemas"]["Refusal"];
                 };
             };
-            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_UPSTREAMS_SCOPE, REFUSED_UPSTREAM_NOT_YOURS, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -10126,7 +10424,7 @@ export interface operations {
                     "application/json": components["schemas"]["Refusal"];
                 };
             };
-            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_UPSTREAMS_SCOPE, REFUSED_UPSTREAM_NOT_YOURS, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. A run's pair: a `run` key whose agent names no plugin or another than the run's (RUN_KEY_NO_PLUGIN, RUN_WRONG_PLUGIN), a declaration its plugin no longer has (RUN_DECLARATION_GONE), or a call the run's declaration does not list (CALL_NOT_DECLARED, naming it as `call`); a run's call on the main listener (RUN_LISTENER_ONLY). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -10590,7 +10888,7 @@ export interface operations {
                     "application/json": components["schemas"]["Refusal"];
                 };
             };
-            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. */
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_SUPPORT_SCOPE, REFUSED_UPSTREAMS_SCOPE, REFUSED_UPSTREAM_NOT_YOURS, REFUSED_GROUNDING_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS, REFUSED_NOT_A_DECIDER, REFUSED_NO_ACTIVE_KEY, REFUSED_UNTRUSTED_TEXT, REFUSED_AGENT_DECIDER_RULE. */
             403: {
                 headers: {
                     [name: string]: unknown;
