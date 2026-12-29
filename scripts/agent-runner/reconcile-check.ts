@@ -1098,6 +1098,119 @@ export async function selfCheck(): Promise<number> {
       ok(readRecord(other.rdir).notes.some((t) => t.includes("is of SMD-9, not SMD-10")) && readRecord(other.dir).rounds?.[0]?.endedAt === undefined, "a published record of another ticket: no round entry ended there");
     });
 
+    await section("a round's own record that can't be looked at, read or written for now, or made published before a stop: its push read again, its published run renewing meanwhile (SMD-5327 PR 2c-3a review pass 2)", async () => {
+      const X = "d".repeat(40);
+      /** A published run whose round 1 entry ended with its push `maybe` (round-push.ts `roundPush`'s branch unread), its round's own record settled an environment end; `own` shapes the round's record, `entry` the entry. */
+      const roundWorld = (entry: Partial<NonNullable<RunRecord["rounds"]>[number]> = {}, own: (r: RunRecord) => void = () => {}) => {
+        const w = pubWorld((r) => { r.rounds = [{ n: 1, run: `${r.run}r1`, readAt: "2026-12-01T00:00:00.000Z", sessionStarted: true, pushedHead: X, pushed: "maybe", outcome: "env-failure", step8End: true, endedAt: "2026-12-01T01:00:00.000Z", ended: "unread", ...entry }]; });
+        const rr = startRecord(w.state, { run: `${w.run}r1`, ticket: "SMD-9", base: H, branch: "agent/smd-9-fix-it" });
+        const rdir = runDir(w.state, rr.run);
+        updateRecord(rdir, (r) => {
+          r.step = "publish";
+          r.gate = { pass: true, failed: [], ciCheckFiles: [] };
+          r.round = { n: 1, published: w.run, pr: 12, claimId: "claim-1", startHead: H, main: null, merged: null };
+          r.sessions = [{ role: "worker", turns: 3, costUsd: 1, ended: "finished" }];
+          r.outcome = "env-failure";
+          r.endedAt = "2026-12-01T01:00:00.000Z";
+          r.workEndedAt = "2026-12-01T00:30:00.000Z";
+          own(r);
+        });
+        return { ...w, rdir };
+      };
+      const entryOf = (w: { dir: string }) => readRecord(w.dir).rounds?.[0];
+      const renewed = (seq: string[]): boolean => seq.includes("renew");
+      if (process.getuid?.() !== 0) {
+        // The round's directory unreadable (EACCES), the PR open: the push left `maybe`, the claim renewed all the same.
+        const a = roundWorld();
+        chmodSync(a.rdir, 0o000);
+        let ax;
+        let ares;
+        try {
+          ax = pubDeps(a, {}, {}, { pr: "open", head: X });
+          ares = await reconcile(ax.d);
+        } finally {
+          chmodSync(a.rdir, 0o700);
+        }
+        ok(entryOf(a)?.pushed === "maybe" && readRecord(a.rdir).outcome === "env-failure" && renewed(ax.seq) && reconcileLines(ares).some((l) => l.includes("couldn't be read (") && l.includes("settled again next tick")) && !reconcileLines(ares).some((l) => l.includes("stopped on an error")), "a round's own record unreadable for now, its PR open: its push left unsettled, said, the published run's claim renewed, never stopped on an error");
+        const ax2 = pubDeps(a, {}, {}, { pr: "open", head: X });
+        await reconcile(ax2.d);
+        ok(entryOf(a)?.pushed === "yes" && readRecord(a.rdir).outcome === "published" && readReading(a.rdir)?.report.fate === "round pushed", "... and once it can be read: the push settled landed, the round made published, its report kept again");
+        // The same, the PR merged within the wait: its end waits a tick; past the wait: settled published, released,
+        // its branch deleted, the push left unknown.
+        const b = roundWorld();
+        chmodSync(b.rdir, 0o000);
+        let bx;
+        try {
+          bx = pubDeps(b, {}, {}, { pr: "merged", head: X });
+          await reconcile(bx.d);
+        } finally {
+          chmodSync(b.rdir, 0o700);
+        }
+        ok(readRecord(b.dir).outcome === null && entryOf(b)?.pushed === "maybe" && !bx.fetchCalls.some((c) => c.url.includes("/release")) && bx.deletes.length === 0, "unreadable for now, its PR merged within the wait: nothing settled or released, its end left for the next tick");
+        const c = roundWorld({ endedAt: "2026-11-30T00:00:00.000Z" });
+        chmodSync(c.rdir, 0o000);
+        let cx;
+        let cres;
+        try {
+          cx = pubDeps(c, {}, {}, { pr: "merged", head: X });
+          cres = await reconcile(cx.d);
+        } finally {
+          chmodSync(c.rdir, 0o700);
+        }
+        ok(readRecord(c.dir).outcome === "published" && readRecord(c.dir).prEnd?.state === "merged" && cx.fetchCalls.some((q) => q.url.includes("/release")) && cx.deletes.length === 1 && entryOf(c)?.pushed === "maybe" && reconcileLines(cres).some((l) => l.includes("left unknown")), "unreadable, its PR merged past the wait: settled published, released, its branch deleted, the push left unknown, said");
+        // The round's record readable but not writable: the same as unreadable.
+        const d = roundWorld();
+        chmodSync(d.rdir, 0o500);
+        let dx;
+        let dres;
+        try {
+          dx = pubDeps(d, {}, {}, { pr: "open", head: X });
+          dres = await reconcile(dx.d);
+        } finally {
+          chmodSync(d.rdir, 0o700);
+        }
+        ok(entryOf(d)?.pushed === "maybe" && readRecord(d.rdir).outcome === "env-failure" && renewed(dx.seq) && reconcileLines(dres).some((l) => l.includes("couldn't be written (")) && !reconcileLines(dres).some((l) => l.includes("stopped on an error")), "a round's own record that can't be written for now: its push left unsettled, said, the claim renewed");
+        // Its directory can't be looked at (the runs directory unsearchable as the push is settled, searchable again by
+        // the ticket's read): the same.
+        const e = roundWorld();
+        const ex = pubDeps(e, {}, {}, { pr: "open", head: "f".repeat(40), commits: { shas: [H, X] } });
+        const gh0 = ex.d.github!;
+        ex.d.github = { ...gh0, commits: async (k) => { const got = await gh0.commits(k); chmodSync(runsDir(e.state), 0o600); return got; } };
+        const gql0 = ex.d.gql;
+        ex.d.gql = async (q, v) => { chmodSync(runsDir(e.state), 0o700); return gql0(q, v); };
+        let eres;
+        try {
+          eres = await reconcile(ex.d);
+        } finally {
+          chmodSync(runsDir(e.state), 0o700);
+        }
+        ok(entryOf(e)?.pushed === "maybe" && readRecord(e.rdir).outcome === "env-failure" && renewed(ex.seq) && reconcileLines(eres).some((l) => l.includes("couldn't be looked at (")) && !reconcileLines(eres).some((l) => l.includes("stopped on an error")), "a round's own directory that can't be looked at for now: its push left unsettled, said, the claim renewed");
+        // A stop between the round's record made published and its entry's push: the next tick keeps its report again.
+        const f = roundWorld();
+        await reconcile(pubDeps(f, {}, {}, { pr: "open", head: "f".repeat(40), commits: "fail" }).d);
+        const staleFate = readReading(f.rdir)?.report.fate;
+        chmodSync(f.dir, 0o500);
+        try {
+          await reconcile(pubDeps(f, {}, {}, { pr: "open", head: X }).d);
+        } finally {
+          chmodSync(f.dir, 0o700);
+        }
+        const stopped = readRecord(f.rdir).outcome === "published" && entryOf(f)?.pushed === "maybe";
+        await reconcile(pubDeps(f, {}, {}, { pr: "open", head: X }).d);
+        ok(staleFate === "round environment end" && stopped && entryOf(f)?.pushed === "yes" && readReading(f.rdir)?.report.fate === "round pushed", `stopped between its own record made published and its entry's push: the next tick settles the push and keeps its report again (${staleFate}, ${stopped}, ${readReading(f.rdir)?.report.fate})`);
+      }
+      // A round's own record that isn't this run's round: left as it is, said (one row per guard).
+      for (const [what, shape] of [
+        ["of another published run", (r: RunRecord) => { if (r.round) r.round.published = "run-elsewhere"; }],
+        ["of another ticket", (r: RunRecord) => { r.ticket = "SMD-8"; }],
+        ["of another round's number", (r: RunRecord) => { if (r.round) r.round.n = 2; }],
+      ] as const) {
+        const g = roundWorld({}, shape);
+        const gres = await reconcile(pubDeps(g, {}, {}, { pr: "open", head: X }).d);
+        ok(readRecord(g.rdir).outcome === "env-failure" && entryOf(g)?.pushed === "yes" && reconcileLines(gres).some((l) => l.includes("isn't this run's round 1")), `a round's own record ${what}, its push landed: left an environment end, said, the entry settled landed`);
+      }
+    });
+
     await section("a round's push that may or may not have landed is settled from the PR: its head, then its commits (SMD-5327 PR 2a)", async () => {
       const X = "d".repeat(40);
       const Y = "e".repeat(40);

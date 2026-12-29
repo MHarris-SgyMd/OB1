@@ -402,6 +402,35 @@ export function releaseOf(reply: ClaimReply, reason: string): "released" | "ende
 /** A lapse during which another claim was made or renewed on the work (`renewalOf`, and step 0's list of the claims, reconcile.ts). */
 export const LAPSED_OTHERS = "The claim had lapsed, and another claim was made or renewed on its work meanwhile, so someone else may have worked on it";
 
+/** The day's lease step 8's renewal holds a claim to before publishing: a claim never ends sooner after its run began. */
+const LEASE_DAY_MS = 86_400_000;
+
+/**
+ * The time past which a published run's claim may have lapsed, in ms (step 0, reconcile.ts, and a rework round before
+ * its push, round-push.ts `roundPush`; moved here by SMD-5327 PR 2c-3a review pass 2, so the two read one rule): the
+ * lease's end as its record last knew it; never known, the run's start plus a day, since step 8's renewal holds the
+ * claim a day, and the week's renewal after the PR opens may not have landed (cut 3b-3b review pass 2). NaN when
+ * neither reads. A lapse is monotone: within it no lapse was possible, whatever a renewal whose answer was lost did.
+ */
+export const lapseBound = (r: { leaseEnd?: string | null; startedAt: string }): number => Date.parse(r.leaseEnd ?? "") || Date.parse(r.startedAt) + LEASE_DAY_MS;
+
+/** Whether the claim may have lapsed at `nowMs`: past its bound (`lapseBound`), or with a bound that can't be read. */
+export const mayHaveLapsed = (bound: number, nowMs: number): boolean => !Number.isFinite(bound) || nowMs > bound;
+
+/**
+ * The ticket's claims, other than `claimId`, made or renewed since the claim may have lapsed: since `bound`
+ * (`lapseBound`); with no bound that can be read, since the runner's own claim was made, from the same listing; without
+ * that either, every other claim (cut 3b-3b review passes 3, 4). Any of them is someone else's work on the ticket
+ * (LAPSED_OTHERS). Called only once the claim may have lapsed (`mayHaveLapsed`): within the bound, a sibling piece's
+ * renewal is no sign of a lapse (SMD-5327 PR 2c-3a review pass 2).
+ */
+export function othersSinceLapse<T extends Pick<ClaimRow, "id" | "claimedAt" | "renewedAt">>(claims: readonly T[], claimId: string, bound: number): T[] {
+  const own = claims.find((c) => c.id === claimId);
+  const from = Number.isFinite(bound) ? bound : own ? Date.parse(own.claimedAt) : NaN;
+  const since = (x: string | null): boolean => x !== null && (!Number.isFinite(from) || Date.parse(x) > from);
+  return claims.filter((c) => c.id !== claimId && (since(c.claimedAt) || since(c.renewedAt)));
+}
+
 /**
  * What a renewal of a published or publishing run's claim says (cut 3b-3b, as step 8 reads one, publish.ts
  * renewVerdict), read by step 0 (reconcile.ts) and by a rework round before its push (round-push.ts `roundPush`; moved

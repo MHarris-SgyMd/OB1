@@ -10,8 +10,8 @@
  *   2. the new reads PR 2c-3b adds (an approval after the label's add, the PR closed and reopened, the feedback read
  *      again): a seam, no code yet;
  *   3. the claim's renewal with the published run's token (claims.ts `renewClaim`, read by `renewalOf`), tried again as
- *      step 8 is; past the lease's end as the published run's record knows it, or after a try whose answer was lost,
- *      the ticket's claims listed too, as step 0 lists them (claims.ts `listClaims`); a claim no longer the runner's is
+ *      step 8 is; past the lease's end as the published run's record knows it, the ticket's claims listed too and read
+ *      as step 0 reads them (claims.ts `listClaims`, `othersSinceLapse`); a claim no longer the runner's is
  *      written into the published run's record (`claimLost`, as step 0 writes one), in the write that ends the round's
  *      entry, and hands the round over;
  *   4. `main` read again (round-run.ts `mainAtStep7`; the maintainer's call, 2026-12-28, item 18): anything but carried
@@ -30,7 +30,7 @@
  */
 
 import { basename } from "node:path";
-import { claimsDir, LAPSED_OTHERS, listClaims, readToken, renewalOf, renewClaim, tokenState, type StoredToken } from "./claims.ts";
+import { claimsDir, lapseBound, LAPSED_OTHERS, listClaims, mayHaveLapsed, othersSinceLapse, readToken, renewalOf, renewClaim, tokenState, type StoredToken } from "./claims.ts";
 import type { GitRun } from "./gate.ts";
 import { PUSH_BRANCH, type RoundGitHub } from "./github.ts";
 import { shownText } from "./guard.ts";
@@ -52,8 +52,6 @@ export const ROUND_WAITS_MS: readonly number[] = [30_000, 90_000];
  * publish is.
  */
 export const ROUND_PUSH_WAITS_MIN = (3 * ROUND_WAITS_MS.reduce((a, b) => a + b, 0)) / 60_000;
-/** The lease step 0 takes for a published run's claim whose record knows no lease's end: its start plus a day (reconcile.ts, LEASE_DAY), in ms. */
-const LEASE_DAY_MS = 86_400_000;
 
 /**
  * What `roundPush` takes: the round's own record's directory (run.ts `RunResult.dir`) and number (`RoundResult.n`);
@@ -231,34 +229,27 @@ export async function roundPush(input: RoundPushInput, deps: RoundPushDeps): Pro
     if (tokenState(claimsDir(input.runnerDir), published.claimId) === "none") return end("handed-over", "handed-over", "the runner's token for the published run's claim is gone, so the claim can't be renewed: the round ends before its push, handed over", { labelKept: false });
     return end("step8End", "env-failure", `the published run's claim's token couldn't be read (${errOf(e)}): ${uncounted}`, { labelKept: true, step8End: true });
   }
-  // Past the lease's end as the published run's record last knew it (never known: its start and a day, as step 0 takes
-  // it), the claim may have lapsed; and a try whose answer was lost may have revived a lapsed claim, an answer that alone
-  // named the claims made meanwhile. Either way a renewal that says nothing of a lapse is followed by a list of the
-  // ticket's claims, as step 0 lists them (reconcile.ts; CLAUDE.md step 4): another made or renewed on the work since
-  // is someone else's work, so the round is handed over, and a list that can't be read is tried again as the renewal
-  // is (SMD-5327 PR 2c-3a review pass 1).
-  const bound = Date.parse(pub.leaseEnd ?? "") || Date.parse(pub.startedAt) + LEASE_DAY_MS;
-  let lostReply = false;
+  // Past the lease's end as the published run's record last knew it (never known: its start and a day; claims.ts
+  // `lapseBound`, as step 0 reads it), the claim may have lapsed, and a renewal that revived it may not say so (its
+  // answer lost on an earlier try, which alone named the claims made meanwhile): a renewal that says nothing of a lapse
+  // is followed by a list of the ticket's claims, as step 0 lists them (reconcile.ts; CLAUDE.md step 4), read by the
+  // same rule (claims.ts `othersSinceLapse`): another made or renewed on the work since the bound is someone else's
+  // work, so the round is handed over, and a list that can't be read is tried again as the renewal is (SMD-5327 PR
+  // 2c-3a review pass 1). Within the bound no lapse was possible, a lost answer's try included, so nothing is listed:
+  // a sibling piece's claim renewed meanwhile is no one's taking of this one (review pass 2).
+  const bound = lapseBound(pub);
   const renewal = await tried<Exclude<ReturnType<typeof renewalOf>, { retry: string }>>(deps.sleep, async () => {
     const b = await deps.brain().catch((e: unknown) => ({ ok: false as const, detail: errOf(e) }));
     if (!b.ok) return { again: `the brain isn't ready (${trunc(b.detail)})` };
     const key = deps.precheck.brainKey;
     if (!key) return { again: "the runner has no brain key" };
     const reply = await renewClaim(deps.precheck.fetch, b.base, key, { id: published.claimId, token: stored.token, lease_seconds: stored.lease_seconds, branch: published.branch });
-    if (reply.kind === "error") lostReply = true;
     const v = renewalOf(reply);
     if ("retry" in v) return { again: v.retry };
-    if ("taken" in v || reply.kind !== "renewed" || reply.revived !== null) return { done: v };
-    const lapsed = !Number.isFinite(bound) || deps.now().getTime() > bound;
-    if (!lapsed && !lostReply) return { done: v };
+    if ("taken" in v || reply.kind !== "renewed" || reply.revived !== null || !mayHaveLapsed(bound, deps.now().getTime())) return { done: v };
     const listed = await listClaims(deps.precheck.fetch, b.base, key, input.briefed.identifier);
     if (!listed.ok) return { again: `the claim may have lapsed, and the ticket's claims couldn't be listed (${trunc(listed.detail)})` };
-    // Past the lease's end, claims made or renewed since it; else since the runner's own claim was made; with neither,
-    // every other claim counts (reconcile.ts reads them so).
-    const mine = listed.claims.find((c) => c.id === published.claimId);
-    const from = lapsed && Number.isFinite(bound) ? bound : mine ? Date.parse(mine.claimedAt) : NaN;
-    const since = (x: string | null): boolean => x !== null && (!Number.isFinite(from) || Date.parse(x) > from);
-    return { done: listed.claims.some((c) => c.id !== published.claimId && (since(c.claimedAt) || since(c.renewedAt))) ? { held: false, taken: LAPSED_OTHERS } : v };
+    return { done: othersSinceLapse(listed.claims, published.claimId, bound).length > 0 ? { held: false, taken: LAPSED_OTHERS } : v };
   });
   if ("failed" in renewal) return end("step8End", "env-failure", `the claim's renewal didn't land (${failedWords(renewal.failed)}): ${uncounted}`, { labelKept: true, step8End: true });
   const v = renewal.done;
@@ -289,12 +280,27 @@ export async function roundPush(input: RoundPushInput, deps: RoundPushDeps): Pro
   // 6. The push, leased on the head the round started from, read as the docs' "The push" says.
   const pushedWords = (how: string): string => `${how} ${head.slice(0, 12)} to ${published.branch}, PR #${published.pr}`;
   const why: string[] = [];
-  // Set once a try was sent and not known to have landed, the branch then read still at the head the round started
-  // from: a later try's lease finding the branch moved may be finding the round's own push, landed late (review pass 1).
-  let sent = false;
+  // The words of a try sent and not known to have landed, the branch then read still at the head the round started
+  // from (null while none was): a later try's lease finding the branch moved may be finding the round's own push,
+  // landed late (review pass 1), and a later try never sent leaves it to be read again (review pass 2).
+  let sent: string | null = null;
   // The push's outages (not sent, or never landing, past the tries; a push left unknown) are marked `step8End`, so
   // counted toward no cap unless the push landed (the maintainer's call, 2026-12-29, review pass 1, "Uncounted").
   const outage = "the round ends, its label kept, counted toward no cap unless its push landed";
+  /**
+   * Where the branch is, read after a try sent and not known to have landed (`detail`, its answer): the round's head
+   * is a push that landed; unread, the push is left unknown; another commit, or none, is someone's push, the round's
+   * maybe under it (review pass 1), each an end; still the head the round started from, null, the push not landed yet.
+   */
+  const settledByBranch = async (detail: string): Promise<RoundPushEnd | null> => {
+    const now = await deps.github.branchHead(published.branch).catch((e: unknown) => ({ ok: false as const, detail: errOf(e) }));
+    if (!now.ok) return end("env", "env-failure", `the push may have landed (${detail}), and where ${published.branch} is couldn't be read (${trunc(now.detail)}): its push left unknown for step 0 to settle from the PR, ${outage}`, { labelKept: true, pushed: "maybe", step8End: true });
+    if (now.sha === head) return end("pushed", "published", `${pushedWords("the round pushed")}: the push answered ${detail}, and the branch is at the round's head`, { labelKept: false, pushed: "yes" });
+    if (now.sha === startHead) return null;
+    // Someone pushed, or deleted the branch, and the round's push may have landed under theirs: step 0 settles it from
+    // the PR's commits, as for a branch unread (review pass 1).
+    return end("handed-over", "handed-over", `the push answered ${detail}, and ${published.branch} is ${now.sha === null ? "gone" : `at ${now.sha.slice(0, 12)}`}, neither the round's head nor the one it started from: someone pushed, whether the round's push landed under theirs left for step 0 to settle from the PR, handed over`, { labelKept: false, pushed: "maybe" });
+  };
   for (let k = 0; ; k++) {
     if (k > 0) await deps.sleep(ROUND_WAITS_MS[k - 1] ?? ROUND_WAITS_MS[ROUND_WAITS_MS.length - 1]);
     const tries = k + 1;
@@ -311,27 +317,26 @@ export async function roundPush(input: RoundPushInput, deps: RoundPushDeps): Pro
       if ("final" in res && res.final === true) return end("short", "work-failure", `the push was refused before it was sent, for good (${detail}): the round ends short, nothing pushed`, { labelKept: false, pushed: "no" });
       why.push(detail);
       if (tries < ROUND_TRIES) continue;
-      return end("env", "env-failure", `the push couldn't be sent (${failedWords(why)}): nothing pushed, ${outage}`, { labelKept: true, pushed: "no", step8End: true });
+      if (sent === null) return end("env", "env-failure", `the push couldn't be sent (${failedWords(why)}): nothing pushed, ${outage}`, { labelKept: true, pushed: "no", step8End: true });
+      // An earlier try was sent and may have landed since: where the branch is now settles it, as after a try sent,
+      // never `no` unread (review pass 2).
+      const late = await settledByBranch(sent);
+      if (late !== null) return late;
+      return end("env", "env-failure", `the push didn't land, and the tries after couldn't be sent (${failedWords(why)}): the branch still at ${startHead.slice(0, 12)}, nothing pushed, ${outage}`, { labelKept: true, pushed: "no", step8End: true });
     }
     if ("overwritten" in res && res.overwritten === true) return end("handed-over", "handed-over", `${pushedWords("the round pushed")}, but as a forced update that overwrote the branch (${detail}): handed over, as only a person can sort out what was overwritten`, { labelKept: false, pushed: "yes" });
     if ("final" in res && res.final === true) {
       const stale = "stale" in res && res.stale === true;
-      if (stale && sent) return end("handed-over", "handed-over", `the push's lease found ${published.branch} moved or gone since the round read it (${detail}), after an earlier try that may have landed since: whether the round's push landed is left for step 0 to settle from the PR, the other push kept, handed over`, { labelKept: false, pushed: "maybe" });
+      if (stale && sent !== null) return end("handed-over", "handed-over", `the push's lease found ${published.branch} moved or gone since the round read it (${detail}), after an earlier try that may have landed since: whether the round's push landed is left for step 0 to settle from the PR, the other push kept, handed over`, { labelKept: false, pushed: "maybe" });
       const words = stale ? `the push's lease found ${published.branch} moved or gone since the round read it` : "GitHub refused the push";
       return end("handed-over", "handed-over", `${words} (${detail}): the round ends, nothing pushed, the other push kept, handed over`, { labelKept: false, pushed: "no" });
     }
     // Sent, and not known to have landed (a passing failure, or a push that threw): where the branch is now settles it.
-    const now = await deps.github.branchHead(published.branch).catch((e: unknown) => ({ ok: false as const, detail: errOf(e) }));
-    if (!now.ok) return end("env", "env-failure", `the push may have landed (${detail}), and where ${published.branch} is couldn't be read (${trunc(now.detail)}): its push left unknown for step 0 to settle from the PR, ${outage}`, { labelKept: true, pushed: "maybe", step8End: true });
-    if (now.sha === head) return end("pushed", "published", `${pushedWords("the round pushed")}: the push answered ${detail}, and the branch is at the round's head`, { labelKept: false, pushed: "yes" });
-    if (now.sha === startHead) {
-      sent = true;
-      why.push(detail);
-      if (tries < ROUND_TRIES) continue;
-      return end("env", "env-failure", `the push didn't land (${failedWords(why)}): the branch still at ${startHead.slice(0, 12)}, nothing pushed, ${outage}`, { labelKept: true, pushed: "no", step8End: true });
-    }
-    // Someone pushed, or deleted the branch, and the round's push may have landed under theirs: step 0 settles it from
-    // the PR's commits, as for a branch unread (review pass 1).
-    return end("handed-over", "handed-over", `the push answered ${detail}, and ${published.branch} is ${now.sha === null ? "gone" : `at ${now.sha.slice(0, 12)}`}, neither the round's head nor the one it started from: someone pushed, whether the round's push landed under theirs left for step 0 to settle from the PR, handed over`, { labelKept: false, pushed: "maybe" });
+    const settled = await settledByBranch(detail);
+    if (settled !== null) return settled;
+    sent = detail;
+    why.push(detail);
+    if (tries < ROUND_TRIES) continue;
+    return end("env", "env-failure", `the push didn't land (${failedWords(why)}): the branch still at ${startHead.slice(0, 12)}, nothing pushed, ${outage}`, { labelKept: true, pushed: "no", step8End: true });
   }
 }

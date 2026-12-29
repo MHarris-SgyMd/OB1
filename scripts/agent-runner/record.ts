@@ -237,8 +237,10 @@ export const roundPushOf = (x: ReworkRound): ReworkRound["pushed"] => x.pushed ?
  *     (`ReworkRound.step7End`, the maintainer's calls, 2026-12-23 and 2026-12-28, and the defaults of review pass 4 and
  *     SMD-5327 PR 2c-2's review pass 2), nor one step 8 ended (`ReworkRound.step8End`, the maintainer's call,
  *     2026-12-29). A head written makes a round counted, so its push is read, save where its push is `no` and its entry
- *     is marked `step7End` or `step8End`: GitHub refused the push for a workflow, so nothing landed and nothing is left
- *     to read (SMD-5327 PR 2c-3a; item 18 of the maintainer's calls of 2026-12-28, "uncounted");
+ *     is marked `step7End` or `step8End`: GitHub refused the push for a workflow, or the push was never sent, or was
+ *     sent and never landed, past its tries, so nothing landed and nothing is left to read (SMD-5327 PR 2c-3a; item 18
+ *     of the maintainer's calls of 2026-12-28, "uncounted", and the maintainer's call of 2026-12-29, review pass 1,
+ *     "Uncounted");
  *   - the latest counted round whose push ran decides the head the runner last pushed: a `yes`, its `pushedHead`; a
  *     `maybe` may have landed or not, so the head is unknown (`unsettled`, that round's number) until step 0 settles it
  *     from the PR; a `no`, or no push, leaves the head before it, back to the record's own `head`. `pushedHead` is ""
@@ -263,8 +265,9 @@ export function readRounds(r: Pick<RunRecord, "rounds" | "head">): { counted: Re
   const wroteHead = (x: ReworkRound): boolean => typeof x.pushedHead === "string" && x.pushedHead !== "";
   // A round that ended `again` asked for a round of its own and counts not toward the cap, unless it wrote a head, whose
   // push must be read (SMD-5327 PR 2b review pass 3); a step 7 end likewise (`step7End`, PR 2c-1 review passes 3, 4), and
-  // a step 8 end (`step8End`, PR 2c-3a). A head whose push is `no` on an entry so marked was refused for a workflow:
-  // nothing to read, and uncounted (item 18 of the maintainer's calls of 2026-12-28).
+  // a step 8 end (`step8End`, PR 2c-3a). A head whose push is `no` on an entry so marked was refused for a workflow,
+  // never sent, or sent and never landed: nothing to read, and uncounted (item 18 of the maintainer's calls of
+  // 2026-12-28; their call of 2026-12-29, PR 2c-3a review pass 1).
   const exempt = (x: ReworkRound): boolean => x.again === true || x.step7End === true || x.step8End === true;
   const refusedExempt = (x: ReworkRound): boolean => x.pushed === "no" && (x.step7End === true || x.step8End === true);
   const counted = [...byN.values()].filter((x) => (x.sessionStarted === true && !exempt(x)) || (wroteHead(x) && !refusedExempt(x))).sort((a, b) => b.n - a.n);

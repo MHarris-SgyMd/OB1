@@ -41,7 +41,7 @@
  */
 
 import { existsSync, lstatSync, realpathSync } from "node:fs";
-import { brainReady, claimsDir, deleteToken, hasToken, LAPSED_OTHERS, listClaims, listTokens, readToken, releaseClaim, releaseOf, renewalOf, renewClaim, tokenState, writeToken, type ClaimReply } from "./claims.ts";
+import { brainReady, claimsDir, deleteToken, hasToken, lapseBound, LAPSED_OTHERS, listClaims, listTokens, mayHaveLapsed as mayLapse, othersSinceLapse, readToken, releaseClaim, releaseOf, renewalOf, renewClaim, tokenState, writeToken, type ClaimReply } from "./claims.ts";
 import { BACKLOG, comment, handBack, IN_PROGRESS, moveToInProgress, ticketNow } from "./board.ts";
 import { SETTLED_STATE_TYPES } from "./select.ts";
 import { cut, handbackComment, labelSentence, LEASE_WEEK, owedStep, publishWith, stopWords, type LivePublish, type Relabelled, type Unpublished } from "./live.ts";
@@ -1456,9 +1456,6 @@ async function publishedRun(d: ReconcileDeps, dir: string, r: RunRecord, brain: 
   }
 }
 
-/** The day's lease step 8's renewal holds a claim to before publishing: a claim never ends sooner after its run began. */
-const LEASE_DAY = 86400;
-
 /**
  * A rework round's push that may or may not have landed (record.ts `readRounds` `unsettled`: a `maybe`, or a head
  * written with no outcome and no end), settled from the PR as GitHub has it now, open, merged or closed (SMD-5327
@@ -1469,9 +1466,10 @@ const LEASE_DAY = 86400;
  * leaves the push unknown, and a head still missing didn't land. A list as long as GitHub lists settles nothing
  * either, said, but holds no end. While the push is unsettled the rework rule holds the ticket. A push that landed
  * makes the round one that pushed, its own record first (`roundPushed`) and its entry's outcome with the push's write,
- * where either had ended a work or an environment failure (`roundOutcomeOfPush`; SMD-5327 PR 2c-3a review pass 1).
- * Returns the record as it stands after, and the round's own directory where its record was written (`round`), for
- * its report to be kept again.
+ * where either had ended a work or an environment failure (`roundOutcomeOfPush`; SMD-5327 PR 2c-3a review pass 1); an
+ * own record that can't be looked at, read or written for now leaves the push unsettled, read again within the same
+ * wait as a list unread (review pass 2). Returns the record as it stands after, and the round's own directory where its
+ * record reads a round that pushed (`round`), for its report to be kept again.
  */
 async function settleRoundPush(gh: PublishedGitHub, state: string, dir: string, r: RunRecord, pr: { head: string; open: boolean }, now: Date, did: string[]): Promise<{ record: RunRecord; retry: boolean; round?: string }> {
   const prHead = pr.head;
@@ -1508,8 +1506,13 @@ async function settleRoundPush(gh: PublishedGitHub, state: string, dir: string, 
   } else landed = "no";
   if (landed === null) return { record: r, retry };
   const got = landed;
-  // The round's own record before the entry's push, so a stop between leaves the push to settle again next tick.
+  // The round's own record before the entry's push, so a stop between leaves the push to settle again next tick; one
+  // that can't be written yet leaves the push unsettled, read again next tick as a list unread is (review pass 2).
   const round = got === "yes" && x !== undefined ? roundPushed(state, r, x, did) : null;
+  if (round !== null && typeof round === "object") {
+    did.push(`rework round ${n}'s push landed, as its PR shows, but ${round.mends}: ${within ? "settled again next tick" : `left unknown, the round having ended over ${REPORT_READ_HOURS} hours ago, or at no time that reads`}`);
+    return { record: r, retry: within };
+  }
   updateRecord(dir, (rec) => {
     const y = (rec.rounds ?? []).filter((z) => typeof z === "object" && z !== null && z.n === n).at(-1);
     if (y === undefined) return;
@@ -1527,11 +1530,13 @@ async function settleRoundPush(gh: PublishedGitHub, state: string, dir: string, 
  * (`settleRoundPush`; SMD-5327 PR 2c-3a review pass 1): only one already settled a work or an environment failure
  * (`roundOutcomeOfPush`: it died after writing its head, or round-push.ts `roundPush` left its push `maybe`), found
  * by its entry's run name as `settleRound` finds the published run's. One not yet settled is left to `settleRound`,
- * which reads the entry's push; one not named as a run, not there, not a record, or not this run's round is left as
- * it is, said. A look, a read or a write that fails for a reason a later tick may mend (`MENDS`) throws, so the push
- * is settled again then. Returns the round's directory where its record was written.
+ * which reads the entry's push, unsaid; one not named as a run, not there, not a record, or not this run's round is
+ * left as it is, said. Returns the round's directory where its record now reads a round that pushed, `published`,
+ * whether this call wrote it or an earlier one did before a stop (its report then kept again: review pass 2); and a
+ * look, a read or a write that fails for a reason a later tick may mend (`MENDS`; any write) as `mends`, so the push
+ * is settled again then while its published run goes on renewing (review pass 2).
  */
-function roundPushed(state: string, r: RunRecord, x: ReworkRound, did: string[]): string | null {
+function roundPushed(state: string, r: RunRecord, x: ReworkRound, did: string[]): string | null | { mends: string } {
   const name = x.run;
   if (typeof name !== "string" || !RUN_NAME.test(name) || name === r.run) {
     did.push(`rework round ${x.n}'s own record isn't named as a run, so it wasn't made a round that pushed`);
@@ -1539,7 +1544,7 @@ function roundPushed(state: string, r: RunRecord, x: ReworkRound, did: string[])
   }
   const roundDir = runDir(state, name);
   const kind = dirKind(roundDir);
-  if (typeof kind === "object") throw new Error(`rework round ${x.n}'s own record couldn't be looked at (${kind.mends}): its push is settled again next tick`);
+  if (typeof kind === "object") return { mends: `its own record couldn't be looked at (${kind.mends})` };
   if (kind !== true) {
     did.push(`rework round ${x.n}'s own record ${name} is ${kind === "gone" ? "not there" : "no directory under the runs"}, so it wasn't made a round that pushed`);
     return null;
@@ -1549,18 +1554,26 @@ function roundPushed(state: string, r: RunRecord, x: ReworkRound, did: string[])
     own = readRecord(roundDir);
   } catch (e) {
     const code = (e as NodeJS.ErrnoException)?.code;
-    if (code !== undefined && MENDS.has(code)) throw e;
+    if (code !== undefined && MENDS.has(code)) return { mends: `its own record couldn't be read (${errLine(e, 120)})` };
     did.push(`rework round ${x.n}'s own record ${name} couldn't be read as one (${errLine(e, 120)}), so it wasn't made a round that pushed`);
     return null;
   }
-  if (!isRound(own) || own.ticket !== r.ticket || own.round?.published !== r.run || own.round.n !== x.n || own.outcome === null) return null;
+  if (own.outcome === null) return null;
+  if (!isRound(own) || own.ticket !== r.ticket || own.round?.published !== r.run || own.round.n !== x.n) {
+    did.push(`rework round ${x.n}'s own record ${name} isn't this run's round ${x.n}, so it wasn't made a round that pushed`);
+    return null;
+  }
   const was = own.outcome;
   const to = roundOutcomeOfPush({ pushed: "yes" }, was);
-  if (to === was) return null;
-  updateRecord(roundDir, (rec) => {
-    rec.outcome = to;
-    rec.notes.push(`step 0: rework round ${x.n}'s push landed, as PR #${r.pr} shows, so it is a round that pushed (${to}), where it had settled ${was}`);
-  });
+  if (to === was) return to === "published" ? roundDir : null;
+  try {
+    updateRecord(roundDir, (rec) => {
+      rec.outcome = to;
+      rec.notes.push(`step 0: rework round ${x.n}'s push landed, as PR #${r.pr} shows, so it is a round that pushed (${to}), where it had settled ${was}`);
+    });
+  } catch (e) {
+    return { mends: `its own record couldn't be written (${errLine(e, 120)})` };
+  }
   did.push(`rework round ${x.n}'s own record made ${to}, its push having landed (it had settled ${was})`);
   return roundDir;
 }
@@ -1642,11 +1655,10 @@ async function readAndSettle(d: ReconcileDeps, dir: string, r: RunRecord, brain:
     });
     did.push(`${why}: recorded, its claim renewed no more`);
   };
-  // Past the lease's end as last known, the claim may have lapsed. Never known, the bound is the run's start plus a day:
-  // step 8's renewal holds the claim a day, and the week's renewal after the PR opens may not have landed (cut 3b-3b
-  // review pass 2). A bound that can't be read lists all the same.
-  const bound = Date.parse(r.leaseEnd ?? "") || Date.parse(r.startedAt) + LEASE_DAY * 1000;
-  const mayHaveLapsed = !Number.isFinite(bound) || now().getTime() > bound;
+  // Past the lease's end as last known, the claim may have lapsed. Never known, the bound is the run's start plus a day
+  // (claims.ts `lapseBound`, as a round reads it before its push). A bound that can't be read lists all the same.
+  const bound = lapseBound(r);
+  const mayHaveLapsed = mayLapse(bound, now().getTime());
   // An end held for a round's push read while the PR is open (a hand-over, a ticket gone): the claim is renewed all the
   // same, its token's lease raised to a week, so the hold never lapses it (PR 2a review pass 4). Its answer is read as
   // `keepHeld` reads one, a claim no longer the runner's recorded (`loseClaim`, review pass 5).
@@ -1798,11 +1810,8 @@ async function readAndSettle(d: ReconcileDeps, dir: string, r: RunRecord, brain:
       return "hold";
     }
     // With no bound that can be read, the runner's own claim's making is the bound, from the same listing; without
-    // that either, every other claim counts (review passes 3, 4).
-    const own = listed.claims.find((c) => c.id === r.claimId);
-    const from = Number.isFinite(bound) ? bound : own ? Date.parse(own.claimedAt) : NaN;
-    const since = (x: string | null): boolean => x !== null && (!Number.isFinite(from) || Date.parse(x) > from);
-    const others = listed.claims.filter((c) => c.id !== r.claimId && (since(c.claimedAt) || since(c.renewedAt)));
+    // that either, every other claim counts (review passes 3, 4; claims.ts `othersSinceLapse`, as a round reads them).
+    const others = othersSinceLapse(listed.claims, r.claimId, bound);
     if (others.length > 0) {
       if (!pr.ok) {
         did.push(`${LAPSED_OTHERS}: left until its PR can be read`);

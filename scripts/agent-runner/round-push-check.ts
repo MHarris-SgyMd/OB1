@@ -676,6 +676,29 @@ export async function selfCheck(): Promise<number> {
       await refused("a published run of another claim", "names another PR, branch or claim", (w) => { updateRecord(w.pubDir, (r) => { r.claimId = "99999999-2222-3333-4444-555555555555"; }); });
       await refused("an entry not there", "its entry isn't in the published run's record", (w) => { updateRecord(w.pubDir, (r) => { r.rounds = []; }); });
       await refused("an entry already ended", "its entry has ended", (w) => { updateRecord(w.pubDir, (r) => { const x = r.rounds?.at(-1); if (x) x.endedAt = "2026-12-22T11:30:00.000Z"; }); });
+      // Review pass 2: one row for each clause the rows above left to another.
+      await refused("a record already settled, at its gate that passed", "isn't at a gate that passed", (w) => { updateRecord(w.dir, (r) => { r.outcome = "env-failure"; r.endedAt = "2026-12-22T11:30:00.000Z"; }); });
+      await refused("a record whose gate passed, at its push's step already (a push begun before a stop)", "isn't at a gate that passed", (w) => { updateRecord(w.dir, (r) => { r.step = "publish"; }); });
+      await refused("an entry whose push is said already, with no head or end", "holds a head or a push already", (w) => { updateRecord(w.pubDir, (r) => { const x = r.rounds?.at(-1); if (x) x.pushed = "no"; }); });
+      await refused("an entry of its number but another run's", "its entry isn't in the published run's record", (w) => { updateRecord(w.pubDir, (r) => { const x = r.rounds?.at(-1); if (x) x.run = "2026-12-21T10-00-00-000Z"; }); });
+    });
+
+    await section("review pass 2: a try sent and not known to have landed, then tries never sent: where the branch is read once more, never `no` unread", async () => {
+      const passing = { ok: false as const, final: false, detail: "the push failed of x: [remote failure] (remote failed to report status)" };
+      const unsent = { ok: false as const, unsent: true as const, detail: "no token could be minted" };
+      // Reviewer B's P1: the first try sent, the branch then still at the head it started from; that push lands late,
+      // during two tries never sent.
+      const late = await scenario({ push: async (k, w) => { if (k === 1) return passing; if (k === 2) land(w); return unsent; }, branchHead: async (k, w) => ({ ok: true, sha: k === 1 ? w.startHead : (branchAt(w.gh) ?? "") }) });
+      ok(late.end?.kind === "pushed" && late.end.outcome === "published" && late.entry?.pushed === "yes" && late.own.outcome === "published" && late.calls().pushes === 3 && late.calls().reads === 2 && JSON.stringify(counted(late.pub)) === "[1]", `landed late, the tries after never sent: the branch read once more, at the round's head, yes and published (${late.end?.kind}, ${late.end?.pushed}, ${late.calls().reads})`);
+      const still = await scenario({ push: async (k) => (k === 1 ? passing : unsent), branchHead: async (_k, w) => ({ ok: true, sha: w.startHead }) });
+      ok(still.end?.kind === "env" && still.entry?.pushed === "no" && still.entry.step8End === true && still.calls().reads === 2 && still.end.note.includes("the tries after couldn't be sent") && JSON.stringify(counted(still.pub)) === "[]", `not landed, the tries after never sent: read once more, still at the head it started from, no, an end marked step8End (${still.end?.kind}, ${still.calls().reads})`);
+      const unread = await scenario({ push: async (k) => (k === 1 ? passing : unsent), branchHead: async (k, w) => (k === 1 ? { ok: true, sha: w.startHead } : { ok: false, detail: "GitHub didn't answer" }) });
+      ok(unread.end?.kind === "env" && unread.entry?.pushed === "maybe" && unread.entry.step8End === true && readRounds(unread.pub).unsettled === 1, `the branch unread on that last read: \`maybe\`, for step 0 to settle (${unread.end?.kind}, ${unread.entry?.pushed})`);
+      const moved = await scenario({ push: async (k) => (k === 1 ? passing : unsent), branchHead: async (k, w) => ({ ok: true, sha: k === 1 ? w.startHead : w.off }) });
+      ok(moved.end?.kind === "handed-over" && moved.entry?.pushed === "maybe", `the branch moved elsewhere by that last read: \`maybe\`, handed over (${moved.end?.kind}, ${moved.entry?.pushed})`);
+      // Never sent at all: no read of the branch.
+      const never = await scenario({ push: async () => unsent });
+      ok(never.end?.kind === "env" && never.entry?.pushed === "no" && never.calls().reads === 0, `never sent: no read of the branch, no (${never.end?.kind}, ${never.calls().reads})`);
     });
 
     await section("review pass 1: the claim's renewal and its token, each way it can end", async () => {
@@ -711,30 +734,47 @@ export async function selfCheck(): Promise<number> {
     await section("review pass 1: a claim that may have lapsed is listed before the push (as step 0 lists it)", async () => {
       const row = (id: string, claimedAt: string, renewedAt: string | null = null) => ({ id, issue: TICKET.identifier, piece: null, holder: "x", holderKind: "agent", label: "l", claimedAt, renewedAt, expiresAt: "2027-01-05T00:00:00.000Z", releasedAt: null, releasedBy: null, releasedByKind: null, releaseReason: null, state: "live" });
       const OTHER = "99999999-2222-3333-4444-555555555555";
-      const mine = row(CLAIM, "2026-12-20T10:00:00.000Z");
-      // A try whose answer was lost (it may have revived the lapsed claim), then renewed: listed, another claim made since.
-      const lost = await scenario({ renew: (k) => { if (k === 1) throw new Error("socket hang up"); return RENEWED(k); }, list: () => json({ claims: [mine, row(OTHER, "2026-12-21T09:00:00.000Z")], truncated: false }) });
-      ok(lost.end?.kind === "handed-over" && lost.pub.claimLost?.why === LAPSED_OTHERS && lost.calls().renews === 2 && lost.calls().lists === 1 && pushedNothing(lost), `a renewal whose answer was lost, then renewed: listed, another claim made since, handed over, nothing pushed (${lost.end?.kind}, ${lost.calls().lists})`);
-      const lostNone = await scenario({ renew: (k) => { if (k === 1) throw new Error("socket hang up"); return RENEWED(k); }, list: () => json({ claims: [mine], truncated: false }) });
-      ok(lostNone.end?.kind === "pushed" && lostNone.calls().lists === 1, `... and none made since: the push goes on (${lostNone.end?.kind})`);
+      // The runner's own claim, renewed by the very renewal before the list, as a real list holds it.
+      const mine = row(CLAIM, "2026-12-20T10:00:00.000Z", "2026-12-22T12:00:00.000Z");
+      const leased = (end: string | undefined, more: (r: RunRecord) => void = () => {}): World => {
+        const w = world();
+        updateRecord(w.pubDir, (r) => { r.leaseEnd = end; more(r); });
+        return w;
+      };
+      const lostOnce: Renew = (k) => { if (k === 1) throw new Error("socket hang up"); return RENEWED(k); };
+      // A try whose answer was lost, within the lease's end: no lapse was possible, so nothing is listed, and a sibling
+      // piece's claim renewed meanwhile hands nothing over (review pass 2: before, it read as a lapse).
+      const lost = await scenario({ w: leased("2026-12-27T12:00:00.000Z"), renew: lostOnce, list: () => json({ claims: [mine, row(OTHER, "2026-12-18T00:00:00.000Z", "2026-12-22T09:00:00.000Z")], truncated: false }) });
+      ok(lost.end?.kind === "pushed" && lost.calls().renews === 2 && lost.calls().lists === 0 && lost.pub.claimLost === undefined, `a renewal whose answer was lost within the lease's end, a sibling claim renewed meanwhile: nothing listed, nothing handed over, the push goes on (review pass 2; ${lost.end?.kind}, ${lost.calls().lists})`);
+      // The same past the lease's end, another claim made since it: handed over.
+      const lostPast = await scenario({ w: leased("2026-12-22T00:00:00.000Z"), renew: lostOnce, list: () => json({ claims: [mine, row(OTHER, "2026-12-22T09:00:00.000Z")], truncated: false }) });
+      ok(lostPast.end?.kind === "handed-over" && lostPast.pub.claimLost?.why === LAPSED_OTHERS && lostPast.calls().renews === 2 && lostPast.calls().lists === 1 && pushedNothing(lostPast), `a renewal whose answer was lost past the lease's end, another claim made since it: listed, handed over, nothing pushed (${lostPast.end?.kind}, ${lostPast.calls().lists})`);
       // Past the lease's end as the published run's record knows it: listed.
-      const past = world();
-      updateRecord(past.pubDir, (r) => { r.leaseEnd = "2026-12-22T00:00:00.000Z"; });
-      const lapsed = await scenario({ w: past, list: () => json({ claims: [mine, row(OTHER, "2026-12-19T00:00:00.000Z", "2026-12-22T06:00:00.000Z")], truncated: false }) });
+      const lapsed = await scenario({ w: leased("2026-12-22T00:00:00.000Z"), list: () => json({ claims: [mine, row(OTHER, "2026-12-19T00:00:00.000Z", "2026-12-22T06:00:00.000Z")], truncated: false }) });
       ok(lapsed.end?.kind === "handed-over" && lapsed.pub.claimLost?.why === LAPSED_OTHERS && lapsed.calls().lists === 1 && pushedNothing(lapsed), `past the lease's end, another claim renewed since it: handed over (${lapsed.end?.kind})`);
-      const past2 = world();
-      updateRecord(past2.pubDir, (r) => { r.leaseEnd = "2026-12-22T00:00:00.000Z"; });
-      const older = await scenario({ w: past2, list: () => json({ claims: [mine, row(OTHER, "2026-12-19T00:00:00.000Z", "2026-12-21T06:00:00.000Z")], truncated: false }) });
-      ok(older.end?.kind === "pushed" && older.calls().lists === 1, `past the lease's end, the other claim older than it: the push goes on (${older.end?.kind})`);
-      // At the lease's end exactly, and none lost: no list.
+      const older = await scenario({ w: leased("2026-12-22T00:00:00.000Z"), list: () => json({ claims: [mine, row(OTHER, "2026-12-19T00:00:00.000Z", "2026-12-21T06:00:00.000Z")], truncated: false }) });
+      ok(older.end?.kind === "pushed" && older.calls().lists === 1, `past the lease's end, the other claim older than it, the runner's own renewed just now: the push goes on (${older.end?.kind})`);
+      const atBound = await scenario({ w: leased("2026-12-22T00:00:00.000Z"), list: () => json({ claims: [mine, row(OTHER, "2026-12-19T00:00:00.000Z", "2026-12-22T00:00:00.000Z")], truncated: false }) });
+      ok(atBound.end?.kind === "pushed" && atBound.calls().lists === 1, `past the lease's end, the other claim renewed at that end exactly, not since: the push goes on (${atBound.end?.kind})`);
+      // A bound that can't be read (no lease's end, a start that isn't a time): listed, since the runner's own claim was
+      // made; without the runner's own in the list, every other counts.
+      const noBound = (): World => leased(undefined, (r) => { r.startedAt = "not a time"; });
+      const nbSince = await scenario({ w: noBound(), list: () => json({ claims: [mine, row(OTHER, "2026-12-21T00:00:00.000Z")], truncated: false }) });
+      ok(nbSince.end?.kind === "handed-over" && nbSince.pub.claimLost?.why === LAPSED_OTHERS && nbSince.calls().lists === 1, `no bound that reads, another claim made after the runner's own: listed, handed over (${nbSince.end?.kind}, ${nbSince.calls().lists})`);
+      const nbOlder = await scenario({ w: noBound(), list: () => json({ claims: [mine, row(OTHER, "2026-12-19T00:00:00.000Z")], truncated: false }) });
+      ok(nbOlder.end?.kind === "pushed" && nbOlder.calls().lists === 1, `no bound that reads, the other claim made before the runner's own and never renewed: the push goes on (${nbOlder.end?.kind})`);
+      const nbNoOwn = await scenario({ w: noBound(), list: () => json({ claims: [row(OTHER, "2026-12-19T00:00:00.000Z")], truncated: false }) });
+      ok(nbNoOwn.end?.kind === "handed-over" && nbNoOwn.calls().lists === 1, `no bound that reads and the runner's own not listed: every other claim counts, handed over (${nbNoOwn.end?.kind})`);
+      // A renewal that revived the claim and named no claim made meanwhile: its answer is the brain's own word, nothing listed.
+      const revived = await scenario({ w: leased("2026-12-22T00:00:00.000Z"), renew: () => json({ claim: { id: CLAIM, issue: TICKET.identifier, expiresAt: "2027-01-05T00:00:00.000Z" }, lapsed: { at: "2026-12-22T00:00:00.000Z", claimedSince: [], moreSince: 0 } }), list: () => json({ claims: [mine, row(OTHER, "2026-12-22T09:00:00.000Z")], truncated: false }) });
+      ok(revived.end?.kind === "pushed" && revived.calls().lists === 0, `past the lease's end, a renewal that revived the claim naming none made meanwhile: nothing listed, the push goes on (${revived.end?.kind}, ${revived.calls().lists})`);
+      // At the lease's end exactly: no list.
       const at = world();
       updateRecord(at.pubDir, (r) => { r.leaseEnd = "2026-12-22T12:00:00.000Z"; });
       const atEnd = await scenario({ w: at });
       ok(atEnd.end?.kind === "pushed" && atEnd.calls().lists === 0, `at the lease's end, not past it: no list (${atEnd.calls().lists})`);
       // The list unread every time: tried as the renewal is, then an end marked step8End.
-      const past3 = world();
-      updateRecord(past3.pubDir, (r) => { r.leaseEnd = "2026-12-22T00:00:00.000Z"; });
-      const unlisted = await scenario({ w: past3, list: () => json({ message: "down" }, 503) });
+      const unlisted = await scenario({ w: leased("2026-12-22T00:00:00.000Z"), list: () => json({ message: "down" }, 503) });
       ok(unlisted.end?.kind === "step8End" && unlisted.end.labelKept === true && unlisted.calls().lists === 3 && JSON.stringify(unlisted.sleeps) === "[30000,90000]" && pushedNothing(unlisted) && unlisted.pub.claimLost === undefined && JSON.stringify(counted(unlisted.pub)) === "[]", `the claims unlisted three times: an end marked step8End, nothing pushed (${unlisted.end?.kind}, ${unlisted.calls().lists})`);
     });
 
