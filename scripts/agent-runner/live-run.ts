@@ -54,7 +54,7 @@ import { ticketProblem, type BriefTicket } from "./brief.ts";
 import { SETTLED_STATE_TYPES, TICKET_ID, approvalVerdict, type ApprovalFacts, type Ticket, type TicketApproval } from "./select.ts";
 import { readApprovalFacts } from "./approvals.ts";
 import { branchFor, listRuns, readRecord, runDir, runsDir } from "./record.ts";
-import { isDefaultLimits, limitsText, limitsWarnings, usd } from "./gates.ts";
+import { hoursText, isDefaultHours, isDefaultLimits, limitsText, limitsWarnings, usd } from "./gates.ts";
 import { RUN_LIMITS, parseOptions, runLimitsOf } from "./limits.ts";
 import { run, type RunDeps, type RunInput, type RunSession, type SessionRequest } from "./run.ts";
 import { liveRun, type LiveDeps, type LivePublish, type LiveResult } from "./live.ts";
@@ -1262,6 +1262,8 @@ async function mainIn(io: Io, made: string[]): Promise<number> {
         // A limit at ten times its default or more is used, and said here before a run is tried
         // (gates.ts limitsWarnings).
         ...limitsWarnings(cfg.limits).map((w) => `  limits:   high: ${w}`),
+        // The hours the schedule's ticks start a run in (SMD-4962). A run started by hand asks no gate, these among them.
+        `  hours:    a tick starts one on ${hoursText(cfg.hours)}${isDefaultHours(cfg.hours) ? " (the default)" : " (set in config.json)"}`,
         runnerLine,
         // What the probe stamp makes of its binary, its install and the host, said before --execute is tried (SMD-4491).
         ...stampReport(state, installDir(), await hostNow()).lines.map((l) => `  stamp:    ${l.ok ? "" : "NO — "}${l.text}`),

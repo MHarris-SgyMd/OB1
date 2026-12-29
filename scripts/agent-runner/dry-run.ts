@@ -65,7 +65,7 @@ import {
   type Runner,
 } from "./facts.ts";
 import { START_FLAGS, isObject, printable, shownText, startFlagsProblem } from "./guard.ts";
-import { parseLimits } from "./gates.ts";
+import { parseHours, parseLimits } from "./gates.ts";
 import { readWorkFacts } from "./precheck.ts";
 import { feedbackFor } from "./rework.ts";
 import { DEFAULT_STATE, readRecord, recordFile, runDir, startRecord, updateRecord, type RunRecord } from "./record.ts";
@@ -162,8 +162,8 @@ export function riskyEnv(env: Record<string, string | undefined>): string[] {
     .sort();
 }
 
-/** The config's text keys: a value the file must give (required), or its default. `limits`, an object, is read apart (`parseLimits`). */
-const CONFIG_KEYS: Record<Exclude<keyof Config, "limits">, { required: true } | { default: string | null }> = {
+/** The config's text keys: a value the file must give (required), or its default. `limits` and `hours`, objects, are read apart (`parseLimits`, `parseHours`). */
+const CONFIG_KEYS: Record<Exclude<keyof Config, "limits" | "hours">, { required: true } | { default: string | null }> = {
   team: { default: "SMD" },
   initiative: { required: true },
   maintainerLinearId: { required: true },
@@ -201,13 +201,13 @@ export function checkRestUrl(value: string): { url: string } | { error: string }
   return { url: `${u.origin}${u.pathname.replace(/\/+$/, "")}` };
 }
 
-/** Every key the config may hold: the text keys, and `limits`. */
-const KNOWN_CONFIG_KEYS = [...Object.keys(CONFIG_KEYS), "limits"];
+/** Every key the config may hold: the text keys, `limits` and `hours`. */
+const KNOWN_CONFIG_KEYS = [...Object.keys(CONFIG_KEYS), "limits", "hours"];
 
 /**
  * The config file's JSON: every key a string (or null where it may be), the required ones given, no unknown key,
  * maintainerLinearId a UUID, each repo owner/name, and restUrl one checkRestUrl takes; `~/` expanded. `limits`, when
- * given, is gates.ts `parseLimits`'s, and the result always holds the limits whole.
+ * given, is gates.ts `parseLimits`'s, and `hours` its `parseHours`'s; the result always holds both whole.
  */
 export function parseConfig(text: string, home: string): Config | { error: string } {
   let raw: unknown;
@@ -221,9 +221,11 @@ export function parseConfig(text: string, home: string): Config | { error: strin
   const given = raw as Record<string, unknown>;
   const unknown = Object.keys(given).filter((k) => !KNOWN_CONFIG_KEYS.includes(k));
   if (unknown.length) return { error: `the config has ${unknown.length} key(s) the runner doesn't know (it knows ${KNOWN_CONFIG_KEYS.join(", ")})` };
-  // Read first, so a bad limit is said whatever else the file holds; read from the object's own key alone.
+  // Read first, so a bad limit or hour is said whatever else the file holds; read from the object's own key alone.
   const limits = parseLimits(Object.hasOwn(given, "limits") ? given.limits : undefined);
   if ("error" in limits) return limits;
+  const hours = parseHours(Object.hasOwn(given, "hours") ? given.hours : undefined);
+  if ("error" in hours) return hours;
   const out: Record<string, string | null> = {};
   for (const [key, rule] of Object.entries(CONFIG_KEYS)) {
     const v = given[key];
@@ -262,7 +264,7 @@ export function parseConfig(text: string, home: string): Config | { error: strin
     if ("error" in checked) return checked;
     out.restUrl = checked.url;
   }
-  return { ...(out as unknown as Omit<Config, "limits">), limits: limits.limits };
+  return { ...(out as unknown as Omit<Config, "limits" | "hours">), limits: limits.limits, hours: hours.hours };
 }
 
 /** Why `dir` can't hold the runner's keys, or null when it can: a real directory of this user's, with no group or other bits. */
@@ -862,6 +864,10 @@ async function selfCheck(): Promise<number> {
     await ok(() => { const r = conf({ limits: { runsPerDay: 6, usdPerDay: 80 } }); return !("error" in r) && r.limits.runsPerDay === 6 && r.limits.usdPerDay === 80 && r.limits.workerUsd === 10; }, "limits sets the keys it gives, the rest today's");
     await ok(() => { const r = conf({ limits: { workerUsd: 0 } }); return "error" in r && r.error.includes("limits.workerUsd"); }, "a bad limit refuses the config, naming the setting");
     await ok(() => { const r = conf({ limits: null }); return "error" in r && r.error.includes("limits must be an object"); }, "a limits that isn't an object is refused");
+    // config.json's hours (SMD-4962): optional, the default without them, each bad one refusing the config by name.
+    await ok(() => { const r = conf({}); return !("error" in r) && r.hours.from === "09:00" && r.hours.to === "16:00" && r.hours.timeZone === "America/Chicago" && r.hours.days.length === 5; }, "a config with no hours holds the default: weekdays, 09:00 to 16:00 Central");
+    await ok(() => { const r = conf({ hours: { to: "22:00" } }); return !("error" in r) && r.hours.to === "22:00" && r.hours.from === "09:00" && r.limits.runsPerDay === 3; }, "hours sets the keys it gives, the rest the default's");
+    await ok(() => { const r = conf({ hours: { days: [] } }); return "error" in r && r.error.includes("hours.days"); }, "bad hours refuse the config, naming the setting");
     await ok(() => { const r = conf({ extra: 1 }); return "error" in r && r.error.includes("limits"); }, "an unknown key's refusal names limits among the keys the runner knows");
     const secretName = parseConfig(`{"lin_api_${"s".repeat(20)}": 1, ${minimal}}`, "/h");
     await ok(() => "error" in secretName && !secretName.error.includes("lin_api_") && secretName.error.includes("1 key(s)"), "an unknown key is counted, not named");
