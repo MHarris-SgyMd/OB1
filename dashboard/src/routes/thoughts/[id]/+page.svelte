@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { base } from '$app/paths';
-	import { when } from '$lib/format';
+	import { when, windowWords } from '$lib/format';
 	import { ingestedNotice } from '../../../../../server-portable/core/filter.ts';
 	import type { PageData } from './$types';
 
@@ -15,6 +15,8 @@
 	const time = (v: unknown) => (typeof v === 'string' ? when(v) : '—');
 	// An ingested row says so beside its text, as the tools say it (SMD-1724).
 	const notice = $derived(ingestedNotice(data.thought.metadata));
+	// What its valid window says, where it ended or an end or a stated start is still to come (SMD-5728).
+	const valid = $derived(windowWords(data.thought.window));
 </script>
 
 <svelte:head><title>{data.thought.title} · Daemonic Brain</title></svelte:head>
@@ -42,6 +44,14 @@
 				Captured.{#if data.captured.noVector}{' '}It was saved without an embedding, so a search by meaning will not find it until it is re-embedded; a search by exact text will.{/if}
 			{/if}
 		</p>
+	{/if}
+	{#if data.thought.supersededBy}
+		<p class="text-sm text-amber-300 [overflow-wrap:anywhere]" role="note" data-testid="superseded-by">
+			Superseded by a newer thought: <a class="font-mono underline" href="{base}/thoughts/{data.thought.supersededBy}">{data.thought.supersededBy}</a>
+		</p>
+	{/if}
+	{#if valid}
+		<p class="text-sm text-amber-300" role="note" data-testid="valid-window">This thought: {valid}.</p>
 	{/if}
 	{#if notice}
 		<p class="text-sm text-amber-300" role="note" data-testid="notice">{notice}</p>

@@ -77,7 +77,7 @@
 					<li class="py-2 min-w-0">
 						<a class="hover:text-primary-light [overflow-wrap:anywhere]" href="{base}/thoughts/{t.id}">{t.line}</a>
 						<div class="text-xs text-text-muted [overflow-wrap:anywhere]">
-							{t.created_at ? when(t.created_at) : 'undated'}{t.type ? ` · ${t.type}` : ''}{t.trust ? ` · ${t.trust}` : ''}{t.superseded ? ' · superseded' : ''}
+							{t.created_at ? when(t.created_at) : 'undated'}{t.type ? ` · ${t.type}` : ''}{t.trust ? ` · ${t.trust}` : ''}{t.superseded ? ' · superseded' : ''}{t.valid ? ` · ${t.valid}` : ''}
 						</div>
 					</li>
 				{/each}
