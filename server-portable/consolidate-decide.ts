@@ -266,13 +266,13 @@ export type PartWord = (typeof PART_WORDS)[number];
  * or in a local commit is not the change made, and one statement holds one claim. A review of the canary's 660 parts
  * had refused parts of both kinds: 9 and 4, every one in the 40 pairs the wording was tried on, where the two rules
  * leave 1 of the 9 and 2 of the 4 standing. No pair outside those 40 holds a part refused for either reason, so that
- * is not a held-out result. The rules also change which other statements the writer names: 97 kept parts are no longer named, and 110
- * new ones stand. Read blind, once each, 96 of the 97 and 83 of the 110 were good, so the parts that stand went from
- * 78% good to 80%. The run's two registered bars counted marked parts named again and standing, and were missed (406
- * of 514 on the canary; 18 of the maintainer's 29, where the earlier rules reach 24); the maintainer shipped the
- * rules over them on that reading (2026-12-23). A sentence telling the writer to copy until its words stand once was
- * tried and taken out: of 16 such statements it named 13 by the same short quote and 1 by a longer one, and
- * checkParts drops those.
+ * is not a held-out result. The rules also change which other statements the writer names: 97 kept parts are no
+ * longer named, and 110 new ones stand. Read blind, once each, 96 of the 97 and 83 of the 110 were good, so the parts
+ * that stand went from 78% good to 80%. The run's two registered bars counted marked parts named again and standing,
+ * and were missed (406 of 514 on the canary; 18 of the maintainer's 29, where the earlier rules reach 24); the
+ * maintainer shipped the rules over them on that reading (2026-12-23). A sentence telling the writer to copy until
+ * its words stand once was tried and taken out: of 16 such statements it named 13 by the same short quote and 1 by a
+ * longer one, and checkParts drops those.
  */
 export const PARTS_RULES = `
 
@@ -436,21 +436,22 @@ export function parseParts(raw: string): PartsAnswer {
 export type CheckedPart = NamedPart & { stale_found: boolean; shown_found: boolean; statement: string | null; shown: string | null; repeated: boolean; sole: boolean };
 
 /**
- * Whether a checked part is one the pass records: both quotes passed, both were read back in their thoughts' own
- * characters, it is the first naming of its statement, and since version 8 the statement is the only run of its words
- * in its thought (the maintainer, 2026-12-22: a statement with a second run is dropped, and the dump keeps it). A row holds a run of its thought or there is no row
- * (review pass 2): the writer's typing can hold words of its own that the check folds away, and the quote as the
- * check read it can hold a word the thought never wrote, its asterisks dropped (`10**6` as "106").
- */
-export const partStands = (c: CheckedPart): boolean => partShown(c) && c.sole;
-
-/**
  * A part the answer shows, whether or not its statement stands once: both quotes passed, both read back, the first
  * naming. partStands is this and `sole`. Review pass 1 (SMD-5667): the test of a second run says where a row would be
  * shown, not whether the other thought holds a later statement, so what a part says against a whole is read by this
  * (wholeOf), as version 7 read it.
  */
 export const partShown = (c: CheckedPart): boolean => c.stale_found && c.shown_found && c.statement !== null && c.shown !== null && !c.repeated;
+
+/**
+ * Whether a checked part is one the pass records: both quotes passed, both were read back in their thoughts' own
+ * characters, it is the first naming of its statement, and since version 8 the statement is the only run of its words
+ * in its thought (the maintainer, 2026-12-22: a statement with a second run is dropped, and the dump keeps it). A row
+ * holds a run of its thought or there is no row (review pass 2): the writer's typing can hold words of its own that
+ * the check folds away, and the quote as the check read it can hold a word the thought never wrote, its asterisks
+ * dropped (`10**6` as "106").
+ */
+export const partStands = (c: CheckedPart): boolean => partShown(c) && c.sole;
 
 /** The writer's parts against the two texts (pure): each part's two quote checks, and both spans in their thoughts' own characters. */
 export function checkParts(answer: PartsAnswer, older: string, newer: string): CheckedPart[] {
@@ -743,16 +744,20 @@ export type DecideNote = {
    * ("none" for neither, "unparsed" when the answer was not the JSON asked for); `parts`, every part it named, in its
    * order, with both quotes as it typed them, both checks, whether each span was read back in its thought's own
    * characters (`own`), whether it repeats an earlier one, and since version 8 whether its statement's words stand
-   * more than once in its thought (`more_runs`); and `dropped`, the items of its list that were no part. When a whole is proposed (wholeOf: a thought falls whole, a part in it stands and none is shown in the other:
-   * partShown), the six keys `current` to `reason` are kept too, from that part: `current` the thought that
-   * stands, `evidence` its words that show it, `stale` the statement, so a reader of an earlier version's proposal
-   * reads this one the same way.
+   * more than once in its thought (`more_runs`); and `dropped`, the items of its list that were no part. When a whole
+   * is proposed (wholeOf: a thought falls whole, a part in it stands and none is shown in the other: partShown), the
+   * six keys `current` to `reason` are kept too, from that part: `current` the thought that stands, `evidence` its
+   * words that show it, `stale` the statement, so a reader of an earlier version's proposal reads this one the same
+   * way.
    */
   writer?: {
     model: string;
     current?: Proposal["current"] | "unparsed"; evidence?: string; evidence_found?: boolean; stale?: string; stale_found?: boolean; reason?: string;
     falls?: "older" | "newer" | "none" | "unparsed";
-    /** A whole the writer said, held back because a part of the other thought is shown, standing or dropped for a second run (wholeOf, partShown): absent otherwise. */
+    /**
+     * A whole the writer said, held back because a part of the other thought is shown, standing or dropped for a
+     * second run (wholeOf, partShown): absent otherwise.
+     */
     against?: true;
     parts?: PartNote[];
     dropped?: number;
@@ -835,12 +840,12 @@ export function wholeOf(answer: PartsAnswer, checked: CheckedPart[]): { shows: C
  * The judgement H2O's distribution and the writer's parts answer come to (version 6, SMD-4446). The parts that
  * stand (partStands) are the judgement's `parts`, for the pass to record, whatever the verdict. The verdict is an
  * outdates only when the writer says a thought falls whole, a part in that thought stands AND no part in the other
- * thought is shown against it (wholeOf, partShown: one that stands, or since version 8 one dropped for a second run): the part in it is the proposal's evidence, its showing words the quote from
- * the thought that stands, as a proposal's two quotes were through version 5 (docs/subject-anchored-claims.md, row
- * 10: the whole-thought supersession stays, as the reviewed exception). A whole the writer says that is held back
- * proposes nothing, as a proposal whose quotes failed did. Anything else is H2O's best verdict that proposes nothing,
- * evolves folded into related (version 5), so the pair's relation is recorded under the same floor as before, and
- * its parts beside it.
+ * thought is shown against it (wholeOf, partShown: one that stands, or since version 8 one dropped for a second run):
+ * the part in it is the proposal's evidence, its showing words the quote from the thought that stands, as a
+ * proposal's two quotes were through version 5 (docs/subject-anchored-claims.md, row 10: the whole-thought
+ * supersession stays, as the reviewed exception). A whole the writer says that is held back proposes nothing, as a
+ * proposal whose quotes failed did. Anything else is H2O's best verdict that proposes nothing, evolves folded into
+ * related (version 5), so the pair's relation is recorded under the same floor as before, and its parts beside it.
  */
 export function partsJudgement(p: Record<Verdict, number>, answer: PartsAnswer, checked: CheckedPart[], older: string, newer: string): Judgement {
   const standing = checked.filter(partStands);

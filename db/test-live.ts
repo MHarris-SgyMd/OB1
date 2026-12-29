@@ -21215,10 +21215,11 @@ if (want("16")) {
         const before16d = new Set(((await sql`SELECT id::text AS id FROM thoughts WHERE content LIKE '[16d]%'`) as { id: string }[]).map((r) => r.id));
         // SMD-4446 PR 2a, decide version 6: what becomes of a pair's parts, each case on a pair of its own. One run.
         //   audit:  parts and no whole. Two are recorded: one in its thought's own characters though the writer typed
-        //           it plain, and one the NEWER thought holds. A third passes the quote check and is not recorded: the
-        //           thought splits its first word with bold marks, so no run of it reads back as the quote, and a row
-        //           holds its thought's own characters or there is no row (review pass 2). A statement named twice, a
-        //           quote that fails and an item that is no part are counted and written nowhere but the dump.
+        //           it plain, and one the NEWER thought holds. A third passes the quote check and is not recorded: two
+        //           long link targets make its run longer than the store keeps, so no run of the thought reads back as
+        //           the quote, and a row holds its thought's own characters or there is no row (review pass 2). A
+        //           statement named twice, a quote that fails, a statement whose words stand twice in its thought
+        //           (version 8, SMD-5667) and an item that is no part are counted and written nowhere but the dump.
         //   rota:   the OLDER thought edited while the pair is judged, once: the first part's write answers that a text
         //           moved, neither part is written, the thought is put back, and both are recorded of the texts as
         //           they stand.
@@ -21411,10 +21412,10 @@ if (want("16")) {
           // Twenty-one writer calls: audit 1, rota 2, badge 3, locker 1 and its second pair 1, vault 2, kiosk 1, lagoon
           // 1, canal 3 and its second pair 1, jetty 2, ferry 1, gazebo 1, harbor 1. Of the 41 parts read: 8 recorded
           // (audit 2, rota 2, vault 1, jetty 1, the locker and canal thoughts' second pairs 1 each), 13 whose quote
-          // failed (audit 1, ferry 12), 1 not read back
-          // (audit), 1 named twice (audit), 1 whose statement stands twice in its thought (audit), 4 with a thought gone (locker 2, kiosk 1, lagoon 1) and 13 of a text that
-          // moved (rota 2, badge 6, vault 1, canal 3, jetty 1). One item was no part (audit), and one came after the
-          // twelve (ferry). Seven put-backs: rota 1, badge 2, vault 1, canal 2, jetty 1. Two claims failed, at the bound
+          // failed (audit 1, ferry 12), 1 not read back (audit), 1 named twice (audit), 1 whose statement stands twice
+          // in its thought (audit), 4 with a thought gone (locker 2, kiosk 1, lagoon 1) and 13 of a text that moved
+          // (rota 2, badge 6, vault 1, canal 3, jetty 1). One item was no part (audit), and one came after the twelve
+          // (ferry). Seven put-backs: rota 1, badge 2, vault 1, canal 2, jetty 1. Two claims failed, at the bound
           // (badge, canal). The thought deleted while it was judged (lagoon) is no failure. How many thoughts the run
           // counts deleted is not held: the stub deletes two older thoughts too, and the second worker may hold one.
           // No worker ends holding a thought: each in hand ended judged, failed, put back or deleted. (A thought wrongly
@@ -22692,9 +22693,10 @@ if (want("16")) {
             `…and where the read before a pair finds it moved, the same: the pair is not asked, and the bound's reason comes first; the part that waits on each thought's third pair, which neither attempt came to, is counted as left (${partsMovedLine(boundRun.out).slice(0, 70)}; claim ${JSON.stringify(clerestoryClaim ?? null)}; put back ${boundRun.out.split(CLERESTORY_BACK).length - 1} time(s); the tier asked about the first pair ${parts6.calls["ambulatory tier"]} time(s))`);
           await sql`DELETE FROM thoughts WHERE id IN (${triforiumOld}::uuid, ${transeptOld}::uuid, ${parts6.transeptNew}::uuid, ${ambulatoryOld}::uuid, ${clerestoryOld}::uuid, ${parts6.clerestoryNew}::uuid, ${crossingOld}::uuid, ${lanternOld}::uuid)`;
 
-          // Review pass 3: an answer read in part. Three pairs, a part on each; each newer text moves, and the pair is
-          // judged again. Review pass 4 made the rule a test of each waiting part: is its statement named again in an
-          // item of the answer that makes no row?
+          // Review pass 3: an answer read in part. Four pairs, the fourth (tollbar) since decide version 8, a part on
+          // each; one text of each moves, the newer or for tollbar the older, and the pair is judged again. Review pass
+          // 4 made the rule a test of each waiting part: is its statement named again in an item of the answer that
+          // makes no row?
           //   ostler:  the answer's one item quotes the part's statement, in other capitals and spacing and with a
           //            closing full stop, and is no part, its word outside the eight. Read back in the thought's
           //            own characters, it is the part's statement (review pass 5: as typed, the stop made it

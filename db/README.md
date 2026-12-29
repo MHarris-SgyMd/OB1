@@ -5804,16 +5804,16 @@ tier gives each pair's verdict, not the judge:
     4 mixed lists are no longer named. All 13 are in the 40 pairs the wording
     was tried on, and no other pair holds a part refused for either reason
     (the first reading's 90 refusals carry no reason, and kept parts were not
-    classed), so this is not a held-out result. The rules also change which other statements the writer
-    names: 97 kept parts are not named again, and 110 new parts stand (163
-    are named). Read blind, once each, 96 of the 97 and 83 of the 110 were
-    good, so the parts that stand went from 78% good to 80%. The run's two
-    registered bars counted marked parts named again and standing, and were
-    missed (406 of 514; 18 of the maintainer's 29, where version 7's rules
-    reach 24). The maintainer shipped the rules over them on that reading. A
-    sentence telling the writer to copy until its words stand once was tried
-    and taken out: of 16 such statements the writer named 13 by the same
-    short quote and 1 by a longer one.
+    classed), so this is not a held-out result. The rules also change which
+    other statements the writer names: 97 kept parts are not named again, and
+    110 new parts stand (163 are named). Read blind, once each, 96 of the 97
+    and 83 of the 110 were good, so the parts that stand went from 78% good to
+    80%. The run's two registered bars counted marked parts named again and
+    standing, and were missed (406 of 514; 18 of the maintainer's 29, where
+    version 7's rules reach 24). The maintainer shipped the rules over them on
+    that reading. A sentence telling the writer to copy until its words stand
+    once was tried and taken out: of 16 such statements the writer named 13 by
+    the same short quote and 1 by a longer one.
   - **A whole and a second run.** The part that shows a whole must stand: the
     whole is written beside that part's row, so a statement with a second run
     shows none. A part against a whole need only pass both quotes and be read
@@ -5847,27 +5847,26 @@ tier gives each pair's verdict, not the judge:
       earlier one as short, in other characters (a plain run beside the
       row's bold one), the row is removed as one not named.
 - **Version 7** (`@p4d7`, SMD-4529), whose reading of a quote version 8
-  keeps: version 6, each quote
-  read back off one fold of the text that keeps where each folded character
-  came from ("How a run is found", below), where version 6 searched
-  candidate runs. The writer is asked the same. The run a part's row holds
-  changes for some quotes, and a part the search lost is recorded, so a
-  judgement records otherwise and the key moves: on a brain that runs decide
-  mode the upgrade starts a fresh pass over every thought. A part judged
-  again to the same run stands. One whose run changed is recorded anew
-  beside the earlier row, which stays pending where its texts have not
+  keeps: version 6, each quote read back off one fold of the text that keeps
+  where each folded character came from ("How a run is found", below), where
+  version 6 searched candidate runs. The writer is asked the same. The run a
+  part's row holds changes for some quotes, and a part the search lost is
+  recorded, so a judgement records otherwise and the key moves: on a brain
+  that runs decide mode the upgrade starts a fresh pass over every thought. A
+  part judged again to the same run stands. One whose run changed is recorded
+  anew beside the earlier row, which stays pending where its texts have not
   moved: migration 154 removes an undecided part only where they have, and
   leaves what a later decide version does with an earlier one's parts
   undecided. On the canary every pending part, 85 of 85, read back to its
   stored run, both quotes (2026-12-15).
-- **Version 6** (`@p4d6`, SMD-4446 PR 2a), whose writer versions 7 and 8 keep (8 with two rules more):
-  version 5's tier call, floor and link step, and a writer that names the
-  settled parts. The maintainer marked every proposal version 5 had made on
-  the canary: of 41, 2 were right as a whole, 32 right about a part and 7 neither
-  (`docs/subject-anchored-claims.md`, rows 8 to 11).
+- **Version 6** (`@p4d6`, SMD-4446 PR 2a), whose writer versions 7 and 8 keep
+  (8 with two rules more): version 5's tier call, floor and link step, and a
+  writer that names the settled parts. The maintainer marked every proposal
+  version 5 had made on the canary: of 41, 2 were right as a whole, 32 right
+  about a part and 7 neither (`docs/subject-anchored-claims.md`, rows 8 to 11).
   - **The question** is SMD-3340's frozen rules (and since version 8
-    SMD-5667's two more), in the pass character for
-    character; a test holds their sha256 (`PARTS_RULES_SHA256`). It asks for a
+    SMD-5667's two more), in the pass character for character; a test
+    holds their sha256 (`PARTS_RULES_SHA256`). It asks for a
     list of parts, each a statement in one thought that the other shows is no
     longer true or no longer open, with the words that show it, one of eight
     words and a reason; and for whether either thought falls whole, which the
@@ -5897,10 +5896,10 @@ tier gives each pair's verdict, not the judge:
   - **A part is recorded when both its quotes check out** (above; SMD-4442
     decides a rule for parts) **and both are read back in their thoughts' own
     characters** (next), and since version 8 when its statement stands once
-    in its thought (above). It is one call of `record_settled_part` (below) of
-    its own, at the fingerprints of the texts the pass read: a proposal for
-    review, both thoughts standing. A statement named twice in one answer is
-    written once.
+    in its thought ("A statement that is the only run of its words", above).
+    It is one call of `record_settled_part` (below) of its own, at the
+    fingerprints of the texts the pass read: a proposal for review, both
+    thoughts standing. A statement named twice in one answer is written once.
   - **A row holds its thoughts' own characters, or there is no row.** The
     writer types straight quotes for curly ones, a hyphen for a dash, and no
     markdown; the store reads a statement's exact characters, folding case
@@ -6059,12 +6058,13 @@ tier gives each pair's verdict, not the judge:
     whole can still accept them. A whole said with no such part proposes
     nothing. Nor does one said against a part of the other thought that is
     shown (both quotes checked out and read back, whether it stands or,
-    since version 8, was dropped for a second run): such a part shows that the thought said to fall holds a later
-    statement, which the rules' own test for a whole excludes. The whole is
-    held back, its parts are recorded all the same, each one's lineage says
-    so (`against`), and the summary counts it (the maintainer's decision,
-    2026-11-22). A whole is still proposed when its only such part is one a
-    reviewer rejected before: that rule is put to the maintainer.
+    since version 8, was dropped for a second run): such a part shows that
+    the thought said to fall holds a later statement, which the rules' own
+    test for a whole excludes. The whole is held back, its parts are recorded
+    all the same, each one's lineage says so (`against`), and the summary
+    counts it (the maintainer's decision, 2026-11-22). A whole is still
+    proposed when its only such part is one a reviewer rejected before: that
+    rule is put to the maintainer.
   - **Otherwise** the pair takes the tier's best verdict that proposes
     nothing, as a declined proposal did, and its relation under the same
     floor.
@@ -6111,13 +6111,13 @@ tier gives each pair's verdict, not the judge:
       judges it again.
   - **Kept only in the dump:** an item that was no part and an unparsed
     answer are in no table. A part that was not recorded, its quote failed or
-    not read back or its statement standing more than once, is in a table only where the pair's proposal or relation
-    is recorded: that row's recipe holds every part read. A pair the writer
-    is asked about usually holds no relation, the tier's outdates leaving the
-    relation words under the floor, so its judgement is then in the database
-    only through its recorded parts. Set `--dump`, or `OB1_SLEEP_DUMP_DIR`
-    for the sleep scheduler, before the upgrade to keep the rest: the fresh
-    pass judges each pair once.
+    not read back or its statement standing more than once, is in a table
+    only where the pair's proposal or relation is recorded: that row's recipe
+    holds every part read. A pair the writer is asked about usually holds no
+    relation, the tier's outdates leaving the relation words under the floor,
+    so its judgement is then in the database only through its recorded parts.
+    Set `--dump`, or `OB1_SLEEP_DUMP_DIR` for the sleep scheduler, before the
+    upgrade to keep the rest: the fresh pass judges each pair once.
   - **How long:** SMD-3340's test run asked the 27B for parts on 41 pairs in
     866 s, about 21 s a pair the writer is asked about, beside the link
     step's 14.3 s. It is asked only where the tier's top verdict is outdates

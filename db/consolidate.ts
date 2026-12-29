@@ -1126,9 +1126,9 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
     // part of the other thought that is shown, standing or dropped for a second run). By part: every one named, the
     // items of an answer's list that were no part, a quote that did not check out, a part whose words were not read
     // back in its thought's own characters (review pass 2: not recorded, where it had been kept in another form), a
-    // statement named twice in one answer, one that stands more than once in its thought (version 8); then what its write came to: a new row (of them, one in place of an older
-    // undecided row), a row that already holds the statement, a thought gone, a text moved while the pair was judged,
-    // a write the store refused.
+    // statement named twice in one answer, one that stands more than once in its thought (version 8); then what its
+    // write came to: a new row (of them, one in place of an older undecided row), a row that already holds the
+    // statement, a thought gone, a text moved while the pair was judged, a write the store refused.
     // Review pass 1: of the rows that already held a statement, the ones a reviewer had rejected; the items past the
     // twelve an answer is read to, apart from the items that were no part; and the parts whose write threw, or that
     // were still to write when one did.
@@ -2329,8 +2329,8 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
           // Since decide version 6 (SMD-4446), when the writer was asked: the thought it said falls whole, and every
           // part it named, kept or not: both quotes as it typed them, their checks, whether each span was read back in
           // its thought's own characters, and what the part's write came to (`result` null: none was made, a quote
-          // having failed or not been read back, the statement being named twice or standing more than once in its thought), with the row it made or met; and how many items of its
-          // list were no part.
+          // having failed or not been read back, the statement being named twice or standing more than once in its
+          // thought), with the row it made or met; and how many items of its list were no part.
           ...(writer?.parts ? { falls: writer.falls ?? null, dropped: writer.dropped ?? 0, over: writer.over ?? 0, parts: writer.parts.map((p, i) => ({ ...p, ...(partResults.get(i) ?? { result: null }) })) } : {}),
           // What the answer held that was not read as a part (review pass 1): the answer itself when it was not the
           // JSON asked for, else each item that was no part or came past the cap, each cut short. Only here: no row

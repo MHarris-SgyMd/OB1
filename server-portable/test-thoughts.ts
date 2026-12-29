@@ -2525,9 +2525,10 @@ console.log("\n[15] Decide mode (SMD-3115): the tier's verdict; on its outdates 
       && !partStands({ ...chk[0], repeated: true }) && !partStands({ ...chk[0], sole: false }) && chk.every((c) => c.sole),
     "a part stands when both quotes passed, both were read back, it is the first naming of its statement and the statement is the only run of its words: not with any one of the six undone");
   // Version 8 (SMD-5667): a statement that is not the only run of its words in its thought does not stand. A read
-  // shows a part at one run of its words, the first in most texts, which can be about another item (on the canary, a status phrase used
-  // for four tickets in one note). No rule asks the writer for it (a sentence that did was tried and taken out); the
-  // check drops such a part, the dump says why, and the statement is kept as an aside, so a part that waits on it stays.
+  // shows a part at one run of its words, the first in most texts, which can be about another item (on the canary, a
+  // status phrase used for four tickets in one note). No rule asks the writer for it (a sentence that did was tried
+  // and taken out); the check drops such a part, the dump says why, and the statement is kept as an aside, so a part
+  // that waits on it stays.
   const runsOlder = `${mdOlder}\n\n| Brain | Latency |\n| -- | -- |\n| stable | p95 is 240 ms |\n| canary | p95 is 240 ms |`;
   const runsShort = { ...A2, stale: "p95 is 240 ms" };
   const runsAnswer = parseParts(ans([runsShort, A2])), runsChk = checkParts(runsAnswer, runsOlder, mdNewer);
