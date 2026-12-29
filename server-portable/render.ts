@@ -129,6 +129,8 @@ const SOURCE_REF = /^(?:[0-9a-f]{7,40}|(?:[A-Za-z0-9_.-]{1,39}\/[A-Za-z0-9_.-]{1
  */
 const TIME_KEY = /(?:At|_at)$|^(?:since|oldest|newest|notBefore)$/;
 const ID_KEY = /^(?:id|after|cursor|supersedes|supersededBy|supersedesBefore|supersedesAfter|duplicateOf|fingerprintHeldBy|onto|heldKey|byClientKey|clientKey|thought|item|proposal)$|Ids?$/;
+/** A stated window's time where only the database reads it (SMD-2011 PR 3): a local clock and its region, which carries no sentence. */
+const REGION_TIME = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?\s{1,3}[A-Za-z0-9_+-]{1,40}(?:\/[A-Za-z0-9_+-]{1,40}){1,3}$/;
 /** A sha256 in hex, as forget_thought's evidence names the record a thought was ingested as (139): no sentence fits. */
 const SHA256 = /^[0-9a-f]{64}$/;
 /** A thought's content fingerprint as a version carries it (SMD-3900 PR 2): the stored key, which a write outside the brain's functions may leave in capitals. */
@@ -166,6 +168,8 @@ function guard(v: unknown, key = ""): unknown {
   if (typeof v === "string" && key === "writer") return HOLDER.test(v) ? v : null;
   // The record a source was found outside in: its uuid, which withdraw_ticket_text takes.
   if (typeof v === "string" && key === "record") return UUID.test(v) ? v : null;
+  // REFUSED_WINDOW_ORDER's two times (SMD-2011 PR 3): each a time, or a region's clock as it was sent.
+  if (typeof v === "string" && (key === "validFrom" || key === "validUntil")) return TIME.test(v) || REGION_TIME.test(v) ? v : null;
   // A priority item's key (SMD-3664): a uuid, which carries no sentence; a ticket's key is a token already.
   if (typeof v === "string" && key === "key" && UUID.test(v)) return v;
   // A work thread's key (SMD-3306 PR 7a-2a): a ticket's, a pull request's or a version's shape; a phrase's is nulled.
@@ -547,8 +551,10 @@ export function expiredLine(h: { window?: unknown }, now: number = Date.now()): 
   const r = windowRead(h);
   if (!r || r.until === null) return null;
   const word = windowEnded(r.until, now) ? "⚠ Expired" : "⚠ Valid until";
-  return r.closedBy ? `${word} ${r.until} — closed by ${r.closedBy}` : r.untilStated ? `${word} ${r.until} — the end its writer stated` : `${word} ${r.until} — no thought names it now (where its pointer was cleared, sleep's next window pass reopens it)`;
+  return r.closedBy ? `${word} ${r.until} — closed by ${r.closedBy}` : r.untilStated ? `${word} ${r.until} — ${statedEnd(r)}` : `${word} ${r.until} — no thought names it now (where its pointer was cleared, sleep's next window pass reopens it)`;
 }
+/** A stated end in words (SMD-2011 PR 3): where the start stands at it, the end stated was at or before the start, which moved it. */
+const statedEnd = (w: ThoughtWindow): string => (w.from !== null && w.from === w.until ? "its start: the end its writer stated is not after it" : "the end its writer stated");
 /**
  * Whether a window's end has come: a time at or before now; `infinity`, never; `-infinity`, always. A time the guard
  * admits that JavaScript cannot read (a five-digit year unsigned, an hours-only offset) is not ended (review pass 2:
@@ -677,6 +683,8 @@ export function validLines(t: { notValidAt?: unknown; supersededBy?: unknown; wi
     out.push(`⚠ Not valid at ${r.at}: ${side}`);
   } else if (t.notValidAt === false) out.push(`✓ Held at ${r.at} by its valid window (the ⚠ lines say what holds now)`);
   if (typeof t.supersededBy === "string" && w && w.until === null) out.push("⚠ Its pointer says superseded, but its valid window is not closed yet: sleep's window pass has not run since, so it counts as holding");
+  // SMD-2011 PR 3: beside a stated end still to come the lag cannot be told from a superseder that starts after it.
+  else if (typeof t.supersededBy === "string" && w && w.until !== null && w.closedBy === null && w.untilStated && !windowEnded(w.until, Date.now())) out.push("⚠ Its pointer says superseded, and its valid window runs to the end its writer stated: where the newer thought began before that end, sleep's next window pass closes it there, and until then it counts as holding");
   return out;
 }
 /** A result's `notValidAt` field: only where the value carries a boolean one. */
@@ -2748,18 +2756,19 @@ function windowRefusal(r: Refusal): string | null {
 
 /** What a capture says of the window it stated (SMD-2011 PR 3), a line of its own. */
 function capturedWindowLine(w: CapturedWindow): string {
-  if (w.written === null) return w.why === "not_told" ? "The valid window stated is recorded where the text is new; a thought that held it already keeps its own."
+  const ends = [w.from ? `from ${w.from}` : "", w.until ? `until ${w.until}` : ""].filter(Boolean).join(" "), read = ends ? ` (${ends})` : "";
+  if (w.written === null) return w.why === "not_told" ? `The valid window stated${read} is recorded where the text is new; a thought that held it already keeps its own.`
     : "Note: the valid window was not recorded on the thought: this brain is from before migration 187, and only the audit event says it.";
-  return w.written ? "Valid window recorded as stated."
+  return w.written ? `Valid window recorded as stated${read}.`
     : "Note: the valid window was not recorded: this text was already a thought, whose window is its own. State it there with update_thought's `valid_from` and `valid_until`.";
 }
 
 /** What an edit says of the window it left (SMD-2011 PR 3), a clause of its reply. */
 function editedWindowClause(w: EditedWindow | null): string {
-  if (w === null) return "valid window NOT recorded on the thought: this brain is from before migration 187, and only the audit event says it";
+  if (w === null) return "valid window NOT recorded: the thought's window is as it was: this brain is from before migration 187";
   const from = w.from === null ? "an unknown time (it ended before it was captured)" : `${w.from}${w.fromStated ? "" : " (its capture)"}`;
   if (w.until === null) return `valid from ${from}, open`;
-  const by = w.closedBy ? `closed by ${w.closedBy}` : "the end stated";
+  const by = w.closedBy ? `closed by ${w.closedBy}` : w.untilStated ? "the end stated" : "an end no write stated"; // written by hand, or a pointer cleared since the last pass
   // The stated end is kept where a superseder's start, or a later start, stands in its place.
   const kept = w.statedUntil !== null && w.statedUntil !== w.until ? `; the stated end, ${w.statedUntil}, is kept` : "";
   return `valid from ${from} until ${w.until} (${by}${w.endMoved ? "; the start stated is after the window's end, so the end moved to it" : ""}${kept})`;
@@ -5623,7 +5632,7 @@ const validityWindowLines = (t: ValidityFound): string[] => {
   // Review pass 1: a superseded thought whose window is still open is the lag, said so (the state and the window read
   // as contradicting each other).
   if (r.until === null) return [`  window: valid from ${from}, open${t.validity.state === "superseded" ? " (sleep's window pass has not closed it)" : ""}`];
-  return [`  window: valid from ${from} until ${r.until}, ${r.closedBy ? `closed by ${r.closedBy}` : r.untilStated ? "the end its writer stated" : "no thought names it now (where its pointer was cleared, sleep's next window pass reopens it)"}`];
+  return [`  window: valid from ${from} until ${r.until}, ${r.closedBy ? `closed by ${r.closedBy}` : r.untilStated ? statedEnd(r) : "no thought names it now (where its pointer was cleared, sleep's next window pass reopens it)"}`];
 };
 const validityFoundLines = (t: ValidityFound, m: MarkReading | undefined): string[] => {
   const parts = markCount(m);

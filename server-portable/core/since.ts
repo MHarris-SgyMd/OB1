@@ -25,17 +25,19 @@ export function parseSince(raw: string | undefined): { since: string | null; aft
  * A time as a write states it for a thought's valid window (SMD-2011 PR 3): what isoTime reads (an instant with its
  * zone, or a day, its UTC midnight), or a local time followed by an IANA region (`2026-03-01T10:00 Europe/London`),
  * whose clock Postgres reads in that region. `time` is what the write sends; `at`, its instant in ms, null for a
- * region's, which only Postgres resolves. Null for anything else. The region is one Intl knows and holds a `/`: a bare
+ * region's, which only Postgres resolves (an hour a clock change skips is read an hour on, one it repeats as the later).
+ * Both forms are kept to the millisecond, so two ends are compared at one precision (review pass 1). Null for anything else. The region is one Intl knows and holds a `/`: a bare
  * abbreviation (EST, IST) names several zones or none and is refused, the ones Intl takes as names among them.
  */
 export function statedTime(raw: string): { time: string; at: number | null } | null {
   const iso = isoTime(raw, true);
   if (iso !== null) return { time: iso, at: Date.parse(iso) };
   const m = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?)\s+([A-Za-z][A-Za-z0-9_+-]*(?:\/[A-Za-z0-9_+-]+)+)$/.exec(raw.trim());
-  // The day and the clock held by isoTime's rule, read as if in UTC: no 30 February, no 25:00.
-  if (!m || isoTime(`${m[1]}T${m[2]}Z`, true) === null) return null;
+  // The day and the clock held by isoTime's rule, read as if in UTC: no 30 February, no 25:00. Not the first or the
+  // last day of the years it takes: a region's clock there can be an instant outside them (review pass 1).
+  if (!m || isoTime(`${m[1]}T${m[2]}Z`, true) === null || m[1] === "0001-01-01" || m[1] === "9999-12-31") return null;
   try { new Intl.DateTimeFormat("en", { timeZone: m[3] }); } catch { return null; }
-  return { time: `${m[1]} ${m[2]} ${m[3]}`, at: null };
+  return { time: `${m[1]} ${m[2].replace(/(\.\d{3})\d+$/, "$1")} ${m[3]}`, at: null };
 }
 
 /**

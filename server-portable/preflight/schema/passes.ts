@@ -999,7 +999,7 @@ export async function check(ctx: Context, s: Base & Pick<EmbeddingOut, "columnWi
     } else if (w.has187 && w.before_187.length > 0) {
       // SMD-2011 PR 3: 187 stands and a file it carries was applied by hand over it.
       add("window pass", "warn", `${w.before_187.join(", ")} ${w.before_187.length === 1 ? "is" : "are"} from before 187 (an earlier file applied by hand over it): a valid window a write states is dropped, or read by the rule before it`,
-          ledgerRemedy("187", "Apply db/migrations/187_stated_window.sql: cd db && bun migrate.ts --url <the owner's connection string> applies it, or re-runs it where the ledger records it."));
+          ledgerRemedy("187", "Apply db/migrations/187_stated_window.sql: cd db && bun migrate.ts --url <the owner's connection string> applies it where the ledger does not record it."));
     } else {
       const queued = await sql`SELECT count(*)::int AS n, extract(epoch FROM now() - min(queued_at))::bigint AS oldest_s FROM ob1_window_queue`
         .then((r) => (r as { n: number; oldest_s: number | null }[])[0], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));

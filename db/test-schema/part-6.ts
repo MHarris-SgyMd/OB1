@@ -8068,6 +8068,32 @@ console.log("\n[169] Migration 187: a stated valid window (SMD-2011 PR 3) — st
     const s10 = await edit(b3.id, { valid_from: "2026-01-15" });
     assert(s10.window?.end_moved === false && Z(s10.window?.until) === T("2026-02-01"), `…and a start moved back gives the superseder's start again (${J(s10.window)})`);
 
+    // Review pass 1: the same, said before the pass has closed the window; both ends stated afresh are no move.
+    const b4 = await cap("[169] the retro is on Monday", { valid_from: "2026-01-01" });
+    const n4 = await cap("[169] the retro is on Tuesday", { valid_from: "2026-02-01" }, { supersedes: b4.id });
+    const s11 = await edit(b4.id, { valid_from: "2026-03-15" });
+    assert(s11.window?.end_moved === true && Z(s11.window.until) === T("2026-03-15") && s11.window.closed_by === n4.id, `a start stated past a superseder the pass has not taken yet says it moved the end (${J(s11.window)})`);
+    const b5 = await cap("[169] the audit ran in January", { valid_from: "2026-01-01", valid_until: "2026-02-01" });
+    const s12 = await edit(b5.id, { valid_from: "2026-05-01", valid_until: "2026-05-01" });
+    assert(s12.window?.end_moved === false && Z(s12.window.until) === T("2026-05-01"), `both ends stated afresh at one instant are the writer's, not a move (${J(s12.window)})`);
+
+    // …and until the pass runs, a superseder is not named as what closed a window standing at its stated end.
+    const b6 = await cap("[169] the gate code is 1234", { valid_from: "2026-01-01", valid_until: "2099-09-01" });
+    const n6 = await cap("[169] the gate code is 5678", { valid_from: "2026-02-01" }, { supersedes: b6.id });
+    const lag6 = await read(b6.id), lagV6 = (await validity(b6.id)).window;
+    await pass();
+    assert(J(lag6) === J({ from: T("2026-01-01"), until: T("2099-09-01"), closed_by: null }) && lagV6.closed_by === null && lagV6.until_stated === true && J(await read(b6.id)) === J({ from: T("2026-01-01"), until: T("2026-02-01"), closed_by: n6.id }),
+      `a window at its stated end names no superseder until the pass closes it there (${J(lag6)} → ${J(await read(b6.id))})`);
+
+    // …and an end written to the column by hand stays through an edit that does not name it.
+    const b7 = await cap("[169] a hand-written end");
+    await db.query(`UPDATE thoughts SET valid_until = '2027-01-01Z' WHERE id = $1::uuid`, [b7.id]);
+    const s13 = await edit(b7.id, { valid_from: "2026-05-01" });
+    const s14 = await edit(b7.id, { valid_from: "2027-02-01" });
+    assert(Z(s13.window?.until) === T("2027-01-01") && s13.window?.end_moved === false && (await validity(b7.id)).window.until_stated === false && Z(s14.window?.until) === T("2027-02-01") && s14.window?.end_moved === true, `a start alone leaves an end written by hand, and moves it when past it (${J(s13.window)} ${J(s14.window)})`);
+    const s15 = await edit(b7.id, { valid_until: null });
+    assert(s15.window?.until === null, "…and a null end clears it");
+
     // An end stated before a standing start is refused; both ends out of order in one write raise.
     const nB3 = await events(b3.id), before = await row(b3.id);
     const bad = await edit(b3.id, { valid_until: "2025-12-31" }, null, "[169] text that must not land");
@@ -8082,6 +8108,12 @@ console.log("\n[169] Migration 187: a stated valid window (SMD-2011 PR 3) — st
     assert(J(await read(past.id)) === J({ from: null, until: T("2020-01-01"), closed_by: null }) && vPast.window.from === null && vPast.window.from_stated === false && vPast.state === "unchallenged",
       `an end before the capture with no start: from is unknown, and a passed end moves no validity state (${J(await read(past.id))}, ${vPast.state})`);
 
+    // Review pass 1: its capture's time holds no superseder back either: the earlier of the two ends is still what closes it.
+    const past2 = await cap("[169] the older vendor was Initech", { valid_until: "2021-05-01" });
+    const past2By = await cap("[169] the next vendor was Hooli", { valid_from: "2021-02-01" }, { supersedes: past2.id });
+    await pass();
+    assert(J(await read(past2.id)) === J({ from: null, until: T("2021-02-01"), closed_by: past2By.id }), `a superseder before the stated end closes it, though both are before the capture (${J(await read(past2.id))})`);
+
     // The two reads give one answer over every thought here, and a superseder with no date closes nothing.
     const und = await cap("[169] the badge colour is green", { valid_until: "2098-01-01" });
     const undBy = await cap("[169] the badge colour is blue", undefined, { supersedes: und.id });
@@ -8093,7 +8125,7 @@ console.log("\n[169] Migration 187: a stated valid window (SMD-2011 PR 3) — st
     for (const id of ids) {
       const w = (await validity(id)).window, r = await read(id), f = (await row(id)).f;
       if (Z(w.from) !== r.from || Z(w.until) !== r.until || w.closed_by !== r.closed_by || w.from_stated !== (f !== null)
-        || w.until_stated !== (r.until !== null && r.closed_by === null)) differ.push(`${id}: ${J(w)} / ${J(r)}`);
+        || w.until_stated !== ((await row(id)).s !== null && r.closed_by === null)) differ.push(`${id}: ${J(w)} / ${J(r)}`);
     }
     assert(ids.length > 12 && differ.length === 0, `thought_validity's window is ob1_windows_of's over the section's ${ids.length} thoughts, and says which starts and ends were stated (${differ.join("; ") || "all agree"})`);
 

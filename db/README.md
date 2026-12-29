@@ -395,7 +395,7 @@ guards against the accident (`plugins/README.md`).
 wiki's [Test-counts](https://github.com/MHarris-SgyMd/OB1/wiki/Test-counts)
 page has N as main's last run counted it (SMD-3614).
 Against a real database, `bun migrate.ts` reports one hundred and eighty-seven (187) migrations applied, and
-`\d thoughts` shows twelve columns and thirteen indexes — twelve of our own plus
+`\d thoughts` shows thirteen columns and thirteen indexes — twelve of our own plus
 the primary key, which `\d` also lists. Twelve with `OB1_TRGM_INDEX=off`. `\d
 thought_chunks` shows five columns since 013 added `context`.
 

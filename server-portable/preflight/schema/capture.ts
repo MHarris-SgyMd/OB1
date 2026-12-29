@@ -170,7 +170,7 @@ export const THEN_179 = " Then apply db/migrations/179_valid_window.sql — it l
 
 /**
  * 187 (SMD-2011 PR 3) is the last definer of nine functions the files a remedy names also hold: the write functions
- * (046, 055, 060, 061, 073, 080, 148), the audit trigger and the projector (060, 179), and the window's reads (149, 154,
+ * (021, 025, 046, 060, 061, 073, 080, 148), the audit trigger and the projector (060, 179), and the window's reads (149, 154,
  * 165, 183). Any of them applied by hand alone puts back a body that drops a stated window: a capture or an edit that
  * says when a fact ended lands with none, and is answered none. So a remedy that names one names 187 after everything
  * else, where 187 stands (ob1_window_close) and the ledger, if read, records it. The sentences before it name the last
@@ -178,7 +178,7 @@ export const THEN_179 = " Then apply db/migrations/179_valid_window.sql — it l
  */
 export const THEN_187 = " Then apply db/migrations/187_stated_window.sql, last — it defines upsert_thought, update_thought, the audit trigger, the projector, the window's reads and thought_validity over every file named before it, so one of those applied alone puts back a body that drops the valid window a write states";
 /** The migrations whose remedy applies a file that holds one of 187's functions: 042's names 060, and 067's 165. */
-const HOLDS_187S = new Set(["042", "046", "055", "060", "061", "067", "073", "080", "148", "149", "154", "165", "179", "183"]);
+const HOLDS_187S = new Set(["021", "025", "042", "046", "055", "060", "061", "067", "073", "080", "148", "149", "154", "165", "179", "183"]);
 
 export async function check(ctx: Context, s: Base) {
   const { add } = ctx;

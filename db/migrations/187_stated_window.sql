@@ -32,6 +32,8 @@
 -- WHO WRITES WHAT
 --   update_thought: p_event's valid_from and valid_until. An absent key leaves
 --   the row's, a JSON null clears it, a value states it (032's three states).
+--   An end written to valid_until by hand, with no stated end and no pointer,
+--   stays through an edit that does not name the end (179 left it so).
 --   An end stated before the start the row already states is refused,
 --   WINDOW_ORDER, nothing written: only a start moves an end.
 --   upsert_thought (the 2- and 3-argument forms; the 4-argument one delegates):
@@ -43,8 +45,10 @@
 --
 -- WHAT THE READS SAY
 --   ob1_windows_of and thought_validity (183's, carried whole):
---   * closed_by is null where the stated end came first, or where every thought
---     naming this one is undated, which closes nothing (179's min).
+--   * closed_by is null where the stated end came first, where every thought
+--     naming this one is undated, which closes nothing (179's min), or where the
+--     stated end still stands past an earlier superseder's start: the pass has
+--     not run since the pointer was set.
 --   * from is null where no start is stated and the window ended before the
 --     capture: the thought held before the brain learned it, and created_at,
 --     Work 6's default, would be a start after the end. An undated start reads
@@ -121,15 +125,17 @@ AS $$
   -- never before the thought's own start, stated or captured (179's clamp).
   -- LEAST passes over a NULL: with neither, the window is open. A stated end is
   -- held to a stated start alone: one before the capture is a fact that ended
-  -- before the brain learned it.
+  -- before the brain learned it, whose start is unknown, so the capture's time
+  -- holds no superseder back either (review pass 1: a superseder in February
+  -- lost to an end stated in May, on a thought captured in December).
   SELECT LEAST(
            CASE WHEN p_stated IS NOT NULL THEN GREATEST(p_stated, p_from) END,
-           CASE WHEN m.close IS NOT NULL THEN GREATEST(m.close, COALESCE(p_from, p_created)) END)
+           CASE WHEN m.close IS NOT NULL THEN GREATEST(m.close, COALESCE(p_from, CASE WHEN p_stated < p_created THEN NULL ELSE p_created END)) END)
     FROM (SELECT min(COALESCE(s.valid_from, s.created_at)) AS close FROM thoughts s WHERE s.supersedes = p_id) m
 $$;
 
 COMMENT ON FUNCTION ob1_window_close(uuid, timestamptz, timestamptz, timestamptz) IS
-  'Where the valid window of thought p_id closes, given its stated start, its created_at and its stated end (SMD-2011): the earlier of the stated end (never before the stated start) and the earliest start (valid_from, else created_at) among the thoughts whose supersedes names it (never before the thought''s own start); NULL (open) with neither. ob1_window_close_of reads it for a row as it stands, update_thought for the row a stated window would leave. STABLE. Migration 187 / SMD-2011.';
+  'Where the valid window of thought p_id closes, given its stated start, its created_at and its stated end (SMD-2011): the earlier of the stated end (never before the stated start) and the earliest start (valid_from, else created_at) among the thoughts whose supersedes names it (never before the thought''s own start, its created_at where none is stated and the stated end is not before it); NULL (open) with neither. ob1_window_close_of reads it for a row as it stands, update_thought for the row a stated window would leave. STABLE. Migration 187 / SMD-2011.';
 
 CREATE OR REPLACE FUNCTION ob1_window_close_of(p_id uuid)
 RETURNS timestamptz
@@ -884,14 +890,15 @@ BEGIN
 
   RETURN jsonb_build_object('id', v_id, 'fingerprint', v_fingerprint)
          -- 187 (SMD-2011): whether the window the event stated is the row's. A
-         -- re-capture's is not, as its provenance is not (035).
+         -- re-capture's is not, as its provenance is not (035). And the ends as
+         -- the database read them: a region's clock is an instant only here.
          || CASE WHEN COALESCE(v_event ?| ARRAY['valid_from', 'valid_until'], false)
-                 THEN jsonb_build_object('window', jsonb_build_object('written', NOT v_existed)) ELSE '{}'::jsonb END;
+                 THEN jsonb_build_object('window', jsonb_build_object('written', NOT v_existed, 'from', v_event->'valid_from', 'until', v_event->'valid_until')) ELSE '{}'::jsonb END;
 END;
 $$ LANGUAGE plpgsql;
 
 COMMENT ON FUNCTION upsert_thought(text, jsonb) IS
-  'Capture without a vector: content + metadata, merged into the row holding the same normalised text. Reads p_payload.actor (008, here since 033) for the audit row. Takes the fingerprint advisory lock before the row read (033), the one update_thought takes, so a capture and an edit of one text are serialised (READ COMMITTED), and since 060 locks the row it lands on FOR NO KEY UPDATE as the 3-argument form does. Refuses a non-object payload (005). Reads no provenance from the envelope. Reads p_payload.event (046) — {stance, cites, valid_from, valid_until, trust, actor_kind} — validated by validate_write_event and carried by the append. Since 060 the event is appended first (ob1_append_thought_event) and the row projected from it (ob1_project_thought_event); a re-capture that changes nothing writes nothing and moves no updated_at. Called by PostgREST clients by name and the two-step capture fallback; the servers capture through the 3- and 4-argument forms. Since 073 a payload''s metadata.trust is a declaration folded into the event (ob1_declared_trust) and a new text''s metadata carries the trust the append records (ob1_actor_stamp(jsonb, text)); a re-capture keeps the row''s. Since 080 p_payload.recapture = ''keep'' leaves an existing row as it is — no merge, no event, no updated_at; absent or ''merge'' is the merge above, any other value is refused (SMD-2539). Since 187 (SMD-2011) a fresh text''s row takes the window its event states (valid_from; stated_until and valid_until at the stated end), a re-capture''s row keeps its own (update_thought states one there), and an event stating one is answered window: {written}. Migration 003 / 005 / 033 / 035 / 046 / 060 (SMD-2116) / 073 (SMD-1724) / 080 (SMD-2539) / 187 (SMD-2011).';
+  'Capture without a vector: content + metadata, merged into the row holding the same normalised text. Reads p_payload.actor (008, here since 033) for the audit row. Takes the fingerprint advisory lock before the row read (033), the one update_thought takes, so a capture and an edit of one text are serialised (READ COMMITTED), and since 060 locks the row it lands on FOR NO KEY UPDATE as the 3-argument form does. Refuses a non-object payload (005). Reads no provenance from the envelope. Reads p_payload.event (046) — {stance, cites, valid_from, valid_until, trust, actor_kind} — validated by validate_write_event and carried by the append. Since 060 the event is appended first (ob1_append_thought_event) and the row projected from it (ob1_project_thought_event); a re-capture that changes nothing writes nothing and moves no updated_at. Called by PostgREST clients by name and the two-step capture fallback; the servers capture through the 3- and 4-argument forms. Since 073 a payload''s metadata.trust is a declaration folded into the event (ob1_declared_trust) and a new text''s metadata carries the trust the append records (ob1_actor_stamp(jsonb, text)); a re-capture keeps the row''s. Since 080 p_payload.recapture = ''keep'' leaves an existing row as it is — no merge, no event, no updated_at; absent or ''merge'' is the merge above, any other value is refused (SMD-2539). Since 187 (SMD-2011) a fresh text''s row takes the window its event states (valid_from; stated_until and valid_until at the stated end), a re-capture''s row keeps its own (update_thought states one there), and an event stating one is answered window: {written, from, until}, the ends as read. Migration 003 / 005 / 033 / 035 / 046 / 060 (SMD-2116) / 073 (SMD-1724) / 080 (SMD-2539) / 187 (SMD-2011).';
 
 CREATE OR REPLACE FUNCTION upsert_thought(
   p_content   text,
@@ -1178,14 +1185,15 @@ BEGIN
   -- under 'keep' the same keys, the row left as it was.
   RETURN jsonb_build_object('id', v_id, 'fingerprint', v_fingerprint, 'existed', v_existed, 'supersedes', v_supersedes_now)
          -- 187 (SMD-2011): whether the window the event stated is the row's. A
-         -- re-capture's is not, as its provenance is not (035).
+         -- re-capture's is not, as its provenance is not (035). And the ends as
+         -- the database read them: a region's clock is an instant only here.
          || CASE WHEN COALESCE(v_event ?| ARRAY['valid_from', 'valid_until'], false)
-                 THEN jsonb_build_object('window', jsonb_build_object('written', NOT v_existed)) ELSE '{}'::jsonb END;
+                 THEN jsonb_build_object('window', jsonb_build_object('written', NOT v_existed, 'from', v_event->'valid_from', 'until', v_event->'valid_until')) ELSE '{}'::jsonb END;
 END;
 $$;
 
 COMMENT ON FUNCTION upsert_thought(text, jsonb, vector) IS
-  'Atomic capture: content + metadata + embedding in one call. Reads p_payload.actor (008), p_payload.embedding_model (021), p_payload.derived_from / p_payload.supersedes (025), p_payload.event (046: {stance, cites, valid_from, valid_until, trust, actor_kind}, validated by validate_write_event and carried by the append) and p_payload.lineage (061: {metadata: recipe} — the tags'' derivation, recorded in `derivations` with the write; absent, no row) from the envelope. derived_from is validated by validate_derived_from — an array of existing thought UUIDs, or the write is refused (SMD-1253); supersedes'' existence is the self-FK''s, checked where the column is written — a first capture (035). Takes the fingerprint advisory lock before the row read (033), the one update_thought takes, so a capture and an edit of one text are serialised (READ COMMITTED); no supersession lock (035). Since 060 the event is appended first (ob1_append_thought_event) and the row projected from it (ob1_project_thought_event) with the caller''s vector: a fresh text is a capture event; a re-capture is an update event only when the metadata merge, the vector''s presence or a declared event gives it one, a vector onto a row that has one is a refresh with no event and no updated_at, and a re-capture that changes nothing writes nothing. On a re-capture the label follows the vector, the chunk rows stay only while the label vouches for them (022) — and their lineage row with them (061) — and the envelope''s provenance is NOT written (035) — setting, changing or clearing it is update_thought''s p_provenance (032). Returns {id, fingerprint, existed, supersedes}. Since 073 a payload''s metadata.trust is a declaration folded into the event (ob1_declared_trust) and a new text''s metadata carries the trust the append records (ob1_actor_stamp(jsonb, text)); a re-capture keeps the row''s. Since 080 p_payload.recapture = ''keep'' (the server''s, for a key that cannot read; absent or ''merge'' is the merge above, any other value is refused) leaves an existing row as it is — no metadata merge, no event, no updated_at, no vector refresh, no window DELETE, no lineage row — save a vector onto a row without one, attached as an update event carrying its presence alone; a fresh text is captured as before (SMD-2539). Since 187 (SMD-2011) a fresh text''s row takes the window its event states (valid_from; stated_until and valid_until at the stated end), a re-capture''s row keeps its own (update_thought states one there), and an event stating one is answered window: {written}. Migration 004 / 021 / 022 / 025 / 033 / 035 / 046 / 060 / 061 (SMD-1731) / 073 (SMD-1724) / 080 (SMD-2539) / 187 (SMD-2011).';
+  'Atomic capture: content + metadata + embedding in one call. Reads p_payload.actor (008), p_payload.embedding_model (021), p_payload.derived_from / p_payload.supersedes (025), p_payload.event (046: {stance, cites, valid_from, valid_until, trust, actor_kind}, validated by validate_write_event and carried by the append) and p_payload.lineage (061: {metadata: recipe} — the tags'' derivation, recorded in `derivations` with the write; absent, no row) from the envelope. derived_from is validated by validate_derived_from — an array of existing thought UUIDs, or the write is refused (SMD-1253); supersedes'' existence is the self-FK''s, checked where the column is written — a first capture (035). Takes the fingerprint advisory lock before the row read (033), the one update_thought takes, so a capture and an edit of one text are serialised (READ COMMITTED); no supersession lock (035). Since 060 the event is appended first (ob1_append_thought_event) and the row projected from it (ob1_project_thought_event) with the caller''s vector: a fresh text is a capture event; a re-capture is an update event only when the metadata merge, the vector''s presence or a declared event gives it one, a vector onto a row that has one is a refresh with no event and no updated_at, and a re-capture that changes nothing writes nothing. On a re-capture the label follows the vector, the chunk rows stay only while the label vouches for them (022) — and their lineage row with them (061) — and the envelope''s provenance is NOT written (035) — setting, changing or clearing it is update_thought''s p_provenance (032). Returns {id, fingerprint, existed, supersedes}. Since 073 a payload''s metadata.trust is a declaration folded into the event (ob1_declared_trust) and a new text''s metadata carries the trust the append records (ob1_actor_stamp(jsonb, text)); a re-capture keeps the row''s. Since 080 p_payload.recapture = ''keep'' (the server''s, for a key that cannot read; absent or ''merge'' is the merge above, any other value is refused) leaves an existing row as it is — no metadata merge, no event, no updated_at, no vector refresh, no window DELETE, no lineage row — save a vector onto a row without one, attached as an update event carrying its presence alone; a fresh text is captured as before (SMD-2539). Since 187 (SMD-2011) a fresh text''s row takes the window its event states (valid_from; stated_until and valid_until at the stated end), a re-capture''s row keeps its own (update_thought states one there), and an event stating one is answered window: {written, from, until}, the ends as read. Migration 004 / 021 / 022 / 025 / 033 / 035 / 046 / 060 / 061 (SMD-1731) / 073 (SMD-1724) / 080 (SMD-2539) / 187 (SMD-2011).';
 
 -- ---------------------------------------------------------------------------
 -- 8. update_thought (148's, carried whole): a stated window, and its answer.
@@ -1246,6 +1254,7 @@ DECLARE
   v_new_from       timestamptz;
   v_new_stated     timestamptz;
   v_new_until      timestamptz;
+  v_end            timestamptz;  -- where it would end but for the start
   -- 060: the after-image, as 046's UPDATE would have left the row.
   v_new_content    text;
   v_new_fp         text;
@@ -1420,6 +1429,18 @@ BEGIN
       RETURN jsonb_build_object('ok', false, 'error', 'WINDOW_ORDER', 'valid_from', v_new_from, 'valid_until', v_new_stated);
     END IF;
     v_new_until := ob1_window_close(p_id, v_new_from, v_existing.created_at, v_new_stated);
+    -- Where the window would end but for its start, by the pointers standing
+    -- and not by valid_until, which lags them: a start stated past it is what
+    -- moved the end (review pass 1).
+    v_end := ob1_window_close(p_id, NULL, NULL, v_new_stated);
+    -- Nothing closes it by the rule and it stands closed: an end written to the
+    -- column by hand, or a pointer cleared since the last pass. An edit that
+    -- does not name the end leaves it, held to the start; the pass reopens the
+    -- second, which is queued (review pass 1: a start alone erased the first).
+    IF v_new_until IS NULL AND NOT v_set_until AND v_existing.valid_until IS NOT NULL THEN
+      v_end       := v_existing.valid_until;
+      v_new_until := GREATEST(v_existing.valid_until, v_new_from);
+    END IF;
   END IF;
 
   IF p_content IS NOT NULL THEN
@@ -1643,7 +1664,7 @@ BEGIN
          || CASE WHEN v_set_from OR v_set_until THEN jsonb_build_object('window',
                    (SELECT jsonb_build_object('from', w.valid_from, 'from_stated', v_new_from IS NOT NULL, 'until', w.valid_until,
                                               'stated_until', v_new_stated, 'closed_by', w.closed_by,
-                                              'end_moved', COALESCE(v_set_from AND v_new_from > v_existing.valid_until AND v_new_until = v_new_from, false))
+                                              'end_moved', COALESCE(v_set_from AND v_new_from > v_end, false))
                       FROM ob1_windows_of(ARRAY[p_id]) w)) ELSE '{}'::jsonb END;
 END;
 $$;
@@ -1676,7 +1697,12 @@ AS $$
                        -- and, both held to one start, the earlier as stated.
                        AND NOT (t.stated_until IS NOT NULL
                                 AND (GREATEST(t.stated_until, t.valid_from), t.stated_until)
-                                    < (GREATEST(COALESCE(s.valid_from, s.created_at), COALESCE(t.valid_from, t.created_at)), COALESCE(s.valid_from, s.created_at)))
+                                    < (GREATEST(COALESCE(s.valid_from, s.created_at), COALESCE(t.valid_from, CASE WHEN t.stated_until < t.created_at THEN NULL ELSE t.created_at END)), COALESCE(s.valid_from, s.created_at)))
+                       -- Nor yet where the end standing is the stated one and
+                       -- this thought began before it: the pass has not run
+                       -- since the pointer was set (review pass 1).
+                       AND NOT (t.stated_until IS NOT NULL AND t.valid_until = GREATEST(t.stated_until, t.valid_from)
+                                AND GREATEST(COALESCE(s.valid_from, s.created_at), COALESCE(t.valid_from, CASE WHEN t.stated_until < t.created_at THEN NULL ELSE t.created_at END)) < t.valid_until)
                      ORDER BY COALESCE(s.valid_from, s.created_at), s.id
                      LIMIT 1) END
     FROM thoughts t
@@ -2169,7 +2195,9 @@ BEGIN
          WHERE t.valid_until IS NOT NULL AND s.supersedes = t.id AND COALESCE(s.valid_from, s.created_at) IS NOT NULL
            AND NOT (t.stated_until IS NOT NULL
                     AND (GREATEST(t.stated_until, t.valid_from), t.stated_until)
-                        < (GREATEST(COALESCE(s.valid_from, s.created_at), COALESCE(t.valid_from, t.created_at)), COALESCE(s.valid_from, s.created_at)))
+                        < (GREATEST(COALESCE(s.valid_from, s.created_at), COALESCE(t.valid_from, CASE WHEN t.stated_until < t.created_at THEN NULL ELSE t.created_at END)), COALESCE(s.valid_from, s.created_at)))
+           AND NOT (t.stated_until IS NOT NULL AND t.valid_until = GREATEST(t.stated_until, t.valid_from)
+                    AND GREATEST(COALESCE(s.valid_from, s.created_at), COALESCE(t.valid_from, CASE WHEN t.stated_until < t.created_at THEN NULL ELSE t.created_at END)) < t.valid_until)
          ORDER BY COALESCE(s.valid_from, s.created_at), s.id LIMIT 1) c ON true
      WHERE t.id = v_id;
 

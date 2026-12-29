@@ -962,8 +962,8 @@ export async function capture(ctx: Ctx, principal: Principal, { content, derived
       support: support === undefined && !reader ? null : supportWrite?.support ?? null,
       ...(grounded.value?.report ? { grounding: grounded.value.report } : {}),
       // Whether the window stated is the row's: a reader's alone, as `existed` is (SMD-1298).
-      ...(statesWindow(stated.event) ? { window: !reader ? { written: null, why: "not_told" as const }
-        : captured.windowWritten === undefined ? { written: null, why: "before_187" as const } : { written: captured.windowWritten } } : {}),
+      ...(statesWindow(stated.event) ? { window: captured.window === undefined ? { written: null, why: reader ? "before_187" as const : "not_told" as const }
+        : reader ? captured.window : { written: null, why: "not_told" as const, from: captured.window.from, until: captured.window.until } } : {}),
     });
   } catch (err: unknown) {
     const msg = (err as Error)?.message ?? "";

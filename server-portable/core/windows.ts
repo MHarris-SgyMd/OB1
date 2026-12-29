@@ -156,7 +156,10 @@ export function windowRaised(e: unknown, w: StatedWindow): Refusal | null {
  * What a capture says of the window it stated: written on a new thought; not on one that held the text already, whose
  * window is its own (035's rule for provenance); `written` null where it cannot be said: to a key that cannot read,
  * as the answer would say whether the text was in the brain, or by a brain before migration 187, whose row has none.
+ * `from` and `until`, but from a brain before 187, are the ends as read, the same whatever the brain held.
  */
-export type CapturedWindow = { written: boolean } | { written: null; why: "not_told" | "before_187" };
+export type CapturedWindow = ({ written: boolean } | { written: null; why: "not_told" | "before_187" }) & Partial<StatedEnds>;
+/** The ends as the database read them (a region's clock is an instant only there), null for one not stated. */
+export type StatedEnds = { from: string | null; until: string | null };
 /** What an edit says of the window it stated: as it left it, or null from a brain before 187, whose row has none. */
 export type EditedWindow = ThoughtWindow & { statedUntil: string | null; endMoved: boolean };

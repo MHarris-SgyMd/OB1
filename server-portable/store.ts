@@ -11,7 +11,7 @@
  */
 
 import type { PartPage, PartsQuery, PartStatus } from "./part-listing.ts";
-import type { EditedWindow } from "./core/windows.ts";
+import type { EditedWindow, StatedEnds } from "./core/windows.ts";
 import type { PartReviewResult } from "./part-review.ts";
 import type { PartsRead } from "./parts-on.ts";
 import type { Reviewer, ReviewResult } from "./proposal-review.ts";
@@ -778,7 +778,7 @@ export type CaptureResult = {
    */
   existed?: boolean;
   /** 187 (SMD-2011): whether the window the capture stated is the row's. Absent when it stated none, and from a database before 187. */
-  windowWritten?: boolean;
+  window?: { written: boolean } & StatedEnds;
   /**
    * Beside `existed` (migration 035): the row's `supersedes` pointer after the
    * write — the fresh row's, or the one the existing row keeps — so a caller
@@ -1593,9 +1593,19 @@ export type UpdateResult = MutationResult & {
 };
 
 /**
+ * A window's bound rounded up to the next whole millisecond, as windowsAmong reads one in SQL (SMD-2011 PR 2b): the
+ * edit's reply and the page then give one time, and a `valid_at` copied from either is judged alike (review pass 1).
+ */
+export function msUp(v: unknown): string | null {
+  const iso = isoTimestampOrNull(v), at = iso === null ? NaN : Date.parse(iso);
+  return typeof v === "string" && !Number.isNaN(at) && /\.\d{3}\d*[1-9]/.test(v) ? new Date(at + 1).toISOString() : iso;
+}
+
+/**
  * update_thought's `window` (187) as the store gives it: absent where the edit named no end or the body is older; a
  * shape this server cannot read is a fault, as the edit's own window would be reported wrong. The write has just taken
- * the pointers standing, so a closed window no thought closed is the stated end's.
+ * the pointers standing, so where an end is stated and no thought is named, the
+ * stated end is what closed it.
  */
 function editedWindowOf(v: unknown): EditedWindow | undefined {
   if (v === undefined || v === null) return undefined;
@@ -1604,9 +1614,9 @@ function editedWindowOf(v: unknown): EditedWindow | undefined {
     throw new Error(`update_thought answered a valid window this server cannot read: ${JSON.stringify(v).slice(0, 160)}`);
   }
   return {
-    from: isoTimestampOrNull(v.from), until: isoTimestampOrNull(v.until), closedBy: v.closed_by as string | null,
-    fromStated: v.from_stated, untilStated: v.until !== null && v.closed_by === null,
-    statedUntil: isoTimestampOrNull(v.stated_until), endMoved: v.end_moved,
+    from: msUp(v.from), until: msUp(v.until), closedBy: v.closed_by as string | null,
+    fromStated: v.from_stated, untilStated: v.stated_until !== null && v.closed_by === null,
+    statedUntil: msUp(v.stated_until), endMoved: v.end_moved,
   };
 }
 

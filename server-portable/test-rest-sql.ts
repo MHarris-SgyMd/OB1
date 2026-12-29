@@ -9515,13 +9515,19 @@ console.log("\n[51] A stated valid window through both doors (SMD-2011 PR 3, mig
     // A capture states both ends: the row's with the write, the reply says so, and the page labels which were stated.
     const a = await cap("[51] stated window: Globex was the courier for the spring", { valid_from: "2026-03-01", valid_until: "2026-06-01T02:00:00+02:00" });
     const aRow = await row(String(a.body.id)), aHit = (await list()).find((h) => h.id === a.body.id)?.window;
-    assert(a.status < 300 && JSON.stringify(a.body.window) === '{"written":true}' && iso(aRow.valid_from) === T("2026-03-01") && iso(aRow.valid_until) === T("2026-06-01") && iso(aRow.stated_until) === T("2026-06-01")
+    assert(a.status < 300 && JSON.stringify(a.body.window) === JSON.stringify({ written: true, from: T("2026-03-01"), until: T("2026-06-01") }) && iso(aRow.valid_from) === T("2026-03-01") && iso(aRow.valid_until) === T("2026-06-01") && iso(aRow.stated_until) === T("2026-06-01")
         && aHit?.fromStated === true && aHit.untilStated === true && aHit.closedBy === null && aHit.until === T("2026-06-01"),
       `a capture's stated ends are the row's with the write, and the page says both were stated (${a.status} ${JSON.stringify(a.body.window)} ${JSON.stringify(aHit)})`);
     // A local time and its region: Postgres reads the clock there, summer time and all.
     const london = await cap("[51] stated window: the London desk opened", { valid_from: "2026-07-01T10:00 Europe/London" }), winter = await cap("[51] stated window: the London desk moved", { valid_from: "2026-01-15 10:00 Europe/London" });
     assert(iso((await row(String(london.body.id))).valid_from) === "2026-07-01T09:00:00.000Z" && iso((await row(String(winter.body.id))).valid_from) === "2026-01-15T10:00:00.000Z",
       "a local time with its region is read in that region, an hour ahead in July and not in January");
+    // Review pass 1: the hour a clock change skips, and the one it repeats, are read, and the reply says as what.
+    const gap = await cap("[51] stated window: the skipped hour", { valid_from: "2026-03-08T02:30 America/New_York" }), twice = await cap("[51] stated window: the repeated hour", { valid_from: "2026-11-01T01:30 America/New_York" });
+    assert(win(gap)?.from === "2026-03-08T07:30:00.000Z" && win(twice)?.from === "2026-11-01T06:30:00.000Z" && iso((await row(String(gap.body.id))).valid_from) === win(gap)?.from, `a region's skipped or repeated hour is read, the reply giving the instant (${JSON.stringify([win(gap), win(twice)])})`);
+    // …and two ends finer than a millisecond are compared at one precision, whichever form each takes.
+    const fine = await cap("[51] stated window: finer than a millisecond", { valid_from: "2026-05-01T10:00:00.000500 Europe/London", valid_until: "2026-05-01T09:00:00.000900Z" });
+    assert(fine.status < 300 && win(fine)?.from === "2026-05-01T09:00:00.000Z" && win(fine)?.until === "2026-05-01T09:00:00.000Z", `both ends are kept to the millisecond (${fine.status} ${JSON.stringify(win(fine))})`);
     const none = await cap("[51] stated window: nothing stated", {});
     assert(none.body.window === undefined && (await row(String(none.body.id))).valid_from === null, "a capture that states none has none, and its reply no window");
 
@@ -9529,7 +9535,7 @@ console.log("\n[51] A stated valid window through both doors (SMD-2011 PR 3, mig
     const again = await cap("[51] stated window: Globex was the courier for the spring", { valid_until: "2026-09-01" });
     const blind = await cap("[51] stated window: Globex was the courier for the spring", { valid_until: "2026-10-01" }, KEYS.hook);
     const blindNew = await cap("[51] stated window: a capture-only key's own", { valid_until: "2026-10-01" }, KEYS.hook);
-    assert(again.body.existed === true && JSON.stringify(again.body.window) === '{"written":false}' && iso((await row(String(a.body.id))).valid_until) === T("2026-06-01")
+    assert(again.body.existed === true && JSON.stringify(again.body.window) === JSON.stringify({ written: false, from: null, until: T("2026-09-01") }) && iso((await row(String(a.body.id))).valid_until) === T("2026-06-01")
         && JSON.stringify(blind.body.window) === JSON.stringify(blindNew.body.window) && win(blind) !== undefined && (blind.body.window as { written: unknown }).written === null && blind.body.existed === undefined
         && iso((await row(String(blindNew.body.id))).valid_until) === T("2026-10-01"),
       `text already held keeps its window, said to a reader; a capture-only key's reply is the same whether the text was held or new, and its new thought has the end it stated (${JSON.stringify(again.body.window)} ${JSON.stringify(blind.body.window)} ${JSON.stringify(blindNew.body.window)})`);
@@ -9587,8 +9593,8 @@ console.log("\n[51] A stated valid window through both doors (SMD-2011 PR 3, mig
     const mCap = await mcp("capture_thought", { content: "[51] stated window: over MCP", metadata: { c51: true }, valid_from: "2026-01-01", valid_until: "2026-02-01" }, KEYS.writer);
     const mId = String(mCap.sc.id); made.push(mId);
     const mEdit = await mcp("update_thought", { id: mId, valid_from: "2026-03-01" }, KEYS.writer), mBad = await mcp("update_thought", { id: mId, valid_until: "2026-01-01" }, KEYS.writer), mList = await mcp("list_thoughts", { has_metadata: "c51", limit: 50 }, KEYS.reader);
-    assert(/Valid window recorded as stated\./.test(mCap.text) && /valid from 2026-03-01T00:00:00\.000Z until 2026-03-01T00:00:00\.000Z \(the end stated; the start stated is after the window's end, so the end moved to it; the stated end, 2026-02-01T00:00:00\.000Z, is kept\)/.test(mEdit.text)
-        && mBad.isError === true && /REFUSED_WINDOW_ORDER\): `valid_until` 2026-01-01T00:00:00\.000Z is before the start the thought states, 2026-03-01/.test(mBad.text) && /⚠ Expired 2020-01-01T00:00:00\.000Z — the end its writer stated/.test(mList.text)
+    assert(/Valid window recorded as stated \(from 2026-01-01T00:00:00\.000Z until 2026-02-01T00:00:00\.000Z\)\./.test(mCap.text) && /valid from 2026-03-01T00:00:00\.000Z until 2026-03-01T00:00:00\.000Z \(the end stated; the start stated is after the window's end, so the end moved to it; the stated end, 2026-02-01T00:00:00\.000Z, is kept\)/.test(mEdit.text)
+        && mBad.isError === true && mBad.sc.validFrom === T("2026-03-01") && mBad.sc.validUntil === T("2026-01-01") && /REFUSED_WINDOW_ORDER\): `valid_until` 2026-01-01T00:00:00\.000Z is before the start the thought states, 2026-03-01/.test(mBad.text) && /⚠ Expired 2020-01-01T00:00:00\.000Z — the end its writer stated/.test(mList.text)
         && (mEdit.sc.window as Win | undefined)?.statedUntil === T("2026-02-01"),
       `MCP: the capture's line, the edit's clause, the refusal and the label say it in words (${mCap.text.split("\n").at(-1)} | ${mEdit.text.split("\n")[0]} | ${mBad.text})`);
   } finally {
