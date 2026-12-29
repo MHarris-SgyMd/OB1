@@ -401,7 +401,9 @@ export async function check(ctx: Context, s: Base) {
     const last187 = HOLDS_187S.has(migration) && laterFiles.has187 && byHand("187") ? [THEN_187] : [];
     // 188 after that, where it stands, after any remedy naming a file that holds a body 188 last defines (HOLDS_188), 187
     // among them (SMD-3895).
-    const last188 = laterFiles.has188 && byHand("188") ? [THEN_188] : [];
+    // Only where 187 stands too, and the ledger, if read, records it (review pass 5): 188's guard refuses a hand apply
+    // without 187, so a remedy naming 188 and not 187 could not be followed.
+    const last188 = laterFiles.has188 && byHand("188") && laterFiles.has187 && byHand("187") ? [THEN_188] : [];
     const chain = (...then: string[]) => {
       const named = [...then, ...last187];
       const tail = last188.length > 0 && !named.includes(THEN_188) && [apply, ...named].some((t) => HOLDS_188.test(t)) ? [...named, THEN_188] : named;

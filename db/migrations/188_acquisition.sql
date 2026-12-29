@@ -43,7 +43,7 @@
 --   One column added, nullable, no default, no rewrite; seven functions
 --   replaced, each keeping its signature, so its grants. No row changes.
 --   Re-applied: the column and its CHECK kept, the same seven bodies.
---   test-schema [169].
+--   test-schema [170].
 --
 -- Prerequisites
 --   046 (thought_audit.stance), 055 (ob1_append_thought_event), what the

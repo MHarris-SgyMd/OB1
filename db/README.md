@@ -485,7 +485,7 @@ and it stamps `backfilled_at`. Preflight's `audit events` counts the keys and
 rows still waiting. `source` keeps its name and now carries one vocabulary, the
 row's own `metadata.source`. The event rides `p_payload.event` on both
 inserting `upsert_thought` forms and a tenth, defaulted `p_event` on
-`update_thought`. Over MCP `capture_thought` sends `trust` (SMD-1724), the content's trust as the write declares it, which since 073 is also the row's (`metadata.trust`, below); since 184 `capture_thought` and `update_thought` send `stance`, `cites` and `allow_ungrounded` too (SMD-1733), and since 188 `acquisition` (SMD-3895); nothing sends the window (SMD-1725) or `actor_kind` yet.
+`update_thought`. Over MCP `capture_thought` sends `trust` (SMD-1724), the content's trust as the write declares it, which since 073 is also the row's (`metadata.trust`, below); since 184 `capture_thought` and `update_thought` send `stance`, `cites` and `allow_ungrounded` too (SMD-1733), since 187 `valid_from` and `valid_until`, the window it states (SMD-2011), and since 188 `acquisition` (SMD-3895); nothing sends `actor_kind` yet.
 
 Migration 049 widens `ob1_agent_keys.scope`'s CHECK from `read, write` to
 `read, write, capture` (dropping every CHECK on the column first, whatever name a
