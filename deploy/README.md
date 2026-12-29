@@ -1262,8 +1262,8 @@ Before the commands:
 
 - **A backup, where a way back is wanted.** This page gives no way back from
   a migration that fails part of the way (step 3), and describes no restore.
-  `deploy/backup.sh run` takes a checked one ("Backups"), and the `postgres`
-  row of "What is reachable from where" has a dump's command;
+  `deploy/backup.sh run` takes a checked one ("Backups"). By hand, the
+  `postgres` row of "What is reachable from where" has a dump's command:
   write it outside the checkout, to a new name, under `umask 077`, with the
   stack's `-p` and env file, and check its exit status. A backup taken
   before the second command lacks what is written until the REST core stops;
@@ -6582,11 +6582,11 @@ on macOS, `security`.
   One waiting on a lock gives up within the minute.
 - **The dump.** It runs `pg_dump -Fc` into a new file of its own, mode 0600,
   in `~/.local/share/open-brain/backups/nightly/` (`--backups`), on a local
-  disk: the lock doesn't hold on a network mount. The file is
-  renamed into place only after two checks: `pg_restore --list` must list the
-  thoughts table's data, and `pg_restore` must read it to its end. A failed
-  or empty dump never replaces a good one.
-- **Free space.** A run refuses to start when the disk can't hold twice the
+  disk: the lock doesn't hold on a network mount. The file is renamed into
+  place only after two checks: `pg_restore --list` must list the thoughts
+  table's data, and `pg_restore` must read it to its end. A failed or empty
+  dump never replaces a good one.
+- **Free space.** A run takes no dump when the disk can't hold twice the
   last dump plus 2 GiB (`--reserve-mb`). On a first run it needs the
   database's size instead, which a dump and its copy together rarely pass.
   A dump never fills the disk the database is on.
@@ -6600,14 +6600,15 @@ on macOS, `security`.
 - **The copy off the machine.** The dump is encrypted with `age` to a public
   key, so this machine can't read the copy back. It is uploaded to
   `<PREFIX>/<project>/daily/` in the bucket with a CRC32 checksum, which a
-  bucket under Object Lock requires, and its stored size is checked.
+  bucket under Object Lock requires, and its stored size is checked. The
+  month's first copy also goes to `<PREFIX>/<project>/monthly/`.
   - **Not yet tried with a real provider.** Over https the CLI sends that
     checksum as a trailer. It has been tried only against a local S3 server,
     not against AWS, B2 or R2. If your provider refuses the upload, set
-    `UPLOAD_CHECKSUM=none`; a bucket under Object Lock on AWS then refuses it. The
-  month's first copy also goes to `<PREFIX>/<project>/monthly/`.
-- **A copy that failed** is uploaded by the next run, including a run at
-  login that takes no new dump.
+    `UPLOAD_CHECKSUM=none`; a bucket under Object Lock on AWS then refuses it.
+- **A copy that failed** is made good by the next run. One that takes a new
+  dump uploads that dump's copy; one with `--if-due` that takes none, as at
+  login, uploads the copy owed.
 - **Nothing remote is deleted by the job.** The bucket's own rules keep and
   expire the copies.
 
@@ -6773,9 +6774,10 @@ hand:
    afterwards.
 3. Read the dump to its end with the stack's own `pg_restore`, as the host may
    have none: `podman exec -i <the stack's postgres container> pg_restore -f /dev/null < brain.dump`.
-   It exits 0 for a whole dump. (`podman ps --filter label=com.docker.compose.service=postgres`
-   names the container; `--list` reads only the table of contents, so it
-   passes a dump that is cut short.)
+   It exits 0 for a whole dump.
+   (`podman ps --filter label=com.docker.compose.service=postgres` names the
+   container; `--list` reads only the table of contents, so it passes a dump
+   that is cut short.)
 
 `pg_restore` brings a dump into a database, best a scratch one: never restore
 over a live brain.

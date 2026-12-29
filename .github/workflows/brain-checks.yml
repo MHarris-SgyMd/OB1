@@ -620,12 +620,12 @@ jobs:
       - name: canary-upgrade.sh against a stub runtime, a stub git and git
         run: bun deploy/test-canary-upgrade.ts
       # SMD-5685: deploy/backup.sh, a brain's nightly backup, against a stub
-      # runtime, aws, age, security, osascript and df: a good run's dump,
-      # modes, counts, encrypted upload and monthly copy; each failure leaving
-      # the last good dump whole with the warning raised; retention over the
-      # job's own names alone; staleness, the lock, a signal mid-dump and the
-      # LaunchAgent. The upload key's secret is held to appear in no argument,
-      # no AWS_* variable, no output and no file left.
+      # runtime, aws, age, security, osascript, df and date: a good run's
+      # dump, modes, counts, encrypted upload and monthly copy; each failure
+      # leaving the last good dump whole with the warning raised; retention
+      # over the job's own names alone; staleness, the lock, a signal mid-dump
+      # and the LaunchAgent. The upload key's secret is held to appear in no
+      # argument, no AWS_* variable, no output and no file left.
       - name: backup.sh against a stub runtime, aws and age
         run: bun deploy/test-backup-sh.ts
       # SMD-5658 PR 1: deploy/operator-key.ts, which makes a stack's operator

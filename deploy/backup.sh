@@ -30,39 +30,42 @@
 #   --at HH:MM          plist: the local time of the nightly run (default 03:30)
 #
 # What `run` does, in order. Each step's failure stops the run there, leaves every earlier good dump in place,
-# records the reason in the status file, raises the warning (below) and exits 1.
+# records the reason in the status file (once the run holds the lock), raises the warning (below) and exits 1.
 #   1. Takes the project's lock: an flock on DIR/nightly/.<project>.lock, held for the run's life. The kernel lets it go
 #      when the run ends, however it ends, so no lock outlives its run and no two runs hold it. Where another run holds
 #      it, this one takes no backup but checks staleness all the same (step 7). Then it removes the files a killed run
 #      of this project left: its own dot-files in DIR/nightly, by their exact forms.
 #   2. Finds the project's one postgres container, running, and its database (POSTGRES_DB).
-#   3. Refuses to start where the disk holding DIR has less free than the room a dump needs plus --reserve-mb: twice the
+#   3. Refuses to dump where the disk holding DIR has less free than the room a dump needs plus --reserve-mb: twice the
 #      last good dump (it and its encrypted copy stand at once), or on a first run the database's size (a dump holds no
-#      index, so the dump and its copy together are rarely bigger). A dump never fills the disk the database lives on.
-#   4. Counts thoughts and audit events, dumps the database with `pg_dump -Fc` into a new file of this run's own
-#      (mode 0600, its directory 0700), and counts again. It checks the dump twice: `pg_restore --list` must read it
-#      and list the thoughts table's data, and `pg_restore` must read it to its end. Only then is it renamed into
-#      place. The two counts bracket what the dump holds: thought_audit only grows, so a restore holds between them.
+#      index, so the dump and its copy together are rarely bigger). The reserve is there so a dump does not fill the
+#      disk the database lives on.
+#   4. Counts thoughts and audit events, dumps the database with `pg_dump -Fc` into a new file of this run's own (mode
+#      0600, its directory 0700), and checks the dump twice: `pg_restore --list` must read it and list the thoughts
+#      table's data, and `pg_restore` must read it to its end. Then it counts again, and only then is the dump renamed
+#      into place. The two counts bracket what the dump holds: thought_audit only grows, so a restore holds between
+#      them.
 #   5. Prunes this job's own dumps: it keeps the newest of each of the 7 most recent days that have one, of the 4 most
 #      recent ISO weeks and of the 6 most recent months, and always the newest good dump. Only regular files named in
 #      exactly the form above, in DIR/nightly, are ever removed: upgrade dumps, the canary's dumps and env copies stay.
 #   6. Unless --local-only: encrypts the new dump to the settings' age recipient (the public key alone: this machine
 #      can't decrypt it), uploads it to <PREFIX>/<project>/daily/ in the bucket with a checksum (CRC32 unless the
-#      settings say otherwise; a bucket under Object Lock requires one), and checks the stored size. The month's first upload also goes to
-#      <PREFIX>/<project>/monthly/. The upload key is read from the Keychain or a 0600 file into a credentials file of
-#      this run's own, mode 0600 in a 0700 directory, removed at exit: it is never an argument, never in the
-#      environment and never printed. The aws CLI runs with an environment of this script's making alone (its PATH, a
-#      proxy where one is set, and its own settings), so no profile, config, role or endpoint of the caller's reaches
-#      it. Nothing remote is deleted: the bucket's rules keep the copies (deploy/README.md, "Backups").
+#      settings say otherwise; a bucket under Object Lock requires one), and checks the stored size. The month's first
+#      upload also goes to <PREFIX>/<project>/monthly/. The upload key is read from the Keychain or a 0600 file into a
+#      credentials file of this run's own, mode 0600 in a 0700 directory, removed at exit: it is never an argument,
+#      never in the environment and never printed. The aws CLI runs with an environment of this script's making alone
+#      (its PATH, a proxy where one is set, and its own settings), so no profile, config, role or endpoint of the
+#      caller's reaches it. Nothing remote is deleted: the bucket's rules keep the copies (deploy/README.md, "Backups").
 #   7. Checks staleness: where the newest good dump, or (unless --local-only) the newest off-machine copy, is older
 #      than --stale-hours, or none was ever made, it raises the warning and exits 1. A time in the status file that is
 #      no plain number, or is in the future, counts as none.
-# Each command the run waits on runs in the background, so a signal is handled at once: the command is sent TERM (KILL
-# a second on, where it ignores TERM), then this run's own files are removed (exit 130, 143, 129). At --step-timeout a
-# command is sent TERM, and KILL ten seconds later. pg_dump, pg_restore and psql run under the container's own
-# `timeout` (INT for pg_dump and psql, which cancel their query), and pg_dump and psql wait on a lock a minute at most:
-# stopping the runtime's client does not stop the command in the container, which ends when its output breaks or at
-# its own limit. A log pipe that closes stops nothing. A run killed outright leaves its files for the next run's step 1.
+# Each command the run waits on runs in the background, so a signal is handled at once (exit 130, 143, 129 for INT,
+# TERM, HUP): the command is sent TERM, this run's own files are removed, and a command that ignores TERM is sent KILL a
+# second on. At --step-timeout a command is sent TERM, and KILL ten seconds later. pg_dump, pg_restore and psql run
+# under the container's own `timeout` (INT for pg_dump and psql, which cancel their query), and pg_dump and psql wait on
+# a lock a minute at most: stopping the runtime's client does not stop the command in the container, which ends when its
+# output breaks or at its own limit. A log pipe that closes stops nothing. A run killed outright leaves its files for
+# the next run's step 1.
 #
 # The warning: a notification where osascript is on PATH (macOS), and a line on stderr beginning `backup: WARNING`.
 # A run that can't start (no env file, no runtime, a project compose can't read) warns, and so does a run that stops
@@ -83,8 +86,8 @@
 #
 # Needs bash, perl (the lock), the runtime, and for the copy off the machine age, the aws CLI and, on macOS, security.
 #
-# Exit status: 0 the backup is good and nothing is stale (for status: nothing is stale; --help). 1 a step failed or
-# something is stale, said above. 2 a usage error, said, with nothing done.
+# Exit status: 0 the backup is good and nothing is stale (for status: nothing is stale; for plist: the agent was
+# printed; --help). 1 a step failed or something is stale, said above. 2 a usage error, said, with nothing done.
 set -euo pipefail
 unset CDPATH
 # Internal names a caller's environment must not seed (bash 3.2 reads an unset one as exit 0 inside a function).
@@ -368,18 +371,18 @@ fail() {
 
 # run_bg CMD…: CMD in the background, so a signal to this script is handled at once (bash runs a trap only between
 # commands, and waits out a foreground one), held to --step-timeout by a watchdog: TERM at the limit, KILL ten seconds
-# on. Its status, or the signal's; TIMED is 1 where the watchdog stopped it, as its mark in WORK says. Its standard
-# input is the caller's (`<&0`: an asynchronous command's would be /dev/null), its standard error goes to WORK/err for
-# why(), and it holds no copy of the lock's descriptor, so a command that outlives the run holds no lock. CMD is an
-# outside command, never a function: a function would run in a subshell the watchdog's signal stops without its
-# children.
+# on. Its status, or the signal's; TIMED is 1 where the limit stopped it: the watchdog, as its mark in WORK says, or the
+# container's own `timeout` (exit 124, below). Its standard input is the caller's (`<&0`: an asynchronous command's
+# would be /dev/null), its standard error goes to WORK/err for why(), and it holds no copy of the lock's descriptor, so
+# a command that outlives the run holds no lock. CMD is an outside command, never a function: a function would run in a
+# subshell the watchdog's signal stops without its children.
 run_bg() {
   local rc=0
   TIMED=0
   rm -f "$WORK/timed"
   "$@" <&0 2>"$WORK/err" 9>&- &
   CHILD=$!
-  # The watchdog looks once a second and ends by itself once CMD has, so no sleep of its outlives the command.
+  # The watchdog sleeps a second at a time and ends by itself once CMD has: its sleep outlives CMD by a second at most.
   ( n=0; while [ "$n" -lt "$STEP_TIMEOUT" ]; do sleep 1; kill -0 "$CHILD" 2>/dev/null || exit 0; n=$((n + 1)); done
     : > "$WORK/timed"; kill -TERM "$CHILD" 2>/dev/null
     n=0; while [ "$n" -lt 10 ]; do sleep 1; kill -0 "$CHILD" 2>/dev/null || exit 0; n=$((n + 1)); done
@@ -414,7 +417,7 @@ if [ -L "$LOCK" ] || { [ -e "$LOCK" ] && [ ! -f "$LOCK" ]; }; then fail "$LOCK i
 exec 9>>"$LOCK" || fail "the lock file $LOCK could not be opened"
 lock_rc=0
 # Exit 1 is another holder alone (EWOULDBLOCK); 3, a filesystem that can't lock (some network mounts); 4, a lock file
-# replaced between the open and the lock, so this run would hold a file no other run opens.
+# removed or replaced between the open and the lock, so this run would hold a file no other run opens.
 perl -MFcntl=:flock -e 'open(my $f, ">&=", 9) or exit 2; flock($f, LOCK_EX | LOCK_NB) or exit($!{EWOULDBLOCK} ? 1 : 3); my @a = stat($f); my @b = stat($ARGV[0]); exit 4 unless @b && $a[0] == $b[0] && $a[1] == $b[1]; exit 0' "$LOCK" || lock_rc=$?
 if [ "$lock_rc" = 1 ]; then
   say "another run holds $LOCK: no backup taken by this one."
@@ -513,7 +516,7 @@ offsite() {
   [ "$(head -c 21 "$TMP_ENC")" = "age-encryption.org/v1" ] || fail "age wrote no age file"
   enc_bytes="$(wc -c < "$TMP_ENC" | tr -d ' ')"
   ck="$CHECKSUM"; [ "$ck" != none ] || ck=""
-  put() {  # put KEY: upload the encrypted copy as KEY, with the checksum Object Lock requires, and check the size stored
+  put() {  # put KEY: upload the encrypted copy as KEY, with the settings' checksum, and check the size stored
     s3 s3 cp --only-show-errors --no-progress ${ck:+--checksum-algorithm "$ck"} "$TMP_ENC" "s3://$BUCKET/$1" || fail "the upload to s3://$BUCKET/$1 failed ($(why))"
     s3 s3api head-object --bucket "$BUCKET" --key "$1" --query ContentLength --output text > "$WORK/out" \
       || fail "s3://$BUCKET/$1 could not be read back after its upload ($(why))"
@@ -556,11 +559,10 @@ if [ "$IF_DUE" = 1 ]; then
   fi
 fi
 
-# 2. The project's postgres and its database. Each answer goes through a file: a command in $(…) would keep a
-# signal's trap waiting until it ended. A runtime not up yet (a run at login), or a stack still starting, is waited
-# for, up to --wait-runtime.
-# The wait is by the clock from its start, so a runtime whose answers are slow can't stretch it; then postgres must
-# take connections (`pg_isready`), as one still starting or recovering does not.
+# 2. The project's postgres and its database. Each answer goes through a file: a command in $(…) would keep a signal's
+# trap waiting until it ended. A runtime not up yet (a run at login), or a postgres not running or not yet taking
+# connections (`pg_isready`: one still starting or recovering takes none), is waited for, up to --wait-runtime. The wait
+# is by the clock from the run's start, the project read's wait included, so slow answers count against it.
 t0="$t_start"  # one budget with the project read's wait above, as --wait-runtime says
 said=0
 while :; do
