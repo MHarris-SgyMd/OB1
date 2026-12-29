@@ -2742,7 +2742,7 @@ function groundingRefusal(r: Refusal, what: "capture" | "edit"): string | null {
   switch (r.code) {
     case "UNGROUNDED":
       if (r.sourcesMissing?.length) return `Refused (UNGROUNDED): the ${what} declares its content \`inferred\`, and the support record's source${r.sourcesMissing.length > 1 ? "s" : ""} ${r.sourcesMissing.join(", ")} name${r.sourcesMissing.length > 1 ? "" : "s"} no thought, so it names nothing it was inferred from. ${nothing} Name sources that exist.`;
-      return `Refused (UNGROUNDED): the ${what} declares its content \`inferred\` and names nothing it was inferred from (a thought's own id, and a contradicting source, ground nothing). ${nothing} Name the thoughts you inferred it from in \`cites\`${what === "capture" ? " (or \`derived_from\`, or a support record)" : " (or a support record)"}, declare it \`stated\` if it is a fact said rather than a conclusion, or pass \`allow_ungrounded: true\` where the evidence is outside the brain.`;
+      return `Refused (UNGROUNDED): the ${what} declares its content \`inferred\` and names nothing it was inferred from (a thought's own id, and a contradicting source, ground nothing). ${nothing} Name the thoughts you inferred it from in \`cites\`${what === "capture" ? " (or \`derived_from\`, or a support record)" : " (or a support record)"}, declare it \`stated\` (or its acquisition \`observed\`, \`reported\` or \`copied\`) if it is a fact said rather than a conclusion, or pass \`allow_ungrounded: true\` where the evidence is outside the brain.`;
     case "REFUSED_CITES_SHAPE": return `Refused: every \`cites\` entry must be a thought id (the ID: line of a search result) or the client_key a thought keeps, not "${r.value.slice(0, 40)}". ${nothing}`;
     case "CITES_MISSING": return r.named.length
       ? `Refused: ${r.named.map((n) => `cites[${n.position}] (${n.id})`).join(", ")} name${r.named.length > 1 ? "" : "s"} no thought. ${nothing} Each entry must be an existing thought id (the ID: line of a search result).`
@@ -2753,6 +2753,9 @@ function groundingRefusal(r: Refusal, what: "capture" | "edit"): string | null {
     case "REFUSED_GROUNDING_SCOPE":
       return r.argument === "stance"
         ? `Refused: \`stance: inferred\` needs a key that can read — a capture-only key's answer would say whether the thoughts it rests on exist. ${nothing} If it is your own conclusion, leave \`stance\` out; declare \`stated\` or \`retrieved\` only where it is one.`
+        // SMD-3895: its acquisition so too; the other four words are open to the key.
+        : r.argument === "acquisition"
+          ? `Refused: \`acquisition: inferred\` needs a key that can read, as \`stance: inferred\` does — a capture-only key's answer would say whether the thoughts it rests on exist. ${nothing} If it is your own conclusion, leave \`acquisition\` out; declare \`observed\`, \`reported\`, \`copied\` or \`unknown\` only where it is one.`
         : r.argument === "cites"
           ? `Refused: \`cites\` needs a key that can read — a capture-only key's answer would say whether a thought it names exists. ${nothing} Leave \`cites\` out.`
           : `Refused: \`allow_ungrounded\` needs a key that can read, as \`inferred\` does, which it lets through. ${nothing} Leave \`allow_ungrounded\` out.`;
@@ -2951,17 +2954,19 @@ function supportLine(s: SupportWrite | null | undefined, after: "capture" | "edi
 }
 
 /**
- * What a write declared about its grounding (SMD-1733), in words: the stance, how many thoughts it cites, and,
- * loudly, an inferred write the override let through with none. Cites sent with no stance: the count alone.
+ * What a write declared about its grounding (SMD-1733), in words: the stance, how its content was obtained (SMD-3895),
+ * how many thoughts it cites, and, loudly, an inferred write the override let through with none. Cites sent with
+ * neither: the count alone.
  */
 function groundingClause(g: GroundingReport): string {
   // "declared", not "recorded" (review pass 3): a capture-only key's re-capture of a text already held writes no event
   // (080's keep), and its reply must read as a fresh capture's.
   // "citing", not "resting on" (review pass 4): the cites are recorded on the write's audit event alone, which
   // thought_impact and the delete guard do not follow; a support record is what they follow.
-  if (g.ungrounded) return "declared inferred, citing no thought in the brain — let through by allow_ungrounded, and recorded so";
+  const said = [g.stance, g.acquisition !== null ? `acquisition ${g.acquisition}` : null].filter((x) => x !== null).join(", ");
+  if (g.ungrounded) return `declared ${said}, citing no thought in the brain — let through by allow_ungrounded, and recorded so`;
   const rests = `citing ${g.restsOn} thought${g.restsOn === 1 ? "" : "s"}`;
-  return g.stance === null ? `declared ${rests}` : `declared ${g.stance}${g.restsOn ? `, ${rests}` : ""}`;
+  return said === "" ? `declared ${rests}` : `declared ${said}${g.restsOn ? `, ${rests}` : ""}`;
 }
 
 /** capture_thought's value: the id, what the text was (a reader's only), and whether the vector's call was made. */
@@ -3158,7 +3163,7 @@ function mutationRefusalText(r: Refusal): string {
   if (window !== null) return window;
   switch (r.code) {
     case "REFUSED_INPUT": return inputRefusal(r);
-    case "REFUSED_NOTHING_TO_UPDATE": return "Provide `content`, `metadata_patch`, `supersedes`, `support`, `stance`, `cites`, `valid_from` or `valid_until`, or any of them — an update with none would do nothing.";
+    case "REFUSED_NOTHING_TO_UPDATE": return "Provide `content`, `metadata_patch`, `supersedes`, `support`, `stance`, `acquisition`, `cites`, `valid_from` or `valid_until`, or any of them — an update with none would do nothing.";
     // The patch's text and plugin-key refusals name its own argument (SMD-2534, SMD-5384); the others keep the words their rows hold.
     case "REFUSED_METADATA_SHAPE": return metadataShape(r, r.problem === "bad_text" || r.problem === "plugin_key" ? "metadata_patch" : "metadata");
     case "REFUSED_SOURCE_RESERVED": return r.plugin !== undefined

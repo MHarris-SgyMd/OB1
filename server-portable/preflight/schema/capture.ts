@@ -160,6 +160,20 @@ const THEN_173 = " Then apply db/migrations/173_support_records.sql — it last 
 export const THEN_184 = " Then apply db/migrations/184_grounding_rule.sql — it last defines validate_write_event, which 046 also holds, so 046 applied alone puts back a validator without the grounding rule, under which a write the override lets through fails on a key the shape does not have and a raw SQL writer's inferred write lands with nothing it rests on";
 
 /**
+ * 188 (SMD-3895) last defines validate_write_event and ob1_write_event_grounded, on 184's bodies with the acquisition
+ * key; ob1_append_thought_event, on 055's with the acquisition column; and the writers that decide whether a write
+ * changing nothing is an event, with acquisition a declared one: upsert_thought's inserting forms, update_thought and
+ * the audit trigger (187's). 046 and 184 applied by hand alone put back a validator that refuses the key, so every
+ * write declaring an acquisition fails; 055 an append that drops it; 060, 061, 073, 080, 148, 179 and 187 a writer that
+ * records none for a write changing nothing. So where 188 stands (thought_audit.acquisition) and the ledger, if read,
+ * records it, every remedy naming one of those files names 188 after everything, 187 included (chain, below). 187's
+ * sentence still says "last": 188 follows it.
+ */
+export const THEN_188 = " Then apply db/migrations/188_acquisition.sql — it last defines validate_write_event and ob1_write_event_grounded (on 184's bodies, with the acquisition key), ob1_append_thought_event (on 055's, with the acquisition column), upsert_thought, update_thought and the audit trigger (on 187's), each counting an acquisition a declared event, so any of 046, 055, 060, 061, 073, 080, 148, 179, 184 or 187 applied alone refuses every write that declares an acquisition, records none, or records none for a write that changes nothing";
+/** The files that hold a body 188 last defines (THEN_188): a remedy naming one names 188 last. */
+const HOLDS_188 = /db\/migrations\/(046|055|060|061|073|080|148|179|184|187)_\w+\.sql/;
+
+/**
  * 179 (SMD-2011) last defines the audit trigger and the projector, on 060's bodies with the valid window in the diff
  * and on the row. 060 applied by hand alone puts back a trigger that records no raw write of the window and checks no
  * projection against it, and a projector that writes no window — a fold loses every close. So a remedy that names 060
@@ -359,7 +373,9 @@ export async function check(ctx: Context, s: Base) {
                  EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
                           WHERE n.nspname = 'public' AND p.proname = 'ob1_write_event_grounded') AS has184,
                  EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
-                          WHERE n.nspname = 'public' AND p.proname = 'ob1_window_close') AS has187`) as { has073: boolean; has139: boolean; has144: boolean; gate139: boolean; has162: boolean; has169: boolean; has173: boolean; has179: boolean; has181: boolean; has182: boolean; has184: boolean; has187: boolean }[];
+                          WHERE n.nspname = 'public' AND p.proname = 'ob1_window_close') AS has187,
+                 EXISTS (SELECT 1 FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+                          WHERE n.nspname = 'public' AND c.relname = 'thought_audit' AND a.attname = 'acquisition' AND NOT a.attisdropped) AS has188`) as { has073: boolean; has139: boolean; has144: boolean; gate139: boolean; has162: boolean; has169: boolean; has173: boolean; has179: boolean; has181: boolean; has182: boolean; has184: boolean; has187: boolean; has188: boolean }[];
   /** The refusal trigger is from before 139 where 139's table stands: every forget fails. */
   const gateBehind = laterFiles.has139 && !laterFiles.gate139;
   /**
@@ -383,7 +399,16 @@ export async function check(ctx: Context, s: Base) {
     const byHand = (file: string) => !(ledgerRead && !ledger.has(file));
     // 187 after everything else a remedy names, where the remedy applies a file holding one of its functions (THEN_187).
     const last187 = HOLDS_187S.has(migration) && laterFiles.has187 && byHand("187") ? [THEN_187] : [];
-    const chain = (...then: string[]) => `${apply}${[...then, ...last187].join(".")}${IN_ORDER}`;
+    // 188 after that, where it stands, after any remedy naming a file that holds a body 188 last defines (HOLDS_188), 187
+    // among them (SMD-3895).
+    // Only where 187 stands too, and the ledger, if read, records it (review pass 5): 188's guard refuses a hand apply
+    // without 187, so a remedy naming 188 and not 187 could not be followed.
+    const last188 = laterFiles.has188 && byHand("188") && laterFiles.has187 && byHand("187") ? [THEN_188] : [];
+    const chain = (...then: string[]) => {
+      const named = [...then, ...last187];
+      const tail = last188.length > 0 && !named.includes(THEN_188) && [apply, ...named].some((t) => HOLDS_188.test(t)) ? [...named, THEN_188] : named;
+      return `${apply}${tail.join(".")}${IN_ORDER}`;
+    };
     // 046 and 055 applied by hand alone each put back their bodies of
     // functions later files last define (SMD-2115, SMD-5098): every
     // remedy that names 046 names 055 and 060 after it, one that names
@@ -422,10 +447,11 @@ export async function check(ctx: Context, s: Base) {
     // delete remedy (THEN_060_DELETE).
     const last179 = laterFiles.has179 && byHand("179") ? [THEN_179] : [];
     // 184 last after 046 alone (SMD-1733): it last defines validate_write_event, which no other file a remedy names
-    // holds.
+    // holds. 188 (SMD-3895) follows it, and every remedy holding a body 188 carries, at the chain's end (after 187).
     const last184 = laterFiles.has184 && byHand("184") ? [THEN_184] : [];
     const applied = migration === "046" ? chain(THEN_055, ...(writers ? [THEN_073] : []), ...forget, ...last162, ...last179, ...last184)
       : migration === "055" ? chain(THEN_060, ...(writers ? [THEN_073_AFTER_055] : []), ...forget, ...last162, ...last179)
+      : migration === "184" && last188.length > 0 ? chain()
       // 055 re-applied by hand over 060 reads as a brain before 060, and
       // 060 holds no refusal trigger: where the gate is from before 139,
       // 060's remedy names 139 and 144 too, or, followed by hand, it
@@ -448,7 +474,8 @@ export async function check(ctx: Context, s: Base) {
       // Likewise 073 before 080: the migrator applies 080 after it on a
       // brain whose ledger stops before 080 (SMD-2539).
       : migration === "073" && byHand("080") ? chain(THEN_080)
-      : last187.length > 0 ? chain() : apply;
+      // A remedy of a file holding a body 187 or 188 last defines, which names nothing after it otherwise (SMD-2011, SMD-3895).
+      : last187.length > 0 || (last188.length > 0 && HOLDS_188.test(apply)) ? chain() : apply;
     return ledgerRead || !ledgerPresent
       ? applied
       : `${applied} — or, if the ledger already records ${migration} (${whyUnread}): ${REAPPLY.charAt(0).toLowerCase()}${REAPPLY.slice(1)}${reapplied ? ` ${reapplied}` : ""}`;
