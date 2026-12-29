@@ -22,6 +22,23 @@ export function parseSince(raw: string | undefined): { since: string | null; aft
 }
 
 /**
+ * A time as a write states it for a thought's valid window (SMD-2011 PR 3): what isoTime reads (an instant with its
+ * zone, or a day, its UTC midnight), or a local time followed by an IANA region (`2026-03-01T10:00 Europe/London`),
+ * whose clock Postgres reads in that region. `time` is what the write sends; `at`, its instant in ms, null for a
+ * region's, which only Postgres resolves. Null for anything else. The region is one Intl knows and holds a `/`: a bare
+ * abbreviation (EST, IST) names several zones or none and is refused, the ones Intl takes as names among them.
+ */
+export function statedTime(raw: string): { time: string; at: number | null } | null {
+  const iso = isoTime(raw, true);
+  if (iso !== null) return { time: iso, at: Date.parse(iso) };
+  const m = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?)\s+([A-Za-z][A-Za-z0-9_+-]*(?:\/[A-Za-z0-9_+-]+)+)$/.exec(raw.trim());
+  // The day and the clock held by isoTime's rule, read as if in UTC: no 30 February, no 25:00.
+  if (!m || isoTime(`${m[1]}T${m[2]}Z`, true) === null) return null;
+  try { new Intl.DateTimeFormat("en", { timeZone: m[3] }); } catch { return null; }
+  return { time: `${m[1]} ${m[2]} ${m[3]}`, at: null };
+}
+
+/**
  * A time as the brain reads one, as `toISOString` prints it, or null: the time
  * arm of a `since`, and update_thought's `if_unchanged_since` (SMD-2534), which
  * takes no date alone (`dateAlone` false) — an updated_at is an instant. What

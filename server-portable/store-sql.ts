@@ -1187,7 +1187,7 @@ export class SqlStore implements ThoughtStore {
             ${opts.embedding ? toVector(opts.embedding) : null}::vector
           ) AS r`;
 
-    const r = rows[0]?.r as { id?: string; fingerprint?: unknown; existed?: unknown; supersedes?: unknown } | undefined;
+    const r = rows[0]?.r as { id?: string; fingerprint?: unknown; existed?: unknown; supersedes?: unknown; window?: { written?: unknown } } | undefined;
     const id = r?.id;
     if (!id) throw new Error("upsert_thought returned no id.");
     // 082: a key that can read landed on a row that already held the text —
@@ -1231,7 +1231,7 @@ export class SqlStore implements ThoughtStore {
     // 035: `existed` says the text was already there and the envelope's
     // provenance was not written. Passed on only when the body said (a
     // database before 035 returns none, and a guess would be a lie).
-    return { id, ...(typeof r?.existed === "boolean" ? { existed: r.existed, supersedes: typeof r.supersedes === "string" ? r.supersedes : null } : {}), ...(label ? { label } : {}) };
+    return { id, ...(typeof r?.existed === "boolean" ? { existed: r.existed, supersedes: typeof r.supersedes === "string" ? r.supersedes : null } : {}), ...(label ? { label } : {}), ...(typeof r?.window?.written === "boolean" ? { windowWritten: r.window.written } : {}) };
   }
 
   async updateThought(opts: {
@@ -1254,7 +1254,7 @@ export class SqlStore implements ThoughtStore {
     }));
     // Eleven arguments since migration 061: the model beside the vector (021),
     // the provenance envelope — NULL when the edit named none (032) — the
-    // write event, NULL unless the edit declares a stance or cites (046; SMD-1733),
+    // write event, NULL unless the edit declares a stance, cites (046; SMD-1733) or a window (187),
     // and the lineage envelope, the windows' and the tags' recipes (061) —
     // NULL when the edit carries neither.
     const rows = await this.sql`
@@ -2664,17 +2664,30 @@ export class SqlStore implements ThoughtStore {
     // at …30.023391 at …30.023, where the row says it had not begun. Rounded up, the bound is the first millisecond
     // at which the window holds (from) or no longer holds (until), so every valid_at, a whole millisecond, is judged
     // as the stored row would judge it, and the label says the same. ±infinity and NULL pass through.
-    const rows = await this.sql`
+    // Since 187 (SMD-2011 PR 3) each end says whether a writer stated it, off the row beside the rule's read; the
+    // stated end is what closed the window where it is the end and no thought is named. A brain before 187 has no
+    // stated_until and gives neither: the read is made again without them, so its labels stand.
+    const read = (stated: boolean) => this.sql`
       SELECT w.thought_id::text AS id,
+             ${stated ? this.sql`t.valid_from IS NOT NULL AS from_stated,
+             (t.stated_until IS NOT NULL AND w.closed_by IS NULL AND COALESCE(w.valid_until = GREATEST(t.stated_until, t.valid_from), false)) AS until_stated,` : this.sql``}
              date_trunc('milliseconds', w.valid_from)
                + CASE WHEN w.valid_from > date_trunc('milliseconds', w.valid_from) THEN interval '1 millisecond' ELSE interval '0' END AS valid_from,
              date_trunc('milliseconds', w.valid_until)
                + CASE WHEN w.valid_until > date_trunc('milliseconds', w.valid_until) THEN interval '1 millisecond' ELSE interval '0' END AS valid_until,
              w.closed_by::text AS closed_by
-        FROM ob1_windows_of(${this.sql.array(valid, "TEXT")}::uuid[]) w`;
+        FROM ob1_windows_of(${this.sql.array(valid, "TEXT")}::uuid[]) w${stated ? this.sql` JOIN thoughts t ON t.id = w.thought_id` : this.sql``}`;
+    let rows: unknown;
+    try {
+      rows = await read(true);
+    } catch (e) {
+      if (sqlState(e) !== "42703") throw e;
+      rows = await read(false);
+    }
     const out: Record<string, ThoughtWindow> = {};
     for (const r of rows as Record<string, unknown>[]) {
-      out[String(r.id).toLowerCase()] = { from: isoTimestampOrNull(r.valid_from), until: isoTimestampOrNull(r.valid_until), closedBy: r.closed_by === null ? null : String(r.closed_by) };
+      out[String(r.id).toLowerCase()] = { from: isoTimestampOrNull(r.valid_from), until: isoTimestampOrNull(r.valid_until), closedBy: r.closed_by === null ? null : String(r.closed_by),
+        ...(typeof r.from_stated === "boolean" ? { fromStated: r.from_stated } : {}), ...(typeof r.until_stated === "boolean" ? { untilStated: r.until_stated } : {}) };
     }
     return out;
   }

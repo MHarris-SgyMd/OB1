@@ -16,7 +16,8 @@
 
 import { labelReadAgain, labelUnreadOnce, type ThoughtStore, type ThoughtWindow } from "../store.ts";
 import { faultCode, faultMessage } from "../sqlstate.ts";
-import { isoTime } from "./since.ts";
+import { isoTime, statedTime } from "./since.ts";
+import type { Refusal } from "./refusal.ts";
 
 /** The log's key for a failed window read: once a reason (store.ts's labelUnreadOnce). */
 export const WINDOW_LABEL = "window";
@@ -109,3 +110,53 @@ export function splitByWindow<T extends { id: string }>(rows: readonly T[], wind
   }
   return { holding, outside };
 }
+
+// ── a stated window (SMD-2011 PR 3, migration 187) ───────────────────────────
+// capture_thought's and update_thought's valid_from and valid_until: when the fact began and stopped being true. The
+// database keeps the stated end apart (stated_until) and closes the window at the earlier of it and the earliest
+// superseder's start. The arguments ride the write event (046), which records what the write declared.
+
+/** The two ends a write states: absent leaves the row's, null (an edit's alone) clears it, a time states it. */
+export type StatedWindow = { valid_from?: string | null; valid_until?: string | null };
+
+/** Whether a write names either end. */
+export const statesWindow = (w: StatedWindow): boolean => w.valid_from !== undefined || w.valid_until !== undefined;
+
+/**
+ * The stated ends as the event carries them, each in statedTime's form, or the refusal of a pair out of order: before
+ * any model call where both are instants; where a region's clock is one of them the database reads it and says so
+ * (windowRaised). The schema took only times statedTime reads; a caller past it sends its own text to the database.
+ */
+export function windowEvent(w: StatedWindow): { ok: true; event: StatedWindow } | { ok: false; refusal: Refusal } {
+  const read = (t: string | null | undefined) => (typeof t === "string" ? statedTime(t) ?? { time: t, at: null } : null);
+  const from = read(w.valid_from), until = read(w.valid_until);
+  if (from && until && from.at !== null && until.at !== null && from.at > until.at) {
+    return { ok: false, refusal: { code: "REFUSED_WINDOW_ORDER", retryable: false, validFrom: from.time, validUntil: until.time } };
+  }
+  return { ok: true, event: {
+    ...(w.valid_from !== undefined ? { valid_from: from?.time ?? null } : {}),
+    ...(w.valid_until !== undefined ? { valid_until: until?.time ?? null } : {}),
+  } };
+}
+
+/**
+ * validate_write_event's window refusals (046) as values, for what only Postgres reads: a region's clock out of order
+ * with the other end, or a region its own zone table lacks. Null for any other error.
+ */
+export function windowRaised(e: unknown, w: StatedWindow): Refusal | null {
+  const msg = String((e as Error)?.message ?? e);
+  if (/event\.valid_from \(.*\) is after valid_until \(/.test(msg)) {
+    return { code: "REFUSED_WINDOW_ORDER", retryable: false, ...(w.valid_from ? { validFrom: w.valid_from } : {}), ...(w.valid_until ? { validUntil: w.valid_until } : {}) };
+  }
+  const bad = /event\.(valid_from|valid_until) must be a timestamp/.exec(msg);
+  return bad ? { code: "REFUSED_WINDOW_TIME", retryable: false, argument: bad[1] as "valid_from" | "valid_until" } : null;
+}
+
+/**
+ * What a capture says of the window it stated: written on a new thought; not on one that held the text already, whose
+ * window is its own (035's rule for provenance); `written` null where it cannot be said: to a key that cannot read,
+ * as the answer would say whether the text was in the brain, or by a brain before migration 187, whose row has none.
+ */
+export type CapturedWindow = { written: boolean } | { written: null; why: "not_told" | "before_187" };
+/** What an edit says of the window it stated: as it left it, or null from a brain before 187, whose row has none. */
+export type EditedWindow = ThoughtWindow & { statedUntil: string | null; endMoved: boolean };

@@ -17239,4 +17239,54 @@ console.log("\n[51] valid_now and valid_at in the core and the words (SMD-2011 P
     "the descriptions of both reads say what valid_at and valid_now do, that it is valid time with its lag, and that a call gets it or an error");
 }
 
+console.log("\n[52] A stated valid window in the core and the words (SMD-2011 PR 3): the forms a stated time takes and those it does not, a region's clock left to the database; the two ends' order judged where both are instants; the database's refusals as values; what a capture and an edit say, a brain before 187 among them; the labels telling a stated end from a cleared pointer's");
+{
+  const { statedTime } = await import("./core/since.ts");
+  const { windowEvent, windowRaised, statesWindow } = await import("./core/windows.ts");
+  const { writeEventOf, normaliseMutation } = await import("./store.ts");
+  const { expiredLine, renderCapture, renderUpdate } = await import("./render.ts");
+  const J = (v: unknown) => JSON.stringify(v);
+  const ID = "00000000-0000-4000-8000-000000000052", BY = "00000000-0000-4000-8000-000000000053";
+
+  const takes: [string, string, boolean][] = [["2026-03-01", "2026-03-01T00:00:00.000Z", true], ["2026-03-01T10:00Z", "2026-03-01T10:00:00.000Z", true], ["2026-03-01 10:00:00+05:30", "2026-03-01T04:30:00.000Z", true],
+    ["2026-03-01T10:00 Europe/London", "2026-03-01 10:00 Europe/London", false], [" 2026-03-01 10:00:30.5  America/Argentina/Buenos_Aires ", "2026-03-01 10:00:30.5 America/Argentina/Buenos_Aires", false], ["2026-03-01 10:00 Etc/GMT+5", "2026-03-01 10:00 Etc/GMT+5", false]];
+  const wrong = takes.filter(([raw, time, instant]) => { const s = statedTime(raw); return s?.time !== time || (s.at !== null) !== instant || (instant && s.at !== Date.parse(time)); });
+  const refused = ["2026-03-01T10:00", "2026-03-01 10:00 EST", "2026-03-01 10:00 UTC", "2026-03-01 10:00 GMT", "2026-03-01 10:00 Mars/Olympus", "2026-03-01 10:00Z Europe/London", "2026-03-01 Europe/London", "2026-02-30 10:00 Europe/London", "2026-03-01 24:30 Europe/London", "Europe/London", "now", "infinity", "", "2026", "2026-03-01 10:00 Europe/London; DROP"].filter((raw) => statedTime(raw) !== null);
+  assert(wrong.length === 0 && refused.length === 0, `a time with its zone, a day and a local time with its region are taken, each in one form; a clock with no zone, an abbreviation, a region no one knows, two zones and words are not (${J(wrong)} ${J(refused)})`);
+
+  const ev = (w: Parameters<typeof windowEvent>[0]) => { const r = windowEvent(w); return r.ok ? r.event : r.refusal; };
+  assert(J(ev({})) === "{}" && J(ev({ valid_from: null, valid_until: "2026-03-01" })) === J({ valid_from: null, valid_until: "2026-03-01T00:00:00.000Z" }) && !statesWindow({}) && statesWindow({ valid_until: null })
+      && J(ev({ valid_from: "2026-03-02", valid_until: "2026-03-01" })) === J({ code: "REFUSED_WINDOW_ORDER", retryable: false, validFrom: "2026-03-02T00:00:00.000Z", validUntil: "2026-03-01T00:00:00.000Z" })
+      && !("code" in ev({ valid_from: "2026-03-01", valid_until: "2026-03-01" })) && !("code" in ev({ valid_from: "2026-03-02 10:00 Europe/London", valid_until: "2026-03-01" }))
+      && J(writeEventOf({ valid_from: null })) === '{"valid_from":null}' && writeEventOf({}) === undefined,
+    "an end not named is absent and a null is kept to clear with; two instants out of order are refused and a region's clock is left to the database; the event sends a null and nothing for none");
+  const raised = (m: string) => windowRaised(new Error(m), { valid_from: "a", valid_until: "b" });
+  assert(J(raised("event.valid_from (2026-05-01 09:00:00+00) is after valid_until (2026-04-01 00:00:00+00).")) === J({ code: "REFUSED_WINDOW_ORDER", retryable: false, validFrom: "a", validUntil: "b" })
+      && J(raised("event.valid_until must be a timestamp, got \"2026-03-01 10:00 X/Y\".")) === J({ code: "REFUSED_WINDOW_TIME", retryable: false, argument: "valid_until" }) && raised("connection reset") === null,
+    "the database's two refusals of a window are values, any other error none");
+
+  // The store's reading of the edit's answer.
+  const sqlWin = { from: "2026-01-01T00:00:00+00:00", from_stated: true, until: "2026-02-01T00:00:00+00:00", stated_until: "2026-02-01T00:00:00+00:00", closed_by: null, end_moved: false };
+  const m = normaliseMutation({ ok: true, id: ID, window: sqlWin }), old = normaliseMutation({ ok: true, id: ID }), bad = normaliseMutation({ ok: false, error: "WINDOW_ORDER", valid_from: "2026-01-01T00:00:00+00:00", valid_until: "2025-01-01T00:00:00+00:00" });
+  let threw = ""; try { normaliseMutation({ ok: true, id: ID, window: { ...sqlWin, closed_by: 7 } }); } catch (e) { threw = (e as Error).message; }
+  assert(m.ok && J(m.window) === J({ from: "2026-01-01T00:00:00.000Z", until: "2026-02-01T00:00:00.000Z", closedBy: null, fromStated: true, untilStated: true, statedUntil: "2026-02-01T00:00:00.000Z", endMoved: false }) && old.ok && old.window === undefined
+      && !bad.ok && bad.validFrom === "2026-01-01T00:00:00.000Z" && bad.validUntil === "2025-01-01T00:00:00.000Z" && /a valid window this server cannot read/.test(threw),
+    `update_thought's window is read whole, absent from a brain before 187, and a shape not its own is a fault (${J(m)} ${threw})`);
+
+  // The words.
+  const said = (r: { content: { text: string }[] }) => r.content[0].text;
+  const capValue = { id: ID, reader: true, tags: {}, embeddings: { allowed: true, reason: "" }, chat: { allowed: true, reason: "", base: "http://chat" }, chunks: 0, contextFailures: 0, headWindow: null, recapture: null, support: null };
+  const cap = (window: unknown) => said(renderCapture({ ok: true, value: { ...capValue, window } as never }) as never);
+  assert(/\nValid window recorded as stated\./.test(cap({ written: true })) && /\nNote: the valid window was not recorded: this text was already a thought/.test(cap({ written: false })) && /recorded where the text is new/.test(cap({ written: null, why: "not_told" })) && /from before migration 187/.test(cap({ written: null, why: "before_187" })) && !/[Vv]alid window/.test(cap(undefined)),
+    "a capture's reply says whether its window was recorded, in words for each case, and nothing where it stated none");
+  const edited = (window: unknown) => said(renderUpdate({ ok: true, value: { id: ID, updatedAt: "2026-01-01T00:00:00.000Z", contentChange: null, metadataMerged: false, contextFailures: 0, headWindow: null, support: null, window } as never }) as never).split("\n")[0];
+  const w = { from: "2026-01-01T00:00:00.000Z", until: null, closedBy: null, fromStated: false, untilStated: false, statedUntil: null, endMoved: false };
+  assert(/valid from 2026-01-01T00:00:00\.000Z \(its capture\), open/.test(edited(w)) && new RegExp(`until 2026-02-01T00:00:00\\.000Z \\(closed by ${BY}; the stated end, 2026-03-01T00:00:00\\.000Z, is kept\\)`).test(edited({ ...w, until: "2026-02-01T00:00:00.000Z", closedBy: BY, statedUntil: "2026-03-01T00:00:00.000Z" }))
+      && /valid from an unknown time \(it ended before it was captured\) until 2020-01-01T00:00:00\.000Z \(the end stated\)/.test(edited({ ...w, from: null, until: "2020-01-01T00:00:00.000Z", untilStated: true, statedUntil: "2020-01-01T00:00:00.000Z" })) && /NOT recorded on the thought: this brain is from before migration 187/.test(edited(null)),
+    `an edit's reply says the window it left: open, closed by a thought with the stated end kept, ended before the capture, and not recorded (${edited(w)})`);
+  const label = (x: object) => expiredLine({ window: { from: null, until: "2020-01-01T00:00:00.000Z", closedBy: null, ...x } }, Date.parse("2026-01-01T00:00:00Z")) ?? "";
+  assert(/⚠ Expired 2020-01-01T00:00:00\.000Z — the end its writer stated$/.test(label({ fromStated: false, untilStated: true })) && /no thought names it now/.test(label({ untilStated: false })) && /no thought names it now/.test(label({})) && label({ closedBy: BY, untilStated: false }).endsWith(`closed by ${BY}`),
+    "the label says a stated end is its writer's, and keeps the words for a cleared pointer's, an older core's value among them");
+}
+
 report();

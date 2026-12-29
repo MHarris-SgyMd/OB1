@@ -394,8 +394,8 @@ the questions whose answer is the older version, and 059 shipped
 `prefer_current` opt-in; a valid-now read is opt-in the same way.
 
 **As built (SMD-2011).** The window is on the row (179), and sleep's window
-pass closes it, not the write that sets a pointer: at the earliest start
-(`valid_from`, else `created_at`) among the thoughts naming it, never before
+pass closes it where a pointer names it, not the write that sets the pointer: at
+the earliest start (`valid_from`, else `created_at`) among the thoughts naming it, never before
 the thought's own start. The search and list reads and `fetch` label it
 (183: `window`, `⚠ Expired`), and `search_thoughts` and `list_thoughts` take
 `valid_at` (mark each result that did not hold then, `notValidAt`) and
@@ -408,10 +408,17 @@ valid-time read answers, and what it does not:
   the pointer was set. A pointer onto a newer thought (an older thought
   re-pointed at it, or a late accept) closes that thought where it opened: a
   window of no length, which holds at no time.
-- **The lag.** The window closes when the pass runs (each idle poll and each
+- **An end a writer states** (187: `capture_thought`'s and `update_thought`'s
+  `valid_until`) is kept in a column of its own, `stated_until`, and the window
+  closes at whichever comes first, that end or the earliest superseder's start;
+  a cleared pointer reopens it to the stated end. The write that states it sets
+  the window with it, no pass needed. A start stated after the end moves the end
+  with it. A fact that ended before its capture, with no start stated, has an
+  unknown start (`from` null) and is taken to have begun.
+- **The lag.** The window a pointer closes, closes when the pass runs (each idle poll and each
   period's start), not with the write. Until then a thought superseded since
   holds under `valid_now`, so "the valid-now filter alone gives the current
-  state" holds once the queue is drained. With sleep off no window closes.
+  state" holds once the queue is drained. With sleep off no pointer closes a window.
   Preflight's `window pass` row warns when a queued thought is a day old.
 - **Which successor.** The window closes at the earliest-starting superseder
   (`closedBy`), while 068's `ob1_superseded_by` names the newest

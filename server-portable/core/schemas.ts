@@ -18,7 +18,7 @@ import { DEPENDENTS_DEFAULT, DEPENDENTS_MAX, SUPPORT_COVERAGE, SUPPORT_ENTRIES_M
 import { IMPACT_DEPTH_DEFAULT, IMPACT_DEPTH_MAX, IMPACT_LIMIT_DEFAULT, IMPACT_LIMIT_MAX, IMPACT_WORK_DEFAULT, IMPACT_WORK_MAX } from "../impact.ts";
 import { subjectRepoValid } from "../subject-repo.ts";
 import { MENTION_LIMITS, MENTION_ROLES, MENTION_SOURCE_RE, MENTION_TYPES, mentionNameLength } from "../mentions.ts";
-import { isoTime } from "./since.ts";
+import { isoTime, statedTime } from "./since.ts";
 import { AGENDA_ORDERS, RELATION_WORDS, RELATIONS_FETCHED, RELATIONS_SHOWN, type PriorityWeights } from "../store.ts";
 import { PARTS_ON_FETCH, PARTS_ON_PAGE } from "../parts-on.ts";
 import { PART_STATUSES } from "../part-listing.ts";
@@ -80,7 +80,7 @@ const VALID_AT_TEXT =
  * other three reads that label it point there) and in the validity read's, which carries it beside its state.
  */
 const WINDOW_TEXT =
-  "its valid window, `window`: `from`, when it began to hold (its stated start; until one is stated, when it was captured), `until`, when it stopped because another thought superseded it (null while open; where a pointer closed it, never before `from`: where a thought superseding it began earlier, it closes where it opened), and `closedBy`, the thought it closed at (the earliest-starting that supersedes it, ties by the lower id, where `supersededBy` names the newest; null while open). " +
+  "its valid window, `window`: `from`, when it began to hold (its stated start, `fromStated` true; until one is stated, when it was captured, or null where it ended before that), `until`, when it stopped: the end a writer stated (`untilStated`) or where another thought superseded it, whichever came first (null while open; where a pointer closed it, never before `from`: where a thought superseding it began earlier, it closes where it opened), and `closedBy`, the thought it closed at (the earliest-starting that supersedes it, ties by the lower id, where `supersededBy` names the newest; null while open, and where the stated end came first). " +
   "A closed window is a label: the thought is returned all the same. The window closes at sleep's next window pass after a pointer is set, not with the write, and reopens there once a cleared pointer leaves no thought naming it (an end written by hand stays); with sleep off it never closes. Until that pass the window and the pointers can disagree: a thought superseded since reads an open window, and `closedBy` is read from the pointers standing now, so it can be null on a closed window or name another thought";
 
 /** The reference async job (scan_thoughts, SMD-2273): how many thoughts a scan walks by default and at most. Bounded so the demo job is finite; a larger corpus job is a follow-up. */
@@ -125,6 +125,12 @@ const validAtInput = z.string().max(64).refine((s) => isoTime(s, true) !== null,
   .describe("A time to judge each result's valid window at: an ISO-8601 time with its zone, or a date (UTC midnight). Alone it marks each result `notValidAt`; with `valid_now` it leaves those out.");
 const validNowInput = z.boolean().optional().default(false)
   .describe("Leave out results whose valid window does not hold at `valid_at`, or now without it, and count them (`validAt.hidden`). Off (default): every result, its window a label.");
+
+// SMD-2011 PR 3 (migration 187): a stated end of the valid window, capture_thought's and update_thought's alike.
+const statedInput = z.string().max(100).refine((s) => statedTime(s) !== null, "must be a time with its zone (2026-03-01T10:00:00Z, or an offset), a day (2026-03-01), read as UTC midnight, or a local time and its IANA region (2026-03-01T10:00 Europe/London); a clock with none, or a zone's abbreviation (EST), is refused");
+/** …said once for the two tools: what each end is, and how it meets a supersession. */
+const VALID_FROM_TEXT = "When what the thought says began to be true, where that is known and is not the time of this write: a time with its zone, a day (UTC midnight), or a local time and its IANA region (`2026-03-01T10:00 Europe/London`). It is the start of the thought's valid `window`.";
+const VALID_UNTIL_TEXT = "When what the thought says stopped, or will stop, being true, in `valid_from`'s forms; a day is its first moment, so a fact true through 31 May ends at 1 June. The window closes at this or where a thought that supersedes it starts, whichever comes first; it is kept when the other comes first. An ended thought is labelled and still returned, and stays fit to act on by `eligible`; `valid_now` and `valid_at` read it.";
 
 /** No lone UTF-16 surrogate: JSON.stringify writes one as an escape jsonb refuses (SMD-3669 review pass 6). */
 const WELL_FORMED = (v: string) => !/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(v);
@@ -771,6 +777,9 @@ export const SPECS = {
       stance: z.enum(STANCE).optional().describe(STANCE_TEXT),
       cites: z.array(z.string()).max(200).optional().describe(CITES_TEXT),
       allow_ungrounded: z.boolean().optional().describe(ALLOW_UNGROUNDED_TEXT),
+      // SMD-2011 PR 3: when the fact began and ended. Any key may state them: they say nothing of the brain.
+      valid_from: statedInput.optional().describe(`${VALID_FROM_TEXT} Recorded when the thought is new; for text already captured, state it on that thought with update_thought.`),
+      valid_until: statedInput.optional().describe(`${VALID_UNTIL_TEXT} Recorded when the thought is new, as \`valid_from\` is.`),
       // SMD-5645 PR 1: the version of each derived_from source the caller read, so the server records them. Open to a
       // capture-only key (the maintainer's option 1, 2026-12-22), which `support` is not.
       derived_from_versions: z.record(z.string().max(100), z.string().trim().regex(/^[0-9a-fA-F]{64}$/, "64 hex digits").toLowerCase())
@@ -781,7 +790,7 @@ export const SPECS = {
   update_thought: {
     title: "Update Thought",
     description:
-      "Correct or amend an existing thought by id. `search_thoughts`, `search_thoughts_keyword`, and `list_thoughts` print the id on an `ID:` line under each hit, and `capture_thought` reports it when it saves — so a thought found by search can be edited without re-capturing it. Provide `content` to replace the text — the embedding and its search chunks are regenerated to match. Provide `metadata_patch` to shallow-merge keys into the existing metadata, leaving unmentioned keys alone. Provide `supersedes` to record that this thought REPLACES an older one (search will label the older as superseded), or `null` to clear a pointer set wrongly. Pass `if_unchanged_since` with the `updated_at` you last read to avoid overwriting a concurrent edit. Provide `support` to record what the thought rests on (its support record), alone or beside an edit. Provide `stance` (and `cites`) to declare how it was arrived at: an `inferred` edit names what it was inferred from.",
+      "Correct or amend an existing thought by id. `search_thoughts`, `search_thoughts_keyword`, and `list_thoughts` print the id on an `ID:` line under each hit, and `capture_thought` reports it when it saves — so a thought found by search can be edited without re-capturing it. Provide `content` to replace the text — the embedding and its search chunks are regenerated to match. Provide `metadata_patch` to shallow-merge keys into the existing metadata, leaving unmentioned keys alone. Provide `supersedes` to record that this thought REPLACES an older one (search will label the older as superseded), or `null` to clear a pointer set wrongly. Pass `if_unchanged_since` with the `updated_at` you last read to avoid overwriting a concurrent edit. Provide `support` to record what the thought rests on (its support record), alone or beside an edit. Provide `stance` (and `cites`) to declare how it was arrived at: an `inferred` edit names what it was inferred from. Provide `valid_from` or `valid_until` to say when the fact began or stopped being true.",
     annotations: {
       readOnlyHint: false,
       openWorldHint: false,
@@ -813,6 +822,9 @@ export const SPECS = {
       stance: z.enum(STANCE).optional().describe(`${STANCE_TEXT} With nothing else to change, the edit records the restatement: an audit event with its stance and cites, the text left as it is.`),
       cites: z.array(z.string()).max(200).optional().describe(CITES_TEXT),
       allow_ungrounded: z.boolean().optional().describe(ALLOW_UNGROUNDED_TEXT),
+      // SMD-2011 PR 3 (migration 187): each tri-state, as supersedes is.
+      valid_from: statedInput.nullable().optional().describe(`${VALID_FROM_TEXT} Pass null to clear a start stated wrongly; omit to leave it. A start after the window's end moves the end with it, and the reply says so.`),
+      valid_until: statedInput.nullable().optional().describe(`${VALID_UNTIL_TEXT} Pass null to clear an end stated wrongly; omit to leave it. An end before the start the thought states is refused (REFUSED_WINDOW_ORDER).`),
       // SMD-3896 PR 2 (migration 173): the support record, after the edit, or alone. No withdrawal: null is refused by
       // the schema (the maintainer, 2026-12-18; SMD-5523).
       support: SUPPORT_INPUT.optional()

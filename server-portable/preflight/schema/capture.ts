@@ -168,6 +168,18 @@ export const THEN_184 = " Then apply db/migrations/184_grounding_rule.sql — it
  */
 export const THEN_179 = " Then apply db/migrations/179_valid_window.sql — it last defines the audit trigger and the projector (on 060's bodies, with the valid window), which 060 also holds, so 060 applied alone puts back a trigger that records no raw write of the window and a projector that writes none";
 
+/**
+ * 187 (SMD-2011 PR 3) is the last definer of nine functions the files a remedy names also hold: the write functions
+ * (046, 055, 060, 061, 073, 080, 148), the audit trigger and the projector (060, 179), and the window's reads (149, 154,
+ * 165, 183). Any of them applied by hand alone puts back a body that drops a stated window: a capture or an edit that
+ * says when a fact ended lands with none, and is answered none. So a remedy that names one names 187 after everything
+ * else, where 187 stands (ob1_window_close) and the ledger, if read, records it. The sentences before it name the last
+ * definer up to 187, so this one says whose word holds.
+ */
+export const THEN_187 = " Then apply db/migrations/187_stated_window.sql, last — it defines upsert_thought, update_thought, the audit trigger, the projector, the window's reads and thought_validity over every file named before it, so one of those applied alone puts back a body that drops the valid window a write states";
+/** The migrations whose remedy applies a file that holds one of 187's functions: 042's names 060, and 067's 165. */
+const HOLDS_187S = new Set(["042", "046", "055", "060", "061", "067", "073", "080", "148", "149", "154", "165", "179", "183"]);
+
 export async function check(ctx: Context, s: Base) {
   const { add } = ctx;
   const { sql } = s;
@@ -345,7 +357,9 @@ export async function check(ctx: Context, s: Base) {
                           WHERE n.nspname = 'public' AND p.proname IN ('thought_facets_validate', 'record_support')
                             AND p.prosrc LIKE '%ob1:derived-from-in-no-set%') AS has182,
                  EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
-                          WHERE n.nspname = 'public' AND p.proname = 'ob1_write_event_grounded') AS has184`) as { has073: boolean; has139: boolean; has144: boolean; gate139: boolean; has162: boolean; has169: boolean; has173: boolean; has179: boolean; has181: boolean; has182: boolean; has184: boolean }[];
+                          WHERE n.nspname = 'public' AND p.proname = 'ob1_write_event_grounded') AS has184,
+                 EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+                          WHERE n.nspname = 'public' AND p.proname = 'ob1_window_close') AS has187`) as { has073: boolean; has139: boolean; has144: boolean; gate139: boolean; has162: boolean; has169: boolean; has173: boolean; has179: boolean; has181: boolean; has182: boolean; has184: boolean; has187: boolean }[];
   /** The refusal trigger is from before 139 where 139's table stands: every forget fails. */
   const gateBehind = laterFiles.has139 && !laterFiles.gate139;
   /**
@@ -367,7 +381,9 @@ export async function check(ctx: Context, s: Base) {
     // anyway, and its guard would refuse a hand apply ahead of the files
     // it needs, for the wrong reason (first review pass).
     const byHand = (file: string) => !(ledgerRead && !ledger.has(file));
-    const chain = (...then: string[]) => `${apply}${then.join(".")}${IN_ORDER}`;
+    // 187 after everything else a remedy names, where the remedy applies a file holding one of its functions (THEN_187).
+    const last187 = HOLDS_187S.has(migration) && laterFiles.has187 && byHand("187") ? [THEN_187] : [];
+    const chain = (...then: string[]) => `${apply}${[...then, ...last187].join(".")}${IN_ORDER}`;
     // 046 and 055 applied by hand alone each put back their bodies of
     // functions later files last define (SMD-2115, SMD-5098): every
     // remedy that names 046 names 055 and 060 after it, one that names
@@ -431,7 +447,8 @@ export async function check(ctx: Context, s: Base) {
       : migration === "144" && last181.length > 0 ? chain(...last181)
       // Likewise 073 before 080: the migrator applies 080 after it on a
       // brain whose ledger stops before 080 (SMD-2539).
-      : migration === "073" && byHand("080") ? chain(THEN_080) : apply;
+      : migration === "073" && byHand("080") ? chain(THEN_080)
+      : last187.length > 0 ? chain() : apply;
     return ledgerRead || !ledgerPresent
       ? applied
       : `${applied} — or, if the ledger already records ${migration} (${whyUnread}): ${REAPPLY.charAt(0).toLowerCase()}${REAPPLY.slice(1)}${reapplied ? ` ${reapplied}` : ""}`;

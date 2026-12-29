@@ -3106,6 +3106,34 @@ for it, over REST (in the body) and MCP alike:
   without the rule back, and fails where 184's validator stands without
   `ob1_write_event_grounded`; 046's remedy names 184 last.
 
+### A stated valid window (SMD-2011 PR 3)
+
+`capture_thought` and `update_thought` take `valid_from` and `valid_until`, when what
+the thought says began and stopped being true (migration 187), over REST (in the
+body) and MCP alike. Each is a time with its zone, a day (its UTC midnight, so a fact
+true through 31 May ends at 1 June), or a local time and its IANA region
+(`2026-03-01T10:00 Europe/London`), which Postgres resolves; a clock with no zone, or a
+zone's abbreviation, is refused (`REFUSED_INPUT`, 400).
+
+- **Where the window closes:** at the stated end or the earliest start among the
+  thoughts that supersede it, whichever comes first. The stated end is kept
+  (`stated_until`) when the other comes first, and the window reopens to it when the
+  pointer is cleared. A stated end is applied with the write; a pointer's by sleep's
+  window pass.
+- **An edit** leaves an end it does not name and clears one given null. A start after
+  the window's end moves the end with it. An end before the start the thought states is
+  refused, `REFUSED_WINDOW_ORDER` (422, `standing` true), as are two ends out of order.
+  The reply's `window` is what the edit left: `from`, `until`, `closedBy`, `fromStated`,
+  `untilStated`, `statedUntil` and `endMoved`.
+- **A capture's** window is recorded on a new thought; text already held keeps its own,
+  as it keeps its provenance. The reply's `window.written` says which to a key that can
+  read, and is null (`why`: `not_told`) to one that cannot.
+- **Any key may state one:** it says nothing of the brain.
+- **A passed end** is a label. It leaves the validity state and `eligible` as they were;
+  `valid_now` and `valid_at` read it. A fact that ended before its capture, with no start
+  stated, has `from` null and is taken to have begun.
+- A brain before 187 records the ends on the audit event alone, and the reply says so.
+
 ### What correcting a thought touches (SMD-3897)
 
 Everything recorded as resting on a thought, walked down and paged (migration 177,
