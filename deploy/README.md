@@ -5,7 +5,7 @@ the MCP server at `/mcp`, the operator GUI, Postgres and the migrator, and the
 profiles beside them, each an ordinary piece of infrastructure
 you run, with its settings in an env file. This directory is the smallest
 working arrangement of them. It is a reference, not a production topology: no
-TLS, no backups, no resource limits.
+TLS and no resource limits, and its backups are yours to set up ("Backups").
 
 ## Prerequisites
 
@@ -1262,7 +1262,8 @@ Before the commands:
 
 - **A backup, where a way back is wanted.** This page gives no way back from
   a migration that fails part of the way (step 3), and describes no restore.
-  The `postgres` row of "What is reachable from where" has a dump's command;
+  `deploy/backup.sh run` takes a checked one ("Backups"). By hand, the
+  `postgres` row of "What is reachable from where" has a dump's command:
   write it outside the checkout, to a new name, under `umask 077`, with the
   stack's `-p` and env file, and check its exit status. A backup taken
   before the second command lacks what is written until the REST core stops;
@@ -5696,7 +5697,7 @@ cd server-portable && bun keygen.ts --name n8n --scope capture && cd ..
 plugins `OB1_PLUGINS` names, from `plugins/<name>/workflows/` in the
 checkout, each read first against the rules check 31 reads
 ([plugins/README.md](../plugins/README.md), "Loading into n8n", which has
-the whole of it). They need two kinds of key that `--init` does not write
+the operator's part). They need two kinds of key that `--init` does not write
 and nothing mints yet (SMD-5675): `OB1_TRIGGER_KEY`, one random value
 (`openssl rand -hex 32`), and in `OB1_RUN_KEYS` a `run`-scope brain key for
 each such plugin, as `plugin=key` pairs separated by spaces (`bun keygen.ts
@@ -6587,9 +6588,269 @@ Not yet: passkey sign-in, which needs the public origin (SMD-2382,
 SMD-2286). The release overlay does not pin an image for it yet,
 so the profile builds from a checkout.
 
+## Backups
+
+`deploy/backup.sh` keeps a brain's database safe from the loss of its disk
+(SMD-5685). Each run takes a dump on this machine and checks it. It then
+uploads an encrypted copy to a bucket off the machine and says when either
+copy has gone stale. Without it, a stack's only dumps are the ones an upgrade
+takes, kept on the same disk as the database. And with WAL archiving off, a
+dump is the only way back.
+
+```bash
+bash deploy/backup.sh --env-file deploy/.env --runtime podman run      # a backup now
+bash deploy/backup.sh --env-file deploy/.env --runtime podman status   # how old each copy is; exit 1 when stale
+bash deploy/backup.sh --env-file deploy/.env --runtime podman plist    # a macOS LaunchAgent for the nightly run
+```
+
+`--help` gives every option. `--runtime` names what runs the stack. Without
+it the script takes docker wherever docker's CLI is on `PATH`, and on a Mac
+whose stack runs on podman that run fails. It needs bash, perl (for its lock)
+and the runtime. The copy off the machine also needs `age`, the `aws` CLI and,
+on macOS, `security`.
+
+**What a run does.**
+- **The lock.** Each brain has one lock, an `flock` the kernel drops when
+  the run ends, however it ends, so two runs of a brain never overlap and no
+  lock outlives its run. A run that finds the lock held takes no backup. It
+  still warns when the backup is stale, so a stuck run can't silence the
+  job.
+- **Waiting for the runtime.** A run at login waits up to 10 minutes, by the
+  clock, for compose to read the project, the runtime to answer and the
+  brain's postgres to take connections (`--wait-runtime`).
+- **Time limits.** The run waits on the runtime, `security`, `age` and
+  `aws`. Each is sent TERM after an hour (`--step-timeout`), and KILL ten
+  seconds on, and the run fails. `pg_dump`, `pg_restore` and `psql` run under
+  the container's own `timeout`, at the same hour. `pg_dump` and `psql` are
+  sent INT, so each cancels its query, and neither waits more than a minute
+  for a lock.
+- **A signal** (stopping the run by hand, or launchd's) ends the run at once.
+  It stops the runtime's client, but not the command inside the container.
+  A `pg_dump` still writing then ends within seconds, when its output breaks.
+  One waiting on a lock gives up within the minute.
+- **The dump.** It runs `pg_dump -Fc` into a new file of its own, mode 0600,
+  in `~/.local/share/open-brain/backups/nightly/` (`--backups`), on a local
+  disk: the lock doesn't hold on a network mount. The file is renamed into
+  place only after two checks: `pg_restore --list` must list the thoughts
+  table's data, and `pg_restore` must read it to its end. A failed or empty
+  dump never replaces a good one.
+- **Free space.** A run takes no dump when the disk can't hold twice the
+  last dump plus 2 GiB (`--reserve-mb`). On a first run it needs the
+  database's size instead, which a dump and its copy together rarely pass.
+  A dump never fills the disk the database is on.
+- **Counts.** The thoughts and audit events are counted before and after the
+  dump and recorded in `<project>.status` beside it.
+- **Local retention.** It keeps the newest dump of each of the 7 most recent
+  days that have one, of the 4 most recent ISO weeks and of the 6 most recent
+  months. Only `<project>-nightly-<UTC time>.dump` files in `nightly/` are ever
+  removed. Upgrade dumps, the canary's dumps and env copies stay where they
+  are.
+- **The copy off the machine.** The dump is encrypted with `age` to a public
+  key, so this machine can't read the copy back. It is uploaded to
+  `<PREFIX>/<project>/daily/` in the bucket with a CRC32 checksum, which a
+  bucket under Object Lock requires, and its stored size is checked. The
+  month's first copy also goes to `<PREFIX>/<project>/monthly/`.
+  - **Not yet tried with a real provider.** Over https the CLI sends that
+    checksum as a trailer. It has been tried only against a local S3 server,
+    not against AWS, B2 or R2. If your provider refuses the upload, set
+    `UPLOAD_CHECKSUM=none`; a bucket under Object Lock on AWS then refuses it.
+- **A copy that failed** is made good by the next run. One that takes a new
+  dump uploads that dump's copy; one with `--if-due` that takes none, as at
+  login, uploads the copy owed.
+- **Nothing remote is deleted by the job.** The bucket's own rules keep and
+  expire the copies.
+
+**Setting it up.** Each step is the operator's. The settings name no secret.
+
+1. **The tools and the key.**
+   - Install them: `brew install age awscli`.
+   - Run `age-keygen -o backup-key.txt`. It prints the public key for the
+     settings below: `age1pq1…`, a long post-quantum key, from age 1.4 on.
+     Older versions make an `age1…` key, and the script takes either, but
+     age has said it will stop encrypting to those.
+   - Put the file's `AGE-SECRET-KEY-…` line in your password manager. That is
+     the copy that survives the machine, and no copy can be decrypted without
+     it.
+   - Then remove the file. The key never goes in the repo, a log or the
+     bucket.
+2. **The bucket.** An account of your own, on AWS, Backblaze B2 or Cloudflare
+   R2 (any S3 API serves). Its rules are what keep the copies, so set them
+   before the first upload.
+   - **The upload key** lists, reads and writes the bucket:
+     - **AWS:** a policy with `s3:ListBucket` on the bucket's ARN, and
+       `s3:GetObject` and `s3:PutObject` on `<bucket ARN>/*`.
+     - **B2:** an application key with `listFiles`, `readFiles` and
+       `writeFiles`, restricted to the bucket. The web console's presets
+       don't make it; the `b2` CLI does:
+       `b2 key create --bucket <bucket> <key name> listFiles,readFiles,writeFiles`.
+     - **R2:** an "Object Read & Write" token for the bucket.
+   - **What a stolen key can do.** On B2 and R2, none of those keys can be
+     kept from overwriting or hiding a copy: writing serves for both, and R2's
+     token can also delete. On AWS a bucket policy can refuse a write without
+     `If-None-Match`, but the job doesn't send it yet, so such a policy would
+     refuse its uploads too. A lock is what keeps the copies:
+     - **AWS and B2:** turn on Object Lock, governance or compliance mode, with
+       a default retention of 35 days. A bucket has one default retention and
+       it can't differ by prefix, so every copy is locked for its first 35
+       days. A monthly copy then stays the full 400 days only because nothing
+       expires it sooner. SMD-5726 would have the job lock each monthly copy
+       for its 400 days.
+     - **R2** keeps no versions and has no Object Lock. Use bucket lock
+       rules instead, which do go by prefix: 35 days on
+       `<PREFIX>/<project>/daily/` and 400 on `<PREFIX>/<project>/monthly/`.
+       Its endpoint is `https://<account id>.r2.cloudflarestorage.com`, with
+       `REGION=auto`.
+   - **Expiry.** Copies under `<PREFIX>/<project>/daily/` expire after 35
+     days, and those under `<PREFIX>/<project>/monthly/` after 400. With the
+     defaults the prefixes are `open-brain/open-brain/daily/` and
+     `open-brain/open-brain/monthly/`; a rule on a bare `daily/` matches
+     nothing.
+     - **AWS:** in a versioned bucket, an expiry only hides a copy behind a
+       delete marker. Add `NoncurrentVersionExpiration` of 35 days, so an
+       expired copy is deleted once its lock allows. Fewer days would undo the
+       lock against a stolen key: a copy it overwrites becomes a replaced
+       version, and once that version is past its lock, a short rule deletes
+       it. Add a rule that aborts incomplete multipart uploads after 7 days.
+     - **B2:** `daysFromUploadingToHiding` (35, and 400 for `monthly/`) and
+       `daysFromHidingToDeleting` of 35 days, for the same reason: a stolen
+       key's `writeFiles` can hide a copy. Its rule for unfinished large files
+       may stand in one rule of the bucket only.
+     - **R2:** an object lifecycle rule per prefix; the lock keeps a copy
+       until its rule allows.
+3. **The settings**, in `~/.config/open-brain/backup.conf` (`--config`).
+   `KEY=value` lines; the file is read, never run:
+
+   ```
+   BUCKET=my-brain-backups
+   ENDPOINT=https://s3.us-west-004.backblazeb2.com
+   REGION=us-west-004
+   PREFIX=open-brain
+   KEY_ID=<the upload key's id>
+   SECRET_KEYCHAIN=open-brain-backup
+   AGE_RECIPIENT=age1pq1…
+   ```
+
+   Leave out `ENDPOINT` for AWS itself.
+4. **The upload key's secret.**
+   - **On macOS,** in the Keychain:
+     `security add-generic-password -s open-brain-backup -a <KEY_ID> -w`
+     prompts for it twice, so it never reaches a command line. To replace the
+     secret of the same key, add `-U`.
+   - **Make the item with `security` only.** Then `security` can read it back
+     at 03:30 with no dialog. An item made in Keychain Access asks first, and
+     a run held at that dialog is stopped by `--step-timeout`.
+   - **Elsewhere,** put the secret alone in a file of mode 0600, with no
+     access list, and name it with `SECRET_FILE=` in place of
+     `SECRET_KEYCHAIN=`.
+   - **How a run uses it:** each run writes the secret into a credentials
+     file of its own, mode 0600, removed when it ends, or by the next run
+     where one was killed. The secret is never an argument or an environment
+     variable. The `aws` CLI runs with an environment of the script's own,
+     so no profile, role, endpoint or config file of yours reaches it.
+5. **A first run**, by hand:
+   `bash deploy/backup.sh --env-file deploy/.env --runtime podman run`.
+   Its last line says `done:`, and `status` then says nothing is stale.
+6. **The schedule.**
+   - **On macOS:** print the agent from the checkout the stack runs from, not
+     from a worktree you will remove, since the agent runs the script by its
+     path. Keep that checkout out of `~/Documents`, `~/Desktop`,
+     `~/Downloads` and iCloud Drive, which a LaunchAgent can't read without
+     Full Disk Access. To change an agent already installed, run
+     `launchctl bootout "gui/$(id -u)/org.openbrain.backup.open-brain"` first.
+     The agent is written to a new file, and moved into place and started only
+     if `plist` succeeds. A `plist` that refuses leaves the agent already there
+     as it was:
+
+     ```bash
+     mkdir -p ~/Library/LaunchAgents
+     agent=~/Library/LaunchAgents/org.openbrain.backup.open-brain.plist
+     if bash deploy/backup.sh --env-file deploy/.env --runtime podman plist > "$agent.new"; then
+       mv "$agent.new" "$agent" && launchctl bootstrap "gui/$(id -u)" "$agent"
+     else
+       rm -f "$agent.new"
+     fi
+     ```
+
+     `plist` refuses where it can't find the project's running postgres.
+   - **When the agent runs:** `run --if-due` at 03:30 (`--at`), at each
+     login, and once at the `bootstrap`. A night the Mac slept through runs
+     when it wakes. A night it was switched off for runs at the next login.
+   - **What `--if-due` does:** it takes no dump when the newest good one is
+     under 20 hours old, but uploads one whose copy is owed, and checks
+     staleness either way.
+   - **Its output** goes to `~/Library/Logs/open-brain-backup-<project>.log`.
+   - **To remove the agent,**
+     `launchctl bootout "gui/$(id -u)/org.openbrain.backup.open-brain"`, then
+     delete its file.
+   - **Elsewhere,** cron or a systemd timer runs the same command. Cron's
+     `PATH` is short, so set one that holds the runtime, perl, `aws` and
+     `age`:
+
+     ```
+     PATH=/usr/local/bin:/usr/bin:/bin
+     30 3 * * * bash /path/to/deploy/backup.sh --env-file /path/to/deploy/.env --runtime podman --if-due run
+     ```
+
+**The warning.** A run warns in five cases:
+- a step fails;
+- it can't start (no env file, no runtime, a project compose can't read);
+- the newest good dump or the newest off-machine copy is over 48 hours old
+  (`--stale-hours`), or was never made;
+- another run holds the lock and the backup is stale;
+- it stops on anything unforeseen, saying its exit status.
+
+The warning is a macOS notification and a line beginning `backup: WARNING` on
+stderr. The notification comes first, so a log that can't be written, as on a
+full disk, doesn't stop it. macOS shows notifications sent with `osascript` as
+Script Editor's, and allows them only once Script Editor has asked: open
+Script Editor, run `display notification "test"`, and click Allow. Then check
+that Script Editor's notifications are on in System Settings. Under cron,
+stderr reaches you only as cron's mail. A failure leaves every earlier good
+dump in place and records its reason in the status file. `status` reads that
+file and exits 1 when something is stale.
+
+`--local-only` keeps the dump on the machine alone and doesn't count a
+missing off-machine copy as stale. Use it where the directory is copied off
+the machine some other way.
+
+**Reading a copy back.** Until the restore test lands, this checks a copy by
+hand:
+1. Download the copy with the provider's web console, or its CLI under a key
+   of your own. The job's key lives only inside its runs.
+2. Put the key back in a file from your password manager, then run
+   `age -d -i backup-key.txt <file>.age > brain.dump`. Remove the key's file
+   afterwards.
+3. Read the dump to its end with the stack's own `pg_restore`, as the host may
+   have none: `podman exec -i <the stack's postgres container> pg_restore -f /dev/null < brain.dump`.
+   It exits 0 for a whole dump.
+   (`podman ps --filter label=com.docker.compose.service=postgres` names the
+   container; `--list` reads only the table of contents, so it passes a dump
+   that is cut short.)
+
+`pg_restore` brings a dump into a database, best a scratch one: never restore
+over a live brain.
+
+**What a dump doesn't hold**, and where each is kept:
+- **`deploy/.env`:** the keys, `POSTGRES_PASSWORD` and every other setting.
+  Keep a copy in your password manager. The `env-*` and `stable-env-*`
+  copies in `backups/` are on the same disk.
+- **The `auth` profile's store:** its signing key, clients and grants
+  ("Authorization server", "Custody and backups").
+- **n8n's store:** credentials, refresh tokens and cursors ("Orchestration",
+  "Custody and backups").
+- **The models:** Ollama's models and the decider's weights are pulled again.
+- **Files on the host:** the operator key file
+  (`~/.config/open-brain/operator.key`) and the session hook's state.
+
+**Forgotten text stays in older copies.** A dump taken before a thought was
+forgotten still holds its text, and restoring that dump brings the text back
+(SMD-3935). With the periods above, that lasts up to six months in the local
+dumps and up to 400 days in the bucket's monthly copies.
+
 ## What this does not cover
 
-- **TLS, backups, resource limits, log shipping.** Reference topology only.
+- **TLS, resource limits, log shipping.** Reference topology only. Backups
+  are `deploy/backup.sh`'s, once you set it up ("Backups").
   Postgres's command sets three things on every stack and tier:
   `pg_stat_statements` preloaded (`POSTGRES_PRELOAD_LIBRARIES`), utility
   statements untracked, I/O timed ("The observability profile"). One
