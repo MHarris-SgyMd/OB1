@@ -99,18 +99,22 @@ case "$1" in
       case "$body" in *"FAKE DUMP"*) ;; *) echo "pg_restore: error: not a dump" >&2; exit 1 ;; esac
       echo "; Archive created at 2026-12-28"; echo "4321; 0 16385 TABLE DATA public thoughts postgres"; echo "4322; 0 16390 TABLE DATA public thought_audit postgres"; exit 0
     fi
+    # psql's lock limit comes in PGOPTIONS, the one -e the stub takes.
+    pgo=""; if [ "$2" = -e ]; then pgo="$3"; set -- "$1" "\${@:4}"; fi
     [ "$2" = cid-pg ] || bad
     # psql and pg_dump under the container's timeout sending INT, so each cancels its query.
     if [ "$3" != printenv ]; then [ "$3 $4 $5 $6" = "timeout -s INT $st" ] || bad; set -- "$1" "$2" "\${@:7}"; fi
     case "$3" in
       printenv) [ $# -eq 4 ] && [ "$4" = POSTGRES_DB ] || bad; echo openbrain ;;
-      psql) [ $# -eq 10 ] && [ "$4 $5 $6 $7 $8 $9" = "-U postgres -d openbrain -X -tAc" ] || bad
+      psql) [ $# -eq 10 ] && [ "$4 $5 $6 $7 $8 $9" = "-U postgres -d openbrain -X -tAc" ] && [ "$pgo" = "PGOPTIONS=-c lock_timeout=60s" ] || bad
+        # One statement: psql 15 and later prints every statement's result, so "SET …; SELECT …" answers "SET" first.
+        case "\${10}" in *";"*) bad ;; esac
         case "\${10}" in
-          "SET lock_timeout = '60s'; SELECT count(*) FROM thoughts") [ "$(state psql)" != fails ] || { echo "psql: error: connection refused" >&2; exit 2; }
+          "SELECT count(*) FROM thoughts") [ "$(state psql)" != fails ] || { echo "psql: error: connection refused" >&2; exit 2; }
             [ "$(state psql)" != inner124 ] || exit 124
             n="$(state thoughts)"; n="\${n:-6000}"; echo "$n"; echo $((n + 2)) > "$S/thoughts" ;;
-          "SET lock_timeout = '60s'; SELECT count(*) FROM thought_audit") n="$(state audit)"; n="\${n:-24000}"; echo "$n"; echo $((n + 3)) > "$S/audit" ;;
-          "SET lock_timeout = '60s'; SELECT pg_database_size(current_database())") echo 405765143 ;;
+          "SELECT count(*) FROM thought_audit") n="$(state audit)"; n="\${n:-24000}"; echo "$n"; echo $((n + 3)) > "$S/audit" ;;
+          "SELECT pg_database_size(current_database())") echo 405765143 ;;
           *) bad ;;
         esac ;;
       pg_dump) [ $# -eq 8 ] && [ "$4 $5 $6 $7 $8" = "--lock-wait-timeout=60s -U postgres -Fc openbrain" ] || bad
@@ -405,7 +409,7 @@ for (const [o, why, words] of [
   ok(r.calls.some((c) => c === `security find-generic-password -s open-brain-backup -a ${KEY_ID} -w`), "good run: the secret is read from the Keychain item named");
   ok([
     "docker exec cid-pg timeout -s INT 3600 pg_dump --lock-wait-timeout=60s ",
-    "docker exec cid-pg timeout -s INT 3600 psql -U postgres -d openbrain -X -tAc SET lock_timeout = '60s'; SELECT count(*) FROM thoughts",
+    "docker exec -e PGOPTIONS=-c lock_timeout=60s cid-pg timeout -s INT 3600 psql -U postgres -d openbrain -X -tAc SELECT count(*) FROM thoughts",
     "docker exec -i cid-pg timeout 3600 sh -c pg_restore --list",
     "docker exec -i cid-pg timeout 3600 pg_restore -f /dev/null",
   ].every((w) => r.calls.some((c) => c.startsWith(w))), "good run: pg_dump and psql run under the container's timeout sending INT, with a minute's lock wait; pg_restore under its timeout");
@@ -912,9 +916,11 @@ for (const [freekb, good] of [["2450000", false], ["2600000", true]] as [string,
 
 // ── a runtime not up yet is waited for ───────────────────────────────────────────────────────────────────────────
 {
+  // The budget counts from the run's start, the project read included, so on a slow machine less of it is left for
+  // the sleep: 5 s leaves at least 2 s of waiting where reading the project takes up to 3.
   const t0 = Date.now();
-  const r = run({ args: ["--wait-runtime", "3", "--local-only", "run"], config: null, state: { downtimes: "1" } });
-  ok(r.code === 0 && r.out.includes("waiting up to 3 s") && dumps(r.dir).length === 1 && Date.now() - t0 >= 2500, `a runtime down once: waited for, then a dump (${r.code}: ${r.out.trim()})`);
+  const r = run({ args: ["--wait-runtime", "5", "--local-only", "run"], config: null, state: { downtimes: "1" } });
+  ok(r.code === 0 && r.out.includes("waiting up to 5 s") && dumps(r.dir).length === 1 && Date.now() - t0 >= 2000, `a runtime down once: waited for, then a dump (${r.code}, ${Date.now() - t0} ms: ${r.out.trim()})`);
   const f = run({ args: ["--wait-runtime", "2", "--local-only", "run"], config: null, state: { runtime: "down" } });
   ok(f.code === 1 && f.notified.length === 1 && f.notified[0].includes("does not answer"), `a runtime down past --wait-runtime: warned (${f.code})`);
 }
