@@ -1,6 +1,6 @@
 /**
- * preflight/knobs.ts — the knobs (SMD-4720): the stop grace, the vector mender and the provider re-probe,
- * each said only when set, and the background slots in force, always said.
+ * preflight/knobs.ts — the knobs (SMD-4720): the stop grace, the vector mender, the provider re-probe and the runs'
+ * retention, each said only when set, and the background slots in force, always said.
  */
 
 import { drainBoundFrom } from "../shutdown.ts";
@@ -9,7 +9,7 @@ import { slotsSettingFrom } from "../slots.ts";
 import type { Context } from "./context.ts";
 
 export function check(ctx: Context): void {
-  const { add, env, embEndpoint, chatEndpoint, mend: MEND, reprobe: REPROBE } = ctx;
+  const { add, env, embEndpoint, chatEndpoint, mend: MEND, reprobe: REPROBE, runRetention: RUN_RETENTION } = ctx;
   // ── Stop grace ───────────────────────────────────────────────────────────────
 
   // Only when set (SMD-2250, review pass 4). Compose appends `s` to it for the
@@ -41,6 +41,13 @@ export function check(ctx: Context): void {
     if (REPROBE.problem) add("provider re-probe", "warn", REPROBE.problem, "Set OB1_PROVIDER_REPROBE_INTERVAL to whole seconds from 1 to 3600, or off, or unset it for 15.");
     else if (REPROBE.intervalS === 0) add("provider re-probe", "ok", "off (OB1_PROVIDER_REPROBE_INTERVAL) — the servers probe once at start, and a server serving degraded leaves it only when a call is answered (a capture's, an edit's, a search's, the vector mender's)");
     else add("provider re-probe", "ok", `every ${REPROBE.intervalS} s (OB1_PROVIDER_REPROBE_INTERVAL) while a local embedding provider does not answer — the servers leave degraded when it does`);
+  }
+
+  // The runs' retention (SMD-5501 PR 2): only when set, as the knobs above; unset is 7 days. A value the REST core
+  // cannot read is the default there, with a warning in its log that an operator may never read.
+  if (env.OB1_RUN_RETENTION_DAYS !== undefined && env.OB1_RUN_RETENTION_DAYS !== "") {
+    if (RUN_RETENTION.problem) add("run retention", "warn", RUN_RETENTION.problem, "Set OB1_RUN_RETENTION_DAYS to whole days from 1 to 3650, or unset it for 7.");
+    else add("run retention", "ok", `${RUN_RETENTION.days} day${RUN_RETENTION.days === 1 ? "" : "s"} (OB1_RUN_RETENTION_DAYS) — the REST core's run sweep deletes a run's row that long after the run closed; an open run is closed at its deadline, never deleted`);
   }
 
   // The background slots in force (SMD-3379 PR 2b-2a), on by default since PR 2b-2b: a local model server's chat and

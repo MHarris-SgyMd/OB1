@@ -4569,8 +4569,92 @@ export interface ThoughtStore {
    */
   withRunHeld?<T>(runId: string, runKeyHash: string, fn: (standing: RunStanding | null) => Promise<T>): Promise<T>;
 
+  /**
+   * Closes a run (SMD-5501 PR 2; row 16): its state, when it closed and, on a close that did not succeed, a code and
+   * the failing node's name; migration 180's trigger deletes its input's row in the same statement. `runDigest` is
+   * the sha256 of the run's id, in hex: a close needs no bearer secret. The close takes the input's row and then the
+   * run's (180's lock order), so it waits for every call held on the run (withRunHeld) and for a fetch in flight, at
+   * most `waitMs`; past that nothing is changed and it answers `held`. It stamps `closed_at` after that wait, never
+   * before it. A close asked `unavailable` (nothing ran) for a run whose handle was spent closes it
+   * `outcome_unknown`: the answer's `state` is what the run closed as. With `pastDeadline`, a run still inside its
+   * deadline is left open (`not_due`): the sweep's close. On a pool apart from the store's and the hold's, so a
+   * waiting close never keeps a connection a held call writes through or queues behind one. Optional for a test's fake.
+   */
+  closeRun?(runDigest: string, close: RunClose): Promise<RunClosed>;
+
+  /**
+   * A new handle for a run's next execution, a retry's (SMD-5501 PR 2; row 16's second invariant): the handle's
+   * digest replaces the last one and the run's count of handles goes up by one, so every call of an earlier
+   * execution is refused from then on (RUN_SUPERSEDED). It takes the run's row as a close does, so it waits for the
+   * calls of an earlier execution already begun, at most `waitMs` (`held`, and nothing changed): once it answers, no
+   * call of an earlier execution is in flight and none begins. Refused for a run that is not there, closed or past
+   * its deadline, and, with `whenSpent: "refuse"`, for a run whose current handle was spent (something ran, which a
+   * retry of a declaration that is not idempotent must not repeat). Optional for a test's fake.
+   */
+  newRunHandle?(runDigest: string, handle: string, opts: { whenSpent: "replace" | "refuse"; waitMs: number }): Promise<RunHandleMade>;
+
+  /**
+   * Records the coordinator's report of n8n's end of an execution of a run (SMD-5501 PR 2): `ended_at`, by the
+   * database's clock, and on a run closed `failed` or `outcome_unknown` the failing node's name, once. A report on a
+   * closed run adds that detail and changes nothing else. A report on an open run past its deadline goes in the
+   * close: the run is closed as the sweep would close it (closeRun's `pastDeadline`), with the end and, where its
+   * state takes one, the node. Waits for the calls held on the run as a close does, at most `waitMs` (`held`).
+   * Optional for a test's fake.
+   */
+  recordRunEnd?(runDigest: string, opts: { node: string | null; pastDeadlineCode: string; waitMs: number }): Promise<RunEndRecorded>;
+
+  /**
+   * The open runs past their deadline, oldest deadline first, at most `limit`: each one's digest, for the sweep to
+   * close (closeRun's `pastDeadline`). A read, nothing locked. Optional for a test's fake.
+   */
+  runsPastDeadline?(limit: number): Promise<string[]>;
+
+  /** Retention (migration 180's prune_coordinator_runs): deletes the runs closed more than `days` ago, and answers how many. Optional for a test's fake. */
+  pruneRuns?(days: number): Promise<number>;
+
+  /**
+   * The run sweep's leader lock (SMD-5501 PR 2), as the vector mender's (mendLock): held for a tick, so of several
+   * REST cores over one database one sweeps at a time. Null when another holds it; else the release, which answers
+   * whether the session that took it let it go. Optional for a test's fake.
+   */
+  sweepLock?(): Promise<(() => Promise<boolean>) | null>;
+
   close(): Promise<void>;
 }
+
+/** A state a run closes as (migration 180's CHECK): every state but `open`. */
+export type RunEndState = "succeeded" | "refused" | "failed" | "unavailable" | "outcome_unknown";
+
+/** A close, as closeRun takes it. */
+export type RunClose = {
+  state: RunEndState;
+  /** A refusal's code, or a failure's: a code's shape alone, never on a close that succeeded. */
+  failureCode?: string | null;
+  /** The failing node's name, kept only where the run closes `failed` or `outcome_unknown`. */
+  failureNode?: string | null;
+  /** Whether the close also records the coordinator's report of n8n's end, at the close's time. */
+  ended?: boolean;
+  /** Close only a run past its deadline: the sweep's close. */
+  pastDeadline?: boolean;
+  /** The longest the close waits for the calls held on the run, in milliseconds, at least 1. */
+  waitMs: number;
+};
+
+/** What a close did: the run closed (as which state, and whether a handle of it was ever spent), or why nothing changed. */
+export type RunClosed =
+  | { status: "closed"; state: RunEndState; closedAt: string; fetched: boolean }
+  | { status: "already"; state: RunEndState }
+  | { status: "no_run" | "held" | "not_due" };
+
+/** A new handle made: the execution it begins, and whether the handle it replaced had been spent; or why none was made. */
+export type RunHandleMade =
+  | { status: "ok"; execution: number; spentBefore: boolean }
+  | { status: "no_run" | "closed" | "past_deadline" | "spent" | "held" };
+
+/** A reported end recorded: the run's state after it, whether the report closed the run, and whether the node's name was kept; or why nothing was. */
+export type RunEndRecorded =
+  | { status: "recorded"; state: "open" | RunEndState; closed: boolean; nodeKept: boolean }
+  | { status: "no_run" | "held" };
 
 /** A scope a run's caller and bound may be (migration 180's CHECKs): a caller's, never a service's. */
 export type RunScope = "read" | "capture" | "write";
@@ -4704,6 +4788,7 @@ const STORE_OPERATIONS: Record<Exclude<keyof ThoughtStore, "kind">, boolean> = {
   prioritySpan: true, setPriorityWeights: true, setWorkClaimCap: true, setSubjectRepo: true, releaseHolderClaims: true, listPriorityFindings: true, pendingMarksOn: true, reviewPriorityFinding: true, findDerivatives: true, supersededAmong: true, windowsAmong: true, settledPartsAmong: true, ticketStatusInputs: true, threadPage: true, threadPlaces: true, subjectRepo: true, relationsAmong: true, relationsPage: true, thoughtEntities: true, findEntities: true, entityPage: true, listEntities: true, entityCounts: true, entityPath: true, listSupersessionProposals: true, listSettledParts: true, listChanges: true, logSearch: true, logActions: true,
   pluginTx: true, trustCeiling: true, registryKind: true, revokedKeys: true, orderListenEnd: true, latestListenOrders: true, jobSink: false, close: false,
   openRun: true, fetchRunInput: true, runStanding: true, withRunHeld: true,
+  closeRun: true, newRunHandle: true, recordRunEnd: true, runsPastDeadline: true, pruneRuns: true, sweepLock: false,
 };
 
 /**

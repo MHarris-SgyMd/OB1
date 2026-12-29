@@ -2857,8 +2857,13 @@ the REST core's role and no other group grants them; a plain `--grant` leaves
 it out, and nothing is carried to a role granted before 180. The REST core
 opens a run, serves its input once per handle, and resolves a run's pair to its
 caller, holding the run's row through each of the pair's calls (SMD-5501 PR 1,
-`server-portable/core/runs.ts`); closing a run, the sweep and preflight's row
-are SMD-5501's PR 2.
+`server-portable/core/runs.ts`). It closes a run, taking the input's row first
+and stamping the close after its wait for the run's calls in flight; makes a
+retry's handle; records the coordinator's report of an end; and its run sweep
+(`server-portable/core/run-sweep.ts`) closes each run past its deadline that
+nothing else closed and calls `prune_coordinator_runs` with
+`OB1_RUN_RETENTION_DAYS` (SMD-5501 PR 2). Preflight's `runs` row reads the
+tables and the role's grant.
 Needs nothing beyond Postgres's `sha256()`; a re-apply keeps every row.
 test-schema [163], test-upgrade [20dh].
 

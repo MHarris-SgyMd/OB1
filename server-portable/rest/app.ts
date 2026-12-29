@@ -17,7 +17,7 @@ import { mayCall, scopeOf, unlocks, visibleToolNames, type ToolName } from "../t
 import { JWT_SHAPE, UNREACHABLE_RETRY_AFTER_SECONDS } from "../oauth-edge.ts";
 import type { TokenCheck } from "../oauth-token.ts";
 import { asLive, runHook, runOperation, type LoadedHook, type LoadedOp, type LoadedPlugin } from "../core/index.ts";
-import { boundAllows, parseRunHeader, runBound, runDeclaration, runHeaderValue, runPrincipal, runRefusalOf, RUN_SECRET_RE, type Bound, type RunRefusalCode } from "../core/index.ts";
+import { boundAllows, isRunFailureNode, parseRunHeader, runBound, runDeclaration, runHeaderValue, runPrincipal, runRefusalOf, RUN_DIGEST_RE, RUN_SECRET_RE, type Bound, type RunRefusalCode } from "../core/index.ts";
 import { subscribe as subscribeJob } from "../jobs.ts";
 import { labelPart, withSseKeepalive } from "../sse.ts";
 import { honoPath, pathFields, readsQuery, REFUSAL_STATUS, ROUTES, type CallOptions, type Method } from "./routes.ts";
@@ -34,7 +34,10 @@ export type TransportCode = "UNAUTHORIZED" | "REVOKED" | "BUSY" | "FORBIDDEN" | 
   // the fetch's own, a handle no open run holds and one spent.
   | "RUN_ID_ALONE" | RunRefusalCode | "RUN_DECLARATION_GONE" | "CALL_NOT_DECLARED" | "NO_SUCH_HANDLE" | "HANDLE_SPENT"
   // A run's call whose hold ended while the call ran: answered as no retry, since it may have acted.
-  | "RUN_HOLD_LOST";
+  | "RUN_HOLD_LOST"
+  // The coordinator's report of a run's end (SMD-5501 PR 2): a digest that names no run, and a run whose calls in
+  // flight outlasted the report's wait.
+  | "RUN_NOT_FOUND" | "RUN_HELD";
 
 export interface RestDeps {
   core: Core;
@@ -183,6 +186,14 @@ const RUN_INPUT_BODY_LIMIT = 4 * 1024;
 /** The fetch's body: the handle alone, never in an address or a header (docs/brain-coordinator.md, "Identity"). */
 const RUN_INPUT_BODY = z.object({ handle: z.string().regex(RUN_SECRET_RE, "not 32 lower-case hex digits") }).strict();
 
+/** The most a reported end's body may be: a run's digest, a node's name, and room for white space. */
+const RUN_END_BODY_LIMIT = 4 * 1024;
+/** A reported end's body: the run by its id's sha256, never the id, which the main listener is sent nowhere; and the failing node's name where n8n's answer gave one. */
+const RUN_END_BODY = z.object({
+  run: z.string().regex(RUN_DIGEST_RE, "not 64 lower-case hex digits"),
+  node: z.string().refine(isRunFailureNode, "not a node's name: empty, untrimmed, over 128 characters or holding a control character").optional(),
+}).strict();
+
 /** The `Retry-After` header for each 503 marked retryable, set to core/refusal.ts's RETRY_AFTER_SECONDS, whose docblock lists those 503s. */
 const RETRY_AFTER = { "Retry-After": String(RETRY_AFTER_SECONDS) };
 
@@ -209,6 +220,14 @@ export const FORWARDER_HEADER = "x-brain-forwarder";
  */
 export const RUN_HEADER = "x-brain-run";
 export const RUN_INPUT_PATH = "/v1/run-input";
+
+/**
+ * The route of the coordinator's report of a run's end (SMD-5501 PR 2; docs/brain-coordinator.md, "Failure and
+ * limits": the REST core records an end the coordinator reports with the `coordinate` key). On the main listener:
+ * the coordinator is on no `runs` network. Inside the stack only, as a route a service's key reaches alone: a request
+ * that came through /api is told there is no such route.
+ */
+export const RUN_END_PATH = "/v1/run-end";
 
 /**
  * Each field's JSON-schema type, for reading it from a query string: "number", "integer", "boolean", "array", "object",
@@ -281,7 +300,7 @@ const issuesOf = (error: z.ZodError) => error.issues.map((i) => ({ path: i.path.
  */
 const ROUTE_METHODS: [RegExp, Method | "GET"][] = [
   ...Object.values(ROUTES).map((r) => [new RegExp(`^${r.path.replace(/\{[a-z_]+\}/g, "[^/]+")}$`), r.method] as [RegExp, Method]),
-  [/^\/v1\/whoami$/, "GET"], [/^\/v1\/callers\/standing$/, "POST"], [/^\/v1\/run-input$/, "POST"], [/^\/v1\/plugins$/, "GET"], [/^\/v1\/jobs\/[^/]+\/stream$/, "GET"], [/^\/health$/, "GET"], [/^\/openapi\.json$/, "GET"],
+  [/^\/v1\/whoami$/, "GET"], [/^\/v1\/callers\/standing$/, "POST"], [/^\/v1\/run-input$/, "POST"], [/^\/v1\/run-end$/, "POST"], [/^\/v1\/plugins$/, "GET"], [/^\/v1\/jobs\/[^/]+\/stream$/, "GET"], [/^\/health$/, "GET"], [/^\/openapi\.json$/, "GET"],
 ];
 const allowedOn = (path: string, plugins: readonly [RegExp, Method][]): string[] => {
   const methods = new Set<string>([...ROUTE_METHODS, ...plugins].filter(([re]) => re.test(path)).map(([, m]) => m));
@@ -513,7 +532,7 @@ export function createRestApp(deps: RestDeps): Hono<RestEnv> {
   const headOnly = (c: Context, type = "application/json") => c.req.method === "HEAD" ? c.body(null, 200, { "content-type": type }) : null;
 
   /**
-   * A service route's JSON body (the standing route's, the fetch of a run's input): read until `limit` and no further,
+   * A service route's JSON body (the standing route's, the fetch of a run's input, a run's reported end): read until `limit` and no further,
    * then held to `schema`. Its value, or the answer that refuses it: 413 past the limit, 400 REFUSED_INPUT for a body
    * that is not JSON or does not fit, naming each issue's path and never the value.
    */
@@ -644,6 +663,15 @@ export function createRestApp(deps: RestDeps): Hono<RestEnv> {
       principal.act ??= { name: carrier.name, ...(carried.agentId ? { agentId: carried.agentId } : {}) };
     }
     return principal;
+  }
+
+  /** The first `coordinate` key among the request's keys (auth.ts headerKeys), or null: the coordinator's own, no caller's. */
+  function coordinateKeyOf(req: Request, keys: AuthConfig): Principal | null {
+    for (const key of headerKeys(req)) {
+      const p = authenticate(key, keys, { admit: ["coordinate"] });
+      if (p) return p;
+    }
+    return null;
   }
 
   /** The first `run` key among the request's keys (auth.ts headerKeys), or null. */
@@ -916,6 +944,51 @@ export function createRestApp(deps: RestDeps): Hono<RestEnv> {
       case "wrong_plugin": return refuse(c, 403, { code: "RUN_WRONG_PLUGIN" });
       case "past_deadline": return refuse(c, 401, { code: "RUN_PAST_DEADLINE" });
       case "caller_revoked": return refuse(c, 401, { code: "RUN_CALLER_REVOKED" });
+    }
+  });
+
+  // The coordinator's report of a run's end (SMD-5501 PR 2): with its
+  // `coordinate` key, the run named by its id's sha256, and the failing node's
+  // name where n8n's answer gave one. The REST core stays the one closer
+  // (core/runs.ts recordRunEnd): the report records when the end was reported
+  // and, on a run closed failed or outcome_unknown, the node's name, once; a
+  // run it finds open past its deadline it closes as the sweep would, the end
+  // in the close. Answered with the run's state after it, whether this report
+  // closed the run (`closed`) and whether the node's name was kept
+  // (`nodeRecorded`: an open run's row holds none, and a closed one's keeps
+  // its first). Refused: no `coordinate` key (UNAUTHORIZED, credential
+  // "coordinate"; a caller's key is none), a revoked one (REVOKED), a
+  // forwarder slot beside it, a body that is not the digest and a node's name
+  // (REFUSED_INPUT), a digest that names no run (RUN_NOT_FOUND), and a run
+  // whose calls in flight outlast the wait (RUN_HELD, 503, retryable: nothing
+  // was recorded). Inside the stack only: reached through /api it is no
+  // route, as a webhook is not (X-Forwarded-Prefix, which the proxy sets and
+  // a client cannot unset), and the run listener serves run calls alone.
+  app.post(RUN_END_PATH, async (c) => {
+    const named = traceOf(c.req.raw);
+    if (named) named.route = c.req.routePath;
+    if (c.req.header("x-forwarded-prefix") !== undefined) return refuse(c, 404, { code: "NO_ROUTE" });
+    const key = coordinateKeyOf(c.req.raw, deps.keys());
+    if (!key) return refuse(c, 401, { code: "UNAUTHORIZED", credential: "coordinate" }, { "WWW-Authenticate": "Bearer" });
+    if (named) named.agent = key.name;
+    // As a run's call: the coordinator's report is made inside the stack, never forwarded.
+    if (c.req.raw.headers.get(FORWARDER_HEADER) !== null) return refuse(c, 401, { code: "UNAUTHORIZED", credential: "forwarder" }, { "WWW-Authenticate": "Bearer" });
+    const identity = await deps.resolve(key);
+    if (identity.status === "revoked") return refuse(c, 401, { code: "REVOKED", credential: "coordinate" }, { "WWW-Authenticate": "Bearer" });
+    if (identity.status === "busy") return refuse(c, 503, { code: "BUSY", retryable: true, credential: "coordinate" }, RETRY_AFTER);
+    const read = await jsonBody(c, RUN_END_BODY_LIMIT, RUN_END_BODY);
+    if (read instanceof Response) return read;
+    let got;
+    try {
+      got = await deps.core.runs.recordEnd(read.value.run, { node: read.value.node });
+    } catch (err) {
+      named?.fault(err);
+      return refuse(c, 503, { code: "STORE_UNAVAILABLE", retryable: true }, RETRY_AFTER);
+    }
+    switch (got.status) {
+      case "recorded": return c.json({ state: got.state, closed: got.closed, nodeRecorded: got.nodeKept });
+      case "no_run": return refuse(c, 404, { code: "RUN_NOT_FOUND" });
+      case "held": return refuse(c, 503, { code: "RUN_HELD", retryable: true }, RETRY_AFTER);
     }
   });
 

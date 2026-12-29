@@ -48,6 +48,11 @@ import type {
   AgentResolution,
   RunFetch,
   RunCaller,
+  RunClose,
+  RunClosed,
+  RunEndRecorded,
+  RunEndState,
+  RunHandleMade,
   RunOpen,
   RunOpened,
   RunScope,
@@ -343,6 +348,19 @@ export function poolSizeFrom(raw: string | undefined, fallback = DEFAULT_PG_POOL
 /** Connections in each plugin's own pool (SMD-2310): its handlers' transactions queue past two. */
 const PLUGIN_POOL_SIZE = 2;
 
+/** Connections in the pool a run's close, its next handle, a reported end and the sweep use (SMD-5501 PR 2): each is a few short statements, queued past two. */
+const RUN_END_POOL_SIZE = 2;
+
+/**
+ * A run as a close finds it (withRunLocked), read after both of its rows are locked: its state, whether it is inside
+ * its deadline, whether a handle of it was ever spent, the failing node's name it holds, and of its input's row
+ * whether it is there, whether its current handle is spent, and how many the run has had.
+ */
+type LockedRun = { state: "open" | RunEndState; within: boolean; fetched: boolean; failureNode: string | null; hasInput: boolean; spent: boolean; handlesMade: number | null };
+
+/** A transaction as Bun's SQL hands one to `begin`: a tagged template over its one connection. */
+type RunTx = (strings: TemplateStringsArray, ...values: unknown[]) => Promise<Record<string, unknown>[]>;
+
 /**
  * A run as its pair's next call finds it (SMD-5501): $1 the run's id (32 hex digits), $2 the presenting `run` key's
  * digest. The caller's revocation and the key's plugin are read here, fresh, not from the registry's cache: a
@@ -491,6 +509,12 @@ export class SqlStore implements ThoughtStore {
   private lockCloses = 0;
   /** The pool that holds a run's row through each of its calls (SMD-5501, withRunHeld): opened at the first, never the store's own, and as large. */
   private runSql: SQL | null = null;
+  /**
+   * The pool a run's close, its next handle, a reported end and the sweep use (SMD-5501 PR 2): opened at the first.
+   * Apart from the store's own, which a held call writes through, so closes waiting on held calls never keep those
+   * calls from a connection; and apart from the hold's, which held calls can fill, so a close never queues behind them.
+   */
+  private runEndSql: SQL | null = null;
   /** The store's own pool's size, which the hold's pool takes too. */
   private readonly poolMax: number;
 
@@ -838,7 +862,16 @@ export class SqlStore implements ThoughtStore {
     return rows.map((r: Record<string, unknown>) => normaliseVectorlessRow(r));
   }
 
-  async mendLock(): Promise<(() => Promise<boolean>) | null> {
+  mendLock(): Promise<(() => Promise<boolean>) | null> {
+    return this.leaderLock("ob1:vector-mender");
+  }
+
+  /** The run sweep's leader lock (SMD-5501 PR 2): the mender's connection, a name of its own, so neither loop keeps the other waiting. */
+  sweepLock(): Promise<(() => Promise<boolean>) | null> {
+    return this.leaderLock("ob1:run-sweep");
+  }
+
+  private async leaderLock(name: string): Promise<(() => Promise<boolean>) | null> {
     // A session-level lock, held for the tick, on a client of one connection
     // of its own: never a pool connection, so live requests do not wait on a
     // tick's provider calls, and a pool of one does not wedge — the tick's
@@ -847,7 +880,7 @@ export class SqlStore implements ThoughtStore {
     this.lockSql ??= new SQL({ url: this.url, max: 1, onclose: () => { this.lockCloses++; } });
     const lock = this.lockSql;
     const closes = this.lockCloses;
-    const [r] = await lock`SELECT pg_try_advisory_lock(hashtext('ob1:vector-mender')) AS got`;
+    const [r] = await lock`SELECT pg_try_advisory_lock(hashtext(${name}::text)) AS got`;
     if (r.got !== true) return null;
     // False when the session that took it is not the one that lets it go —
     // a pooler in statement or transaction mode between here and Postgres —
@@ -855,7 +888,7 @@ export class SqlStore implements ThoughtStore {
     // says so. Not when that session closed since (a restart, a dropped
     // connection): the lock went with it (review pass 3).
     return async () => {
-      const [u] = await lock`SELECT pg_advisory_unlock(hashtext('ob1:vector-mender')) AS released`;
+      const [u] = await lock`SELECT pg_advisory_unlock(hashtext(${name}::text)) AS released`;
       return u.released === true || this.lockCloses !== closes;
     };
   }
@@ -2406,6 +2439,123 @@ export class SqlStore implements ThoughtStore {
     }) as T;
   }
 
+  /**
+   * `fn` in a READ COMMITTED transaction with a run's rows locked as a close locks them: the input's row, then the
+   * run's (180's lock order, which a fetch's spend keeps too, so the two never deadlock), each FOR UPDATE by a
+   * statement of its own. The run's row FOR UPDATE waits for every call held on it (withRunHeld's FOR SHARE) and for
+   * a fetch's first spend; the wait is capped at `waitMs` by lock_timeout, and a wait past it answers `held`, nothing
+   * changed. The run is then read by a third statement, whose snapshot holds whatever committed before the locks
+   * were granted: one statement that locked and read would evaluate `deadline > clock_timestamp()` and read the
+   * other table's row before its wait. `run` is null for a digest that names no run. A share lock asked for after
+   * this one began to wait is granted at once, not queued behind it (measured on PostgreSQL 16.15), so calls that
+   * keep arriving can keep a close waiting to its bound; a close asked again finds them refused once the run is past
+   * its deadline or its execution superseded.
+   */
+  private async withRunLocked<T>(runDigest: string, waitMs: number, fn: (tx: RunTx, run: LockedRun | null) => Promise<T>): Promise<T | { status: "held" }> {
+    if (!(Number.isInteger(waitMs) && waitMs >= 1)) throw new Error(`a run's rows are locked with a wait of at least 1 ms, a whole number, not ${waitMs}: 0 would wait without end`);
+    this.runEndSql ??= new SQL({ url: this.url, max: RUN_END_POOL_SIZE });
+    try {
+      return await this.runEndSql.begin("isolation level read committed", async (sqlTx) => {
+        const tx = sqlTx as unknown as RunTx;
+        await tx`SELECT set_config('lock_timeout', ${String(waitMs)}::text, true)`;
+        await tx`SELECT 1 FROM coordinator_run_inputs WHERE run_sha256 = decode(${runDigest}::text, 'hex') FOR UPDATE`;
+        await tx`SELECT 1 FROM coordinator_runs WHERE id_sha256 = decode(${runDigest}::text, 'hex') FOR UPDATE`;
+        const [r] = await tx`
+          SELECT r.state, r.deadline > clock_timestamp() AS within, r.fetched_at IS NOT NULL AS fetched, r.failure_node,
+                 i.run_sha256 IS NOT NULL AS has_input, i.handle_spent_at IS NOT NULL AS spent, i.handles_made
+            FROM coordinator_runs r LEFT JOIN coordinator_run_inputs i ON i.run_sha256 = r.id_sha256
+           WHERE r.id_sha256 = decode(${runDigest}::text, 'hex')`;
+        return await fn(tx, r ? {
+          state: r.state as LockedRun["state"], within: r.within === true, fetched: r.fetched === true, failureNode: r.failure_node == null ? null : String(r.failure_node),
+          hasInput: r.has_input === true, spent: r.spent === true, handlesMade: r.handles_made == null ? null : Number(r.handles_made),
+        } : null);
+      }) as T;
+    } catch (e) {
+      // lock_not_available: the wait for the run's rows passed its bound. The transaction is rolled back, nothing written.
+      if (sqlState(e) === "55P03") return { status: "held" };
+      throw e;
+    }
+  }
+
+  /**
+   * The close itself, on rows withRunLocked holds: `closed_at` by the clock now, after the wait for those locks, so
+   * no call accepted for the run committed later than it. `unavailable` says nothing ran, which a spent handle
+   * denies (row 16's first invariant), so such a run closes `outcome_unknown`; the node's name is kept only by the
+   * states 180's CHECK lets hold one.
+   */
+  private async closeLocked(tx: RunTx, runDigest: string, run: LockedRun, close: Omit<RunClose, "waitMs" | "pastDeadline">): Promise<{ state: RunEndState; closedAt: string }> {
+    const state: RunEndState = close.state === "unavailable" && run.fetched ? "outcome_unknown" : close.state;
+    const node = state === "failed" || state === "outcome_unknown" ? close.failureNode ?? null : null;
+    const [r] = await tx`
+      UPDATE coordinator_runs
+         SET state = ${state}::text, closed_at = clock_timestamp(),
+             ended_at = CASE WHEN ${close.ended === true}::boolean THEN clock_timestamp() ELSE ended_at END,
+             failure_code = ${close.failureCode ?? null}::text, failure_node = ${node}::text
+       WHERE id_sha256 = decode(${runDigest}::text, 'hex')
+   RETURNING closed_at`;
+    return { state, closedAt: isoTimestamp(r.closed_at) };
+  }
+
+  async closeRun(runDigest: string, close: RunClose): Promise<RunClosed> {
+    return await this.withRunLocked<RunClosed>(runDigest, close.waitMs, async (tx, run) => {
+      if (!run) return { status: "no_run" };
+      if (run.state !== "open") return { status: "already", state: run.state };
+      if (close.pastDeadline && run.within) return { status: "not_due" };
+      return { status: "closed", ...(await this.closeLocked(tx, runDigest, run, close)), fetched: run.fetched };
+    });
+  }
+
+  async newRunHandle(runDigest: string, handle: string, opts: { whenSpent: "replace" | "refuse"; waitMs: number }): Promise<RunHandleMade> {
+    return await this.withRunLocked<RunHandleMade>(runDigest, opts.waitMs, async (tx, run) => {
+      if (!run) return { status: "no_run" };
+      if (run.state !== "open") return { status: "closed" };
+      if (!run.hasInput) throw new Error("an open run holds no input row, which openRun writes with it: nothing to keep a handle in");
+      if (!run.within) return { status: "past_deadline" };
+      if (run.spent && opts.whenSpent === "refuse") return { status: "spent" };
+      // 180's guard takes this as a replacement: a new digest, live, made now, the count one more. The run's row is
+      // held FOR UPDATE above, so no call of the execution this ends is in flight as it commits.
+      const [r] = await tx`
+        UPDATE coordinator_run_inputs
+           SET handle_sha256 = sha256(decode(${handle}::text, 'hex')), handle_made_at = clock_timestamp(), handle_spent_at = NULL, handles_made = handles_made + 1
+         WHERE run_sha256 = decode(${runDigest}::text, 'hex')
+     RETURNING handles_made`;
+      return { status: "ok", execution: Number(r.handles_made), spentBefore: run.spent };
+    });
+  }
+
+  async recordRunEnd(runDigest: string, opts: { node: string | null; pastDeadlineCode: string; waitMs: number }): Promise<RunEndRecorded> {
+    return await this.withRunLocked<RunEndRecorded>(runDigest, opts.waitMs, async (tx, run) => {
+      if (!run) return { status: "no_run" };
+      if (run.state === "open" && !run.within) {
+        // 180 lets an open run past its deadline only be closed, so the end goes in the close the sweep would make.
+        const { state } = await this.closeLocked(tx, runDigest, run, { state: "unavailable", failureCode: opts.pastDeadlineCode, failureNode: opts.node, ended: true });
+        return { status: "recorded", state, closed: true, nodeKept: opts.node !== null && state === "outcome_unknown" };
+      }
+      if (run.state === "open") {
+        // An open run's row holds no node's name (180's CHECK): it goes with the close, or in a report after it.
+        await tx`UPDATE coordinator_runs SET ended_at = clock_timestamp() WHERE id_sha256 = decode(${runDigest}::text, 'hex')`;
+        return { status: "recorded", state: "open", closed: false, nodeKept: false };
+      }
+      // Closed: the end moves forward, and the node's name is set once, where the state takes one. Nothing else changes.
+      const keep = opts.node !== null && run.failureNode === null && (run.state === "failed" || run.state === "outcome_unknown");
+      await tx`UPDATE coordinator_runs SET ended_at = clock_timestamp(), failure_node = ${keep ? opts.node : run.failureNode}::text WHERE id_sha256 = decode(${runDigest}::text, 'hex')`;
+      return { status: "recorded", state: run.state, closed: false, nodeKept: keep };
+    });
+  }
+
+  async runsPastDeadline(limit: number): Promise<string[]> {
+    this.runEndSql ??= new SQL({ url: this.url, max: RUN_END_POOL_SIZE });
+    // 180's partial index on the open runs' deadlines. The clock's time, not the transaction's: 180 reads a deadline so.
+    const rows = await this.runEndSql`SELECT encode(id_sha256, 'hex') AS digest FROM coordinator_runs WHERE state = 'open' AND deadline < clock_timestamp() ORDER BY deadline LIMIT ${limit}::int`;
+    return rows.map((r: Record<string, unknown>) => String(r.digest));
+  }
+
+  async pruneRuns(days: number): Promise<number> {
+    this.runEndSql ??= new SQL({ url: this.url, max: RUN_END_POOL_SIZE });
+    const [r] = await this.runEndSql`SELECT prune_coordinator_runs(${days}::int) AS n`;
+    return Number(r.n);
+  }
+
   async captureActorOf(id: string): Promise<{ actorName: string | null; agentId: string | null } | null> {
     if (!UUID_RE.test(id)) return null;
     // The FIRST capture row: a re-capture of the same text by another key
@@ -3632,6 +3782,6 @@ export class SqlStore implements ThoughtStore {
   }
 
   async close(): Promise<void> {
-    await Promise.all([this.sql.close(), ...(this.lockSql ? [this.lockSql.close()] : []), ...(this.runSql ? [this.runSql.close()] : []), ...[...this.pluginPools.values()].map((pool) => pool.close())]);
+    await Promise.all([this.sql.close(), ...(this.lockSql ? [this.lockSql.close()] : []), ...(this.runSql ? [this.runSql.close()] : []), ...(this.runEndSql ? [this.runEndSql.close()] : []), ...[...this.pluginPools.values()].map((pool) => pool.close())]);
   }
 }

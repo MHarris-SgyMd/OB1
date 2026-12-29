@@ -21,7 +21,7 @@ import { SQL } from "bun";
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createAssert, dropSchema, requireDatabaseUrl, runScript } from "../db/test-support.ts";
+import { createAssert, dropSchema, requireDatabaseUrl, runScript, serveChild } from "../db/test-support.ts";
 import { hashKey } from "./auth.ts";
 import type { PluginSql } from "./plugin-sdk.ts";
 import { migrationSha } from "../db/version.mjs";
@@ -218,13 +218,15 @@ process.env.OB1_PLUGIN_DB_PASSWORD = PLUGIN_PW;
 const HOOK_SECRET = "smd2310-hook-secret";
 process.env.OB1_HOOKS = "example";
 process.env.OB1_HOOK_SECRETS = `example=${HOOK_SECRET}`;
-const KEYS = { writer: "writer-raw", reader: "reader-raw", hook: "hook-raw", runCaller: "run-caller-raw", runExample: "run-example-raw", runOther: "run-other-raw", runBare: "run-bare-raw", runGone: "run-gone-raw" } as const;
+const KEYS = { writer: "writer-raw", reader: "reader-raw", hook: "hook-raw", runCaller: "run-caller-raw", runExample: "run-example-raw", runOther: "run-other-raw", runBare: "run-bare-raw", runGone: "run-gone-raw", coordinator: "coordinator-raw" } as const;
 process.env.MCP_ACCESS_KEYS = [
   `writer:write:${hashKey(KEYS.writer)}`, `reader:read:${hashKey(KEYS.reader)}`, `hook:capture:${hashKey(KEYS.hook)}`,
   // [7b]'s runs (SMD-5501): a caller whose key is revoked mid-run, and four `run` keys: one for the example, one for
   // another plugin, one for none ([7b] sets their agents' plugins), and one the registry holds revoked.
   `run-caller:write:${hashKey(KEYS.runCaller)}`,
   `run-example:run:${hashKey(KEYS.runExample)}`, `run-other:run:${hashKey(KEYS.runOther)}`, `run-bare:run:${hashKey(KEYS.runBare)}`, `run-gone:run:${hashKey(KEYS.runGone)}`,
+  // [7c]'s report of a run's end (SMD-5501 PR 2): the coordinator's own key.
+  `coordinator:coordinate:${hashKey(KEYS.coordinator)}`,
 ].join(",");
 // The MCP server over the REST core (SMD-2287 PR 4a).
 const mcpServer = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (await mcpUnderTest()).fetch });
@@ -968,6 +970,352 @@ console.log("\n[7b] Runs (SMD-5501): a run opened as its caller, its input fetch
     await sql`UPDATE coordinator_runs SET state = 'succeeded', closed_at = clock_timestamp() WHERE id_sha256 = sha256(decode(${e.runId}, 'hex'))`;
     const afterClose = await call("GET", "/v1/thoughts?limit=1", undefined, pairOf(KEYS.runExample, ePair));
     assert(afterClose.status === 401 && afterClose.body.code === "NO_SUCH_RUN", `once the hold ends the close lands, and the next call is refused (${said(afterClose)})`);
+
+    console.log("\n[7c] Runs closed (SMD-5501 PR 2): a run closed by its outcome, once, after the calls held on it; a retry's handle ending the execution before it; the coordinator's report of an end; and the sweep closing what nothing else closed, at the deadline");
+    const { closeRun, newRunHandle, recordRunEnd, RUN_SWEPT_CODE } = await import("./core/runs.ts");
+    const { sweepRunsOnce, startRunSweep, runRetentionFrom } = await import("./core/run-sweep.ts");
+    const writer = () => callerOf("writer", KEYS.writer, "write", writerAgent);
+    type Full = { state: string; failure_code: string | null; failure_node: string | null; ended: boolean; inputs: number; handles: number | null };
+    const full = async (runId: string): Promise<Full> => (await one<Full>(sql`
+      SELECT r.state, r.failure_code, r.failure_node, r.ended_at IS NOT NULL AS ended,
+             (SELECT count(*)::int FROM coordinator_run_inputs i WHERE i.run_sha256 = r.id_sha256) AS inputs,
+             (SELECT i.handles_made FROM coordinator_run_inputs i WHERE i.run_sha256 = r.id_sha256) AS handles
+        FROM coordinator_runs r WHERE r.id_sha256 = sha256(decode(${runId}, 'hex'))`));
+    const clock = async () => (await one<{ t: string }>(sql`SELECT clock_timestamp()::text AS t`)).t;
+    const thrown = async (f: () => Promise<unknown>) => { try { await f(); return ""; } catch (err) { return (err as Error).message || "threw"; } };
+    const holdSeenIdle = () => seen(() => one<{ n: number }>(sql`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND state = 'idle in transaction' AND query LIKE '%FROM coordinator_runs r LEFT JOIN coordinator_run_inputs%'`));
+    const waitingForRun = () => seen(() => one<{ n: number }>(sql`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE 'SELECT 1 FROM coordinator_runs WHERE id_sha256%FOR UPDATE'`));
+    /** A call held on a run until `letGo`: the hold's transaction, idle, as a slow call's is. */
+    const hold = async (runId: string) => {
+      let letGo!: () => void;
+      const gate = new Promise<void>((r) => { letGo = r; });
+      const held = store.withRunHeld(runId, hashKey(KEYS.runExample), async () => { await gate; });
+      const idle = await holdSeenIdle();
+      return { idle, release: async () => { letGo(); await held; } };
+    };
+
+    // A close by its outcome: the state, the code, the node's name and the end; the input's row gone with it.
+    const p1 = await open({ caller: writer() });
+    const p1b = await open({ caller: writer() });
+    const p1Pair = String((await fetchInput(KEYS.runExample, p1.handle)).body.run);
+    const closed1 = await closeRun(store, runDigestOf(p1.runId), { state: "failed", code: "NODE_FAILED", node: "Fetch contact", ended: true });
+    const row1 = await full(p1.runId);
+    assert(closed1.status === "closed" && closed1.state === "failed" && closed1.fetched === true && row1.state === "failed" && row1.failure_code === "NODE_FAILED" && row1.failure_node === "Fetch contact" && row1.ended && row1.inputs === 0,
+      `a run is closed by its outcome: its state, its code, the failing node's name and the end reported, and its input's row is gone (${JSON.stringify(closed1)}; ${JSON.stringify(row1)})`);
+    const closed1b = await closeRun(store, runDigestOf(p1b.runId), { state: "succeeded" });
+    const row1b = await full(p1b.runId);
+    assert(closed1b.status === "closed" && closed1b.state === "succeeded" && closed1b.fetched === false && row1b.failure_code === null && !row1b.ended && row1b.inputs === 0, `a run that succeeded closes with no code and no end it was not told of (${JSON.stringify(closed1b)}; ${JSON.stringify(row1b)})`);
+    const afterCloseCall = await call("GET", "/v1/thoughts?limit=1", undefined, pairOf(KEYS.runExample, p1Pair));
+    const afterCloseFetch = await fetchInput(KEYS.runExample, p1b.handle);
+    assert(afterCloseCall.status === 401 && afterCloseCall.body.code === "NO_SUCH_RUN" && afterCloseFetch.status === 404 && afterCloseFetch.body.code === "NO_SUCH_HANDLE",
+      `once closeRun closed it, a run's pair is refused NO_SUCH_RUN and its input is no longer served, an unspent handle's too (${said(afterCloseCall)}; ${said(afterCloseFetch)})`);
+    const closedAgain = await closeRun(store, runDigestOf(p1.runId), { state: "succeeded" });
+    const noRun = await closeRun(store, "0".repeat(64), { state: "succeeded" });
+    assert(closedAgain.status === "already" && closedAgain.state === "failed" && (await full(p1.runId)).state === "failed" && noRun.status === "no_run",
+      `a run closes once: a second close answers the state it holds and changes nothing; a digest that names no run is told so (${JSON.stringify(closedAgain)}; ${JSON.stringify(noRun)})`);
+
+    // "Nothing ran" is the REST core's to know (row 16): unavailable where no handle was spent, outcome_unknown where one was.
+    const u1 = await open({ caller: writer() });
+    const u2 = await open({ caller: writer() });
+    await fetchInput(KEYS.runExample, u2.handle);
+    const cu1 = await closeRun(store, runDigestOf(u1.runId), { state: "unavailable", code: "COORDINATOR_AWAY" });
+    const cu2 = await closeRun(store, runDigestOf(u2.runId), { state: "unavailable", code: "COORDINATOR_AWAY" });
+    assert(cu1.status === "closed" && cu1.state === "unavailable" && !cu1.fetched && cu2.status === "closed" && cu2.state === "outcome_unknown" && cu2.fetched
+      && (await full(u1.runId)).state === "unavailable" && (await full(u2.runId)).state === "outcome_unknown" && (await full(u2.runId)).failure_code === "COORDINATOR_AWAY",
+      `a close asked unavailable closes so where no handle was spent, and outcome_unknown where one was: something ran (${JSON.stringify(cu1)}; ${JSON.stringify(cu2)})`);
+
+    // An outcome 180's CHECKs would refuse is the caller's bug: thrown before the store is asked, the run left open.
+    const v1 = await open({ caller: writer() });
+    const dv = runDigestOf(v1.runId);
+    const bugs = [
+      await thrown(() => closeRun(store, v1.runId, { state: "succeeded" })),
+      await thrown(() => closeRun(store, dv, { state: "succeeded", code: "NO_CODE_ON_SUCCESS" })),
+      await thrown(() => closeRun(store, dv, { state: "refused" })),
+      await thrown(() => closeRun(store, dv, { state: "succeeded", node: "A node" })),
+      await thrown(() => closeRun(store, dv, { state: "refused", code: "REFUSED", node: "A node" })),
+      await thrown(() => closeRun(store, dv, { state: "failed", code: "lower_case" })),
+      await thrown(() => closeRun(store, dv, { state: "failed", code: "X".repeat(65) })),
+      await thrown(() => closeRun(store, dv, { state: "failed", node: " padded " })),
+      await thrown(() => closeRun(store, dv, { state: "failed", node: "two\nlines" })),
+      await thrown(() => closeRun(store, dv, { state: "failed", node: "n".repeat(129) })),
+      await thrown(() => closeRun(store, dv, { state: "succeeded" }, { waitMs: 0 })),
+    ];
+    assert(bugs.every((m) => m !== "") && (await full(v1.runId)).state === "open",
+      `the run's id for its digest, a code on a success, a refusal without one, a node's name on a state that holds none, a code or a name out of shape, a wait of none: each thrown, the run left open (${bugs.map((m) => (m === "" ? "NOT THROWN" : "thrown")).join(", ")})`);
+    const longest = await closeRun(store, dv, { state: "failed", code: `A${"_B1".repeat(21)}`, node: "é".repeat(128) });
+    assert(longest.status === "closed" && (await full(v1.runId)).failure_node === "é".repeat(128), `a code of 64 characters and a node's name of 128 are kept whole (${longest.status})`);
+
+    // A close waits for the calls held on its run (row 16's third invariant), to its bound; closed_at is the time after that wait.
+    const w1 = await open({ caller: writer() });
+    await fetchInput(KEYS.runExample, w1.handle);
+    const wHold = await hold(w1.runId);
+    const shortClose = await closeRun(store, runDigestOf(w1.runId), { state: "succeeded" }, { waitMs: 300 });
+    const wStill = await full(w1.runId);
+    assert(wHold.idle && shortClose.status === "held" && wStill.state === "open" && wStill.inputs === 1, `a close whose run has a call held on it past the close's wait answers held, and changes nothing (${JSON.stringify(shortClose)}; ${JSON.stringify(wStill)})`);
+    const longClose = closeRun(store, runDigestOf(w1.runId), { state: "succeeded" }, { waitMs: 20_000 });
+    const closeSeenWaiting = await waitingForRun();
+    const beforeRelease = await clock();
+    await wHold.release();
+    const longClosed = await longClose;
+    const stampedAfter = (await one<{ after: boolean }>(sql`SELECT closed_at >= ${beforeRelease}::timestamptz AS after FROM coordinator_runs WHERE id_sha256 = sha256(decode(${w1.runId}, 'hex'))`)).after;
+    assert(closeSeenWaiting && longClosed.status === "closed" && stampedAfter, `a close given longer waits for the held call (seen waiting: ${closeSeenWaiting}), then closes, its closed_at stamped after the wait, not as it began (${JSON.stringify(longClosed)}; after: ${stampedAfter})`);
+
+    // A retry's handle (row 16's second invariant): it replaces the last, the count goes up, and the execution before it is over.
+    const n1 = await open({ caller: writer(), input: { limit: 3 } });
+    const n1Pair = String((await fetchInput(KEYS.runExample, n1.handle)).body.run);
+    const whenSpent = await newRunHandle(store, runDigestOf(n1.runId), { whenSpent: "refuse" });
+    assert(whenSpent.status === "spent" && (await full(n1.runId)).handles === 1, `asked to refuse a run whose handle was spent, no new handle is made: something ran (${JSON.stringify(whenSpent)})`);
+    const made = await newRunHandle(store, runDigestOf(n1.runId), { whenSpent: "replace" });
+    assert(made.status === "ok" && made.execution === 2 && made.spentBefore === true && /^[0-9a-f]{32}$/.test(made.handle) && made.handle !== n1.handle && (await full(n1.runId)).handles === 2,
+      `a new handle is made for the run's second execution, and says the one it replaced was spent (${JSON.stringify({ ...made, handle: "…" })})`);
+    const madeHandle = made.status === "ok" ? made.handle : "";
+    const firstExecution = await call("GET", "/v1/thoughts?limit=1", undefined, pairOf(KEYS.runExample, n1Pair));
+    const refetched = await fetchInput(KEYS.runExample, madeHandle);
+    const secondExecution = await call("GET", "/v1/thoughts?limit=1", undefined, pairOf(KEYS.runExample, String(refetched.body.run)));
+    assert(firstExecution.status === 401 && firstExecution.body.code === "RUN_SUPERSEDED" && refetched.status === 200 && refetched.body.run === `${n1.runId}.2` && JSON.stringify(refetched.body.input) === JSON.stringify({ limit: 3 }) && secondExecution.status === 200,
+      `the first execution's pair is refused RUN_SUPERSEDED; the new handle fetches the same input once, as execution 2, whose pair acts (${said(firstExecution)}; ${said(refetched)}; ${said(secondExecution)})`);
+    const n2 = await open({ caller: writer() });
+    const unspent = await newRunHandle(store, runDigestOf(n2.runId), { whenSpent: "refuse" });
+    const replacedFetch = await fetchInput(KEYS.runExample, n2.handle);
+    assert(unspent.status === "ok" && unspent.execution === 2 && unspent.spentBefore === false && replacedFetch.status === 404 && replacedFetch.body.code === "NO_SUCH_HANDLE",
+      `a handle never spent is replaced whatever was asked, and the replaced one finds nothing: a run has one live handle (${JSON.stringify({ ...unspent, handle: "…" })}; ${said(replacedFetch)})`);
+    const onClosed = await newRunHandle(store, runDigestOf(p1.runId), { whenSpent: "replace" });
+    const onLate = await newRunHandle(store, runDigestOf(c.runId), { whenSpent: "replace" });
+    const onNone = await newRunHandle(store, "0".repeat(64), { whenSpent: "replace" });
+    assert(onClosed.status === "closed" && onLate.status === "past_deadline" && onNone.status === "no_run", `no handle for a closed run, one past its deadline, or a digest that names none (${onClosed.status}, ${onLate.status}, ${onNone.status})`);
+    // Making one waits for the calls of the execution it ends: once it answers, none is in flight.
+    const x1 = await open({ caller: writer() });
+    await fetchInput(KEYS.runExample, x1.handle);
+    const xHold = await hold(x1.runId);
+    const shortHandle = await newRunHandle(store, runDigestOf(x1.runId), { whenSpent: "replace", waitMs: 300 });
+    assert(xHold.idle && shortHandle.status === "held" && (await full(x1.runId)).handles === 1, `a new handle is not made under a call of the execution it would end: held, the count as it was (${JSON.stringify(shortHandle)})`);
+    const longHandle = newRunHandle(store, runDigestOf(x1.runId), { whenSpent: "replace", waitMs: 20_000 });
+    const handleWaited = await waitingForRun();
+    await xHold.release();
+    const longMade = await longHandle;
+    assert(handleWaited && longMade.status === "ok" && longMade.execution === 2, `…and given longer it waits for that call (seen waiting: ${handleWaited}), then makes the handle (${longMade.status})`);
+
+    // The coordinator's report of an end: its key alone, the run by its digest. The REST core stays the one closer.
+    const report = (key: string | null, body: unknown, extra: Record<string, string> = {}, base = API) => call("POST", "/v1/run-end", body, { ...(key ? { "x-brain-key": key } : {}), ...extra }, base);
+    const g1 = await open({ caller: writer() });
+    const g1Pair = String((await fetchInput(KEYS.runExample, g1.handle)).body.run);
+    const dg = runDigestOf(g1.runId);
+    const openReport = await report(KEYS.coordinator, { run: dg, node: "Step 2" });
+    const g1Open = await full(g1.runId);
+    const stillActs = await call("GET", "/v1/thoughts?limit=1", undefined, pairOf(KEYS.runExample, g1Pair));
+    assert(openReport.status === 200 && openReport.body.state === "open" && openReport.body.closed === false && openReport.body.nodeRecorded === false && g1Open.state === "open" && g1Open.ended && g1Open.failure_node === null && stillActs.status === 200,
+      `an end reported for an open run records when, and no more: the run stays open, its row holds no node's name, and its pair still acts (${said(openReport)}; ${JSON.stringify(g1Open)}; ${said(stillActs)})`);
+    await closeRun(store, dg, { state: "failed", code: "NODE_FAILED" });
+    const endedBefore = (await one<{ t: string }>(sql`SELECT ended_at::text AS t FROM coordinator_runs WHERE id_sha256 = sha256(decode(${g1.runId}, 'hex'))`)).t;
+    const closedReport = await report(KEYS.coordinator, { run: dg, node: "Step 2" });
+    const secondReport = await report(KEYS.coordinator, { run: dg, node: "Another node" });
+    const g1Closed = await full(g1.runId);
+    const endedForward = (await one<{ fwd: boolean }>(sql`SELECT ended_at > ${endedBefore}::timestamptz AS fwd FROM coordinator_runs WHERE id_sha256 = sha256(decode(${g1.runId}, 'hex'))`)).fwd;
+    assert(closedReport.status === 200 && closedReport.body.state === "failed" && closedReport.body.closed === false && closedReport.body.nodeRecorded === true
+      && secondReport.status === 200 && secondReport.body.nodeRecorded === false && g1Closed.state === "failed" && g1Closed.failure_code === "NODE_FAILED" && g1Closed.failure_node === "Step 2" && endedForward,
+      `a report on a closed, failed run adds the node's name, once, and moves the end forward; a second one's name is not kept, and nothing else changes (${said(closedReport)}; ${said(secondReport)}; ${JSON.stringify(g1Closed)})`);
+    const okReport = await report(KEYS.coordinator, { run: runDigestOf(p1b.runId), node: "Step 2" });
+    const bareReport = await report(KEYS.coordinator, { run: runDigestOf(u2.runId) });
+    assert(okReport.status === 200 && okReport.body.state === "succeeded" && okReport.body.nodeRecorded === false && (await full(p1b.runId)).failure_node === null && (await full(p1b.runId)).ended
+      && bareReport.status === 200 && bareReport.body.state === "outcome_unknown" && bareReport.body.nodeRecorded === false && (await full(u2.runId)).ended,
+      `a run that succeeded keeps no node's name, and a report that names none records the end alone (${said(okReport)}; ${said(bareReport)})`);
+    // A report that finds its run open past the deadline closes it as the sweep would, the end in the close.
+    const pd1 = await open({ caller: writer(), deadlineSeconds: 1 });
+    const pd2 = await open({ caller: writer(), deadlineSeconds: 1 });
+    await fetchInput(KEYS.runExample, pd1.handle);
+    await Bun.sleep(1_200);
+    const lateRan = await report(KEYS.coordinator, { run: runDigestOf(pd1.runId), node: "Last node" });
+    const lateIdle = await report(KEYS.coordinator, { run: runDigestOf(pd2.runId), node: "Last node" });
+    const pd1Row = await full(pd1.runId);
+    const pd2Row = await full(pd2.runId);
+    assert(lateRan.status === 200 && lateRan.body.state === "outcome_unknown" && lateRan.body.closed === true && lateRan.body.nodeRecorded === true
+      && pd1Row.state === "outcome_unknown" && pd1Row.failure_code === RUN_SWEPT_CODE && pd1Row.failure_node === "Last node" && pd1Row.ended && pd1Row.inputs === 0,
+      `an end reported for a run open past its deadline closes it: a handle was spent, so outcome_unknown, with the code, the node and the end (${said(lateRan)}; ${JSON.stringify(pd1Row)})`);
+    assert(lateIdle.status === 200 && lateIdle.body.state === "unavailable" && lateIdle.body.closed === true && lateIdle.body.nodeRecorded === false
+      && pd2Row.state === "unavailable" && pd2Row.failure_code === RUN_SWEPT_CODE && pd2Row.failure_node === null && pd2Row.ended && pd2Row.inputs === 0,
+      `…and one whose handle was never spent closes unavailable, which holds no node's name (${said(lateIdle)}; ${JSON.stringify(pd2Row)})`);
+    // Who may report, what a report is, and where.
+    const q1 = await open({ caller: writer() });
+    const dq = runDigestOf(q1.runId);
+    const noCoordinator = await report(null, { run: dq });
+    const callersKey = await report(KEYS.writer, { run: dq });
+    const runsKey = await report(KEYS.runExample, { run: dq });
+    assert([noCoordinator, callersKey, runsKey].every((r) => r.status === 401 && r.body.code === "UNAUTHORIZED" && r.body.credential === "coordinate"),
+      `no key, a caller's key and a run key report nothing: 401 UNAUTHORIZED, credential coordinate (${said(noCoordinator)}; ${said(callersKey)}; ${said(runsKey)})`);
+    const forwardedReport = await report(KEYS.coordinator, { run: dq }, { "x-brain-forwarder": "anything" });
+    assert(forwardedReport.status === 401 && forwardedReport.body.credential === "forwarder", `a report is never forwarded: the forwarder slot beside it is refused (${said(forwardedReport)})`);
+    const badBodies = await Promise.all([{ run: q1.runId }, { run: dq.toUpperCase() }, { run: dq, extra: 1 }, { node: "Step" }, { run: dq, node: " padded" }, { run: dq, node: "" }, { run: dq, node: "two\nlines" }, { run: dq, node: "n".repeat(129) }].map((b) => report(KEYS.coordinator, b)));
+    const bigReport = await report(KEYS.coordinator, { run: dq, pad: "x".repeat(5_000) });
+    assert(badBodies.every((r) => r.status === 400 && r.body.code === "REFUSED_INPUT") && bigReport.status === 413,
+      `a body that is not a run's digest with at most a node's name is refused: the run's id, a field too many, a name out of shape (400 REFUSED_INPUT), a body past 4 KiB (413) (${badBodies.map((r) => r.status).join(", ")}; ${bigReport.status})`);
+    const unknownRun = await report(KEYS.coordinator, { run: "0".repeat(64) });
+    assert(unknownRun.status === 404 && unknownRun.body.code === "RUN_NOT_FOUND", `a digest that names no run: 404 RUN_NOT_FOUND (${said(unknownRun)})`);
+    const throughApi = await report(KEYS.coordinator, { run: dq }, { "x-forwarded-prefix": "/api" });
+    const onRunListener = await report(KEYS.coordinator, { run: dq }, {}, RUN_API);
+    assert(throughApi.status === 404 && throughApi.body.code === "NO_ROUTE" && onRunListener.status === 404 && onRunListener.body.code === "RUN_CALLS_ONLY" && !(await full(q1.runId)).ended,
+      `inside the stack only: a report that came through /api is no route, the run listener serves run calls alone, and neither recorded anything (${said(throughApi)}; ${said(onRunListener)})`);
+    const qHold = await hold(q1.runId);
+    const heldReport = await recordRunEnd(store, dq, { waitMs: 300 });
+    await qHold.release();
+    assert(qHold.idle && heldReport.status === "held" && !(await full(q1.runId)).ended, `a report whose run has a call held on it past the wait records nothing: held (${JSON.stringify(heldReport)})`);
+
+    // The sweep (row 16's fourth invariant). The runs this section left open are closed here by SQL, so the counts below are the sweep's own.
+    await sql`UPDATE coordinator_runs SET state = 'succeeded', closed_at = clock_timestamp() WHERE state = 'open'`;
+    const ctx = { store: async () => store } as unknown as Parameters<typeof sweepRunsOnce>[0];
+    const s1 = await open({ caller: writer(), deadlineSeconds: 1 });
+    const s2 = await open({ caller: writer(), deadlineSeconds: 1 });
+    const s3 = await open({ caller: writer(), deadlineSeconds: 1 });
+    const s4 = await open({ caller: writer(), deadlineSeconds: 3_600 });
+    await fetchInput(KEYS.runExample, s2.handle);
+    await fetchInput(KEYS.runExample, s3.handle);
+    const early = await sweepRunsOnce(ctx);
+    const notDue = await store.closeRun(runDigestOf(s1.runId), { state: "unavailable", failureCode: RUN_SWEPT_CODE, pastDeadline: true, waitMs: 250 });
+    assert(!early.skipped && early.unavailable + early.outcomeUnknown + early.held + early.failed === 0 && notDue.status === "not_due" && (await full(s1.runId)).state === "open" && (await store.runsPastDeadline(10)).length === 0,
+      `the sweep leaves a run inside its deadline open: it reads none, and its close of one is told not_due (${JSON.stringify(early)}; ${JSON.stringify(notDue)})`);
+    await Bun.sleep(1_200);
+    const dueNow = await store.runsPastDeadline(10);
+    assert(JSON.stringify(dueNow) === JSON.stringify([s1, s2, s3].map((r) => runDigestOf(r.runId))) && (await store.runsPastDeadline(2)).length === 2,
+      `past the deadline the sweep reads the open runs past it alone, oldest deadline first, as many as it asks for: not the closed, not the one inside its deadline (${dueNow.length} read)`);
+    // Under another sweeper's leader lock a tick does nothing.
+    const sweeper = await sql.reserve();
+    let underLock;
+    try {
+      await sweeper`SELECT pg_advisory_lock(hashtext('ob1:run-sweep'))`;
+      underLock = await sweepRunsOnce(ctx);
+      await sweeper`SELECT pg_advisory_unlock(hashtext('ob1:run-sweep'))`;
+    } finally {
+      sweeper.release();
+    }
+    assert(underLock.skipped && underLock.unavailable + underLock.outcomeUnknown === 0 && (await full(s1.runId)).state === "open", `a tick while another sweeper holds the leader lock reads and closes nothing (${JSON.stringify(underLock)})`);
+    const sHold = await hold(s3.runId);
+    const swept = await sweepRunsOnce(ctx);
+    const [r1, r2, r3, r4] = [await full(s1.runId), await full(s2.runId), await full(s3.runId), await full(s4.runId)];
+    assert(sHold.idle && !swept.skipped && swept.unavailable === 1 && swept.outcomeUnknown === 1 && swept.held === 1 && swept.failed === 0 && swept.pruned === null && !swept.more && !swept.lockKept,
+      `a tick past the deadline closes the two runs nothing closed and leaves the one a call is held on (${JSON.stringify(swept)})`);
+    assert(r1.state === "unavailable" && r1.failure_code === RUN_SWEPT_CODE && r1.inputs === 0 && r2.state === "outcome_unknown" && r2.failure_code === RUN_SWEPT_CODE && r2.inputs === 0 && !r2.ended,
+      `…unavailable where no handle was spent and outcome_unknown where one was, each with the sweep's code and its input's row gone (${JSON.stringify(r1)}; ${JSON.stringify(r2)})`);
+    assert(r3.state === "open" && r3.inputs === 1 && r4.state === "open" && r4.inputs === 1, `…the held run still open with its input, and the run inside its deadline untouched (${r3.state}, ${r4.state})`);
+    const beforeLetGo = await clock();
+    await sHold.release();
+    const sweptLate = await sweepRunsOnce(ctx);
+    const lateStamp = (await one<{ after: boolean }>(sql`SELECT closed_at >= ${beforeLetGo}::timestamptz AS after FROM coordinator_runs WHERE id_sha256 = sha256(decode(${s3.runId}, 'hex'))`)).after;
+    const sweptAgain = await sweepRunsOnce(ctx);
+    assert(sweptLate.outcomeUnknown === 1 && sweptLate.unavailable === 0 && sweptLate.held === 0 && lateStamp && (await full(s3.runId)).state === "outcome_unknown"
+      && sweptAgain.unavailable + sweptAgain.outcomeUnknown + sweptAgain.held === 0 && (await full(s4.runId)).state === "open",
+      `once its call ends the next tick closes the held run, after the call, and the tick after that finds nothing to close (${JSON.stringify(sweptLate)}; ${JSON.stringify(sweptAgain)})`);
+    // Retention: a row closed longer ago than the setting's days is deleted; an open run's never, and none without the days.
+    await sql.begin(async (tx) => {
+      await tx`SET LOCAL session_replication_role = replica`;
+      await tx`UPDATE coordinator_runs SET opened_at = opened_at - interval '9 days', deadline = deadline - interval '9 days', closed_at = closed_at - interval '9 days' WHERE id_sha256 = sha256(decode(${s1.runId}, 'hex'))`;
+    });
+    const count = async (runId: string) => (await one<{ n: number }>(sql`SELECT count(*)::int AS n FROM coordinator_runs WHERE id_sha256 = sha256(decode(${runId}, 'hex'))`)).n;
+    const unpruned = await sweepRunsOnce(ctx);
+    const keptAll = await count(s1.runId);
+    const longer = await sweepRunsOnce(ctx, { pruneDays: 30 });
+    const keptLonger = await count(s1.runId);
+    const pruned = await sweepRunsOnce(ctx, { pruneDays: 7 });
+    assert(unpruned.pruned === null && keptAll === 1 && longer.pruned === 0 && keptLonger === 1 && pruned.pruned === 1 && (await count(s1.runId)) === 0 && (await count(s2.runId)) === 1 && (await count(s4.runId)) === 1,
+      `a tick given the days deletes the run closed 9 days ago under 7 days' retention and not under 30, keeps one closed today and the open one, and a tick given none deletes nothing (${unpruned.pruned}, ${longer.pruned}, ${pruned.pruned})`);
+
+    // The real server: `bun api.ts` over this database sweeps by itself, soon after it starts, and reads the setting.
+    const boot1 = await open({ caller: writer(), deadlineSeconds: 1 });
+    const boot2 = await open({ caller: writer(), deadlineSeconds: 1 });
+    await fetchInput(KEYS.runExample, boot2.handle);
+    await sql.begin(async (tx) => {
+      await tx`SET LOCAL session_replication_role = replica`;
+      await tx`UPDATE coordinator_runs SET opened_at = opened_at - interval '5 days', deadline = deadline - interval '5 days', fetched_at = fetched_at - interval '5 days', closed_at = closed_at - interval '5 days' WHERE id_sha256 = sha256(decode(${s2.runId}, 'hex'))`;
+    });
+    await Bun.sleep(1_100);
+    const served = await serveChild(HERE, "api.ts", {
+      DATABASE_URL: URL_, MCP_ACCESS_KEYS: process.env.MCP_ACCESS_KEYS ?? "", OPENROUTER_API_KEY: "stub", OB1_LLM_BASE_URL: "http://127.0.0.1:9/v1", OB1_LLM_LOCAL: "1",
+      OB1_EMBEDDING_DIM: String(EMBEDDING_DIM), OB1_EMBEDDING_MODEL: EMBEDDING_MODEL, OB1_VECTOR_MEND_INTERVAL: "off", OB1_PROVIDER_REPROBE_INTERVAL: "off", OB1_RUN_RETENTION_DAYS: " 3 ",
+    });
+    let servedOut = "";
+    try {
+      await seen(async () => ({ n: (await full(boot1.runId)).state !== "open" && (await full(boot2.runId)).state !== "open" && (await count(s2.runId)) === 0 ? 1 : 0 }), 20_000);
+    } finally {
+      servedOut = await served.stop();
+      served.kill();
+    }
+    const [bootRow1, bootRow2] = [await full(boot1.runId), await full(boot2.runId)];
+    assert(served.up && bootRow1.state === "unavailable" && bootRow1.failure_code === RUN_SWEPT_CODE && bootRow2.state === "outcome_unknown" && bootRow2.inputs === 0 && (await full(s4.runId)).state === "open"
+      && /^run sweep: closed 2 runs past the deadline that nothing else had closed — 1 unavailable \(no handle was spent, so nothing ran\), 1 outcome_unknown \(a handle was spent\)/m.test(servedOut),
+      `a started api.ts closes the runs past their deadline by itself, and says so once, leaving the run inside its deadline (${JSON.stringify(bootRow1)}; ${JSON.stringify(bootRow2)}; ${servedOut.split("\n").filter((l) => l.startsWith("run sweep")).join(" | ").slice(0, 300) || servedOut.slice(-300)})`);
+    assert((await count(s2.runId)) === 0 && (await count(s3.runId)) === 1 && /^run sweep: deleted 1 run row closed more than 3 days ago \(OB1_RUN_RETENTION_DAYS\)$/m.test(servedOut),
+      `…and deletes the run closed 5 days ago under OB1_RUN_RETENTION_DAYS=3, read trimmed, keeping the ones closed today (${servedOut.split("\n").filter((l) => /deleted/.test(l)).join(" | ") || "no line"})`);
+
+    // The setting, and the loop over a store that is not there: what it says, when, and that it stops.
+    const settings = ["", undefined, "30", " 14 ", "1", "3650", "0", "3651", "1.5", "abc", "-3"].map((raw) => runRetentionFrom(raw));
+    assert(JSON.stringify(settings.map((x) => x.days)) === JSON.stringify([7, 7, 30, 14, 1, 3650, 7, 7, 7, 7, 7]) && settings.slice(0, 6).every((x) => x.problem === null) && settings.slice(6).every((x) => /OB1_RUN_RETENTION_DAYS=.* is not a whole number of days from 1 to 3650; a closed run's row is kept 7 days/.test(x.problem ?? "")),
+      `OB1_RUN_RETENTION_DAYS reads whole days from 1 to 3650, 7 when unset, and a value it cannot read is 7, said (${settings.map((x) => x.days).join(", ")})`);
+    {
+      type Fake = { due: string[]; closes: Record<string, "closed-u" | "closed-k" | "held" | "throw">; throws: Error | null; prunes: number[]; released: boolean };
+      const fake: Fake = { due: [], closes: {}, throws: null, prunes: [], released: true };
+      const fakeStore = {
+        kind: "fake",
+        runsPastDeadline: async () => { if (fake.throws) throw fake.throws; return fake.due; },
+        closeRun: async (digest: string, close: { state: string; failureCode?: string | null; pastDeadline?: boolean; waitMs: number }) => {
+          const how = fake.closes[digest];
+          if (!(close.state === "unavailable" && close.failureCode === RUN_SWEPT_CODE && close.pastDeadline === true && close.waitMs >= 1)) throw new Error("not the sweep's close");
+          if (how === "throw") throw new Error("the guard refused it");
+          if (how === "held") return { status: "held" };
+          fake.due = fake.due.filter((d) => d !== digest);
+          return { status: "closed", state: how === "closed-u" ? "unavailable" : "outcome_unknown", closedAt: "now", fetched: how !== "closed-u" };
+        },
+        pruneRuns: async (days: number) => { fake.prunes.push(days); return fake.prunes.length === 1 ? 4 : 0; },
+        sweepLock: async () => async () => fake.released,
+      };
+      const lines: string[] = [];
+      const fakeCtx = { store: async () => fakeStore } as unknown as Parameters<typeof startRunSweep>[0];
+      const loop = startRunSweep(fakeCtx, { intervalS: 0.02, retentionDays: 3, firstDelayMs: 1, log: (l) => lines.push(l) });
+      const ticksPast = async (n: number) => { for (const until = Date.now() + 5_000; loop.ticks() < n && Date.now() < until;) await Bun.sleep(5); };
+      await ticksPast(3);
+      assert(lines.length === 1 && /^run sweep: deleted 4 run rows closed more than 3 days ago \(OB1_RUN_RETENTION_DAYS\)$/.test(lines[0]) && JSON.stringify(fake.prunes) === "[3]",
+        `the loop deletes past retention at its first tick, saying how many, and not again within the hour; an idle tick says nothing (${JSON.stringify(lines)}; prunes ${JSON.stringify(fake.prunes)})`);
+      lines.length = 0;
+      fake.closes = { a: "closed-u", b: "closed-k", c: "closed-k", d: "held", e: "throw" };
+      fake.due = ["a", "b", "c", "d", "e"];
+      await ticksPast(loop.ticks() + 4);
+      assert(lines.length === 3 && /^run sweep: closed 3 runs past the deadline that nothing else had closed — 1 unavailable \(no handle was spent, so nothing ran\), 2 outcome_unknown \(a handle was spent\)/.test(lines[0])
+        && /^run sweep: 1 run past the deadline has a call still in flight, begun before it; each is closed once its calls end$/.test(lines[1])
+        && /^run sweep: 1 run past the deadline could not be closed, and is tried again at the next tick \(first: the guard refused it\)$/.test(lines[2]),
+        `it says what a tick closed, that a run is held by a call, and that a close failed, each once while it lasts and never a run's digest (${JSON.stringify(lines)})`);
+      lines.length = 0;
+      fake.released = false;
+      await ticksPast(loop.ticks() + 3);
+      assert(lines.length === 1 && /^run sweep: the leader lock was not let go by the session that took it/.test(lines[0]), `a lock not let go is said once (${JSON.stringify(lines)})`);
+      lines.length = 0;
+      fake.released = true;
+      fake.throws = Object.assign(new Error("permission denied for table coordinator_runs"), { errno: "42501" });
+      await ticksPast(loop.ticks() + 2);
+      const atThrow = loop.ticks();
+      await Bun.sleep(150);
+      assert(lines.length === 1 && /^run sweep: idle — this server's database role holds no grant on the runs' tables \(the runs group: .*--groups runs\)/.test(lines[0]) && loop.ticks() - atThrow <= 3,
+        `a role without the grant leaves the loop idle, said once with the grant that mends it, each failed tick doubling the wait (${JSON.stringify(lines)}; ${loop.ticks() - atThrow} tick(s) in 150 ms)`);
+      loop.stop();
+      const atStop = loop.ticks();
+      await Bun.sleep(150);
+      assert(loop.ticks() === atStop, `a stopped loop ticks no more (${loop.ticks() - atStop} after the stop)`);
+      // A stop while a tick is in flight: that tick ends, and schedules no other.
+      let letTick!: () => void;
+      const tickGate = new Promise<void>((r) => { letTick = r; });
+      let slowReads = 0;
+      const slowStore = { ...fakeStore, runsPastDeadline: async () => { slowReads++; await tickGate; return []; }, pruneRuns: async () => 0 };
+      const slowLoop = startRunSweep({ store: async () => slowStore } as unknown as Parameters<typeof startRunSweep>[0], { intervalS: 0.02, retentionDays: 7, firstDelayMs: 1, log: () => {} });
+      for (const until = Date.now() + 5_000; slowReads === 0 && Date.now() < until;) await Bun.sleep(5);
+      slowLoop.stop();
+      letTick();
+      await Bun.sleep(150);
+      assert(slowReads === 1, `a loop stopped while its tick is in flight lets that tick end and starts no other (${slowReads} read(s))`);
+      // More past the deadline than a tick reads: the next comes at once, not an interval later.
+      const many = Array.from({ length: 1_000 }, (_, i) => `m${i}`);
+      const busy: Fake = { due: [...many, "tail"], closes: Object.fromEntries([...many, "tail"].map((d) => [d, "closed-k"])), throws: null, prunes: [], released: true };
+      const busyStore = { ...fakeStore, runsPastDeadline: async (limit: number) => busy.due.slice(0, limit), closeRun: async (digest: string) => { busy.due = busy.due.filter((d) => d !== digest); return { status: "closed", state: "outcome_unknown", closedAt: "now", fetched: true }; }, pruneRuns: async () => 0 };
+      const busyLoop = startRunSweep({ store: async () => busyStore } as unknown as Parameters<typeof startRunSweep>[0], { intervalS: 3_600, retentionDays: 7, firstDelayMs: 1, log: () => {} });
+      for (const until = Date.now() + 5_000; busy.due.length > 0 && Date.now() < until;) await Bun.sleep(5);
+      busyLoop.stop();
+      assert(busy.due.length === 0 && busyLoop.ticks() === 2, `a tick that closed as many runs as it reads is followed at once by the next, an hour's interval notwithstanding (${busy.due.length} left after ${busyLoop.ticks()} tick(s))`);
+    }
   } finally {
     runListener.stop(true);
     await store.close();

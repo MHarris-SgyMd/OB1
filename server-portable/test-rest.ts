@@ -187,7 +187,7 @@ console.log("\n[5] The authorization ladder: a wrong key 401, a revoked one 401,
   assert(r.status === 401, `a key in the query string is no key (${r.status})`);
   // A forwarder key (SMD-2284) is no caller's: alone in a caller's slot it is
   // refused, whatever it asks for, and the operation never runs. So are the run
-  // path's two keys: the coordinator's, which nothing reads yet (SMD-5499), and a
+  // path's two keys: the coordinator's, read only at its report of a run's end, and a
   // run key, read only beside a run's id, on the run listener (SMD-5501, SMD-5670).
   calls.length = 0;
   for (const [what, key] of [["a forwarder key", "fwd-raw"], ["a run key", "run-raw"], ["a coordinate key", "coord-raw"]] as const) {
@@ -2398,6 +2398,85 @@ console.log("\n[18] A run's pair over a stub core (SMD-5501 review pass 1), thro
   heldThrowsBefore = true;
   r = await pairHit("/v1/thoughts?limit=1");
   assert(r.status === 503 && r.body.code === "STORE_UNAVAILABLE" && r.body.retryable === true && runCalls.length === 0, `a hold that could not be taken: 503 STORE_UNAVAILABLE, retryable, the operation never run (${r.status} ${JSON.stringify(r.body)})`);
+}
+
+console.log("\n[19] The coordinator's report of a run's end over a stub core (SMD-5501 PR 2): what the core recorded answered as it is, a held run and a store that does not answer told to ask again, the key's own standing first, and the request's line holding no digest");
+{
+  const DIGEST = "d".repeat(64);
+  type Recorded = { status: "recorded"; state: string; closed: boolean; nodeKept: boolean } | { status: "no_run" | "held" };
+  let recorded: () => Promise<Recorded> = async () => ({ status: "recorded", state: "failed", closed: false, nodeKept: true });
+  let keyStanding: "ok" | "revoked" | "busy" = "ok";
+  const asked: { digest: string; opts: unknown }[] = [];
+  const lines: string[] = [];
+  const endCore = new Proxy({}, {
+    get: (_t, prop) => {
+      if (prop === "runs") return { recordEnd: async (digest: string, opts: unknown) => { asked.push({ digest, opts }); return recorded(); } };
+      return async () => { throw new Error(`the report calls no operation, not ${String(prop)}`); };
+    },
+  }) as unknown as Core;
+  const endApp = createRestApp({
+    core: endCore, init: () => {},
+    keys: () => ({ MCP_ACCESS_KEYS: `w:write:${hashKey("write-raw")},u:run:${hashKey("run-raw")},c:coordinate:${hashKey("coord-raw")},f:forward:${hashKey("fwd-raw")}` }),
+    resolve: async () => (keyStanding === "ok" ? { status: "ok", agentId: "agent-c" } : { status: keyStanding }) as never,
+    revoked: async () => [], track: (run) => run(), log: (l) => lines.push(l),
+  });
+  const end = async (body: unknown, headers: Record<string, string> = { "x-brain-key": "coord-raw" }, env?: { door: "run" }) =>
+    json(await endApp.fetch(new Request("http://api/v1/run-end", { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) }), env));
+  const fresh = () => { asked.length = 0; lines.length = 0; keyStanding = "ok"; recorded = async () => ({ status: "recorded", state: "failed", closed: false, nodeKept: true }); };
+
+  fresh();
+  let r = await end({ run: DIGEST, node: "Step 2" });
+  const line = lines.map((l) => JSON.parse(l) as Record<string, unknown>).find((l) => l.route === "/v1/run-end");
+  assert(r.status === 200 && JSON.stringify(r.body) === JSON.stringify({ state: "failed", closed: false, nodeRecorded: true }) && asked.length === 1 && asked[0].digest === DIGEST && JSON.stringify(asked[0].opts) === JSON.stringify({ node: "Step 2" }),
+    `a report is handed to the core with its digest and its node, and answered with the run's state, whether it closed the run and whether the name was kept (${r.status} ${JSON.stringify(r.body)}; ${JSON.stringify(asked)})`);
+  assert(line?.agent === "c" && line.status === 200 && !lines.some((l) => l.includes(DIGEST)), `its request line names the coordinator's key and holds no run's digest (${JSON.stringify(line)})`);
+  fresh();
+  r = await end({ run: DIGEST });
+  assert(r.status === 200 && JSON.stringify(asked[0]?.opts) === JSON.stringify({}), `a report that names no node hands the core none (${JSON.stringify(asked[0]?.opts)})`);
+
+  fresh();
+  recorded = async () => ({ status: "held" });
+  r = await json(await endApp.fetch(new Request("http://api/v1/run-end", { method: "POST", headers: { "content-type": "application/json", "x-brain-key": "coord-raw" }, body: JSON.stringify({ run: DIGEST }) })));
+  const heldLine = lines.map((l) => JSON.parse(l) as Record<string, unknown>).find((l) => l.route === "/v1/run-end");
+  const heldRaw = await endApp.fetch(new Request("http://api/v1/run-end", { method: "POST", headers: { "content-type": "application/json", "x-brain-key": "coord-raw" }, body: JSON.stringify({ run: DIGEST }) }));
+  assert(r.status === 503 && r.body.code === "RUN_HELD" && r.body.retryable === true && heldRaw.headers.get("retry-after") !== null && heldLine?.outcome === "refused",
+    `a run whose calls in flight outlast the wait: 503 RUN_HELD, retryable, with Retry-After, a refusal and no fault (${r.status} ${JSON.stringify(r.body)}; retry-after ${heldRaw.headers.get("retry-after")}; ${heldLine?.outcome})`);
+  fresh();
+  recorded = async () => ({ status: "no_run" });
+  r = await end({ run: DIGEST });
+  assert(r.status === 404 && r.body.code === "RUN_NOT_FOUND", `a digest the core finds no run for: 404 RUN_NOT_FOUND (${r.status} ${JSON.stringify(r.body)})`);
+  fresh();
+  recorded = async () => { throw new Error("the pool could not connect"); };
+  r = await end({ run: DIGEST });
+  assert(r.status === 503 && r.body.code === "STORE_UNAVAILABLE" && r.body.retryable === true, `a store that does not answer: 503 STORE_UNAVAILABLE, retryable (${r.status} ${JSON.stringify(r.body)})`);
+
+  // The key's own standing is the registry's, read before the body and the core.
+  for (const [standing, status, code] of [["revoked", 401, "REVOKED"], ["busy", 503, "BUSY"]] as const) {
+    fresh();
+    keyStanding = standing;
+    r = await end({ run: "not a digest" });
+    assert(r.status === status && r.body.code === code && r.body.credential === "coordinate" && asked.length === 0, `a ${standing} coordinate key is told ${code}, credential coordinate, whatever it sends, and the core is not asked (${r.status} ${JSON.stringify(r.body)})`);
+  }
+  // No other key reports, in any header, and none of them reaches the core.
+  fresh();
+  const otherKeys: Record<string, string>[] = [{}, { "x-brain-key": "write-raw" }, { "x-brain-key": "run-raw" }, { "x-brain-key": "fwd-raw" }, { authorization: "Bearer write-raw" }, { "x-brain-forwarder": "coord-raw" }];
+  const others = await Promise.all(otherKeys.map((h) => end({ run: DIGEST }, h)));
+  assert(others.every((o) => o.status === 401 && o.body.code === "UNAUTHORIZED") && asked.length === 0, `no key, a caller's, a run key, a forwarder's, and the coordinate key in the forwarder's slot: each 401, the core not asked (${others.map((o) => `${o.status} ${String(o.body.credential)}`).join("; ")})`);
+  r = await end({ run: DIGEST }, { authorization: "Bearer coord-raw" });
+  assert(r.status === 200, `the coordinate key is read from any of a key's headers (${r.status})`);
+  // Inside the stack, on the main listener: not through /api, not on the run listener, and not with a run's id beside it.
+  fresh();
+  const viaApi = await end({ run: DIGEST }, { "x-brain-key": "coord-raw", "x-forwarded-prefix": "/api" });
+  const viaRun = await end({ run: DIGEST }, { "x-brain-key": "coord-raw" }, { door: "run" });
+  const withRunId = await end({ run: DIGEST }, { "x-brain-key": "coord-raw", "x-brain-run": `${"a".repeat(32)}.1` });
+  assert(viaApi.status === 404 && viaApi.body.code === "NO_ROUTE" && viaRun.status === 404 && viaRun.body.code === "RUN_CALLS_ONLY" && withRunId.status === 403 && withRunId.body.code === "RUN_LISTENER_ONLY" && asked.length === 0,
+    `through /api it is no route, the run listener does not serve it, and a run's id beside it is refused as a run call: the core asked by none (${viaApi.status} ${String(viaApi.body.code)}; ${viaRun.status} ${String(viaRun.body.code)}; ${withRunId.status} ${String(withRunId.body.code)})`);
+  const wrongMethod = await endApp.fetch(new Request("http://api/v1/run-end", { headers: { "x-brain-key": "coord-raw" } }));
+  assert(wrongMethod.status === 405 && wrongMethod.headers.get("allow") === "POST", `a GET of the route is told it takes a POST (${wrongMethod.status}, Allow ${wrongMethod.headers.get("allow")})`);
+  const doc = (await (await endApp.fetch(new Request("http://api/openapi.json"))).json()) as { paths: Record<string, { post?: { operationId?: string; security?: unknown; responses?: Record<string, unknown> } }>; components: { securitySchemes: Record<string, unknown> } };
+  const documented = doc.paths["/v1/run-end"]?.post;
+  assert(documented?.operationId === "run_end" && JSON.stringify(documented.security) === JSON.stringify([{ coordinate: [] }]) && "coordinate" in doc.components.securitySchemes && ["200", "400", "401", "404", "405", "413", "500", "503"].every((code) => code in (documented.responses ?? {})),
+    `the OpenAPI document lists the route, its coordinate scheme and each status it answers (${Object.keys(documented?.responses ?? {}).join(", ")})`);
 }
 
 report();

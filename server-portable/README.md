@@ -903,7 +903,7 @@ up. `bun api.ts` serves it on `PORT` (default 8000).
 Required in every environment:
 
 ```
-MCP_ACCESS_KEYS              name:scope:sha256 entries, scope read | write | capture | forward (no caller's; SMD-2284) | run (no caller's: n8n's, one for each plugin whose workflows provisioning loads; SMD-5501) | coordinate (no caller's: the coordinator's, read by nothing yet; SMD-5499) — bun keygen.ts mints one (or the legacy MCP_ACCESS_KEY, one raw key, write scope)
+MCP_ACCESS_KEYS              name:scope:sha256 entries, scope read | write | capture | forward (no caller's; SMD-2284) | run (no caller's: n8n's, one for each plugin whose workflows provisioning loads; SMD-5501) | coordinate (no caller's: the coordinator's, read at its report of a run's end alone, and needed by no stack until the coordinator dispatches runs; SMD-5501) — bun keygen.ts mints one (or the legacy MCP_ACCESS_KEY, one raw key, write scope)
 DATABASE_URL                 the brain's postgres:// connection string — the SQL store, the default
 OPENROUTER_API_KEY           embeddings, and metadata extraction unless OB1_CHAT_BASE_URL gives chat its own endpoint — then OB1_CHAT_API_KEY (neither needed for a local endpoint)
 ```
@@ -913,7 +913,7 @@ was read in its place while it was unset, so a box that also ran a vendored
 server on the SQL shim could set one name for both; the alias went with the
 shim (SMD-3216, SMD-4739 part 2).
 
-Optional: `OPEN_BRAIN_CITATION_BASE_URL`, `PORT`, `OB1_LISTEN_HOST` (compose never forwards it; for a server run outside the stack: the one IP address to listen on, such as `127.0.0.1`; unset, every address — `::` is every address too, `0.0.0.0` every IPv4 address; a value that is no IP address, a link-local IPv6 one (it needs an interface the setting does not take), or one the host's interfaces do not list, stops the server at start with exit 2, in words, without printing the value; SMD-3323), and on Bun `OB1_STOP_GRACE` (the platform's grace period for a stop, in whole seconds with no unit; default 10 — see Caveats), `OB1_VECTOR_MEND_INTERVAL` (seconds between the vector mender's ticks, 1 to 86400; default 60, `0` or `off` for none — see "The vector mender" above) and `OB1_PROVIDER_REPROBE_INTERVAL` (seconds between re-probes of a local embedding provider that does not answer, 1 to 3600; default 15, `0` or `off` for the start's probe alone — see "serving degraded" above).
+Optional: `OPEN_BRAIN_CITATION_BASE_URL`, `PORT`, `OB1_LISTEN_HOST` (compose never forwards it; for a server run outside the stack: the one IP address to listen on, such as `127.0.0.1`; unset, every address — `::` is every address too, `0.0.0.0` every IPv4 address; a value that is no IP address, a link-local IPv6 one (it needs an interface the setting does not take), or one the host's interfaces do not list, stops the server at start with exit 2, in words, without printing the value; SMD-3323), and on Bun `OB1_STOP_GRACE` (the platform's grace period for a stop, in whole seconds with no unit; default 10 — see Caveats), `OB1_VECTOR_MEND_INTERVAL` (seconds between the vector mender's ticks, 1 to 86400; default 60, `0` or `off` for none — see "The vector mender" above), `OB1_RUN_RETENTION_DAYS` (whole days the REST core keeps a closed run's row, 1 to 3650; default 7, and a value it cannot read is 7, said: its run sweep, `core/run-sweep.ts`, closes each run of a plugin workflow that nothing else closed, at its deadline, and deletes a closed run's row this long after; SMD-5501, `docs/brain-coordinator.md`) and `OB1_PROVIDER_REPROBE_INTERVAL` (seconds between re-probes of a local embedding provider that does not answer, 1 to 3600; default 15, `0` or `off` for the start's probe alone — see "serving degraded" above).
 
 On a container these are ordinary environment variables.
 
@@ -3630,8 +3630,13 @@ stored in the same write").
   connections, opened at a run's first call (SMD-5501): each call a run makes
   holds the run's row on one of them for as long as the call runs, model calls
   included. So a REST core runs at most `OB1_PG_POOL` run calls at once, and a
-  run's call past that waits for one to end. Its budget is twice `OB1_PG_POOL`,
-  plus two per such plugin.
+  run's call past that waits for one to end. A third pool, of two connections,
+  is the one the run sweep, a run's close, a retry's new handle and the
+  coordinator's report of an end use; the sweep opens it at its first tick, a
+  few seconds after the server starts, and reads through it every 5 s, so one
+  of its connections stays open on a brain that runs no workflow. The sweep's
+  leader lock shares the vector mender's one connection. Its budget is twice
+  `OB1_PG_POOL` and two more, plus two per such plugin.
 - **Auth is unchanged**, which means it is still a single shared key accepted from
   a header or a `?key=` query parameter. Moving runtimes does not improve that; see
   [issue #216](https://github.com/NateBJones-Projects/OB1/issues/216).

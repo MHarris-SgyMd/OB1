@@ -949,6 +949,10 @@ services:
       # provider answers (SMD-2889). Unset, 60. The REST core reads it; a
       # leader lock lets one mend at a time, where two run on one database.
       OB1_VECTOR_MEND_INTERVAL: ${OB1_VECTOR_MEND_INTERVAL:-}
+      # Days a closed run's row is kept, 1 to 3650 (SMD-5501): the REST core's
+      # run sweep closes each run nothing else closed, at its deadline, and
+      # deletes a closed run's row this long after. Unset, 7.
+      OB1_RUN_RETENTION_DAYS: ${OB1_RUN_RETENTION_DAYS:-}
       # Background calls held to a share of each model server's slots (SMD-3379
       # PR 2b-1), kept across the brain's processes by advisory locks: each slot
       # held, one waiting call per share and process, and a process's
