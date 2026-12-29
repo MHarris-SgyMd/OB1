@@ -545,6 +545,9 @@ const FUNCTIONS = [
   "ob1_close_windows(integer)",
   // 183 (SMD-2011 PR 2a): a thought's window and the thought that closed it, as the reads label it.
   "ob1_windows_of(uuid[])",
+  // 187 (SMD-2011 PR 3): where a window closes, given its ends, and a capture's window keys.
+  "ob1_window_close(uuid, timestamptz, timestamptz, timestamptz)",
+  "ob1_capture_window(jsonb)",
   "ob1_priority_projection_drift()",
   "ob1_rebuild_priority_projection()",
   "ob1_priority_assertions_guard()",

@@ -1963,13 +1963,13 @@ console.log("\n[51] Migration 055: the capture event carries the payload — a c
 
   // The differential against 046's trigger: one scripted set of writes under
   // 055's trigger and under 046's, every audit column outside the three keys
-  // equal (SMD-1999's comparableEvent is the rule). 046 re-applied by hand
+  // and 187's window keys equal (SMD-1999's comparableEvent is the rule). 046 re-applied by hand
   // puts its trigger and its refusal trigger back — the state preflight warns
   // about — and restoreShipped puts 055's back after.
   type Shape = Omit<Ev, "id" | "created_at" | "seq"> & { thought: string };
   const comparable = (rows: (Ev & { thought_id: string })[], names: Map<string, string>): Shape[] => rows.map(({ id: _id, created_at: _c, seq: _s, thought_id, ...e }) => {
     const diff: Diff = { ...e.diff };
-    if (e.action === "capture") { delete diff.content; delete diff.created_at; }
+    if (e.action === "capture") { delete diff.content; delete diff.created_at; for (const k of ["valid_from", "valid_until", "stated_until"]) delete diff[k as keyof Diff]; }  // 187: and the window the event states, now the row's
     if (e.action === "update") delete diff.content_fingerprint;
     return { ...e, diff, thought: names.get(thought_id) ?? "?" };
   });

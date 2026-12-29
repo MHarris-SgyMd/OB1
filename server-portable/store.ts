@@ -11,6 +11,7 @@
  */
 
 import type { PartPage, PartsQuery, PartStatus } from "./part-listing.ts";
+import type { EditedWindow, StatedEnds, StatedWindow } from "./core/windows.ts";
 import type { PartReviewResult } from "./part-review.ts";
 import type { PartsRead } from "./parts-on.ts";
 import type { Reviewer, ReviewResult } from "./proposal-review.ts";
@@ -331,7 +332,16 @@ export type VersionsRead = { versions: Record<string, { fingerprint: string; seq
  * open; `closedBy`, the earliest-starting thought whose supersedes names it (the one the close was taken from, not
  * 068's newest), null while open. It lags its pointer until sleep's window pass runs (179).
  */
-export type ThoughtWindow = { from: string | null; until: string | null; closedBy: string | null };
+export type ThoughtWindow = {
+  from: string | null; until: string | null; closedBy: string | null;
+  /**
+   * Whether a writer stated the start (SMD-2011 PR 3): false where `from` is the capture's time, or null because the
+   * fact ended before the capture and no start was stated. Absent from a read of a brain before 187.
+   */
+  fromStated?: boolean;
+  /** Whether the window closed at the end a writer stated, no superseder having started before it. Absent as above. */
+  untilStated?: boolean;
+};
 
 /**
  * list_thoughts' order (SMD-2995): by `created_at`, ties by id, in
@@ -767,6 +777,8 @@ export type CaptureResult = {
    * update_thought's). Absent when the database is from before 035.
    */
   existed?: boolean;
+  /** 187 (SMD-2011): whether the window the capture stated is the row's. Absent when it stated none, and from a database before 187. */
+  window?: { written: boolean } & StatedEnds;
   /**
    * Beside `existed` (migration 035): the row's `supersedes` pointer after the
    * write — the fresh row's, or the one the existing row keeps — so a caller
@@ -1475,7 +1487,7 @@ export function normaliseChange(r: Record<string, unknown>): AuditChange {
  * the caller did not ask to detach them — `citedBy` counts them, `citations`
  * is up to ten of the citing rows, newest first.
  */
-export type MutationError = "NOT_FOUND" | "STALE_READ" | "DUPLICATE_CONTENT" | "SUPERSEDES_NOT_FOUND" | "WOULD_CYCLE" | "CITED";
+export type MutationError = "NOT_FOUND" | "STALE_READ" | "DUPLICATE_CONTENT" | "SUPERSEDES_NOT_FOUND" | "WOULD_CYCLE" | "CITED" | "WINDOW_ORDER";
 /** One citing row of a CITED refusal: the facet, the thought it is on, its stance and text (migration 042). */
 export type Citation = { id: string; thoughtId: string; stance: string; text: string; createdAt?: string };
 export type MutationResult =
@@ -1562,8 +1574,8 @@ export type ResetStampResult =
  * UpdateResult and DeleteResult each narrow, so a refusal looks one way.
  */
 export type MutationEnvelope =
-  | { ok: true; id: string; updatedAt?: string; duplicateOf?: string; fingerprintHeldBy?: string; detached?: number; inactive?: number; stamp?: Record<string, unknown>; sameText?: boolean; metadataMerged?: boolean; patchDropped?: boolean }
-  | { ok: false; error: MutationError; currentUpdatedAt?: string; citedBy?: number; citations?: Citation[] };
+  | { ok: true; id: string; updatedAt?: string; duplicateOf?: string; fingerprintHeldBy?: string; detached?: number; inactive?: number; stamp?: Record<string, unknown>; sameText?: boolean; metadataMerged?: boolean; patchDropped?: boolean; window?: EditedWindow }
+  | { ok: false; error: MutationError; currentUpdatedAt?: string; citedBy?: number; citations?: Citation[]; validFrom?: string; validUntil?: string };
 /**
  * `duplicateOf` (migration 018): the edit's text normalises to what the row
  * already held AND another thought carries that fingerprint — a pair from
@@ -1576,7 +1588,37 @@ export type UpdateResult = MutationResult & {
   stamp?: Record<string, unknown>; sameText?: boolean; metadataMerged?: boolean;
   /** 088: the row's metadata is SQL NULL (a raw writer's), which merges no patch, and the patch named a key the server does not set. */
   patchDropped?: boolean;
+  /** 187 (SMD-2011): the window as the edit left it, when the edit stated or cleared an end. Absent from a database before 187. */
+  window?: EditedWindow;
 };
+
+/**
+ * A window's bound rounded up to the next whole millisecond, as windowsAmong reads one in SQL (SMD-2011 PR 2b): the
+ * edit's reply and the page then give one time, and a `valid_at` copied from either is judged alike (review pass 1).
+ */
+export function msUp(v: unknown): string | null {
+  const iso = isoTimestampOrNull(v), at = iso === null ? NaN : Date.parse(iso);
+  return typeof v === "string" && !Number.isNaN(at) && /\.\d{3}\d*[1-9]/.test(v) ? new Date(at + 1).toISOString() : iso;
+}
+
+/**
+ * update_thought's `window` (187) as the store gives it: absent where the edit named no end or the body is older; a
+ * shape this server cannot read is a fault, as the edit's own window would be reported wrong. The write has just taken
+ * the pointers standing, so where an end is stated and no thought is named, the
+ * stated end is what closed it.
+ */
+function editedWindowOf(v: unknown): EditedWindow | undefined {
+  if (v === undefined || v === null) return undefined;
+  const time = (x: unknown) => x === null || typeof x === "string";
+  if (!isRecord(v) || !time(v.from) || !time(v.until) || !time(v.stated_until) || !time(v.end_dropped ?? null) || !(v.closed_by === null || typeof v.closed_by === "string") || typeof v.from_stated !== "boolean" || typeof v.end_moved !== "boolean") {
+    throw new Error(`update_thought answered a valid window this server cannot read: ${JSON.stringify(v).slice(0, 160)}`);
+  }
+  return {
+    from: msUp(v.from), until: msUp(v.until), closedBy: v.closed_by as string | null,
+    fromStated: v.from_stated, untilStated: v.stated_until !== null && v.closed_by === null,
+    statedUntil: msUp(v.stated_until), endMoved: v.end_moved, endDropped: msUp(v.end_dropped ?? null),
+  };
+}
 
 /**
  * Both SQL functions return the same {ok, id|error} envelope; this turns it into
@@ -1607,12 +1649,16 @@ export function normaliseMutation(r: Record<string, unknown> | undefined): Mutat
       sameText: typeof r.same_text === "boolean" ? r.same_text : undefined,
       metadataMerged: typeof r.metadata_merged === "boolean" ? r.metadata_merged : undefined,
       patchDropped: r.patch_dropped === true ? true : undefined,
+      window: editedWindowOf(r.window),
     };
   }
   return {
     ok: false,
     error: (r.error as MutationError) ?? "NOT_FOUND",
     currentUpdatedAt: isoTimestampOpt(r.current_updated_at),
+    // 187's WINDOW_ORDER: the start the row states, and the end the edit gave.
+    validFrom: isoTimestampOpt(r.valid_from),
+    validUntil: isoTimestampOpt(r.valid_until),
     // 042's CITED refusal: the count, and the citing rows the function sampled.
     // A number, or a string of digits (a proxy, a hand-made envelope) — and
     // nothing else: Number() alone took `true`, `""` and `[5]` for counts
@@ -3308,9 +3354,10 @@ export function captureEnvelope(
 /**
  * What a write declares about itself (046's event): the content's trust (SMD-1724) and, since 184 (SMD-1733), its
  * stance, the thoughts it rests on (cites: the call's cites, derived_from and non-contradicting support sources,
- * folded by the core) and the override the grounding rule reads.
+ * folded by the core) and the override the grounding rule reads. Since 187 (SMD-2011) its valid_from and valid_until
+ * are the row's window too: null clears one on an edit, and states nothing on a capture.
  */
-export type WriteEvent = { trust?: string; stance?: "stated" | "retrieved" | "inferred"; cites?: string[]; allow_ungrounded?: boolean };
+export type WriteEvent = { trust?: string; stance?: "stated" | "retrieved" | "inferred"; cites?: string[]; allow_ungrounded?: boolean } & StatedWindow;
 
 /** The event's keys the write names, or undefined for none: absent keys stay absent, so a write declaring nothing sends no event. */
 export function writeEventOf(event: WriteEvent | undefined): Record<string, unknown> | undefined {
@@ -3320,6 +3367,8 @@ export function writeEventOf(event: WriteEvent | undefined): Record<string, unkn
   if (event.stance !== undefined) out.stance = event.stance;
   if (event.cites !== undefined && event.cites.length) out.cites = event.cites;
   if (event.allow_ungrounded === true) out.allow_ungrounded = true;
+  if (event.valid_from !== undefined) out.valid_from = event.valid_from;
+  if (event.valid_until !== undefined) out.valid_until = event.valid_until;
   return Object.keys(out).length ? out : undefined;
 }
 
