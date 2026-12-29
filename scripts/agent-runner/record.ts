@@ -164,9 +164,10 @@ export const SESSION_UNENDED = "unknown";
  *     2026-12-28, "loop, bounded", the bound the runner's default), or kept moving past the reads step 7 makes
  *     (round-run.ts STEP7_READS; the runner's default, SMD-5327 PR 2c-2 review pass 2), as it writes `endedAt`. A
  *     workflow `main` changed once is merged in since PR 2c-2, where 2c-1 ended the round so. From PR 2c-3a, a push
- *     GitHub refuses for a workflow ends so too, its head written and its push `no`, and so does `main` read again just
- *     before the push answering anything but carried on (round-push.ts `roundPush`; the maintainer's call, 2026-12-28,
- *     "Re-read main, refusal kept", and the runner's default of 2026-12-29). Read
+ *     GitHub refuses for a workflow ends so too, its head written and its push `no` (`maybe` where an earlier try may
+ *     have landed, round-push.ts `unlessLanded`), and so does `main` read again just before the push answering
+ *     anything but carried on (round-push.ts `roundPush`; the maintainer's call, 2026-12-28, "Re-read main, refusal
+ *     kept", and the runner's default of 2026-12-29). Read
  *     as `again` is (the maintainer's call, 2026-12-23: "treat it like an `again` round: not counted toward the cap,
  *     still counted against the day's runs and spend"; SMD-5327 PR 2c-1 review pass 3): the round ends after its worker
  *     session, through no act of the work's, and a later tick takes the label again, so two such ends would otherwise
@@ -272,9 +273,9 @@ export function readRounds(r: Pick<RunRecord, "rounds" | "head">): { counted: Re
   const wroteHead = (x: ReworkRound): boolean => typeof x.pushedHead === "string" && x.pushedHead !== "";
   // A round that ended `again` asked for a round of its own and counts not toward the cap, unless it wrote a head, whose
   // push must be read (SMD-5327 PR 2b review pass 3); a step 7 end likewise (`step7End`, PR 2c-1 review passes 3, 4), and
-  // a step 8 end (`step8End`, PR 2c-3a). A head whose push is `no` on an entry so marked was refused for a workflow,
-  // never sent, or sent and never landed: nothing to read, and uncounted (item 18 of the maintainer's calls of
-  // 2026-12-28; their call of 2026-12-29, PR 2c-3a review pass 1).
+  // a step 8 end (`step8End`, PR 2c-3a). A head whose push is `no` on an entry marked `step7End` or `step8End` was
+  // refused for a workflow, never sent, or sent and never landed: nothing to read, and uncounted (item 18 of the
+  // maintainer's calls of 2026-12-28; their call of 2026-12-29, PR 2c-3a review pass 1).
   const exempt = (x: ReworkRound): boolean => x.again === true || x.step7End === true || x.step8End === true;
   const refusedExempt = (x: ReworkRound): boolean => x.pushed === "no" && (x.step7End === true || x.step8End === true);
   const counted = [...byN.values()].filter((x) => (x.sessionStarted === true && !exempt(x)) || (wroteHead(x) && !refusedExempt(x))).sort((a, b) => b.n - a.n);

@@ -156,7 +156,7 @@ export function writeRoundHead(publishedDir: string, n: number, run: string, hea
  * 2026-12-23 and 2026-12-28, and the defaults of review pass 4 and SMD-5327 PR 2c-2's review pass 2). From SMD-5327 PR
  * 2c-3a (round-push.ts `roundPush`): `again` marks a round step 8 ended `again` (`ReworkRound.again`); `step8End` one
  * step 8's reads or the claim's renewal ended, past their tries, or the claim's token unreadable, or the push's outages
- * (not sent past its tries, not seen landed after its last, left `maybe` with the branch unread) (`ReworkRound.step8End`),
+ * (not sent past its tries, not seen landed after its last, `maybe` with the branch unread; `ReworkRound.step8End`),
  * each counted toward no cap; `acted` and `closed`, a hand-over that is someone's act and step 8's `closed` end
  * (`ReworkRound.acted`, `ReworkRound.closed`; review pass 3);
  * `pushed`, what came of the push, written in this same write, so the push's outcome and the round's end are one;
@@ -325,8 +325,8 @@ export const STEP7_READS = 2 * STEP7_MERGES + 2;
  * 2026-12-23; the force-pushed `main` the runner's default, the maintainer's to overrule: this round pushed nothing,
  * and the next starts on the new `main`). A newer `main` not kept, or not compared, counts as any environment end
  * after the session does. round-push.ts `roundPush` calls it once more, just before the push (the maintainer's call,
- * 2026-12-28, item 18), where anything but carried on ends the round before its push. The round's commits are never put on that `main` (run.ts `ontoMain`): a round's push is a
- * fast-forward of the PR's head.
+ * 2026-12-28, item 18), where anything but carried on ends the round before its push. The round's commits are never
+ * put on that `main` (run.ts `ontoMain`): a round's push is a fast-forward of the PR's head.
  */
 export async function mainAtStep7(a: { bareRepo: string; gated?: string; head: string; roundMain: string; merged?: string; git: GitRun; deps: RoundDeps | { github: Pick<RoundDeps["github"], "fetchMain"> } }): Promise<{ end: null; note: string; merge?: string; back?: true } | { end: RoundEnd & { step7End?: true } }> {
   const env = (note: string) => ({ end: { outcome: "env-failure" as const, note } });

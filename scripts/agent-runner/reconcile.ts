@@ -700,8 +700,8 @@ function settle(dir: string, r: RunRecord, kind: Kind, now: () => Date, did: str
  * The outcome a rework round's own record ends with once its push is settled (SMD-5327 PR 2c-3a review pass 1; docs,
  * "A round that died"): a round whose push landed (`pushed` yes) is a round that pushed, `published`, where it had
  * ended a work or an environment failure (it died after writing its head, or round-push.ts `roundPush` left its push
- * `maybe`); a hand-over stays one (a forced update, a push someone else's went over). Any other outcome stands: a push
- * that didn't land leaves a round that died a work failure and an outage an environment end.
+ * `maybe`); a hand-over stays one (a forced update, or someone's push over the round's). Any other outcome stands: a
+ * push that didn't land leaves a round that died a work failure and an outage an environment end.
  */
 export const roundOutcomeOfPush = (x: Pick<ReworkRound, "pushed">, outcome: Outcome): Outcome => (x.pushed === "yes" && (outcome === "work-failure" || outcome === "env-failure") ? "published" : outcome);
 

@@ -136,8 +136,9 @@ export async function githubFacts(gh: ReportGitHub, r: RunRecord): Promise<GitHu
  * under way (round-push.ts `roundPush`), with no outcome yet; `round ended short`, a work failure (the way out, a
  * conflict at the merge, a limit, the gate, a push refused before it was sent), whose label comes off; `round
  * environment end`, an environment failure (a service not answering, the install, `main` kept changing at step 7 or
- * changed before the push, step 8 ending it `again` or past its tries, a push not sent or left unknown), whose label
- * stays for a later tick; `round no-op`, its worker made no change to the round's base's tree (run.ts `roundNoOp`);
+ * changed before the push, step 8 ending it `again`, step 8 or the claim's renewal past its tries, a push not sent or
+ * left unknown), whose label stays for a later tick; `round no-op`, its worker made no change to the round's base's
+ * tree (run.ts `roundNoOp`);
  * `round pushed`, its push landed (`published`, SMD-5327 PR 2c-3a); `round handed over` (`handed-over`), someone acted
  * on the ticket or its work, step 8 found the ticket closed (its entry marked `closed`, the ticket left as it is) or
  * couldn't confirm it (a limit or a read of the runner's, nobody's act: its entry not marked `acted`), or the claim is

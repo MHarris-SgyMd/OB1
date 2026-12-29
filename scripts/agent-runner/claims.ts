@@ -408,9 +408,10 @@ const LEASE_DAY_MS = 86_400_000;
 /**
  * The time past which a published run's claim may have lapsed, in ms (step 0, reconcile.ts, and a rework round before
  * its push, round-push.ts `roundPush`; moved here by SMD-5327 PR 2c-3a review pass 2, so the two read one rule): the
- * lease's end as its record last knew it; never known, the run's start plus a day, since step 8's renewal holds the
- * claim a day, and the week's renewal after the PR opens may not have landed (cut 3b-3b review pass 2). NaN when
- * neither reads. A lapse is monotone: within it no lapse was possible, whatever a renewal whose answer was lost did.
+ * lease's end as its record last knew it; never known, the run's start plus a day, since a first run's step 8 renewal
+ * holds the claim a day, and the week's renewal after the PR opens may not have landed (cut 3b-3b review pass 2). NaN
+ * when neither reads. A lapse is monotone: within the bound no lapse was possible, whatever a renewal whose answer was
+ * lost did.
  */
 export const lapseBound = (r: { leaseEnd?: string | null; startedAt: string }): number => Date.parse(r.leaseEnd ?? "") || Date.parse(r.startedAt) + LEASE_DAY_MS;
 

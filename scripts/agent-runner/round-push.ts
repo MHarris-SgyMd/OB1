@@ -11,9 +11,10 @@
  *      again): a seam, no code yet;
  *   3. the claim's renewal with the published run's token (claims.ts `renewClaim`, read by `renewalOf`), tried again as
  *      step 8 is; past the lease's end as the published run's record knows it, the ticket's claims listed too and read
- *      as step 0 reads them (claims.ts `listClaims`, `othersSinceLapse`); a claim no longer the runner's is
- *      written into the published run's record (`claimLost`, as step 0 writes one), in the write that ends the round's
- *      entry, and hands the round over, a hand-over step 0 settles at its next tick (`RoundPushEnd.claimLost`);
+ *      as step 0 reads them (claims.ts `listClaims`, `othersSinceLapse`); a claim the renewal or that list finds no
+ *      longer the runner's is written into the published run's record (`claimLost`, as step 0 writes one), in the
+ *      write that ends the round's entry, and hands the round over, as a token gone does, a hand-over step 0 settles
+ *      at its next tick (`RoundPushEnd.claimLost`);
  *   4. `main` read again (round-run.ts `mainAtStep7`; the maintainer's call, 2026-12-28, item 18): anything but carried
  *      on ends the round before its push, an environment end marked `step7End`;
  *   5. the head written into the round's entry (round-run.ts `writeRoundHead`) and the round's record stepped to
@@ -25,8 +26,8 @@
  * lease) is not done here, and no fate is written. A round's record and entry are written as run.ts writes them (the
  * entry first, so step 0 settles a round stopped between the two by the entry's outcome: reconcile.ts `settleRound`).
  *
- * This module imports nothing that imports reconcile.ts, report.ts or dry-run.ts, and round.ts, record.ts,
- * rework-reads.ts and round-run.ts never import it.
+ * This module imports nothing that imports reconcile.ts, report.ts or dry-run.ts (type imports aside: github.ts's of
+ * reconcile.ts), and round.ts, record.ts, rework-reads.ts and round-run.ts never import it.
  */
 
 import { basename } from "node:path";
@@ -54,9 +55,9 @@ export const ROUND_RETRIED_STEPS = 3;
 const waitBefore = (k: number): number => ROUND_WAITS_MS[k - 1] ?? ROUND_WAITS_MS[ROUND_WAITS_MS.length - 1];
 /**
  * The longest the waits of `roundPush` last, in minutes: each retried step's (ROUND_RETRIED_STEPS) waits before its
- * ROUND_TRIES tries but the first, two minutes today, six in all. report.ts RUN_MAX_MIN counts it, beside step 8's
- * read of `main` (one more of step 7's, STEP7_READ_MIN there); each try's own time is within the minutes RUN_MAX_MIN
- * allows over, as a first run's publish is.
+ * ROUND_TRIES tries but the first, two minutes today, six in all. report.ts RUN_MAX_MIN counts it, beside the read of
+ * `main` just before the push (one more of step 7's, STEP7_READ_MIN there); each try's own time is within the minutes
+ * RUN_MAX_MIN allows over, as a first run's publish is.
  */
 export const ROUND_PUSH_WAITS_MIN = (ROUND_RETRIED_STEPS * Array.from({ length: ROUND_TRIES - 1 }, (_, i) => waitBefore(i + 1)).reduce((a, b) => a + b, 0)) / 60_000;
 
@@ -121,13 +122,15 @@ export type RoundPushDeps = {
  *     counted;
  *   - `closed`: step 8 found the ticket closed, deleted or archived (`closed`, its entry marked `closed` too): handed
  *     over, the claim to release, the ticket left as the person left it (`labelKept`: nothing written to it), counted.
- * An end that would leave the push `no` after a try sent and not known to have landed reads where the branch is first
- * (review pass 3): at the round's head, the push landed (`pushed` yes: the end `pushed`, a hand-over kept one);
- * elsewhere or unread, `maybe`, the end's kind kept; still at the head the round started from, `no`.
+ * A refusal that would leave the push `no` after a try sent and not known to have landed reads where the branch is
+ * first (`unlessLanded`, review pass 3): at the round's head, the push landed (`pushed` yes: the end `pushed`, a
+ * hand-over kept one); elsewhere or unread, `maybe`, the end's kind kept; still at the head the round started from,
+ * `no`.
  *
  * `acted`: someone acted on the ticket or its work (every `handed-over` end but step 8's read limits, which a first
  * run's publish hands back as a work failure: publish.ts `PublishResult.acted`, live.ts), false on `closed`, as a
- * first run's check answers a closed ticket, and on every end not handed over; the entry is marked `acted` too. `claimLost`: the claim is no longer the runner's, its renewal having said so (`claimLost` written into the
+ * first run's check answers a closed ticket, and on every end not handed over; the entry is marked `acted` too.
+ * `claimLost`: the claim is no longer the runner's, its renewal having said so (`claimLost` written into the
  * published run's record in the entry's end's write) or its token gone. Step 0 owns that hand-over: at its next tick
  * it settles the published run `handed-over` (reconcile.ts `taken`), owing the claim's release, the label and the
  * comment itself, so SMD-5328 writes nothing for such an end. `pushed` is what the entry says of the push (null where
@@ -201,16 +204,17 @@ export async function roundPush(input: RoundPushInput, deps: RoundPushDeps): Pro
     updateRecord(dir, (r) => { r.notes.push(note); });
   };
   /**
+   * `unconfirmed` marks the one hand-over step 8 answered with neither `acted` nor `closed` (its read limits alone), so
+   * not `acted`; `lost` a claim no longer the runner's whose token is gone (`claimLost` the one whose renewal said so,
+   * written into the published run's record). `acted` (every `handed-over` end's but `unconfirmed`'s) and `closed`
+   * (the `closed` end's), which `end` works out, are kept in the entry where `true`, so a stop before the round's
+   * record is written leaves them on disk (SMD-5327 PR 2c-3a review pass 3).
+   */
+  type EndOpts = { labelKept: boolean; pushed?: "yes" | "no" | "maybe"; again?: true; step7End?: true; step8End?: true; unconfirmed?: true; lost?: true; claimLost?: { why: string; closed?: true; note: string } };
+  /**
    * End the round: its entry first, with the time, the words, the outcome and what came of the push in one write, then
    * its own record's outcome (as run.ts `run`'s `end`), its step left where the round was.
    */
-  /**
-   * `acted` is every hand-over's but one step 8 answered with neither `acted` nor `closed` (`unconfirmed`, its read
-   * limits alone); `closed` the `closed` end's; `lost` a claim no longer the runner's whose token is gone (`claimLost`
-   * the one whose renewal said so, written into the published run's record): each is kept in the entry where it is
-   * `true`, so a stop before the round's record is written leaves it on disk (SMD-5327 PR 2c-3a review pass 3).
-   */
-  type EndOpts = { labelKept: boolean; pushed?: "yes" | "no" | "maybe"; again?: true; step7End?: true; step8End?: true; unconfirmed?: true; lost?: true; claimLost?: { why: string; closed?: true; note: string } };
   const end = (kind: RoundPushEnd["kind"], outcome: Outcome, note: string, o: EndOpts): RoundPushEnd => {
     const when = at();
     const acted = outcome === "handed-over" && kind !== "closed" && o.unconfirmed !== true;

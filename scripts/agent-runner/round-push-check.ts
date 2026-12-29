@@ -518,7 +518,7 @@ export async function selfCheck(): Promise<number> {
       const forced = await scenario({ push: async () => ({ ok: false, final: true, overwritten: true, detail: "a forced update" }) });
       ok(forced.end?.kind === "handed-over" && forced.end.pushed === "yes" && forced.entry?.pushed === "yes" && forced.calls().pushes === 1, "a forced update: yes, handed over");
       const unsent = await scenario({ push: async (k) => (k < 3 ? { ok: false, unsent: true, detail: `no token (${k})` } : { ok: true }) });
-      ok(unsent.end?.kind === "pushed" && unsent.calls().pushes === 3 && JSON.stringify(unsent.sleeps) === "[30000,90000]", `not sent twice, then sent: pushed again, three tries in all, 30 s then 90 s (${unsent.calls().pushes}, ${JSON.stringify(unsent.sleeps)})`);
+      ok(unsent.end?.kind === "pushed" && unsent.calls().pushes === 3 && JSON.stringify(unsent.sleeps) === "[30000,90000]", `not sent twice, then sent: pushed on the third try, 30 s then 90 s (${unsent.calls().pushes}, ${JSON.stringify(unsent.sleeps)})`);
       const neverSent = await scenario({ push: async (k) => ({ ok: false, unsent: true, detail: `no token (${k})` }) });
       ok(neverSent.end?.kind === "env" && neverSent.end.outcome === "env-failure" && neverSent.end.labelKept === true && neverSent.end.pushed === "no" && neverSent.calls().pushes === 3 && neverSent.entry?.step8End === true && neverSent.entry.pushedHead === neverSent.w.head && JSON.stringify(counted(neverSent.pub)) === "[]", `never sent: three tries, then no, an environment end marked step8End, counted toward no cap (the maintainer's call, 2026-12-29, review pass 1, "Uncounted"; ${neverSent.end?.kind}, ${neverSent.calls().pushes}, ${JSON.stringify(counted(neverSent.pub))})`);
     });
@@ -539,7 +539,7 @@ export async function selfCheck(): Promise<number> {
       const deleted = await scenario({ push: async (k, w) => { if (k === 1) sh(["-C", w.gh, "update-ref", "-d", `refs/heads/${BRANCH}`]); return passing; } });
       ok(deleted.end?.kind === "handed-over" && deleted.end.pushed === "maybe" && deleted.entry?.pushed === "maybe" && deleted.calls().pushes === 1 && deleted.end.note.includes("is gone"), `the branch gone: left \`maybe\`, handed over, never pushed again (the tidy; ${deleted.end?.kind}, ${deleted.end?.pushed}, ${deleted.calls().pushes})`);
       const unread = await scenario({ push: async () => passing, branchHead: async () => ({ ok: false, detail: "GitHub didn't answer" }) });
-      ok(unread.end?.kind === "env" && unread.end.pushed === "maybe" && unread.entry?.pushed === "maybe" && unread.entry.step8End === true && unread.entry.endedAt !== undefined && readRounds(unread.pub).unsettled === 1 && JSON.stringify(counted(unread.pub)) === "[1]" && unread.calls().pushes === 1, `where the branch is unread: left \`maybe\`, an environment end marked step8End, read while unsettled, for step 0 to settle from the PR (${unread.end?.kind})`);
+      ok(unread.end?.kind === "env" && unread.end.pushed === "maybe" && unread.entry?.pushed === "maybe" && unread.entry.step8End === true && unread.entry.endedAt !== undefined && readRounds(unread.pub).unsettled === 1 && JSON.stringify(counted(unread.pub)) === "[1]" && unread.calls().pushes === 1, `where the branch is unread: left \`maybe\`, an environment end marked step8End, counted while unsettled, for step 0 to settle from the PR (${unread.end?.kind})`);
       ok(unread.end?.labelKept === true, `... its label kept, the branch-unread \`maybe\` end (the tidy; ${unread.end?.labelKept})`);
       const threw = await scenario({ push: async () => { throw new Error("socket closed"); } });
       ok(threw.end?.kind === "env" && threw.end.pushed === "maybe" && threw.calls().reads === 3, `a push that threw is read as one not known to have landed (${threw.end?.kind}, ${threw.end?.pushed}, ${threw.calls().reads} reads)`);
@@ -548,9 +548,9 @@ export async function selfCheck(): Promise<number> {
     await section("the records as every reader takes them (record.ts `readRounds`)", async () => {
       const base: ReworkRound = { n: 1, run: "r1", readAt: "2026-12-22T09:00:00.000Z", sessionStarted: true, pushedHead: "a".repeat(40), endedAt: "2026-12-22T10:00:00.000Z" };
       const of = (x: Partial<ReworkRound>) => readRounds({ head: "b".repeat(40), rounds: [{ ...base, ...x }] });
-      ok(of({ pushed: "no", step7End: true }).counted.length === 0 && of({ pushed: "no", step8End: true }).counted.length === 0 && of({ pushed: "no" }).counted.length === 1, "a head refused for a workflow (`no`, marked step7End or step8End) counts toward no cap; one refused otherwise counts");
+      ok(of({ pushed: "no", step7End: true }).counted.length === 0 && of({ pushed: "no", step8End: true }).counted.length === 0 && of({ pushed: "no" }).counted.length === 1, "a head whose push is `no` on an entry marked step7End (refused for a workflow) or step8End (never sent, or sent and never landed) counts toward no cap; one `no` unmarked counts");
       ok(of({ pushed: "maybe", step7End: true }).unsettled === 1 && of({ pushed: "yes", step7End: true }).pushedHead === "a".repeat(40), "a head so marked whose push may have landed, or did, is still read (its push not `no`)");
-      ok(of({ pushedHead: null, pushed: undefined, step8End: true }).counted.length === 0 && of({ pushedHead: null, pushed: undefined }).counted.length === 1, "a step8End round with no head counts toward no cap, as an `again` or step7End one doesn't");
+      ok(of({ pushedHead: null, pushed: undefined, step8End: true }).counted.length === 0 && of({ pushedHead: null, pushed: undefined }).counted.length === 1, "a step8End round with no head counts toward no cap, as an `again` or step7End one; one unmarked counts");
       const closed = await scenario({ step8: () => ({ ok: false, reason: "SMD-9 was closed (Done)", closed: true }) });
       ok(of({ pushedHead: null, pushed: undefined, closed: true }).counted.length === 1 && closed.entry?.closed === true && JSON.stringify(counted(closed.pub)) === "[1]", `a \`closed\` round (step 8 found the ticket closed) counts toward the cap, as \`RoundPushEnd\` says (the tidy; ${JSON.stringify(counted(closed.pub))})`);
     });
@@ -710,7 +710,8 @@ export async function selfCheck(): Promise<number> {
     });
 
     await section("review pass 1: the claim's renewal and its token, each way it can end", async () => {
-      // A claim lost: written with the entry's end in one write, so a stop at the second clock read leaves both or neither.
+      // A claim lost: written with the entry's end in one write, at one clock read (a second would throw, a stop), so no
+      // stop leaves one without the other.
       const one = await scenario({ renew: () => json({ code: "CLAIM_RELEASED", message: "released", ticketClosed: false }, 409), now: (k) => { if (k > 1) throw new Error("stopped"); return new Date("2026-12-22T12:00:00.000Z"); } });
       ok(one.threw === "" && one.pub.claimLost !== undefined && one.entry?.endedAt !== undefined && one.pub.claimLost.at === one.entry.endedAt, `claimLost and the entry's end in one write, at one time (${one.threw || "no stop"}, ${one.pub.claimLost?.at}, ${one.entry?.endedAt})`);
       // An earlier claimLost is kept.
@@ -869,7 +870,7 @@ export async function selfCheck(): Promise<number> {
       const wl = await scenario({ push: async (k, w) => { if (k === 1) return passing; land(w); return wf; }, branchHead: startThen((w) => ({ ok: true, sha: branchAt(w.gh) })) });
       ok(wl.end?.kind === "pushed" && wl.entry?.pushed === "yes" && wl.entry.step7End === undefined, `a workflow refusal after a try sent that landed: pushed (${wl.end?.kind})`);
       const wu = await scenario({ push: async (k) => (k === 1 ? passing : wf), branchHead: startThen(() => ({ ok: false, detail: "GitHub didn't answer" })) });
-      ok(wu.end?.kind === "step7End" && wu.end.labelKept === true && wu.entry?.pushed === "maybe" && wu.entry.step7End === true && JSON.stringify(counted(wu.pub)) === "[1]", `... the branch unread: step7End, the label kept, \`maybe\`, read while unsettled (${wu.end?.kind}, ${wu.entry?.pushed})`);
+      ok(wu.end?.kind === "step7End" && wu.end.labelKept === true && wu.entry?.pushed === "maybe" && wu.entry.step7End === true && JSON.stringify(counted(wu.pub)) === "[1]", `... the branch unread: step7End, the label kept, \`maybe\`, counted while unsettled (${wu.end?.kind}, ${wu.entry?.pushed})`);
     });
 
     await section("review pass 1: main's read throwing, and the descent check's git failing", async () => {
