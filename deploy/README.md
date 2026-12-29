@@ -6567,15 +6567,22 @@ on macOS, `security`.
   lock outlives its run. A run that finds the lock held takes no backup. It
   still warns when the backup is stale, so a stuck run can't silence the
   job.
-- **Waiting for the runtime.** A run at login waits up to 10 minutes for the
-  runtime and the brain's postgres to come up (`--wait-runtime`).
+- **Waiting for the runtime.** A run at login waits up to 10 minutes, by the
+  clock, for compose to read the project, the runtime to answer and the
+  brain's postgres to take connections (`--wait-runtime`).
 - **Time limits.** The run waits on the runtime, `security`, `age` and
   `aws`. Each is sent TERM after an hour (`--step-timeout`), and KILL ten
   seconds on, and the run fails. `pg_dump`, `pg_restore` and `psql` run under
-  the container's own `timeout`, so none keeps running in the database after
-  the run has stopped it.
+  the container's own `timeout`, at the same hour. `pg_dump` and `psql` are
+  sent INT, so each cancels its query, and neither waits more than a minute
+  for a lock.
+- **A signal** (stopping the run by hand, or launchd's) ends the run at once.
+  It stops the runtime's client, but not the command inside the container.
+  A `pg_dump` still writing then ends within seconds, when its output breaks.
+  One waiting on a lock gives up within the minute.
 - **The dump.** It runs `pg_dump -Fc` into a new file of its own, mode 0600,
-  in `~/.local/share/open-brain/backups/nightly/` (`--backups`). The file is
+  in `~/.local/share/open-brain/backups/nightly/` (`--backups`), on a local
+  disk: the lock doesn't hold on a network mount. The file is
   renamed into place only after two checks: `pg_restore --list` must list the
   thoughts table's data, and `pg_restore` must read it to its end. A failed
   or empty dump never replaces a good one.
@@ -6593,7 +6600,11 @@ on macOS, `security`.
 - **The copy off the machine.** The dump is encrypted with `age` to a public
   key, so this machine can't read the copy back. It is uploaded to
   `<PREFIX>/<project>/daily/` in the bucket with a CRC32 checksum, which a
-  bucket under Object Lock requires, and its stored size is checked. The
+  bucket under Object Lock requires, and its stored size is checked.
+  - **Not yet tried with a real provider.** Over https the CLI sends that
+    checksum as a trailer. It has been tried only against a local S3 server,
+    not against AWS, B2 or R2. If your provider refuses the upload, set
+    `UPLOAD_CHECKSUM=none`; a bucket under Object Lock on AWS then refuses it. The
   month's first copy also goes to `<PREFIX>/<project>/monthly/`.
 - **A copy that failed** is uploaded by the next run, including a run at
   login that takes no new dump.
@@ -6624,9 +6635,11 @@ on macOS, `security`.
        don't make it; the `b2` CLI does:
        `b2 key create --bucket <bucket> <key name> listFiles,readFiles,writeFiles`.
      - **R2:** an "Object Read & Write" token for the bucket.
-   - **What a stolen key can do.** None of those keys can be kept from
-     overwriting or hiding a copy: writing serves for both on every provider,
-     and R2's token can also delete. A lock is what keeps the copies:
+   - **What a stolen key can do.** On B2 and R2, none of those keys can be
+     kept from overwriting or hiding a copy: writing serves for both, and R2's
+     token can also delete. On AWS a bucket policy can refuse a write without
+     `If-None-Match`, but the job doesn't send it yet, so such a policy would
+     refuse its uploads too. A lock is what keeps the copies:
      - **AWS and B2:** turn on Object Lock, governance or compliance mode, with
        a default retention of 35 days. A bucket has one default retention and
        it can't differ by prefix, so every copy is locked for its first 35
@@ -6643,11 +6656,14 @@ on macOS, `security`.
      `open-brain/open-brain/monthly/`; a rule on a bare `daily/` matches
      nothing.
      - **AWS:** in a versioned bucket, an expiry only hides a copy behind a
-       delete marker. Add `NoncurrentVersionExpiration` (a day, say), so an
-       expired copy is deleted once its lock allows. Add a rule that aborts
-       incomplete multipart uploads after 7 days.
+       delete marker. Add `NoncurrentVersionExpiration` of 35 days, so an
+       expired copy is deleted once its lock allows. Fewer days would undo the
+       lock against a stolen key: a copy it overwrites becomes a replaced
+       version, and once that version is past its lock, a short rule deletes
+       it. Add a rule that aborts incomplete multipart uploads after 7 days.
      - **B2:** `daysFromUploadingToHiding` (35, and 400 for `monthly/`) and
-       `daysFromHidingToDeleting` (a day). Its rule for unfinished large files
+       `daysFromHidingToDeleting` of 35 days, for the same reason: a stolen
+       key's `writeFiles` can hide a copy. Its rule for unfinished large files
        may stand in one rule of the bucket only.
      - **R2:** an object lifecycle rule per prefix; the lock keeps a copy
        until its rule allows.
@@ -6689,15 +6705,20 @@ on macOS, `security`.
      from a worktree you will remove, since the agent runs the script by its
      path. Keep that checkout out of `~/Documents`, `~/Desktop`,
      `~/Downloads` and iCloud Drive, which a LaunchAgent can't read without
-     Full Disk Access. The agent is written to a new file and moved into
-     place, so a `plist` that refuses leaves the agent already there as it
-     was:
+     Full Disk Access. To change an agent already installed, run
+     `launchctl bootout "gui/$(id -u)/org.openbrain.backup.open-brain"` first.
+     The agent is written to a new file, and moved into place and started only
+     if `plist` succeeds. A `plist` that refuses leaves the agent already there
+     as it was:
 
      ```bash
      mkdir -p ~/Library/LaunchAgents
      agent=~/Library/LaunchAgents/org.openbrain.backup.open-brain.plist
-     bash deploy/backup.sh --env-file deploy/.env --runtime podman plist > "$agent.new" && mv "$agent.new" "$agent"
-     launchctl bootstrap "gui/$(id -u)" "$agent"
+     if bash deploy/backup.sh --env-file deploy/.env --runtime podman plist > "$agent.new"; then
+       mv "$agent.new" "$agent" && launchctl bootstrap "gui/$(id -u)" "$agent"
+     else
+       rm -f "$agent.new"
+     fi
      ```
 
      `plist` refuses where it can't find the project's running postgres.
@@ -6708,16 +6729,16 @@ on macOS, `security`.
      under 20 hours old, but uploads one whose copy is owed, and checks
      staleness either way.
    - **Its output** goes to `~/Library/Logs/open-brain-backup-<project>.log`.
-   - **To change or remove the agent,**
-     `launchctl bootout "gui/$(id -u)/org.openbrain.backup.open-brain"`
-     first.
+   - **To remove the agent,**
+     `launchctl bootout "gui/$(id -u)/org.openbrain.backup.open-brain"`, then
+     delete its file.
    - **Elsewhere,** cron or a systemd timer runs the same command. Cron's
      `PATH` is short, so set one that holds the runtime, perl, `aws` and
      `age`:
 
      ```
      PATH=/usr/local/bin:/usr/bin:/bin
-     30 3 * * * bash /path/to/deploy/backup.sh --env-file /path/to/deploy/.env --if-due run
+     30 3 * * * bash /path/to/deploy/backup.sh --env-file /path/to/deploy/.env --runtime podman --if-due run
      ```
 
 **The warning.** A run warns in five cases:
@@ -6749,8 +6770,11 @@ hand:
 2. Put the key back in a file from your password manager, then run
    `age -d -i backup-key.txt <file>.age > brain.dump`. Remove the key's file
    afterwards.
-3. Read the dump with the stack's own `pg_restore`, as the host may have none:
-   `podman exec -i open-brain-postgres-1 pg_restore --list < brain.dump`.
+3. Read the dump to its end with the stack's own `pg_restore`, as the host may
+   have none: `podman exec -i <the stack's postgres container> pg_restore -f /dev/null < brain.dump`.
+   It exits 0 for a whole dump. (`podman ps --filter label=com.docker.compose.service=postgres`
+   names the container; `--list` reads only the table of contents, so it
+   passes a dump that is cut short.)
 
 `pg_restore` brings a dump into a database, best a scratch one: never restore
 over a live brain.

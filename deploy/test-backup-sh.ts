@@ -51,11 +51,17 @@ P="$(state project)"; P="\${P:-open-brain}"
 case "$1" in
   compose)
     cat > /dev/null
+    if [ -f "$S/composefails" ]; then
+      c="$(state composecount)"; c="\${c:-0}"; echo $((c + 1)) > "$S/composecount"
+      [ "$c" -ge "$(state composefails)" ] || { echo "Cannot connect to Podman: the machine is not running" >&2; exit 125; }
+    fi
     envf=""; prev=""; for a in "$@"; do [ "$prev" = --env-file ] && envf="$a"; prev="$a"; done
     n="$(sed -n 's/^COMPOSE_PROJECT_NAME=//p' "$envf")"
     echo "name: \${n:-open-brain}"; exit 0 ;;
   ps)
     [ "$(state runtime)" != down ] || { echo "Cannot connect to the container runtime" >&2; exit 125; }
+    if [ -f "$S/psslow" ]; then /bin/sleep "$(state psslow)"; echo "Cannot connect to the container runtime" >&2; exit 125; fi
+    if [ -f "$S/psslowonce" ] && [ ! -f "$S/psslowdone" ]; then : > "$S/psslowdone"; exec /bin/sleep "$(state psslowonce)"; fi
     if [ -f "$S/downtimes" ]; then
       c="$(state downcount)"; c="\${c:-0}"; echo $((c + 1)) > "$S/downcount"
       [ "$c" -ge "$(state downtimes)" ] || { echo "Cannot connect to the container runtime" >&2; exit 125; }
@@ -66,6 +72,13 @@ case "$1" in
   exec)
     # pg_dump, pg_restore and psql run under the container's own timeout, at the run's --step-timeout.
     st="$(state steptimeout)"; st="\${st:-3600}"
+    if [ "$2 $3" = "cid-pg pg_isready" ]; then
+      [ $# -eq 6 ] && [ "$4 $5 $6" = "-q -U postgres" ] || bad
+      c="$(state readycount)"; c="\${c:-0}"; echo $((c + 1)) > "$S/readycount"
+      n="$(state notready)"; n="\${n:-0}"
+      [ "$c" -ge "$n" ] || { echo "/var/run/postgresql:5432 - rejecting connections" >&2; exit 1; }
+      exit 0
+    fi
     if [ "$2" = -i ]; then
       [ "$3" = cid-pg ] && [ "$4 $5" = "timeout $st" ] || bad
       set -- "$1" "$2" "$3" "\${@:6}"
@@ -87,23 +100,29 @@ case "$1" in
       echo "; Archive created at 2026-12-28"; echo "4321; 0 16385 TABLE DATA public thoughts postgres"; echo "4322; 0 16390 TABLE DATA public thought_audit postgres"; exit 0
     fi
     [ "$2" = cid-pg ] || bad
-    if [ "$3" != printenv ]; then [ "$3 $4" = "timeout $st" ] || bad; set -- "$1" "$2" "\${@:5}"; fi
+    # psql and pg_dump under the container's timeout sending INT, so each cancels its query.
+    if [ "$3" != printenv ]; then [ "$3 $4 $5 $6" = "timeout -s INT $st" ] || bad; set -- "$1" "$2" "\${@:7}"; fi
     case "$3" in
       printenv) [ $# -eq 4 ] && [ "$4" = POSTGRES_DB ] || bad; d="$(state dbname)"; echo "\${d:-openbrain}" ;;
       psql) [ $# -eq 10 ] && [ "$4 $5 $6 $7 $8 $9" = "-U postgres -d openbrain -X -tAc" ] || bad
         case "\${10}" in
-          "SELECT count(*) FROM thoughts") [ "$(state psql)" != fails ] || { echo "psql: error: connection refused" >&2; exit 2; }
+          "SET lock_timeout = '60s'; SELECT count(*) FROM thoughts") [ "$(state psql)" != fails ] || { echo "psql: error: connection refused" >&2; exit 2; }
+            [ "$(state psql)" != inner124 ] || exit 124
             n="$(state thoughts)"; n="\${n:-6000}"; echo "$n"; echo $((n + 2)) > "$S/thoughts" ;;
-          "SELECT count(*) FROM thought_audit") n="$(state audit)"; n="\${n:-24000}"; echo "$n"; echo $((n + 3)) > "$S/audit" ;;
-          "SELECT pg_database_size(current_database())") echo 405765143 ;;
+          "SET lock_timeout = '60s'; SELECT count(*) FROM thought_audit") n="$(state audit)"; n="\${n:-24000}"; echo "$n"; echo $((n + 3)) > "$S/audit" ;;
+          "SET lock_timeout = '60s'; SELECT pg_database_size(current_database())") echo 405765143 ;;
           *) bad ;;
         esac ;;
-      pg_dump) [ $# -eq 7 ] && [ "$4 $5 $6 $7" = "-U postgres -Fc openbrain" ] || bad
+      pg_dump) [ $# -eq 8 ] && [ "$4 $5 $6 $7 $8" = "--lock-wait-timeout=60s -U postgres -Fc openbrain" ] || bad
         case "$(state dump)" in
           fails) printf 'PARTIAL'; echo "pg_dump: error: connection lost" >&2; exit 1 ;;
           empty) ;;
           hangs) printf 'PARTIAL'; echo "$$" > "$S/hanging"; exec /bin/sleep 30 ;;
-          hangsterm) printf 'PARTIAL'; echo "$$" > "$S/hanging"; trap '' TERM; while :; do /bin/sleep 1; done ;;
+          hangsterm) printf 'PARTIAL'; echo "$$" > "$S/hanging"; trap 'echo term >> "$S/gotterm"' TERM; while :; do /bin/sleep 1; done ;;
+          inner124) printf 'PARTIAL'; exit 124 ;;
+          multierr) printf 'first line\nsecond line\n' >&2; exit 1 ;;
+          longerr) printf 'x%.0s' $(seq 1 400) >&2; echo >&2; exit 1 ;;
+          blankend) printf 'real error\n\n  \n' >&2; exit 1 ;;
           failslow) /bin/sleep 1.2; echo "pg_dump: error: query failed: out of memory" >&2; exit 1 ;;
           slow) echo dumping >> "$S/dumping"; /bin/sleep 1; echo "FAKE DUMP $$" ;;
           *) echo "FAKE DUMP $(date +%s%N)" ;;
@@ -131,10 +150,13 @@ while [ "\${1:-}" = --profile ] || [ "\${1:-}" = --endpoint-url ] || [ "\${1:-}"
 state() { [ ! -f "$S/$1" ] || printf '%s\\n' "$(<"$S/$1")"; }
 case "$1 $2" in
   "s3 cp")
-    [ "$3 $4 $5 $6" = "--only-show-errors --no-progress --checksum-algorithm CRC32" ] || { echo "aws stub: bad cp $line" >&2; exit 97; }
+    [ "$3 $4" = "--only-show-errors --no-progress" ] || { echo "aws stub: bad cp $line" >&2; exit 97; }
+    shift 4
+    if [ "$1" = --checksum-algorithm ]; then echo "$2" >> "$S/checksums"; shift 2; else echo none >> "$S/checksums"; fi
+    [ $# -eq 2 ] || { echo "aws stub: bad cp $line" >&2; exit 97; }
     [ "$(state cp)" != fails ] || { echo "upload failed: Could not connect to the endpoint URL" >&2; exit 1; }
     [ "$(state cp)" != hangs ] || exec /bin/sleep 30
-    dst="\${8#s3://}"; mkdir -p "$S/store/$(dirname "$dst")"; cp "$7" "$S/store/$dst" ;;
+    dst="\${2#s3://}"; mkdir -p "$S/store/$(dirname "$dst")"; cp "$1" "$S/store/$dst" ;;
   "s3api head-object")
     [ "$3 $5 $7 $8 $9 \${10}" = "--bucket --key --query ContentLength --output text" ] || { echo "aws stub: bad head $line" >&2; exit 97; }
     f="$S/store/$4/$6"; [ -f "$f" ] || { echo "Not Found" >&2; exit 254; }
@@ -171,7 +193,10 @@ cat "$S/secret"
 
 const OSASCRIPT_STUB = `#!/bin/bash
 S="$STUB_DIR"
-printf '%s\\n' "\${@: -2:1}" >> "$S/notified"
+# The program must be the notification, its text and title passed as arguments, in that order.
+[ "$1|$2|$3|$4|$5|$6|$#" = "-e|on run argv|-e|display notification (item 1 of argv) with title (item 2 of argv)|-e|end run|8" ] || echo "$*" >> "$S/osabad"
+printf '%s\\n' "$7" >> "$S/notified"
+printf '%s\\n' "$8" >> "$S/titles"
 `;
 
 const DF_STUB = `#!/bin/bash
@@ -179,6 +204,12 @@ S="$STUB_DIR"
 f="$(cat "$S/freekb" 2>/dev/null || echo 900000000)"
 echo "Filesystem 1024-blocks Used Available Capacity Mounted on"
 if [ -f "$S/dfspace" ]; then echo "//nas/my share 970000000 974000000 $f 50% /"; else echo "/dev/disk3s5 970000000 100 $f 50% /"; fi
+`;
+
+// rm, failing on a run's work directory where a row says so; every other call to the system's rm.
+const RM_STUB = `#!/bin/bash
+if [ -f "$STUB_DIR/rmfails" ]; then for a in "$@"; do case "$a" in *.work.??????) echo "rm: \$a: Operation not permitted" >&2; exit 1 ;; esac; done; fi
+exec /bin/rm "$@"
 `;
 
 // The dump's name from the row's fixed time where it sets one; every other call to the system's date.
@@ -222,6 +253,7 @@ function sandbox(o: Opts): Box {
   if (!o.noOsascript) put("osascript", OSASCRIPT_STUB);
   put("df", DF_STUB);
   put("date", DATE_STUB);
+  put("rm", RM_STUB);
   writeFileSync(join(stub, "secret"), SECRET + "\n");
   for (const [k, v] of Object.entries(o.state ?? {})) writeFileSync(join(stub, k), v);
   const envFile = join(sb, "stack.env");
@@ -369,7 +401,14 @@ for (const [o, why, words] of [
   const i = (s: string): number => r.calls.findIndex((c) => c.includes(s));
   ok(i("pg_dump") > i("FROM thoughts") && i("sh -c pg_restore --list") > i("pg_dump") && i("pg_restore -f /dev/null") > i("sh -c pg_restore --list") && i("age --encrypt") > i("pg_restore -f") && i("s3 cp") > i("age --encrypt"), `good run: steps in order: ${r.calls.join(" | ")}`);
   ok(r.calls.some((c) => c === `security find-generic-password -s open-brain-backup -a ${KEY_ID} -w`), "good run: the secret is read from the Keychain item named");
-  ok(["timeout 3600 pg_dump", "timeout 3600 psql", "timeout 3600 sh -c pg_restore --list", "timeout 3600 pg_restore -f /dev/null"].every((w) => r.calls.some((c) => c.includes(`docker exec ${w.startsWith("timeout 3600 pg_restore") || w.includes("sh -c") ? "-i " : ""}cid-pg ${w}`))), "good run: pg_dump, psql and pg_restore run under the container's timeout");
+  ok([
+    "docker exec cid-pg timeout -s INT 3600 pg_dump --lock-wait-timeout=60s ",
+    "docker exec cid-pg timeout -s INT 3600 psql -U postgres -d openbrain -X -tAc SET lock_timeout = '60s'; SELECT count(*) FROM thoughts",
+    "docker exec -i cid-pg timeout 3600 sh -c pg_restore --list",
+    "docker exec -i cid-pg timeout 3600 pg_restore -f /dev/null",
+  ].every((w) => r.calls.some((c) => c.startsWith(w))), "good run: pg_dump and psql run under the container's timeout sending INT, with a minute's lock wait; pg_restore under its timeout");
+  ok(r.calls.some((c) => c === "docker exec cid-pg pg_isready -q -U postgres"), "good run: postgres is asked whether it takes connections");
+  ok(!existsSync(join(r.stub, "osabad")), "good run: osascript never called with another program");
   ok(r.calls.filter((c) => c.includes(" s3 cp ")).every((c) => c.includes(" --checksum-algorithm CRC32 ")), "good run: each upload carries a CRC32 checksum");
   const awsCalls = r.calls.filter((c) => c.startsWith("aws "));
   ok(awsCalls.length === 5 && awsCalls.every((c) => c.startsWith("aws --profile ob1-backup --endpoint-url https://s3.us-west-004.backblazeb2.com --region us-west-004 ")), `good run: every aws call names the profile, endpoint and region (${awsCalls.length})`);
@@ -939,6 +978,129 @@ for (const [freekb, good] of [["2450000", false], ["2600000", true]] as [string,
 {
   const r = run({ args: ["--local-only", "run"], config: null, seed: (dir) => { mkdirSync(join(dir, ".open-brain-nightly-20261228T010101Z.dump.DiR123")); } });
   ok(r.code === 0 && existsSync(join(r.dir, ".open-brain-nightly-20261228T010101Z.dump.DiR123")), `a directory named like a temp dump: left alone, the run good (${r.code}: ${r.err.trim()})`);
+}
+
+{
+  // TERM to the run while a command that ignores TERM runs: the command is killed a second on, not left behind.
+  const b = sandbox({ args: ["run"], config: null, state: { dump: "hangsterm" }, seed: seedOld, status: oldStatus });
+  const p = Bun.spawn([...b.argv.slice(0, -1), "--local-only", "run"], { env: b.env, stdout: "pipe", stderr: "pipe" });
+  const t0 = Date.now();
+  while (!existsSync(join(b.stub, "hanging")) && Date.now() - t0 < 10000) Bun.sleepSync(50);
+  p.kill("SIGTERM");
+  const c = await p.exited;
+  Bun.sleepSync(500);
+  ok(c === 143 && gone(pidIn(join(b.stub, "hanging"))), `TERM during a command that ignores TERM: exit 143, the command killed (${c})`);
+}
+
+// ── pass 3: what the container's timeout, the wait, the exit trap and the log can do ──────────────────────────────
+for (const [state, why, words] of [
+  [{ dump: "inner124", steptimeout: "2" }, "pg_dump stopped by the container's timeout", "pg_dump failed (it ran past --step-timeout, 2 s"],
+  [{ psql: "inner124", steptimeout: "2" }, "a count stopped by the container's timeout", "psql ran past --step-timeout, 2 s"],
+] as [Record<string, string>, string, string][]) {
+  const r = run({ args: ["--step-timeout", "2", "--local-only", "run"], config: null, state, seed: seedOld, status: oldStatus });
+  ok(r.code === 1 && r.err.includes(words) && r.notified.length === 1, `${why} (exit 124): said as the limit (${r.code}: ${r.err.trim()})`);
+}
+for (const [dump, want] of [["multierr", "(second line)"], ["blankend", "(real error)"]] as [string, string][]) {
+  const r = run({ args: ["--local-only", "run"], config: null, state: { dump }, seed: seedOld, status: oldStatus });
+  ok(r.err.includes(`pg_dump failed ${want}`), `pg_dump's stderr ${dump}: its last line that says something (${r.err.trim()})`);
+}
+{
+  const r = run({ args: ["--local-only", "run"], config: null, state: { dump: "longerr" }, seed: seedOld, status: oldStatus });
+  const m = /pg_dump failed \((x+)\)/.exec(r.err);
+  ok(m !== null && m[1].length === 300, `a long stderr line: cut to 300 characters (${m ? m[1].length : "none"})`);
+}
+{
+  // A failed run's warning says what is stale besides.
+  const r = run({ args: ["--wait-runtime", "0", "--local-only", "run"], config: null, state: { pgs: "none" } });
+  ok(r.notified.length === 1 && r.notified[0].includes("(no good dump of open-brain is on this machine)"), `a failed first run: the warning says nothing good is there (${r.notified.join(" | ")})`);
+  ok(lines(join(r.stub, "titles")).every((t) => t === "Brain backup (open-brain)") && !existsSync(join(r.stub, "osabad")), "the notification: its title, and the program, as meant");
+}
+{
+  // A TERM-ignoring command: sent TERM first, KILL at ten seconds on, the run over within 13 s.
+  const t0 = Date.now();
+  const r = run({ args: ["--step-timeout", "1", "--local-only", "run"], config: null, state: { dump: "hangsterm", steptimeout: "1" }, seed: seedOld, status: oldStatus });
+  ok(r.code === 1 && existsSync(join(r.stub, "gotterm")) && Date.now() - t0 < 13000, `TERM first, then KILL: within 13 s (${Date.now() - t0} ms, TERM seen: ${existsSync(join(r.stub, "gotterm"))})`);
+}
+{
+  // The wait reads the clock: a runtime whose answers are slow can't stretch it.
+  const t0 = Date.now();
+  const r = run({ args: ["--step-timeout", "10", "--wait-runtime", "5", "--local-only", "run"], config: null, state: { psslow: "3", steptimeout: "10" } });
+  ok(r.code === 1 && Date.now() - t0 < 10000, `a slow runtime with --wait-runtime 5: given up by the clock (${Date.now() - t0} ms)`);
+  // Postgres not taking connections yet is waited for too.
+  const q = run({ args: ["--wait-runtime", "3", "--local-only", "run"], config: null, state: { notready: "1" } });
+  ok(q.code === 0 && q.out.includes("takes no connections yet") && dumps(q.dir).length === 1, `postgres not ready once: waited for (${q.code}: ${q.out.trim()})`);
+  // A compose that can't read the project yet (a podman machine still starting) is waited for in a run.
+  // read_project asks the runtime's compose, then docker's, then podman's: three fail before the read does.
+  const c = run({ args: ["--wait-runtime", "3", "--local-only", "run"], config: null, state: { composefails: "3" } });
+  ok(c.code === 0 && dumps(c.dir).length === 1, `compose failing once at login: read again, then a dump (${c.code}: ${c.err.trim()})`);
+  const cs = run({ args: ["status"], state: { composefails: "3" } });
+  ok(cs.code === 2, `compose failing once, status: no waiting, a usage error (${cs.code})`);
+}
+{
+  // SIGKILL while waiting for the runtime: the wait's sleep holds no copy of the lock, so a run at once takes it.
+  const b = sandbox({ args: [], config: null, state: { runtime: "down" }, seed: seedOld, status: freshStatus() });
+  const p = Bun.spawn([...b.argv, "--wait-runtime", "30", "--local-only", "run"], { env: b.env, stdout: "pipe", stderr: "pipe" });
+  const t0 = Date.now();
+  while (!lines(join(b.stub, "calls")).some((c) => c.startsWith("docker ps ")) && Date.now() - t0 < 10000) Bun.sleepSync(50);
+  Bun.sleepSync(300);
+  p.kill("SIGKILL"); await p.exited;
+  rmSync(join(b.stub, "runtime"));
+  writeFileSync(join(b.dir, "open-brain.status"), oldStatus);
+  const r = again(b, ["--local-only", "run"]);
+  ok(lines(join(b.stub, "calls")).some((c) => c.startsWith("docker ps ")), "SIGKILL while waiting: the run was waiting when killed");
+  ok(r.code === 0 && !r.out.includes("another run holds") && dumps(b.dir).length === 2, `SIGKILL while waiting: the next run takes the lock (${r.code}: ${r.out.trim()})`);
+}
+{
+  // A timeout in the wait, then a failure of pg_dump's own: its own words, not the wait's timeout.
+  const r = run({ args: ["--step-timeout", "1", "--wait-runtime", "2", "--local-only", "run"], config: null, state: { psslowonce: "3", dump: "fails", steptimeout: "1" }, seed: seedOld, status: oldStatus });
+  ok(r.code === 1 && r.err.includes("pg_dump failed (pg_dump: error: connection lost)") && !r.err.includes("ran past"), `a timeout in the wait, then pg_dump's own failure: its own words (${r.err.trim()})`);
+}
+{
+  // A status file it can't read is left as it is, not rewritten from nothing: the runtime down, so the run fails
+  // (and fail() writes its status) before it reads the file.
+  const b = sandbox({ args: [], config: null, status: oldStatus, seed: seedOld, state: { runtime: "down" } });
+  chmodSync(join(b.dir, "open-brain.status"), 0o000);
+  again(b, ["--wait-runtime", "0", "--local-only", "run"]);
+  chmodSync(join(b.dir, "open-brain.status"), 0o600);
+  if (process.getuid?.() !== 0) ok(read(join(b.dir, "open-brain.status")) === oldStatus, "a status file it can't read: left whole");
+}
+{
+  // The log's pipe closed (`run | head -n 1`): the run goes on to its end.
+  const b = sandbox({ args: [], config: null, seed: seedOld, status: oldStatus });
+  const p = Bun.spawnSync(["/bin/bash", "-c", '"$@" | head -n 1 > /dev/null', "bash", ...b.argv, "--local-only", "run"], { env: b.env });
+  ok(status(b.dir).last_run === "ok" && dumps(b.dir).length === 2, `the log's pipe closed: the run ends well (${p.exitCode}, ${status(b.dir).last_run})`);
+  // Standard output closed from the start: a good run, exit 0.
+  const c = sandbox({ args: [], config: null, seed: seedOld, status: oldStatus });
+  const q = Bun.spawnSync(["/bin/bash", "-c", 'exec >&-; exec "$@"', "bash", ...c.argv, "--local-only", "run"], { env: c.env });
+  ok(q.exitCode === 0 && dumps(c.dir).length === 2, `standard output closed: a good run, exit 0 (${q.exitCode})`);
+}
+{
+  // The exit trap can't be cut short: a removal that fails after a good run is no failure, and after an unforeseen
+  // failure the warning still comes.
+  const r = run({ args: ["--local-only", "run"], config: null, state: { rmfails: "1" } });
+  ok(r.code === 0 && r.notified.length === 0, `a good run whose work directory can't be removed: exit 0, quiet (${r.code}: ${r.err.trim()})`);
+  const b = sandbox({ args: [], config: null, status: oldStatus, seed: seedOld, state: { rmfails: "1" } });
+  chmodSync(join(b.dir, "open-brain.status"), 0o000);
+  const u = again(b, ["--if-due", "--local-only", "run"]);
+  chmodSync(join(b.dir, "open-brain.status"), 0o600);
+  if (process.getuid?.() !== 0) ok(u.code !== 0 && u.notified.length === 1 && u.notified[0].includes("stopped unexpectedly"), `an unforeseen failure with a removal failing too: warned (${u.code}: ${u.notified.join(" | ")})`);
+}
+{
+  // Times: ten minutes ahead is ahead; a dump size of nineteen digits is past the cap.
+  const st = `dump=${OLD}\ndump_at=${now() + 600}\nupload=s3://${BUCKET}/open-brain/open-brain/daily/${OLD}.age\nupload_at=${now() + 600}\n`;
+  const s = run({ args: ["status"], seed: seedOld, status: st });
+  ok(s.code === 1 && s.err.includes("no good dump") && s.out.includes("of no readable age"), `times ten minutes ahead: none (${s.code}: ${s.out.trim()})`);
+  const r = run({ args: ["--local-only", "run"], config: null, state: { freekb: "2450000" }, status: `dump_bytes=9999999999999999999\n` });
+  ok(r.code === 1 && r.err.includes("on a first run"), `a dump size of nineteen digits: read as none (${r.code}: ${r.err.trim()})`);
+}
+{
+  // UPLOAD_CHECKSUM: CRC32 by default, none for a provider that refuses it, anything else refused.
+  const d = run({ args: ["run"] });
+  ok(lines(join(d.stub, "checksums")).every((c) => c === "CRC32") && lines(join(d.stub, "checksums")).length === 2, `uploads carry CRC32 by default (${read(join(d.stub, "checksums")).trim()})`);
+  const n = run({ args: ["run"], config: goodConfig("UPLOAD_CHECKSUM=none\n") });
+  ok(n.code === 0 && lines(join(n.stub, "checksums")).every((c) => c === "none"), `UPLOAD_CHECKSUM=none: no checksum sent (${n.code})`);
+  const x = run({ args: ["run"], config: goodConfig("UPLOAD_CHECKSUM=MD5\n") });
+  ok(x.code === 1 && x.err.includes("UPLOAD_CHECKSUM is CRC32"), `UPLOAD_CHECKSUM=MD5: refused (${x.err.trim()})`);
 }
 
 // ── plist ────────────────────────────────────────────────────────────────────────────────────────────────────────
