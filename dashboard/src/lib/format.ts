@@ -1,5 +1,10 @@
 // How the pages write the REST core's values: shared by the server and the
-// browser, so nothing here may read the session or the environment.
+// browser, so nothing here may read the session or the environment. A text
+// another wrote is cleaned by the listing's own cleaner (server-portable's
+// one-line.ts, which imports nothing, so the image's dashboard-build stage
+// copies that file alone; SMD-4614).
+
+import { cleanForDisplay, LINE_BREAK, oneLine as listingLine, UNSHOWN } from '../../../server-portable/one-line.ts';
 
 /**
  * An ISO instant as `2026-10-22 14:03 UTC`, or a dash for none. In UTC and
@@ -25,11 +30,16 @@ export function top(counts: Record<string, number> | null | undefined, n = 8): [
 
 /**
  * Text any key or a model wrote — a judge's reason, a review note, a logged
- * query, a change's text — on one line: every run of whitespace (a line break,
- * a tab) one space, cut at `max` as a first line is (SMD-2280 PR 2b).
+ * query, a change's text — on one line, as the listing's reply prints it
+ * (one-line.ts's oneLine): every line break a space (NEL and the line and
+ * paragraph separators among them), the C0 and C1 controls and the
+ * bidirectional controls dropped, white space collapsed; then cut as a first
+ * line is (SMD-2280 PR 2b). SMD-4614: it folded white space alone, so a text
+ * holding U+202E laid out the rest of its line right to left, and an ESC
+ * sequence or a NEL stood in it. The Settled parts page cuts its texts here too.
  */
 export function oneLine(text: string | null | undefined, max = 200): string {
-	return firstLine((text ?? '').replace(/\s+/g, ' ').trim(), max);
+	return cut(listingLine(text ?? ''), max);
 }
 
 /** A metadata word any write key writes (a type, a trust), as a list shows it: cut as a first line is, or null when not a string. */
@@ -37,11 +47,27 @@ export function shortWord(v: unknown): string | null {
 	return typeof v === 'string' ? firstLine(v, 40) : null;
 }
 
-/** A thought's first line, cut at `max` characters, for a list. */
+/**
+ * A thought's first line, cut at `max` code points, for a list. Its lines are
+ * split where the listing's cleaner breaks one (one-line.ts's LINE_BREAK), and
+ * the characters that cleaner drops are dropped, before the first line that
+ * holds anything but white space is taken (SMD-4614: a line ended at LF alone,
+ * and kept every control, so a thought opening on U+202E or an ESC sequence
+ * printed it on the thoughts, search and proposals pages).
+ */
 export function firstLine(text: string, max = 160): string {
-	const line = text.trimStart().split('\n', 1)[0] ?? '';
+	const lines = cleanForDisplay(text.split(LINE_BREAK).join('\n')).replace(UNSHOWN, '');
+	return cut(lines.trimStart().split('\n', 1)[0] ?? '', max);
+}
+
+/**
+ * A line cut at `max` code points, an ellipsis the last of them, so a character
+ * of two UTF-16 units is kept or dropped whole: half an emoji is U+FFFD on the
+ * page (SMD-2280 PR 2a review pass 2). A cut can still part a cluster of
+ * several code points, as every cut in this repository can.
+ */
+function cut(line: string, max: number): string {
 	if (line.length <= max) return line;
-	// Never between a surrogate pair: half an emoji is U+FFFD on the page (SMD-2280 PR 2a review pass 2).
-	const end = /[\uD800-\uDBFF]/.test(line[max - 2] ?? '') ? max - 2 : max - 1;
-	return `${line.slice(0, end)}…`;
+	const points = [...line];
+	return points.length <= max ? line : `${points.slice(0, max - 1).join('')}…`;
 }

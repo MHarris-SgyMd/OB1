@@ -15028,6 +15028,54 @@ console.log("\n[40] The GUI's settled parts page reads the listing's row (SMD-44
     `the page says what a decision did from the core's own value: the status it replaced, whether force waived a moved text, and the writer's flag it waived, by that flag's side and causes (${doneOf.map((s) => s.slice(0, 40)).join(" | ")})`);
 }
 
+console.log("\n[40b] The GUI's lists clean a text as the listing does (SMD-4614): dashboard/src/lib/format.ts's oneLine is the listing's cleaner, cut; its firstLine breaks a thought's text where that cleaner breaks one and drops what it drops; and the Settled parts page cuts through the same oneLine");
+{
+  const { oneLine: listingLine, LINE_BREAK } = await import("./one-line.ts");
+  const format = await import("../dashboard/src/lib/format.ts");
+  const gui = await import("../dashboard/src/lib/parts.ts");
+  const { readFileSync } = await import("node:fs");
+  // Characters a thought's text can hold that a line must not keep, by code point (no escape is typed here).
+  const ch = (...points: number[]) => String.fromCodePoint(...points);
+  const RLO = ch(0x202e), LRO = ch(0x202d), LRI = ch(0x2066), PDI = ch(0x2069), ALM = ch(0x61c), RLM = ch(0x200f), NEL = ch(0x85), LS = ch(0x2028), PS = ch(0x2029), ESC = ch(0x1b), C1 = ch(0x9b), ZWJ = ch(0x200d), NBSP = ch(0xa0);
+  const SAMPLES = [
+    "plain words", `two\nlines\r\nand a third${NEL}fourth${LS}fifth${PS}sixth\vseventh\feighth`, `tabs\tand  runs   of space ${NBSP} kept as one`,
+    `${RLO}reversed${PDI} and ${LRI}isolated${PDI}, ${ALM}marks${RLM} and an escape ${ESC}[31m and a C1 ${C1}0m`, `a joiner ${ZWJ} stays, as the listing keeps it`,
+    `${ch(0x1c)}separators${ch(0x1d)}of${ch(0x1e)}files${ch(0x1f)} and DEL ${ch(0x7f)} and NUL ${ch(0)}`, `  leading and trailing  ${RLO}`, "", `${ch(0x1f600)} astral ${ch(0x1f600)}`,
+    `${RLO}${NEL}${ESC}[0m\n  the first line that shows anything${LRO}`, ` \r\n${ch(0x1c)}${NBSP}\t`, `${ZWJ}\nafter a joiner`,
+  ];
+  // What no line may keep, by code point: the C0 and C1 controls but the tab, DEL, and the bidirectional controls.
+  const unshown = (text: string) => [...text].filter((c) => { const p = c.codePointAt(0) ?? 0; return p <= 0x08 || (p >= 0x0b && p <= 0x1f) || (p >= 0x7f && p <= 0x9f) || p === 0x61c || p === 0x200e || p === 0x200f || (p >= 0x202a && p <= 0x202e) || (p >= 0x2066 && p <= 0x2069); }).length;
+  // A break the listing's cleaner reads as one (LINE_BREAK has no `g`, so a `.test` carries nothing between calls).
+  const broken = (text: string) => LINE_BREAK.test(text);
+  // The two cleaners held to each other: the GUI's line is the listing's, uncut; its first line is the listing's line
+  // of the text's first piece, by the listing's breaks, that cleans to anything.
+  const firstPiece = (s: string) => listingLine(s.split(LINE_BREAK).find((p) => listingLine(p) !== "") ?? "");
+  assert(SAMPLES.every((s) => format.oneLine(s, 10_000) === listingLine(s)) && format.oneLine(null) === "" && format.oneLine(undefined) === ""
+      && SAMPLES.every((s) => listingLine(format.firstLine(s, 10_000)) === firstPiece(s))
+      && unshown(SAMPLES.join("")) >= 20 && SAMPLES.every((s) => unshown(format.oneLine(s, 10_000)) === 0 && unshown(format.firstLine(s, 10_000)) === 0 && unshown(format.shortWord(s) ?? "") === 0)
+      && SAMPLES.every((s) => !broken(format.oneLine(s, 10_000)) && !broken(format.firstLine(s, 10_000))),
+    `the GUI's lists clean a text as the listing's reply does, for ${SAMPLES.length} texts holding line breaks of every kind, controls, an escape sequence and the bidirectional controls: of ${unshown(SAMPLES.join(""))} such characters none is left, and no line holds a break (${SAMPLES.map((s) => JSON.stringify(format.firstLine(s, 10_000))).join(" | ")})`);
+  // The Verify item's thought, through what each page prints it by: the thoughts, search and proposals pages print a
+  // thought's first line (firstLine), the changes page its head (oneLine at 160), the proposals page a reason (oneLine
+  // at 300). Each page's load names that call, read from its file.
+  const thought = `Ship the exporter ${RLO}by Friday${NEL}and then ${ESC}[31mthe rest, ${RLO}reversed`;
+  const pageSource = (page: string) => readFileSync(new URL(`../dashboard/src/${page}/+page.server.ts`, import.meta.url), "utf8");
+  const loads = { thoughts: pageSource("routes/thoughts"), search: pageSource("routes/search"), proposals: pageSource("routes/proposals"), changes: pageSource("routes/changes") };
+  assert(format.firstLine(thought) === "Ship the exporter by Friday" && format.oneLine(thought, 160) === "Ship the exporter by Friday and then [31mthe rest, reversed" && format.oneLine(thought, 300) === format.oneLine(thought, 160)
+      && /line: firstLine\(t\.content\)/.test(loads.thoughts) && (loads.search.match(/line: firstLine\(h\.content\)/g) ?? []).length === 2
+      && /line: firstLine\(s\.content\)/.test(loads.proposals) && /reason: p\.reason === null \? null : oneLine\(p\.reason, 300\)/.test(loads.proposals)
+      && /text: c\.head === null \? null : oneLine\(c\.head, 160\)/.test(loads.changes)
+      && Object.values(loads).every((src) => /from '\$lib\/format'/.test(src)),
+    `a thought holding U+202E, a NEL and an ESC sequence is one line, left to right, as the thoughts, search, proposals and changes pages print it, each page's load printing it through the shared functions (${JSON.stringify(format.firstLine(thought))}; ${JSON.stringify(format.oneLine(thought, 160))})`);
+  // The cut: at the length asked, the ellipsis its last character, never through a character of two UTF-16 units; and
+  // the Settled parts page's line is the shared one at every length it asks.
+  const longLine = format.oneLine("w".repeat(1000), 300), atEmoji = format.oneLine(`${"a".repeat(298)}${ch(0x1f600)}${ch(0x1f600)}b`, 300), firstAtEmoji = format.firstLine(`${"a".repeat(158)}${ch(0x1f600)}${ch(0x1f600)}tail`);
+  assert([...longLine].length === 300 && longLine.endsWith("…") && atEmoji === `${"a".repeat(298)}${ch(0x1f600)}…` && format.oneLine("b".repeat(300), 300) === "b".repeat(300)
+      && firstAtEmoji === `${"a".repeat(158)}${ch(0x1f600)}…` && format.shortWord(`${"t".repeat(50)}\nmore`) === `${"t".repeat(39)}…` && format.shortWord(7) === null
+      && SAMPLES.every((s) => [10, 40, 80, gui.PART_TEXT_MAX, gui.PART_QUOTE_MAX].every((m) => gui.shownLine(s, m) === format.oneLine(s, m))),
+    `a longer line is cut at the length asked with an ellipsis its last character, a line of that length is whole, the cut never parts a character of two UTF-16 units, and the Settled parts page's line is the shared one (${[...longLine].length}, ${[...atEmoji].length})`);
+}
+
 console.log("\n[41] review_settled_part, a settled part's decision over the contract (SMD-4446 PR 3b-2, migration 171): the core's argument rules, each refused by name before the store is asked; what it passes the store, the key's envelope and the read as given; each of the function's refusals as the core names it; the reply branch by branch, with the read a later decision passes back and who decided; the value's keys; the fault's hints; the tool's place in the manifest, the routes and the listing's words");
 {
   const { createCore } = await import("./core/index.ts");
@@ -17082,6 +17130,56 @@ console.log("\n[50] The valid window on each result (SMD-2011 PR 2a, migration 1
       && fNull.window === null && fNull.title === "[window not read] t" && fBad.window === null && fBad.title === "[window not read] t" && !("window" in fNone) && fNone.title === "t",
     `fetch: the window by the pages' reading, a closed one in the title, an end still to come as valid until, one not read or of no shape said there and null, none where the core sent none (${JSON.stringify([fClosed.title, fNull.title, fNone.title])})`);
 
+  // SMD-5664: the newest superseder on the two reads that lacked it. Keyword: the Superseded line before the Expired
+  // one, and the field; a hit with none, no line and null; from a core before it, neither.
+  const kwSup = say.renderSearchThoughtsKeyword({ ok: true, value: { query: "lease", offset: 0, total: 3, hits: [{ ...base, id: A, occurrences: 1, supersededBy: C, window: CLOSED }, { ...base, id: B, occurrences: 1, window: OPEN }, { ...base, id: C, occurrences: 1, supersededBy: undefined, window: OPEN }] } } as never);
+  const kst = kwSup.content[0].text, kss = JSON.parse(JSON.stringify(kwSup.structuredContent.hits ?? [])) as Record<string, unknown>[];
+  assert(kst.includes(`⚠ Superseded by a newer thought — ID ${C}\n⚠ Expired 2026-02-01T00:00:00.000Z — closed by ${B}`) && (kst.match(/⚠ Superseded/g) ?? []).length === 1
+      && kss[0]?.supersededBy === C && kss[1]?.supersededBy === null && kss[2] !== undefined && !("supersededBy" in kss[2]),
+    `search_thoughts_keyword: the Superseded line names the newest superseder, before the Expired line's closer; the field in the value, null where none, absent where the core sent none (${kst.split("\n").filter((l) => l.startsWith("⚠")).join(" | ")})`);
+  // fetch: the title says it before the settled mark and the window's, with a part standing on it and with none; a current
+  // thought keeps its shape.
+  const part = { id: "20110000-0000-4000-8000-0000000000e5", group: "done_or_settled", word: "implements", statement: "s", shownBy: "w", otherIs: "newer", by: { id: C, title: "c", trust: "operator", created_at: "2026-02-01T00:00:00.000Z", supersededBy: null }, acceptedAt: "2026-02-02T00:00:00.000Z", editedSince: false, shownByInText: true };
+  const fetchedAs = (extra: Record<string, unknown>) => JSON.parse(say.renderFetch({ ok: true, value: { id: A, title: "t", text: "x", url: "u", metadata: {}, ...extra } } as never).content[0].text) as Record<string, unknown>;
+  const sBoth = fetchedAs({ supersededBy: C, window: CLOSED, settled: [part] }), sAlone = fetchedAs({ supersededBy: C, window: OPEN }), sNone = fetchedAs({ window: OPEN });
+  assert(sBoth.title === `[superseded by ${C}] [settled in part: 1] [expired 2026-02-01T00:00:00.000Z] t` && sBoth.supersededBy === C
+      && sAlone.title === `[superseded by ${C}] t` && sAlone.supersededBy === C && sNone.title === "t" && !("supersededBy" in sNone),
+    `fetch: a superseded thought's title names its newest superseder before the settled mark, with a part standing on it and with none, before the window pass too; a current one's neither (${JSON.stringify([sBoth.title, sAlone.title, sNone.title])})`);
+  // The core's own two reads over a store: each asks for its page's ids once and labels by the answer; a thought nothing
+  // supersedes is null on the page and nothing on the fetch. The labels the store cannot read say so in a log kept off this output.
+  {
+    const { createCore } = await import("./core/index.ts");
+    const supAsked: string[][] = [];
+    const row = (id: string) => ({ id, content: "the lease runs a week", metadata: {}, created_at: "2026-01-01T00:00:00.000Z", updated_at: "2026-01-01T00:00:00.000Z" });
+    const supStore = {
+      getThought: async (id: string) => row(id), keywordThoughts: async () => [A, B].map((id) => ({ ...row(id), occurrences: 1, totalCount: 2 })),
+      supersededAmong: async (ids: string[]) => { supAsked.push(ids); return ids.includes(A) ? { [A]: C } : {}; },
+    };
+    const downStore = { ...supStore, supersededAmong: async () => { throw Object.assign(new Error("superseding down"), { errno: "57014" }); } };
+    const downSaid: string[] = [];
+    let kd: Record<string, any> | undefined, fd: Record<string, any> | undefined;
+    let kv: Record<string, any> | undefined, fa: Record<string, any> | undefined, fb: Record<string, any> | undefined, threw = "";
+    console.error = () => {};
+    try {
+      const core = createCore({ env: () => ({}) as never, store: async () => supStore as never, door: "test" }), reader = { name: "reader", scope: "read" } as never;
+      const { z } = await import("zod");
+      const { SPECS: S } = await import("./core/schemas.ts");
+      kv = ((await core.searchThoughtsKeyword(reader, z.object(S.search_thoughts_keyword.inputSchema as never).parse({ query: "lease" }) as never)) as { value?: Record<string, any> }).value;
+      fa = ((await core.fetch(reader, { id: A })) as { value?: Record<string, any> }).value;
+      fb = ((await core.fetch(reader, { id: B })) as { value?: Record<string, any> }).value;
+      const down = createCore({ env: () => ({}) as never, store: async () => downStore as never, door: "test" });
+      console.error = (...a: unknown[]) => { downSaid.push(a.map(String).join(" ")); };
+      kd = ((await down.searchThoughtsKeyword(reader, z.object(S.search_thoughts_keyword.inputSchema as never).parse({ query: "lease" }) as never)) as { value?: Record<string, any> }).value;
+      fd = ((await down.fetch(reader, { id: A })) as { value?: Record<string, any> }).value;
+    } catch (e) { threw = String(e).slice(0, 160); } finally { console.error = realError; }
+    assert(same(supAsked, [[A, B], [A], [B]]) && kv?.hits?.[0]?.supersededBy === C && kv?.hits?.[1]?.supersededBy === null
+        && fa?.supersededBy === C && fb !== undefined && !("supersededBy" in fb),
+      `the core's keyword search and fetch each ask once which of their thoughts a newer one supersedes, and carry the answer (${JSON.stringify(supAsked)} ${JSON.stringify([kv?.hits?.map((h: { supersededBy?: unknown }) => h.supersededBy), fa?.supersededBy])} ${threw})`);
+    const lines = downSaid.filter((l) => l.includes("superseded: the superseding read failed (57014): superseding down"));
+    assert(kd?.hits?.length === 2 && kd.hits[0].supersededBy === null && fd?.id === A && !("supersededBy" in fd) && lines.length === 2,
+      `a superseding read that throws fails neither: both answer with no superseder, and the log says why (${lines.length} lines; ${JSON.stringify([kd?.hits?.length, fd?.id])} ${threw})`);
+  }
+
   // The guard: the window's times and closer held to their shapes under `window` alone; search's own window keeps its keys.
   const guarded = say.renderSearchThoughts({ ok: true, value: { query: "q", preferCurrent: true, hits: [hit(A, { window: CLOSED })], facts: NO_FACTS, window: { syncedAt: "2026-12-01T00:00:00.000Z" }, priority: null } } as never, true);
   const g = guarded.structuredContent as { hits: Record<string, unknown>[]; window: Record<string, unknown> | null };
@@ -17113,10 +17211,10 @@ console.log("\n[50] The valid window on each result (SMD-2011 PR 2a, migration 1
   const { SPECS } = await import("./core/schemas.ts");
   const d = (n: keyof typeof SPECS) => String(SPECS[n].description);
   assert(/Every hit carries its valid window, `window`: `from`/.test(d("search_thoughts")) && /`⚠ Expired <when> — closed by <id>`/.test(d("search_thoughts")) && /sleep's next window pass/.test(d("search_thoughts"))
-      && /Each hit carries its valid `window`/.test(d("search_thoughts_keyword")) && /It carries no `supersededBy`: `closedBy` is the thought the window closed at, not the current replacement/.test(d("search_thoughts_keyword"))
+      && /Each hit carries its valid `window`/.test(d("search_thoughts_keyword")) && /Each hit carries `supersededBy`, the newest thought that supersedes it \(null when none does\)/.test(d("search_thoughts_keyword")) && !/carries no `supersededBy`/.test(d("search_thoughts_keyword"))
       && /never before `from`/.test(d("search_thoughts")) && /with sleep off no pointer closes it/.test(d("search_thoughts")) && /`⚠ Valid until` for an end still to come/.test(d("search_thoughts")) && /Each item carries its valid `window`/.test(d("list_thoughts"))
-      && /and `window` as search_thoughts' hits do; its window may mark its title \(`\[expired <when>\]`\)/.test(d("fetch")) && /validity carries its valid window/.test(d("validity")) && /it moves no state/.test(d("validity")),
-    "the descriptions say what `window` holds, its Expired and Valid until lines, that it lags its pointer and with sleep off no pointer closes, and that keyword's hits carry no supersededBy, on the four reads and the validity read");
+      && /and `window` as search_thoughts' hits do; its window may mark its title \(`\[expired <when>\]`\), as does `supersededBy`, the newest thought superseding it \(`\[superseded by <id>\]`/.test(d("fetch")) && /validity carries its valid window/.test(d("validity")) && /it moves no state/.test(d("validity")),
+    "the descriptions say what `window` holds, its Expired and Valid until lines, that it lags its pointer and with sleep off no pointer closes, and that keyword's hits and fetch carry supersededBy, on the four reads and the validity read");
 }
 
 console.log("\n[51] valid_now and valid_at in the core and the words (SMD-2011 PR 2b): a window holds from its start to its end, an undated one taken to have begun, one of no length at no instant; the split keeps order and faults on a row with no window; the window read a fault, not a quiet page, for a call that asked; valid_at's input refused unless a time with its zone or a date; the reply's validAt read by its shape, its note and the `⚠ Not valid at` line; the fields only where the value carries them; the guard keeping the instant a time; the descriptions");

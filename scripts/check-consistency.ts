@@ -492,7 +492,12 @@
  *      (SMD-3169); every typecheck step is a `typecheck` line; a line no
  *      step runs as written is stale; and PARITY_NOT_RUN excuses what it
  *      cannot run, by job or script, with why — an excuse for what CI no
- *      longer has is reported too
+ *      longer has is reported too. A sharded suite's SHARDS (SHARDED_SUITES:
+ *      db/test-live.ts, server-portable/test-preflight.ts), its keys and the
+ *      rest, is the shards the workflow's runs of it name and ci-parity.sh's
+ *      rows name, both ways, so a shard neither runs fails the checker,
+ *      though the two agree (SMD-4439); a suite CI runs that declares SHARDS
+ *      is one SHARDED_SUITES names
  *  36. the edge proxy (SMD-2876): deploy/edge/compose.yaml is EDGE_COMPOSE,
  *      value for value — compose.yaml's proxy's Traefik and access log, no
  *      trusted PROXY line, read-only and confined, the bridge shape on a
@@ -14706,6 +14711,86 @@ const PARITY_PROBES: [string, (t: string) => string, (c: ScriptRun[]) => ScriptR
   ["lines check 35 cannot read, which bash runs all the same (review pass 1)", (t) => `${t}\n  run server-portable test-pre.ts  # a trailing comment is read\n  run db test-a.ts --role reader\n  OB1_X="a b" run db test-a.ts\n  nodb db some-binary\n  typecheck`, (c) => c, ["db", "jev"], [`${PARITY_SCRIPT}:10`, `${PARITY_SCRIPT}:11`, `${PARITY_SCRIPT}:12`, `${PARITY_SCRIPT}:13`]],
   ["an excuse for a job and a script CI no longer has", (t) => `${t}\n  run server-portable test-pre.ts`, (c) => c.filter((r) => r.job !== "stack" && r.script !== "scripts/check-landing.ts"), ["db", "jev"], [SELF, SELF]],
 ];
+/**
+ * The suites whose sections run in shards (SMD-4439): each names its shards in SHARDS, a run takes one by the
+ * variable, and the rest is every section SHARDS does not list. Check 35 holds the workflow's runs of each and
+ * ci-parity.sh's rows to each other, both ways, and this holds both to SHARDS, both ways: a shard SHARDS lists that
+ * neither runs would run nowhere, its sections the rest's neither, while the two still agreed; and a run naming a
+ * shard SHARDS lacks exits 2 at the suite's first lines, so a shard renamed in SHARDS alone is caught here, not on CI.
+ */
+const SHARDED_SUITES: { file: string; variable: string }[] = [
+  { file: "db/test-live.ts", variable: "OB1_LIVE_SHARD" },
+  { file: "server-portable/test-preflight.ts", variable: "OB1_PREFLIGHT_SHARD" },
+];
+/** The rest's shard, in each sharded suite: every section its SHARDS does not list. */
+const REST_SHARD = "rest";
+/** A line that declares SHARDS, in whatever shape; and its opening line as the suites write it. */
+const SHARDS_DECL = /^\s*(?:export\s+)?(?:const|let|var)\s+SHARDS\b/;
+const SHARDS_OPEN = /^const SHARDS\b[^=]*= \{\s*$/;
+/** A shard of SHARDS, one a line: its name, bare or double-quoted, and its sections' ids, double-quoted, on the line. */
+const SHARDS_ROW = /^\s+(?:"([^"\\]+)"|([A-Za-z_$][\w$]*)): \[((?:\s*"[^"\\]*",?)*)\s*\],?\s*$/;
+/** A suite's SHARDS as written, each shard's section ids by its name, or why check 35 cannot read it. */
+function shardsIn(text: string): Map<string, string[]> | string {
+  const lines = text.split("\n");
+  const opens = lines.flatMap((l, i) => (SHARDS_DECL.test(l) ? [i] : []));
+  if (opens.length !== 1) return `declares SHARDS ${opens.length} times, not once`;
+  if (!SHARDS_OPEN.test(lines[opens[0]])) return `opens SHARDS at line ${opens[0] + 1} in a shape check 35 does not read`;
+  const shards = new Map<string, string[]>();
+  for (let i = opens[0] + 1; i < lines.length; i++) {
+    if (/^\};\s*$/.test(lines[i])) return shards.size ? shards : "lists no shard in SHARDS";
+    if (/^\s*(?:\/\/.*)?$/.test(lines[i])) continue;
+    const m = SHARDS_ROW.exec(lines[i]);
+    if (!m) return `holds a line of SHARDS, line ${i + 1}, that check 35 does not read`;
+    const name = m[1] ?? m[2];
+    if (name === REST_SHARD) return `names a shard ${REST_SHARD} in SHARDS, line ${i + 1}, whose sections would run nowhere: the ${REST_SHARD} shard runs what SHARDS does not list`;
+    if (shards.has(name)) return `names shard ${name} twice in SHARDS, the second at line ${i + 1}`;
+    shards.set(name, [...m[3].matchAll(/"([^"]*)"/g)].map((s) => s[1]));
+  }
+  return "never closes SHARDS with a line `};`";
+}
+/** What check 35 reports, both ways, for a sharded suite's SHARDS against the workflow's runs of it and ci-parity.sh's rows (SMD-4439). */
+function shardProblems(file: string, variable: string, shards: Map<string, string[]>, ci: ScriptRun[], parity: ParityRun[]): [where: string, detail: string][] {
+  const problems: [string, string][] = [];
+  const names = [...shards.keys(), REST_SHARD];
+  const isFile = (dir: string, script: string) => posix.join(dir, script) === file;
+  const ciRuns = ci.filter((r) => r.dirs.some((d) => isFile(d, r.script)));
+  const rows = parity.filter((p) => isFile(p.dir, p.script));
+  const sections = (s: string) => (s === REST_SHARD ? "every section SHARDS does not list" : `its sections ${shards.get(s)!.map((id) => `[${id}]`).join(", ")}`);
+  const named = (v: string | undefined) => (v === undefined ? `no ${variable}, which runs every section rather than one shard` : `${variable}=${v}, which names no shard its SHARDS has (${names.join(", ")}), so the suite exits 2 at its first lines`);
+  for (const s of names) {
+    const whose = `the ${s} shard ${file}'s SHARDS ${s === REST_SHARD ? "leaves" : "lists"}`;
+    if (!ciRuns.some((r) => r.env[variable] === s)) problems.push([SUITE_WORKFLOW, `runs ${file} in no step or matrix cell with ${variable}=${s}, ${whose}, so ${sections(s)} run nowhere on CI — add ${s} to the cells that run it, or take it out of SHARDS`]);
+    if (!rows.some((p) => p.env[variable] === s)) problems.push([PARITY_SCRIPT, `runs ${file} in no row with ${variable}=${s}, ${whose}, so ${sections(s)} run in no lane — add \`${variable}=${s} run ${posix.dirname(file)} ${posix.basename(file)}\` beside its other shards, or take it out of SHARDS`]);
+  }
+  for (const r of ciRuns) if (!names.includes(r.env[variable])) problems.push([r.where, `runs ${file} with ${named(r.env[variable])} — name one of its shards, or add it to SHARDS`]);
+  for (const p of rows) if (!names.includes(p.env[variable])) problems.push([`${PARITY_SCRIPT}:${p.line}`, `runs ${file} with ${named(p.env[variable])} — name one of its shards, or add it to SHARDS`]);
+  return problems;
+}
+/** [what, a probe suite's text, the reading expected: its shards, or the start of why it is refused]. */
+const SHARDS_READ_PROBES: [string, string, Record<string, string[]> | string][] = [
+  ["as the suites write it, a comment line and a quoted name read", 'x\nconst SHARDS: Readonly<Record<string, readonly string[]>> = {\n  a: ["1", "2b"],\n  // b is next\n  "b-c": ["3"]\n};\nSHARDS.a;\n', { a: ["1", "2b"], "b-c": ["3"] }],
+  ["declared twice", "const SHARDS = {\n  a: [\"1\"],\n};\nlet SHARDS = {};\n", "declares SHARDS 2 times"],
+  ["declared nowhere", "const SHARD_NAMES = [];\n", "declares SHARDS 0 times"],
+  ["opened on one line with its shards", 'const SHARDS = { a: ["1"] };\n', "opens SHARDS at line 1"],
+  ["a shard spread in, which the reading cannot see", 'const SHARDS = {\n  a: ["1"],\n  ...MORE,\n};\n', "holds a line of SHARDS, line 3"],
+  ["a shard's sections over several lines", 'const SHARDS = {\n  a: [\n    "1",\n  ],\n};\n', "holds a line of SHARDS, line 2"],
+  ["a shard named rest", 'const SHARDS = {\n  rest: ["1"],\n};\n', "names a shard rest"],
+  ["a shard named twice", 'const SHARDS = {\n  a: ["1"],\n  a: ["2"],\n};\n', "names shard a twice"],
+  ["never closed", 'const SHARDS = {\n  a: ["1"],\n', "never closes SHARDS"],
+  ["no shard", "const SHARDS = {\n};\n", "lists no shard"],
+];
+const SHARD_PROBE_SHARDS = (): Map<string, string[]> => new Map([["sleep", ["5d"]], ["claims", ["10", "38b"]]]);
+const SHARD_PROBE_CI = (): ScriptRun[] => ["rest", "sleep", "claims"].map((s) => ({ dirs: ["db"], script: "test-live.ts", args: "", env: { DATABASE_URL: "x", OB1_LIVE_SHARD: s }, job: "db-live", where: `w:${s}` }));
+const SHARD_PROBE_PARITY = (): ParityRun[] => ["rest", "sleep", "claims"].map((s, i) => ({ verb: "run", dir: "db", script: "test-live.ts", args: "", env: { OB1_LIVE_SHARD: s }, line: i + 1 }));
+/** [what, the probe's shards, CI's runs and ci-parity.sh's rows changed, the wheres reported]. */
+const SHARD_PROBES: [string, (s: Map<string, string[]>) => Map<string, string[]>, (c: ScriptRun[]) => ScriptRun[], (p: ParityRun[]) => ParityRun[], string[]][] = [
+  ["the probe as written, and another suite's runs not read", (s) => s, (c) => [...c, { ...c[0], dirs: ["server-portable"], env: {}, where: "w:other" }], (p) => [...p, { ...p[0], script: "test-other.ts", env: {}, line: 9 }], []],
+  ["a shard SHARDS lists that no cell and no row runs (SMD-4366's measure)", (s) => s, (c) => c.filter((r) => r.env.OB1_LIVE_SHARD !== "claims"), (p) => p.filter((r) => r.env.OB1_LIVE_SHARD !== "claims"), [SUITE_WORKFLOW, PARITY_SCRIPT]],
+  ["the rest run by no cell", (s) => s, (c) => c.filter((r) => r.env.OB1_LIVE_SHARD !== "rest"), (p) => p, [SUITE_WORKFLOW]],
+  ["a shard renamed in SHARDS alone", (s) => new Map([...s].map(([k, v]) => [k === "claims" ? "claimz" : k, v])), (c) => c, (p) => p, [SUITE_WORKFLOW, PARITY_SCRIPT, "w:claims", `${PARITY_SCRIPT}:3`]],
+  ["a cell and a row naming no shard, one empty and one unset", (s) => s, (c) => [...c, { ...c[0], env: { DATABASE_URL: "x", OB1_LIVE_SHARD: "" }, where: "w:empty" }], (p) => [...p, { ...p[0], env: {}, line: 7 }], ["w:empty", `${PARITY_SCRIPT}:7`]],
+  ["a cell of a cd's directory read", (s) => s, (c) => c.map((r) => (r.env.OB1_LIVE_SHARD === "claims" ? { ...r, dirs: ["server-portable", "db"] } : r)), (p) => p, []],
+];
 function checkCiParity() {
   if (typeof Bun === "undefined" || typeof Bun.YAML?.parse !== "function") {
     fail(SELF, `check 35 parses the workflow with Bun.YAML (Bun 1.2+) and this runtime has none — run \`bun ${SELF}\`, as CI does (SMD-2903)`);
@@ -14772,6 +14857,32 @@ function checkCiParity() {
     if (!m) fail(PARITY_SCRIPT, `line ${r.line} runs test-live.ts in a shape its live lanes do not read, so the shard would never start — write it \`OB1_LIVE_SHARD=<shard> run db test-live.ts\`, single spaces and nothing after (check 35, SMD-3688)`);
     else if (laneShards.has(m[1])) fail(PARITY_SCRIPT, `line ${r.line} runs test-live's ${m[1]} shard a second time, which would start two lanes on one lane's files — each shard is one row (check 35, SMD-3688)`);
     else laneShards.add(m[1]);
+  }
+  // Each sharded suite's SHARDS, with the rest, held to the workflow's runs of it and ci-parity.sh's rows, both ways
+  // (SMD-4439): each reading held by its probes first.
+  for (const [what, text, expected] of SHARDS_READ_PROBES) {
+    const got = shardsIn(text);
+    const shown = typeof got === "string" ? got : Object.fromEntries(got);
+    if (typeof expected === "string" ? typeof got !== "string" || !got.startsWith(expected) : JSON.stringify(shown) !== JSON.stringify(expected))
+      fail(SELF, `check 35 no longer reads SHARDS as ${JSON.stringify(expected)} for its probe "${what}" (read ${JSON.stringify(shown)})`);
+  }
+  for (const [what, shards, ciOf, rowsOf, expected] of SHARD_PROBES) {
+    const got = shardProblems("db/test-live.ts", "OB1_LIVE_SHARD", shards(SHARD_PROBE_SHARDS()), ciOf(SHARD_PROBE_CI()), rowsOf(SHARD_PROBE_PARITY())).map(([where]) => where);
+    if (JSON.stringify(got) !== JSON.stringify(expected)) fail(SELF, `check 35 no longer reports exactly ${JSON.stringify(expected)} for its shard probe "${what}" (reported ${JSON.stringify(got)})`);
+  }
+  for (const { file, variable } of SHARDED_SUITES) {
+    if (!existsSync(join(ROOT, file))) { fail(SELF, `SHARDED_SUITES names ${file}, which is no file — take it off the list, or name the file its suite moved to (check 35, SMD-4439)`); continue; }
+    const text = readFileSync(join(ROOT, file), "utf8");
+    if (!text.includes(`process.env.${variable}`)) fail(file, `reads no process.env.${variable}, the variable SHARDED_SUITES says picks its shard, so the runs check 35 holds to its SHARDS pick none — name the variable it reads there (check 35, SMD-4439)`);
+    const shards = shardsIn(text);
+    if (typeof shards === "string") { fail(file, `${shards}, so check 35 cannot hold its shards to ${SUITE_WORKFLOW}'s runs of it and ${PARITY_SCRIPT}'s rows — write it \`const SHARDS: Readonly<Record<string, readonly string[]>> = {\`, then one \`name: ["id", …],\` a line, then \`};\` (check 35, SMD-4439)`); continue; }
+    for (const [where, detail] of shardProblems(file, variable, shards, ci, parity.runs)) fail(where, `${detail} (check 35, SMD-4439)`);
+  }
+  // A suite CI runs that declares SHARDS is one SHARDED_SUITES names, so a third sharded suite is held as these two are.
+  const ciFiles = new Set(ci.flatMap((r) => r.dirs.map((d) => posix.join(d, r.script))).filter((f) => existsSync(join(ROOT, f)) && statSync(join(ROOT, f)).isFile()));
+  for (const f of ciFiles) {
+    if (!SHARDED_SUITES.some((s) => s.file === f) && readFileSync(join(ROOT, f), "utf8").split("\n").some((l) => SHARDS_DECL.test(l)))
+      fail(SELF, `${f} declares SHARDS, which SHARDED_SUITES does not name, so nothing holds its shards to ${SUITE_WORKFLOW}'s runs of it and ${PARITY_SCRIPT}'s rows — add it, with the variable that picks its shard (check 35, SMD-4439)`);
   }
 }
 checkCiParity();

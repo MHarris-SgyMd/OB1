@@ -3971,8 +3971,8 @@ console.log("\n[18b] Judged relations, review pass 1 (SMD-2726; SMD-3306 PR 7a-2
     // A superseding read that throws: fetch answers, its relations null.
     const supCore = await coreWhoseReadThrows("supersededAmong", "supersededAmong down", "XX000");
     const supFetch = await supCore.fetch(writer!, { id: inside }) as { ok: boolean; value?: Record<string, unknown> };
-    assert(supFetch.ok && supFetch.value?.relations === null,
-      `a superseding read that throws inside the label read gives relations: null, and fetch answers (${JSON.stringify(supFetch.value?.relations)})`);
+    assert(supFetch.ok && supFetch.value?.relations === null && !("supersededBy" in supFetch.value),
+      `a superseding read that throws inside the label read gives relations: null and no superseder, and fetch answers (${JSON.stringify(supFetch.value?.relations)})`);
   }
 }
 
@@ -8991,7 +8991,21 @@ console.log("\n[47] The valid window through both doors (SMD-2011 PR 2a, migrati
     c = await ins("[47] window: the exporter shipped on Tuesday", "2026-03-01T00:00:00Z", a);
     const winOf = async () => new Map((((await rest("GET", "/v1/thoughts?has_metadata=c47&limit=10", undefined, KEYS.reader)).body.thoughts ?? []) as { id: string; window?: Win | null; supersededBy?: string | null }[]).map((t) => [t.id, t]));
     const lagging = (await winOf()).get(a);
+    // SMD-5664: before the pass, when the window says nothing yet, keyword search and fetch name the newest superseder too.
+    const both = async () => {
+      const f = await rest("GET", `/v1/thoughts/${a}`, undefined, KEYS.reader), fb = await rest("GET", `/v1/thoughts/${c}`, undefined, KEYS.reader);
+      const k = await rest("POST", "/v1/search/keyword", { query: "[47] window: the exporter ship", limit: 5 }, KEYS.reader);
+      const mk = await mcp("search_thoughts_keyword", { query: "[47] window: the exporter ship", limit: 5 }, KEYS.reader), mf = await mcp("fetch", { id: a }, KEYS.reader);
+      const hits = (k.body.hits ?? []) as { id: string; supersededBy?: string | null }[];
+      return { fetch: f.body.supersededBy, current: "supersededBy" in fb.body, keyword: hits.find((h) => h.id === a)?.supersededBy, keywordCurrent: hits.find((h) => h.id === c)?.supersededBy,
+        closedBy: (f.body.window as Win | null)?.closedBy, lines: (mk.text.match(/⚠ Superseded by a newer thought — ID \S+/g) ?? []).join("|"), title: String((JSON.parse(mf.text) as { title?: unknown }).title) };
+    };
+    const before = await both();
     await drain();
+    const after = await both();
+    const named = (r: typeof before) => r.fetch === c && !r.current && r.keyword === c && r.keywordCurrent === null && r.lines === `⚠ Superseded by a newer thought — ID ${c}` && r.title.startsWith(`[superseded by ${c}] `);
+    assert(named(before) && before.closedBy === null && !before.title.includes("[expired") && named(after) && after.closedBy === b && after.title.startsWith(`[superseded by ${c}] [expired `),
+      `fetch and search_thoughts_keyword name the newest superseder before the window pass and after it, over REST and MCP, where the window's closer is none and then the earliest; the current thought names none (${JSON.stringify([before, after])})`);
     const listed = await winOf();
     const CLOSED: Win = { from: "2026-01-01T00:00:00.000Z", until: "2026-02-01T00:00:00.000Z", closedBy: b, fromStated: false, untilStated: false };
     const same = (w: unknown, x: unknown) => JSON.stringify(w) === JSON.stringify(x);
@@ -9017,7 +9031,7 @@ console.log("\n[47] The valid window through both doors (SMD-2011 PR 2a, migrati
     const viaOpen = await mcp("fetch", { id: b }, KEYS.reader);
     const fTitle = String((JSON.parse(viaFetch.text) as { title?: unknown }).title), oTitle = String((JSON.parse(viaOpen.text) as { title?: unknown }).title);
     assert(!viaList.isError && viaList.text.includes(`⚠ Superseded by a newer thought — ID ${c}\n   ⚠ Expired 2026-02-01T00:00:00.000Z — closed by ${b}`) && (viaList.text.match(/⚠ Expired/g) ?? []).length === 1
-        && fTitle.startsWith("[expired 2026-02-01T00:00:00.000Z] ") && !oTitle.includes("[expired"),
+        && fTitle.startsWith(`[superseded by ${c}] [expired 2026-02-01T00:00:00.000Z] `) && !oTitle.includes("[expired"),
       `MCP: list_thoughts' Expired line after the Superseded line, one for the one closed window; fetch's title marks a closed window and not an open one (${viaList.text.split("\n").filter((l) => l.includes("⚠")).join(" | ")} ${fTitle.slice(0, 50)})`);
   } finally {
     for (const id of [c, b, a]) if (id) await sql`DELETE FROM thoughts WHERE id = ${id}::uuid`;
