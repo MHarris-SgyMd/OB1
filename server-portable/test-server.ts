@@ -17130,6 +17130,56 @@ console.log("\n[50] The valid window on each result (SMD-2011 PR 2a, migration 1
       && fNull.window === null && fNull.title === "[window not read] t" && fBad.window === null && fBad.title === "[window not read] t" && !("window" in fNone) && fNone.title === "t",
     `fetch: the window by the pages' reading, a closed one in the title, an end still to come as valid until, one not read or of no shape said there and null, none where the core sent none (${JSON.stringify([fClosed.title, fNull.title, fNone.title])})`);
 
+  // SMD-5664: the newest superseder on the two reads that lacked it. Keyword: the Superseded line before the Expired
+  // one, and the field; a hit with none, no line and null; from a core before it, neither.
+  const kwSup = say.renderSearchThoughtsKeyword({ ok: true, value: { query: "lease", offset: 0, total: 3, hits: [{ ...base, id: A, occurrences: 1, supersededBy: C, window: CLOSED }, { ...base, id: B, occurrences: 1, window: OPEN }, { ...base, id: C, occurrences: 1, supersededBy: undefined, window: OPEN }] } } as never);
+  const kst = kwSup.content[0].text, kss = JSON.parse(JSON.stringify(kwSup.structuredContent.hits ?? [])) as Record<string, unknown>[];
+  assert(kst.includes(`⚠ Superseded by a newer thought — ID ${C}\n⚠ Expired 2026-02-01T00:00:00.000Z — closed by ${B}`) && (kst.match(/⚠ Superseded/g) ?? []).length === 1
+      && kss[0]?.supersededBy === C && kss[1]?.supersededBy === null && kss[2] !== undefined && !("supersededBy" in kss[2]),
+    `search_thoughts_keyword: the Superseded line names the newest superseder, before the Expired line's closer; the field in the value, null where none, absent where the core sent none (${kst.split("\n").filter((l) => l.startsWith("⚠")).join(" | ")})`);
+  // fetch: the title says it before the settled mark and the window's, with a part standing on it and with none; a current
+  // thought keeps its shape.
+  const part = { id: "20110000-0000-4000-8000-0000000000e5", group: "done_or_settled", word: "implements", statement: "s", shownBy: "w", otherIs: "newer", by: { id: C, title: "c", trust: "operator", created_at: "2026-02-01T00:00:00.000Z", supersededBy: null }, acceptedAt: "2026-02-02T00:00:00.000Z", editedSince: false, shownByInText: true };
+  const fetchedAs = (extra: Record<string, unknown>) => JSON.parse(say.renderFetch({ ok: true, value: { id: A, title: "t", text: "x", url: "u", metadata: {}, ...extra } } as never).content[0].text) as Record<string, unknown>;
+  const sBoth = fetchedAs({ supersededBy: C, window: CLOSED, settled: [part] }), sAlone = fetchedAs({ supersededBy: C, window: OPEN }), sNone = fetchedAs({ window: OPEN });
+  assert(sBoth.title === `[superseded by ${C}] [settled in part: 1] [expired 2026-02-01T00:00:00.000Z] t` && sBoth.supersededBy === C
+      && sAlone.title === `[superseded by ${C}] t` && sAlone.supersededBy === C && sNone.title === "t" && !("supersededBy" in sNone),
+    `fetch: a superseded thought's title names its newest superseder before the settled mark, with a part standing on it and with none, before the window pass too; a current one's neither (${JSON.stringify([sBoth.title, sAlone.title, sNone.title])})`);
+  // The core's own two reads over a store: each asks for its page's ids once and labels by the answer; a thought nothing
+  // supersedes is null on the page and nothing on the fetch. The labels the store cannot read say so in a log kept off this output.
+  {
+    const { createCore } = await import("./core/index.ts");
+    const supAsked: string[][] = [];
+    const row = (id: string) => ({ id, content: "the lease runs a week", metadata: {}, created_at: "2026-01-01T00:00:00.000Z", updated_at: "2026-01-01T00:00:00.000Z" });
+    const supStore = {
+      getThought: async (id: string) => row(id), keywordThoughts: async () => [A, B].map((id) => ({ ...row(id), occurrences: 1, totalCount: 2 })),
+      supersededAmong: async (ids: string[]) => { supAsked.push(ids); return ids.includes(A) ? { [A]: C } : {}; },
+    };
+    const downStore = { ...supStore, supersededAmong: async () => { throw Object.assign(new Error("superseding down"), { errno: "57014" }); } };
+    const downSaid: string[] = [];
+    let kd: Record<string, any> | undefined, fd: Record<string, any> | undefined;
+    let kv: Record<string, any> | undefined, fa: Record<string, any> | undefined, fb: Record<string, any> | undefined, threw = "";
+    console.error = () => {};
+    try {
+      const core = createCore({ env: () => ({}) as never, store: async () => supStore as never, door: "test" }), reader = { name: "reader", scope: "read" } as never;
+      const { z } = await import("zod");
+      const { SPECS: S } = await import("./core/schemas.ts");
+      kv = ((await core.searchThoughtsKeyword(reader, z.object(S.search_thoughts_keyword.inputSchema as never).parse({ query: "lease" }) as never)) as { value?: Record<string, any> }).value;
+      fa = ((await core.fetch(reader, { id: A })) as { value?: Record<string, any> }).value;
+      fb = ((await core.fetch(reader, { id: B })) as { value?: Record<string, any> }).value;
+      const down = createCore({ env: () => ({}) as never, store: async () => downStore as never, door: "test" });
+      console.error = (...a: unknown[]) => { downSaid.push(a.map(String).join(" ")); };
+      kd = ((await down.searchThoughtsKeyword(reader, z.object(S.search_thoughts_keyword.inputSchema as never).parse({ query: "lease" }) as never)) as { value?: Record<string, any> }).value;
+      fd = ((await down.fetch(reader, { id: A })) as { value?: Record<string, any> }).value;
+    } catch (e) { threw = String(e).slice(0, 160); } finally { console.error = realError; }
+    assert(same(supAsked, [[A, B], [A], [B]]) && kv?.hits?.[0]?.supersededBy === C && kv?.hits?.[1]?.supersededBy === null
+        && fa?.supersededBy === C && fb !== undefined && !("supersededBy" in fb),
+      `the core's keyword search and fetch each ask once which of their thoughts a newer one supersedes, and carry the answer (${JSON.stringify(supAsked)} ${JSON.stringify([kv?.hits?.map((h: { supersededBy?: unknown }) => h.supersededBy), fa?.supersededBy])} ${threw})`);
+    const lines = downSaid.filter((l) => l.includes("superseded: the superseding read failed (57014): superseding down"));
+    assert(kd?.hits?.length === 2 && kd.hits[0].supersededBy === null && fd?.id === A && !("supersededBy" in fd) && lines.length === 2,
+      `a superseding read that throws fails neither: both answer with no superseder, and the log says why (${lines.length} lines; ${JSON.stringify([kd?.hits?.length, fd?.id])} ${threw})`);
+  }
+
   // The guard: the window's times and closer held to their shapes under `window` alone; search's own window keeps its keys.
   const guarded = say.renderSearchThoughts({ ok: true, value: { query: "q", preferCurrent: true, hits: [hit(A, { window: CLOSED })], facts: NO_FACTS, window: { syncedAt: "2026-12-01T00:00:00.000Z" }, priority: null } } as never, true);
   const g = guarded.structuredContent as { hits: Record<string, unknown>[]; window: Record<string, unknown> | null };
@@ -17161,10 +17211,10 @@ console.log("\n[50] The valid window on each result (SMD-2011 PR 2a, migration 1
   const { SPECS } = await import("./core/schemas.ts");
   const d = (n: keyof typeof SPECS) => String(SPECS[n].description);
   assert(/Every hit carries its valid window, `window`: `from`/.test(d("search_thoughts")) && /`⚠ Expired <when> — closed by <id>`/.test(d("search_thoughts")) && /sleep's next window pass/.test(d("search_thoughts"))
-      && /Each hit carries its valid `window`/.test(d("search_thoughts_keyword")) && /It carries no `supersededBy`: `closedBy` is the thought the window closed at, not the current replacement/.test(d("search_thoughts_keyword"))
+      && /Each hit carries its valid `window`/.test(d("search_thoughts_keyword")) && /Each hit carries `supersededBy`, the newest thought that supersedes it \(null when none does\)/.test(d("search_thoughts_keyword")) && !/carries no `supersededBy`/.test(d("search_thoughts_keyword"))
       && /never before `from`/.test(d("search_thoughts")) && /with sleep off no pointer closes it/.test(d("search_thoughts")) && /`⚠ Valid until` for an end still to come/.test(d("search_thoughts")) && /Each item carries its valid `window`/.test(d("list_thoughts"))
-      && /and `window` as search_thoughts' hits do; its window may mark its title \(`\[expired <when>\]`\)/.test(d("fetch")) && /validity carries its valid window/.test(d("validity")) && /it moves no state/.test(d("validity")),
-    "the descriptions say what `window` holds, its Expired and Valid until lines, that it lags its pointer and with sleep off no pointer closes, and that keyword's hits carry no supersededBy, on the four reads and the validity read");
+      && /and `window` as search_thoughts' hits do; its window may mark its title \(`\[expired <when>\]`\), as does `supersededBy`, the newest thought superseding it \(`\[superseded by <id>\]`/.test(d("fetch")) && /validity carries its valid window/.test(d("validity")) && /it moves no state/.test(d("validity")),
+    "the descriptions say what `window` holds, its Expired and Valid until lines, that it lags its pointer and with sleep off no pointer closes, and that keyword's hits and fetch carry supersededBy, on the four reads and the validity read");
 }
 
 console.log("\n[51] valid_now and valid_at in the core and the words (SMD-2011 PR 2b): a window holds from its start to its end, an undated one taken to have begun, one of no length at no instant; the split keeps order and faults on a row with no window; the window read a fault, not a quiet page, for a call that asked; valid_at's input refused unless a time with its zone or a date; the reply's validAt read by its shape, its note and the `⚠ Not valid at` line; the fields only where the value carries them; the guard keeping the instant a time; the descriptions");
