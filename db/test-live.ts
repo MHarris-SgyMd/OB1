@@ -20445,7 +20445,7 @@ if (want("16")) {
           : /gateway/.test(both) ? { unrelated: 0.02, related: 0.15, evolves: 0.1, duplicate: 0.03, outdates: 0.7 }
           : /pager/.test(both) ? { unrelated: 0.05, related: 0.2, evolves: 0.6, duplicate: 0.05, outdates: 0.1 }
           // Decide version 6's pairs (SMD-4446), each an outdates at the floor the writer names a part of.
-          : /audit export|rota|badge|locker|vault|kiosk|ferry|gazebo|harbor|marina|orchard|paddock|quarry|silo|jetty|grove|meadow|lagoon|canal|quay crane|slipway winch|pier lamp|wharf office|depot roof|hangar door|kiln vent|mill wheel|yard gate|causeway|belfry|cistern|dovecote|easel|foundry|granary|gantry|hayloft|icehouse|kennel|larder|mews|nave|oast|pantry|quire|rood|sacristy|tannery|wyvern|griffin|kraken|harrow|plough|ostler|pinfold|quoin|sexton|chantry|verger|lectern|almonry|sundial|garret|turret|smithy|barbican|postern|vinery|undercroft|saltern|bakehouse|brewhouse|lychgate|tollhouse|pightle|wainscot|wicket|lodge|byre|stile|penstock|weighbridge|malthouse|thurible|pyx|aumbry|piscina|croft|transept|clerestory|reredos|galilee|narthex|chancel|infirmary|hospice|chapter roof|slype|sedilia|credence|frater|lavabo|cloister|garth|dorter|weir/.test(both) ? { unrelated: 0.03, related: 0.15, evolves: 0.1, duplicate: 0.02, outdates: 0.7 }
+          : /audit export|rota|badge|locker|vault|kiosk|ferry|gazebo|harbor|marina|orchard|paddock|quarry|silo|jetty|grove|meadow|lagoon|canal|quay crane|slipway winch|pier lamp|wharf office|depot roof|hangar door|kiln vent|mill wheel|yard gate|causeway|belfry|cistern|dovecote|easel|foundry|granary|gantry|hayloft|icehouse|kennel|larder|mews|nave|oast|pantry|quire|rood|sacristy|tannery|wyvern|griffin|kraken|harrow|plough|ostler|pinfold|quoin|sexton|chantry|verger|lectern|almonry|sundial|garret|turret|smithy|barbican|postern|vinery|undercroft|saltern|bakehouse|brewhouse|lychgate|tollhouse|tollbar|pightle|wainscot|wicket|lodge|byre|stile|penstock|weighbridge|malthouse|thurible|pyx|aumbry|piscina|croft|transept|clerestory|reredos|galilee|narthex|chancel|infirmary|hospice|chapter roof|slype|sedilia|credence|frater|lavabo|cloister|garth|dorter|weir/.test(both) ? { unrelated: 0.03, related: 0.15, evolves: 0.1, duplicate: 0.02, outdates: 0.7 }
           : { unrelated: 0.9, related: 0.05, evolves: 0.02, duplicate: 0.01, outdates: 0.02 };
         const probabilities: Record<string, number> = { ...Object.fromEntries(d.options.map((o) => [o.id, p[o.id] ?? 0])), __insufficient_evidence__: 0 };
         const ids = Object.keys(probabilities);
@@ -20519,8 +20519,9 @@ if (want("16")) {
           // Parts and no whole. The older thought writes its statement with bold marks, curly quotes and a dash, and the
           // writer types it plain; from the third judgement on, in capitals with a full stop: one statement, one row.
           // The first answer also names that statement twice, a quote that fails, an item that is no part, a part the
-          // NEWER thought holds, and a statement whose first word the thought splits with bold marks, so no run of the
-          // thought reads back as it and it is not recorded.
+          // NEWER thought holds, a statement whose run two long link targets make longer than the store keeps, so no run
+          // of the thought reads back as it and it is not recorded, and (version 8, SMD-5667) a statement whose words stand
+          // twice in the older thought, which is not recorded either.
           const n = called("audit");
           const loud = n >= 3;
           const stated = partOf(loud ? 'THE AUDIT EXPORT IS "BROKEN" ON SAFARI - SEE THE BOARD.' : 'the audit export is "broken" on Safari - see the board', "was fixed for Safari in release 9", "resolves", "the bug was fixed");
@@ -20529,7 +20530,8 @@ if (want("16")) {
           answer = {
             parts: n > 1 ? [stated, heldByNewer, asTyped]
               : [stated, partOf('THE AUDIT EXPORT IS "BROKEN" ON SAFARI - SEE THE BOARD.', "was fixed for Safari in release 9", "resolves", "said twice"),
-                 partOf("words the older thought never wrote", "was fixed for Safari in release 9", "resolves", "a quote that fails"), heldByNewer, asTyped, { in: "A", stale: "x" }],
+                 partOf("words the older thought never wrote", "was fixed for Safari in release 9", "resolves", "a quote that fails"), heldByNewer, asTyped,
+                 partOf("the ops desk", "was fixed for Safari in release 9", "resolves", "a statement that stands twice in its thought"), { in: "A", stale: "x" }],
             a_falls: "no", b_falls: "no",
           };
         } else if (/rota/.test(both)) {
@@ -21012,6 +21014,11 @@ if (want("16")) {
         } else if (/pinfold/.test(both)) {
           // A part at the first judgement; at the second the statement named again, its showing words a paraphrase.
           answer = { parts: [partOf("pinfold wall is down", called("pinfold") === 1 ? "wall was rebuilt in May" : "wall has been put back up", "resolves", "the wall was rebuilt")], a_falls: "no", b_falls: "no" };
+        } else if (/tollbar/.test(both)) {
+          // A part at the first judgement; at the second the same part, of an older text that by then says the
+          // statement twice (decide version 8, SMD-5667).
+          called("tollbar");
+          answer = { parts: [partOf("tollbar hinge is rusted", "hinge was replaced in May", "resolves", "the hinge was replaced")], a_falls: "no", b_falls: "no" };
         } else if (/quoin/.test(both)) {
           // A part at the first judgement; at the second thirteen items, twelve whose quotes fail and one past the twelve read.
           const n = called("quoin");
@@ -21074,7 +21081,7 @@ if (want("16")) {
       const banner = ddry.out.split("\n").filter((l) => /^\s*(job|decide|tier):/.test(l));
       assert(ddry.code === 0 && banner.some((l) => /^\s*job:\s+/.test(l) && l.trim().endsWith(DKEY)) && banner.some((l) => /^\s*decide: h2o-stub through the typed-decision tier at http:\/\/127\.0\.0\.1:\d+ gives each verdict/.test(l))
           && banner.some((l) => /^\s*decide: .*an evolves is stored as related, folded into it before the choice, the work threads giving evolves \(OB1_CONSOLIDATE_DECIDER/.test(l))
-          && banner.some((l) => /^\s*decide: .*on an outdates at >= 0\.5, stub-writer names the settled parts, .*recorded for review when both its quotes are found, read without markdown, and read back in its thoughts' own characters, and a whole-thought proposal only where it says a thought falls whole and such a part in it shows so; .*caps the pair at related with no part asked for/.test(l))
+          && banner.some((l) => /^\s*decide: .*on an outdates at >= 0\.5, stub-writer names the settled parts, .*recorded for review when both its quotes are found, read without markdown, and read back in its thoughts' own characters, and its statement stands once in its thought, and a whole-thought proposal only where it says a thought falls whole and such a part in it shows so; .*caps the pair at related with no part asked for/.test(l))
           && banner.some((l) => /^\s*tier:\s+/.test(l)) && /add 12 thoughts to the pool/.test(ddry.out) && tierCalls === 0 && writerCalls === 0 && linkCalls === 0
           && /judge 12 thought\(s\) against up to \d+ older neighbour\(s\) each with h2o-stub through the tier, stub-writer naming the settled parts of each pair it calls outdates at >= 0\.5, and \d+ worker\(s\)/.test(ddry.out),
         `a dry run names decide mode's key, its decider and the tier's egress, says what the writer is asked since version 6, and asks neither model (exit ${ddry.code}: ${banner.join(" | ").trim().slice(0, 300)})`);
@@ -21096,7 +21103,7 @@ if (want("16")) {
       type PartNoteRow = { holder?: string; word?: string; stale?: string; stale_found?: boolean; shown_by?: string; shown_found?: boolean; own?: { statement?: boolean; shown_by?: boolean } };
       type DecideRecipe = { model?: string; decider?: string; decide_version?: number; prompt_hash?: string; judged?: { verdict?: string; confidence_source?: string; evidence_found?: boolean; decide?: { top?: string; decider?: { name?: string }; writer?: { model?: string; current?: string; stale_found?: boolean; falls?: string; parts?: PartNoteRow[]; part?: PartNoteRow; named?: number; index?: number; dropped?: number }; link?: { model?: string; asked?: string; link?: string; capped?: boolean } } } };
       const rec = dprops[0]?.recipe as DecideRecipe | null | undefined;
-      assert(rec?.model === WRITER && rec.decider === DECIDER && rec.decide_version === DECIDE_VERSION && DECIDE_VERSION === 7 && rec.prompt_hash === promptHash(DECIDE_PROMPT)
+      assert(rec?.model === WRITER && rec.decider === DECIDER && rec.decide_version === DECIDE_VERSION && DECIDE_VERSION === 8 && rec.prompt_hash === promptHash(DECIDE_PROMPT)
           && rec.judged?.verdict === "outdates" && rec.judged.confidence_source === "token" && rec.judged.evidence_found === true
           && rec.judged.decide?.top === "outdates" && rec.judged.decide.decider?.name === DECIDER && rec.judged.decide.writer?.model === WRITER && rec.judged.decide.writer.current === "newer" && rec.judged.decide.writer.stale_found === true
           && rec.judged.decide.writer.falls === "older" && rec.judged.decide.writer.parts?.length === 1 && rec.judged.decide.writer.parts[0].stale === "runs 30 days" && rec.judged.decide.writer.parts[0].shown_found === true
@@ -21115,7 +21122,7 @@ if (want("16")) {
       const [{ n: partsInAll }] = (await sql`SELECT count(*)::int AS n FROM settled_parts`) as { n: number }[];
       assert(tenParts.length === 1 && partsInAll === 1 && tenParts[0].holder === "older" && tenParts[0].statement === "runs 30 days" && tenParts[0].shown_by === "now runs 90 days" && tenParts[0].word === "updates" && tenParts[0].word_group === "done_or_settled"
           && tenParts[0].reason === "the tenancy was extended" && tenParts[0].status === "pending" && tenParts[0].judge_key === DKEY && tenParts[0].ofp === tenParts[0].ofp_now && tenParts[0].nfp === tenParts[0].nfp_now
-          && tenParts[0].recipe?.decide_version === 7 && tenParts[0].recipe.prompt_hash === promptHash(DECIDE_PROMPT) && tenParts[0].recipe.judged?.verdict === "outdates" && tenParts[0].recipe.judged.decide?.writer?.part?.stale === "runs 30 days"
+          && tenParts[0].recipe?.decide_version === 8 && tenParts[0].recipe.prompt_hash === promptHash(DECIDE_PROMPT) && tenParts[0].recipe.judged?.verdict === "outdates" && tenParts[0].recipe.judged.decide?.writer?.part?.stale === "runs 30 days"
           && tenParts[0].recipe.judged.decide.writer.named === 1 && tenParts[0].recipe.judged.decide.writer.index === 0 && tenParts[0].recipe.judged.decide.writer.parts === undefined && tenParts[0].recipe.judged.decide.writer.current === undefined
           && tenParts[0].agent === passAgent && tenParts[0].lineage_agent === passAgent,
         `the whole's part is recorded beside the proposal, pending under decide mode's key at the fingerprints the writer was sent, the pass's agent on it and on its lineage row, and no other pair holds one; its lineage row's recipe holds the writer's answer cut to that part (${JSON.stringify(tenParts.map(({ recipe: _, ...r }) => r))}; ${partsInAll} part(s) in all; ${JSON.stringify(tenParts[0]?.recipe?.judged?.decide?.writer ?? null).slice(0, 300)})`);
@@ -21160,7 +21167,7 @@ if (want("16")) {
         .find((l) => l.newer === tenNew && l.older === tenOld);
       assert(tierCalls === 6 && writerCalls === 2 && linkCalls === 3 && writerModels.size === 1 && writerModels.has(WRITER) && writerPartsAsked === 2
           && /1 under confidence 0\.55 not recorded/.test(drun.out) && /^\s*12\/12 .* 6 pairs judged, 1 proposed, 1 settled part\(s\) recorded/m.test(drun.out)
-          && /decide: the writer asked 2 time\(s\), a pair judged again counted again — 1 with a settled part, 1 with no part named, 0 with parts named and none that stands, 0 unparsed; it said a thought falls whole on 1, 1 of them proposed, shown by a part in it, and 0 held back by a part that stands the other way; 1 outdates under the floor 0\.55, the writer not asked/.test(drun.out)
+          && /decide: the writer asked 2 time\(s\), a pair judged again counted again — 1 with a settled part, 1 with no part named, 0 with parts named and none that stands, 0 unparsed; it said a thought falls whole on 1, 1 of them proposed, shown by a part in it, and 0 held back by a part shown the other way; 1 outdates under the floor 0\.55, the writer not asked/.test(drun.out)
           && /decide: 1 settled part\(s\) read — 1 recorded for review, 0 already held, 0 with a quote that did not check out$/m.test(drun.out)
           && /decide: the writer's link step asked on 3 pair\(s\) — 1 capped at related with no proposal \(0 of them unparsed\), 2 direct or unlinked/.test(drun.out)
           && tenLine?.falls === "older" && tenLine.dropped === 0 && tenLine.parts?.length === 1 && tenLine.parts[0].result === "recorded" && tenLine.parts[0].id === tenParts[0]?.id && tenLine.parts[0].status === "pending" && tenLine.parts[0].stale === "runs 30 days",
@@ -21208,10 +21215,11 @@ if (want("16")) {
         const before16d = new Set(((await sql`SELECT id::text AS id FROM thoughts WHERE content LIKE '[16d]%'`) as { id: string }[]).map((r) => r.id));
         // SMD-4446 PR 2a, decide version 6: what becomes of a pair's parts, each case on a pair of its own. One run.
         //   audit:  parts and no whole. Two are recorded: one in its thought's own characters though the writer typed
-        //           it plain, and one the NEWER thought holds. A third passes the quote check and is not recorded: the
-        //           thought splits its first word with bold marks, so no run of it reads back as the quote, and a row
-        //           holds its thought's own characters or there is no row (review pass 2). A statement named twice, a
-        //           quote that fails and an item that is no part are counted and written nowhere but the dump.
+        //           it plain, and one the NEWER thought holds. A third passes the quote check and is not recorded: two
+        //           long link targets make its run longer than the store keeps, so no run of the thought reads back as
+        //           the quote, and a row holds its thought's own characters or there is no row (review pass 2). A
+        //           statement named twice, a quote that fails, a statement whose words stand twice in its thought
+        //           (version 8, SMD-5667) and an item that is no part are counted and written nowhere but the dump.
         //   rota:   the OLDER thought edited while the pair is judged, once: the first part's write answers that a text
         //           moved, neither part is written, the thought is put back, and both are recorded of the texts as
         //           they stand.
@@ -21240,7 +21248,7 @@ if (want("16")) {
         // inside it make its run longer than the 2,000 the store keeps (SMD-4529: the sentence was `**Ex**port …`, bold
         // splitting its first word, which the search lost and the one fold reads back).
         const LONG_TARGET = (c: string) => `https://e.test/${c.repeat(970)}`;
-        const auditOld = await seed(`[16d] The **audit export** is “broken” on Safari — see the board. Export [logs](${LONG_TARGET("a")}) are kept [for](${LONG_TARGET("b")}) a week.`, 61, 3, ["audit"]);
+        const auditOld = await seed(`[16d] The **audit export** is “broken” on Safari — see the board. Export [logs](${LONG_TARGET("a")}) are kept [for](${LONG_TARGET("b")}) a week. Raised by the ops desk; owned by the ops desk.`, 61, 3, ["audit"]);
         const auditNew = await seed("[16d] The audit export was fixed for Safari in release 9. Logs are now kept for a month.", 61, 0, ["audit"]);
         parts6.rotaOld = await seed("[16d] The rota starts in March and runs for six weeks.", 62, 3, ["rota"]);
         const rotaNew = await seed("[16d] The rota moved to April and now runs for eight weeks.", 62, 0, ["rota"]);
@@ -21292,7 +21300,7 @@ if (want("16")) {
         /** The dump of the later runs, which append to it: the audit pair judged again and held, the marina pair refused. */
         const pdump2 = join(tmpdir(), `ob1-test-live-parts-later-${process.pid}.jsonl`);
         type PartLine = { newer: string; older: string; verdict: string; proposal: string | null; recorded: string | null; relation: string | null; falls?: string | null; dropped?: number; over?: number; unread?: string[];
-          parts?: (PartNoteRow & { result?: string | null; id?: string; status?: string; repeated?: boolean })[] };
+          parts?: (PartNoteRow & { result?: string | null; id?: string; status?: string; repeated?: boolean; more_runs?: boolean })[] };
         const claim6 = async (t: string) => ((await sql`SELECT status, last_error FROM thought_work_claims WHERE work_type = ${DKEY} AND thought_id = ${t}::uuid`) as { status: string; last_error: string | null }[])[0];
         const proposalsOf = async (newer: string) => (await sql`
           SELECT status, verdict, newer_fingerprint AS nfp, (SELECT content_fingerprint_of(content) FROM thoughts WHERE id = newer_id) AS nfp_now
@@ -21316,8 +21324,8 @@ if (want("16")) {
           assert(auditParts.length === 2 && auditOwn?.holder === "older" && auditOwn.shown_by === "was fixed for Safari in release 9" && auditOwn.word === "resolves" && auditOwn.status === "pending" && auditOwn.judge_key === DKEY
               && (await proposalsOf(auditNew)).length === 0 && (await relationsOf(auditNew)) === 0 && (await claim6(auditNew))?.status === "succeeded" && auditParts.every((r) => r.agent === passAgent && r.lineage_agent === passAgent)
               && auditOwn.recipe?.judged?.verdict === "related" && auditOwn.recipe.judged.decide?.writer?.falls === "none" && auditOwn.recipe.judged.decide.writer.part?.stale === 'the audit export is "broken" on Safari - see the board'
-              && auditOwn.recipe.judged.decide.writer.part.own?.statement === true && auditOwn.recipe.judged.decide.writer.named === 5 && auditOwn.recipe.judged.decide.writer.index === 0 && auditOwn.recipe.judged.decide.writer.dropped === 1,
-            `parts and no whole: rows and no proposal, a statement in its thought's own characters though the writer typed it plain, its recipe keeping the typing and its place among the five read (${plain(auditParts)}; ${JSON.stringify(auditOwn?.recipe?.judged?.decide?.writer ?? null).slice(0, 300)})`);
+              && auditOwn.recipe.judged.decide.writer.part.own?.statement === true && auditOwn.recipe.judged.decide.writer.named === 6 && auditOwn.recipe.judged.decide.writer.index === 0 && auditOwn.recipe.judged.decide.writer.dropped === 1,
+            `parts and no whole: rows and no proposal, a statement in its thought's own characters though the writer typed it plain, its recipe keeping the typing and its place among the six read (${plain(auditParts)}; ${JSON.stringify(auditOwn?.recipe?.judged?.decide?.writer ?? null).slice(0, 300)})`);
           assert(auditNewer?.holder === "newer" && auditNewer.shown_by === "see the board" && auditNewer.word === "updates" && auditNewer.ofp === auditNewer.ofp_now && auditNewer.nfp === auditNewer.nfp_now
               && auditNewer.recipe?.judged?.decide?.writer?.part?.holder === "newer" && auditNewer.recipe.judged.decide.writer.index === 3,
             `…a part the newer thought holds is a row whose holder is the newer: its statement the newer thought's words, its showing words the older's (${JSON.stringify(auditNewer ? { holder: auditNewer.holder, statement: auditNewer.statement, shown_by: auditNewer.shown_by } : null)})`);
@@ -21325,10 +21333,12 @@ if (want("16")) {
           assert(auditUnread?.stale === "Export logs are kept for a week" && auditUnread.stale_found === true && auditUnread.shown_found === true && auditUnread.own?.statement === false && auditUnread.own.shown_by === true
               && (auditUnread.result ?? null) === null && !auditParts.some((r) => /export logs/i.test(r.statement)),
             `…and a statement that passes the quote check and that no run of the thought reads back as (its run longer than the store keeps) is not recorded, in the thought's characters or any other form: the dump's part says its span was not read back (${JSON.stringify(auditUnread ?? null)})`);
-          assert(linesOf(auditNew).length === 1 && auditLine?.verdict === "related" && auditLine.proposal === null && auditLine.falls === "none" && auditLine.dropped === 1 && auditLine.over === 0 && auditLine.parts?.length === 5
-              && results(auditLine) === "recorded,none,none,recorded,none" && auditLine.parts[0].id === auditOwn?.id && auditLine.parts[1].repeated === true && auditLine.parts[2].stale_found === false
+          assert(linesOf(auditNew).length === 1 && auditLine?.verdict === "related" && auditLine.proposal === null && auditLine.falls === "none" && auditLine.dropped === 1 && auditLine.over === 0 && auditLine.parts?.length === 6
+              && results(auditLine) === "recorded,none,none,recorded,none,none" && auditLine.parts[0].id === auditOwn?.id && auditLine.parts[1].repeated === true && auditLine.parts[2].stale_found === false
+              && auditLine.parts[5].stale === "the ops desk" && auditLine.parts[5].stale_found === true && auditLine.parts[5].shown_found === true && auditLine.parts[5].own?.statement === true && auditLine.parts[5].more_runs === true
+              && auditLine.parts.filter((p) => p.more_runs).length === 1 && !auditParts.some((r) => /ops desk/i.test(r.statement))
               && auditLine.unread?.length === 1 && auditLine.unread[0] === '{"in":"A","stale":"x"}',
-            `the dump carries every part the writer named, kept or not: those recorded with their rows, the one named twice and the one whose quote failed with no write, and the item that was no part as it came (${JSON.stringify(auditLine ?? null).slice(0, 500)})`);
+            `the dump carries every part the writer named, kept or not: those recorded with their rows, the one named twice, the one whose quote failed and the one whose statement stands twice in its thought with no write, and the item that was no part as it came (${JSON.stringify(auditLine ?? null).slice(0, 500)})`);
 
           // The rota pair: the OLDER thought moved during the first call.
           const rotaParts = await partsOf(parts6.rotaOld, rotaNew);
@@ -21400,19 +21410,19 @@ if (want("16")) {
             `parts whose quotes fail, an answer that is no JSON and a whole no part shows each record nothing and fail nothing; the dump keeps the item past the twelve and the answer that was not read, and says which thought was said to fall (claims, parts and proposals ${quiet.join(" ")}; ferry ${ferryLine?.parts?.length} part(s), ${ferryLine?.over} over; gazebo ${JSON.stringify(gazeboLine ?? null).slice(0, 260)})`);
 
           // Twenty-one writer calls: audit 1, rota 2, badge 3, locker 1 and its second pair 1, vault 2, kiosk 1, lagoon
-          // 1, canal 3 and its second pair 1, jetty 2, ferry 1, gazebo 1, harbor 1. Of the 40 parts read: 8 recorded
+          // 1, canal 3 and its second pair 1, jetty 2, ferry 1, gazebo 1, harbor 1. Of the 41 parts read: 8 recorded
           // (audit 2, rota 2, vault 1, jetty 1, the locker and canal thoughts' second pairs 1 each), 13 whose quote
-          // failed (audit 1, ferry 12), 1 not read back
-          // (audit), 1 named twice (audit), 4 with a thought gone (locker 2, kiosk 1, lagoon 1) and 13 of a text that
-          // moved (rota 2, badge 6, vault 1, canal 3, jetty 1). One item was no part (audit), and one came after the
-          // twelve (ferry). Seven put-backs: rota 1, badge 2, vault 1, canal 2, jetty 1. Two claims failed, at the bound
+          // failed (audit 1, ferry 12), 1 not read back (audit), 1 named twice (audit), 1 whose statement stands twice
+          // in its thought (audit), 4 with a thought gone (locker 2, kiosk 1, lagoon 1) and 13 of a text that moved
+          // (rota 2, badge 6, vault 1, canal 3, jetty 1). One item was no part (audit), and one came after the twelve
+          // (ferry). Seven put-backs: rota 1, badge 2, vault 1, canal 2, jetty 1. Two claims failed, at the bound
           // (badge, canal). The thought deleted while it was judged (lagoon) is no failure. How many thoughts the run
           // counts deleted is not held: the stub deletes two older thoughts too, and the second worker may hold one.
           // No worker ends holding a thought: each in hand ended judged, failed, put back or deleted. (A thought wrongly
           // ended as deleted keeps its claim until its worker's end, and whether the other worker then judges it is
           // timing's: the line a worker prints when it returns such a row is what tells, whichever way that goes.)
-          assert(prun.code === 1 && /decide: the writer asked 21 time\(s\), a pair judged again counted again — 18 with a settled part, 1 with no part named, 1 with parts named and none that stands, 1 unparsed; it said a thought falls whole on 4, 3 of them proposed, shown by a part in it, and 0 held back by a part that stands the other way; 0 outdates under the floor 0\.5, the writer not asked$/m.test(prun.out)
-              && /decide: 40 settled part\(s\) read — 8 recorded for review, 0 already held, 13 with a quote that did not check out, 1 whose words were not read back in the thought's own characters, 1 named twice in one answer, 4 with a thought gone, 13 of a text that moved while the pair was judged; 1 item\(s\) of an answer were no part, 1 item\(s\) came after the 12 an answer is read to$/m.test(prun.out)
+          assert(prun.code === 1 && /decide: the writer asked 21 time\(s\), a pair judged again counted again — 18 with a settled part, 1 with no part named, 1 with parts named and none that stands, 1 unparsed; it said a thought falls whole on 4, 3 of them proposed, shown by a part in it, and 0 held back by a part shown the other way; 0 outdates under the floor 0\.5, the writer not asked$/m.test(prun.out)
+              && /decide: 41 settled part\(s\) read — 8 recorded for review, 0 already held, 13 with a quote that did not check out, 1 whose words were not read back in the thought's own characters, 1 named twice in one answer, 1 whose statement stands more than once in its thought, 4 with a thought gone, 13 of a text that moved while the pair was judged; 1 item\(s\) of an answer were no part, 1 item\(s\) came after the 12 an answer is read to$/m.test(prun.out)
               && / thought\(s\) judged, 2 failed, \d+ deleted mid-pass, 7 put back by the pass for a text that moved while the thought was in hand \(each named above; a thought put back twice is two\), in /.test(prun.out) && / 1 proposal\(s\) recorded /.test(prun.out)
               && !/unfinished row\(s\) to the pool/.test(prun.out),
             `the run's summary counts each judgement's answer and each part's end, its numbers adding up to the parts read, counts the put-backs as its own, and exits 1 for the two claims it left failed, the thought deleted under it not among them; and no worker ends holding a thought (exit ${prun.code}: ${said(prun.out)}; ${prun.out.split("\n").find((l) => /thought\(s\) judged/.test(l))?.trim().slice(0, 300)})`);
@@ -21519,7 +21529,7 @@ if (want("16")) {
           const causeNotes = causeParts.map((r) => (r.recipe as { judged?: { decide?: { writer?: { falls?: string; against?: boolean; current?: string } } } } | null)?.judged?.decide?.writer);
           assert(parts6.calls.causeway === 1 && causeClaim?.status === "succeeded" && causeProposals === 0 && causeParts.map((r) => `${r.holder}:${r.statement}`).sort().join("|") === "newer:toll was one pound before|older:causeway is closed"
               && causeNotes.every((w) => w?.falls === "newer" && w.against === true && w.current === undefined)
-              && /it said a thought falls whole on 1, 0 of them proposed, shown by a part in it, and 1 held back by a part that stands the other way;/.test(heldBack.out) && / 0 proposal\(s\) recorded /.test(heldBack.out),
+              && /it said a thought falls whole on 1, 0 of them proposed, shown by a part in it, and 1 held back by a part shown the other way;/.test(heldBack.out) && / 0 proposal\(s\) recorded /.test(heldBack.out),
             `a whole the writer says of a thought, with a standing part of the other thought against it, is held back: no proposal, both parts recorded and marked so, and the summary counts it (writer calls ${parts6.calls.causeway}; claim ${JSON.stringify(causeClaim ?? null)}; ${causeProposals} proposal(s); ${plain(causeParts)}; ${said(heldBack.out).slice(0, 420)})`);
 
           // Judged again after an edit of the newer text: each statement's row, pending at the earlier fingerprints, is no
@@ -22683,9 +22693,10 @@ if (want("16")) {
             `…and where the read before a pair finds it moved, the same: the pair is not asked, and the bound's reason comes first; the part that waits on each thought's third pair, which neither attempt came to, is counted as left (${partsMovedLine(boundRun.out).slice(0, 70)}; claim ${JSON.stringify(clerestoryClaim ?? null)}; put back ${boundRun.out.split(CLERESTORY_BACK).length - 1} time(s); the tier asked about the first pair ${parts6.calls["ambulatory tier"]} time(s))`);
           await sql`DELETE FROM thoughts WHERE id IN (${triforiumOld}::uuid, ${transeptOld}::uuid, ${parts6.transeptNew}::uuid, ${ambulatoryOld}::uuid, ${clerestoryOld}::uuid, ${parts6.clerestoryNew}::uuid, ${crossingOld}::uuid, ${lanternOld}::uuid)`;
 
-          // Review pass 3: an answer read in part. Three pairs, a part on each; each newer text moves, and the pair is
-          // judged again. Review pass 4 made the rule a test of each waiting part: is its statement named again in an
-          // item of the answer that makes no row?
+          // Review pass 3: an answer read in part. Four pairs, the fourth (tollbar) since decide version 8, a part on
+          // each; one text of each moves, the newer or for tollbar the older, and the pair is judged again. Review pass
+          // 4 made the rule a test of each waiting part: is its statement named again in an item of the answer that
+          // makes no row?
           //   ostler:  the answer's one item quotes the part's statement, in other capitals and spacing and with a
           //            closing full stop, and is no part, its word outside the eight. Read back in the thought's
           //            own characters, it is the part's statement (review pass 5: as typed, the stop made it
@@ -22696,6 +22707,10 @@ if (want("16")) {
           //            read whole and makes no row. The part is kept and the claim fails, the same way. (Pass 3
           //            removed it, as a statement "not recorded again": one event, the statement named again in an
           //            item that makes no row, ended kept or removed by the kind of the slip.)
+          //   tollbar: the OLDER text moves, and says the part's statement twice. The answer names the part again,
+          //            whole and well formed. Decide version 8 records no part whose statement stands more than once
+          //            in its thought (SMD-5667), so the item makes no row, and the part is kept and the claim fails,
+          //            the same way (the maintainer, 2026-12-28: kept, not removed).
           //   quoin:   thirteen items, the thirteenth past the twelve an answer is read to, none of them the part's
           //            statement. No item names it, so the part is removed and the claim succeeds. (Pass 3 kept
           //            every waiting part of a pair whose answer held an item that was no part or past the twelve,
@@ -22706,30 +22721,41 @@ if (want("16")) {
           const pinfoldNew = await seed("[16d] The pinfold wall was rebuilt in May.", 138, 0, ["pinfold"]);
           const quoinOld = await seed("[16d] The quoin stone is loose.", 139, 3, ["quoin"]);
           const quoinNew = await seed("[16d] The quoin stone was reset in May.", 139, 0, ["quoin"]);
+          const tollbarOld = await seed("[16d] The tollbar hinge is rusted.", 140, 3, ["tollbar"]);
+          const tollbarNew = await seed("[16d] The tollbar hinge was replaced in May.", 140, 0, ["tollbar"]);
           await decide(denv);
           const [ostlerFirst, pinfoldFirst, quoinFirst] = [await partsOf(ostlerOld, ostlerNew), await partsOf(pinfoldOld, pinfoldNew), await partsOf(quoinOld, quoinNew)];
+          const tollbarFirst = await partsOf(tollbarOld, tollbarNew);
+          await moveText(tollbarOld, "[16d] The tollbar hinge is rusted. Reported twice: the tollbar hinge is rusted.");
           await moveText(ostlerNew, "[16d] The ostler bell was recast in May, by the founder.");
           await moveText(pinfoldNew, "[16d] The pinfold wall was rebuilt in May, in stone.");
           await moveText(quoinNew, "[16d] The quoin stone was reset in May, with lime.");
           const inPartRun = await decide(denv);
           const [ostlerKept, pinfoldKept, quoinAfter, ostlerClaim, pinfoldClaim, quoinClaim] = [await partsOf(ostlerOld, ostlerNew), await partsOf(pinfoldOld, pinfoldNew), await partsOf(quoinOld, quoinNew), await claim6(ostlerNew), await claim6(pinfoldNew), await claim6(quoinNew)];
           const inPartCalls = `ostler ${parts6.calls.ostler}, pinfold ${parts6.calls.pinfold}, quoin ${parts6.calls.quoin}`;
+          const [tollbarKept, tollbarClaim, tollbarCalls] = [await partsOf(tollbarOld, tollbarNew), await claim6(tollbarNew), parts6.calls.tollbar];
           await sql`SELECT requeue_thought_work(${DKEY}, ${ostlerNew}::uuid)`;
           const ostlerAgainRun = await decide(denv);
           const [ostlerAfter, ostlerClaimAfter] = [await partsOf(ostlerOld, ostlerNew), await claim6(ostlerNew)];
-          const namedAside = (o: string) => `a settled part of a moved text was not removed — the answer for its pair with ${o} names its statement again in an item that is not recorded (a quote that fails the check or is not read back, an item that is no part, or one after the 12 read), and the part is kept`;
-          assert(ostlerFirst.length === 1 && pinfoldFirst.length === 1 && poolLine(inPartRun.out) === "pool: 0 thought(s) added (3 more re-pooled for settled parts whose text has moved)"
+          const namedAside = (o: string) => `a settled part of a moved text was not removed — the answer for its pair with ${o} names its statement again in an item that is not recorded (a quote that fails the check or is not read back, a statement that stands more than once in its thought, an item that is no part, or one after the 12 read), and the part is kept`;
+          assert(ostlerFirst.length === 1 && pinfoldFirst.length === 1 && poolLine(inPartRun.out) === "pool: 0 thought(s) added (4 more re-pooled for settled parts whose text has moved)"
               && inPartCalls === "ostler 2, pinfold 2, quoin 2" && waitsAsItWas(ostlerKept, ostlerFirst) && ostlerClaim?.status === "failed" && ostlerClaim.last_error === namedAside(ostlerOld)
               && waitsAsItWas(pinfoldKept, pinfoldFirst) && pinfoldClaim?.status === "failed" && pinfoldClaim.last_error === namedAside(pinfoldOld)
               && parts6.calls.ostler === 3 && ostlerAfter.length === 0 && ostlerClaimAfter?.status === "succeeded"
               && partsMovedLine(ostlerAgainRun.out) === "parts whose text moved: 1 removed by the pass (1 judged again and not recorded again)",
             `a part whose statement the answer names again in an item that makes no row is kept, and the claim fails saying so: an item that is no part by its word, and one read whole whose showing words are not the other thought's; asked again and answered with no part, the pair names none and the part is removed (writer calls ${inPartCalls}, then ostler ${parts6.calls.ostler}; ostler ${ostlerKept.map((r) => r.status).join() || "gone"}, claim ${JSON.stringify(ostlerClaim ?? null)}; pinfold ${pinfoldKept.map((r) => r.status).join() || "gone"}, claim ${JSON.stringify(pinfoldClaim ?? null)}; asked again: ${ostlerAfter.length} part(s), claim ${ostlerClaimAfter?.status}, ${partsMovedLine(ostlerAgainRun.out)})`);
+          // Decide version 8 (SMD-5667; the maintainer's decision of 2026-12-28): the statement named again, whole,
+          // in a thought that now says it twice. No row is made for it, the part that waited is kept as it was, and
+          // the claim fails in the same words, which list the second run among their causes.
+          assert(tollbarFirst.length === 1 && tollbarFirst[0].statement === "tollbar hinge is rusted" && tollbarCalls === 2 && waitsAsItWas(tollbarKept, tollbarFirst)
+              && tollbarClaim?.status === "failed" && tollbarClaim.last_error === namedAside(tollbarOld) && /a statement that stands more than once in its thought/.test(tollbarClaim.last_error ?? ""),
+            `…and so is a part whose statement the answer names again where its thought now says it twice: no row for the item, the part kept, the claim failed saying so (tollbar ${tollbarKept.map((r) => `${r.status}: ${r.statement}`).join() || "gone"}, ${tollbarCalls} call(s), claim ${JSON.stringify(tollbarClaim ?? null)})`);
           assert(quoinFirst.length === 1 && quoinAfter.length === 0 && quoinClaim?.status === "succeeded"
-              && /^ {2}1 thought\(s\) judged, 2 failed, 0 deleted mid-pass/m.test(inPartRun.out)
-              && /decide: 13 settled part\(s\) read — 0 recorded for review, 0 already held, 13 with a quote that did not check out; 1 item\(s\) of an answer were no part, 1 item\(s\) came after the 12 an answer is read to$/m.test(inPartRun.out)
-              && partsMovedLine(inPartRun.out) === "parts whose text moved: 1 removed by the pass (1 judged again and not recorded again); 2 kept, their statement named again in an item of the answer that is not recorded (each said on its thought's claim, which failed)",
-            `…and a part that no item of the answer names, read or not, is removed: thirteen items that quote other statements, one of them past the twelve read, hold it back no longer, and the summary counts the two kept and the one removed (quoin ${quoinAfter.length} part(s), claim ${quoinClaim?.status}; ${judgedLine(inPartRun.out)}; ${said(inPartRun.out).split(" | ").find((l) => /settled part\(s\) read/.test(l)) ?? "no parts line"}; ${partsMovedLine(inPartRun.out)})`);
-          await sql`DELETE FROM thoughts WHERE id IN (${ostlerOld}::uuid, ${ostlerNew}::uuid, ${pinfoldOld}::uuid, ${pinfoldNew}::uuid, ${quoinOld}::uuid, ${quoinNew}::uuid)`;
+              && /^ {2}1 thought\(s\) judged, 3 failed, 0 deleted mid-pass/m.test(inPartRun.out)
+              && /decide: 14 settled part\(s\) read — 0 recorded for review, 0 already held, 13 with a quote that did not check out, 1 whose statement stands more than once in its thought; 1 item\(s\) of an answer were no part, 1 item\(s\) came after the 12 an answer is read to$/m.test(inPartRun.out)
+              && partsMovedLine(inPartRun.out) === "parts whose text moved: 1 removed by the pass (1 judged again and not recorded again); 3 kept, their statement named again in an item of the answer that is not recorded (each said on its thought's claim, which failed)",
+            `…and a part that no item of the answer names, read or not, is removed: thirteen items that quote other statements, one of them past the twelve read, hold it back no longer, and the summary counts the three kept and the one removed (quoin ${quoinAfter.length} part(s), claim ${quoinClaim?.status}; ${judgedLine(inPartRun.out)}; ${said(inPartRun.out).split(" | ").find((l) => /settled part\(s\) read/.test(l)) ?? "no parts line"}; ${partsMovedLine(inPartRun.out)})`);
+          await sql`DELETE FROM thoughts WHERE id IN (${ostlerOld}::uuid, ${ostlerNew}::uuid, ${pinfoldOld}::uuid, ${pinfoldNew}::uuid, ${quoinOld}::uuid, ${quoinNew}::uuid, ${tollbarOld}::uuid, ${tollbarNew}::uuid)`;
 
           // Review pass 5 (the fifth review): the test of each part, by the statement as its thought writes it.
           //   frater:  first, in a run of its own: two parts, both named again at the second judgement. The thought's
@@ -22952,7 +22978,7 @@ if (want("16")) {
           const [lavaboAfter, lavaboClaim] = [await partsOf(lavaboOld, lavaboNew), await claim6(lavaboNew)];
           const [chancelKept, chancelClaim] = [await partsOf(chancelOld, chancelNew), await claim6(chancelNew)];
           const NOT_REMOVED = "a settled part of a moved text was not removed — the answer for its pair with";
-          const NAMED_AGAIN = "names its statement again in an item that is not recorded (a quote that fails the check or is not read back, an item that is no part, or one after the 12 read), and the part is kept";
+          const NAMED_AGAIN = "names its statement again in an item that is not recorded (a quote that fails the check or is not read back, a statement that stands more than once in its thought, an item that is no part, or one after the 12 read), and the part is kept";
           assert(reredosFirst.length === 2 && byStatement(reredosFirst, "reredos frame is unpainted")?.holder === "newer" && reredosKept.length === 1 && reredosKept[0].status === "pending"
               && reredosKept[0].id === byStatement(reredosFirst, "reredos gilding needs 10**6")?.id && reredosClaim?.status === "failed" && parts6.calls.reredos === 2
               && reredosClaim.last_error === `${NOT_REMOVED} ${reredosOld} quotes a statement of the part's thought that was not read back in the thought's own characters, in an item that is not recorded: the pass cannot say which statement it names, and the part is kept`,
@@ -23200,7 +23226,7 @@ if (want("16")) {
           const staysStale = (now: Awaited<ReturnType<typeof partsOf>>, was: Awaited<ReturnType<typeof partsOf>>) => sameRow(now, was, "stale");
           assert(undercroftFirst.length === 1 && undercroftRebuilt.stale_proposals === 1 && undercroftRebuilt.stale_parts === 1 && relationBefore === 1
               && staysStale(undercroftKept, undercroftFirst) && undercroftProp?.status === "stale" && (await standingRelations(undercroftNew)) === 1 && undercroftClaim?.status === "failed"
-              && undercroftClaim.last_error === `a settled part of a moved text was not removed — the answer for its pair with ${undercroftOld} names its statement again in an item that is not recorded (a quote that fails the check or is not read back, an item that is no part, or one after the 12 read), and the part is kept`,
+              && undercroftClaim.last_error === `a settled part of a moved text was not removed — the answer for its pair with ${undercroftOld} names its statement again in an item that is not recorded (a quote that fails the check or is not read back, a statement that stands more than once in its thought, an item that is no part, or one after the 12 read), and the part is kept`,
             `a part kept because the answer names its statement again in an item that makes no row, here one that gives no side, has nothing more of its pair's judgement recorded: the pair's stale proposal stays stale for the retry, and a relation standing on the pair is not closed on that answer (part ${undercroftKept.map((r) => r.status).join() || "gone"}; proposal ${undercroftProp?.status}; ${await standingRelations(undercroftNew)} relation(s) standing; claim ${JSON.stringify(undercroftClaim ?? null)})`);
           assert(salternFirst.length === 1 && salternRebuilt.stale_proposals === 1 && staysStale(salternKept, salternFirst) && salternProp?.status === "stale" && salternClaim?.status === "failed"
               && salternClaim.last_error === `a settled part of a moved text was not removed — the answer for its pair with ${salternOld} could not be read, and the part is kept` && parts6.calls.saltern === 1,
@@ -23213,7 +23239,7 @@ if (want("16")) {
           const notWhole4 = (o: string, n: number) => `a settled part of a moved text was not removed — the answer for its pair with ${o} was not read whole (${n} more item(s) of it quote a statement than the pass keeps), and the part is kept`;
           assert(malthouseFirst.length === 1 && malthouseAfter.length === 0 && malthouseClaim?.status === "succeeded"
               && penstockFirst.length === 1 && waitsAsItWas(penstockKept, penstockFirst) && penstockClaim?.status === "failed"
-              && penstockClaim.last_error === `a settled part of a moved text was not removed — the answer for its pair with ${penstockOld} names its statement again in an item that is not recorded (a quote that fails the check or is not read back, an item that is no part, or one after the 12 read), and the part is kept`
+              && penstockClaim.last_error === `a settled part of a moved text was not removed — the answer for its pair with ${penstockOld} names its statement again in an item that is not recorded (a quote that fails the check or is not read back, a statement that stands more than once in its thought, an item that is no part, or one after the 12 read), and the part is kept`
               && weighbridgeFirst.length === 1 && waitsAsItWas(weighbridgeKept, weighbridgeFirst) && weighbridgeClaim?.status === "failed" && weighbridgeClaim.last_error === notWhole4(weighbridgeOld, 1),
             `each waiting part by what the answer says of its statement: an item that is no part and quotes another statement holds it back no longer, and it is removed; an item past the twelve read that quotes its statement keeps it; and where the answer holds more such items than the pass keeps the statements of, it cannot say what they name, and the part is kept (malthouse ${malthouseAfter.length} part(s), claim ${malthouseClaim?.status}; penstock ${penstockKept.map((r) => r.status).join() || "gone"}, claim ${JSON.stringify(penstockClaim ?? null)}; weighbridge ${weighbridgeKept.map((r) => r.status).join() || "gone"}, claim ${JSON.stringify(weighbridgeClaim ?? null)})`);
           assert(thuribleFirst.length === 1 && pyxFirst.length === 1 && pyxRebuilt.stale_proposals === 1 && pyxRebuilt.stale_parts === 1
@@ -23546,7 +23572,7 @@ if (want("16")) {
                 && marinaClaim.last_error === `1 of 1 pair(s) not judged or with a settled part unrecorded: pair with ${marinaOld}: 2 settled parts were refused — record_settled_part must run under READ COMMITTED; this transaction is REPEATABLE READ`
                 && (await partRowsOf(marinaNew)) === 0 && (await proposalsOf(marinaNew)).length === 0 && (await relationsOf(marinaNew)) === 0
                 && /decide: 2 settled part\(s\) read — 0 recorded for review, 0 already held, 0 with a quote that did not check out, 2 refused by the store$/m.test(refusedRun.out)
-                && /it said a thought falls whole on 1, 1 of them proposed, shown by a part in it, and 0 held back by a part that stands the other way;/.test(refusedRun.out) && / 0 proposal\(s\) recorded /.test(refusedRun.out)
+                && /it said a thought falls whole on 1, 1 of them proposed, shown by a part in it, and 0 held back by a part shown the other way;/.test(refusedRun.out) && / 0 proposal\(s\) recorded /.test(refusedRun.out)
                 && results(marinaLine) === "refused,refused" && marinaLine?.proposal === null && marinaLine.relation === null,
               `parts the store refuses are counted and said once for the pair on the claim, in the store's own words, and nothing else of the judgement is recorded, so the pair is still a candidate once the cause is mended (exit ${refusedRun.code}: claim ${JSON.stringify(marinaClaim ?? null)}; ${said(refusedRun.out)})`);
             // The settle the store refused: its words on the claim, which fails, so no later run pools the thought for

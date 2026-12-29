@@ -394,8 +394,8 @@ guards against the accident (`plugins/README.md`).
 `./with-postgres.sh bun test-schema.ts` prints `N assertions: N passed, 0 failed` and `PASS`. The
 wiki's [Test-counts](https://github.com/MHarris-SgyMd/OB1/wiki/Test-counts)
 page has N as main's last run counted it (SMD-3614).
-Against a real database, `bun migrate.ts` reports one hundred and eighty-six (186) migrations applied, and
-`\d thoughts` shows twelve columns and thirteen indexes — twelve of our own plus
+Against a real database, `bun migrate.ts` reports one hundred and eighty-seven (187) migrations applied, and
+`\d thoughts` shows thirteen columns and thirteen indexes — twelve of our own plus
 the primary key, which `\d` also lists. Twelve with `OB1_TRGM_INDEX=off`. `\d
 thought_chunks` shows five columns since 013 added `context`.
 
@@ -435,7 +435,7 @@ Migrations 024 onward are described in `changes/`, one numbered change each
 045 SMD-1490, 046 SMD-1730, 047 SMD-1492, 048 SMD-1804, 049 SMD-1298, 050 SMD-1726,
 051 SMD-1804, 052 SMD-1296, 053 SMD-1867, 054 SMD-2090, 055 SMD-2115, 056 SMD-1935, 057 SMD-1804,
 058 SMD-2074, 059 SMD-2255, 060 SMD-2116, 061 SMD-1731, 062 SMD-1804, 063 SMD-1732, 064 SMD-1812, 065 SMD-2300, 066 SMD-2292, 067 SMD-2297,
-068 SMD-2256, 069 SMD-2318, 070 SMD-2313, 071 SMD-2267, 072 SMD-1804, 073 SMD-1724, 074 SMD-1724, 075 SMD-1724, 076 SMD-1804, 077 SMD-2271, 078 SMD-2284, 079 SMD-2448, 080 SMD-2539, 081 SMD-1804, 082 SMD-2638, 083 SMD-1804, 084 SMD-1873, 085 SMD-2664, 086 SMD-2744, 087 SMD-2681, 088 SMD-2744, 089 SMD-1804, 090 SMD-2898, 091 SMD-2913, 092 SMD-2708, 093 SMD-2694, 094 SMD-2707, 095 SMD-2540, 096 SMD-1849, 097 SMD-3035, 098 SMD-2540, 099 SMD-3045, 100 SMD-3056, 101 SMD-3060, 102 SMD-3117, 103 SMD-1804, 104 SMD-3046, 105 SMD-2935, 106 SMD-2891, 107 SMD-3036, 108 SMD-3160, 109 SMD-3248, 110 SMD-3249, 111 SMD-3306, 112 SMD-3314, 113 SMD-3306, 114 SMD-2608, 115 SMD-3597, 116 SMD-3663, 117 SMD-3665, 118 SMD-3600, 119 SMD-3778, 120 SMD-3306, 121 SMD-1804, 122 SMD-3667, 123 SMD-3669, 124 SMD-4162, 125 SMD-4149, 126 SMD-2684, 127 SMD-4177, 128 SMD-4194, 129 SMD-4192, 130 SMD-3306, 131 SMD-4193, 132 SMD-4193, 133 SMD-4127, 134 SMD-1715, 135 SMD-3306, 136 SMD-3711, 137 SMD-4264, 138 SMD-4238, 139 SMD-1723, 140 SMD-3606, 141 SMD-4241, 142 SMD-3671, 143 SMD-3606, 144 SMD-1723, 145 SMD-3606, 146 SMD-1804, 147 SMD-1804, 148 SMD-2298, 149 SMD-3887, 150 SMD-2298, 151 SMD-4446, 152 SMD-4540, 153 SMD-3887, 154 SMD-4446, 155 SMD-3887, 156 SMD-4594, 157 SMD-4594, 158 SMD-4596, 159 SMD-4596, 160 SMD-4493, 161 SMD-4716, 162 SMD-3339, 163 SMD-4446, 164 SMD-4446, 165 SMD-4446, 166 SMD-4742, 167 SMD-5193, 168 SMD-1804, 169 SMD-5218, 170 SMD-2993, 171 SMD-4446, 172 SMD-5390, 173 SMD-3896, 174 SMD-5000, 175 SMD-4446, 176 SMD-5001, 177 SMD-3897, 178 SMD-5632, 179 SMD-2011, 180 SMD-5500, 181 SMD-5472, 182 SMD-5645, 183 SMD-2011, 184 SMD-1733, 185 SMD-5605, 186 SMD-5688).
+068 SMD-2256, 069 SMD-2318, 070 SMD-2313, 071 SMD-2267, 072 SMD-1804, 073 SMD-1724, 074 SMD-1724, 075 SMD-1724, 076 SMD-1804, 077 SMD-2271, 078 SMD-2284, 079 SMD-2448, 080 SMD-2539, 081 SMD-1804, 082 SMD-2638, 083 SMD-1804, 084 SMD-1873, 085 SMD-2664, 086 SMD-2744, 087 SMD-2681, 088 SMD-2744, 089 SMD-1804, 090 SMD-2898, 091 SMD-2913, 092 SMD-2708, 093 SMD-2694, 094 SMD-2707, 095 SMD-2540, 096 SMD-1849, 097 SMD-3035, 098 SMD-2540, 099 SMD-3045, 100 SMD-3056, 101 SMD-3060, 102 SMD-3117, 103 SMD-1804, 104 SMD-3046, 105 SMD-2935, 106 SMD-2891, 107 SMD-3036, 108 SMD-3160, 109 SMD-3248, 110 SMD-3249, 111 SMD-3306, 112 SMD-3314, 113 SMD-3306, 114 SMD-2608, 115 SMD-3597, 116 SMD-3663, 117 SMD-3665, 118 SMD-3600, 119 SMD-3778, 120 SMD-3306, 121 SMD-1804, 122 SMD-3667, 123 SMD-3669, 124 SMD-4162, 125 SMD-4149, 126 SMD-2684, 127 SMD-4177, 128 SMD-4194, 129 SMD-4192, 130 SMD-3306, 131 SMD-4193, 132 SMD-4193, 133 SMD-4127, 134 SMD-1715, 135 SMD-3306, 136 SMD-3711, 137 SMD-4264, 138 SMD-4238, 139 SMD-1723, 140 SMD-3606, 141 SMD-4241, 142 SMD-3671, 143 SMD-3606, 144 SMD-1723, 145 SMD-3606, 146 SMD-1804, 147 SMD-1804, 148 SMD-2298, 149 SMD-3887, 150 SMD-2298, 151 SMD-4446, 152 SMD-4540, 153 SMD-3887, 154 SMD-4446, 155 SMD-3887, 156 SMD-4594, 157 SMD-4594, 158 SMD-4596, 159 SMD-4596, 160 SMD-4493, 161 SMD-4716, 162 SMD-3339, 163 SMD-4446, 164 SMD-4446, 165 SMD-4446, 166 SMD-4742, 167 SMD-5193, 168 SMD-1804, 169 SMD-5218, 170 SMD-2993, 171 SMD-4446, 172 SMD-5390, 173 SMD-3896, 174 SMD-5000, 175 SMD-4446, 176 SMD-5001, 177 SMD-3897, 178 SMD-5632, 179 SMD-2011, 180 SMD-5500, 181 SMD-5472, 182 SMD-5645, 183 SMD-2011, 184 SMD-1733, 185 SMD-5605, 186 SMD-5688, 187 SMD-2011).
 
 Migration 044 records `schema_version` in `ob1_config` — the version the brain was
 migrated under (`MAJOR.MINOR.PATCH`, plain from 2.0.0, SMD-3317; the releases before
@@ -3431,7 +3431,7 @@ and reads what the queue holds. It warns once the oldest row is a day old:
 sleep is not running, its pass stopped, or one period has held it that long.
 Sleep wants every group (`migrate.ts --grant <role>`), the pass the worker
 and capture groups among them. The reads label a closed window since 183;
-a valid-now flag and a `valid_at` read are SMD-2011's next PR. A re-apply
+187 lets a write state either end. A re-apply
 moves no window. test-schema [162].
 
 Migration 183 puts the valid window on the reads (SMD-2011's PR 2a).
@@ -3453,9 +3453,32 @@ one `until` came from; where the pass closed it, `until` is never before
 Preflight's validity row warns where `ob1_windows_of` is missing or closed to
 the server's role beside a body that carries the window (every page then
 carries `window: null`), and where the ledger records 183 and neither piece
-stands. 183 is `thought_validity`'s last definer: 149, 154 or 165 applied by
+stands. 187 is `thought_validity`'s last definer since: 149, 154 or 165 applied by
 hand over it puts back a read with no window, and preflight's validity row
 says so. A re-apply is a no-op. test-schema [166].
+
+Migration 187 lets a write state a thought's valid window (SMD-2011's PR 3).
+`capture_thought` and `update_thought` send `valid_from` and `valid_until` in the
+write event 046 validates; until 187 they reached the audit row alone. The stated
+end is kept in a column of its own, `thoughts.stated_until`, because the window
+has two things that can end it: `ob1_window_close` is the rule, the stated end or
+the earliest superseder's start, whichever comes first, and `valid_until` is what
+it gives. A write that states an end sets `valid_until` itself, reading the
+pointers standing and locking none of their rows; the pass, unchanged, reads the
+same rule, so a cleared pointer reopens the window to the stated end. In
+`update_thought` an absent key leaves an end, a JSON null clears it and a value
+states it; a start stated after the window's end moves the end with it
+(`end_moved` in the answer), and an end stated before the start the row states is
+refused, `WINDOW_ORDER`. A fresh capture's row takes the window its event states;
+a re-capture's keeps its own, as it keeps its provenance (035), and the answer
+says so (`window.written`). `ob1_windows_of` and `thought_validity` name no closer
+where the stated end came first, and give no start where none is stated and the
+window ended before the capture. No row is written and no grant moves. 187 is the
+last definer of `upsert_thought`'s two inserting forms, `update_thought`, the
+projector, the audit trigger, the queue's trigger, `ob1_window_close_of`,
+`ob1_windows_of` and `thought_validity`: an earlier file applied by hand over it
+puts back a body that drops a stated window, which preflight's `window pass` row
+names. A re-apply is a no-op. test-schema [169].
 
 Migration 185 holds an agent decider's approval to an operator's record of
 the text (SMD-5605, the maintainer's decisions of 2026-12-22). Since 176 an
@@ -4038,7 +4061,7 @@ rows, as it does for every worker; narrowing it would take row-level policy.
 | | `thought_facets` (042) | `SELECT, UPDATE` — the delete guard reads the citations that name a thought and, detaching, writes them, on every delete |
 | | `subject_repo_settings` (153) | `SELECT` — the operator's subject-key repository (SMD-3887): `record_thought_subjects`, run as the caller, reads it to scope a bare `pr:` or `version:` key it writes, and the thread read resolves a bare key by it (SMD-3887 PR 3b-1). 153 carries it to every role reading or writing `thought_facets` |
 | | `ob1_agents` (046) | `SELECT` — the audit trigger reads the key's kind on every write that carries an actor (SMD-1730) |
-| | `ob1_window_queue` (179) | `INSERT` — the queue trigger runs as the caller on every write that sets, moves or clears a `supersedes` pointer, and on a delete of a row holding one or named by one, and queues the thought whose valid window may move (SMD-2011). A write that moves no window returns before the insert, so without it those writes alone fail. 179 carries it to every role inserting into `thoughts` |
+| | `ob1_window_queue` (179) | `INSERT` — the queue trigger runs as the caller on every write that sets, moves or clears a `supersedes` pointer, on a delete of a row holding one or named by one, and, since 187, on an edit that moves a stated end or a start beside one, and queues the thought whose valid window may move (SMD-2011). A write that moves no window returns before the insert, so without it those writes alone fail. 179 carries it to every role inserting into `thoughts` |
 | | `ob1_embedding_snapshot` (060) | `SELECT, INSERT, UPDATE` — the snapshot trigger upserts the row's vector under its key on every write of a vector, a label or a key (SMD-2116). `ob1_project_thought_event` and `ob1_refresh_thought_vector` keep PUBLIC's EXECUTE, as the SECURITY INVOKER writers that call them require; the audit trigger holds what either may do, and a replay is the owner's |
 | | `derivations` (061) | `SELECT, INSERT, UPDATE, DELETE` — the vector lineage trigger upserts the vector's row (and deletes it when the vector is cleared) on every write; the write functions upsert the windows' and the tags' rows and delete a replaced set's; `record_thought_entities` and `record_supersession_proposal` write theirs as the caller too, so the workers' role reads the same row (SMD-1731) |
 | | `ob1_ticket_head` (068) | `SELECT, INSERT, UPDATE, DELETE` — 068's triggers reconcile the node_state projection as the writer on a write that moves an issue key, a ticket's status or watermark, or a `supersedes` pointer, and `node_lifecycle()` reads it (SMD-2256); a plain capture never touches it |
@@ -5780,26 +5803,93 @@ tier gives each pair's verdict, not the judge:
   underscores at a word's edge and a `#` or `>` run opening a word go (not
   `#433`, whose hashes need a space, nor `>=`), an inline link keeps its text
   and loses its target, and struck text goes with its `~~`, read as withdrawn.
-- **Version 7 is the pass's** (`@p4d7`, SMD-4529): version 6, each quote
-  read back off one fold of the text that keeps where each folded character
-  came from ("How a run is found", below), where version 6 searched
-  candidate runs. The writer is asked the same. The run a part's row holds
-  changes for some quotes, and a part the search lost is recorded, so a
-  judgement records otherwise and the key moves: on a brain that runs decide
-  mode the upgrade starts a fresh pass over every thought. A part judged
-  again to the same run stands. One whose run changed is recorded anew
-  beside the earlier row, which stays pending where its texts have not
+- **Version 8 is the pass's** (`@p4d8`, SMD-5667): version 7, with two
+  rules more for the writer and one more test of a part.
+  - **The rules.** Work on a branch or in a local commit is not the change
+    made: a to-do, a bug, a request or a work item is settled when the other
+    thought reports the change merged, released or closed. And one statement
+    holds one claim: of a list, only the settled items are copied, each alone.
+    A review of the canary's 660 recorded parts had refused parts of both
+    kinds. The rules were frozen before their one full run (their sha256 is
+    `PARTS_RULES_SHA256`).
+  - **A statement that is the only run of its words.** A part is recorded
+    only when its statement stands once in its thought, read as the quote
+    check reads (`evidenceRuns`). A read shows a part at one run of its
+    words, the first in most texts (below, the listing's place). Of those 660
+    parts 16 quoted words with a second run: 12 said one claim twice, and 4
+    named another item at the other run (a status phrase used for four
+    tickets in one note). The maintainer chose that from version 8 such a
+    statement is dropped, whichever of the two it is; the 16 recorded stand.
+    A dropped part is in the dump (`more_runs`), and its statement is kept as
+    an aside, so a part that waits on that statement is not removed.
+  - **Measured** (2026-12-23, the 27B as the pass calls it, the canary's 381
+    marked pairs and version 5's 41): 8 of the 9 local-only parts and 2 of the
+    4 mixed lists are no longer named. All 13 are in the 40 pairs the wording
+    was tried on, and no other pair holds a part refused for either reason
+    (the first reading's 90 refusals carry no reason, and kept parts were not
+    classed), so this is not a held-out result. The rules also change which
+    other statements the writer names: 97 kept parts are not named again, and
+    110 new parts stand (163 are named). Read blind, once each, 96 of the 97
+    and 83 of the 110 were good, so the parts that stand went from 78% good to
+    80%. The run's two registered bars counted marked parts named again and
+    standing, and were missed (406 of 514; 18 of the maintainer's 29, where
+    version 7's rules reach 24). The maintainer shipped the rules over them on
+    that reading. A sentence telling the writer to copy until its words stand
+    once was tried and taken out: of 16 such statements the writer named 13 by
+    the same short quote and 1 by a longer one.
+  - **A whole and a second run.** The part that shows a whole must stand: the
+    whole is written beside that part's row, so a statement with a second run
+    shows none. A part against a whole need only pass both quotes and be read
+    back: one dropped for a second run still holds the whole back.
+  - **Not counted:** a run in struck text. The test counts runs in the pass's
+    fold, which drops struck words, and the listing places a statement in the
+    raw text, so it can show a part at a struck run.
+  - **The key moves:** on a brain that runs decide mode the upgrade starts a
+    fresh pass over every thought. A part an earlier version recorded stands,
+    a repeated statement among them: the store keys a part by its pair, its
+    side and its statement, and no migration removes one for a second run.
+    - A pending part at unmoved texts stays pending under its old key,
+      whether version 8 names its statement again or not: the 8 of 9
+      local-only parts and the kept parts it no longer names among them. The
+      run summary's "already held" count and the dump's `result: "stands"`
+      (`OB1_SLEEP_DUMP_DIR` or `--dump`, set before the first pass) are the
+      only record of which it named again, but for a pair whose relation or
+      proposal version 8 records: that row's recipe holds every part read.
+    - A part that waits, stale or pending at a moved text, is settled as
+      before: replaced where version 8 records its statement, removed where
+      it does not name it. Version 8 names fewer of the old statements, so
+      more are removed than a version 7 judgement would have removed.
+    - A waiting part version 8 names again with a second run is kept, and
+      its thought's claim fails, the second run among the causes its words
+      list. No run retries it of itself: `--retry-failed` or the
+      `retry_failed` tool does, and so does a rebuild that requeues the
+      thought under the part's own key. Each fails the same way until the
+      text is edited, the pair is no longer judged, or a reviewer decides
+      the part and the claim is retried. It is kept where its row holds the
+      run the pass reads back; where the edit added a shorter run, or an
+      earlier one as short, in other characters (a plain run beside the
+      row's bold one), the row is removed as one not named.
+- **Version 7** (`@p4d7`, SMD-4529), whose reading of a quote version 8
+  keeps: version 6, each quote read back off one fold of the text that keeps
+  where each folded character came from ("How a run is found", below), where
+  version 6 searched candidate runs. The writer is asked the same. The run a
+  part's row holds changes for some quotes, and a part the search lost is
+  recorded, so a judgement records otherwise and the key moves: on a brain
+  that runs decide mode the upgrade starts a fresh pass over every thought. A
+  part judged again to the same run stands. One whose run changed is recorded
+  anew beside the earlier row, which stays pending where its texts have not
   moved: migration 154 removes an undecided part only where they have, and
   leaves what a later decide version does with an earlier one's parts
   undecided. On the canary every pending part, 85 of 85, read back to its
   stored run, both quotes (2026-12-15).
-- **Version 6** (`@p4d6`, SMD-4446 PR 2a), whose writer version 7 keeps:
-  version 5's tier call, floor and link step, and a writer that names the
-  settled parts. The maintainer marked every proposal version 5 had made on
-  the canary: of 41, 2 were right as a whole, 32 right about a part and 7 neither
-  (`docs/subject-anchored-claims.md`, rows 8 to 11).
-  - **The question** is SMD-3340's frozen rules, in the pass character for
-    character; a test holds their sha256 (`PARTS_RULES_SHA256`). It asks for a
+- **Version 6** (`@p4d6`, SMD-4446 PR 2a), whose writer versions 7 and 8 keep
+  (8 with two rules more): version 5's tier call, floor and link step, and a
+  writer that names the settled parts. The maintainer marked every proposal
+  version 5 had made on the canary: of 41, 2 were right as a whole, 32 right
+  about a part and 7 neither (`docs/subject-anchored-claims.md`, rows 8 to 11).
+  - **The question** is SMD-3340's frozen rules (and since version 8
+    SMD-5667's two more), in the pass character for character; a test
+    holds their sha256 (`PARTS_RULES_SHA256`). It asks for a
     list of parts, each a statement in one thought that the other shows is no
     longer true or no longer open, with the words that show it, one of eight
     words and a reason; and for whether either thought falls whole, which the
@@ -5828,10 +5918,11 @@ tier gives each pair's verdict, not the judge:
     cap and not read.
   - **A part is recorded when both its quotes check out** (above; SMD-4442
     decides a rule for parts) **and both are read back in their thoughts' own
-    characters** (next). It is one call of `record_settled_part` (below) of
-    its own, at the fingerprints of the texts the pass read: a proposal for
-    review, both thoughts standing. A statement named twice in one answer is
-    written once.
+    characters** (next), and since version 8 when its statement stands once
+    in its thought ("A statement that is the only run of its words", above).
+    It is one call of `record_settled_part` (below) of its own, at the
+    fingerprints of the texts the pass read: a proposal for review, both
+    thoughts standing. A statement named twice in one answer is written once.
   - **A row holds its thoughts' own characters, or there is no row.** The
     writer types straight quotes for curly ones, a hyphen for a dash, and no
     markdown; the store reads a statement's exact characters, folding case
@@ -5982,18 +6073,21 @@ tier gives each pair's verdict, not the judge:
     the pool unrecorded; anything else is the thought's.
   - **A whole-thought proposal** is written only when the writer says a
     thought falls whole and a part in that thought stands: both its quotes
-    checked out and were read back. That part is the proposal's evidence, as
+    checked out and were read back, and since version 8 its statement stands
+    once in its thought. That part is the proposal's evidence, as
     the two quotes were through version 5, and the proposal is recorded as
     before, at the tier's P(outdates). Its reason is that part's, said to be
     one part's. The parts are recorded beside it: a reviewer who rejects the
     whole can still accept them. A whole said with no such part proposes
-    nothing. Nor does one said against a part of the other thought that
-    stands: such a part shows that the thought said to fall holds a later
-    statement, which the rules' own test for a whole excludes. The whole is
-    held back, its parts are recorded all the same, each one's lineage says
-    so (`against`), and the summary counts it (the maintainer's decision,
-    2026-11-22). A whole is still proposed when its only such part is one a
-    reviewer rejected before: that rule is put to the maintainer.
+    nothing. Nor does one said against a part of the other thought that is
+    shown (both quotes checked out and read back, whether it stands or,
+    since version 8, was dropped for a second run): such a part shows that
+    the thought said to fall holds a later statement, which the rules' own
+    test for a whole excludes. The whole is held back, its parts are recorded
+    all the same, each one's lineage says so (`against`), and the summary
+    counts it (the maintainer's decision, 2026-11-22). A whole is still
+    proposed when its only such part is one a reviewer rejected before: that
+    rule is put to the maintainer.
   - **Otherwise** the pair takes the tier's best verdict that proposes
     nothing, as a declined proposal did, and its relation under the same
     floor.
@@ -6018,13 +6112,14 @@ tier gives each pair's verdict, not the judge:
     - The summary has a line for the writer's calls: with a settled part,
       with no part named, with parts named and none that stands, unparsed,
       and the wholes it said: how many were proposed, and how many were held
-      back by a part that stands the other way. It counts judgements: a pair
+      back by a part shown the other way. It counts judgements: a pair
       judged again after a put-back is counted again.
     - A second line has the parts read, by what became of each: recorded
       (with those written in place of an earlier judgement, which leave one
       row for two writes), already held (with those a reviewer rejected), a
       quote that did not check out, not read back in the thought's own
-      characters, named twice, a thought gone, a text moved, refused, or a
+      characters, named twice, a statement that stands more than once in
+      its thought (version 8), a thought gone, a text moved, refused, or a
       write that failed. Those add up to the parts read. Items that were no
       part, and items past the twelve, are counted apart.
     - A thought the pass put back is counted on the run's first line, apart
@@ -6039,13 +6134,13 @@ tier gives each pair's verdict, not the judge:
       judges it again.
   - **Kept only in the dump:** an item that was no part and an unparsed
     answer are in no table. A part that was not recorded, its quote failed or
-    not read back, is in a table only where the pair's proposal or relation
-    is recorded: that row's recipe holds every part read. A pair the writer
-    is asked about usually holds no relation, the tier's outdates leaving the
-    relation words under the floor, so its judgement is then in the database
-    only through its recorded parts. Set `--dump`, or `OB1_SLEEP_DUMP_DIR`
-    for the sleep scheduler, before the upgrade to keep the rest: the fresh
-    pass judges each pair once.
+    not read back or its statement standing more than once, is in a table
+    only where the pair's proposal or relation is recorded: that row's recipe
+    holds every part read. A pair the writer is asked about usually holds no
+    relation, the tier's outdates leaving the relation words under the floor,
+    so its judgement is then in the database only through its recorded parts.
+    Set `--dump`, or `OB1_SLEEP_DUMP_DIR` for the sleep scheduler, before the
+    upgrade to keep the rest: the fresh pass judges each pair once.
   - **How long:** SMD-3340's test run asked the 27B for parts on 41 pairs in
     866 s, about 21 s a pair the writer is asked about, beside the link
     step's 14.3 s. It is asked only where the tier's top verdict is outdates
@@ -7297,7 +7392,8 @@ stale, which is a rebuild's mark, or pending at a text that has moved.
     step's;
   - a part whose statement the answer names again in an item that makes no
     row. Such an item is one whose quotes fail the check or are not read
-    back in the thought's own characters, one that is no part by its shape
+    back in the thought's own characters, one whose statement stands more
+    than once in its thought (version 8), one that is no part by its shape
     (a word outside the eight, no side, a quote or the reason missing), or
     one past the twelve an answer is read to. The writer still names the
     statement, the pass cannot record what it said of it, and a removal is
