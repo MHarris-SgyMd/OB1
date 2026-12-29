@@ -400,7 +400,8 @@
  *      of the service URL), says 404 for noop@internal, and names the
  *      overlay file for an overlay's router; a path a rule leaves out
  *      (` && !(…)`) has a row that says 404, names the overlay file and
- *      not the router's backend (SMD-5497)
+ *      not the router's backend (SMD-5497); a router whose rule names no
+ *      `Path` or `PathPrefix` fails (SMD-5671)
  *  28c. in check 28's tables, every router that may reach the REST core is
  *      one of two held shapes, each deleting X-Brain-Forwarder and a run's id
  *      (the REST core's RUN_HEADER) and never reaching the fetch of a run's
@@ -879,7 +880,9 @@
  *      hold its object (SMD-2378): `db/migrations/<since>_*.sql` is there, the
  *      first migration creating the object (CREATE TABLE, VIEW or SEQUENCE, a
  *      serial or identity column's sequence, CREATE FUNCTION by its argument
- *      types; comments cut) is not later, and a later `since` names the object
+ *      types; comments cut, a bracket or comma in a string literal none, and
+ *      a literal read as SQL of its own, SMD-5690) is not later, and a later
+ *      `since` names the object
  *      outside its comments. A table db/migrate.ts creates before any
  *      migration is held to "001"; a `recipes/…` or `schemas/…` since is a
  *      directory one of whose .sql files (tracked, or untracked and not
@@ -901,7 +904,7 @@ import { join, dirname, relative, resolve, sep, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 import { LOCAL_PROVIDER_SERVICES } from "../db/config.mjs";
 import { coreColumnCommentStatement, coreFunctionStatement, ownedColumnCommentsIn, ownedFunctionsIn, sqlMasked } from "../db/plan-config.mjs";
-import { DESTRUCTIVE_SQL_RULES, destructiveSqlIn, stripSqlComments, supabaseIsmsIn } from "../db/sql-rules.mjs";
+import { DESTRUCTIVE_SQL_RULES, IDENT_FILL, blankSqlLiterals, destructiveSqlIn, stripSqlComments, supabaseIsmsIn } from "../db/sql-rules.mjs";
 import { CHANGES_DIR, END as INDEX_END, INDEX_FILE, START as INDEX_START, FIRST_FILED, FRAGMENT as FRAGMENT_NAME, FRAGMENT_NAME_RULE, NUMBERED as NUMBERED_NAME, classifyChanges, fragmentOrder, indexSpan, pad3, readChangeEntries, renderIndex, ticketsOf } from "./changes-index.ts";
 import { BRAIN_VERSION, REPO_URL, migrationSha, readReleases, schemaVersionValue, semverCompare } from "../db/version.mjs";
 import { RECORD_HEADINGS, REVIEW_TABLES_BEFORE, REVIEW_TABLE_ENTRIES, fragmentProblems, fragmentRecord, parseFragment, recordTitle, reviewTableProblems, reviewTables, tablePrint } from "./fragments.ts";
@@ -10105,7 +10108,10 @@ checkRouteTables();
 //       the backend the router sends the rest to; a rule that negates any
 //       other way, or whose part before the negation is not one group and
 //       holds `||` (Traefik's `&&` binds tighter), is one this cannot read,
-//       and fails.
+//       and fails;
+//   no path  a rule naming no `Path` or `PathPrefix` (a `PathRegexp`, or a
+//       `Host` or `Method` alone) is one this cannot read either, and fails
+//       (SMD-5671): it would need no row and have no backend checked.
 // What each row says beyond that — a path kept or stripped, a 502 — is prose
 // this check does not read.
 type PathRow = { paths: string[]; answer: string };
@@ -10136,6 +10142,8 @@ const oneGroup = (s: string) => {
   }
   return depth === 0;
 };
+/** What 28b says of a rule `rulePaths` reads no path from (SMD-5671); it learns no other matcher. */
+const PATHLESS = "names no path 28b can read: 28b reads only `Path` and `PathPrefix`";
 /**
  * A router's rule as the paths it routes and the paths it leaves out (SMD-5497): `A` routes A's paths, and `A && !(B)`, B
  * a group closing the rule with no `!` in A or B, and A one group or holding no `||`, leaves out B's. Any other use of `!`
@@ -10159,6 +10167,9 @@ function pathTableProblems(readme: string, tables: readonly (readonly [file: str
     for (const [name, router] of Object.entries(http.routers)) {
       const { paths, out: leftOut, unread } = ruleParts(router.rule);
       if (unread) out.push(`cannot read ${file}'s router ${name}: ${unread}`);
+      // A rule naming no path literal (a `PathRegexp`, or a `Host` or `Method` alone) would need no row and have no backend
+      // checked: it fails rather than pass unread (SMD-5671).
+      else if (paths.length === 0) out.push(`cannot read ${file}'s router ${name}: its rule ${JSON.stringify(router.rule)} ${PATHLESS}`);
       for (const p of paths) {
         routed.add(p);
         if (!rows.some((r) => r.paths.includes(p))) out.push(`names no row for \`${p}\`, which ${file}'s router ${name} routes`);
@@ -10212,6 +10223,13 @@ function checkPathTable() {
   // A router the README has never heard of, added to compose.yaml's table.
   const added = tables.map(([file, table]) => [file, file === "compose.yaml" ? table.replace("  routers:\n", `  routers:\n${routeRouter("probe", "PathPrefix(\`/probe/\`)", 30, "", "mcp")}`) : table] as const);
   if (!pathTableProblems(readme, added).some((p) => p.includes("`/probe`"))) fail(SELF, "check 28b no longer catches a router added to compose.yaml's table with no row (its own probe)");
+  // A router whose rule names no `Path` or `PathPrefix`, added to compose.yaml's table: each fails by name (SMD-5671).
+  const PATHLESS_RULES: [string, string][] = [["probe-regexp", "PathRegexp(`^/probe/[a-z]+$`)"], ["probe-host", "Host(`probe.example`)"], ["probe-method", "Method(`GET`)"]];
+  for (const [name, rule] of PATHLESS_RULES) {
+    // A function, not a string, so the regexp's `$` is no replacement pattern.
+    const planted = tables.map(([file, table]) => [file, file === "compose.yaml" ? table.replace("  routers:\n", () => `  routers:\n${routeRouter(name, rule, 30, "", "mcp")}`) : table] as const);
+    if (!pathTableProblems(readme, planted).some((p) => p.includes(`compose.yaml's router ${name}:`) && p.includes(PATHLESS))) fail(SELF, `check 28b no longer fails a router whose rule is ${rule}, which names no \`Path\` or \`PathPrefix\` (its own probe, SMD-5671)`);
+  }
 }
 checkPathTable();
 
@@ -17621,27 +17639,40 @@ function sqlTypeKey(type: string): string {
   t = t.replace(/\s*\([^)]*\)/g, "").trim();
   return (SQL_TYPE_ALIASES[t] ?? t) + "[]".repeat(dims);
 }
-/** `text` split at its commas outside every bracket. */
+/**
+ * `text` split at its commas outside every bracket and quoted identifier. SQL comes here with its string literals blanked
+ * (sqlCreates' shape), so a comma or bracket in one is none, and every `"` left opens or closes an identifier.
+ */
 function topLevelCommas(text: string): string[] {
   const parts: string[] = [];
-  let depth = 0, from = 0;
+  let depth = 0, from = 0, quoted = false;
   for (let k = 0; k < text.length; k++) {
     const c = text[k];
-    if (c === "(" || c === "[") depth++;
+    if (c === '"') quoted = !quoted;
+    else if (quoted) continue;
+    else if (c === "(" || c === "[") depth++;
     else if (c === ")" || c === "]") depth--;
     else if (c === "," && depth === 0) { parts.push(text.slice(from, k)); from = k + 1; }
   }
   parts.push(text.slice(from));
   return parts.map((p) => p.trim()).filter((p) => p !== "");
 }
-/** The text inside the bracket opening at `text[open]` (a `(`), to its match; null when it never closes. */
+/** The text inside the bracket opening at `text[open]` (a `(`), to its match outside quoted identifiers, as topLevelCommas reads them; null when it never closes. */
 function parenBody(text: string, open: number): string | null {
-  let depth = 0;
+  let depth = 0, quoted = false;
   for (let k = open; k < text.length; k++) {
-    if (text[k] === "(") depth++;
+    if (text[k] === '"') quoted = !quoted;
+    else if (quoted) continue;
+    else if (text[k] === "(") depth++;
     else if (text[k] === ")" && --depth === 0) return text.slice(open + 1, k);
   }
   return null;
+}
+/** A string literal's inside as the SQL it holds: `''` read as `'`, and in an E'…' string each backslash escape (`\'` a quote, `\n`, `\t` and the like a space, any other the character after it). */
+function unquotedLiteral(inside: string, escapes: boolean): string {
+  return escapes
+    ? inside.replace(/\\([\s\S])|''/g, (_q: string, c: string | undefined) => c === undefined ? "'" : /^[bfnrt]$/.test(c) ? " " : c)
+    : inside.replaceAll("''", "'");
 }
 /** A declared argument's type key, or null for an OUT argument (no part of the signature). */
 function declaredArgType(arg: string): string | null {
@@ -17670,24 +17701,32 @@ function publicName(raw: string): string | null {
  * SEQUENCE (a temporary one not), a serial or identity column's sequence (serial, smallserial, bigserial, serial2,
  * serial4, serial8, or GENERATED … AS IDENTITY), made in a CREATE TABLE or by ALTER TABLE … ADD, and CREATE [OR
  * REPLACE] FUNCTION. `code` has its comments cut already (readSql's stripSqlComments, which reads into dollar-quoted
- * bodies), so a CREATE in a DO block or an EXECUTE's literal counts, and one in a comment does not.
+ * bodies), so one in a comment does not count. Brackets, commas and semicolons are read in a copy of `code` whose string
+ * literals are blanked (blankSqlLiterals: `''` doubled, E'…' strings, a dollar-quoted body read as code, so a CREATE
+ * in a DO block counts), so a default of `')'` or `'x,y'` moves no argument or column list (SMD-5690). Each string
+ * literal is then read the same way as SQL of its own, unquoted, so a CREATE in an EXECUTE's literal counts too.
+ * `quotesAreSql` false reads `code` as it stands, no literal blanked: db/migrate.ts's TypeScript, whose quotes are not
+ * SQL's (an apostrophe in a template would open a literal that hides the DDL after it; migratorTables).
  */
-function sqlCreates(code: string): Set<string> {
-  const out = new Set<string>();
+function sqlCreates(code: string, out = new Set<string>(), quotesAreSql = true): Set<string> {
+  // flat: string literals blanked to spaces, quoted identifiers to IDENT_FILL; shape: the same with the identifiers put
+  // back, so a quoted name is still read (and topLevelCommas and parenBody step over them).
+  const flat = quotesAreSql ? blankSqlLiterals(code) : code;
+  const shape = flat.replaceAll(IDENT_FILL, (_fill: string, at: number) => code[at]);
   const IDENTITY_COLUMN = /^"?([A-Za-z_][\w$]*)"?\s+(?:(?:(?:small|big)?serial|serial[248])\b|[\s\S]*\bGENERATED\s+(?:ALWAYS|BY\s+DEFAULT)\s+AS\s+IDENTITY\b)/i;
   const NOT_COLUMN = /^(CONSTRAINT|PRIMARY|UNIQUE|CHECK|FOREIGN|EXCLUDE|LIKE)\b/i;
-  for (const m of code.matchAll(new RegExp(String.raw`\bCREATE\s+(?:(?:GLOBAL|LOCAL)\s+)?(?:(TEMP|TEMPORARY)\s+|UNLOGGED\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?${GRANT_SQL_NAME}\s*(\()?`, "gi"))) {
+  for (const m of shape.matchAll(new RegExp(String.raw`\bCREATE\s+(?:(?:GLOBAL|LOCAL)\s+)?(?:(TEMP|TEMPORARY)\s+|UNLOGGED\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?${GRANT_SQL_NAME}\s*(\()?`, "gi"))) {
     const table = publicName(m[2]);
     if (m[1] || table === null) continue;
     out.add(`table:${table}`);
     if (!m[3]) continue;
-    const body = parenBody(code, m.index + m[0].length - 1) ?? "";
+    const body = parenBody(shape, m.index + m[0].length - 1) ?? "";
     for (const element of topLevelCommas(body)) {
       const col = NOT_COLUMN.test(element) ? null : IDENTITY_COLUMN.exec(element);
       if (col) out.add(`sequence:${table}_${col[1].toLowerCase()}_seq`);
     }
   }
-  for (const m of code.matchAll(new RegExp(String.raw`\bALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?${GRANT_SQL_NAME}([^;]*)`, "gi"))) {
+  for (const m of shape.matchAll(new RegExp(String.raw`\bALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?${GRANT_SQL_NAME}([^;]*)`, "gi"))) {
     const table = publicName(m[1]);
     if (table === null) continue;
     for (const action of topLevelCommas(m[2])) {
@@ -17697,22 +17736,35 @@ function sqlCreates(code: string): Set<string> {
       if (col) out.add(`sequence:${table}_${col[1].toLowerCase()}_seq`);
     }
   }
-  for (const m of code.matchAll(new RegExp(String.raw`\bCREATE\s+(?:OR\s+REPLACE\s+)?(?:(TEMP|TEMPORARY)\s+)?(?:MATERIALIZED\s+|RECURSIVE\s+)?VIEW\s+(?:IF\s+NOT\s+EXISTS\s+)?${GRANT_SQL_NAME}`, "gi"))) {
+  for (const m of shape.matchAll(new RegExp(String.raw`\bCREATE\s+(?:OR\s+REPLACE\s+)?(?:(TEMP|TEMPORARY)\s+)?(?:MATERIALIZED\s+|RECURSIVE\s+)?VIEW\s+(?:IF\s+NOT\s+EXISTS\s+)?${GRANT_SQL_NAME}`, "gi"))) {
     const view = publicName(m[2]);
     if (!m[1] && view !== null) out.add(`view:${view}`);
   }
-  for (const m of code.matchAll(new RegExp(String.raw`\bCREATE\s+(?:(TEMP|TEMPORARY)\s+|UNLOGGED\s+)?SEQUENCE\s+(?:IF\s+NOT\s+EXISTS\s+)?${GRANT_SQL_NAME}`, "gi"))) {
+  for (const m of shape.matchAll(new RegExp(String.raw`\bCREATE\s+(?:(TEMP|TEMPORARY)\s+|UNLOGGED\s+)?SEQUENCE\s+(?:IF\s+NOT\s+EXISTS\s+)?${GRANT_SQL_NAME}`, "gi"))) {
     const sequence = publicName(m[2]);
     if (!m[1] && sequence !== null) out.add(`sequence:${sequence}`);
   }
-  for (const m of code.matchAll(new RegExp(String.raw`\bCREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+${GRANT_SQL_NAME}\s*\(`, "gi"))) {
+  for (const m of shape.matchAll(new RegExp(String.raw`\bCREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+${GRANT_SQL_NAME}\s*\(`, "gi"))) {
     const fn = publicName(m[1]);
-    const args = parenBody(code, m.index + m[0].length - 1);
+    const args = parenBody(shape, m.index + m[0].length - 1);
     if (fn === null || args === null) continue;
     const types = topLevelCommas(args).map(declaredArgType).filter((t): t is string => t !== null);
     out.add(`function:${fn}(${types.join(",")})`);
   }
+  // Each string literal, a dollar-quoted body's included, read again as the SQL it holds. In flat a literal is its
+  // quotes with blanks between (a doubled quote is blanked with the rest), and an E before the opening quote, no word
+  // character before that, makes it an E'…' string, as blankSqlLiterals reads it.
+  for (const m of quotesAreSql ? flat.matchAll(/'[ \n]*'/g) : []) {
+    const escapes = /[Ee]/.test(flat[m.index - 1] ?? "") && !/\w/.test(flat[m.index - 2] ?? "");
+    // Every literal, with no cut for one that names no CREATE: a test of its text before the read is not the read
+    // (E'\nCREATE …' holds `nCREATE`, and so does a nested one after the first unquoting).
+    sqlCreates(unquotedLiteral(code.slice(m.index + 1, m.index + m[0].length - 1), escapes), out);
+  }
   return out;
+}
+/** The tables db/migrate.ts's TypeScript creates before any migration: CREATE TABLE in its code, comments blanked, its quotes TypeScript's. */
+function migratorTables(ts: string): Set<string> {
+  return new Set([...sqlCreates(blanked(ts, false), new Set(), false)].filter((k) => k.startsWith("table:")));
 }
 /** A row's object as sqlCreates keys it; null for a function spelled in a way not read here. */
 function grantedObjectKey(o: GrantedObject): string | null {
@@ -17765,18 +17817,34 @@ async function checkGrantSince() {
   const grants = await import("../db/grants.mjs");
   type Probe = [string, GrantedObject, string, boolean];
   const probeMigrations = ([
-    ["001","CREATE TABLE IF NOT EXISTS public.t (id bigserial PRIMARY KEY, n int);\n-- CREATE TABLE in_comment (id int);\nCREATE TEMP TABLE scratch (id int) ON COMMIT DROP;\nCREATE TABLE s (k serial4);"],
-    ["002", "CREATE OR REPLACE FUNCTION f(p_a uuid, OUT o text, p_b timestamp with time zone DEFAULT now(), VARIADIC p_c text[] = '{}') RETURNS text LANGUAGE sql AS $$ SELECT 'x' $$;\nDO $do$ BEGIN EXECUTE 'CREATE VIEW v AS SELECT 1'; END $do$;\nCREATE FUNCTION g(p_r real, p_f float(10), p_d float, p_i int4) RETURNS void LANGUAGE sql AS $$ SELECT $$;"],
+    ["001","CREATE TABLE IF NOT EXISTS public.t (id bigserial PRIMARY KEY, n int);\n-- CREATE TABLE in_comment (id int);\nCREATE TEMP TABLE scratch (id int) ON COMMIT DROP;\nCREATE TABLE s (k serial4, n int NOT NULL);\nALTER TABLE s ALTER COLUMN n ADD GENERATED BY DEFAULT AS IDENTITY;\nCREATE TEMP VIEW tv AS SELECT 1;\nCREATE TEMPORARY SEQUENCE ts;\nCREATE SEQUENCE IF NOT EXISTS public.counter;\nCREATE TABLE other.o (id int);"],
+    ["002", "CREATE OR REPLACE FUNCTION f(p_a uuid, OUT o text, p_b timestamp with time zone DEFAULT now(), VARIADIC p_c text[] = '{}') RETURNS text LANGUAGE sql AS $$ SELECT 'x' $$;\nDO $do$ BEGIN EXECUTE 'CREATE VIEW v AS SELECT 1'; END $do$;\nCREATE FUNCTION g(p_r real, p_f float(10), p_d float, p_i int4) RETURNS void LANGUAGE sql AS $$ SELECT $$;\nCREATE FUNCTION h(p_a float(24), p_b float(25)) RETURNS void LANGUAGE sql AS $$ SELECT $$;"],
     // 003 names u, which 004 creates: a since there is before its table, however it names it.
     ["003", "-- t is named in this comment alone\nSELECT 1;\nGRANT SELECT ON u TO r;"],
-    ["004", "GRANT SELECT ON t TO r;\nCREATE TABLE u (seq bigint GENERATED ALWAYS AS IDENTITY UNIQUE, CONSTRAINT k CHECK (seq > 0));\nALTER TABLE t ADD COLUMN IF NOT EXISTS n2 smallserial;"],
+    // Each constraint is named like a serial column, so one read as a column makes a sequence.
+    ["004", "GRANT SELECT ON t TO r;\nCREATE TABLE u (seq bigint GENERATED ALWAYS AS IDENTITY UNIQUE, CONSTRAINT serial CHECK (seq > 0));\nALTER TABLE t ADD COLUMN IF NOT EXISTS n2 smallserial, ADD CONSTRAINT serial8 UNIQUE (n);"],
+    // SMD-5690: brackets, commas and a semicolon inside literals, which move no list, and literals read as SQL. One file
+    // each, as 005: a bracket a literal leaves open in one statement would be closed by the next one's.
+    ...[
+      "CREATE FUNCTION fa(a text DEFAULT ')', b int DEFAULT 1) RETURNS void LANGUAGE sql AS $$ SELECT $$;",
+      "CREATE FUNCTION fb(a text DEFAULT 'x,y', b int DEFAULT 1) RETURNS void LANGUAGE sql AS $$ SELECT $$;",
+      "CREATE TABLE a (x text DEFAULT '(', id bigserial, y int);",
+      "CREATE TABLE b (x text CHECK (x <> ')'), id bigserial);",
+      "CREATE TABLE c (x text DEFAULT 'it''s (', id bigserial);",
+      String.raw`CREATE TABLE e (x text DEFAULT E'\')', id bigserial);`,
+      `CREATE TABLE "q" ("a(" text, "id" bigserial);`,
+      "ALTER TABLE a ADD COLUMN z text DEFAULT 'p;q', ADD COLUMN n bigserial;",
+      "DO $do$ BEGIN EXECUTE 'CREATE TABLE x (a text DEFAULT ''('', id bigserial)'; END $do$;",
+      String.raw`DO $do$ BEGIN EXECUTE E'CREATE TABLE\nex (a text DEFAULT E\'\\\'(\', id bigserial)'; END $do$;`,
+      String.raw`DO $do$ BEGIN EXECUTE E'\nCREATE TABLE fx (id bigserial)'; EXECUTE 'EXECUTE E''\nCREATE TABLE gx (id int)'''; END $do$;`,
+    ].map((text): [string, string] => ["005", text]),
   ] as [string, string][]).map(([num, text]) => readSql(`${num}_probe.sql`, text, num));
   const probes: Probe[] = [
     ["the creating migration", { kind: "table", name: "t" }, "001", true],
     ["an earlier migration naming it, before the one creating it", { kind: "table", name: "u" }, "003", false],
     ["a later migration naming it", { kind: "table", name: "t" }, "004", true],
     ["a later migration naming it in a comment alone", { kind: "table", name: "t" }, "003", false],
-    ["a migration not there", { kind: "table", name: "t" }, "005", false],
+    ["a migration not there", { kind: "table", name: "t" }, "099", false],
     ["a table created in a comment alone", { kind: "table", name: "in_comment" }, "001", false],
     ["a temporary table", { kind: "table", name: "scratch" }, "001", false],
     ["a bigserial's sequence", { kind: "sequence", name: "t_id_seq" }, "001", true],
@@ -17791,13 +17859,40 @@ async function checkGrantSince() {
     ["a view in a DO block's literal", { kind: "view", name: "v" }, "002", true],
     ["a table the migrator makes, at 001", { kind: "table", name: "ledger" }, "001", true],
     ["a table the migrator makes, later", { kind: "table", name: "ledger" }, "002", false],
+    ["a table in the migrator's comment alone", { kind: "table", name: "in_ts_comment" }, "001", false],
     ["a directory creating it", { kind: "table", name: "w" }, "recipes/r", true],
     ["a directory not creating it", { kind: "table", name: "t" }, "recipes/r", false],
     ["a directory holding no .sql", { kind: "table", name: "w" }, "schemas/none", false],
     ["neither shape", { kind: "table", name: "t" }, "1", false],
+    // SMD-5690: the clauses no probe held.
+    ["a temporary view", { kind: "view", name: "tv" }, "001", false],
+    ["a temporary sequence", { kind: "sequence", name: "ts" }, "001", false],
+    ["another schema's table", { kind: "table", name: "o" }, "001", false],
+    ["a CREATE SEQUENCE", { kind: "sequence", name: "counter" }, "001", true],
+    ["an identity added by ALTER COLUMN", { kind: "sequence", name: "s_n_seq" }, "001", true],
+    ["a table constraint in CREATE TABLE read as no column", { kind: "sequence", name: "u_constraint_seq" }, "004", false],
+    ["a constraint ALTER TABLE adds read as no column", { kind: "sequence", name: "t_constraint_seq" }, "004", false],
+    ["text[] is no text", { kind: "function", name: "f(uuid, timestamptz, text)" }, "002", false],
+    ["float(24) is float4 and float(25) float8", { kind: "function", name: "h(real, double precision)" }, "002", true],
+    // SMD-5690: brackets and commas in literals.
+    ["a default of ')' ends no argument list", { kind: "function", name: "fa(text, integer)" }, "005", true],
+    ["a default of 'x,y' splits no argument", { kind: "function", name: "fb(text, integer)" }, "005", true],
+    ["a default of '(' hides no column after it", { kind: "sequence", name: "a_id_seq" }, "005", true],
+    ["a ')' in a CHECK's literal ends no column list", { kind: "sequence", name: "b_id_seq" }, "005", true],
+    ["a doubled quote in a literal", { kind: "sequence", name: "c_id_seq" }, "005", true],
+    ["an E'…' string's escaped quote", { kind: "sequence", name: "e_id_seq" }, "005", true],
+    ["quoted names read, and a bracket in one", { kind: "sequence", name: "q_id_seq" }, "005", true],
+    ["a semicolon in a literal ends no ALTER TABLE", { kind: "sequence", name: "a_n_seq" }, "005", true],
+    ["an EXECUTE literal read with its doubled quotes as quotes", { kind: "sequence", name: "x_id_seq" }, "005", true],
+    ["an EXECUTE E'…' literal read with its escapes", { kind: "sequence", name: "ex_id_seq" }, "005", true],
+    ["an E'…' literal whose CREATE follows an escape", { kind: "table", name: "fx" }, "005", true],
+    ["an E'…' literal nested in a literal, its CREATE after an escape", { kind: "table", name: "gx" }, "005", true],
   ];
   const probeDir = (dir: string) => dir === "recipes/r" ? [readSql("recipes/r/schema.sql", "CREATE TABLE IF NOT EXISTS w (id uuid);")] : [];
-  const wrong = probes.filter(([, o, since, passes]) => (grantSinceProblem(o, since, probeMigrations, new Set(["table:ledger"]), probeDir) === null) !== passes).map(([why]) => why);
+  // The migrator's TypeScript, an apostrophe in a template before its DDL: read as SQL, it would open a literal that
+  // hides the ledger (SMD-5690).
+  const probeMigrator = migratorTables("// CREATE TABLE in_ts_comment (id int)\nconst why = `the ledger's own table`;\nconst DDL = `CREATE TABLE IF NOT EXISTS ledger (name text PRIMARY KEY)`;\n");
+  const wrong = probes.filter(([, o, since, passes]) => (grantSinceProblem(o, since, probeMigrations, probeMigrator, probeDir) === null) !== passes).map(([why]) => why);
   if (wrong.length) fail(SELF, `check 69 no longer reads these probes as written: ${JSON.stringify(wrong)} (SMD-2378)`);
 
   // Files git tracks or would track (untracked and not ignored), as check 21 lists them; each read and scanned once.
@@ -17806,7 +17901,7 @@ async function checkGrantSince() {
     .map((rel) => readSql(rel, readFileSync(join(ROOT, rel), "utf8"), rel.slice("db/migrations/".length, "db/migrations/".length + 3)));
   if (migrations.length === 0) fail(SELF, "check 69 found no migration under db/migrations — the listing or its filter is broken, and every row would fail (SMD-2378)");
   // The migrator's own tables, made before 001: a CREATE TABLE in its code, its TypeScript comments blanked.
-  const migrator = new Set([...sqlCreates(blanked(readFileSync(join(ROOT, "db/migrate.ts"), "utf8"), false))].filter((k) => k.startsWith("table:")));
+  const migrator = migratorTables(readFileSync(join(ROOT, "db/migrate.ts"), "utf8"));
   if (!migrator.has("table:schema_migrations")) fail("db/migrate.ts", "check 69 reads no CREATE TABLE schema_migrations here, the migrator's ledger, so it cannot hold the worker group's row for it to 001: the reading or the ledger's DDL moved (SMD-2378)");
   const byDir = new Map<string, ReadSql[]>();
   const dirSql = (dir: string) => {

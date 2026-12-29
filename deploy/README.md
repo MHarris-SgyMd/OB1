@@ -5697,7 +5697,7 @@ cd server-portable && bun keygen.ts --name n8n --scope capture && cd ..
 plugins `OB1_PLUGINS` names, from `plugins/<name>/workflows/` in the
 checkout, each read first against the rules check 31 reads
 ([plugins/README.md](../plugins/README.md), "Loading into n8n", which has
-the whole of it). They need two kinds of key that `--init` does not write
+the operator's part). They need two kinds of key that `--init` does not write
 and nothing mints yet (SMD-5675): `OB1_TRIGGER_KEY`, one random value
 (`openssl rand -hex 32`), and in `OB1_RUN_KEYS` a `run`-scope brain key for
 each such plugin, as `plugin=key` pairs separated by spaces (`bun keygen.ts
