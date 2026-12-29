@@ -848,12 +848,16 @@ export function fenceText(text: string, indent = ""): string {
 function refuseQuery(r: Extract<Refusal, { code: "REFUSED_EGRESS" }>): string {
   // The remedy follows the rule that refused (first review pass): under
   // `allow` a deny term matched, and adding an allow term would change
-  // nothing; a second opinion is the operator's hook to read.
+  // nothing; a second opinion is the operator's hook to read. A policy that
+  // did not parse refuses whatever its terms say (SMD-4190), so no term is
+  // offered until the knobs the reason names are corrected.
   const remedy = r.rule === "deny-term"
     ? "or removes the OB1_EGRESS_DENY term the reason names"
     : r.rule === "second-opinion"
       ? "or reads what the second opinion refused"
-      : `or allows this key (OB1_EGRESS_ALLOW=actor:${r.actor})`;
+      : r.rule === "unparsed"
+        ? "or first corrects the egress knobs the reason names — until they parse, no term lets the query out"
+        : `or allows this key (OB1_EGRESS_ALLOW=actor:${r.actor})`;
   return (
     `Refused: the query text would be sent for its embedding, and ${r.reason}. ` +
     `Use search_thoughts_keyword (exact text, no model call). To allow semantic search here, the operator declares the endpoint local ` +
