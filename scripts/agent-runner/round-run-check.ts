@@ -653,8 +653,8 @@ export async function selfCheck(): Promise<number> {
       ok(silent.result.outcome === "env-failure" && silent.record.step === "gate" && note(silent.record, "wasn't kept as the runner's ref"), `a newer main read after the gate with no word of its ref kept: an environment end (${silent.result.outcome})`);
       const unkeptPub = readRecord(unkept.w.pubDir);
       ok(unkeptPub.rounds?.at(-1)?.step7End === undefined && readRounds(unkeptPub).counted.length === 1, `…and counted toward the PR's cap, as any end after the worker's session is: only main unread, a main force-pushed off the round's, or one that kept changing its workflows is exempt (${readRounds(unkeptPub).counted.length} counted)`);
-      // Main unread at step 7, or read as no commit id: counted toward no cap, as a changed workflow (the maintainer's
-      // second call, 2026-12-23).
+      // Main unread at step 7, or read as no commit id: counted toward no cap, as 2c-1 counted a changed workflow (the
+      // maintainer's second call, 2026-12-23; since 2c-2 a changed workflow is merged).
       for (const [what, read] of [["couldn't be read", () => ({ ok: false, detail: "GitHub didn't answer" })], ["read as no commit id", () => ({ ok: true, sha: "not-a-commit", kept: true })]] as [string, () => MainRead][]) {
         const un = await scenario({ mainReads: [undefined, read] });
         const unPub = readRecord(un.w.pubDir);

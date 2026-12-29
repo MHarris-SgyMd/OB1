@@ -259,8 +259,9 @@ export function prepareRoundReviewCheckout(git: GitRun, bareRepo: string, branch
 export const STEP7_MERGES = 3;
 /**
  * The most reads of `main` step 7 makes in one round (run.ts `run`; SMD-5327 PR 2c-2 review pass 2): one before any
- * suites, one after each merge and each move back to the gated head (which only follows a merge), and the last, which
- * leaves the commit to push as it is: 2·STEP7_MERGES + 2, the most a round reaches. A read past them ends the round as
+ * suites, then one after the suites of each commit to push in turn (run, or kept from a run before): the gated head,
+ * each merge, and the gated head again after each move back to it (which only follows a merge): 2·STEP7_MERGES + 2,
+ * the most a round reaches. A read past them ends the round as
  * `main` kept moving, so a loop that lost its other ends still stops.
  */
 export const STEP7_READS = 2 * STEP7_MERGES + 2;
@@ -329,7 +330,7 @@ export async function mainAtStep7(a: { bareRepo: string; gated?: string; head: s
   return { end: null, note: `main on GitHub moved to ${read.sha.slice(0, 12)}, with the workflow files of the head to push` };
 }
 
-/** What `step7Merge` made: the merge, now the bare branch's commit and the record's head, which the gate passed. */
+/** What `step7Merge` made: the merge, now the bare branch's commit and the record's head, which the gate passed; `checks`, how many checks that gate ran. */
 export type Step7Merged = { merge: string; checks: number };
 
 /**

@@ -432,7 +432,7 @@ export type RunRecord = {
    * didn't run. The outputs' tails go to the PR body, not here. A record without the field never passed the gate, or was
    * made before it was built; or, in a rework round, its head moved at step 7 (a merge of a newer `main`, or back to the
    * gated head), which clears the suites run on the head before, until they run on the new one (SMD-5327 PR 2c-2 review
-   * pass 2).
+   * pass 2), or puts them back where the merge's gate fails and the head goes back (review pass 3).
    */
   suites?: { kind: "ran"; results: { suite: string; ok: boolean | null; ms: number; note: string | null }[] } | { kind: "not-run"; why: string };
   /** Each session's turns and cost. */

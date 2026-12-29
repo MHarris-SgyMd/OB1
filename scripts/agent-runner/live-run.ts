@@ -571,8 +571,9 @@ export const BARE_REPO = join(STATE_DIR, "repo.git");
  * remote, so the file transport stays at git's default. facts.ts's GIT_SAFE (https only, no redirect) is for git's
  * talk with GitHub (the dry run's `ls-remote`, github.ts's push), and would wrongly refuse a local clone. No global
  * attributes file either (`core.attributesFile`, which git reads from `~/.config/git/attributes` with no config at all;
- * gitEnv's GIT_ATTR_NOSYSTEM turns off the system one): the gate's remake of step 7's merge, under the runner user's
- * HOME, then merges as run()'s merge does, under an empty one (SMD-5327 PR 2c-2 review pass 2).
+ * gitEnv's GIT_ATTR_NOSYSTEM turns off the system one): this git runs under the runner user's HOME, so the gate's
+ * remake of step 7's merge (which sets a HOME of its own as well: gate.ts `remadeTree`) merges as run()'s merge does,
+ * under an empty one (SMD-5327 PR 2c-2 review pass 2).
  */
 export const LOCAL_GIT = ["-c", "credential.helper=", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.attributesFile=/dev/null"] as const;
 

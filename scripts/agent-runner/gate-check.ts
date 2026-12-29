@@ -677,7 +677,7 @@ export async function selfCheck(): Promise<number> {
       git(["-C", bare, "update-ref", GITHUB_MAIN_REF, eN], fixture);
       await ok(() => /^\+\+main: see MAINSECRET-0001$/m.test(renamedShow) && git(["-C", bare, "cat-file", "-e", `${MR}:docs/guide.md`], fixture).code === 0 && renamed.pass && check(renamed, RUNNER_MERGE_CHECK)?.pass === true && check(renamed, RUNNER_MERGE_TREE_CHECK)?.pass === true && check(renamed, "no secret in the commits, messages or report")?.pass === true, `the worker renames and rewrites a file main edits, git's combined diff printing main's line as the merge's own (\`++\`): the gate's step 7 checks and its secret scan pass (review pass 2, reviewer A; ${failed(renamed) || "passed"})`);
       // The remake runs under an empty HOME of its own (review pass 2, reviewer A): an attributes file of the runner
-      // user's (\`~/.config/git/attributes\`, git's default with no config) choosing a merge driver run()'s merge, under an
+      // user's (`~/.config/git/attributes`, git's default with no config) choosing a merge driver run()'s merge, under an
       // empty HOME, doesn't use would remake another tree, or none. The gate's git here reads that HOME, with none of
       // live-run.ts LOCAL_GIT's flags, so the remake's own HOME is all that keeps the file out.
       const body30 = Array.from({ length: 30 }, (_, i) => `entry ${i}`).join("\n") + "\n";
@@ -714,8 +714,9 @@ export async function selfCheck(): Promise<number> {
       const remake = asked.find((x) => x.args.includes("merge-tree"));
       await ok(() => remake !== undefined && JSON.stringify(remake.args) === JSON.stringify(["-C", bare, ...mergeTreeArgs(H, N)]) && remake.env?.GIT_ALTERNATE_OBJECT_DIRECTORIES === `"${resolve(bare, "objects")}"` && typeof remake.env.GIT_OBJECT_DIRECTORY === "string" && !remake.env.GIT_OBJECT_DIRECTORY.startsWith(bare) && remake.env.HOME === dirname(remake.env.GIT_OBJECT_DIRECTORY), `the remake is round.ts mergeTreeArgs of the gated head then main, its objects written apart, the bare repository's read as an alternate, its HOME the directory holding them (${JSON.stringify(remake?.args.slice(2))})`);
 
-      // A round's net change against main is read for refused paths (review pass 1): main renames a file the worker
-      // edited into one, and the worker's edit lands there through the merge alone. The base's merge alike.
+      // A round's net change against main is read for refused paths, dependency files and the files GitHub renders
+      // (review pass 1): main renames a file the worker edited into one, and the worker's edit lands there through the
+      // merge alone. The base's merge alike.
       for (const [to, name] of [["scripts/agent-runner/README.md", "no refused path in the diff"], ["lib/package.json", "no new dependency"], ["lib/.gitattributes", "no file GitHub reads to render the branch"]] as const) {
         const into = movedTo(to);
         const intoMerge = mergeOf(rH2, [into], STEP7);

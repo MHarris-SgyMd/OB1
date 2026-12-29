@@ -48,9 +48,9 @@ import { hostNameIn, hostPathsIn, scrubHost, scrubHostName, type HostPath } from
  * and environment; a test stands in for it. With `maxBytes`, git is stopped once either output passes that many bytes,
  * and `overflow` says so: the answer held stops near that bound (size.ts, SMD-4635). `stdoutBytes` is how many bytes
  * git wrote to stdout, as read, before they were decoded; `boundBytes` is the bound the answer was read under, which a
- * bounded read checks is the one it asked for. `env` is added to git's environment for that call alone: the gate's remake of
- * step 7's merge's tree (`checkStep7Merge`) points git's object store at a directory of its own with it, so the bare
- * repository is never written.
+ * bounded read checks is the one it asked for. `env` is added to git's environment for that call alone: the gate's
+ * remake of step 7's merge's tree (`checkStep7Merge`) points git's object store and HOME at a directory of its own with
+ * it, so the bare repository is never written.
  */
 export type GitRun = (args: string[], opts?: { maxBytes?: number; env?: Record<string, string> }) => { code: number; stdout: string; stderr: string; overflow?: boolean; stdoutBytes?: number; boundBytes?: number };
 /** commitlint on one message: whether it passed and the problems it named. The runner wires it to the install's commitlint with origin/main's config. */
@@ -110,7 +110,7 @@ export type GateInput = {
   /**
    * Step 7's merge of a newer `main` into a rework round's gated head (SMD-5327 PR 2c-2; the maintainer's call,
    * 2026-12-22, item 2): `commit`, the merge, which `branch` must be; `head`, the gated head, its first parent; `main`,
-   * the newer `main`, its second, which `ciBase` must be. run.ts holds the commit to round.ts `checkRunnerMerge` (its
+   * the newer `main`, its second, which `ciBase` must be. run() holds the commit to round.ts `checkRunnerMerge` (its
    * tree, message and identity) before the gate reads it; the gate checks the shape itself (RUNNER_MERGE_CHECK: the
    * branch, `ciBase`, the parents, and the head descending from the base) and remakes the merge's tree from its two
    * parents (RUNNER_MERGE_TREE_CHECK; the maintainer's call, 2026-12-28, review pass 1: "Gate remakes the tree"), its
@@ -466,7 +466,7 @@ function remadeTree(input: GateInput, head: string, main: string): { tree: strin
  * that `main`; and the gated head descends from the base (RUNNER_MERGE_CHECK). Then its tree (RUNNER_MERGE_TREE_CHECK;
  * the maintainer's call, 2026-12-28, review pass 1, "Gate remakes the tree"): `git merge-tree` of the gated head and
  * that `main`, made again (`remadeTree`), must be the merge's own; a conflict, a read that fails or another tree fails
- * it. With both, the merge brings in nothing but `main`, whatever run() checked before. run.ts holds the rest (its
+ * it. With both, the merge brings in nothing but `main`, whatever run() checked before. run() holds the rest (its
  * message and identity) to round.ts `checkRunnerMerge` too, and the gate reads them as every commit's. Empty when the
  * gate is told of no merge.
  */

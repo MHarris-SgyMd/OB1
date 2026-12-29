@@ -427,12 +427,12 @@ export type RoundResult = { n: number; pushable: RoundPushable | null; workerRep
 /**
  * What a round that passed its gate hands to the push (SMD-5327 PR 2c-3's function): as a first run's publish takes,
  * `base` being the round's base the gate read the worker's commits over, and `head` a fast-forward of `startHead`, the
- * head the round started from, which the push's lease names: the gated head, or step 7's merge of a newer `main` into
- * it (`step7Merge`, its commit and that `main`, null when the head pushed holds none, as where step 7 made none or
- * started again from the gated head; SMD-5327 PR 2c-2), whose own parents are the gated head and that `main`;
+ * head the round started from, which the push's lease names; `head` is the gated head, or step 7's merge of a newer
+ * `main` into it, whose own parents are the gated head and that `main` (`step7Merge`, its commit and that `main`, null
+ * when the head pushed holds none, as where step 7 made none or started again from the gated head; SMD-5327 PR 2c-2);
  * `ciBase`, the `main` the head holds last (the round's, or step 7's), which the gate read the change record and the
- * CI-check set against and the suites installed at; `diffStat`, the worker's change
- * over the base alone, never what step 7's merge brings in, which is `main`'s; each feedback item as the review answered
+ * CI-check set against and the suites installed at; `diffStat`, the worker's change over the base alone, never what
+ * step 7's merge brings in, which is `main`'s; each feedback item as the review answered
  * it (`items`, R1 first), its answers past the last item apart (`stray`, never a finding that resumed the worker,
  * kept too from a report read as unparsed). The review's new problems are among `openFindings`, and so are either
  * read's coded lines in neither form and a report read as unparsed. Model text all of it but the ids and `diffStat`,

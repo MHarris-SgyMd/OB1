@@ -407,8 +407,9 @@ function fateOf(r: RunRecord, pr: PrReport | null): Fate {
 /**
  * The longest one of step 7's reads of `main` lasts, in minutes (github.ts `appClient` `fetchMain`): a token minted
  * (one request, facts.ts TIME_LIMITS.request: 20 seconds), the fetch (git, bound at three times that: 60 seconds) and
- * the token revoked (20 seconds), 100 seconds in all, rounded up to whole minutes, so the read's local git calls (the
- * bare repository's config, FETCH_HEAD, the ref's write) fit in the rest (SMD-5327 PR 2c-2 review pass 3).
+ * the token revoked (20 seconds), 100 seconds in all, rounded up to whole minutes, the rest left for the read's local git
+ * calls (the bare repository's config, FETCH_HEAD, the ref's write), an estimate: each is bound at 60 seconds
+ * (github.ts `realGitSpawn`), not counted here (SMD-5327 PR 2c-2 review pass 3).
  */
 const STEP7_READ_MIN = 2;
 
