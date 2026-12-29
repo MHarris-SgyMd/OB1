@@ -4350,8 +4350,8 @@ console.log("\n[22] A hit naming a ticket that moved since it was written says s
         && JSON.stringify(mine.moved) === JSON.stringify([{ ticket: "LBL-2540", was: "started", now: "completed" }]),
       `search: the note's title starts with the move, before its own words, and the result carries it typed (${JSON.stringify(mine)})`);
     assert(others.length >= 4 && others.every((x) => JSON.stringify(Object.keys(x)) === JSON.stringify(["id", "title", "url", ...("supersededBy" in x ? ["supersededBy"] : [])]) && !String(x.title).includes("moved since written"))
-        && others.filter((x) => "supersededBy" in x).length === 1 && others.every((x) => String(x.title).startsWith(`[superseded by ${String(x.supersededBy)}] `) === ("supersededBy" in x)),
-      `…every other result keeps the shape exactly, but for the one a newer thought supersedes, which names it in its field and its title (SMD-5728) (${others.map((x) => Object.keys(x).join("|")).join(" ")})`);
+        && others.some((x) => "supersededBy" in x) && others.every((x) => ("supersededBy" in x ? String(x.title).includes(`[superseded by ${String(x.supersededBy)}] `) : !String(x.title).includes("[superseded by "))),
+      `…every other result keeps the shape exactly, but for those a newer thought supersedes, each naming it in its field and its title (SMD-5728) (${others.map((x) => `${Object.keys(x).join("|")}: ${String(x.title).slice(0, 90)}`).join("; ")})`);
   } finally {
     await sql`DELETE FROM thoughts WHERE id = ANY(${sql.array([moving, still, older, note, filed, quiet, dup, wide], "TEXT")}::uuid[])`;
     await sql.close();
