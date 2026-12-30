@@ -1533,6 +1533,18 @@ for (const env of [{}, { OB1_EMBEDDING_MODEL: "  m1  ", OB1_EMBEDDING_DIM: " 768
   const waitedLookup = await waitingLookup.catch((e: Error) => `threw ${e.message}`);
   ok(JSON.stringify(waitedLookup) === JSON.stringify({ code: 130 }) && /the database is not answering .* — waiting for it/.test(w10.errs.join("|")) && w10.errs.at(-1) === "STOPPED",
      `…a follower's lookup waits the database out where its start waits, and a stop ends the wait, 130 (${JSON.stringify(waitedLookup)}, ${JSON.stringify(w10.errs.map((l) => l.slice(0, 60)))})`);
+  // A read-scope worker key (SMD-2667): refused as identity, 2, before the lookup — a follower's start that asked the
+  // closed port would wait the outage out until the stop, 130, and say so.
+  const readStop = new AbortController();
+  const w11 = capture();
+  const readHeard: unknown[] = [];
+  setTimeout(() => readStop.abort(), 200);
+  const readKey = await startIdentity(passStart({ url: closed, signal: readStop.signal, onStart: (r) => readHeard.push(r) }, w11, { stopped: "STOPPED", waits: true }), {
+    env: { OB1_WORKER_KEY: "raw-key", MCP_ACCESS_KEYS: `reader:read:${hashKey("raw-key")}` }, follow: true, noKey: "  no key", regate: { verb: "extracted", refusal: () => "the policy refuses" },
+  }).catch((e: Error) => `threw ${e.message}`);
+  ok(JSON.stringify(readKey) === JSON.stringify({ code: 2 }) && JSON.stringify(readHeard) === JSON.stringify([{ ok: false, refused: "identity" }])
+     && /OB1_WORKER_KEY is "reader", a read-scope key/.test(w11.errs.join("|")) && !/waiting for it|STOPPED/.test(w11.errs.join("|")) && w11.outs.length === 0,
+     `startIdentity: a read-scope worker key is refused as identity, 2, the registry not asked — no wait, no agent line (${JSON.stringify({ readKey, readHeard, errs: w11.errs.map((l) => l.trim().slice(0, 60)) })})`);
   // startWait: nothing to wait for, null; an answer, null and said; a refusal of what answered, heard by its kind and
   // 2; a stop, 130; said through the caller's stamper while it lasts. The wait's sleep is the suite's: no wall clock.
   const w8 = capture();

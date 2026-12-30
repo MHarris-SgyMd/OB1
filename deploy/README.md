@@ -4324,8 +4324,8 @@ A decision, accept or reject, is recorded under the agent of the key in
 `OB1_WORKER_KEY` — on the proposal's row since migration 114, and in
 `thought_audit` too when it writes or clears a pointer — which in this
 container is the workers' key. To have it recorded as yours, give your
-own key, one `MCP_ACCESS_KEYS` holds, to that one command: set before it on
-the same line, it reaches neither your shell nor the next command, and the
+own key, a `capture` or `write` one `MCP_ACCESS_KEYS` holds (a `read` key is
+refused, exit 2), to that one command: set before it on the same line, it reaches neither your shell nor the next command, and the
 bare `-e` passes it into the container without putting it on the command
 line:
 

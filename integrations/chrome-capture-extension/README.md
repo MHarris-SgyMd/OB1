@@ -105,7 +105,7 @@ Switch to the Sync tab and click **Sync All** under the platform you want to imp
 │ claude.ai / chatgpt.com  │
 │ / gemini.google.com tab  │
 └──────────┬───────────────┘
-           │ content script (bridge.js + extractor-<platform>.js)
+           │ content script (lib/config.js + bridge.js + extractor-<platform>.js)
            │ extracts last user+assistant turn from DOM
            ▼
 ┌──────────────────────────┐
@@ -125,7 +125,7 @@ Switch to the Sync tab and click **Sync All** under the platform you want to imp
 └──────────────────────────┘
 ```
 
-The service worker is the only network caller: it sends captures to the brain and, for bulk sync, reads `claude.ai` and `chatgpt.com` (Security, "Outbound requests", lists every host). Content scripts never touch the network — they only extract DOM text and hand it over via `chrome.runtime.sendMessage`. This keeps the API key out of every page's origin and makes the permission model reviewable.
+The service worker is the only network caller: it sends captures to the brain and, for bulk sync, reads `claude.ai` and `chatgpt.com` (Security, "Outbound requests", lists every host). Content scripts never touch the network — they only extract DOM text and hand it over via `chrome.runtime.sendMessage`; they load `lib/config.js` for the extension's one console logger and read no setting. This keeps the API key out of every page's origin and makes the permission model reviewable.
 
 ## Gemini bulk history sync (Phase B/C)
 
@@ -215,8 +215,8 @@ Alternatively, host the packed `.crx` on a maintainer-owned update URL and let u
 **Issue: Extension icon has a yellow `!` badge and captures fail**
 Solution: The extension is not configured. Click the icon, then click **Open Configure screen** in the yellow banner, and supply your Daemonic Brain REST core URL + API key.
 
-**Issue: "Daemonic Brain is not configured. Click the extension icon and complete the Configure screen." when I click Capture**
-Solution: The extension needs both a REST core URL and an API key saved, and one of them is missing: either it was never saved, or Chrome's local storage got cleared (this can happen after a browser profile reset). Open the Settings tab → **Reconfigure API URL & Key**, or the yellow banner's **Open Configure screen**, and enter both. **Test Connection** on the Overview tab says the same in its own words: "Daemonic Brain is not configured. Click "Reconfigure API URL & Key" on the Settings tab."
+**Issue: "Daemonic Brain Capture is not configured. Open the Configure screen from the extension's popup and save your brain's REST core URL and API key." when I click Capture**
+Solution: The extension needs both a REST core URL and an API key saved, and one of them is missing: either it was never saved, or Chrome's local storage got cleared (this can happen after a browser profile reset). Open the Settings tab → **Reconfigure API URL & Key**, or the yellow banner's **Open Configure screen**, and enter both. **Test Connection** on the Overview tab, the status dot's tooltip and a capture queued without a URL say the same words.
 
 **Issue: "Cannot reach the page" error when capturing**
 Solution: The content script isn't loaded on this tab. Refresh the tab and retry. If the page is still on the same URL family that the manifest declares (`claude.ai/*`, `chatgpt.com/*`, etc.), the refresh will re-inject the script. If the error persists, disable and re-enable the extension from `chrome://extensions`.
