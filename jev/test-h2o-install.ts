@@ -75,15 +75,22 @@ case "$*" in
   *"sys.version_info"*) cat "$S/python-version" ;;
   *"-m pip install"*)
     [ ! -e "$S/pip-fails" ] || exit 1
+    printf '%s\\n' "\${PIP_CONFIG_FILE:-unset}" >> "$S/pip-config"
     req="\${!#}"
     awk '/^[A-Za-z0-9]/ { split($1, a, "=="); n = tolower(a[1]); gsub(/[-_.]+/, "-", n); print n "==" a[2] }' "$req" > "$envroot/installed" ;;
   *"importlib.metadata"*) cat "$envroot/installed"; [ ! -e "$S/extra-package" ] || cat "$S/extra-package" ;;
   *"import torch"*) [ ! -e "$S/import-fails" ] || exit 1 ;;
   *"serve.snapshot()"*)
     printf 'fetch offline=%s home=%s hfhome=%s serve=%s\\n' "\${HF_HUB_OFFLINE:-0}" "$HOME" "\${HF_HOME:-unset}" "\${!#}" >> "$S/calls"
-    if [ "\${HF_HUB_OFFLINE:-0}" = 1 ]; then [ -e "$S/snap/model.safetensors" ] || [ -e "$S/snap-without-weights" ] || exit 1
-    else [ ! -e "$S/fetch-fails" ] || exit 1; mkdir -p "$S/snap"; [ -e "$S/fetch-empty" ] || : > "$S/snap/model.safetensors"; fi
-    echo "some library's warning line"; echo "$S/snap" ;;
+    # As the cache does: a snapshot's directory is named by the revision asked for, the tag when none is given.
+    snap="$S/snaps/\${H2O_REVISION:-v1.2.3}"
+    printf '%s token=%s\\n' "\${H2O_REVISION:-none}" "\${HF_HUB_DISABLE_IMPLICIT_TOKEN:-unset}" >> "$S/fetch-env"
+    # state/snap-other-name: the cache answers offline with a snapshot of another name, as a moved tag's would be.
+    if [ "\${HF_HUB_OFFLINE:-0}" = 1 ] && [ -e "$S/snap-other-name" ]; then mkdir -p "$S/snaps/another-commit"; : > "$S/snaps/another-commit/model.safetensors"; echo "$S/snaps/another-commit"; exit 0; fi
+    [ "\${HF_HUB_OFFLINE:-0}" = 1 ] || rm -f "$S/snap-other-name"
+    if [ "\${HF_HUB_OFFLINE:-0}" = 1 ]; then [ -e "$snap/model.safetensors" ] || [ -e "$S/snap-without-weights" ] || exit 1
+    else [ ! -e "$S/fetch-fails" ] || exit 1; mkdir -p "$snap"; [ -e "$S/fetch-empty" ] || : > "$snap/model.safetensors"; fi
+    echo "some library's warning line"; echo "$snap" ;;
   *) echo "the stub python was asked something it does not know: $*" >> "$S/unexpected"; exit 9 ;;
 esac
 `;
@@ -264,7 +271,7 @@ const pyOf = (b: Box, env: string, dir = b.dir): string => join(dir, env, "pytho
 const serveOf = (b: Box, app: string, dir = b.dir): string => join(dir, app, "h2o", "serve.py");
 /** The template with each placeholder filled once, in one pass: a value that holds a placeholder's name is not filled again. */
 const fill = (v: { label: string; python: string; serve: string; port: string; log: string }): string =>
-  REAL.template.replace(/__(LABEL|PYTHON|SERVE_PY|PORT|LOG)__/g, (_, k: string) => ({ LABEL: xml(v.label), PYTHON: xml(v.python), SERVE_PY: xml(v.serve), PORT: v.port, LOG: xml(v.log) })[k] ?? "");
+  REAL.template.replace(/__(LABEL|PYTHON|SERVE_PY|PORT|LOG|REVISION)__/g, (_, k: string) => ({ LABEL: xml(v.label), PYTHON: xml(v.python), SERVE_PY: xml(v.serve), PORT: v.port, LOG: xml(v.log), REVISION: MODEL_REVISION })[k] ?? "");
 /** The template filled as the script is meant to fill it, written here from the template alone. */
 const filled = (b: Box, env: string, app: string, port = PORT, log = b.log, label = b.label): string =>
   fill({ label, python: pyOf(b, env), serve: serveOf(b, app), port, log });
@@ -320,7 +327,8 @@ const seen = async (b: Box, text: string, p: { kill: (sig?: number | NodeJS.Sign
   ok(blocks.length === 52 && blocks.every((bl) => /^\S+ \\\n( {4}--hash=sha256:[0-9a-f]{64}( \\)?\n?)+$/.test(bl)), "the list: every package carries hashes and nothing else");
   ok(new Set(names.map((l) => l.split("==")[0].toLowerCase().replace(/[-_.]+/g, "-"))).size === 52, "the list: no package twice");
   ok(/^# .*CPython 3\.14\.11/m.test(REAL.requirements) && PYTHON_VERSION === "3.14.11", "the list's header names the Python the script pins");
-  for (const k of ["__LABEL__", "__PYTHON__", "__SERVE_PY__", "__PORT__", "__LOG__"]) ok(REAL.template.includes(k), `the template holds ${k}`);
+  for (const k of ["__LABEL__", "__PYTHON__", "__SERVE_PY__", "__PORT__", "__LOG__", "__REVISION__"]) ok(REAL.template.includes(k), `the template holds ${k}`);
+  ok(/<key>H2O_REVISION<\/key>\s*<string>__REVISION__<\/string>/.test(REAL.template) && /^[0-9a-f]{40}$/.test(MODEL_REVISION), "the template starts the tier at the model's commit, which the script pins as forty hex digits and no tag");
   ok(/<array>\s*<string>__PYTHON__<\/string>\s*<string>-I<\/string>\s*<string>__SERVE_PY__<\/string>\s*<\/array>/.test(REAL.template), "the template runs the Python isolated, on serve.py alone");
   ok(/<key>HF_HUB_OFFLINE<\/key>\s*<string>1<\/string>/.test(REAL.template), "the template starts the tier offline");
   ok(!/<!--(?:(?!-->)[\s\S])*__[A-Z_]+__(?:(?!-->)[\s\S])*-->/.test(REAL.template), "no placeholder inside a comment, where a path holding -- would end the plist's XML");
@@ -355,6 +363,8 @@ for (const [args, words, prep] of [
   [[], "requirements-macos-arm64.txt is not a readable file", (b: Box) => rmSync(join(b.repo, "jev", "h2o", "requirements-macos-arm64.txt"))],
   [[], "launchctl is not on PATH", (b: Box) => rmSync(join(b.sb, "bin", "launchctl"))],
   [[], "HOME is not set", (b: Box) => { b.env.HOME = ""; }],
+  [[], "--dir can't be resolved", (b: Box) => { symlinkSync("/nowhere/at/all", join(b.sb, "home", ".local")); }],
+  [[], "not as root", (b: Box) => { writeFileSync(join(b.sb, "bin", "id"), "#!/bin/bash\necho 0\n"); chmodSync(join(b.sb, "bin", "id"), 0o755); }],
 ] as [string[], string, ((b: Box) => void) | null][]) {
   for (const mode of [[], ["--check"]]) {
     const b = sandbox();
@@ -432,6 +442,9 @@ for (const [args, words, prep] of [
   const fetches = r.calls.filter((c) => c.startsWith("fetch "));
   ok(fetches.map((f) => f.split(" ")[1]).join() === "offline=1,offline=0,offline=1", `install, weights not cached: asked of the cache, fetched, asked of the cache again (${fetches.map((f) => f.split(" ")[1])})`);
   ok(fetches.every((f) => f.includes(`home=${b.home} hfhome=unset serve=${serveOf(b, app)}`)), "install: the weights are asked for through the copy of serve.py, with the home and none of the caller's cache settings");
+  const fetchEnv = read(join(b.state, "fetch-env")).trim().split("\n");
+  ok(fetchEnv.length === 3 && fetchEnv.every((l) => l.startsWith(`${MODEL_REVISION} `)) && fetchEnv[1] === `${MODEL_REVISION} token=1`, `install: the weights are asked for by the model's commit each time, and fetched with no token of the user's (${fetchEnv})`);
+  ok(read(join(b.state, "pip-config")).trim() === "/dev/null", "install: pip is given no config file, the caller's or the machine's");
   ok(read(b.plist) === filled(b, env, app), "install: the plist is the template with its five placeholders filled");
   ok(lint(b.plist) && (statSync(b.plist).mode & 0o777) === 0o644, "install: plutil reads the plist, mode 644");
   ok(loadedText(b) === read(b.plist) && read(join(b.state, "loaded-path")).trim() === b.plist, "install: the plist is what launchd was given");
@@ -541,7 +554,7 @@ for (const [args, words, prep] of [
   unset(b, "health-text");
 
   // ── the weights gone from the cache under a running tier ────────────────────────────────────────────────────────
-  rmSync(join(b.state, "snap", "model.safetensors"));
+  rmSync(join(b.state, "snaps", MODEL_REVISION, "model.safetensors"));
   const noW = run(b, ["--check"]);
   ok(noW.code === 1 && /weights +DIFFERS +the weights are not whole/.test(noW.out) && /tier +ok/.test(noW.out), `weights gone from the cache, check: said, though the running tier still answers (${noW.out})`);
   const refetch = run(b);
@@ -564,6 +577,7 @@ for (const [args, words, prep] of [
   const listed = run(b, ["--check"]);
   rmSync(join(b.dir, "backups"), { recursive: true });
   const again2 = run(b);
+  ok(listed.out.includes("(a tier whose plist is somewhere else than") && !run(b, ["--check", "--dir", join(b.sb, "an-empty-dir")]).out.includes("a tier whose plist is somewhere else"), "the list ends with what it cannot see, and nothing is said where nothing is listed");
   ok(listed.out.includes(`not used by ${b.label}: ${join(b.dir, env)} (a plist in`) && again2.out.includes("Nothing to do") && again2.out.includes(`not used by ${b.label}: ${join(b.dir, env)} (no plist in ${b.agents} or in ${join(b.dir, "backups")} names it: it can go`),
     "check and a run with nothing to do list it too; with the copied plists gone, it can go");
   ok(!listed.out.includes(`not used by ${b.label}: ${join(b.dir, env2)}`) && !again2.out.includes(`not used by ${b.label}: ${join(b.dir, env2)}`), "the environment the plist runs is never listed");
@@ -627,6 +641,14 @@ for (const [args, words, prep] of [
     appNow = next;
   }
   {
+    // Two copies as this checkout has them: the first made whole again beside the one the plist runs. The tier stays.
+    writeFileSync(serveOf(b, app), REAL.serve);
+    const c2 = run(b, ["--check"]);
+    const r2 = run(b);
+    ok(c2.code === 0 && r2.out.includes("Nothing to do") && boots(r2) === "" && named(read(b.plist)).app === appNow && appNow !== app, `two copies as pinned: the one the plist names is kept, and the tier is not moved (${c2.code}: ${boots(r2)} ${named(read(b.plist)).app})`);
+    writeFileSync(serveOf(b, app), `${REAL.serve}\n# edited where it was installed\n`);
+  }
+  {
     // A second contract.py beside serve.py is one serve.py would compare, and refuse if it differed.
     const extra = join(b.dir, appNow, "h2o", "contract.py");
     writeFileSync(extra, "another\n");
@@ -656,6 +678,7 @@ for (const [args, words, prep] of [
   ok(read(b.plist) === filled(b, env3, app2) && backups(b).length === nb + 1 && read(join(b.dir, "backups", backups(b).at(-1) ?? "")) === oldPlist, "serve.py moved, install: the new plist in place, the old one copied byte for byte");
   ok(up.out.includes(`not used by ${b.label}: ${join(b.dir, appNow)} `), "serve.py moved, install: says which directory the label no longer uses");
   ok(!moved.out.includes(`not used by ${b.label}: ${join(b.dir, appNow)}`), "serve.py moved, check: the copy the live plist runs is not said to be unused, though this checkout pins another");
+  ok(/agent +DIFFERS +under .* launchd runs .* on another serve\.py than [^:]*$/m.test(moved.out) && !moved.out.includes("was loaded before"), "serve.py moved, check: the agent row says what launchd runs, and gives no cause it does not know");
   // Another label's plist in the same --agents names a directory here: a second tier sharing --dir. Not unused.
   {
     const theirs = join(b.agents, "test.ob1.another-tier.plist");
@@ -823,6 +846,17 @@ for (const [args, words, prep] of [
     `a move to another port that fails: the old plist back and loaded, and it is the old port that is read (${r.code}: ${r.err.trim()})`);
 }
 
+{
+  // The plist put back names no port: its tier serves serve.py's own, 8022, and that is where the way back reads.
+  const b = sandbox();
+  mkdirSync(b.agents, { recursive: true });
+  writeFileSync(b.plist, "a plist made by hand, naming no port\n");
+  set(b, "cannot-start", "env-\n");
+  const r = run(b);
+  ok(r.code === 1 && read(b.plist) === "a plist made by hand, naming no port\n" && r.err.includes("and loaded, and http://127.0.0.1:8022 answers.") && !r.err.includes(`${URL_} answers`),
+    `a plist that names no port put back: it is 8022 that is read (${r.code}: ${r.err.trim().split("\n").at(-1)})`);
+}
+
 // ── the port answers as pinned while the agent just loaded is not running: that answer is another process's ───────
 {
   const b = sandbox();
@@ -940,6 +974,8 @@ for (const [why, flag, words, envLeft] of [
   // A limit on the second run: without the lock it would enter the held download too, and the suite would wait for ever.
   const second = Bun.spawnSync(["/bin/bash", b.script, "--wait", "2", "--label", b.label, "--port", PORT], { env: b.env, cwd: b.sb, stdout: "pipe", stderr: "pipe", timeout: 30_000, killSignal: "SIGKILL" });
   const envs = dirs(b, "env-");
+  const during = run(b, ["--check"]);
+  ok(during.out.includes("an install is at work in") && !during.out.includes("not used by"), `a check while an install is at work: says so, and lists no directory as unused, the one being filled least of all (${during.out.split("\n").slice(-4).join(" | ")})`);
   unset(b, "download-hold");
   const code = await a.exited;
   ok(second.exitCode === 1 && second.stderr.toString().includes("which is running): one install runs in a directory at a time") && envs.length === 1, `a second install while the first is in its download: refused, the first's build left alone (${second.exitCode}: ${second.stderr.toString().trim()})`);
@@ -1029,21 +1065,51 @@ for (const before of [true, false]) {
     `SIGTERM as a first plist is put in place: exit 143, no plist left, nothing loaded (${r.code}: ${r.err.trim()})`);
 }
 
+for (const stuck of [false, true]) {
+  // The plist can't be put back (its directory is made unwritable as the new one goes in): said with where the copy
+  // is, and what this run loaded is unloaded, or said to be still held when it will not unload.
+  const b = sandbox();
+  preload(b, HAND);
+  set(b, "cannot-start", "env-\n");
+  const mv = join(b.sb, "bin", "mv");
+  writeFileSync(mv, `#!/bin/bash\n"${join(TOOLS, "mv")}" "$@"; rc=$?\ncase "\${!#}" in *.plist) chmod 500 "$(dirname "\${!#}")"${stuck ? '; : > "$S/stuck"' : ""} ;; esac\nexit $rc\n`);
+  chmodSync(mv, 0o755);
+  const r = run(b);
+  chmodSync(b.agents, 0o755);
+  const copy = backups(b)[0] ?? "none";
+  if (process.getuid?.() !== 0) ok(r.code === 1 && r.err.includes(`could NOT be put back: it is at ${join(b.dir, "backups", copy)}`) && read(join(b.dir, "backups", copy)) === HAND && readdirSync(b.agents).join() === `${b.label}.plist`
+    && (stuck ? r.err.includes("launchd still holds what this run loaded") && loadedText(b) !== null : r.err.includes("what this run loaded is unloaded") && loadedText(b) === null),
+    `the plist can't be put back${stuck ? ", and the new job will not unload" : ""}: exit 1, the copy named and whole, and what launchd holds said as it is (${r.code}: ${r.err.trim().split("\n").at(-1)})`);
+}
+
 // ── a caller's umask does not reach the plist ─────────────────────────────────────────────────────────────────────
 for (const umask of ["002", "077"]) {
   const b = sandbox();
   const r = run(b, [], { umask });
   ok(r.code === 0 && (statSync(b.plist).mode & 0o777) === 0o644, `under umask ${umask}: the plist is mode 644, which launchd loads (${r.code}: ${existsSync(b.plist) ? (statSync(b.plist).mode & 0o777).toString(8) : "none"})`);
+  const made = join(b.dir, dirs(b, "env-")[0] ?? "none", "installed");
+  ok(existsSync(made) && (statSync(made).mode & 0o777) === 0o644 && (statSync(join(b.dir, dirs(b, "app-")[0] ?? "none", "contract.py")).mode & 0o022) === 0, `under umask ${umask}: what the agent runs is the user's alone to write, and readable (${existsSync(made) ? (statSync(made).mode & 0o777).toString(8) : "none"})`);
 }
 
 // ── an offline answer that names a directory without the weights is not "cached" ──────────────────────────────────
 {
   const b = sandbox();
-  mkdirSync(join(b.state, "snap"));
+  mkdirSync(join(b.state, "snaps", MODEL_REVISION), { recursive: true });
   set(b, "snap-without-weights");
   const r = run(b);
   const fetches = r.calls.filter((c) => c.startsWith("fetch "));
   ok(r.code === 0 && fetches.map((f) => f.split(" ")[1]).join() === "offline=1,offline=0,offline=1" && r.out.includes("weights: fetched."), `a cache holding the revision but not its weights: fetched (${r.code}: ${fetches.map((f) => f.split(" ")[1])})`);
+}
+
+{
+  // The cache answers with a snapshot that holds weights and is not the pinned commit's: not the model, so fetched.
+  const b = sandbox();
+  set(b, "snap-other-name");
+  const r = run(b);
+  const fetches = r.calls.filter((c) => c.startsWith("fetch "));
+  ok(r.code === 0 && fetches.map((f) => f.split(" ")[1]).join() === "offline=1,offline=0,offline=1" && r.out.includes("weights: fetched."), `a cache that answers with another commit's snapshot: not taken for the model, fetched (${r.code}: ${fetches.map((f) => f.split(" ")[1])})`);
+  set(b, "snap-other-name");
+  ok(/weights +DIFFERS/.test(run(b, ["--check"]).out), "and a check reads such a cache as not holding the model");
 }
 
 // ── the tier's directory as the hand-made tier left it: a contract.py of another day beside the copies' directories

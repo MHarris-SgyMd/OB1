@@ -85,7 +85,10 @@ its hand-made environment until the script is run on its machine.
 - **The model** is `h2oai/h2o-lightning-4b` at `v1.2.3`, which is commit
   `acaf0d4ea251e54de928c75ef4352670d33192d3`, with weights of sha256
   `2d51561f221e1549d91bd1c38b3512a1435dd32950d454a9f040f1d4d11497b6`. The
-  script holds a started tier's `/info` to both.
+  script holds a started tier's `/info` to both. It asks for the weights, and
+  starts the agent, by the commit (`H2O_REVISION` in the plist): a tag can be
+  moved where it is published, and a start reads the cache by the name it is
+  given. A start by hand without `H2O_REVISION` asks for the tag.
 - **Tested on it** (2026-12-29, an environment `install.sh` made in a scratch
   directory, serving on a spare port): `test_serve.py` passes, 104 of 104, and
   on 302 questions `conformance.py` passes: top answers agree on all 302, the
@@ -481,8 +484,8 @@ The weights, 9.1 GB, are in Hugging Face's cache, `~/.cache/huggingface`, where
 `serve.py` reads them. A clean-up of `~/.cache` takes them, and the running
 tier goes on answering until its next start, which then fails: the agent starts
 offline (`HF_HUB_OFFLINE=1`). `--check` reads the cache for that reason: it
-asks for `serve.py`'s list of files offline, as a start does, and looks for
-`model.safetensors` in the answer.
+asks for `serve.py`'s list of files offline and by the pinned commit, as the
+agent's start does, and looks for `model.safetensors` in the answer.
 
 **What an install does,** in order. One install runs in a directory at a time:
 a lock, `install.lock`, a link whose text is the run's process id. It is never
@@ -580,19 +583,20 @@ launchctl bootout gui/$(id -u)/com.openbrain.h2o-tier-trial    # when done: it i
 loaded from another plist than the one it would write is refused before it
 makes anything. So is one that would move a loaded label to another port
 (a trial that forgot its `--label`), one whose label is loaded from a plist
-that is gone, and one whose plist is a symbolic link. A trial that forgets its
+that is gone, one whose plist is a symbolic link, and one run as root. A trial that forgets its
 `--port` stops at the switch, since the first tier still answers there. A directory named through a link, or
 with a doubled slash, is the same directory: the script writes each as its
 real path, which is how `launchd` reports the plist it loaded.
 
 To move the tier to another `serve.py` or another pin, run the install from
-the checkout that holds it. Directories nothing of this label uses any more
-are left, and named by every install and every `--check`: never one the plist
-in place names or `launchd` is running, whatever checkout the check is run
-from. Each is said with whether a plist in `backups/` still names it. One that
-none names can go (unless a second tier of yours shares the directory); one
-that a copied plist names can go with that copy, once you no longer mean to
-put it back.
+the checkout that holds it. Directories nothing uses any more are left, and
+named by every `--check` and by an install that ends well or finds nothing to
+do: never one that a plist in `~/Library/LaunchAgents` names or `launchd` is
+running, whatever checkout the check is run from, and none at all while
+another install is at work. Each is said with whether a plist in `backups/`
+still names it. One that none names can go; one that a copied plist names can
+go with that copy, once you no longer mean to put it back. A second tier whose
+plist is kept somewhere else, sharing the directory, is not seen by that list.
 
 To remove the tier: unset `OB1_CONSOLIDATE_DECIDER` and its `_URL` and `_LOCAL`
 in each brain's env file first (left set, the pass decides nothing while the

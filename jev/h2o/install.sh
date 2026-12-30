@@ -49,6 +49,8 @@
 set -euo pipefail
 # A CDPATH of the caller's would make `cd` print where it went, into the paths read from it below.
 unset CDPATH
+# What it makes is the user's to write and anyone's to read, whatever the caller's umask: the agent runs it.
+umask 022
 unset ENV APP PY BUILDING SWITCHING BACKUP NEWPLIST ENV_OK ENV_WHY APP_OK APP_WHY 2>/dev/null || true
 unset A_LOADED A_PATH A_PROGRAM A_STATE A_EXIT A_SERVE EXITED ENV_BAD APP_BAD WHY_PY WHY_APP STUCK ASKED A_PORT A_OUT LOCK MINE 2>/dev/null || true
 
@@ -59,7 +61,9 @@ PYTHON_VERSION=3.14.11
 PYTHON_BUILD=20261215
 PYTHON_SHA256=1484d8e95022ead98930a7adb668a33f318c23e99ac148b416d8b9c31f37fcd9
 # The model: what /info must name once the tier is up. serve.py's default revision, v1.2.3, is this commit of
-# h2oai/h2o-lightning-4b, and these are its weights (the hash H2O's routing set names).
+# h2oai/h2o-lightning-4b, and these are its weights (the hash H2O's routing set names). The weights are asked
+# for, and the agent is started, by the commit and not the tag: a tag can be moved where it is published, and a
+# start reads the cache by the name it is given.
 MODEL_REVISION=acaf0d4ea251e54de928c75ef4352670d33192d3
 WEIGHTS_SHA256=2d51561f221e1549d91bd1c38b3512a1435dd32950d454a9f040f1d4d11497b6
 
@@ -112,6 +116,7 @@ while [ $# -gt 0 ]; do
 done
 
 [ -n "${HOME:-}" ] || refuse "HOME is not set."
+[ "$(id -u)" != 0 ] || refuse "run this as the user whose tier it is, not as root: what root makes in that user's home, the user's agent can't replace."
 whole() { case "$1" in ''|*[!0-9]*) return 1 ;; esac; [ "${#1}" -le 6 ]; }
 whole "$PORT" && [ "$PORT" -ge 1 ] && [ "$PORT" -le 65535 ] || refuse "--port is a port number, 1 to 65535, not $PORT."
 whole "$WAIT" && [ "$WAIT" -ge 1 ] || refuse "--wait is a number of seconds, 1 or more, not $WAIT."
@@ -165,6 +170,8 @@ done
 ENV_ID="$({ printf '%s %s %s\n' "$PYTHON_VERSION" "$PYTHON_BUILD" "$PYTHON_SHA256"; cat "$REQUIREMENTS"; } | sha256 | cut -c1-12)"
 APP_ID="$(cat "$SERVE_PY" "$CONTRACT_PY" | sha256 | cut -c1-12)"
 PLIST="$AGENTS/$LABEL.plist"
+LOCK="$DIR/install.lock"
+MINE=0        # 1 once this run has made the lock
 DOMAIN="gui/$(id -u)"
 URL="http://127.0.0.1:$PORT"
 
@@ -251,27 +258,28 @@ choose_app() {
 }
 
 # ── the weights ───────────────────────────────────────────────────────────────────────────────────────────────────
-# serve.py's own list of files, asked of Hugging Face's cache, with the environment launchd gives the agent (a
-# cache named in this shell's settings is not the agent's). Offline it answers from the cache alone, and writes
-# nothing; its last line is the snapshot's directory.
+# serve.py's own list of files, asked of Hugging Face's cache by the pinned commit, with the environment launchd
+# gives the agent (a cache named in this shell's settings is not the agent's). Offline it answers from the cache
+# alone, and writes nothing; its last line is the snapshot's directory.
 SNAPSHOT='import importlib.util, sys
 spec = importlib.util.spec_from_file_location("h2o_serve", sys.argv[1]); serve = importlib.util.module_from_spec(spec); spec.loader.exec_module(serve)
 print(serve.snapshot())'
 # The snapshot's directory when the cache holds the weights whole; nothing otherwise.
 weights_cached() {
   local snap
-  snap="$(env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin HF_HUB_OFFLINE=1 "$PY" -I -B -c "$SNAPSHOT" "$APP/h2o/serve.py" 2>/dev/null | tail -n 1)" || return 0
-  [ -n "$snap" ] && [ -f "$snap/model.safetensors" ] && printf '%s\n' "$snap"
+  snap="$(env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin HF_HUB_OFFLINE=1 H2O_REVISION="$MODEL_REVISION" "$PY" -I -B -c "$SNAPSHOT" "$APP/h2o/serve.py" 2>/dev/null | tail -n 1)" || return 0
+  # The cache names a snapshot's directory by its commit: one of another name is not the pinned model.
+  [ -n "$snap" ] && [ "${snap##*/}" = "$MODEL_REVISION" ] && [ -f "$snap/model.safetensors" ] && printf '%s\n' "$snap"
   return 0
 }
 
 # ── the plist ─────────────────────────────────────────────────────────────────────────────────────────────────────
-# The template with its five placeholders filled, each value escaped for XML. Plain text replacement, no pattern: a
+# The template with its six placeholders filled, each value escaped for XML. Plain text replacement, no pattern: a
 # path may hold anything but a line break.
 xml() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
 rendered_plist() {
-  F_LABEL="$(xml "$LABEL")" F_PYTHON="$(xml "$PY")" F_SERVE="$(xml "$APP/h2o/serve.py")" F_PORT="$PORT" F_LOG="$(xml "$LOG")" awk '
-    BEGIN { v["__LABEL__"] = ENVIRON["F_LABEL"]; v["__PYTHON__"] = ENVIRON["F_PYTHON"]; v["__SERVE_PY__"] = ENVIRON["F_SERVE"]; v["__PORT__"] = ENVIRON["F_PORT"]; v["__LOG__"] = ENVIRON["F_LOG"] }
+  F_LABEL="$(xml "$LABEL")" F_PYTHON="$(xml "$PY")" F_SERVE="$(xml "$APP/h2o/serve.py")" F_PORT="$PORT" F_LOG="$(xml "$LOG")" F_REVISION="$MODEL_REVISION" awk '
+    BEGIN { v["__LABEL__"] = ENVIRON["F_LABEL"]; v["__PYTHON__"] = ENVIRON["F_PYTHON"]; v["__SERVE_PY__"] = ENVIRON["F_SERVE"]; v["__PORT__"] = ENVIRON["F_PORT"]; v["__LOG__"] = ENVIRON["F_LOG"]; v["__REVISION__"] = ENVIRON["F_REVISION"] }
     # One pass over the line: the earliest placeholder is filled and the scan goes on after its value, so a value
     # that itself holds a placeholder (a directory named __PORT__) is written as it is.
     { s = $0; out = ""
@@ -305,7 +313,7 @@ agent_read() {
 $out
 EOF
   # As a number, so that 08022 is 8022; a job that names no port serves serve.py's own default.
-  A_PORT="${A_PORT%% *}"
+  A_PORT="${A_PORT//[[:space:]]/}"
   case "$A_PORT" in '') A_PORT=8022 ;; *[!0-9]*) ;; *) [ "${#A_PORT}" -gt 6 ] || A_PORT=$((10#$A_PORT)) ;; esac
 }
 loaded() { agent_read; [ "$A_LOADED" = 1 ]; }
@@ -316,7 +324,7 @@ agent_problem() {
   [ "$A_PATH" = "$PLIST" ] || { echo "$LABEL is loaded from $A_PATH, not $PLIST"; return 0; }
   [ -z "$A_PORT" ] || [ "$A_PORT" = "$PORT" ] || { echo "$LABEL serves port $A_PORT, not $PORT"; return 0; }
   [ "$A_PROGRAM" = "$PY" ] || { echo "under $LABEL launchd runs ${A_PROGRAM:-a program it does not name}, not $PY"; return 0; }
-  [ "$A_SERVE" = 1 ] || { echo "under $LABEL launchd runs $PY on another serve.py than $APP/h2o/serve.py: the job was loaded before the plist named this one"; return 0; }
+  [ "$A_SERVE" = 1 ] || { echo "under $LABEL launchd runs $PY on another serve.py than $APP/h2o/serve.py"; return 0; }
   [ "$A_STATE" = running ] || { echo "$LABEL is loaded and not running (state: ${A_STATE:-none}${A_EXIT:+, its program last ended with $A_EXIT})"; return 0; }
 }
 # -q and --noproxy: the tier is on this machine, whatever proxy or settings file the caller's curl has.
@@ -339,16 +347,20 @@ choose_app
 # when the check is not as pinned, and a directory a live tier runs is never one that "can go". Each is said with
 # whether a copied plist names it.
 list_unused() {
-  local old
+  local old said=0
+  # While another install is at work, a directory it is still filling would read as one nothing uses.
+  if [ "$MINE" = 0 ] && { [ -e "$LOCK" ] || [ -L "$LOCK" ]; }; then say "an install is at work in $DIR ($LOCK is there): the directories nothing uses are not listed now."; return 0; fi
   agent_read
   for old in "$DIR"/env-* "$DIR"/app-*; do
     [ -e "$old" ] || [ -L "$old" ] || continue
     case "$old" in "$ENV"|"$APP") continue ;; esac
     case "$A_OUT" in *"$old/"*) continue ;; esac
     ! grep -q -s -F "$(xml "$old")/" "$AGENTS"/*.plist || continue
+    said=1
     if grep -q -s -F "$(xml "$old")/" "$DIR"/backups/*; then say "not used by $LABEL: $old (a plist in $DIR/backups still names it: it can go when that copy is of no more use)."
-    else say "not used by $LABEL: $old (no plist in $AGENTS or in $DIR/backups names it: it can go, unless a tier whose plist is elsewhere shares this directory)."; fi
+    else say "not used by $LABEL: $old (no plist in $AGENTS or in $DIR/backups names it: it can go)."; fi
   done
+  [ "$said" = 0 ] || say "(a tier whose plist is somewhere else than $AGENTS, sharing this directory, is not seen by that list.)"
 }
 
 # ── --check ───────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -407,10 +419,8 @@ agent_read
 [ ! -L "$PLIST" ] || refuse "$PLIST is a symbolic link: this install replaces a file. Put the plist itself there, or name another --agents."
 
 BUILDING=""   # a directory this run made and is filling, removed if the run stops before it is whole
-MINE=0        # 1 once this run has made the lock
 ASKED=0       # 1 once this run has asked launchd to unload the agent
 STUCK=0       # 1 when launchd would not unload the job on the way back
-LOCK="$DIR/install.lock"
 SWITCHING=0   # 1 from the moment the plist is replaced until the new tier has answered as pinned
 BACKUP=""     # the copy of the plist this run replaced
 NEWPLIST=""
@@ -464,14 +474,12 @@ restore() {
       rm -f "$PLIST.back.$$"
       # Not put back, and no need when the plist in place is the copy's bytes: it was never replaced.
       if ! cmp -s "$BACKUP" "$PLIST"; then
-        [ "$ASKED" = 0 ] || stop_agent || true
-        warn "the plist it replaced could NOT be put back: it is at $BACKUP, and what this run loaded is unloaded."
+        if [ "$ASKED" = 0 ]; then warn "the plist it replaced could NOT be put back: it is at $BACKUP. launchd was not asked to unload anything, so what ran before still runs."
+        elif stop_agent; then warn "the plist it replaced could NOT be put back: it is at $BACKUP, and what this run loaded is unloaded."
+        else warn "the plist it replaced could NOT be put back: it is at $BACKUP, and launchd still holds what this run loaded: launchctl bootout $DOMAIN/$LABEL removes it."; fi
         return 0
       fi
     fi
-    # The tier that comes back answers where its own plist says, which is another port when the run was moving it.
-    port="$(awk '/<key>JEV_PORT<\/key>/ { f = 1; next } f { sub(/^[^<]*<string>/, ""); sub(/<\/string>.*$/, ""); print; exit }' "$BACKUP" 2>/dev/null)" || port=""
-    case "$port" in ''|*[!0-9]*) ;; *) URL="http://127.0.0.1:$port" ;; esac
   fi
   if [ "$ASKED" = 0 ]; then
     # launchd was never asked to unload: what ran before still runs, and is left running.
@@ -493,6 +501,11 @@ restore() {
     else warn "the plist it replaced is back at $PLIST, launchd still holds the job it would not unload, and $URL does NOT answer. To run the plist that is back: launchctl bootout $DOMAIN/$LABEL, then launchctl bootstrap $DOMAIN $PLIST."; fi
     return 0
   fi
+  # From here what is read is the tier the plist put back starts. It answers where its own plist says, which is
+  # another port when the run was moving it:
+  # the string after its JEV_PORT key, on that line or the next, and serve.py's 8022 where it names none.
+  port="$(awk '/<key>JEV_PORT<\/key>/ { f = 1; sub(/.*<key>JEV_PORT<\/key>/, "") } f && /<string>/ { sub(/^[^<]*<string>/, ""); sub(/<\/string>.*$/, ""); print; exit }' "$BACKUP" 2>/dev/null)" || port=""
+  case "$port" in '') URL="http://127.0.0.1:8022" ;; *[!0-9]*) ;; *) [ "${#port}" -gt 6 ] || URL="http://127.0.0.1:$((10#$port))" ;; esac
   if ! start_agent; then warn "the plist it replaced is back at $PLIST, and launchd would NOT load it: launchctl bootstrap $DOMAIN $PLIST says why."; return 0; fi
   if wait_healthy; then warn "the plist it replaced is back at $PLIST and loaded, and $URL answers."
   else warn "the plist it replaced is back at $PLIST and loaded, and $URL does NOT answer: see $LOG."; fi
@@ -530,16 +543,21 @@ mkdir -p "$DIR"
 # over: a run that was killed leaves it, and the operator who knows no install is running removes it.
 if [ -e "$LOCK" ] || [ -L "$LOCK" ]; then
   other="$(readlink "$LOCK" 2>/dev/null || true)"
+  case "$other" in ''|*[!0-9]*) ;; *) [ "${#other}" -gt 9 ] || other=$((10#$other)) ;; esac
   case "$other" in ''|*[!0-9]*|0|1) other="it names no run" ;; "$$") other="pid $$, this run's own number, left by an earlier run" ;; *) if kill -0 "$other" 2>/dev/null; then other="pid $other, which is running"; else other="pid $other, which is gone or is another user's"; fi ;; esac
   fail "$LOCK is there ($other): one install runs in a directory at a time. If none is running, remove it and run this again."
 fi
-ln -s "$$" "$LOCK" 2>/dev/null && [ "$(readlink "$LOCK" 2>/dev/null)" = "$$" ] || fail "$LOCK could not be made: another install took the name first, or $DIR can't be written."
+# Marked this run's before it is made: finish removes it only while its text is this run's pid, so a signal
+# between the two lines can't leave it behind.
 MINE=1
+ln -s "$$" "$LOCK" 2>/dev/null && [ "$(readlink "$LOCK" 2>/dev/null)" = "$$" ] || fail "$LOCK could not be made: another install took the name first, or $DIR can't be written."
 # The names are chosen again now that no other install can be making one.
 choose_env
 choose_app
 # With the lock held no other run is making copies, so a `.new.` directory is one a killed run left.
 for d in "$DIR"/app-*.new.*; do
+  # Only a name of this script's own making: twelve hex digits, perhaps a count, and a pid.
+  [[ "${d##*/}" =~ ^app-[0-9a-f]{12}(-[0-9]+)?\.new\.[0-9]+$ ]] || continue
   [ ! -d "$d" ] || [ -L "$d" ] || { rm -rf "$d"; say "removed $d, which a run that was killed left unfinished."; }
 done
 
@@ -560,9 +578,10 @@ else
   rm -f "$ENV/python.tar.gz"
   [ -x "$PY" ] || fail "the Python's archive holds no ${PY#"$ENV"/}."
   # --no-deps: the list is the whole environment, and one pin in it is outside another's stated range (numpy, the
-  # list's own header). --require-hashes: a file that is not the one pinned is refused. --isolated: no setting or
-  # index of the caller's.
-  "$PY" -I -m pip install --isolated --quiet --disable-pip-version-check --no-input --no-deps --require-hashes --only-binary :all: -r "$REQUIREMENTS" \
+  # list's own header). --require-hashes: a file that is not the one pinned is refused. --isolated keeps out the
+  # caller's PIP_* settings and user file, and PIP_CONFIG_FILE=/dev/null the file that variable names and the
+  # machine's own: a `target` or `prefix` there would send the packages somewhere else.
+  PIP_CONFIG_FILE=/dev/null "$PY" -I -m pip install --isolated --quiet --disable-pip-version-check --no-input --no-deps --require-hashes --only-binary :all: -r "$REQUIREMENTS" \
     || fail "the packages could not be installed as pinned."
   "$PY" -I -c 'import torch, transformers, decider, fastapi, uvicorn' || fail "the environment does not import what serve.py needs."
   : > "$ENV/.complete"
@@ -592,7 +611,8 @@ fi
 if [ -n "$(weights_cached)" ]; then say "weights: cached."
 else
   say "weights: fetching from huggingface.co into $HOME/.cache/huggingface (9.1 GB the first time)."
-  env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin "$PY" -I -B -c "$SNAPSHOT" "$APP/h2o/serve.py" >/dev/null || fail "the weights could not be fetched."
+  # No token of the user's is sent for a public model.
+  env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin H2O_REVISION="$MODEL_REVISION" HF_HUB_DISABLE_IMPLICIT_TOKEN=1 "$PY" -I -B -c "$SNAPSHOT" "$APP/h2o/serve.py" >/dev/null || fail "the weights could not be fetched."
   [ -n "$(weights_cached)" ] || fail "the weights were fetched and are still not whole in the cache."
   say "weights: fetched."
 fi
@@ -607,8 +627,8 @@ if [ -f "$PLIST" ] && [ "$(cat "$PLIST")" = "$want" ] && [ -z "$(agent_problem)"
 fi
 mkdir -p "$AGENTS" "$(dirname "$LOG")"
 NEWPLIST="$PLIST.new.$$"
+# Mode 644 by the umask set at the top: launchd will not load a plist others can write.
 printf '%s\n' "$want" > "$NEWPLIST"
-chmod 644 "$NEWPLIST"
 if [ -e "$PLIST" ]; then
   mkdir -p "$DIR/backups"
   BACKUP="$(fresh "$DIR/backups/$LABEL.plist.")"

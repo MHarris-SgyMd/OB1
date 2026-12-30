@@ -5,9 +5,10 @@
   SMD-3326). A host process: PyTorch MPS runs only on the host. The stack reaches it at
   http://host.containers.internal:8022 under podman machine (OB1_CONSOLIDATE_DECIDER_URL).
 
-  A template: jev/h2o/install.sh fills its five placeholders and installs it (SMD-5704; jev/h2o/README.md,
+  A template: jev/h2o/install.sh fills its six placeholders and installs it (SMD-5704; jev/h2o/README.md,
   "Deploy"), and its check mode holds the installed plist to this text. The placeholders are the label, the
-  Python of the tier's own environment, the copy of serve.py beside its contract.py, the port and the log.
+  Python of the tier's own environment, the copy of serve.py beside its contract.py, the port, the log and the
+  model's commit.
   It starts offline, so the weights must be cached before it loads: the install fetches them first.
   Kept alive: while OB1_CONSOLIDATE_DECIDER_URL names a tier that does not answer, preflight warns and
   the consolidation pass decides nothing (jev/h2o/README.md, "When the tier is down").
@@ -29,6 +30,9 @@
     <!-- Offline: a start never reaches the network, so the weights must already be cached. -->
     <key>HF_HUB_OFFLINE</key>
     <string>1</string>
+    <!-- The model by its commit: a tag can be moved where it is published, and a start reads the cache by this name. -->
+    <key>H2O_REVISION</key>
+    <string>__REVISION__</string>
     <!-- SMD-2082's admission bound (serve.py's defaults); every brain on the machine shares it. -->
     <key>JEV_MAX_QUEUED</key>
     <string>8</string>
