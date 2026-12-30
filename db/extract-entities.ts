@@ -1737,7 +1737,7 @@ async function extractWith(sql: SQL, opts: ExtractOptions, settled: Numbers, out
     if (after.partial > 0) await printPartials(ctx, after);
     if (after.failed > 0) await failedRows({ sql, job: JOB, err }, after.failed);
   }
-  leftInPool(after, { err, ttl: TTL, stopping: stops.stopping, limitReached, holders: true });
+  leftInPool(after, { err, job: JOB, ttl: TTL, stopping: stops.stopping, limitReached, holders: true });
   if (configError) {
     err(
       `\n  The provider refused the request itself: ${configError.slice(0, 300)}\n` +

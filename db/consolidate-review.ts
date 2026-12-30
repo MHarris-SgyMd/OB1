@@ -1070,7 +1070,7 @@ export async function printStatus(ctx: ReviewContext, run: StatusRun): Promise<n
   const { statusOnly: STATUS_ONLY, dryRun: DRY_RUN, retryFailed: RETRY_FAILED, limit: LIMIT, workers: WORKERS, ttl: TTL, heartbeat: HEARTBEAT, relationsOff: RELATIONS_OFF, has079: HAS_079, has102: HAS_102 } = run;
   const c = await counts(ctx);
   printCounts(ctx, c, STATUS_ONLY ? "status" : "before");
-  if (c.claimed > 0) for (const h of await leaseHolders(sql, JOB)) out(describeHolder(h));
+  if (c.claimed > 0) for (const h of await leaseHolders(sql, JOB)) out(describeHolder(h, JOB));
   await printQueue(ctx, { statusOnly: STATUS_ONLY, dryRun: DRY_RUN, has102: HAS_102 });
   // 084 present but this role cannot write relations: say so before a run drops them (review pass 3).
   if (RELATIONS_OFF && (await has084(ctx))) out(`  relations: a run under this role would store none — ${RELATIONS_OFF}`);

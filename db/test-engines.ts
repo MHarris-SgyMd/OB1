@@ -1533,6 +1533,18 @@ for (const env of [{}, { OB1_EMBEDDING_MODEL: "  m1  ", OB1_EMBEDDING_DIM: " 768
   const waitedLookup = await waitingLookup.catch((e: Error) => `threw ${e.message}`);
   ok(JSON.stringify(waitedLookup) === JSON.stringify({ code: 130 }) && /the database is not answering .* — waiting for it/.test(w10.errs.join("|")) && w10.errs.at(-1) === "STOPPED",
      `…a follower's lookup waits the database out where its start waits, and a stop ends the wait, 130 (${JSON.stringify(waitedLookup)}, ${JSON.stringify(w10.errs.map((l) => l.slice(0, 60)))})`);
+  // A read-scope worker key (SMD-2667): refused as identity, 2, before the lookup — a follower's start that asked the
+  // closed port would wait the outage out until the stop, 130, and say so.
+  const readStop = new AbortController();
+  const w11 = capture();
+  const readHeard: unknown[] = [];
+  setTimeout(() => readStop.abort(), 200);
+  const readKey = await startIdentity(passStart({ url: closed, signal: readStop.signal, onStart: (r) => readHeard.push(r) }, w11, { stopped: "STOPPED", waits: true }), {
+    env: { OB1_WORKER_KEY: "raw-key", MCP_ACCESS_KEYS: `reader:read:${hashKey("raw-key")}` }, follow: true, noKey: "  no key", regate: { verb: "extracted", refusal: () => "the policy refuses" },
+  }).catch((e: Error) => `threw ${e.message}`);
+  ok(JSON.stringify(readKey) === JSON.stringify({ code: 2 }) && JSON.stringify(readHeard) === JSON.stringify([{ ok: false, refused: "identity" }])
+     && /OB1_WORKER_KEY is "reader", a read-scope key/.test(w11.errs.join("|")) && !/waiting for it|STOPPED/.test(w11.errs.join("|")) && w11.outs.length === 0,
+     `startIdentity: a read-scope worker key is refused as identity, 2, the registry not asked — no wait, no agent line (${JSON.stringify({ readKey, readHeard, errs: w11.errs.map((l) => l.trim().slice(0, 60)) })})`);
   // startWait: nothing to wait for, null; an answer, null and said; a refusal of what answered, heard by its kind and
   // 2; a stop, 130; said through the caller's stamper while it lasts. The wait's sleep is the suite's: no wall clock.
   const w8 = capture();
@@ -2011,18 +2023,24 @@ for (const env of [{}, { OB1_EMBEDDING_MODEL: "  m1  ", OB1_EMBEDDING_DIM: " 768
   ok(failedLines[0] === "\n  failed rows (10 of 12) — fix the cause and re-run with --retry-failed:" && failedLines.length > 1 && failedLines.slice(1).join("\n").includes("t1") && failures.said.length === 1,
      `failedRows: the header with the newest ten of them, then the rows (${JSON.stringify(failedLines)})`);
   const left: string[] = [];
-  leftInPool({ claimed: 2, pending: 3 }, { err: (l) => left.push(l), ttl: 900, stopping: false, limitReached: () => false, holders: true });
-  leftInPool({ claimed: 1, pending: 0 }, { err: (l) => left.push(l), ttl: 60, stopping: false, limitReached: () => false, holders: false });
-  leftInPool({ claimed: 2, pending: 3 }, { err: (l) => left.push(l), ttl: 900, stopping: true, limitReached: () => false, holders: true });
-  leftInPool({ claimed: 0, pending: 3 }, { err: (l) => left.push(l), ttl: 900, stopping: false, limitReached: () => true, holders: true });
-  leftInPool({ claimed: 4, pending: 3 }, { err: (l) => left.push(l), ttl: 30, stopping: false, limitReached: () => true, holders: false });
+  leftInPool({ claimed: 2, pending: 3 }, { err: (l) => left.push(l), job: "extract:j", ttl: 900, stopping: false, limitReached: () => false, holders: true });
+  leftInPool({ claimed: 1, pending: 0 }, { err: (l) => left.push(l), job: "retag:j", ttl: 60, stopping: false, limitReached: () => false, holders: false });
+  leftInPool({ claimed: 2, pending: 3 }, { err: (l) => left.push(l), job: "extract:j", ttl: 900, stopping: true, limitReached: () => false, holders: true });
+  leftInPool({ claimed: 0, pending: 3 }, { err: (l) => left.push(l), job: "extract:j", ttl: 900, stopping: false, limitReached: () => true, holders: true });
+  leftInPool({ claimed: 4, pending: 3 }, { err: (l) => left.push(l), job: "retag:j", ttl: 30, stopping: false, limitReached: () => true, holders: false });
   ok(JSON.stringify(left) === JSON.stringify([
-       "\n  2 row(s) are still leased — by another process running this job, or left by a worker that failed. They return to the pool within 900 s of the holder's last heartbeat; --status names each holder, and a dead one's rows return at once with SELECT release_claims_for_worker(job, worker_id).",
+       "\n  2 row(s) are still leased — by another process running this job, or left by a worker that failed. They return to the pool within 900 s of the holder's last heartbeat; --status names each holder. A dead one's rows: the release_stale_leases tool (work_type extract:j) returns them now once their lease has lapsed, and (work_type extract:j, include_live with the worker_id --status names) before then, which a live holder would read as a lost lease; with only a database connection, SELECT release_claims_for_worker(job, worker_id) returns them at once.",
        "\n  3 row(s) are still pending: every worker stopped before the pool was empty. Re-run.",
        "\n  1 row(s) are still leased — by another process running this job, or left by a worker that failed. They return to the pool within 60 s of the holder's last heartbeat.",
        "\n  4 row(s) are still leased — by another process running this job, or left by a worker that failed. They return to the pool within 30 s of the holder's last heartbeat.",
      ]),
      `leftInPool: the leased and pending rows, the holders' remedy where asked, none once stopping, and at --limit the leased alone (${JSON.stringify(left)})`);
+  // The --status line for a holder names the release_stale_leases tool under the key and that holder's worker_id
+  // (preflight's reclaim, SMD-2656), the SQL call kept for a database connection alone, the worker_id cleaned.
+  const { describeHolder } = await import("./lease.ts");
+  const holderLine = describeHolder({ worker_id: "gh\x1bost", rows: 1, deadline: "2026-12-30 17:00:00+00" }, "reembed:test");
+  ok(holderLine === "    held by ghost: 1 rows, earliest lease deadline 2026-12-30 17:00:00+00 — moved forward on each heartbeat while the holder lives, so a deadline still ahead means it was alive at its last beat; a dead holder's rows return when it passes — the release_stale_leases tool (work_type reembed:test) returns them now once their lease has lapsed, and (work_type reembed:test, include_live with the worker_id ghost) before then, which a live holder would read as a lost lease; with only a database connection, SELECT release_claims_for_worker(job, worker_id) returns them at once",
+     `describeHolder: the tool under the key, include_live with the holder's cleaned worker_id, and the SQL fallback (${holderLine})`);
 
   // callFault: the caller's abort sets the thought back (or stops the worker when the database refuses that); anything
   // else is thoughtFault's: the thought failed, the worker stopping after it or not; called again; or stopped.
