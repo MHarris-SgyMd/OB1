@@ -1007,6 +1007,8 @@ main() {
   run server-portable    test-rest-sql.ts
   run server-portable    test-plugins-sql.ts
   run server-portable    test-plugin-ports.ts
+  # CI runs this one as a leg on a Postgres of its own (SMD-5764); here it stays
+  # among them, so what one leaves for another is caught.
   run server-portable    test-local-provider.ts
   run evals              eval-write-path.ts --gate
   # The check drops the schema and refuses a database holding thoughts unless
