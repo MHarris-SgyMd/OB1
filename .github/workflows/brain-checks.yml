@@ -937,6 +937,23 @@ jobs:
         working-directory: jev
         run: bun test-jev.ts
 
+      # The Mac's H2O tier is made by a script (SMD-5704): jev/h2o/install.sh
+      # against stubs for uname, curl and launchctl, and a stub Python inside
+      # an archive the stub curl serves, so the script's own sha256 check,
+      # unpacking and calls into the environment all run. No network, no
+      # launchd, no model. Held: the refusals with nothing made; the pip
+      # call, by hash and with no dependencies of its own choosing; the
+      # plist as the template filled, with & < > escaped; check mode changing
+      # nothing and naming a Python that is gone; a directory that is not as
+      # pinned left as it is and another made beside it; one install at a
+      # time in a directory; and the plist it replaced put back, byte for
+      # byte, when the new tier exits, never answers, names other weights,
+      # is refused by launchd or the run is signalled. What it pins is held
+      # to the list, the template and serve.py.
+      - name: H2O tier — the install script against stubs
+        working-directory: jev
+        run: bun test-h2o-install.ts
+
       # H2O's adapter (SMD-3326): serve.handle, the whole of its POST /decide —
       # one read at a time, SMD-2082's bounded queue, the 422 for a context it
       # would read in part — with a fake reader and the standard library alone,

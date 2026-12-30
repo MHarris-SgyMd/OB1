@@ -472,6 +472,7 @@ free_rows() {
   nodb .                 scripts/agent-runner/live-run.ts --self-check
   nodb .                 scripts/agent-runner/github-check.ts --self-check
   nodb jev                test-jev.ts
+  nodb jev                test-h2o-install.ts
   nodb db                 test-cli.ts
   typecheck scripts
   nodb .                 scripts/check-unused.ts
