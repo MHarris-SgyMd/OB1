@@ -17,14 +17,6 @@
 		const line = !w.name && !w.kind && !w.trust ? 'not recorded' : `${w.name || 'an unnamed key'} (${w.kind ?? 'kind not classified'}) · trust ${w.trust ?? 'not recorded'}`;
 		return w.captureOnly ? `${line} · a capture-only key’s text` : line;
 	};
-	/** Who decided a row (SMD-3338), in the listing's words (render.ts's reviewerText): the kind then, else now, said so. */
-	const decidedBy = (r: Proposal['reviewer']) => {
-		if (!r) return 'not recorded';
-		const kind = r.kind ?? (r.kindNow ? `${r.kindNow} — classified after it decided` : 'kind not classified');
-		if (r.name && r.agentRecorded) return `${r.name} (${kind})`;
-		if (r.name) return `${r.name}, no agent id recorded`;
-		return `an agent with no name (${kind})`;
-	};
 	const decided = (p: Proposal) => p.status === 'accepted' || p.status === 'rejected';
 	/** A row's reject in its state's words: an accepted row's undoes the accept, a rejected row's replaces the reject. */
 	const rejectWords = (p: Proposal) => (p.status === 'accepted' ? 'Reject (undo the accept)' : p.status === 'rejected' ? 'Reject again' : 'Reject');
@@ -115,7 +107,7 @@
 						<div class="text-xs text-text-muted [overflow-wrap:anywhere]">
 							Proposal <span class="font-mono">{p.id}</span> — judged by {p.judgeKey} {when(p.judgedAt)} · {p.status}{p.reviewedAt ? ` ${when(p.reviewedAt)}` : ''}{p.reviewNote ? `: ${p.reviewNote}` : ''}
 						</div>
-						{#if data.reviewersRead && decided(p)}<div class="text-xs text-text-muted [overflow-wrap:anywhere]" data-testid="decided-by">Decided by {decidedBy(p.reviewer)}</div>{/if}
+						{#if data.reviewersRead && decided(p)}<div class="text-xs text-text-muted [overflow-wrap:anywhere]" data-testid="decided-by">Decided by {p.decidedBy}</div>{/if}
 						{#if data.canReview}
 							<!-- One form, a button per decision (SMD-3322 PR 4): the clicked button's formaction, the page's filters in it,
 							     and, on an undirected verdict, its side. -->
