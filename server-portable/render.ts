@@ -36,6 +36,7 @@ import { parseEntitiesCursor, parseEntityCursor, parseListCursor, parsePartsCurs
 import type { EntityCountsResult, EntityListResult, EntityPathResult, EntityResult, ThoughtEntitiesResult } from "./core/graph.ts";
 import type { EntityNeighbour, EntityPathLink } from "./store.ts";
 import type { ThoughtWindow } from "./store.ts";
+import { startsLater, windowEnded, windowMark } from "./window-words.ts";
 import type { ValidAtRead } from "./core/windows.ts";
 import { judgeKeyText, PASS_KEY_CHARS } from "./pass-key.ts";
 import { adviceFor, type EmbeddingProviderError } from "./core/provider-refusal.ts";
@@ -285,8 +286,9 @@ const oneOf = <W extends string>(words: readonly W[], v: unknown): W | null => (
  * the deciding keys, `references settled work (SMD-1, SMD-2)`; the structured
  * field says `references_settled` and leaves the words and keys to the text.
  */
-const DEMOTIONS = ["completed", "canceled", "duplicate", "superseded", "references_settled"] as const;
-const demotionOf = (d: unknown) => oneOf(DEMOTIONS, typeof d === "string" && /^references settled work \(/.test(d) ? "references_settled" : d);
+const DEMOTIONS = ["completed", "canceled", "duplicate", "superseded", "expired", "not_started", "references_settled"] as const;
+/** 189's `not started yet` is words in the text and a token in the value, as 077's reason is (SMD-5728 PR 2). */
+const demotionOf = (d: unknown) => oneOf(DEMOTIONS, d === "not started yet" ? "not_started" : typeof d === "string" && /^references settled work \(/.test(d) ? "references_settled" : d);
 
 /** A row's trust (073, SMD-1724): one of the ladder's words, else null — no trust recorded, or a word the stamp never writes. */
 const trustOf = (m: Record<string, unknown> | null | undefined): (typeof TRUST)[number] | null => oneOf(TRUST, m?.trust);
@@ -520,8 +522,8 @@ export function versionLine(h: { version?: unknown }): string | null {
 }
 
 /**
- * A result's valid window as the reply reads it (SMD-2011 PR 2a): undefined where the value carries none (plan_context's
- * hits, a REST core older than this MCP server), null where it was not read or is of no window's shape: `from` and
+ * A result's valid window as the reply reads it (SMD-2011 PR 2a): undefined where the value carries none (a search
+ * result with nothing to say, a REST core older than this MCP server), null where it was not read or is of no window's shape: `from` and
  * `until` each a time or null, `closedBy` a uuid or null, and no `closedBy` beside an open window. One reading for the
  * line and the field.
  */
@@ -536,7 +538,7 @@ function windowRead(h: { window?: unknown }): ThoughtWindow | null | undefined {
   return { from: w.from as string | null, until: w.until as string | null, closedBy: w.closedBy as string | null,
     ...(typeof said.fromStated === "boolean" ? { fromStated: said.fromStated } : {}), ...(typeof said.untilStated === "boolean" ? { untilStated: said.untilStated } : {}) };
 }
-/** A result's `window` field: only where the value carries one, so plan_context's hits stay as they are. */
+/** A result's `window` field: only where the value carries one, so a value without one stays as it is. */
 const windowField = (h: { window?: unknown }): { window?: ThoughtWindow | null } => {
   const r = windowRead(h);
   return r === undefined ? {} : { window: r };
@@ -562,25 +564,27 @@ export function expiredLine(h: { window?: unknown }, now: number = Date.now()): 
  * A start the brain cannot give (SMD-2011 PR 3): an undated thought's, or one whose end is before its capture; the window
  * does not tell the two apart where there is an end (review passes 2 and 3). */
 const unknownStart = (w: ThoughtWindow): string => (w.until === null ? "an unknown time (undated)" : "an unknown time (it ended before it was captured, or is undated)");
-/** Whether a window's stated start is still ahead of the clock. */
-const startsLater = (w: ThoughtWindow, now: number): boolean => w.fromStated === true && w.from !== null && !windowEnded(w.from, now);
 /** A stated end in words (SMD-2011 PR 3): where the start stands at it, the end stated was no later than the start, which moved it. */
 const statedEnd = (w: ThoughtWindow): string => (w.from !== null && w.from === w.until ? "its start: the end its writer stated is not after it" : "the end its writer stated");
 /** What closed a window, in words, as the pages' label and the validity read say it: a thought, the end stated, or neither. */
 const closerWords = (w: ThoughtWindow): string => (w.closedBy ? `closed by ${w.closedBy}` : w.untilStated ? statedEnd(w) : "no thought names it now (where its pointer was cleared, sleep's next window pass reopens it)");
-/**
- * Whether a window's end has come: a time at or before now; `infinity`, never; `-infinity`, always. A time the guard
- * admits that JavaScript cannot read (a five-digit year unsigned, an hours-only offset) is not ended (review pass 2:
- * it read as ended, so a far end printed Expired).
- */
-const windowEnded = (until: string, now: number): boolean => {
-  if (until === "-infinity") return true;
-  const at = Date.parse(until);
-  return until !== "infinity" && !Number.isNaN(at) && at <= now;
-};
 /** The reply's note where a result's window was not read: its closed window, if any, is not labelled. */
 const WINDOWS_UNREAD = "⚠ Valid windows not read for some results: a thought whose window closed carries no `⚠ Expired` line there.";
 const WINDOWS_UNREAD_TITLE = "[window not read] ";
+/** What a compat result's window says in its title (fetch's, and search's since SMD-5728), or that it was not read; nothing for an open one, or where the value carries none. */
+const windowInTitle = (v: { window?: unknown }): string => {
+  const r = windowRead(v);
+  if (r === null) return WINDOWS_UNREAD_TITLE;
+  const m = r && windowMark(r);
+  return m ? `[${m.word} ${m.at}${m.until ? `, until ${m.until}` : ""}] ` : "";
+};
+/** A superseded thought's title mark, fetch's (SMD-5664) and search's (SMD-5728): the newest thought that supersedes it. */
+const supersededInTitle = (v: { supersededBy?: string }): string => (v.supersededBy ? `[superseded by ${v.supersededBy}] ` : "");
+/** A plan_context hit's `window` in the compact value (SMD-5728): only where it says something, and null where it was not read. */
+const saidWindowField = (h: { window?: unknown }): { window?: ThoughtWindow | null } => {
+  const r = windowRead(h);
+  return r === null ? { window: null } : r && windowMark(r) ? { window: r } : {};
+};
 const windowsUnreadNote = (rows: readonly { window?: unknown }[]): string => (rows.some((t) => windowRead(t) === null) ? `\n${WINDOWS_UNREAD}` : "");
 
 const REASON_AXES = new Set(["thought", "validity", "review", "freshness"]);
@@ -715,7 +719,7 @@ const safeSearch = (f: MarkFacts): Safe<SearchThoughtsResult> => (v) => ({
   // refuses the inputs this one always sends, as it does prefer_current's, so it never answers without the field.)
   priority: v.priority ?? null,
   // SMD-3900 PR 2: each hit's version, which plan_context's hits (safeHit's other reader) do not carry.
-  // SMD-2011 PR 2a: and its valid window, which plan_context's hits do not carry either.
+  // SMD-2011 PR 2a: and its valid window, which plan_context's compact value gives only where it says something.
   hits: v.hits.map((h) => ({ ...safeHit(h), ...versionField(h), ...windowField(h), ...notValidField(h) })),
   // SMD-2011 PR 2b: the valid instant, under valid_now or valid_at.
   ...validAtField(v),
@@ -850,12 +854,16 @@ export function fenceText(text: string, indent = ""): string {
 function refuseQuery(r: Extract<Refusal, { code: "REFUSED_EGRESS" }>): string {
   // The remedy follows the rule that refused (first review pass): under
   // `allow` a deny term matched, and adding an allow term would change
-  // nothing; a second opinion is the operator's hook to read.
+  // nothing; a second opinion is the operator's hook to read. A policy that
+  // did not parse refuses whatever its terms say (SMD-4190), so no term is
+  // offered until the knobs the reason names are corrected.
   const remedy = r.rule === "deny-term"
     ? "or removes the OB1_EGRESS_DENY term the reason names"
     : r.rule === "second-opinion"
       ? "or reads what the second opinion refused"
-      : `or allows this key (OB1_EGRESS_ALLOW=actor:${r.actor})`;
+      : r.rule === "unparsed"
+        ? "or first corrects the egress knobs the reason names — until they parse, no term lets the query out"
+        : `or allows this key (OB1_EGRESS_ALLOW=actor:${r.actor})`;
   return (
     `Refused: the query text would be sent for its embedding, and ${r.reason}. ` +
     `Use search_thoughts_keyword (exact text, no model call). To allow semantic search here, the operator declares the endpoint local ` +
@@ -1233,7 +1241,7 @@ export function currentNote(rows: Pick<ThoughtHybridMatch, "window" | "demoted">
   // The latest sync is a thought's own metadata (068: max over linear_updated_at),
   // which any capture key can set, so it is quoted as untrusted text is (review pass 6).
   const lifecycle = `${w.known} carr${w.known === 1 ? "ies" : "y"} a lifecycle${w.syncedAt ? ` (latest sync ${snipText(w.syncedAt, 40)})` : ""}`;
-  if (reranked) return `Current first (prefer_current): ${w.demoted} of the top ${w.rows} match${w.rows === 1 ? "" : "es"} ${w.demoted === 1 ? "is" : "are"} settled, superseded or about finished tickets, ${w.demoted === 1 ? "its" : "their"} score ×0.25 before the priority ranking below orders them; ${lifecycle}.`;
+  if (reranked) return `Current first (prefer_current): ${w.demoted} of the top ${w.rows} match${w.rows === 1 ? "" : "es"} ${w.demoted === 1 ? "is" : "are"} settled, superseded, ended, not started yet or about finished tickets, ${w.demoted === 1 ? "its" : "their"} score ×0.25 before the priority ranking below orders them; ${lifecycle}.`;
   // A demoted exact hit keeps a quarter of its literal bonus (1/61 per literal
   // it holds), so one can still rank above current rows — on a query of
   // literals only, or holding several literals. Rather than state when (the
@@ -1243,7 +1251,7 @@ export function currentNote(rows: Pick<ThoughtHybridMatch, "window" | "demoted">
   const above = rows.filter((r, i) => isDemoted(r) && rows.slice(i + 1).some((x) => !isDemoted(x))).length;
   const exception = above === 0 ? ""
     : ` — ${above} of the demoted, holding the query's literal, still rank${above === 1 ? "s" : ""} above a current one here`;
-  const note = `Current first (prefer_current): ${w.demoted} of the top ${w.rows} match${w.rows === 1 ? "" : "es"} ${w.demoted === 1 ? "is" : "are"} settled, superseded or about finished tickets and ranked below the current ones${exception}; ${lifecycle}.`;
+  const note = `Current first (prefer_current): ${w.demoted} of the top ${w.rows} match${w.rows === 1 ? "" : "es"} ${w.demoted === 1 ? "is" : "are"} settled, superseded, ended, not started yet or about finished tickets and ranked below the current ones${exception}; ${lifecycle}.`;
   if (w.exact) return note;
   const current = w.rows - w.demoted;
   const held = current === 0 ? `No current match was in the top ${w.rows}, so every row here is a demoted one`
@@ -1357,9 +1365,10 @@ export const renderSearch = (o: Outcome<SearchResult>): Reply =>
     // SMD-3599: who holds a ticket it names, after the moved prefix; the holder's label never in a title.
     const held = claimedWords(r.claimed, r.claimedMore ?? 0, 0, true);
     // SMD-3668 PR 2: what matters among the items it names, after the claimed prefix; the field only where one does.
+    // SMD-5728: then the thought that supersedes it and what its valid window says, as fetch's title says them.
     const prio = priorityWords(priority, priorityMore ?? 0, 0, true);
-    const title = `${oneOf(TRUST, trust) === "ingested" ? "[ingested] " : ""}${words ? `[moved since written: ${words}] ` : ""}${held ? `[claimed: ${held}] ` : r.claimed === null ? CLAIMS_UNREAD_TITLE : ""}${prio ? `[priority: ${prio}] ` : priority === null ? PRIORITY_UNREAD_TITLE : ""}${o.value.vectorFailed ? "[exact match — semantic search unavailable] " : ""}${r.title}`;
-    const prioField = priorityCompat(priority, priorityMore, priorityNotRead, unreviewedUnchecked);
+    const title = `${oneOf(TRUST, trust) === "ingested" ? "[ingested] " : ""}${words ? `[moved since written: ${words}] ` : ""}${held ? `[claimed: ${held}] ` : r.claimed === null ? CLAIMS_UNREAD_TITLE : ""}${prio ? `[priority: ${prio}] ` : priority === null ? PRIORITY_UNREAD_TITLE : ""}${supersededInTitle(r)}${windowInTitle(r)}${o.value.vectorFailed ? "[exact match — semantic search unavailable] " : ""}${r.title}`;
+    const prioField = { ...windowField(r), ...priorityCompat(priority, priorityMore, priorityNotRead, unreviewedUnchecked) };
     return words ? { ...r, title, moved, ...(movedNotRead ? { movedNotRead } : {}), ...prioField } : { ...r, title, ...prioField };
   }),
   // …and the whole answer says so beside the results, for a surface that
@@ -1437,7 +1446,7 @@ function hitBlocks(data: readonly (SearchHit & { version?: unknown; window?: unk
       // 025: mark a hit a newer thought replaces, and name the replacement,
       // so the reader is not left ranking a superseded version as current.
       if (t.supersededBy) parts.push(`⚠ Superseded by a newer thought — ID ${t.supersededBy}`);
-      // SMD-2011 PR 2a: when its valid window closed, and by which thought; a label, so the rank above is unchanged.
+      // SMD-2011 PR 2a: when its valid window closed, and by which thought: a label, which prefer_current ranks by too (189).
       const expired = expiredLine(t);
       if (expired) parts.push(expired);
       // SMD-2011 PR 2b: under valid_now or valid_at, what its window says at the instant.
@@ -4238,11 +4247,8 @@ const fetchedMarked = (v: FetchedThought): FetchedThought => {
   // SMD-3900 PR 2: the version by the pages' reading (versionRead): null where it is of no version's shape.
   // SMD-2011 PR 2a: the valid window by the pages' reading, and a closed one said in the title, the last of the marks
   // (`[window not read]` where it was not read).
-  const valid = windowRead(v);
-  const expired = valid === null ? WINDOWS_UNREAD_TITLE : valid && startsLater(valid, Date.now()) ? `[valid from ${valid.from}] ` : valid?.until ? `[${windowEnded(valid.until, Date.now()) ? "expired" : "valid until"} ${valid.until}] ` : "";
   // SMD-5664: a superseded thought says so before its settled mark, which speaks of a statement and not of the whole.
-  const superseded = v.supersededBy ? `[superseded by ${v.supersededBy}] ` : "";
-  return { ...rest, ...versionField(v), ...windowField(v), ...relations, ...settled, title: `${ingested ? "[ingested] " : ""}${held ? `[claimed: ${held}] ` : v.claimed === null ? CLAIMS_UNREAD_TITLE : ""}${prio ? `[priority: ${prio}] ` : priority === null ? PRIORITY_UNREAD_TITLE : ""}${superseded}${parts ? `[settled in part: ${parts}] ` : read === null ? SETTLED_UNREAD_TITLE : ""}${expired}${v.title}`, ...(ingested ? { text: `${INGESTED_NOTICE}\n\n${v.text}` } : {}), ...(v.claimed === null ? { claimsNote: CLAIMS_UNREAD_COMPAT } : {}), ...priorityCompat(priority, priorityMore, priorityNotRead, unreviewedUnchecked), ...(priority === null ? { priorityNote: PRIORITY_UNREAD_COMPAT } : {}), ...unreviewedCompat([v]), ...(read === null ? { settledNote: unfit ? SETTLED_UNFIT_COMPAT : SETTLED_UNREAD_COMPAT } : {}) } as FetchedThought;
+  return { ...rest, ...versionField(v), ...windowField(v), ...relations, ...settled, title: `${ingested ? "[ingested] " : ""}${held ? `[claimed: ${held}] ` : v.claimed === null ? CLAIMS_UNREAD_TITLE : ""}${prio ? `[priority: ${prio}] ` : priority === null ? PRIORITY_UNREAD_TITLE : ""}${supersededInTitle(v)}${parts ? `[settled in part: ${parts}] ` : read === null ? SETTLED_UNREAD_TITLE : ""}${windowInTitle(v)}${v.title}`, ...(ingested ? { text: `${INGESTED_NOTICE}\n\n${v.text}` } : {}), ...(v.claimed === null ? { claimsNote: CLAIMS_UNREAD_COMPAT } : {}), ...priorityCompat(priority, priorityMore, priorityNotRead, unreviewedUnchecked), ...(priority === null ? { priorityNote: PRIORITY_UNREAD_COMPAT } : {}), ...unreviewedCompat([v]), ...(read === null ? { settledNote: unfit ? SETTLED_UNFIT_COMPAT : SETTLED_UNREAD_COMPAT } : {}) } as FetchedThought;
 };
 const inTheWay = (r: Extract<Refusal, { code: "WORK_CLAIMED" }>, own = OWN_KEY) =>
   `Refused: ${workText(r.ticket, r.piece)} is covered by ${r.heldBy.length === 1 ? "a live claim" : `${r.heldBy.length} live claims`}: ${r.heldBy.map(heldLine).join("; ")}. A whole ticket and any of its pieces are the same work. ${r.heldBy.some((c) => c.ownKey) ? own : "Leave it to its holder, or claim other work."}`;
@@ -5226,6 +5232,8 @@ export const renderPlanContext = (o: Outcome<PlanContextResult>): Reply => rende
     if (k.hits.some((t) => t.claimed === null)) notes.push(CLAIMS_UNREAD);
     if (k.hits.some((t) => t.priority === null)) notes.push(PRIORITY_UNREAD);
     if (k.hits.some((t) => t.relations === null)) notes.push(RELATIONS_UNREAD);
+    // SMD-5728: a hit's valid window, marked by hitBlocks as search_thoughts' is; not read, said once as there.
+    if (k.hits.some((t) => windowRead(t) === null)) notes.push(WINDOWS_UNREAD);
     notes.push(...settledNotes(k.hits));
     if (anyStale(k.hits)) notes.push(STALE_KEY);
     notes.push(...knowledgeMarkNotes);
@@ -5302,7 +5310,7 @@ export const renderPlanContext = (o: Outcome<PlanContextResult>): Reply => rende
   // how much each label holds; the text says each label, and fetch, relations and list_claims read them whole.
   knowledge: { preferCurrent: v.knowledge.preferCurrent, ...(v.knowledge.vectorFailed ? { vectorFailed: v.knowledge.vectorFailed.reason } : {}),
                hits: v.knowledge.hits.map((h) => ({
-                 id: h.id, created_at: h.created_at, similarity: h.similarity, supersededBy: h.supersededBy, trust: trustOf(h.metadata), contentChars: h.contentChars,
+                 id: h.id, created_at: h.created_at, similarity: h.similarity, supersededBy: h.supersededBy, ...saidWindowField(h), trust: trustOf(h.metadata), contentChars: h.contentChars,
                  moved: Array.isArray(h.moved) ? h.moved.length : null, claimed: h.claimed === null ? null : h.claimed.length + (h.claimedMore ?? 0),
                  relations: h.relations === null ? null : h.relations.length + (h.relationsMore ?? 0), priority: h.priority === null ? null : h.priority.length + (h.priorityMore ?? 0),
                  // SMD-4446 PR 3c-2: how many accepted settled parts stand on it; null when not read, and from a REST core older than this server.

@@ -4,6 +4,8 @@
 #   deploy/backup.sh [options] run       take a backup now: dump, check, keep, prune, encrypt, upload, report
 #   deploy/backup.sh [options] status    say the newest good dump and off-machine copy, and whether either is stale
 #   deploy/backup.sh [options] plist     print a macOS LaunchAgent that runs `run --if-due` nightly and at login
+#   deploy/backup.sh [options] install   install that LaunchAgent and load it (macOS); run again to replace it
+#   deploy/backup.sh [options] uninstall unload the LaunchAgent and remove its file; backups and settings stay
 #
 #   --env-file PATH     the stack's env file (default deploy/.env beside this script; a worktree has none, so name
 #                       it). Its project's postgres container is the one dumped
@@ -87,7 +89,7 @@
 # Needs bash, perl (the lock), the runtime, and for the copy off the machine age, the aws CLI and, on macOS, security.
 #
 # Exit status: 0 the backup is good and nothing is stale (for status: nothing is stale; for plist: the agent was
-# printed; --help). 1 a step failed or something is stale, said above. 2 a usage error, said, with nothing done.
+# printed; for install: loaded, its run at load exited 0 or still going; for uninstall: nothing left loaded; --help). 1 a step failed or something is stale, said above. 2 a usage error, said, with nothing done.
 set -euo pipefail
 unset CDPATH
 # Internal names a caller's environment must not seed (bash 3.2 reads an unset one as exit 0 inside a function).
@@ -136,7 +138,7 @@ while [ $# -gt 0 ]; do
     --local-only) LOCAL_ONLY=1; shift ;;
     --if-due) IF_DUE=1; shift ;;
     -h|--help) usage 0 ;;
-    run|status|plist)
+    run|status|plist|install|uninstall)
       [ -z "$CMD" ] || { echo "one command at a time: $CMD, then $1." >&2; exit 2; }
       CMD="$1"; shift ;;
     *) echo "no such option or command: $1 (--help lists them)." >&2; exit 2 ;;
@@ -147,7 +149,7 @@ done
 num() { case "$1" in ""|*[!0-9]*|0?*) return 1 ;; esac; [ "${#1}" -le 15 ]; }
 # An option's number: at most 7 digits.
 opt() { num "$1" && [ "${#1}" -le 7 ]; }
-[ -n "$CMD" ] || { echo "name a command: run, status or plist (--help says what each does)." >&2; exit 2; }
+[ -n "$CMD" ] || { echo "name a command: run, status, plist, install or uninstall (--help says what each does)." >&2; exit 2; }
 if ! opt "$STALE_HOURS" || [ "$STALE_HOURS" = 0 ]; then echo "--stale-hours takes a whole number of hours from 1 to 9999999, not $STALE_HOURS." >&2; exit 2; fi
 opt "$RESERVE_MB" || { echo "--reserve-mb takes a whole number of MiB up to 9999999, not $RESERVE_MB." >&2; exit 2; }
 if ! opt "$STEP_TIMEOUT" || [ "$STEP_TIMEOUT" = 0 ]; then echo "--step-timeout takes a whole number of seconds from 1 to 9999999, not $STEP_TIMEOUT." >&2; exit 2; fi
@@ -282,49 +284,113 @@ if [ "$CMD" = status ]; then
   exit 0
 fi
 
-# ── plist ─────────────────────────────────────────────────────────────────────────────────────────────────────────
-if [ "$CMD" = plist ]; then
-  # sed, not ${s//&/…}: bash 5.2 reads & in a substitution's replacement as the text matched.
-  xml() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
-  # launchd starts a job in /: every path it is handed is made absolute here.
-  abspath() { case "$1" in /*) printf '%s' "$1" ;; *) printf '%s/%s' "$PWD" "$1" ;; esac; }
-  # An agent that can't find the project's postgres fails every night: refuse to print one.
-  ids="$("$RUNTIME" ps -q --filter "label=com.docker.compose.project=$PROJECT" --filter "label=com.docker.compose.service=postgres" --filter "label=com.docker.compose.oneoff=False" 2>/dev/null)" || ids=""
-  [ -n "$ids" ] || { echo "$RUNTIME finds no running postgres of the project $PROJECT (from $ENV_FILE): an agent made so would fail every night. Check --runtime and --env-file." >&2; exit 2; }
+# ── plist, install, uninstall ─────────────────────────────────────────────────────────────────────────────────────
+if [ "$CMD" = plist ] || [ "$CMD" = install ] || [ "$CMD" = uninstall ]; then
   label="org.openbrain.backup.$PROJECT"
-  path="/usr/bin:/bin:/usr/sbin:/sbin"
-  for t in "$RUNTIME" aws age osascript perl; do
-    p="$(command -v "$t" 2>/dev/null)" || continue
-    p="$(dirname "$p")"
-    case ":$path:" in *":$p:"*) ;; *) path="$p:$path" ;; esac
-  done
-  args=(/bin/bash "$HERE/backup.sh" --env-file "$(abspath "$ENV_FILE")" --runtime "$RUNTIME" --backups "$(abspath "$BACKUPS")")
-  [ -z "$CONFIG" ] || args+=(--config "$(abspath "$CONFIG")")
-  [ "$LOCAL_ONLY" = 0 ] || args+=(--local-only)
-  [ "$STALE_HOURS" = 48 ] || args+=(--stale-hours "$STALE_HOURS")
-  [ "$RESERVE_MB" = 2048 ] || args+=(--reserve-mb "$RESERVE_MB")
-  [ "$STEP_TIMEOUT" = 3600 ] || args+=(--step-timeout "$STEP_TIMEOUT")
-  [ "$WAIT_RUNTIME" = 600 ] || args+=(--wait-runtime "$WAIT_RUNTIME")
-  args+=(--if-due run)
   log="${HOME:-/tmp}/Library/Logs/open-brain-backup-$PROJECT.log"
-  echo '<?xml version="1.0" encoding="UTF-8"?>'
-  echo '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">'
-  echo '<plist version="1.0">'
-  echo '<dict>'
-  echo "  <key>Label</key><string>$(xml "$label")</string>"
-  echo '  <key>ProgramArguments</key>'
-  echo '  <array>'
-  for a in "${args[@]}"; do echo "    <string>$(xml "$a")</string>"; done
-  echo '  </array>'
-  echo '  <key>EnvironmentVariables</key>'
-  echo "  <dict><key>PATH</key><string>$(xml "$path")</string></dict>"
-  echo '  <key>StartCalendarInterval</key>'
-  echo "  <dict><key>Hour</key><integer>$((10#${AT%%:*}))</integer><key>Minute</key><integer>$((10#${AT##*:}))</integer></dict>"
-  echo '  <key>RunAtLoad</key><true/>'
-  echo "  <key>StandardOutPath</key><string>$(xml "$log")</string>"
-  echo "  <key>StandardErrorPath</key><string>$(xml "$log")</string>"
-  echo '</dict>'
-  echo '</plist>'
+  # emit_plist: the LaunchAgent on stdout; 2, said, where the project's postgres can't be found.
+  emit_plist() {
+    # sed, not ${s//&/…}: bash 5.2 reads & in a substitution's replacement as the text matched.
+    xml() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
+    # launchd starts a job in /: every path it is handed is made absolute here.
+    abspath() { case "$1" in /*) printf '%s' "$1" ;; *) printf '%s/%s' "$PWD" "$1" ;; esac; }
+    # An agent that can't find the project's postgres fails every night: refuse to print one.
+    ids="$("$RUNTIME" ps -q --filter "label=com.docker.compose.project=$PROJECT" --filter "label=com.docker.compose.service=postgres" --filter "label=com.docker.compose.oneoff=False" 2>/dev/null)" || ids=""
+    [ -n "$ids" ] || { echo "$RUNTIME finds no running postgres of the project $PROJECT (from $ENV_FILE): an agent made so would fail every night. Check --runtime and --env-file." >&2; return 2; }
+    path="/usr/bin:/bin:/usr/sbin:/sbin"
+    for t in "$RUNTIME" aws age osascript perl; do
+      p="$(command -v "$t" 2>/dev/null)" || continue
+      p="$(dirname "$p")"
+      case ":$path:" in *":$p:"*) ;; *) path="$p:$path" ;; esac
+    done
+    args=(/bin/bash "$HERE/backup.sh" --env-file "$(abspath "$ENV_FILE")" --runtime "$RUNTIME" --backups "$(abspath "$BACKUPS")")
+    [ -z "$CONFIG" ] || args+=(--config "$(abspath "$CONFIG")")
+    [ "$LOCAL_ONLY" = 0 ] || args+=(--local-only)
+    [ "$STALE_HOURS" = 48 ] || args+=(--stale-hours "$STALE_HOURS")
+    [ "$RESERVE_MB" = 2048 ] || args+=(--reserve-mb "$RESERVE_MB")
+    [ "$STEP_TIMEOUT" = 3600 ] || args+=(--step-timeout "$STEP_TIMEOUT")
+    [ "$WAIT_RUNTIME" = 600 ] || args+=(--wait-runtime "$WAIT_RUNTIME")
+    args+=(--if-due run)
+    echo '<?xml version="1.0" encoding="UTF-8"?>'
+    echo '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">'
+    echo '<plist version="1.0">'
+    echo '<dict>'
+    echo "  <key>Label</key><string>$(xml "$label")</string>"
+    echo '  <key>ProgramArguments</key>'
+    echo '  <array>'
+    for a in "${args[@]}"; do echo "    <string>$(xml "$a")</string>"; done
+    echo '  </array>'
+    echo '  <key>EnvironmentVariables</key>'
+    echo "  <dict><key>PATH</key><string>$(xml "$path")</string></dict>"
+    echo '  <key>StartCalendarInterval</key>'
+    echo "  <dict><key>Hour</key><integer>$((10#${AT%%:*}))</integer><key>Minute</key><integer>$((10#${AT##*:}))</integer></dict>"
+    echo '  <key>RunAtLoad</key><true/>'
+    echo "  <key>StandardOutPath</key><string>$(xml "$log")</string>"
+    echo "  <key>StandardErrorPath</key><string>$(xml "$log")</string>"
+    echo '</dict>'
+    echo '</plist>'
+  }
+  if [ "$CMD" = plist ]; then emit_plist; exit $?; fi
+
+  # install and uninstall: launchd's, so macOS's. Elsewhere cron or a systemd timer runs `--if-due run`.
+  command -v launchctl >/dev/null 2>&1 || { echo "launchctl is not on PATH: install and uninstall load a macOS LaunchAgent. Elsewhere, cron or a systemd timer runs \`--if-due run\` (deploy/README.md, \"Backups\")." >&2; exit 2; }
+  [ -n "${HOME:-}" ] || { echo "HOME is not set, so ~/Library/LaunchAgents can't be found." >&2; exit 2; }
+  agent_dir="$HOME/Library/LaunchAgents"
+  agent="$agent_dir/$label.plist"
+  domain="gui/$(id -u)"
+  loaded() { launchctl print "$domain/$label" >/dev/null 2>&1; }
+  # unload: bootout, then wait (ten seconds at most) for launchd to let the label go.
+  unload() {
+    local i=0
+    launchctl bootout "$domain/$label" 2>/dev/null || true
+    while loaded && [ "$i" -lt 10 ]; do sleep 1; i=$((i + 1)); done
+    if loaded; then echo "launchd still holds $label ten seconds after its bootout." >&2; return 1; fi
+  }
+  if [ -L "$agent" ] || { [ -e "$agent" ] && [ ! -f "$agent" ]; }; then echo "$agent is not a plain file: remove it by hand." >&2; exit 2; fi
+
+  if [ "$CMD" = uninstall ]; then
+    did=""
+    if loaded; then unload || exit 1; echo "unloaded $label"; did=1; fi
+    if [ -f "$agent" ]; then rm -f -- "$agent"; echo "removed $agent"; did=1; fi
+    [ -n "$did" ] || echo "no backup agent of $PROJECT is installed: nothing done."
+    echo "the backups, the status file and the settings are left as they are."
+    exit 0
+  fi
+
+  # install: the agent is written to a file of its own, checked, and only then put in place and loaded. A refused or
+  # broken agent leaves the one installed before as it was, loaded.
+  mkdir -p "$agent_dir" || { echo "$agent_dir could not be made." >&2; exit 1; }
+  tmp="$(mktemp "$agent_dir/.$label.plist.XXXXXX")" || { echo "a file could not be made in $agent_dir." >&2; exit 1; }
+  trap 'rm -f "$tmp"' EXIT
+  rc=0; emit_plist > "$tmp" || rc=$?
+  [ "$rc" = 0 ] || exit "$rc"
+  chmod 644 "$tmp"
+  if command -v plutil >/dev/null 2>&1; then plutil -lint -s "$tmp" || { echo "plutil does not read the agent written: nothing installed." >&2; exit 1; }; fi
+  # The agent runs this script by its path: a git worktree removed later takes the nightly runs with it.
+  if command -v git >/dev/null 2>&1 && gd="$(git -C "$HERE" rev-parse --absolute-git-dir 2>/dev/null)" \
+    && gc="$(cd "$HERE" && cd "$(git rev-parse --git-common-dir)" 2>/dev/null && pwd -P)" && [ -n "$gc" ] && [ "$(cd "$gd" && pwd -P)" != "$gc" ]; then
+    echo "note: $HERE is in a linked git worktree, and the agent runs the script from there: if that worktree is removed, the nightly runs stop. Install from the checkout the stack runs from." >&2
+  fi
+  if loaded; then unload || exit 1; echo "unloaded the agent installed before"; fi
+  mv -f "$tmp" "$agent" || { echo "the agent could not be put at $agent." >&2; exit 1; }
+  launchctl bootstrap "$domain" "$agent" || { echo "launchctl could not load $agent (its reason above). The file is in place: run install again once the reason is mended." >&2; exit 1; }
+  echo "installed $agent and loaded it: \`run --if-due\` at $AT, at each login, and once now"
+  # The run at load: its exit, read from launchd for up to 30 s. A dump due now takes longer, and is left to finish.
+  code=""; i=0
+  while [ "$i" -lt 30 ]; do
+    out="$(launchctl print "$domain/$label" 2>/dev/null)" || out=""
+    st="$(printf '%s\n' "$out" | sed -n 's/^[[:space:]]*state = //p' | head -n 1)"
+    code="$(printf '%s\n' "$out" | sed -n 's/^[[:space:]]*last exit code = //p' | head -n 1)"
+    case "$code" in ""|*[!0-9]*) ;; *) [ "$st" = running ] || break ;; esac
+    sleep 1; i=$((i + 1))
+  done
+  case "$code" in
+    0) echo "its run at load exited 0." ;;
+    ""|*[!0-9]*) echo "its run at load is still going (a dump takes minutes): \`status\` says when it is done, and $log what it did." ;;
+    *) echo "its run at load exited $code: $log says why. The agent stays loaded and runs again at $AT." >&2
+       if [ -r "$log" ]; then tail -n 3 "$log" | sed 's/^/  /' >&2; fi
+       exit 1 ;;
+  esac
   exit 0
 fi
 

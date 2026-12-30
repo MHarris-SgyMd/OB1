@@ -8992,20 +8992,28 @@ console.log("\n[47] The valid window through both doors (SMD-2011 PR 2a, migrati
     const winOf = async () => new Map((((await rest("GET", "/v1/thoughts?has_metadata=c47&limit=10", undefined, KEYS.reader)).body.thoughts ?? []) as { id: string; window?: Win | null; supersededBy?: string | null }[]).map((t) => [t.id, t]));
     const lagging = (await winOf()).get(a);
     // SMD-5664: before the pass, when the window says nothing yet, keyword search and fetch name the newest superseder too.
+    // SMD-5728: and `search`, over both doors: the superseded thought's title and fields, and the current one's shape.
+    const compatOf = async () => {
+      const query = '"[47] window: the exporter"';
+      const r = await rest("POST", "/v1/search/compat", { query }, KEYS.reader), m = await mcp("search", { query }, KEYS.reader);
+      const results = (r.body.results ?? []) as Record<string, unknown>[], titled = (JSON.parse(m.text) as { results?: Record<string, unknown>[] }).results ?? [];
+      const old = results.find((x) => x.id === a), now = results.find((x) => x.id === c), mOld = titled.find((x) => x.id === a);
+      return { by: old?.supersededBy, until: (old?.window as Win | undefined)?.until ?? null, title: String(mOld?.title ?? ""), mBy: mOld?.supersededBy, bare: now !== undefined && !("supersededBy" in now) && !("window" in now) };
+    };
     const both = async () => {
       const f = await rest("GET", `/v1/thoughts/${a}`, undefined, KEYS.reader), fb = await rest("GET", `/v1/thoughts/${c}`, undefined, KEYS.reader);
       const k = await rest("POST", "/v1/search/keyword", { query: "[47] window: the exporter ship", limit: 5 }, KEYS.reader);
       const mk = await mcp("search_thoughts_keyword", { query: "[47] window: the exporter ship", limit: 5 }, KEYS.reader), mf = await mcp("fetch", { id: a }, KEYS.reader);
       const hits = (k.body.hits ?? []) as { id: string; supersededBy?: string | null }[];
       return { fetch: f.body.supersededBy, current: "supersededBy" in fb.body, keyword: hits.find((h) => h.id === a)?.supersededBy, keywordCurrent: hits.find((h) => h.id === c)?.supersededBy,
-        closedBy: (f.body.window as Win | null)?.closedBy, lines: (mk.text.match(/⚠ Superseded by a newer thought — ID \S+/g) ?? []).join("|"), title: String((JSON.parse(mf.text) as { title?: unknown }).title) };
+        compat: await compatOf(), closedBy: (f.body.window as Win | null)?.closedBy, lines: (mk.text.match(/⚠ Superseded by a newer thought — ID \S+/g) ?? []).join("|"), title: String((JSON.parse(mf.text) as { title?: unknown }).title) };
     };
     const before = await both();
     await drain();
     const after = await both();
-    const named = (r: typeof before) => r.fetch === c && !r.current && r.keyword === c && r.keywordCurrent === null && r.lines === `⚠ Superseded by a newer thought — ID ${c}` && r.title.startsWith(`[superseded by ${c}] `);
-    assert(named(before) && before.closedBy === null && !before.title.includes("[expired") && named(after) && after.closedBy === b && after.title.startsWith(`[superseded by ${c}] [expired `),
-      `fetch and search_thoughts_keyword name the newest superseder before the window pass and after it, over REST and MCP, where the window's closer is none and then the earliest; the current thought names none (${JSON.stringify([before, after])})`);
+    const named = (r: typeof before) => r.compat.by === c && r.compat.mBy === c && r.compat.bare && r.compat.title.startsWith(`[superseded by ${c}] `) && r.fetch === c && !r.current && r.keyword === c && r.keywordCurrent === null && r.lines === `⚠ Superseded by a newer thought — ID ${c}` && r.title.startsWith(`[superseded by ${c}] `);
+    assert(named(before) && before.compat.until === null && !before.compat.title.includes("[expired") && after.compat.until === "2026-02-01T00:00:00.000Z" && after.compat.title.startsWith(`[superseded by ${c}] [expired `) && before.closedBy === null && !before.title.includes("[expired") && named(after) && after.closedBy === b && after.title.startsWith(`[superseded by ${c}] [expired `),
+      `fetch, search and search_thoughts_keyword name the newest superseder before the window pass and after it, over REST and MCP, where the window's closer is none and then the earliest; the current thought names none (${JSON.stringify([before, after])})`);
     const listed = await winOf();
     const CLOSED: Win = { from: "2026-01-01T00:00:00.000Z", until: "2026-02-01T00:00:00.000Z", closedBy: b, fromStated: false, untilStated: false };
     const same = (w: unknown, x: unknown) => JSON.stringify(w) === JSON.stringify(x);
@@ -9024,6 +9032,15 @@ console.log("\n[47] The valid window through both doors (SMD-2011 PR 2a, migrati
     assert(fetched.status === 200 && same(fetched.body.window, CLOSED) && searched.status === 200 && same(sHit?.window, CLOSED) && keyword.status === 200 && same(kHit?.window, CLOSED)
         && validity.status === 200 && same(vs[0]?.validity.window, CLOSED) && vs[0]?.validity.state === "superseded" && vs[1]?.validity.window?.until === null,
       `fetch's, search_thoughts', search_thoughts_keyword's results and the validity read carry the same window, the read beside the state superseded (${fetched.status} ${searched.status} ${keyword.status} ${validity.status} ${JSON.stringify([fetched.body.window, sHit?.window, kHit?.window, vs[0]?.validity.window])})`);
+
+    // SMD-5728: plan_context's hits carry the window too, whole over REST; over MCP the line, and the value only where it says something.
+    const planAsk = { request: '"[47] window: the exporter"', limit: 20 };
+    const plan = await rest("POST", "/v1/plan-context", planAsk, KEYS.reader), planMcp = await mcp("plan_context", planAsk, KEYS.reader);
+    const pHits = ((plan.body.knowledge as { hits?: { id: string; window?: Win | null }[] } | undefined)?.hits ?? []), mHits = ((planMcp.sc.knowledge as { hits?: { id: string; window?: Win | null }[] } | undefined)?.hits ?? []);
+    const pA = pHits.find((h) => h.id === a), pC = pHits.find((h) => h.id === c), mA = mHits.find((h) => h.id === a), mC = mHits.find((h) => h.id === c);
+    assert(plan.status === 200 && same(pA?.window, CLOSED) && pC?.window?.until === null && same(mA?.window, CLOSED) && mC !== undefined && !("window" in mC)
+        && planMcp.text.includes(`⚠ Superseded by a newer thought — ID ${c}\n⚠ Expired 2026-02-01T00:00:00.000Z — closed by ${b}`),
+      `plan_context's hits carry the window, whole over REST, and over MCP the Expired line and the value's window on the closed one alone (${plan.status} ${JSON.stringify([pA?.window, pC?.window, mA?.window, mC])})`);
 
     // Over MCP: the Expired line after the Superseded line; fetch's title marks it; an open window says nothing.
     const viaList = await mcp("list_thoughts", { has_metadata: "c47", limit: 10 }, KEYS.reader);
@@ -9715,7 +9732,7 @@ console.log("\n[52] How a thought's content was obtained, through both doors (SM
     const restated = await mcp("update_thought", { id: note, stance: "inferred", acquisition: "inferred", cites: [a] });
     const ers = await lastEvent(note);
     const nRestated = await events();
-    const alone: { status: number; body: any } = await rest("PATCH", `/v1/thoughts/${note}`, { acquisition: "reported" });
+    const alone = await rest("PATCH", `/v1/thoughts/${note}`, { acquisition: "reported" });
     const eal = await lastEvent(note);
     const aloneMcp = await mcp("update_thought", { id: note, acquisition: "unknown" });
     const nAlone = await events();
@@ -9766,6 +9783,49 @@ console.log("\n[52] How a thought's content was obtained, through both doors (SM
   } finally {
     for (const id of made) await sql`DELETE FROM thoughts WHERE id = ${id}::uuid`;
     await sql`DELETE FROM thoughts WHERE content LIKE '[52] acquisition:%'`;
+  }
+}
+
+console.log("\n[53] prefer_current and plan_context rank a fact that ended, or hasn't started yet, below current ones, through both doors (SMD-5728 PR 2, migration 189): captured with their ends stated, each demoted with its reason, and only where the reads' own mark says so; a default search demotes neither; the MCP text says why and the value carries a token");
+{
+  type H = { id: string; demoted?: string[]; window?: { from: string | null; until: string | null } | null };
+  const { windowMark } = await import("./window-words.ts");
+  const made: string[] = [];
+  try {
+    const cap = async (content: string, extra: Record<string, unknown> = {}) => { const r = await rest("POST", "/v1/thoughts", { content: `[53] quokka rota: ${content} (quollshift, bilbywatch, numbatdesk, potorooline, bettongduty)`, ...extra }); made.push(String(r.body.id)); return String(r.body.id); };
+    const ended = await cap("Ben led it until June", { valid_until: "2026-06-01" }), notYet = await cap("Dee takes it over in 2126", { valid_from: "2126-01-01" });
+    const ahead = await cap("Cy covers it until 2126", { valid_until: "2126-01-01" }), open = await cap("Ana leads it");
+    const query = '"[53] quokka rota"', ours = (hits: H[]) => hits.filter((h) => made.includes(h.id));
+    const asked = { query, limit: 25, threshold: -1, prefer_current: true };
+    const r = await rest("POST", "/v1/search", asked, KEYS.reader), plain = await rest("POST", "/v1/search", { ...asked, prefer_current: false }, KEYS.reader), m = await mcp("search_thoughts", asked, KEYS.reader);
+    const hits = ours((r.body.hits ?? []) as H[]), plainHits = ours((plain.body.hits ?? []) as H[]), mHits = ours((m.sc.hits ?? []) as H[]);
+    const why = (hs: H[], id: string) => hs.find((h) => h.id === id)?.demoted?.join("+") ?? "none";
+    assert(r.status === 200 && hits.length === 4 && hits.slice(0, 2).every((h) => h.id === ahead || h.id === open) && why(hits, ended) === "expired" && why(hits, notYet) === "not started yet" && why(hits, ahead) === "" && why(hits, open) === ""
+        && plainHits.length === 4 && plainHits.every((h) => (h.demoted ?? []).length === 0),
+      `prefer_current: the two that hold now first, the ended and the not yet started below them with why; without it none is demoted (${JSON.stringify(hits.map((h) => h.demoted))})`);
+    // The database's rule is the marks' (window-words.ts): demoted exactly where the hit's own window says expired or a start to come.
+    assert(hits.every((h) => { const mark = h.window ? windowMark(h.window as never) : null; return (h.demoted ?? []).join() === (mark?.word === "expired" ? "expired" : mark?.word === "valid from" ? "not started yet" : ""); }),
+      "each hit is demoted exactly where its own window's mark says it ended or hasn't started");
+    assert(!m.isError && /\n↓ Ranked ×0\.25 — expired\n/.test(m.text) && /\n↓ Ranked ×0\.25 — not started yet\n/.test(m.text) && /settled, superseded, ended, not started yet or about finished tickets/.test(m.text) && why(mHits, ended) === "expired" && why(mHits, notYet) === "not_started",
+      `MCP: the Ranked line says why, the header names the reasons, the value carries a token (${why(mHits, ended)}; ${why(mHits, notYet)})`);
+    // A planned change (review pass 1): what holds until the replacement starts ranks as current, still labelled, the replacement below.
+    const holds = await cap("Fay keeps the book"), planned = await cap("Gus keeps the book from 2126", { supersedes: holds, valid_from: "2126-01-01" });
+    const pr = ours(((await rest("POST", "/v1/search", asked, KEYS.reader)).body.hits ?? []) as H[]) as (H & { supersededBy?: string | null })[];
+    const heldHit = pr.find((h) => h.id === holds);
+    assert(heldHit !== undefined && (heldHit.demoted ?? []).length === 0 && heldHit.supersededBy === planned && why(pr, planned) === "not started yet" && pr.findIndex((h) => h.id === holds) < pr.findIndex((h) => h.id === planned),
+      `a fact whose replacement hasn't started ranks as current, labelled with it, and the replacement below as not started yet (${JSON.stringify([heldHit?.demoted, heldHit?.supersededBy === planned, why(pr, planned)])})`);
+    for (const id of [planned, holds]) await sql`DELETE FROM thoughts WHERE id = ${id}::uuid`;
+    // plan_context takes no filter, and on this suite's brain a demoted hit falls off a page of twenty: six quoted words of
+    // theirs keep all four on it, each adding its exact-match bonus.
+    const ask = { request: `who leads the ${query} "quollshift" "bilbywatch" "numbatdesk" "potorooline" "bettongduty"`, limit: 20 };
+    const plan = await rest("POST", "/v1/plan-context", ask, KEYS.reader), pm = await mcp("plan_context", ask, KEYS.reader);
+    const pHits = ours(((plan.body.knowledge as { hits?: H[] } | undefined)?.hits ?? []));
+    const block = (id: string) => pm.text.split("--- Result ").find((b) => b.includes(`ID: ${id}`)) ?? "";
+    assert(plan.status === 200 && pHits.length === 4 && pHits.slice(0, 2).every((h) => h.id === ahead || h.id === open) && why(pHits, ended) === "expired" && why(pHits, notYet) === "not started yet"
+        && /⚠ Expired 2026-06-01[^\n]*\n↓ Ranked ×0\.25 — expired/.test(block(ended)) && /⚠ Valid from 2126-01-01[^\n]*\n↓ Ranked ×0\.25 — not started yet/.test(block(notYet)) && !/↓/.test(block(ahead)) && /⚠ Valid until 2126-01-01/.test(block(ahead)),
+      `plan_context: the same order and reasons, each hit's line after its window's mark (${JSON.stringify(pHits.map((h) => h.demoted))})`);
+  } finally {
+    for (const id of made) await sql`DELETE FROM thoughts WHERE id = ${id}::uuid`.catch(() => undefined);
   }
 }
 

@@ -425,10 +425,14 @@ the header says when one does). Since migration 077 (SMD-2271) a thought with no
 ticket of its own is demoted too when every ticket it is about is finished:
 the keys in its topics, action items or session-summary header all Done,
 Canceled or Duplicate — or, naming none of those, three or more keys in its text, all
-finished — and no open ticket named anywhere in it. Each
+finished — and no open ticket named anywhere in it. Since migration 189 (SMD-5728)
+a thought whose valid window has ended is demoted too, and one whose stated start
+is still to come; an end still to come moves nothing, and a fact whose every
+superseder states a start still to come ranks as current until one starts. Each
 demoted hit says `↓ Ranked ×0.25 — completed` (or `canceled`, `duplicate`, `superseded`,
-`references settled work (SMD-…)` with the deciding keys; the structured reply's
-`demoted` carries the token `references_settled`),
+`expired`, `not started yet`, `references settled work (SMD-…)` with the deciding
+keys; the structured reply's `demoted` carries the tokens `not_started` and
+`references_settled`),
 and the header says how many of the window were demoted, how many carry a
 lifecycle and the latest sync among them — and, when the window held fewer
 current matches than asked for, that one past it may have been missed (raise
@@ -773,12 +777,15 @@ stated and it ended before that), `until`
 before `from`) and `closedBy` (the thought it closed at: the earliest-starting
 thought whose pointer names it, ties by the lower id, where `supersededBy`
 names the newest; null while open). A closed window is a label: the thought is
-returned all the same, and nothing ranks by it. Over MCP a closed window adds
+returned all the same, and the default search ranks nothing by it; under
+`prefer_current`, and in `plan_context`, one that has ended ranks lower, as does
+one whose stated start is still to come (189, SMD-5728). Over MCP a closed window adds
 `⚠ Expired <when> — closed by <id>` after the Superseded line (`⚠ Valid until`
 where the end is still to come), or `— the end its writer stated` where that is
 what closed it (187); a stated start still to come adds `⚠ Valid from <when>`.
 `fetch`'s title carries `[expired <when>]`, `[valid until <when>]` or
-`[valid from <when>]` after its other marks.
+`[valid from <when>]` (`, until <when>` after it where it also ends) after its
+other marks.
 All four carry `supersededBy` beside it, the newest thought whose pointer
 names it, read from the pointers and so not waiting for the window pass:
 `search_thoughts`, `list_thoughts` and `search_thoughts_keyword` give it on
@@ -797,8 +804,15 @@ whose rule `validity` writes out); where it fails every result carries
 `window: null` and the log says why, once a reason (a result whose thought
 went between the two reads carries it too), and over MCP the page says
 windows were not read (`[window not read]` in `fetch`'s title).
-`plan_context`'s hits and `search`'s results carry none. `validity` carries
-the same window beside the validity state, moving none.
+`plan_context`'s hits carry it too, with the same lines over MCP, where the
+compact value gives `window` only where it says something: it ended, or an end
+or a stated start is still to come (null when not read). `search`, which keeps
+ChatGPT's shape, gives a result its `window` in those cases alone and its title
+the marks `fetch`'s has, and `supersededBy` with `[superseded by <id>]` where a
+newer thought supersedes it (SMD-5728). The operator GUI's lists and its page
+for one thought say both. What a window says at an instant is one rule
+(`window-words.ts`). `validity` carries the same window beside the validity
+state, moving none.
 
 ### valid_now and valid_at (SMD-2011 PR 2b)
 
@@ -3215,8 +3229,9 @@ clock with no zone, or a zone's abbreviation, is refused (`REFUSED_INPUT`, 400).
   read, and is null (`why`: `not_told`) to one that cannot; its `from` and `until` are the
   ends as the database read them.
 - **Any key may state one:** it says nothing of the brain.
-- **A passed end** is a label. It leaves the validity state and `eligible` as they were;
-  `valid_now` and `valid_at` read it. A fact that ended before its capture, with no start
+- **A passed end** is a label on the default reads. It leaves the validity state and
+  `eligible` as they were; `valid_now` and `valid_at` read it, and `prefer_current`
+  and `plan_context` rank it lower (189). A fact that ended before its capture, with no start
   stated, has `from` null and is taken to have begun.
 - A brain before 187 records the ends on the audit event alone, and the reply says so.
 

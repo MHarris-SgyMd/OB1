@@ -230,7 +230,7 @@ console.log("\n[3] search_thoughts ranks over real pgvector");
   const demotedBlock = preferred.split("--- Result ").find((b) => /alpha thought about migrations/.test(b)) ?? "";
   const plainAgain = await call("search_thoughts", { query: "alpha", limit: 5, threshold: -1 });
   assert(!/alpha thought about migrations/.test(preferredFirst) && /\n↓ Ranked ×0\.25 — completed\n/.test(demotedBlock) && /^\d+ \(100\.0% match\) ---/.test(demotedBlock)
-      && /Current first \(prefer_current\): 1 of the top \d+ matches is settled, superseded or about finished tickets and ranked below the current ones; 1 carries a lifecycle \(latest sync 2026-09-25T00:00:00\.000Z\)\./.test(preferred)
+      && /Current first \(prefer_current\): 1 of the top \d+ matches is settled, superseded, ended, not started yet or about finished tickets and ranked below the current ones; 1 carries a lifecycle \(latest sync 2026-09-25T00:00:00\.000Z\)\./.test(preferred)
       && /^1 \(100\.0% match\) ---/.test(plainAgain.split("--- Result ")[1] ?? "") && !/↓ Ranked|Current first/.test(plainAgain),
     `prefer_current demotes the completed alpha ticket below the current rows, says ×0.25 — completed on its block (its similarity still the cosine) and the window in the header; without it the ticket is first and unmarked (${demotedBlock.split("\n").slice(0, 3).join(" / ")})`);
   // 077 over MCP (SMD-2271): a session summary about the now-Done SMD-9902,
@@ -240,7 +240,7 @@ console.log("\n[3] search_thoughts ranks over real pgvector");
   const viaRefs = await result("search_thoughts", { query: "alpha", limit: 5, threshold: -1, prefer_current: true });
   const refBlock = viaRefs.text.split("--- Result ").find((b) => /alpha follow-up recommends/.test(b)) ?? "";
   const refHit = (viaRefs.sc?.hits as { demoted: string[] }[] | undefined)?.find((h) => h.demoted.includes("references_settled"));
-  assert(/\n↓ Ranked ×0\.25 — references settled work \(SMD-9902\)\n/.test(refBlock) && refHit !== undefined && /2 of the top \d+ matches are settled, superseded or about finished tickets/.test(viaRefs.text),
+  assert(/\n↓ Ranked ×0\.25 — references settled work \(SMD-9902\)\n/.test(refBlock) && refHit !== undefined && /2 of the top \d+ matches are settled, superseded, ended, not started yet or about finished tickets/.test(viaRefs.text),
     `prefer_current also demotes a summary whose ticket is Done, naming it on its block, the header counting it, the structured reason the closed word (${refBlock.split("\n").slice(0, 3).join(" / ")})`);
   await sql`DELETE FROM thoughts WHERE content LIKE 'Session summary — SMD-9902%'`;
   // The tool's description states the weight 059 applies, and they agree.
@@ -4349,8 +4349,9 @@ console.log("\n[22] A hit naming a ticket that moved since it was written says s
     assert(!c.isError && c.text === JSON.stringify(c.sc) && typeof mine?.title === "string" && (mine.title as string).startsWith("[moved since written: LBL-2540 In Progress → Done] ")
         && JSON.stringify(mine.moved) === JSON.stringify([{ ticket: "LBL-2540", was: "started", now: "completed" }]),
       `search: the note's title starts with the move, before its own words, and the result carries it typed (${JSON.stringify(mine)})`);
-    assert(others.length >= 4 && others.every((x) => JSON.stringify(Object.keys(x)) === JSON.stringify(["id", "title", "url"]) && !String(x.title).includes("moved since written")),
-      `…every other result keeps the shape exactly (${others.map((x) => Object.keys(x).join("|")).join(" ")})`);
+    assert(others.length >= 4 && others.every((x) => JSON.stringify(Object.keys(x)) === JSON.stringify(["id", "title", "url", ...("supersededBy" in x ? ["supersededBy"] : [])]) && !String(x.title).includes("moved since written"))
+        && others.some((x) => "supersededBy" in x) && others.every((x) => ("supersededBy" in x ? String(x.title).includes(`[superseded by ${String(x.supersededBy)}] `) : !String(x.title).includes("[superseded by "))),
+      `…every other result keeps the shape exactly, but for those a newer thought supersedes, each naming it in its field and its title (SMD-5728) (${others.map((x) => `${Object.keys(x).join("|")}: ${String(x.title).slice(0, 90)}`).join("; ")})`);
   } finally {
     await sql`DELETE FROM thoughts WHERE id = ANY(${sql.array([moving, still, older, note, filed, quiet, dup, wide], "TEXT")}::uuid[])`;
     await sql.close();

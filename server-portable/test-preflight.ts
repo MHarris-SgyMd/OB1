@@ -420,12 +420,12 @@ if (want("3c")) {
   // beside it must not move, since the two models are two tables.
   const base = { ...BASE_OK, ...NO_DB, OB1_STORE: "sql", DATABASE_URL: "postgres://u:p@127.0.0.1:1/x", OB1_EXTRACT_CHUNK_TOKENS: undefined, OB1_EXTRACT_MAX_WINDOWS: undefined };
   const qwen = await run({ ...base, OB1_METADATA_MODEL: "qwen2.5:7b" });
-  // The per-thought bound closes the row (SMD-2240): the count, where it came from, and the text it allows.
-  assert(/extraction window\s+[^\n]*, read whole; a thought over 24 windows \(the default; OB1_EXTRACT_MAX_WINDOWS widens it\), or whose whitespace-free runs take it past 28800 estimated tokens, is extracted over its opening and recorded succeeded with a caveat naming the coverage$/m.test(qwen.out),
-         "the row ends with the per-thought bound: 24 windows by default, the runs' text bound at 24 × 1200 tokens, and what a thought over it gets");
+  // The per-thought bound closes the row (SMD-2240): the count and where it came from.
+  assert(/extraction window\s+[^\n]*, read whole; a thought over 24 windows \(the default; OB1_EXTRACT_MAX_WINDOWS widens it\) is extracted over its opening and recorded succeeded with a caveat naming the coverage$/m.test(qwen.out),
+         "the row ends with the per-thought bound: 24 windows by default, and what a thought over it gets");
   const widened = await run({ ...base, OB1_METADATA_MODEL: "qwen2.5:7b", OB1_EXTRACT_MAX_WINDOWS: "80" });
-  assert(/extraction window\s+[^\n]*; a thought over 80 windows \(from OB1_EXTRACT_MAX_WINDOWS\), or whose whitespace-free runs take it past 96000 estimated tokens, is extracted over its opening/.test(widened.out),
-         "…and OB1_EXTRACT_MAX_WINDOWS moves both numbers, the row naming the variable");
+  assert(/extraction window\s+[^\n]*; a thought over 80 windows \(from OB1_EXTRACT_MAX_WINDOWS\) is extracted over its opening/.test(widened.out),
+         "…and OB1_EXTRACT_MAX_WINDOWS moves the number, the row naming the variable");
   assert(/extraction window\s+thoughts over 1200 estimated tokens are extracted in 1200-token windows \(overlap 150\), derived from qwen2\.5:7b's 32768-token served context — held at 1200, the size the default model was measured to finish reliably \(evals\/README\.md, SMD-1879\); the answer is streamed and a call is aborted once it holds 3 copies of one item or ends in 24 copies of one short word, number or phrase, and a call aborted so or run to its answer budget is made once more with a 0\.5 frequency penalty, read whole/.test(qwen.out),
          "the default model derives the measured size from its 32,768-token context, the row says the context would have allowed more, and names the stream abort and the runaway retry");
   const unknown = await run({ ...base, OB1_METADATA_MODEL: "some-chat-model" });
@@ -1609,13 +1609,13 @@ else {
   const twoBehind = await run({ ...BASE_OK, ...NO_DB, OB1_STORE: "sql", DATABASE_URL: LIVE });
   await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("027") || f.startsWith("074") || f.startsWith("075") });
   const twoBack = await run({ ...BASE_OK, ...NO_DB, OB1_STORE: "sql", DATABASE_URL: LIVE });
-  assert(pre075.code === 0 && /search signatures[^\n]*search_thoughts_hybrid has no 8-argument min_trust form, from before migration 075: every search answers, and min_trust \(SMD-1724\) does not reach the hybrid the search tools read/.test(pre075.out) && /Apply db\/migrations\/075_min_trust_hybrid\.sql, then 077_references_settled\.sql \(077 last defines search_thoughts_current's 8-argument body\)\./.test(pre075.out),
+  assert(pre075.code === 0 && /search signatures[^\n]*search_thoughts_hybrid has no 8-argument min_trust form, from before migration 075: every search answers, and min_trust \(SMD-1724\) does not reach the hybrid the search tools read/.test(pre075.out) && /Apply db\/migrations\/075_min_trust_hybrid\.sql, then 077_references_settled\.sql\. Then, where thoughts has valid_until \(migration 179\), db\/migrations\/189_ended_facts_rank_lower\.sql, which last defines search_thoughts_current's 8-argument body\./.test(pre075.out),
     "a brain before 075 — the hybrid's 7-argument form alone, 027's body — starts with a warning naming 075");
-  assert(wrapperAlone.code === 1 && /search signatures[^\n]*is 075's 7-argument search_thoughts_hybrid, which calls its 8-argument form, and that form is missing/.test(wrapperAlone.out),
+  assert(wrapperAlone.code === 1 && /search signatures[^\n]*is 075's 7-argument search_thoughts_hybrid, which calls its 8-argument form, and that form is missing/.test(wrapperAlone.out) && /8-argument body\. 075 re-creates the hybrid's 8-argument form beside the 7\./.test(wrapperAlone.out),
     "…075's wrapper with its 8-argument form dropped fails the start: every search would fail");
-  assert(no7.code === 1 && /search signatures[^\n]*the 7-argument search_thoughts_hybrid the servers call is missing beside 075's 8-argument form/.test(no7.out) && bothBack.code === 0 && /search signatures[^\n]*with min_trust's 8-argument hybrid beside them \(075\)/.test(bothBack.out),
+  assert(no7.code === 1 && /search signatures[^\n]*the 7-argument search_thoughts_hybrid the servers call is missing beside 075's 8-argument form/.test(no7.out) && /8-argument body\. 075's CREATE OR REPLACE puts the hybrid's 7-argument form back/.test(no7.out) && bothBack.code === 0 && /search signatures[^\n]*with min_trust's 8-argument hybrid beside them \(075\)/.test(bothBack.out),
     "…its 8-argument form alone fails the start, the servers' call gone; 075 re-applied is the shipped pair again");
-  assert(stale7.code === 0 && /search signatures[^\n]*search_thoughts_hybrid's 7-argument form is not 075's — an earlier migration re-applied by hand over it — so the servers' call runs that body/.test(stale7.out) && /Apply db\/migrations\/075_min_trust_hybrid\.sql, then 077_references_settled\.sql \(077 last defines search_thoughts_current's 8-argument body\)\./.test(stale7.out),
+  assert(stale7.code === 0 && /search signatures[^\n]*search_thoughts_hybrid's 7-argument form is not 075's — an earlier migration re-applied by hand over it — so the servers' call runs that body/.test(stale7.out) && /Apply db\/migrations\/075_min_trust_hybrid\.sql, then 077_references_settled\.sql\. Then, where thoughts has valid_until \(migration 179\), db\/migrations\/189_ended_facts_rank_lower\.sql, which last defines search_thoughts_current's 8-argument body\./.test(stale7.out),
     "…and a 7-argument form that is not 075's wrapper beside the 8 — 027 re-applied by hand — is a warning naming 075 (first review pass, run-it)");
   assert(twoBehind.code === 0 && /search signatures[^\n]*match_thoughts' is 020's, from before migration 074; and search_thoughts_hybrid's 7-argument form is not 075's/.test(twoBehind.out)
       && /Apply db\/migrations\/074_min_trust\.sql, then 075_min_trust_hybrid\.sql and 077_references_settled\.sql\./.test(twoBehind.out)
@@ -7867,6 +7867,12 @@ if (want("8")) {
   assert(bad.code === 1 && /✗\s+egress policy\s+OB1_EGRESS_DENY: `nonsense` is not unit:value \(units: actor, source, type, topic, marker, plugin\) — the gate fails closed \(deny\) until this is fixed/.test(bad.out),
          "a term that does not parse fails by name");
   assert(/!\s+embeddings egress\s+every embeddings and chat call to openrouter\.ai is refused while the policy does not parse/.test(bad.out), "…and the endpoint row says every call is refused meanwhile");
+  // A plugin: term beside the bad one releases nothing either (SMD-4190): the
+  // chat consequence says so, and does not offer the term as a way out.
+  const badPlugin = await run({ ...DB_DOWN, ...NO_KEYS, ...GATE, OB1_LLM_BASE_URL: HOSTED, OPENROUTER_API_KEY: "k", OB1_EGRESS_POLICY: "alow", OB1_EGRESS_ALLOW: "plugin:smart-ingest" });
+  assert(/!\s+embeddings egress\s+every embeddings and chat call to openrouter\.ai is refused while the policy does not parse — .*an enabled plugin's model call \(ctx\.model\) is refused, whatever OB1_EGRESS_ALLOW plugin: term is set, until the policy parses/.test(badPlugin.out)
+         && !/unless an OB1_EGRESS_ALLOW plugin: term names it/.test(badPlugin.out),
+         "…and its chat consequence says a plugin: term releases no plugin's call until the policy parses");
   // Terms in the knob the mode does not read: a warning naming both knobs.
   const unread = await run({ ...DB_DOWN, ...NO_KEYS, ...GATE, OB1_LLM_BASE_URL: LOCAL, OB1_LLM_LOCAL: "1", OB1_EGRESS_DENY: "marker:#phi" });
   assert(/!\s+egress policy\s+OB1_EGRESS_DENY has 1 term\(s\) but the mode is deny, which reads OB1_EGRESS_ALLOW — they decide nothing/.test(unread.out) && /→ Move them to OB1_EGRESS_ALLOW, or change OB1_EGRESS_POLICY\./.test(unread.out),

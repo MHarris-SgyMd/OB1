@@ -3403,7 +3403,8 @@ called which tool, when, and how much came back — so name keys after clients,
 not people (`ob1.agent`), before pointing at a collector elsewhere.
 
 A request the server did not accept — no key, one it refused (revoked, busy,
-outside the door's scopes), a webhook delivery its plugin refused — sends its
+outside the door's scopes), a webhook delivery whose sender its plugin did not
+verify, a 2xx included (readwise's 200 to an empty body, SMD-4083) — sends its
 span and log record within 60 a minute per server; past that, its point on
 `http.server.request.duration` and its line still count it, the line naming a
 trace that was not sent, and one line says how many sent neither: at the
@@ -3415,7 +3416,8 @@ parent. A keyless flood otherwise put about 1 KB a request on a collector's
 disk (measured on the profile below before the budget: 5,000 in under a
 second, about 5 MB; with it, Loki took 28 KB for the same 5,000 and Tempo held
 60 of their traces), and its Loki and Tempo expire by age alone. A key
-accepted, or a delivery its plugin accepted, is never held to it. A keyed
+accepted, or a delivery whose sender its plugin verified (`verified: true` on
+its answer, whatever the status), is never held to it. A keyed
 client can still fill a batch's queue (a 100-call batch, 101 spans), and while
 the collector lags what is past it is dropped — said as `queue full` — though
 every line is still written.
@@ -6600,7 +6602,7 @@ dump is the only way back.
 ```bash
 bash deploy/backup.sh --env-file deploy/.env --runtime podman run      # a backup now
 bash deploy/backup.sh --env-file deploy/.env --runtime podman status   # how old each copy is; exit 1 when stale
-bash deploy/backup.sh --env-file deploy/.env --runtime podman plist    # a macOS LaunchAgent for the nightly run
+bash deploy/backup.sh --env-file deploy/.env --runtime podman install  # the nightly run, as a macOS LaunchAgent
 ```
 
 `--help` gives every option. `--runtime` names what runs the stack. Without
@@ -6751,37 +6753,34 @@ on macOS, `security`.
    `bash deploy/backup.sh --env-file deploy/.env --runtime podman run`.
    Its last line says `done:`, and `status` then says nothing is stale.
 6. **The schedule.**
-   - **On macOS:** print the agent from the checkout the stack runs from, not
-     from a worktree you will remove, since the agent runs the script by its
-     path. Keep that checkout out of `~/Documents`, `~/Desktop`,
-     `~/Downloads` and iCloud Drive, which a LaunchAgent can't read without
-     Full Disk Access. To change an agent already installed, run
-     `launchctl bootout "gui/$(id -u)/org.openbrain.backup.open-brain"` first.
-     The agent is written to a new file, and moved into place and started only
-     if `plist` succeeds. A `plist` that refuses leaves the agent already there
-     as it was:
+   - **On macOS,** from the checkout the stack runs from:
 
      ```bash
-     mkdir -p ~/Library/LaunchAgents
-     agent=~/Library/LaunchAgents/org.openbrain.backup.open-brain.plist
-     if bash deploy/backup.sh --env-file deploy/.env --runtime podman plist > "$agent.new"; then
-       mv "$agent.new" "$agent" && launchctl bootstrap "gui/$(id -u)" "$agent"
-     else
-       rm -f "$agent.new"
-     fi
+     bash deploy/backup.sh --env-file deploy/.env --runtime podman install
      ```
 
-     `plist` refuses where it can't find the project's running postgres.
+     `install` writes the LaunchAgent to a file of its own, checks it, then
+     unloads any agent installed before, puts the new one in place and loads
+     it. It waits up to 30 seconds and says how the run at load exited. Run
+     it again after changing an option: it replaces the agent the same way.
+     It refuses where it can't find the project's running postgres, and then
+     leaves the agent already installed as it was.
+   - **Where to run it from:** the agent runs the script by its path, so use
+     the long-lived checkout, not a git worktree you will remove (`install`
+     says so if it is run from one). Keep that checkout out of
+     `~/Documents`, `~/Desktop`, `~/Downloads` and iCloud Drive, which a
+     LaunchAgent can't read without Full Disk Access.
    - **When the agent runs:** `run --if-due` at 03:30 (`--at`), at each
-     login, and once at the `bootstrap`. A night the Mac slept through runs
+     login, and once as it is loaded. A night the Mac slept through runs
      when it wakes. A night it was switched off for runs at the next login.
    - **What `--if-due` does:** it takes no dump when the newest good one is
      under 20 hours old, but uploads one whose copy is owed, and checks
      staleness either way.
    - **Its output** goes to `~/Library/Logs/open-brain-backup-<project>.log`.
-   - **To remove the agent,**
-     `launchctl bootout "gui/$(id -u)/org.openbrain.backup.open-brain"`, then
-     delete its file.
+   - **To remove the agent,** `bash deploy/backup.sh --env-file deploy/.env
+     --runtime podman uninstall`. It unloads the agent and deletes its file,
+     and leaves the backups, the status file and the settings as they are.
+   - **To see the agent itself,** `plist` prints what `install` writes.
    - **Elsewhere,** cron or a systemd timer runs the same command. Cron's
      `PATH` is short, so set one that holds the runtime, perl, `aws` and
      `age`:

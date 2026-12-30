@@ -588,6 +588,20 @@ jobs:
       # network.
       - name: The agent runner's rework round in run()
         run: bun scripts/agent-runner/round-run-check.ts --self-check
+      # SMD-5327 PR 2c-3a: a rework round's step 8 and leased push
+      # (round-push.ts roundPush), on real git, GitHub a local bare
+      # repository, the push through github.ts's own App client: step 8's
+      # answers (again ends with no head written, uncounted; acted and closed
+      # hand over), its reads tried three times 30 s then 90 s apart then an
+      # end marked step8End; the claim's renewal (claimLost written when
+      # taken); main read again before the push (any change an end marked
+      # step7End); the head written before git runs and the push's outcome
+      # with the end in one write; each way a push ends, a push not known to
+      # have landed settled by where the branch is; the rounds counted as
+      # readRounds reads them; run() then roundPush end to end. No key, no
+      # network.
+      - name: The agent runner's rework round's push
+        run: bun scripts/agent-runner/round-push-check.ts --self-check
       # SMD-5658 PR 1: the operator's approvals from a terminal (approve.ts) on a
       # stubbed Linear and brain, a temp runner directory and key files — the
       # refusals before any request (start flags, environment, key file, config),
@@ -817,6 +831,14 @@ jobs:
       - name: The operator GUI's approvals page, rendered offline
         working-directory: dashboard
         run: bun test-approvals-page.ts
+
+      # SMD-5728: a thought whose valid window ended, whose end or stated start
+      # is still to come, or that a newer thought supersedes, marked on every
+      # page that lists or shows it, offline: the overview, browse, search in
+      # both modes and the thought's page, each page's own load and markup.
+      - name: The operator GUI's window and superseded marks, rendered offline
+        working-directory: dashboard
+        run: bun test-window-marks.ts
 
       # The MCP server as a client of the REST core (SMD-2287): its own suite
       # over the real REST app with a stub core. server-portable's suites that

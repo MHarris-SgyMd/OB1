@@ -489,6 +489,7 @@ free_rows() {
   nodb dashboard          test-oauth.ts
   nodb dashboard          test-parts-page.ts
   nodb dashboard          test-approvals-page.ts
+  nodb dashboard          test-window-marks.ts
   nodb .                 deploy/edge/edge.ts --self-check
   nodb .                 deploy/federated/broker.ts --self-check
   nodb .                 deploy/federated/federated.ts --self-check
@@ -516,6 +517,7 @@ free_rows() {
   nodb .                 scripts/agent-runner/round-check.ts --self-check
   nodb .                 scripts/agent-runner/feedback-html-check.ts --self-check
   nodb .                 scripts/agent-runner/round-run-check.ts --self-check
+  nodb .                 scripts/agent-runner/round-push-check.ts --self-check
   nodb .                 scripts/agent-runner/approve.ts --self-check
   nodb .                 .github/ci/test-counts-page.ts --self-check
   nodb .                 deploy/test-forwarding-sh.ts

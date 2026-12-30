@@ -472,9 +472,11 @@ export const WORKFLOW_REFUSAL = /^\[remote rejected\] \(refusing to allow a GitH
  * failure` is retried, as is git failing before any ref. A `remote rejected` in GitHub's words for a workflow file the
  * App may not write is final and marked `workflow`, whatever file it names (SMD-5306): the branch touches no `.github/`
  * path (the gate refuses one), so `main` changed a workflow since the run's base, and GitHub reads a new branch against
- * `main` as it is now.
+ * `main` as it is now. git's own `[rejected] (stale info)`, a lease that found the branch elsewhere or gone (a rework
+ * round's push, `pushRoundCommand`), is final and marked `stale`, so a round tells a branch someone moved from GitHub
+ * refusing the push (a ruleset, a hook) (SMD-5327 PR 2c-3a).
  */
-export function pushOutcome(out: GitOut, branch: string): { ok: true } | { ok: false; final: boolean; detail: string; workflow?: true; overwritten?: true } {
+export function pushOutcome(out: GitOut, branch: string): { ok: true } | { ok: false; final: boolean; detail: string; workflow?: true; overwritten?: true; stale?: true } {
   const ref = `refs/heads/${branch}`;
   // The line's middle field is `<source>:<destination>`; the source is the commit pushed, so match on the destination.
   const line = out.stdout.split("\n").find((l) => (l.split("\t")[1] ?? "").endsWith(`:${ref}`));
@@ -486,6 +488,8 @@ export function pushOutcome(out: GitOut, branch: string): { ok: true } | { ok: f
     // Read first: GitHub's refusal of a workflow file is never a passing error, and the file it names is free text that
     // the passing words below could match (`pr-timeout.yml`).
     if (WORKFLOW_REFUSAL.test(why)) return { ok: false, final: true, detail: `GitHub refused the push of ${branch}: ${why}`, workflow: true };
+    // The lease's own refusal, before the passing words below, as git words it alone: never a passing error.
+    if (/^\[rejected\] \(stale info\)/.test(why)) return { ok: false, final: true, stale: true, detail: `the push was rejected of ${branch}: ${why}` };
     const passing = /^\[remote failure\]/.test(why) || /internal server error|timed? ?out|try again|temporarily|unavailable/i.test(why);
     const local = /^\[rejected\]/.test(why);
     return { ok: false, final: !passing, detail: `${local ? "the push was rejected" : passing ? "the push failed" : "GitHub refused the push"} of ${branch}: ${why}` };
@@ -553,8 +557,8 @@ async function branchAt(fetchImpl: Fetch, repo: string, token: string, branch: s
 
 /**
  * What a rework round asks of the App (SMD-5327 PR 2b; docs/agent-runner.md, "Responding to review"). run.ts `run`
- * calls `branchHead`, `fetchCommit` and `fetchMain` through round-run.ts (PR 2c-1), and PR 2c-3 calls `pushRound`; no
- * live run calls any until PR 2d's `live-run --rework`:
+ * calls `branchHead`, `fetchCommit` and `fetchMain` through round-run.ts (PR 2c-1), and round-push.ts `roundPush` calls
+ * `pushRound`, `branchHead` and `fetchMain` (PR 2c-3a); no live run calls any until PR 2d's `live-run --rework`:
  *   - `fetchCommit`: the PR's head, by its id, fetched into the bare repository (fetchCommitCommand), and FETCH_HEAD
  *     checked to be that very commit. That guarantees only the object in the bare repository with FETCH_HEAD at it,
  *     NOT that GitHub holds it: a commit the bare repository already holds is "fetched" with GitHub never asked. The
@@ -565,11 +569,13 @@ async function branchAt(fetchImpl: Fetch, repo: string, token: string, branch: s
  *   - `pushRound`: the round's head pushed under a lease on the head the round started from (pushRoundCommand), after
  *     a check in the bare repository that it descends from that head, made before any token is minted;
  *   - `branchHead`: where the branch is on GitHub now, or null when it isn't there.
- * A failure says `final` when no retry mends it; the push's says `unsent` when it stopped before git ran.
+ * A failure says `final` when no retry mends it; the push's says `unsent` when it stopped before git ran (a refusal of the
+ * bare repository's config among them, final), and `stale` when its lease found the branch elsewhere or gone (SMD-5327
+ * PR 2c-3a): round-push.ts `roundPush` reads each.
  */
 export type RoundGitHub = {
   fetchCommit: (sha: string) => Promise<{ ok: true } | { ok: false; detail: string; final?: true }>;
-  pushRound: (opts: { branch: string; commit: string; expect: string }) => Promise<{ ok: true } | { ok: false; detail: string; final?: boolean; unsent?: true; workflow?: true; overwritten?: true }>;
+  pushRound: (opts: { branch: string; commit: string; expect: string }) => Promise<{ ok: true } | { ok: false; detail: string; final?: boolean; unsent?: true; workflow?: true; overwritten?: true; stale?: true }>;
   branchHead: (branch: string) => Promise<{ ok: true; sha: string | null } | { ok: false; detail: string }>;
 };
 
@@ -624,7 +630,7 @@ export function appClient(d: AppClientDeps): GitHubClient & Pick<PublishedGitHub
     return risky.length ? { final: true, detail: `refusing to ${verb} from a bare repository whose config sets ${risky.slice(0, 5).join(", ")}: the runner writes no such key, so it was tampered with` } : null;
   };
   /** A push with a token of its own (pushCommand, pushRoundCommand), read by pushOutcome. No token, no push: nothing can have reached GitHub (`unsent`; live.ts says the branch wasn't pushed). */
-  const pushWith = async (branch: string, command: (token: string) => { argv: string[]; env: Record<string, string> }): Promise<{ ok: true } | { ok: false; detail: string; final?: boolean; unsent?: true; workflow?: true; overwritten?: true }> => {
+  const pushWith = async (branch: string, command: (token: string) => { argv: string[]; env: Record<string, string> }): Promise<{ ok: true } | { ok: false; detail: string; final?: boolean; unsent?: true; workflow?: true; overwritten?: true; stale?: true }> => {
     const t = await mintToken();
     if (!t.ok) return { ok: false, unsent: true, detail: t.detail };
     try {
@@ -696,8 +702,10 @@ export function appClient(d: AppClientDeps): GitHubClient & Pick<PublishedGitHub
     async pushRound({ branch, commit, expect }) {
       if (!COMMIT_ID.test(commit) || !COMMIT_ID.test(expect)) return { ok: false, final: true, detail: "refusing to push: the commit to push, or the head it must descend from, isn't a full commit id" };
       if (!PUSH_BRANCH.test(branch)) return { ok: false, final: true, detail: `refusing to push ${JSON.stringify(said(branch, 80))}: the runner pushes only agent/smd-<n>-<slug>` };
+      // A config that could redirect the token is refused before any token, so nothing reached GitHub: `unsent` too
+      // (SMD-5327 PR 2c-3a), which a round reads, with `final`, as a push that ends it short.
       const problem = await configProblem("push");
-      if (problem) return problem.final ? { ok: false, final: true, detail: problem.detail } : { ok: false, unsent: true, detail: problem.detail };
+      if (problem) return problem.final ? { ok: false, final: true, unsent: true, detail: problem.detail } : { ok: false, unsent: true, detail: problem.detail };
       // The descent first, in the bare repository and before any token: the lease alone would let a commit that doesn't
       // descend from the head the round read replace it (exit 0: an ancestor, 1: not one, anything else: git failing).
       let anc: GitOut;
