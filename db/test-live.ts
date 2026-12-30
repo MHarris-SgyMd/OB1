@@ -31,11 +31,11 @@
  *   DATABASE_URL=... bun test-live.ts          # against a LOCAL one you already have
  *   OB1_ALLOW_REMOTE_DB=1 DATABASE_URL=... bun test-live.ts   # anything else
  *
- * OB1_LIVE_SHARD=sleep|long|extract|sweep|claims|rest runs one shard of the
- * sections (SHARDS below). Brain Checks runs the six side by side, one matrix
- * cell each, every one on a database of its own (SMD-3048, SMD-3169), and so
- * does db/ci-parity.sh, from one checkout, each on a Postgres of its own
- * under a with-postgres.sh (SMD-3688): [2] edits a copy of the migrations,
+ * OB1_LIVE_SHARD=<shard> runs one shard of the sections: one SHARDS lists
+ * below, or rest. Brain Checks runs the twelve in six matrix cells, two a cell
+ * side by side, <cell> and <cell>b, every one on a Postgres of its own
+ * (SMD-3048, SMD-3169, SMD-5762), and db/ci-parity.sh runs them all side by
+ * side, from one checkout, each under a with-postgres.sh (SMD-3688): [2] edits a copy of the migrations,
  * not the tracked tree (SMD-3639). Never two in one Postgres: each drops the
  * schema, and roles and backends are the cluster's.
  */
@@ -201,6 +201,13 @@ if (!URL_) {
  * and [48] (~25 s), in sweep. On those runs' section times sweep ~413 s, the
  * rest ~408, claims ~422, sleep ~420, long ~411 and extract ~390; on this
  * laptop at a load of 5 every shard ended in 405-434 s.
+ * SMD-5762: a cell's runner sat ~95% idle, so each cell runs two shards side
+ * by side, and each of the six above was cut in two where it stood: no section
+ * changed cells. By run 52767026110's section times (main, 2026-12-30): rest
+ * ~240 s and restb, [16], 204; sleep, [38], 249 and sleepb 176; long, [9f],
+ * 199 and longb 216; extract, [10h], 322 and extractb 76; sweep, [38p], 343
+ * and sweepb 49; claims, [10], 233 and claimsb 190. [38p] is the floor while
+ * it is one section, so extractb and sweepb have the most room.
  * A new section is listed here under the shard with the most room by main's
  * CI section times (each header's timestamp in a cell's log to the next
  * one's), the rest keeping more room than the others since it grows most
@@ -212,11 +219,17 @@ if (!URL_) {
  * shard; [doc] fails a run that makes one (trackSections).
  */
 const SHARDS: Readonly<Record<string, readonly string[]>> = {
-  sleep: ["5d", "10g", "26", "37b", "38", "38c"],
-  long: ["9", "9f", "10e", "17", "29", "38r", "39"],
-  extract: ["10f", "10h", "38t", "53"],
-  sweep: ["8", "37", "41", "48", "50", "51", "52", "38p"],
-  claims: ["10", "38b", "38y"],
+  restb: ["16"],
+  sleep: ["38"],
+  sleepb: ["5d", "10g", "26", "37b", "38c"],
+  long: ["9f"],
+  longb: ["9", "10e", "17", "29", "38r", "39"],
+  extract: ["10h"],
+  extractb: ["10f", "38t", "53"],
+  sweep: ["38p"],
+  sweepb: ["8", "37", "41", "48", "50", "51", "52"],
+  claims: ["10"],
+  claimsb: ["38b", "38y"],
 };
 /** Every shard's name: SHARDS' and the rest. */
 const SHARD_NAMES = [...Object.keys(SHARDS), "rest"];
@@ -3049,9 +3062,10 @@ if (want("8")) {
 if (want("9")) {
   console.log("\n[9] db/reembed.ts: a full re-embed through the claims, against a stub provider");
   await sql`DELETE FROM thoughts`;
-  // Prefixed as preflight attributes a pass to the tool — see reembed.ts's
-  // header. The configured model's key is reembed:stub-embed@<dim>; this one
-  // exercises preflight's "another key" wording.
+  // Prefixed as preflight attributes a pass to the tool, and as reembed.ts
+  // requires (SMD-1311) — see its header. The configured model's key is
+  // reembed:stub-embed@<dim>; this one exercises preflight's "another key"
+  // wording.
   const REEMBED_JOB = "reembed:test";
   const DIM = EMBEDDING_DIM;
   let poison = true;
@@ -3236,9 +3250,31 @@ if (want("9")) {
   const wrongKeyStatus = await reembed("--status", "--job", `reembed:other-model@${DIM}`);
   assert(wrongKeyStatus.code === 0 && /status: 38 thoughts — 0 succeeded, 0 failed, 0 in flight, 0 pending, 38 not yet in the pool/.test(wrongKeyStatus.out),
     `…while --status answers for the key from any shell, since it writes nothing — counting the pool against the KEY's model, as preflight does for it (exit ${wrongKeyStatus.code}: ${wrongKeyStatus.out.split("\n").find((l) => /status:/.test(l))?.trim()})`);
-  const bareKey = await reembed("--status", "--job", "test:bare");
-  assert(bareKey.code === 0 && /preflight will not report this pass unfinished — its key does not start with reembed:/.test(bareKey.out) && !/preflight will warn/.test(bareKey.out),
-    `a key without the prefix is accepted with a note, and is never said to be something preflight will warn about (exit ${bareKey.code})`);
+  // SMD-1311: a key without the reembed: prefix is another tool's, and every
+  // reader and writer here is scoped to the key alone — so it is refused in
+  // every mode, in --retire's shape, before anything is written. A row another
+  // tool released with a note is the one --retry-fallbacks would have cleared.
+  {
+    const OTHER_KEY = "other:key";
+    const [{ id: otherId }] = await sql`SELECT id::text AS id FROM thoughts ORDER BY created_at, id LIMIT 1`;
+    await sql`INSERT INTO thought_work_claims (thought_id, work_type, status, last_error, claimed_at, finished_at) VALUES (${otherId}::uuid, ${OTHER_KEY}, 'succeeded', 'another tool''s note', now() - interval '1 hour', now() - interval '1 hour')`;
+    // Every column of every row under the key, so a change to any of them is seen.
+    const otherRows = async () => ((await sql`SELECT to_jsonb(c)::text AS r FROM thought_work_claims c WHERE work_type = ${OTHER_KEY} ORDER BY thought_id`) as { r: string }[]).map((x) => x.r).join("\n");
+    const before = await otherRows();
+    const REFUSAL = `\n  Refusing --job ${OTHER_KEY}: its key does not start with reembed:, so it is another tool's pass, not this one's. Nothing was written.\n`;
+    for (const mode of [[], ["--retry-fallbacks"], ["--retry-failed"], ["--accept-failed", otherId], ["--accept-failed", "--all"], ["--switch-model"], ["--status"], ["--dry-run"]]) {
+      const r = await reembed("--job", OTHER_KEY, ...mode);
+      assert(r.code === 2 && r.stderr === REFUSAL && r.stdout === "",
+        `--job ${OTHER_KEY}${mode.length ? ` ${mode.join(" ")}` : " (a plain run)"} exits 2 with --retire's shape of refusal and nothing else (exit ${r.code}: ${JSON.stringify(r.stderr.trim().slice(0, 120))})`);
+    }
+    const after = await otherRows();
+    const [{ pooled, noted }] = await sql`SELECT count(*)::int AS pooled, count(*) FILTER (WHERE status = 'succeeded' AND last_error = 'another tool''s note')::int AS noted FROM thought_work_claims WHERE work_type = ${OTHER_KEY}`;
+    assert(after === before && Number(pooled) === 1 && Number(noted) === 1,
+      `…and the succeeded-with-note row under ${OTHER_KEY} is unchanged, nothing pooled beside it (${after})`);
+    const otherIn = await reembedInProcess({ job: OTHER_KEY, retryFallbacks: true });
+    assert(otherIn.code === 2 && otherIn.stderr === REFUSAL && otherIn.stdout === "", `…and run() in-process refuses it in the same words (exit ${otherIn.code}) (SMD-2304)`);
+    await sql`DELETE FROM thought_work_claims WHERE work_type = ${OTHER_KEY}`;
+  }
 
   const dry = await reembed("--dry-run");
   assert(dry.code === 0 && /Nothing was written/.test(dry.out), `--dry-run exits 0 and says it wrote nothing (exit ${dry.code})`);

@@ -8,7 +8,7 @@
 import { MIGRATION_EXIT } from "../../../db/config.mjs";
 import { restartCommand, startRefusalRemedy } from "../../../db/pass-remedies.mjs";
 import { RESTART_OVERDUE_S, type ReembedBackoff, type ReembedThoughtWait, SLEEP_STALLED_JOIN, TASK_OK, type WorkerHeartbeat, ago, budgetWords, freshBeat, handFollowersOf, heartbeatState, heldWords, limitByWords, reembedKeyModel, reembedRunner, retagKeyUnfit, secondsSince, shellWord, sleepBeatOf, switchNow, taskStates } from "../../brain-info.ts";
-import { parseReembedKey, parseRetagKey, reembedKey, retagHoldWays, retagKey } from "../../../db/pass-keys.mjs";
+import { parseReembedKey, parseRetagKey, REEMBED_KEY_PREFIX, reembedKey, retagHoldWays, retagKey } from "../../../db/pass-keys.mjs";
 import { relayKeyProblem } from "../../slots.ts";
 import type { Context } from "../context.ts";
 import type { Base } from "./state.ts";
@@ -149,7 +149,8 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "facts"> & 
             const why = sleepHere
               ? "the sleep scheduler here will not run beside a re-embed follower, nor runs re-embed under this stack's model name (the sleep row)"
               : "under this stack's model name a re-embed follower is refused, its heartbeat row being one no reader takes";
-            const ownPass = h.job !== undefined && h.job !== reembedKey(embModel, embDim) ? h.job : null;
+            // A key without the reembed: prefix is no pass of its own here: reembed.ts refuses that --job (SMD-1311).
+            const ownPass = h.job?.startsWith(REEMBED_KEY_PREFIX) && h.job !== reembedKey(embModel, embDim) ? h.job : null;
             const target = ownPass === null ? null : parseReembedKey(ownPass);
             const elsewhere = target !== null && !(target.model === embModel && target.dim === embDim);
             const oneShot = ownPass !== null && !elsewhere

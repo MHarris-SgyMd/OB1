@@ -710,10 +710,11 @@ const FIRST_REFUSAL: Record<string, string> = {
     ["--workers 0", { url: AT, workers: 0 }, ["--url", AT, "--workers", "0"], {}],
     ["--batch 1.5", { url: AT, batch: 1.5 }, ["--url", AT, "--batch", "1.5"], {}],
     // --ttl and --heartbeat are read after the configuration, as the script read them:
-    // a bare key's note and the configuration's own refusal come first, the banner after.
+    // the configuration's own refusal comes first, the banner after.
     ["--ttl not a number (the CLI hands run() NaN)", { url: AT, ttl: NaN }, ["--url", AT, "--ttl", "abc"], LOCAL],
     ["--heartbeat past 2^53", { url: AT, heartbeat: 2 ** 60 }, ["--url", AT, "--heartbeat", String(2 ** 60)], LOCAL],
-    ["a bare --job key's note, then --ttl 0", { url: AT, job: "bare", ttl: 0 }, ["--url", AT, "--job", "bare", "--ttl", "0"], LOCAL],
+    // A --job key without the reembed: prefix is refused before the configuration and --ttl (SMD-1311; until it, a note).
+    ["a bare --job key, refused before --ttl 0", { url: AT, job: "bare", ttl: 0 }, ["--url", AT, "--job", "bare", "--ttl", "0"], LOCAL],
     ["a configuration refused, before --ttl", { url: AT, ttl: NaN }, ["--url", AT, "--ttl", "abc"], BADDIM],
     ["two modes", { url: AT, status: true, retire: "reembed:x@1024" }, ["--url", AT, "--status", "--retire", "reembed:x@1024"], {}],
     ["--accept-failed with --retry-failed", { url: AT, acceptFailed: [], retryFailed: true }, ["--url", AT, "--accept-failed", "--retry-failed"], {}],
@@ -754,6 +755,29 @@ const FIRST_REFUSAL: Record<string, string> = {
     ok(r.out === cli.out && r.err === cli.err && r.err !== "", `…in the CLI's words, the whole of both streams (${JSON.stringify(cli.err.trim().split("\n")[0].slice(0, 90))}${r.err === cli.err ? "" : ` — run() said ${JSON.stringify(r.err.slice(0, 90))}`})`);
     ok(r.seen === 0 && cli.seen === 0 && !(r.out + r.err + cli.out + cli.err).includes(MARK), `…before connecting, and without the password (${r.seen}, ${cli.seen})`);
   }
+  // SMD-1311: a --job key without the reembed: prefix is refused in every mode, in --retire's shape, exit 2, before
+  // connecting — so nothing is written — by run() and the CLI alike. The key's refusal comes after the modes' rule.
+  const BARE_REFUSAL = "\n  Refusing --job other:key: its key does not start with reembed:, so it is another tool's pass, not this one's. Nothing was written.\n";
+  const bareModes: [string, Record<string, unknown>, string[]][] = [
+    ["a plain run", {}, []],
+    ["--retry-fallbacks", { retryFallbacks: true }, ["--retry-fallbacks"]],
+    ["--retry-failed", { retryFailed: true }, ["--retry-failed"]],
+    ["--accept-failed <id>", { acceptFailed: [ID] }, ["--accept-failed", ID]],
+    ["--accept-failed --all", { acceptFailed: [], all: true }, ["--accept-failed", "--all"]],
+    ["--switch-model", { switchModel: true }, ["--switch-model"]],
+    ["--retire", { retire: "reembed:x@1024" }, ["--retire", "reembed:x@1024"]],
+    ["--status", { status: true }, ["--status"]],
+    ["--dry-run", { dryRun: true }, ["--dry-run"]],
+    ["--follow", { follow: 5 }, ["--follow", "5"]],
+  ];
+  for (const [mode, opts, argv] of bareModes) {
+    const r = await inProcess({ url: AT, job: "other:key", ...opts, env: { ...BASE_ENV, ...LOCAL } });
+    const cli = await counted(["reembed.ts", "--url", AT, "--job", "other:key", ...argv], LOCAL);
+    ok(r.code === 2 && cli.code === 2 && r.err === BARE_REFUSAL && cli.err === BARE_REFUSAL && r.out === "" && cli.out === "" && r.seen === 0 && cli.seen === 0,
+       `reembed --job other:key with ${mode}: refused, exit 2, in --retire's shape and nothing else, before connecting (${r.code}, ${cli.code}; ${JSON.stringify(cli.err.trim().slice(0, 90))}; ${r.seen + cli.seen} connection(s))`);
+  }
+  ok((await inProcess({ url: AT, job: "other:key", acceptFailed: [ID], retryFailed: true })).err.includes("--accept-failed and --retry-failed do not combine"),
+     "…the modes' rule said first, where the command breaks both");
   // modeProblem is pure and the rule itself: null for what the CLI admits, null as absent.
   ok(modeProblem({}) === null && modeProblem({ status: true }) === null && modeProblem({ acceptFailed: [], all: true }) === null && modeProblem({ retire: "k" }) === null && modeProblem({ switchModel: true, retryFailed: true, retryFallbacks: true }) === null && modeProblem({ acceptFailed: null, retire: null, all: null } as never) === null,
      "reembed's modeProblem admits what the CLI admits, null as absent");
