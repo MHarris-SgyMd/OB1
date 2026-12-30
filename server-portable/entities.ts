@@ -668,9 +668,10 @@ export function describeExtractWindow(cfg: EmbedConfig): string {
       // Reachable with EXTRACT_RETRY_RUNAWAY flipped and the abort on: the
       // consequence named, as the worker's failed-row note names it.
       : abort ? `${abort}, and is the thought's answer, malformed — no retry` : "";
-  // The per-thought bound (SMD-2240), last: what a thought over it gets.
+  // The per-thought bound (SMD-2240), last: what a thought over it gets. The
+  // text bound is not named: no window chunk.ts makes reaches it (SMD-1974).
   const m = cfg.extractMaxWindows;
-  const cap = `; a thought over ${m} windows (${cfg.extractMaxWindowsFrom === "OB1_EXTRACT_MAX_WINDOWS" ? "from OB1_EXTRACT_MAX_WINDOWS" : "the default; OB1_EXTRACT_MAX_WINDOWS widens it"}), or whose whitespace-free runs take it past ${m * n} estimated tokens, is extracted over its opening and recorded succeeded with a caveat naming the coverage`;
+  const cap = `; a thought over ${m} windows (${cfg.extractMaxWindowsFrom === "OB1_EXTRACT_MAX_WINDOWS" ? "from OB1_EXTRACT_MAX_WINDOWS" : "the default; OB1_EXTRACT_MAX_WINDOWS widens it"}) is extracted over its opening and recorded succeeded with a caveat naming the coverage`;
   if (cfg.extractChunkTokensFrom === "OB1_EXTRACT_CHUNK_TOKENS") return `${rule}, from OB1_EXTRACT_CHUNK_TOKENS (${ctx})${retry}${cap}`;
   if (cfg.extractChunkTokensFrom === "window") {
     // `capped` is the resolver's own answer (second review pass: inferring it

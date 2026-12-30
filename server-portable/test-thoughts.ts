@@ -310,6 +310,12 @@ console.log("\n[7] Prompt templates and provider settings take their inputs lite
   const mixedWs = chunkContent(`${"Anita wrote about the brain. ".repeat(200)}${run(30_000)} ${"Dev replied with more words. ".repeat(200)}`, { maxTokens: DEFAULT_MAX_TOKENS });
   assert(mixedWs.every((c) => estimateTokens(c.content) <= DEFAULT_MAX_TOKENS) && mixedWs.some((c) => c.content.includes("Anita")) && mixedWs.some((c) => c.content.includes("Dev")),
          `a blob between paragraphs of prose: ${mixedWs.length} windows, every one within the size, the prose either side kept`);
+  // Words before a run in one sentence are a window of their own, ahead of it:
+  // the run is not cut while they wait to be packed.
+  const inOneSentence = `see this ${run(10_000)} and the rest`;
+  const orderWs = chunkContent(inOneSentence, { maxTokens: 600, overlapTokens: 0 });
+  assert(orderWs.every((c) => estimateTokens(c.content) <= 600) && orderWs.map((c) => c.content).join("").replace(/\s+/g, "") === inOneSentence.replace(/\s+/g, ""),
+         `words either side of a run in one sentence stay in order: ${orderWs.length} windows, the first opening ${JSON.stringify(orderWs[0].content.slice(0, 8))}`);
   const unpunctuated = Array.from({ length: 3000 }, (_, i) => `w${i % 50}x`).join(" ");
   assert(chunkContent(unpunctuated, { maxTokens: 300, overlapTokens: 37 }).every((c) => estimateTokens(c.content) <= 300),
          "an unpunctuated run of words is packed into windows none of which passes the size by the word that filled it");
