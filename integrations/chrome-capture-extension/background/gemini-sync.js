@@ -17,7 +17,7 @@
  * `lib/gemini-sync-state.js` (`OBGeminiSyncState`).
  */
 
-/* global chrome, self, OBGeminiSyncState */
+/* global chrome, self, OBConfig, OBGeminiSyncState */
 
 (function () {
   'use strict';
@@ -75,8 +75,7 @@
   const READING_PAUSE_MIN_MS = 20000;
   const READING_PAUSE_MAX_MS = 35000;
 
-  const LOG = (msg, ...rest) => console.log(`[Daemonic Brain Gemini SYNC] ${msg}`, ...rest);
-  const ERR = (msg, ...rest) => console.error(`[Daemonic Brain Gemini SYNC] ${msg}`, ...rest);
+  const { LOG, ERR } = OBConfig.logger('Gemini sync');
 
   // Live waiter registry for notifyHistoryCaptured. Created lazily because
   // OBGeminiSyncState may not yet be on the global when this IIFE runs;

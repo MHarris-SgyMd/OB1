@@ -12,12 +12,15 @@
 (function () {
   'use strict';
 
+  // lib/config.js loads before this script (manifest.json), for its logger.
+  const { WARN, ERR } = OBConfig.logger('Bridge');
+
   const extractors = {};
 
   const OBBridge = {
     registerExtractor(name, handler) {
       if (typeof handler !== 'function') {
-        console.error(`[Daemonic Brain Capture Bridge] Extractor "${name}" must be a function`);
+        ERR(`Extractor "${name}" must be a function`);
         return;
       }
       extractors[name] = handler;
@@ -39,7 +42,7 @@
       try {
         sendResponse(payload);
       } catch (err) {
-        console.warn('[Daemonic Brain Bridge] sendResponse failed (channel closed?)', err);
+        WARN('sendResponse failed (channel closed?)', err);
       }
     };
 

@@ -3,13 +3,14 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Daemonic Brain Capture</title>
+  <!-- The title and headings are the manifest's name, set by popup.js (SMD-4093). -->
+  <title></title>
   <link rel="stylesheet" href="popup.css">
 </head>
 <body>
   <header>
     <div>
-      <h1>Daemonic Brain Capture</h1>
+      <h1 id="popup-heading"></h1>
       <p class="subtitle">Capture Claude / ChatGPT / Gemini</p>
     </div>
     <div id="status-dot" class="status-dot disconnected" title="Not connected"></div>
@@ -18,7 +19,7 @@
   <!-- First-run / missing-config state. Hidden once the user has a working
        API URL + key; surfaced whenever isConfigured() returns false. -->
   <section id="config-missing" class="config-missing" hidden>
-    <h2>Configure Daemonic Brain</h2>
+    <h2 id="config-missing-heading"></h2>
     <p>The extension has no REST core URL or key yet.</p>
     <button id="open-config-btn" class="btn btn-capture">Open Configure screen</button>
   </section>
