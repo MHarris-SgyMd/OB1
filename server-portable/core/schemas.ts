@@ -204,24 +204,36 @@ const ACQUISITION_TEXT =
   "Recorded on the write's audit event beside `stance`. `inferred` is held to the grounding rule as `stance: inferred` is: name what it was inferred from (`cites`, `derived_from` or a support record), or it is refused UNGROUNDED unless `allow_ungrounded` is true; and it needs a key that can read (REFUSED_GROUNDING_SCOPE). The other four are open to any key. Omitted: nothing recorded.";
 const ACQUISITION = ["observed", "reported", "copied", "inferred", "unknown"] as const;
 
-/** What the `support` argument does, said once for capture_thought and update_thought. */
+/** One line of text: no control character (NUL among them, which jsonb cannot hold) and no line or paragraph separator. */
+const ONE_LINE = /^[^\u0000-\u001f\u007f-\u009f\u2028\u2029]*$/;
+/** A day, or a time with its zone, as ISO 8601 writes them (189 reads the same two shapes): nothing a session's zone decides. */
+const OBSERVED_AT = /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?(?:Z|[+-]\d{2}(?::?\d{2})?))?$/;
 /** One upstream entry, as record_thought_upstreams takes it (SMD-3895 PR 2, migration 189). */
 const UPSTREAM_ENTRY = z.object({
-  kind: z.enum(UPSTREAM_KINDS).describe("What the upstream is: `url` (a page), `document`, `dataset`, `instrument` (a sensor, a meter, a tool that measured it), `import` (the brain's own import of it: ref `<system>:<identity>`, version the canonical's sha256, as thought_sources names them) or `thought` (another thought of this brain, by its id)"),
-  ref: z.string().min(1).max(2000).describe("Which one: the URL, the document's or dataset's name or id, the instrument, `<system>:<identity>` for an import, a thought's id"),
-  version: z.string().min(1).max(200).optional().describe("The version read, where the upstream has versions: an edition, a revision, a commit, an import's canonical sha256"),
-  observed_at: z.string().optional().describe("When the upstream was read or the thing observed: an ISO 8601 time"),
+  kind: z.enum(UPSTREAM_KINDS).describe("What the upstream is: `url` (a page), `document`, `dataset`, `instrument` (a sensor, a meter, a tool that measured it), `import` (the brain's own import of it: ref `<system>:<identity>`, version the canonical's sha256, as thought_sources names them) or `thought` (another thought of this brain, by its id, that this content was taken from)"),
+  ref: z.string().min(1).max(2000).refine((v) => !v.includes("\u0000"), "a ref holds no NUL character")
+    .describe("Which one: the URL, the document's or dataset's name or id, the instrument, `<system>:<identity>` for an import, a thought's id. One line: no control characters (an import's identity excepted, as its source keeps it)"),
+  version: z.string().min(1).max(200).regex(ONE_LINE, "a version is one line, with no control characters").optional().describe("The version read, where the upstream has versions: an edition, a revision, a commit, an import's canonical sha256"),
+  observed_at: z.string().regex(OBSERVED_AT, "observed_at is a day (YYYY-MM-DD, read as its UTC midnight) or a time with its zone (2026-12-01T10:00:00Z)")
+    .refine((v) => !Number.isNaN(Date.parse(v.replace(" ", "T"))), "observed_at is no time there is (a month, a day, an hour or a zone out of range)").optional()
+    .describe("When the upstream was read or the thing observed: a day (YYYY-MM-DD, its UTC midnight) or a time with its zone, as ISO 8601 writes them"),
   status: z.enum(UPSTREAM_STATUSES).optional().describe("A status you would give it. The brain sets the status itself (verified only for an import that is the thought's own source row; asserted for any key's word; unknown for a write naming no key) and keeps a word of yours that differs beside it, as `askedStatus`"),
-}).strict();
+}).strict().superRefine((e, ctx) => {
+  // An import's identity is its source system's, as 053 keeps it; every other ref is one line (189 holds the same).
+  if (e.kind !== "import" && !ONE_LINE.test(e.ref)) ctx.addIssue({ code: "custom", path: ["ref"], message: "a ref is one line, with no control characters" });
+});
 const UPSTREAMS_INPUT = z.array(UPSTREAM_ENTRY).max(UPSTREAMS_MAX);
 /** What the `upstreams` argument does, said once for capture_thought and update_thought. */
 const UPSTREAMS_TEXT =
   `Where the content came from (SMD-3895): up to ${UPSTREAMS_MAX} upstream entries, each a kind, a ref, and where known a version and when it was observed. ` +
-  "They are your key's set on this thought: sent again, an entry is kept; one you no longer send is closed `replaced`; another key's entries are never touched; an empty list closes yours. " +
-  "The brain sets each entry's status: `verified` only for an `import` entry that is the thought's own source row (the brain read it), `asserted` for any key's word, `unknown` for a write naming no key; a status you ask for that differs is kept beside it. " +
-  "Written after the thought, in a write of its own: the reply's `upstreams` says what it did (added, closed, kept, your open entries) or why not: BAD_ENTRIES, THOUGHT_NOT_FOUND or FORGOTTEN (the thought deleted or forgotten between the two writes), UPSTREAM_NOT_FOUND (a thought entry naming no thought), UNAVAILABLE (no answer this server reads; the thought stands). " +
-  "A capture-only key may not name a `thought` or an `import` entry (REFUSED_UPSTREAMS_SCOPE). thought_upstreams reads them back; withdraw_upstream closes one.";
+  "For thoughts of this brain the content rests on, `derived_from` and `support` say how it rests on them; a `thought` entry says the content itself was taken from that thought (a copy, a quote). " +
+  "They are your key's set on this thought: an entry sent again the same in every field (kind, ref, version, observed_at, the status asked) is kept, and one that differs in any is a new entry, the old closed `replaced`; one you no longer send is closed `replaced`; an empty list closes your open ones; another key's entries are never touched. " +
+  "An entry you marked unavailable (withdraw_upstream) stays in your set: sent again, it is kept as it is, still unavailable, and cannot be reopened. " +
+  "The brain sets each entry's status: `verified` only for an `import` entry that is the thought's own source row (the brain read it; one per source, the brain's own, kept by its importers whoever wrote it), `asserted` for any key's word, `unknown` for a write naming no key; a status you ask for that differs is kept beside it. " +
+  "Written after the thought, in a write of its own: the reply's `upstreams` says what it did (added, closed, kept, your entries) or why not: BAD_ENTRIES, THOUGHT_NOT_FOUND or FORGOTTEN (the thought deleted or forgotten between the two writes), UPSTREAM_NOT_FOUND (a thought entry naming no thought), UNAVAILABLE (no answer this server reads; the thought stands). " +
+  "thought_upstreams reads them back; withdraw_upstream closes one. A capture-only key may not name a `thought` or an `import` entry (REFUSED_UPSTREAMS_SCOPE), and cannot read or withdraw entries: it changes its set by capturing the same text again with its new list.";
 
+/** What the `support` argument does, said once for capture_thought and update_thought. */
 const SUPPORT_TEXT_WHAT =
   "The thought's support record (SMD-3896): the thoughts it rests on, each at the version you read, how each bears on it, and which sets of them suffice. " +
   "It replaces the record that stands, if any; the same record again writes nothing. It is written after the thought, in a write of its own: " +
@@ -1692,9 +1704,9 @@ export const SPECS = {
     title: "Withdraw Upstream",
     description:
       "Close one upstream entry by its id (thought_upstreams', capture_thought's or update_thought's answer): an operator key any entry, any other key its own. " +
-      "`reason` `withdrawn` (the default: the entry was wrong) moves it to the thought's history; `unavailable` (the source cannot be reached) keeps it among the thought's upstreams, marked. " +
+      "`reason` `withdrawn` (the default: the entry was wrong) moves it to the thought's history; `unavailable` (the source cannot be reached) keeps it among the thought's upstreams, marked, and in your key's set: sending it again keeps it as it is. Neither can be undone. " +
       "`nothing_to_withdraw` when it was closed already. To correct an entry, send your key's set again with update_thought's `upstreams`: the old one closes `replaced`. " +
-      "Refused: a key without write scope (FORBIDDEN for a read key; WRITE_SCOPE_REQUIRED through a caller of the core's own), an id that names no entry (NOT_FOUND), another key's entry (REFUSED_UPSTREAM_NOT_YOURS).",
+      "Refused: a key without write scope (a read key is not offered this tool; WRITE_SCOPE_REQUIRED through a caller of the core's own), an id that names no entry (NOT_FOUND), another key's entry (REFUSED_UPSTREAM_NOT_YOURS: record the source in your own key's set, and mark that one unavailable, or ask an operator).",
     annotations: { readOnlyHint: false, openWorldHint: false, destructiveHint: true, idempotentHint: true },
     inputSchema: {
       id: UUID_ARG.describe("The entry's id"),

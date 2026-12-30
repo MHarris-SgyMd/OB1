@@ -8311,9 +8311,9 @@ console.log("\n[171] Migration 189: a thought's upstream entries (SMD-3895 PR 2)
     // The shape: the table, its comment, its triggers, the five functions, each naming 189.
     const tc = (await one<{ c: string | null }>(`SELECT obj_description('thought_upstreams'::regclass, 'pg_class') AS c`)).c ?? "";
     const trig = (await one<{ t: string }>(`SELECT string_agg(tgname, ',' ORDER BY tgname) AS t FROM pg_trigger WHERE tgrelid = 'thought_upstreams'::regclass AND NOT tgisinternal`)).t;
-    const fns = await q<{ c: string | null }>(`SELECT obj_description(p.oid, 'pg_proc') AS c FROM pg_proc p WHERE p.oid IN ('record_thought_upstreams(uuid, jsonb)'::regprocedure, 'withdraw_thought_upstream(uuid, text, jsonb)'::regprocedure, 'thought_upstreams(uuid)'::regprocedure, 'ob1_upstreams_guard()'::regprocedure, 'ob1_upstream_status(uuid, text, text, text, boolean)'::regprocedure)`);
-    assert(/Migration 189/.test(tc) && trig === "thought_upstreams_append_only,thought_upstreams_no_truncate" && fns.length === 5 && fns.every((r) => /Migration 189/.test(r.c ?? "")),
-      `thought_upstreams and its five functions are commented naming 189, with its two refusing triggers (${trig})`);
+    const fns = await q<{ c: string | null }>(`SELECT obj_description(p.oid, 'pg_proc') AS c FROM pg_proc p WHERE p.oid IN ('record_thought_upstreams(uuid, jsonb)'::regprocedure, 'record_import_upstream(uuid)'::regprocedure, 'withdraw_thought_upstream(uuid, text, jsonb)'::regprocedure, 'thought_upstreams(uuid)'::regprocedure, 'ob1_upstreams_guard()'::regprocedure, 'ob1_upstream_status(uuid, text, text, text, boolean)'::regprocedure, 'ob1_upstream_json(thought_upstreams)'::regprocedure, 'ob1_upstream_mine(thought_upstreams, text, uuid)'::regprocedure, 'ob1_upstream_brains(thought_upstreams)'::regprocedure)`);
+    assert(/Migration 189/.test(tc) && trig === "thought_upstreams_append_only,thought_upstreams_no_truncate" && fns.length === 9 && fns.every((r) => /Migration 189/.test(r.c ?? "")),
+      `thought_upstreams and its nine functions are commented naming 189, with its two refusing triggers (${trig})`);
 
     // A key's word is asserted; the same set again unchanged; a caller's verified kept as asked; a set replacing its own
     // and leaving another key's; no key named: unknown.
@@ -8350,7 +8350,7 @@ console.log("\n[171] Migration 189: a thought's upstream entries (SMD-3895 PR 2)
     ];
     const missingUp = await wrote("[171] a", a, [{ kind: "thought", ref: "00000000-0000-4000-8000-000000000171" }]);
     const missingOn = await wrote("[171] a", "00000000-0000-4000-8000-000000000172", []);
-    assert(/not its own upstream/.test(refusals[0]) && /kind is one of/.test(refusals[1]) && /observed_at is a time/.test(refusals[2]) && /already named/.test(refusals[3]) && /at most 20 entries/.test(refusals[4])
+    assert(/not its own upstream/.test(refusals[0]) && /kind is one of/.test(refusals[1]) && /observed_at is a day/.test(refusals[2]) && /already named/.test(refusals[3]) && /at most 20 entries/.test(refusals[4])
         && missingUp.error === "UPSTREAM_NOT_FOUND" && missingOn.error === "THOUGHT_NOT_FOUND",
       `a self-reference, an unknown kind, an observed_at of now, an entry named twice and 21 entries are refused BAD_ENTRIES by reason; a thought entry naming no thought UPSTREAM_NOT_FOUND; a thought not there THOUGHT_NOT_FOUND (${J_(refusals.map((r) => r.slice(0, 30)))})`);
 
@@ -8384,6 +8384,80 @@ console.log("\n[171] Migration 189: a thought's upstream entries (SMD-3895 PR 2)
     ];
     assert(gone.mark === "gone" && left === 0 && guard.every((g) => /append-only/.test(g)),
       `a thought entry whose thought was deleted reads gone; the deleted thought's own entries went with it; a direct delete, an edit, a reopening and a truncate are refused (${J_(guard.map((g) => g.slice(0, 40)))})`);
+
+    // Review pass 1. A key's set by agent id or name: a key that wrote before its registry row stood keeps one set.
+    const late = await made("a note by a key registered later");
+    await wrote("[171] late", late, [{ kind: "url", ref: "https://example.com/before" }]);
+    await db.exec(`INSERT INTO ob1_agents (label, kind) VALUES ('[171] late', 'agent')`);
+    const lateNext = await wrote("[171] late", late, [{ kind: "url", ref: "https://example.com/after" }]);
+    // An entry the key marked unavailable stays in its set: sent again, kept as it is, no second row.
+    const un = await made("a note whose page went away");
+    const unFirst = await wrote("[171] a", un, [{ kind: "url", ref: "https://example.com/gone-page" }]);
+    await withdraw(unFirst.entries![0].id, "unavailable", "[171] a");
+    const unAgain = await wrote("[171] a", un, [{ kind: "url", ref: "https://example.com/gone-page" }, { kind: "dataset", ref: "ds-2" }]);
+    const unRows = (await one<{ n: number }>(`SELECT count(*)::int AS n FROM thought_upstreams WHERE thought_id = $1::uuid AND ref = 'https://example.com/gone-page'`, [un])).n;
+    // The keep step reads the writer: another key sending an entry the same as a's open one gets its own.
+    const bSame = await wrote("[171] b", un, [{ kind: "dataset", ref: "ds-2" }]);
+    // An observed_at that differs is a new entry, the old replaced.
+    const obs1 = await wrote("[171] b", un, [{ kind: "dataset", ref: "ds-2", observed_at: "2026-12-02" }]);
+    // Inputs the cast took or raised on: refused as values.
+    const badInputs = [
+      await wrote("[171] a", un, [{ kind: "url", ref: "line one\nline two" }]),
+      await wrote("[171] a", un, [{ kind: "url", ref: "x", observed_at: "2026-12-29T00:00:00+99:00" }]),
+      await wrote("[171] a", un, [{ kind: "url", ref: "x", observed_at: "2026-01-01 BC" }]),
+      await wrote("[171] a", un, [{ kind: "url", ref: "x", observed_at: "2026-12-29T10:00:00" }]),
+    ];
+    // A thought that is not there is said first, whatever the entries.
+    const goneFirst = await wrote("[171] a", "00000000-0000-4000-8000-000000000173", [{ kind: "web", ref: "x" }]);
+    assert(lateNext.closed === 1 && lateNext.added === 1 && lateNext.entries!.length === 1
+        && unAgain.ok && unAgain.kept === 1 && unAgain.added === 1 && unRows === 1 && unAgain.entries!.some((e) => e.mark === "unavailable" && e.ref === "https://example.com/gone-page")
+        && bSame.added === 1 && bSame.kept === 0 && obs1.closed === 1 && obs1.added === 1
+        && badInputs.every((r) => r.error === "BAD_ENTRIES") && /one line/.test(badInputs[0].reason ?? "") && badInputs.slice(1).every((r) => /a day \(YYYY-MM-DD\) or a time with its zone/.test(r.reason ?? ""))
+        && goneFirst.error === "THOUGHT_NOT_FOUND",
+      `a key's set holds what it wrote before its registry row stood; its unavailable entry sent again is kept, still unavailable, one row; another key's identical entry is its own; a changed observed_at replaces; a ref on two lines, a zone out of range, a BC date and a zone-less time are refused BAD_ENTRIES; a thought not there is said before the entries (${J_({ late: [lateNext.closed, lateNext.added], un: [unAgain.kept, unAgain.added, unRows], b: [bSame.added, obs1.closed], bad: badInputs.map((r) => r.error), goneFirst: goneFirst.error })})`);
+
+    // The brain's own import, one per source (the maintainer, 2026-12-30): a backfilled entry kept by the import path,
+    // replaced whoever wrote it once the canonical moves; a key's set neither keeps nor closes it; a re-apply re-creates
+    // none withdrawn.
+    const im = await made("a ticket imported before 189");
+    await q(`SELECT record_thought_source($1::uuid, 'linear', 'SMD-1710', 'canon v1', 'application/json')`, [im]);
+    try { await reapply(file); } catch { /* the rows below say it */ }
+    const imp = async () => {
+      let r: Wrote = { ok: false };
+      await db.transaction(async (tx) => {
+        await tx.query(`SELECT set_config('ob1.actor', $1, true)`, [J_({ name: "[171] importer" })]);
+        r = (await tx.query<{ r: Wrote }>(`SELECT record_import_upstream($1::uuid) AS r`, [im])).rows[0].r;
+      });
+      return r;
+    };
+    const openVerified = async () => (await q<{ w: string | null }>(`SELECT writer_name AS w FROM thought_upstreams WHERE thought_id = $1::uuid AND closed_at IS NULL AND kind = 'import' AND status = 'verified'`, [im])).map((r) => r.w);
+    const i1 = await imp();
+    const v1 = await openVerified();
+    const h1 = (await one<{ h: string }>(`SELECT canonical_hash AS h FROM thought_sources WHERE thought_id = $1::uuid`, [im])).h;
+    const keySends = await wrote("[171] a", im, [{ kind: "import", ref: "linear:SMD-1710", version: h1 }]);
+    const keyEmpties = await wrote("[171] a", im, []);
+    const vKey = await openVerified();
+    await q(`SELECT record_thought_source($1::uuid, 'linear', 'SMD-1710', 'canon v2', 'application/json')`, [im]);
+    const i2 = await imp();
+    const v2 = await openVerified();
+    await withdraw(i2.entries![0].id, null, "[171] op");
+    try { await reapply(file); } catch { /* the rows below say it */ }
+    const v3 = await openVerified();
+    assert(i1.ok && i1.unchanged === true && i1.kept === 1 && J_(v1) === J_(["migration 189"])
+        && keySends.kept === 1 && keySends.added === 0 && keyEmpties.closed === 0 && J_(vKey) === J_(["migration 189"])
+        && i2.closed === 1 && i2.added === 1 && J_(v2) === J_(["[171] importer"]) && v3.length === 0,
+      `the import path keeps the backfilled entry, no second; a key sending the same import is told it is kept, and its empty set closes nothing of the brain's; the canonical moved, the import path replaces the backfill's entry with its own; an operator's withdrawal is not re-created by a re-apply (${J_({ i1: [i1.unchanged, i1.kept], v1, keySends: [keySends.kept, keySends.added], keyEmpties: [keyEmpties.ok, keyEmpties.closed], i2: [i2.closed, i2.added], v2, v3 })})`);
+
+    // A thought entry whose thought was forgotten reads forgotten; the history's cap.
+    const fsrc = await made("a page note later forgotten"), fdep = await made("a note copied from the forgotten one");
+    await wrote("[171] a", fdep, [{ kind: "thought", ref: fsrc }]);
+    await db.query(`SELECT forget_thought($1::uuid, $2::jsonb)`, [fsrc, J_({ name: "[171] op", scope: "write" })]);
+    const forgottenMark = (await read(fdep)).entries[0]?.mark;
+    const cap = await made("a note whose source was corrected many times");
+    for (let i = 0; i < 102; i++) await wrote("[171] a", cap, [{ kind: "url", ref: `https://example.com/v${i}` }]);
+    const capped = await read(cap);
+    assert(forgottenMark === "forgotten" && capped.history.length === 100 && capped.more === 1 && capped.entries.length === 1,
+      `a thought entry whose thought was forgotten reads forgotten; the history gives the newest 100 closed, more counting the rest (${J_({ forgottenMark, hist: capped.history.length, more: capped.more })})`);
 
     // The backfill: a source row with no verified entry gets one, the migration's, on a re-apply; a second adds nothing.
     const d = await made("an imported record");

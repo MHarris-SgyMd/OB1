@@ -1368,7 +1368,10 @@ export async function updateThought(ctx: Ctx, principal: Principal, { id: name, 
     if (support === undefined) return upstreamsAlone(ctx, principal, { id, byClientKey, upstreams: upstreams!, ifUnchangedSince: if_unchanged_since });
     const alone = await supportAlone(ctx, principal, { id, byClientKey, support, ifUnchangedSince: if_unchanged_since });
     if (!alone.ok || upstreams === undefined) return alone;
-    return ok({ ...alone.value, upstreams: await writeUpstreams(ctx, principal, id, upstreams, "update_thought"), upstreamsOnly: true });
+    const written = await writeUpstreams(ctx, principal, id, upstreams, "update_thought");
+    // The edit's open of the thought (034), which supportAlone logs only for a record that stood (review pass 1).
+    if (written.ok && !alone.value.support?.ok) await ctx.logActions(principal, [{ tool: "update_thought", targetId: id }]);
+    return ok({ ...alone.value, upstreams: written, upstreamsOnly: true });
   }
   // The edit's grounding (SMD-1733): what it rests on — its cites and its support record's sources — and an
   // inferred edit resting on nothing refused before its embedding is paid for. An edit offers no derived_from.

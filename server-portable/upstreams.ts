@@ -75,8 +75,8 @@ export type WithdrawUpstreamAnswer =
 export type UpstreamsRead = { thoughtId: string; found: boolean; forgottenAt: string | null; entries: UpstreamEntry[]; history: UpstreamEntry[]; more: number };
 
 function upstreamsFault(e: unknown): UpstreamsFault {
-  if (/^(record_thought_upstreams|thought_upstreams) answered/.test(String((e as Error)?.message ?? ""))) return "answer_unread";
-  if (missingFunction(e, "record_thought_upstreams")) return "no_record_upstreams";
+  if (/^(record_thought_upstreams|record_import_upstream|thought_upstreams) answered/.test(String((e as Error)?.message ?? ""))) return "answer_unread";
+  if (missingFunction(e, "record_thought_upstreams") || missingFunction(e, "record_import_upstream")) return "no_record_upstreams";
   if (sqlState(e) === "42501") return "no_upstreams_grant";
   return "store_fault";
 }
@@ -125,7 +125,7 @@ const entriesOf = (v: unknown, what: string): UpstreamEntry[] => {
   return v.map((e) => normaliseUpstreamEntry(e, what));
 };
 
-/** 189's record_thought_upstreams answer as an UpstreamsWrite; a shape or a word it does not name throws, naming the call. */
+/** 189's record_thought_upstreams (or record_import_upstream) answer as an UpstreamsWrite; a shape or a word it does not name throws, naming the call. */
 export function normaliseUpstreamsWrite(r: unknown, what: string): UpstreamsWrite {
   const o = obj(r);
   if (!o) throw new Error(`${what} answered no envelope this server reads`);

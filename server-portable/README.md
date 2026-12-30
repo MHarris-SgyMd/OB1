@@ -3144,26 +3144,46 @@ and close them, over REST and MCP alike:
   (`<system>:<identity>`) and version (the canonical's sha256) are the thought's own
   `thought_sources` row; `asserted` for any key's word; `unknown` for a write naming no
   key. A status the caller sends that differs is kept beside it (`askedStatus`).
-- **Each key owns its set.** Sent again, an entry is kept; one the key no longer sends
-  is closed `replaced`; another key's entries are never touched; an empty list closes
-  the key's own. `withdraw_upstream` closes one entry, `withdrawn` (into the history) or
-  `unavailable` (kept among the thought's upstreams, marked): an operator key any, any
-  other key its own (`REFUSED_UPSTREAM_NOT_YOURS`, 403, naming the writer).
+- **Each key owns its set**, read by its agent id or its name. Sent again the same in
+  every field (kind, ref, version, `observed_at`, the status asked), an entry is kept;
+  one the key no longer sends is closed `replaced`; another key's entries are never
+  touched; an empty list closes the key's open ones. `withdraw_upstream` closes one
+  entry, `withdrawn` (into the history) or `unavailable` (kept among the thought's
+  upstreams, marked, and in the key's set: sent again, it stays so; it cannot be
+  reopened): an operator key any, any other key its own (`REFUSED_UPSTREAM_NOT_YOURS`,
+  403, naming the writer, the reply saying how to record the source in one's own set).
+- **A verified import is the brain's own**, one per source and in no key's set: the
+  import path keeps it whoever wrote it, closing one that no longer matches the source
+  row and writing one where none does; a key sending one that stands is told it is
+  kept. `observed_at` is a day (its UTC midnight) or a time with its zone: anything else,
+  a NUL in a ref and a ref on two lines are refused by the schema (`REFUSED_INPUT`).
 - **Written after the thought**, in a transaction of its own, as a support record is:
   refusals (`BAD_ENTRIES`, `THOUGHT_NOT_FOUND`, `FORGOTTEN`, `UPSTREAM_NOT_FOUND`) and the
   server's `UNAVAILABLE` (a raise, its reason one of the server's words) are values beside
   a write that stands. Alone, an edit of `upstreams` is refused `NOT_FOUND` for no
-  thought, and checks `if_unchanged_since` as `support` alone does.
+  thought, whatever its entries, and checks `if_unchanged_since` as `support` alone
+  does; such an edit whose entries the brain refuses answers 200 with the refusal in
+  its `upstreams`, as `support` alone does.
+- **A capture-only key's re-capture** of a text already held writes its entries on that
+  thought too; the reply's counts tell it only whether its own earlier entries still
+  stand there. It cannot read or withdraw entries: it changes its set by capturing the
+  same text again with its new list.
 - **A capture-only key** may send a url, a document, a dataset or an instrument, each
   asserted, its scope `capture`; a `thought` entry (whether one exists is a reader's to
   learn) or an `import` entry (the brain's own source row) is refused
   `REFUSED_UPSTREAMS_SCOPE` (403, naming the kind) before anything is written.
 - **Marks are read, never stored**: `gone` or `forgotten` for a thought entry whose
-  thought is not there, `moved` for a verified import whose source row has changed,
-  `unavailable`. A thought's entries go with it when it is deleted or forgotten.
-- **Imports.** The board sync and the importers write the thought's own import as a
-  verified entry after its source row (`ingest-structure.ts`), the run's key its writer;
-  migration 189 backfilled one for every source row, its writer named `migration 189`.
+  thought is not there, `moved` for a verified import that is no longer its thought's
+  source row (the canonical changed, the identity taken by another thought, or the row
+  gone), `unavailable`. A thought's entries go with it when it is deleted or forgotten.
+  MCP's structured value gives each entry's id and words, its `ref` where it is an id
+  (a URL or a name is nulled there, as every caller's free text is); the reply's text
+  and `thought_upstreams` carry every ref whole.
+- **Imports.** The board sync and the importers keep the thought's own import as a
+  verified entry after its source row (`ingest-structure.ts`, 189's
+  `record_import_upstream`), the run's key the writer of a new one; migration 189
+  backfilled one for every source row, its writer named `migration 189`, which the next
+  import of a moved source replaces.
 - A role without the support group's grants on `thought_upstreams` writes no entries
   (the reply's `upstreams` `UNAVAILABLE`, `no_upstreams_grant`), and `thought_upstreams`
   and `withdraw_upstream` fail. Preflight's `upstreams` row checks the functions, the

@@ -2832,22 +2832,32 @@ and version (the canonical's sha256) are the thought's own `thought_sources`
 row, `unknown` for a write naming no key, `asserted` otherwise; a status the
 caller asked for that differs is kept beside it (`asked_status`), as 073
 files a raised trust. The writer is stamped from `ob1.actor` (117's
-`ob1_actor_maker`). Each key owns its set (176's rule):
-`record_thought_upstreams(thought, entries)` keeps the key's entries sent
-again, closes `replaced` those it no longer sends and adds the new ones,
-never touching another key's; `withdraw_thought_upstream(id, reason, actor)`
-closes one entry, `withdrawn` or `unavailable`, an operator key any and any
-other key its own; `thought_upstreams(thought)` reads the open entries and
-those closed `unavailable`, then the newest 100 closed otherwise. Each entry's
-mark is read, never stored: `gone` or `forgotten` for a thought entry whose
-thought is not there, `moved` for a verified import whose source row changed,
+`ob1_actor_maker`). Each key owns its set (176's rule), read by its agent id
+or its name (`ob1_upstream_mine`, so a key whose agent id resolves later
+keeps one set): `record_thought_upstreams(thought, entries)` keeps the key's
+entries sent again the same in every field, closes `replaced` those it no
+longer sends and adds the new ones, never touching another key's; an entry
+the key closed `unavailable` stays in its set, kept as it is when sent again,
+and cannot be reopened; `withdraw_thought_upstream(id, reason, actor)` closes
+one entry, `withdrawn` or `unavailable`, an operator key any and any other key
+its own; `thought_upstreams(thought)` reads the open entries and those closed
+`unavailable`, then the newest 100 closed otherwise. A verified import entry
+is the brain's own (`ob1_upstream_brains`), one per source and in no key's
+set: `record_import_upstream(thought)`, which `ingest-structure.ts` calls for
+the board sync and the importers after the source row (under a savepoint, so
+a role short of the grant keeps its structure), closes `replaced` every open
+one on the thought that is not its source row now, whoever wrote it, and
+writes one where none open matches. Each entry's mark is read, never stored:
+`gone` or `forgotten` for a thought entry whose thought is not there, `moved`
+for a verified import that is no longer its thought's source row (the
+canonical changed, the identity taken by another thought, or the row gone),
 `unavailable`. Append-only: a trigger refuses any UPDATE but a window's close,
-any DELETE but its thought's cascade, and TRUNCATE, for the owner too. The
-migration backfills a verified import entry for every `thought_sources` row
-without one, its writer named `migration 189`; from then on
-`ingest-structure.ts` writes the board sync's and the importers' own after the
-source row (under a savepoint, so a role short of the grant keeps its
-structure). `capture_thought` and `update_thought` send `upstreams` (at most
+any DELETE but its thought's cascade, and TRUNCATE, for the owner too; a role
+holding INSERT on the table can still write a row directly, as with 173's
+and 176's records. The migration backfills a verified import entry for every
+`thought_sources` row that never had one, its writer named `migration 189`,
+which the import path replaces when the source next moves. An
+`observed_at` is a day (its UTC midnight) or a time with its zone. `capture_thought` and `update_thought` send `upstreams` (at most
 20), written after the thought in a write of their own as a support record
 is; a capture-only key may not name a `thought` or an `import` entry
 (`REFUSED_UPSTREAMS_SCOPE`). The derivation read and the backup are SMD-3895's
@@ -2855,7 +2865,7 @@ PR 3. The support group gains SELECT, INSERT and UPDATE on the table and
 SELECT on `thought_sources`, the structure group the table's three, carried
 to the roles holding each; preflight's `upstreams` row checks the functions
 and the grants. Needs 008, 053, 117, 139 and 173, refusing by name without
-them; a re-apply keeps the rows and backfills nothing new. test-schema [171],
+them; a re-apply keeps the rows and re-creates no entry closed since. test-schema [171],
 test-rest-sql [53].
 
 Migration 180 records runs (SMD-5500, the first build step of SMD-3477's

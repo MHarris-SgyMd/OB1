@@ -9833,9 +9833,36 @@ console.log("\n[53] Upstream entries through both doors (SMD-3895 PR 2, migratio
         && after.entries.length === 1 && after.entries[0].id === errata.id && after.entries[0].mark === "unavailable" && after.history.some((e) => e.id === inst.id && e.closeReason === "withdrawn"),
       `another key's entry is refused 403 REFUSED_UPSTREAM_NOT_YOURS naming its writer, a read key 403; the writer's own closed unavailable stays listed, marked; the rival withdraws its own over MCP; an id naming no entry 404 (${notYours.status} ${byReader.status} ${own.status} ${missing.status})`);
 
-    // An edit of upstreams alone on no thought: NOT_FOUND, as an edit of one is.
+    // An edit of upstreams alone on no thought: NOT_FOUND, as an edit of one is, entries the brain would refuse or not
+    // (review pass 1: a self-reference answered 200 BAD_ENTRIES).
     const noThought = await rest("PATCH", `/v1/thoughts/00000000-0000-4000-8000-000000000054`, { upstreams: [{ kind: "url", ref: "https://example.com/x" }] });
-    assert(noThought.status === 404 && noThought.body.code === "NOT_FOUND", `an edit of upstreams alone on no thought is refused NOT_FOUND (${noThought.status} ${String(noThought.body.code)})`);
+    const noThoughtBad = await rest("PATCH", `/v1/thoughts/00000000-0000-4000-8000-000000000054`, { upstreams: [{ kind: "thought", ref: "00000000-0000-4000-8000-000000000054" }] });
+    assert(noThought.status === 404 && noThought.body.code === "NOT_FOUND" && noThoughtBad.status === 404 && noThoughtBad.body.code === "NOT_FOUND",
+      `an edit of upstreams alone on no thought is refused NOT_FOUND, its entries valid or not (${noThought.status} ${noThoughtBad.status})`);
+
+    // Review pass 1. Inputs the database raised on are the schema's refusals, nothing written: a NUL in a ref, a zone out
+    // of range, a zone-less time; a day is taken as its UTC midnight.
+    const nul = await rest("POST", "/v1/thoughts", { content: "[53] upstreams: a NUL ref", upstreams: [{ kind: "url", ref: "https://example.com/a\u0000b" }] });
+    const tz = await rest("PATCH", `/v1/thoughts/${id}`, { upstreams: [{ kind: "url", ref: "https://example.com/z", observed_at: "2026-12-29T00:00:00+99:00" }] });
+    const noZone = await mcp("update_thought", { id, upstreams: [{ kind: "url", ref: "https://example.com/z", observed_at: "2026-12-29T10:00:00" }] });
+    const day: { status: number; body: any } = await rest("PATCH", `/v1/thoughts/${id}`, { upstreams: [{ kind: "url", ref: "https://example.com/errata" }, { kind: "url", ref: "https://example.com/day", observed_at: "2026-12-01" }] });
+    const dayEntry = (day.body.upstreams?.entries as Up[] | undefined)?.find((e) => e.ref === "https://example.com/day") as (Up & { observedAt: string | null }) | undefined;
+    assert(nul.status === 400 && nul.body.code === "REFUSED_INPUT" && Number((await sql`SELECT count(*)::int AS n FROM thoughts WHERE content = '[53] upstreams: a NUL ref'`)[0].n) === 0
+        && tz.status === 400 && tz.body.code === "REFUSED_INPUT" && noZone.isError && !noZone.text.includes("Upstream entries")
+        && day.status === 200 && dayEntry?.observedAt === "2026-12-01T00:00:00.000Z",
+      `a NUL in a ref, a zone out of range and a zone-less time are refused REFUSED_INPUT, nothing written; a day is its UTC midnight (${nul.status} ${tz.status} ${noZone.text.slice(0, 80)} ${dayEntry?.observedAt})`);
+
+    // if_unchanged_since on upstreams alone: a stale read refused, the entries not written.
+    const stale = await rest("PATCH", `/v1/thoughts/${id}`, { upstreams: [{ kind: "url", ref: "https://example.com/stale" }], if_unchanged_since: "2020-01-01T00:00:00Z" });
+    const staleRows = Number((await sql`SELECT count(*)::int AS n FROM thought_upstreams WHERE thought_id = ${id}::uuid AND ref = 'https://example.com/stale'`)[0].n);
+    // An entry marked unavailable, sent again: kept as it is, the reply saying so.
+    const resent = await mcp("update_thought", { id, upstreams: [{ kind: "url", ref: "https://example.com/day", observed_at: "2026-12-01" }, { kind: "url", ref: "https://example.com/errata" }] });
+    // A support record alone refused beside upstreams written: the reply says the thought was not written, not "nothing".
+    const beside = await mcp("update_thought", { id, support: { entries: [{ source_id: "00000000-0000-4000-8000-000000000055", relation: "supports", set: 1 }], coverage: "unknown" }, upstreams: [{ kind: "url", ref: "https://example.com/errata" }] });
+    assert(stale.status === 409 && stale.body.code === "REFUSED_STALE_READ" && staleRows === 0
+        && !resent.isError && resent.text.includes("1 entry you marked unavailable stays so; it cannot be reopened.")
+        && !beside.isError && beside.text.includes("The thought itself was not written; the upstream entries' line says what became of them.") && !beside.text.includes("Nothing was written."),
+      `if_unchanged_since refuses a stale edit of upstreams alone, nothing written; an unavailable entry sent again is said to stay so; a record refused beside entries written says the thought was not written (${stale.status} ${resent.text.split("\n")[0].slice(-90)} | ${beside.text.slice(0, 160)})`);
   } finally {
     for (const id of made) await sql`DELETE FROM thoughts WHERE id = ${id}::uuid`;
     await sql`DELETE FROM thoughts WHERE content LIKE '[53] upstreams:%'`;
