@@ -20,11 +20,13 @@ tier, `OB1_CONSOLIDATE_DECIDER_URL` for decide mode's own.
 
 ## Run
 
-It runs in decider-4b's venv (`jev/decider/README.md`): torch, transformers
-5.17 or later, fastapi and uvicorn, plus decider-ai for its MPS kernels.
+It runs in an environment of its own, which `jev/h2o/install.sh` makes from
+what this directory pins ("The environment", below): torch, transformers,
+fastapi and uvicorn, plus decider-ai for its MPS kernels. `<python>` in this
+file is that environment's Python, which `jev/h2o/install.sh --check` prints.
 
 ```bash
-JEV_PORT=8022 <venv>/bin/python -I jev/h2o/serve.py    # serves ob1-jev/1 on 127.0.0.1:8022
+JEV_PORT=8022 <python> -I jev/h2o/serve.py    # serves ob1-jev/1 on 127.0.0.1:8022
 ```
 
 The first start downloads the revision's weights (9.1 GB), configuration and
@@ -48,6 +50,50 @@ Knobs:
 - `JEV_MAX_QUEUED` (8) and `JEV_MAX_QUEUED_BYTES` (33554432, 32 MiB):
   SMD-2082's admission bound, below. A value that isn't a positive whole number
   stops the start, naming it.
+
+## The environment (SMD-5704)
+
+Until 2026-12-29 the tier ran in an environment made by hand, on a Python
+another tool owned. That Python was uninstalled on 2026-12-26. The running tier
+outlived it until the Mac restarted two days later, when `launchd` could not
+start the tier (exit code 78) and the canary's consolidation decided nothing
+for about 85 minutes while every container read healthy. Now the repository
+pins the whole environment, and one script makes it.
+
+- **The Python** is a standalone CPython, python-build-standalone's
+  `cpython-3.14.11+20261215-aarch64-apple-darwin-install_only`, fetched from
+  that project's GitHub release and unpacked only when its sha256 is
+  `1484d8e95022ead98930a7adb668a33f318c23e99ac148b416d8b9c31f37fcd9`. It sits
+  in the tier's own directory, so it goes only when that directory does.
+  Homebrew's Python and uv's are each removed by a clean-up of that tool's (an
+  uninstall, an autoremove), and nothing there knows the tier needs one.
+  Python 3.15 can't run the tier yet: torch 2.14.0, mlx 0.32.2, pydantic-core
+  2.46.5 and httptools 0.8.0 have no wheels for it.
+- **The packages** are `requirements-macos-arm64.txt`: 52, each by exact
+  version and by the hashes of its files. The script installs them with
+  `pip install --no-deps --require-hashes --only-binary :all:`, so the list is
+  the whole environment and a file that is not the pinned one is refused.
+- **One pin is outside another's stated range.** decider-ai 1.5.0 asks for
+  `numpy<2`, and numpy 1.26 has no wheel for Python 3.14, so numpy is 2.6.0.
+  It is kept as a tested exception, on the two runs below (SMD-5704).
+  decider-ai's releases through 1.7.0 keep the bound, and 1.10.0 has dropped
+  it. A move to one that allows numpy 2 would bring that release's MPS
+  kernels, which every read goes through, so it waits for the model's own move
+  (SMD-4369), which measures the read again anyway.
+- **The model** is `h2oai/h2o-lightning-4b` at `v1.2.3`, which is commit
+  `acaf0d4ea251e54de928c75ef4352670d33192d3`, with weights of sha256
+  `2d51561f221e1549d91bd1c38b3512a1435dd32950d454a9f040f1d4d11497b6`. The
+  script holds a started tier's `/info` to both.
+- **Tested on it** (2026-12-29, an environment `install.sh` made in a scratch
+  directory, serving on a spare port): `test_serve.py` passes, 104 of 104, and
+  on 302 questions `conformance.py` passes: top answers agree on all 302, the
+  largest probability gap per question has a median of 0.0009 and a 99th
+  percentile of 0.0196, and both reads are right on 254, the figures
+  "Conformance" records for the environment made by hand.
+- **To move a pin,** change it in the list (its header says how the hashes are
+  made) or in `install.sh`, run `test_serve.py` and `conformance.py` on the
+  environment a scratch install makes (`--dir`, `--label`, `--port` and
+  `--agents` keep it off the live tier), and record the result here.
 
 ## Serving: one read at a time, a bounded queue (SMD-3326)
 
@@ -154,7 +200,7 @@ and uses it as given, so the full-attention layers get an all-attend mask.
 
 ```bash
 H2O_REVISION=v1.4.2 H2O_ATTENTION=two-way JEV_PORT=8023 \
-  ~/decider-probe/.venv/bin/python jev/h2o/serve.py
+  <python> -I jev/h2o/serve.py
 ```
 
 - **The default is one-way, at `v1.2.3`.** Nothing changes until
@@ -236,7 +282,7 @@ made at v1.2.3). `conformance.py` reads a stratified sample through `serve.py`'s
 reader and compares top answers and probabilities.
 
 ```bash
-<venv>/bin/python -I jev/h2o/conformance.py <routing_reproducibility dir> --n 300
+<python> -I jev/h2o/conformance.py <routing_reproducibility dir> --n 300
 ```
 
 On 302 questions (2026-10-17, float16 with decider's kernels):
@@ -265,7 +311,7 @@ about a hundred tokens; this holds it at the length of the pairs decide mode
 sends.
 
 ```bash
-H2O_REVISION=v1.4.2 <venv>/bin/python -I jev/h2o/conformance.py \
+H2O_REVISION=v1.4.2 <python> -I jev/h2o/conformance.py \
   --two-way runs/h2o-lightning-4b/results.jsonl.gz
 ```
 
@@ -395,35 +441,79 @@ then name the decider; brains set up before SMD-3326 keep working that way.
 and fails the start when it is down, and capture's genre facet keeps asking
 it. Unset, the genre facet is off.
 
-**Keep it running.** `com.openbrain.h2o-tier.plist.example` is a LaunchAgent
-for it. It starts the adapter at login, restarts it when it exits, and logs to
-`~/Library/Logs/ob1-h2o-tier.log`. Point it at a `serve.py` that won't move
-under it: a checkout pinned to a release, not a worktree you work in.
-
-The template starts the adapter offline (`HF_HUB_OFFLINE=1`), so a start never
-reaches the network. That only works once the weights are cached, so fetch them
-first with one start by hand. It prints a ready line once the 9.1 GB are down
-and checked; stop it then. Then install the agent:
+**Keep it running.** `jev/h2o/install.sh` installs the tier as a LaunchAgent
+(SMD-5704). It starts the adapter at login, restarts it when it exits, and logs
+to `~/Library/Logs/ob1-h2o-tier.log`.
 
 ```bash
-VENV=<decider-4b's venv>; CHECKOUT=<a stable checkout>              # absolute paths
-JEV_PORT=8023 "$VENV/bin/python" -I "$CHECKOUT/jev/h2o/serve.py"   # once: wait for "ready", then Ctrl-C
-sed -e "s|__PYTHON__|$VENV/bin/python|" \
-    -e "s|__SERVE_PY__|$CHECKOUT/jev/h2o/serve.py|" \
-    -e "s|__HOME__|$HOME|" "$CHECKOUT/jev/h2o/com.openbrain.h2o-tier.plist.example" \
-  > ~/Library/LaunchAgents/com.openbrain.h2o-tier.plist
-launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.openbrain.h2o-tier.plist
-curl -s http://127.0.0.1:8022/health                          # ok once the weights are loaded
+jev/h2o/install.sh            # make the environment, install the agent, start the tier, check its answer
+jev/h2o/install.sh --check    # change nothing: is what runs what this checkout pins?
 ```
 
-To move it to another `serve.py`, rewrite the plist, then `launchctl bootout
-gui/$(id -u)/com.openbrain.h2o-tier` and bootstrap it again. To remove it,
-boot it out and delete the plist. One adapter serves every brain on the
-machine (stable and the canary reach the same :8022), and its queue bound
-holds them all. A compose service for Linux hosts stays a later option.
+Everything the tier runs goes into `~/.local/share/open-brain/h2o-tier`, outside
+any checkout, so a worktree that moves or goes takes nothing with it:
+
+- `env-<id>/python/` is the standalone Python with the pinned packages, where
+  `<id>` names the Python's pin and the list;
+- `app-<id>/` is this checkout's `serve.py` and `contract.py`, where `<id>`
+  names their bytes;
+- `backups/` holds each plist an install replaced.
+
+What an install does, in order:
+
+1. **The environment.** One that is as pinned is kept. Otherwise it is made
+   whole in a directory of its own: the Python fetched and checked, then the
+   packages. One that is damaged (its Python removed, a package moved) is
+   first moved aside, to `env-<id>.broken-<time>`.
+2. **The copies** of `serve.py` and `contract.py`.
+3. **The weights.** The agent starts offline (`HF_HUB_OFFLINE=1`), so a start
+   never reaches the network. The install fetches them first when they are not
+   cached, 9.1 GB, by `serve.py`'s own list of files.
+4. **The switch.** It fills `com.openbrain.h2o-tier.plist.example`, copies the
+   plist in place to `backups/`, unloads the agent, loads the new plist, and
+   waits for `/health` (`--wait`, 300 s). Then `/info` must name the pinned
+   revision and weights. The tier is down from the unload until the new one
+   has loaded the model: about 7 s once the weights are cached ("Run"), and
+   87 s was measured on 2026-12-29 for a second tier started beside the live
+   one, with a quarter of the machine's memory free. Sleep's consolidation
+   waits an outage out; a one-shot run retries for about a minute, then
+   records its thought failed ("When the tier is down").
+
+**When the new tier does not answer as pinned,** the plist it replaced is put
+back and started again, and the script exits 1. That covers a program that
+exits at its start (it gives up at once, naming the code), a tier that does not
+answer within `--wait`, one that names another revision or other weights, a
+plist `launchd` refuses, and a signal while it waits. An install never changes
+a directory an earlier one made, so the old plist still runs what it ran. With
+no plist before, none is left.
+
+**Run again, it does nothing** when the environment, the copies and the plist
+are as pinned and the tier answers. After a repair it starts the tier again,
+since the running process was started from files that are gone.
+
+**The check** prints a line each for the Python, the packages, `serve.py`,
+`contract.py`, the plist, the agent and the tier's answer, and exits 1 when
+any differs. A Python that is gone is named by its path.
+
+**After a restart of the machine, check that the tier answers:**
+`jev/h2o/install.sh --check`, or `curl -s http://127.0.0.1:8022/health`. The
+stack's containers read healthy while it is down. In `launchctl print
+gui/$(id -u)/com.openbrain.h2o-tier`, a `last exit code` of 78 means the
+program the plist names can't be run, and nothing reaches the log because the
+program never started. Nothing tells the operator of an outage yet: that is
+SMD-5704's second pull request.
+
+To move the tier to another `serve.py` or another pin, run the install from
+the checkout that holds it. To remove it, `launchctl bootout
+gui/$(id -u)/com.openbrain.h2o-tier`, delete the plist from
+`~/Library/LaunchAgents`, and delete the tier's directory. One adapter serves
+every brain on the machine (stable and the canary reach the same :8022), and
+its queue bound holds them all. `--dir`, `--label`, `--port`, `--agents` and
+`--log` make a second tier beside it, for a trial. The script makes the tier
+of a Mac with Apple silicon; a compose service for Linux hosts is SMD-5705.
 
 To try it by hand instead:
-`JEV_PORT=8022 <venv>/bin/python -I jev/h2o/serve.py`.
+`JEV_PORT=8022 <python> -I jev/h2o/serve.py`.
 
 - **When the tier is down.** Preflight's decide tier row dials
   `OB1_CONSOLIDATE_DECIDER_URL` on every server start and warns when nothing
