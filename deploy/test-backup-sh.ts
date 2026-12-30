@@ -1620,8 +1620,10 @@ for (const [counts, words, why] of [
   writeFileSync(join(s.bin, "sleep"), "#!/bin/sh\nexit 0\n");
   chmodSync(join(s.bin, "sleep"), 0o755);
   const t = again(s, ["restore-test"]);
-  const asks = Number(read(join(s.stub, "rtreadycount")).trim());
-  ok(t.code === 1 && t.err.includes(`the scratch postgres took no connections in two minutes (${asks} asks`) && asks >= 5 && asks <= 20, `a scratch postgres never ready: refused once two minutes have passed by the clock (${t.code}, ${asks} asks: ${t.err.trim().slice(0, 160)})`);
+  // The count is the script's own: the no-op sleep makes the watchdog's ticks instant too, so on a loaded machine it can
+  // stop a probe before the stub counts it.
+  const asks = Number(/took no connections in two minutes \((\d+) asks/.exec(t.err)?.[1] ?? "-1");
+  ok(t.code === 1 && asks >= 5 && asks <= 20, `a scratch postgres never ready: refused once two minutes have passed by the clock (${t.code}, ${asks} asks: ${t.err.trim().slice(0, 160)})`);
   ok(started(t).every((c) => removed(t).includes(c)), "a scratch postgres never ready: removed");
 }
 {
