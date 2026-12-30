@@ -116,6 +116,8 @@ case "$1" in
         [ $# -eq 13 ] && [ "$4 $5 $6 $7 $8 $9 \${10} \${11} \${12} \${13}" = "timeout $st pg_restore -U postgres -d restore --no-owner --no-privileges --exit-on-error" ] || bad
         cat > "$S/restored"
         [ "$(state rtrestore)" != fails ] || { echo 'pg_restore: error: could not execute query: ERROR:  type "vector" does not exist' >&2; exit 1; }
+        # COPY's error, its CONTEXT quoting the row's value raw, a quote inside it.
+        [ "$(state rtrestore)" != leaks ] || { echo 'pg_restore: error: COPY failed for table "thoughts": ERROR:  value too long' >&2; echo 'CONTEXT:  COPY thoughts, line 7, column content: "she said "the vault code is 9921" and left"' >&2; exit 1; }
         exit 0
       fi
       if [ "$3" = df ]; then
@@ -172,7 +174,7 @@ case "$1" in
     fi
     # The restore test asks the running postgres its database's size, in the container's own shell.
     if [ "$2 $3 $4" = "cid-pg sh -c" ]; then
-      [ $# -eq 5 ] && [ "$5" = 'psql -U postgres -d "$POSTGRES_DB" -X -tAc "SELECT pg_database_size(current_database())"' ] || bad
+      [ $# -eq 5 ] && [ "$5" = 'timeout -s INT 30 psql -U postgres -d "$POSTGRES_DB" -X -tAc "SELECT pg_database_size(current_database())"' ] || bad
       v="$(state livesize)"; echo "\${v:-1000}"; exit 0
     fi
     # psql's lock limit comes in PGOPTIONS, the one -e the stub takes.
@@ -570,7 +572,7 @@ for (const [o, why, words] of [
   // The order the restore test's count rule rests on: the audit events first before the dump, last after it.
   const order = r.calls.map((c) => (c.endsWith("SELECT count(*) FROM thought_audit") ? "audit" : c.endsWith("SELECT count(*) FROM thoughts") ? "thoughts" : c.includes(" pg_dump ") ? "pg_dump" : "")).filter(Boolean);
   ok(order.join(",") === "audit,thoughts,pg_dump,thoughts,audit", `good run: counted audit, thoughts, then the dump, then thoughts, audit (${order.join(",")})`);
-  ok(st.counts_order === "audit-first", `good run: the counts' order recorded with them (${st.counts_order})`);
+  ok(st.counts_order === `audit-first:${d[0]}`, `good run: the counts' order recorded with them, for this dump (${st.counts_order})`);
   ok(!existsSync(join(r.stub, "osabad")), "good run: osascript never called with another program");
   ok(r.calls.filter((c) => c.includes(" s3 cp ")).every((c) => c.includes(" --checksum-algorithm CRC32 ")), "good run: each upload carries a CRC32 checksum");
   const awsCalls = r.calls.filter((c) => c.startsWith("aws "));
@@ -1671,7 +1673,7 @@ for (const [counts, words, why] of [
   const b = seeded();
   again(b, ["restore-test"]);
   const l = again(b, ["--local-only", "status"]);
-  ok(l.out.includes("last restore test: ok") && l.out.includes("the restore test is no longer set up"), `--local-only after a test: the test said, and no longer set up (${l.out.trim()})`);
+  ok(l.out.includes("last restore test: ok") && l.out.includes("no restore test runs under --local-only") && !l.out.includes("no longer set up"), `--local-only after a test: the test said, and --local-only named (${l.out.trim()})`);
   writeFileSync(b.conf, goodConfig());
   const k = again(b, ["status"]);
   ok(k.out.includes("the restore test is no longer set up in ") && k.out.includes("no monthly test runs"), `the key removed after a test: said (${k.out.trim()})`);
@@ -1713,7 +1715,38 @@ for (const [counts, words, why] of [
   // pg_restore's error: quoted values masked, so no thought's text reaches the log, the status file or a notification.
   const b = seeded({ rtrestore: "fails" });
   const r = again(b, ["restore-test"]);
-  ok(r.err.includes('type "…" does not exist') && !r.err.includes('"vector"') && !read(join(b.dir, "open-brain.status")).includes('"vector"'), `pg_restore's error: quoted values masked (${r.err.trim().slice(0, 200)})`);
+  ok(r.err.includes("pg_restore could not restore") && r.err.includes("could not execute query: ERROR:  type …") && !r.err.includes("vector") && !read(join(b.dir, "open-brain.status")).includes("vector"), `pg_restore's error: cut at its first quote (${r.err.trim().slice(0, 200)})`);
+  const l = seeded({ rtrestore: "leaks" });
+  const lr = again(l, ["restore-test"]);
+  ok(lr.err.includes("pg_restore: error: COPY failed for table …") && !lr.err.includes("vault") && !lr.err.includes("9921") && !read(join(l.dir, "open-brain.status")).includes("9921") && !lr.notified.some((n) => n.includes("9921")), `pg_restore's error with a quote inside a row's text: none of the text said (${lr.err.trim().slice(0, 200)})`);
+}
+{
+  // The backups directory's label is the directory's, however it is named: a trailing slash, the same.
+  const b = seeded();
+  again(b, ["restore-test"]);
+  const plain = read(join(b.stub, "dirtag")).trim();
+  again(b, ["--backups", b.backups + "/", "restore-test"]);
+  ok(plain !== "" && read(join(b.stub, "dirtag")).trim() === plain, `the backups directory named with a trailing slash: the same label (${plain} / ${read(join(b.stub, "dirtag")).trim()})`);
+}
+{
+  // counts_order names its dump: a marker of another dump puts no counts on this one's late upload.
+  const b = sandbox({ args: [] });
+  again(b, ["--local-only", "run"]);
+  const sf = join(b.dir, "open-brain.status");
+  writeFileSync(sf, read(sf).replace(/^counts_order=.*$/m, "counts_order=audit-first:open-brain-nightly-20200101T000000Z.dump"));
+  again(b, ["--if-due", "run"]);
+  ok(!existsSync(join(b.stub, "meta", BUCKET, "open-brain/open-brain/daily", `${status(b.dir).dump}.age`)), "counts_order of another dump: no counts on this one's upload");
+}
+{
+  // A lock held a moment is asked for again a second on: the night's backup is taken.
+  const b = sandbox({ args: [], status: freshStatus(), seed: seedOld });
+  const mark = join(b.stub, "heldbrief");
+  const p = Bun.spawn(["/usr/bin/perl", "-MFcntl=:flock", "-e", 'open(my $f, ">>", $ARGV[0]) or die; flock($f, LOCK_EX) or die; open(my $m, ">", $ARGV[1]); close $m; select(undef, undef, undef, 0.4)', join(b.dir, ".open-brain.lock"), mark], { stdout: "ignore", stderr: "ignore" });
+  const t0 = Date.now();
+  while (!existsSync(mark) && Date.now() - t0 < 10000) await Bun.sleep(20);
+  const r = again(b, ["--local-only", "run"]);
+  await p.exited;
+  ok(r.code === 0 && !r.out.includes("another run holds") && dumps(b.dir).length === 2, `a lock held a moment: asked again, the backup taken (${r.code}: ${r.out.trim().slice(0, 200)})`);
 }
 {
   // A failed test in a run: the backup recorded good first; tried again a day later, not at every login.

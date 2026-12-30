@@ -39,7 +39,8 @@
 # records the reason in the status file (once the run holds the lock), raises the warning (below) and exits 1.
 #   1. Takes the project's lock: an flock on DIR/nightly/.<project>.lock, held for the run's life. The kernel lets it go
 #      when the run ends, however it ends, so no lock outlives its run and no two runs hold it. Where another run holds
-#      it, this one takes no backup but checks staleness all the same (step 8). Then it removes the files a killed run
+#      it, it asks again a second later; still held, this one takes no backup but checks the dump's and the copy's
+#      staleness all the same (step 8), never the restore test's (the other run may be one). Then it removes the files a killed run
 #      of this project left: its own dot-files in DIR/nightly, by their exact forms.
 #   2. Finds the project's one postgres container, running, and its database (POSTGRES_DB).
 #   3. Refuses to dump where the disk holding DIR has less free than the room a dump needs plus --reserve-mb: twice the
@@ -64,7 +65,7 @@
 #      (its PATH, a proxy where one is set, and its own settings), so no profile, config, role or endpoint of the
 #      caller's reaches it. Nothing remote is deleted: the bucket's rules keep the copies (deploy/README.md, "Backups").
 #      Each upload carries the dump's two counts as its metadata (thoughts, audit), so a copy says what a restore of it
-#      must hold without this machine's status file: only counts taken in this order (counts_order in the status file),
+#      must hold without this machine's status file: only counts taken in this order (counts_order, naming the dump),
 #      so a dump counted the older way, uploaded late, carries none.
 #   7. Where the settings name the age private key (AGE_IDENTITY_KEYCHAIN or AGE_IDENTITY_FILE) and no restore test has
 #      passed in 30 days, runs the restore test (below). A test that failed is tried again a day later, not at every
@@ -87,7 +88,8 @@
 #     directory, and checks its size against the listing's. Before that it needs room on this machine's disk for the
 #     copy, its decrypted dump and the restored database at once, plus --reserve-mb (on a Mac the runtime's storage is
 #     the podman machine's disk, a file on this disk that grows as the restore writes). The restored database is taken
-#     as four times the copy, or the live database's size where that is larger and the brain's postgres says it.
+#     as four times the copy, or the live database's size where that is larger and the brain's postgres says it within
+#     30 seconds.
 #   - Decrypts it: a key from the Keychain is read only now, into a file of mode 0600 in this run's own 0700 directory,
 #     removed as soon as age is done with it. The key is never an argument, never in the environment and never
 #     printed. age authenticates what it decrypts, so a copy cut short or changed fails here.
@@ -97,7 +99,8 @@
 #     /dev/shm, its data on an anonymous volume. It is never the live brain. Ready is postgres taking connections over
 #     TCP, as the stack's healthcheck asks: the image's setup runs a temporary server on the socket alone.
 #   - Refuses to restore where the runtime's storage, which the live brain's data shares, has less free than the
-#     restored database (as above) plus --reserve-mb. A failure of pg_restore is said with its quoted values masked.
+#     restored database (as above) plus --reserve-mb. A failure of pg_restore is said by its own last error line, cut at
+#     its first quote or parenthesis: a COPY's context quotes a row's text raw.
 #   - Restores the dump into it with `pg_restore --no-owner --no-privileges --exit-on-error`, so any error fails it.
 #   - Counts there: the audit events must lie within the two counts the dump recorded. The thoughts may differ from the
 #     count before by no more than the audit events the dump holds beyond that count's, and from the count after by no
@@ -113,7 +116,8 @@
 #     ignored TERM, so it is killed at 30 seconds, and a container left is said. It rewrites only a `started` this run
 #     wrote: a failure before the test recorded its start names no copy. A run killed outright leaves its files for the
 #     next run's step 1, and its container for the next run of either command, which removes every container that
-#     carries the test's two labels (this project, these backups) and its name. `status` says a test left `started`
+#     carries the test's two labels (this project, these backups as resolved) and its name. In a backup's run that
+#     sweep is held to a minute a call, and a failure of it is said and passed over. `status` says a test left `started`
 #     with the lock free was stopped before it could record an end.
 # Each command the run waits on runs in the background, so a signal is handled at once (exit 130, 143, 129 for INT,
 # TERM, HUP): the command is sent TERM, this run's own files are removed, and a command that ignores TERM is sent KILL a
@@ -145,7 +149,7 @@
 #                            key (the item trusts `security`), and with the upload key, every copy the bucket keeps
 #   AGE_IDENTITY_FILE=/path  or a file holding the private key, mode 0600, no access list
 #
-# Needs bash, perl (the lock), the runtime, and for the copy off the machine age, the aws CLI and, on macOS, security.
+# Needs bash, perl (the lock), the runtime, cksum, and for the copy off the machine age, the aws CLI and, on macOS, security.
 #
 # Exit status: 0 the backup is good and nothing is stale (for restore-test: the test passed; for status: nothing is
 # stale; for plist: the agent was printed; for install: loaded, its run at load exited 0 or still going; for uninstall:
@@ -267,8 +271,7 @@ done
 if ! is_project_name "$PROJECT"; then p="$PROJECT"; PROJECT=""; cannot "$ENV_FILE names the project '$p', which is no compose project name"; fi
 unset COMPOSE_PROJECT_NAME
 DIR="$BACKUPS/nightly"
-# The restore test's containers carry this, so a test of one backups directory never removes another's.
-DIRTAG="$(printf '%s' "$DIR" | cksum | awk '{ print $1 }')"
+DIRTAG=""
 STATUS="$DIR/$PROJECT.status"
 NAME_RE="^${PROJECT}-nightly-[0-9]{8}T[0-9]{6}Z\\.dump\$"
 LOCK="$DIR/.$PROJECT.lock"
@@ -373,7 +376,9 @@ if [ "$CMD" = status ]; then
     elif [ "$LOCAL_ONLY" = 1 ]; then echo "restore test: none under --local-only (no off-machine copy to restore)"
     else echo "restore test: not set up (AGE_IDENTITY_KEYCHAIN or AGE_IDENTITY_FILE in $CONFIG; deploy/README.md, \"Backups\")"
     fi
-    [ -z "$r" ] || identity_set || echo "  the restore test is no longer set up${CONFIG:+ in $CONFIG}: no monthly test runs"
+    if [ -n "$r" ] && [ "$LOCAL_ONLY" = 1 ]; then echo "  no restore test runs under --local-only"
+    elif [ -n "$r" ] && ! identity_set; then echo "  the restore test is no longer set up${CONFIG:+ in $CONFIG}: no monthly test runs"
+    fi
   fi
   w="$(stale_words)"
   if [ -n "$w" ]; then
@@ -619,6 +624,10 @@ umask 077
 mkdir -p "$DIR" || fail "the directory $DIR could not be made"
 if [ ! -d "$DIR" ] || [ -L "$DIR" ]; then fail "$DIR is not a directory"; fi
 chmod 700 "$DIR" || fail "$DIR could not be made private (mode 0700)"
+# The restore test's containers carry this, so a test of one backups directory never removes another's: the directory
+# as resolved, so every way of naming it (a trailing slash, a relative path, a link) gives the same.
+DIRTAG="$(cd "$DIR" && pwd -P | cksum | awk '{ print $1 }')" || DIRTAG=""
+num "$DIRTAG" || [ "$DIRTAG" = 0 ] || fail "the backups directory's tag could not be made (cksum is not on PATH?)"
 
 # 1. The lock: an flock on the project's lock file, through descriptor 9, which this shell holds open for the run's
 # life. perl takes it, as macOS has no flock(1); the lock belongs to the open file, so it outlives perl and ends with
@@ -629,7 +638,10 @@ exec 9>>"$LOCK" || fail "the lock file $LOCK could not be opened"
 lock_rc=0
 # Exit 1 is another holder alone (EWOULDBLOCK); 3, a filesystem that can't lock (some network mounts); 4, a lock file
 # removed or replaced between the open and the lock, so this run would hold a file no other run opens.
-perl -MFcntl=:flock -e 'open(my $f, ">&=", 9) or exit 2; flock($f, LOCK_EX | LOCK_NB) or exit($!{EWOULDBLOCK} ? 1 : 3); my @a = stat($f); my @b = stat($ARGV[0]); exit 4 unless @b && $a[0] == $b[0] && $a[1] == $b[1]; exit 0' "$LOCK" || lock_rc=$?
+take_lock() { perl -MFcntl=:flock -e 'open(my $f, ">&=", 9) or exit 2; flock($f, LOCK_EX | LOCK_NB) or exit($!{EWOULDBLOCK} ? 1 : 3); my @a = stat($f); my @b = stat($ARGV[0]); exit 4 unless @b && $a[0] == $b[0] && $a[1] == $b[1]; exit 0' "$LOCK"; }
+take_lock || lock_rc=$?
+# Held: asked again a second on, so a moment's hold (status reading whether a test still runs) never costs a night.
+if [ "$lock_rc" = 1 ]; then sleep 1 9>&-; lock_rc=0; take_lock || lock_rc=$?; fi
 if [ "$lock_rc" = 1 ] && [ "$CMD" = restore-test ]; then
   echo "another run holds $LOCK: no restore test was taken. Run it again once that run has ended." >&2
   WARNED=1  # said; no unforeseen-stop warning from the exit trap
@@ -744,7 +756,7 @@ offsite() {
   meta=""; t="$(status_get thoughts)"; a="$(status_get audit)"
   # Only counts taken audit events first (counts_order): a dump counted before that order carries none, and the test
   # bounds it by the count after alone.
-  if [ "$name" = "$(status_get dump)" ] && [ "$(status_get counts_order)" = audit-first ] && [[ "$t" =~ ^[0-9]+:[0-9]+$ ]] && [[ "$a" =~ ^[0-9]+:[0-9]+$ ]]; then meta="thoughts=$t,audit=$a"; fi
+  if [ "$name" = "$(status_get dump)" ] && [ "$(status_get counts_order)" = "audit-first:$name" ] && [[ "$t" =~ ^[0-9]+:[0-9]+$ ]] && [[ "$a" =~ ^[0-9]+:[0-9]+$ ]]; then meta="thoughts=$t,audit=$a"; fi
   TMP_ENC="$(mktemp "$DIR/.$name.age.XXXXXX")" || { TMP_ENC=""; fail "a file of this run's own could not be made in $DIR for the encrypted copy"; }
   run_bg age --encrypt -r "$RECIPIENT" -o "$TMP_ENC" "$DIR/$name" || fail "age could not encrypt the dump ($(why))"
   [ "$(head -c 21 "$TMP_ENC")" = "age-encryption.org/v1" ] || fail "age wrote no age file"
@@ -832,7 +844,7 @@ tq() {
 # nothing to pull; or, with none running (the brain down), the one its compose file names. IMG is the answer, and
 # LIVE_BYTES the running database's size where it can be read (a restore of it takes about as much), else nothing.
 rt_image() {
-  local ids n line
+  local ids n line st
   IMG=""; LIVE_BYTES=""
   if run_bg "$RUNTIME" ps -q --filter "label=com.docker.compose.project=$PROJECT" --filter "label=com.docker.compose.service=postgres" --filter "label=com.docker.compose.oneoff=False" > "$WORK/out"; then
     ids="$(sed '/^[[:space:]]*$/d' "$WORK/out")"
@@ -843,10 +855,13 @@ rt_image() {
   if [ "$n" = 1 ]; then
     run_bg "$RUNTIME" inspect --format '{{.Image}}' "$ids" > "$WORK/out" || fail "the image of $PROJECT's postgres could not be read ($(why))"
     line="$(sed '/^[[:space:]]*$/d' "$WORK/out")"
+    # Read on the live brain, so held to 30 seconds inside its container and 60 outside; unread, four times the copy.
+    st="$STEP_TIMEOUT"; STEP_TIMEOUT=60
     # shellcheck disable=SC2016 # the container's shell expands $POSTGRES_DB, not this one
-    if run_bg "$RUNTIME" exec "$ids" sh -c 'psql -U postgres -d "$POSTGRES_DB" -X -tAc "SELECT pg_database_size(current_database())"' > "$WORK/live" 2>/dev/null; then
+    if run_bg "$RUNTIME" exec "$ids" sh -c 'timeout -s INT 30 psql -U postgres -d "$POSTGRES_DB" -X -tAc "SELECT pg_database_size(current_database())"' > "$WORK/live" 2>/dev/null; then
       LIVE_BYTES="$(tr -d '[:space:]' < "$WORK/live")"; num "$LIVE_BYTES" || LIVE_BYTES=""
     fi
+    STEP_TIMEOUT="$st"
   else
     # compose's error text can quote a value of the env file: it stays in this run's own directory, never in the log.
     run_bg "$RUNTIME" compose --env-file "$ENV_FILE" -f "$HERE/compose.yaml" config --images postgres < /dev/null > "$WORK/out" \
@@ -862,9 +877,11 @@ rt_image() {
 # What a killed test left: containers carrying the test's labels (this project, these backups) and its names, alone,
 # removed with their volumes. `sweep_left soft`, in a backup's run: a failure is said, and the backup goes on.
 sweep_left() {
-  local n
+  local n st="$STEP_TIMEOUT"
+  # In a backup's run, a minute for each call: a runtime slow to list must not hold the backup back an hour.
+  [ "${1:-}" != soft ] || STEP_TIMEOUT=60
   if ! run_bg "$RUNTIME" ps -a --filter "label=org.openbrain.backup.restore-test=$PROJECT" --filter "label=org.openbrain.backup.dir=$DIRTAG" --format '{{.Names}}' > "$WORK/left"; then
-    if [ "${1:-}" = soft ]; then say "the containers a killed restore test left could not be listed ($(why))"; return 0; fi
+    if [ "${1:-}" = soft ]; then say "the containers a killed restore test left could not be listed ($(why))"; STEP_TIMEOUT="$st"; return 0; fi
     fail "$RUNTIME could not list the containers an earlier test left ($(why))"
   fi
   while IFS= read -r n <&3 || [ -n "$n" ]; do
@@ -874,11 +891,21 @@ sweep_left() {
     else fail "$n, left by an earlier test, could not be removed ($(why))"
     fi
   done 3< "$WORK/left"
+  STEP_TIMEOUT="$st"
 }
 
 # Free KiB on the filesystem holding a path, from df's available column: the one before the capacity's `NN%`, as a
 # device name can hold a space. Reads df's answer on stdin; prints nothing it can't read.
 df_free() { awk 'NR == 2 { for (i = NF; i > 1; i--) if ($i ~ /%$/) { print $(i - 1); exit } }'; }
+
+# Why pg_restore failed, without a thought's text: its own last error line, cut at the first quote or parenthesis (a
+# COPY's CONTEXT and DETAIL lines quote the row's values raw, quotes inside them unescaped), or the time limit.
+restore_why() {
+  local l=""
+  if [ "$TIMED" = 1 ]; then why; return 0; fi
+  [ ! -s "$WORK/err" ] || l="$(LC_ALL=C grep -a '^pg_restore: error:' "$WORK/err" | tail -n 1 | LC_ALL=C sed -E "s/[\"'(].*$/…/" | cut -c 1-200)"
+  printf '%s' "${l:-pg_restore gave no error line}"
+}
 
 # The restore test (the header says each step). RT marks what follows as the test's, for fail() and the exit trap.
 restore_test() {
@@ -1008,7 +1035,7 @@ restore_test() {
   [ "$free_kb" -ge "$need_kb" ] || fail "$RUNTIME's storage, which the live brain's data shares, has $((free_kb / 1024)) MiB free and the restore needs $((need_kb / 1024)) MiB ($rdb_from, plus a reserve of $RESERVE_MB MiB)"
   say "restoring $best into $RT_CONTAINER (the counts from $from)"
   run_bg "$RUNTIME" exec -i "$RT_CONTAINER" timeout "$STEP_TIMEOUT" pg_restore -U postgres -d restore --no-owner --no-privileges --exit-on-error < "$WORK/copy.dump" \
-    || fail "pg_restore could not restore $best ($(why | sed 's/"[^"]*"/"…"/g; s/'"'"'[^'"'"']*'"'"'/'"'"'…'"'"'/g'))"
+    || fail "pg_restore could not restore $best ($(restore_why))"
   rm -f "$WORK/copy.dump"
 
   # The counts. thought_audit only grows, so the dump's lies within the two recorded. A thought can be added or removed
@@ -1141,7 +1168,7 @@ mv "$TMP_DUMP" "$DIR/$NAME" || fail "the dump could not be renamed into place"
 TMP_DUMP=""
 bytes="$(wc -c < "$DIR/$NAME" | tr -d ' ')"
 status_put "dump=$NAME" "dump_at=$(date -u +%s)" "dump_bytes=$bytes" \
-  "thoughts=$thoughts_before:$thoughts_after" "audit=$audit_before:$audit_after" "counts_order=audit-first" || fail "the status file could not be written, so the new dump $NAME is not recorded"
+  "thoughts=$thoughts_before:$thoughts_after" "audit=$audit_before:$audit_after" "counts_order=audit-first:$NAME" || fail "the status file could not be written, so the new dump $NAME is not recorded"
 say "dump $DIR/$NAME ($bytes bytes; thoughts $thoughts_before then $thoughts_after, audit events $audit_before then $audit_after)"
 
 # 5. Retention, over this job's own names alone. The date goes to a GNU date with dashes, which BusyBox's also reads.

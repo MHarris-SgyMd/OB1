@@ -6618,9 +6618,9 @@ on macOS, `security`.
 **What a run does.**
 - **The lock.** Each brain has one lock, an `flock` the kernel drops when
   the run ends, however it ends, so two runs of a brain never overlap and no
-  lock outlives its run. A run that finds the lock held takes no backup. It
-  still warns when the backup is stale, so a stuck run can't silence the
-  job.
+  lock outlives its run. A run that finds the lock held asks again a second
+  later, then takes no backup. It still warns when the dump or the copy is
+  stale, so a stuck run can't silence the job.
 - **Waiting for the runtime.** A run at login waits up to 10 minutes, by the
   clock, for compose to read the project, the runtime to answer and the
   brain's postgres to take connections (`--wait-runtime`).
