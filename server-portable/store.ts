@@ -4573,12 +4573,14 @@ export interface ThoughtStore {
    * Closes a run (SMD-5501 PR 2; row 16): its state, when it closed and, on a close that did not succeed, a code and
    * the failing node's name; migration 180's trigger deletes its input's row in the same statement. `runDigest` is
    * the sha256 of the run's id, in hex: a close needs no bearer secret. The close takes the input's row and then the
-   * run's (180's lock order), so it waits for every call held on the run (withRunHeld) and for a fetch in flight, at
-   * most `waitMs`; past that nothing is changed and it answers `held`. It stamps `closed_at` after that wait, never
+   * run's (180's lock order), so it waits for every call held on the run (withRunHeld) and for a fetch in flight:
+   * `waitMs` for the two locks together, counted from the call; past that nothing is changed and it
+   * answers `held`. It stamps `closed_at` after that wait, never
    * before it. A close asked `unavailable` (nothing ran) for a run whose handle was spent closes it
    * `outcome_unknown`: the answer's `state` is what the run closed as. With `pastDeadline`, a run still inside its
-   * deadline is left open (`not_due`): the sweep's close. On a pool apart from the store's and the hold's, so a
-   * waiting close never keeps a connection a held call writes through or queues behind one. Optional for a test's fake.
+   * deadline is left open (`not_due`): the sweep's close, made on the sweep's own connection. Any other is on a pool
+   * apart from the store's and the hold's, so a waiting close never keeps a connection a held call writes through or
+   * queues behind one; its wait counts the time it queued for that pool. Optional for a test's fake.
    */
   closeRun?(runDigest: string, close: RunClose): Promise<RunClosed>;
 
@@ -4636,7 +4638,7 @@ export type RunClose = {
   ended?: boolean;
   /** Close only a run past its deadline: the sweep's close. */
   pastDeadline?: boolean;
-  /** The longest the close waits for the calls held on the run, in milliseconds, at least 1. */
+  /** The longest the close waits for the run's two rows together, and so for the calls held on the run, in milliseconds, at least 1. */
   waitMs: number;
 };
 
@@ -4788,7 +4790,8 @@ const STORE_OPERATIONS: Record<Exclude<keyof ThoughtStore, "kind">, boolean> = {
   prioritySpan: true, setPriorityWeights: true, setWorkClaimCap: true, setSubjectRepo: true, releaseHolderClaims: true, listPriorityFindings: true, pendingMarksOn: true, reviewPriorityFinding: true, findDerivatives: true, supersededAmong: true, windowsAmong: true, settledPartsAmong: true, ticketStatusInputs: true, threadPage: true, threadPlaces: true, subjectRepo: true, relationsAmong: true, relationsPage: true, thoughtEntities: true, findEntities: true, entityPage: true, listEntities: true, entityCounts: true, entityPath: true, listSupersessionProposals: true, listSettledParts: true, listChanges: true, logSearch: true, logActions: true,
   pluginTx: true, trustCeiling: true, registryKind: true, revokedKeys: true, orderListenEnd: true, latestListenOrders: true, jobSink: false, close: false,
   openRun: true, fetchRunInput: true, runStanding: true, withRunHeld: true,
-  closeRun: true, newRunHandle: true, recordRunEnd: true, runsPastDeadline: true, pruneRuns: true, sweepLock: false,
+  // The sweep's read is every few seconds on every brain: not spanned, or an idle brain would send a span and a point a tick.
+  closeRun: true, newRunHandle: true, recordRunEnd: true, runsPastDeadline: false, pruneRuns: true, sweepLock: false,
 };
 
 /**

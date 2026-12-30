@@ -204,9 +204,10 @@ export const RUN_FAILURE_NODE_MAX = 128;
 export const RUN_SWEPT_CODE = "DEADLINE_PASSED";
 
 /**
- * The longest a close, a new handle or a reported end waits for the calls held on its run, in milliseconds, unless
- * its caller names another. A call held past it leaves the run as it was (`held`): the caller asks again, and the
- * sweep closes a run past its deadline once its last call ends.
+ * The longest a close, a new handle or a reported end waits for its run's rows, and so for the calls held on the
+ * run, in milliseconds, unless its caller names another. It is counted from the call, for both rows together, the
+ * time queued for a connection included. A call held past it leaves the run as it was
+ * (`held`): the caller asks again, and the sweep closes a run past its deadline once its last call ends.
  */
 export const RUN_CLOSE_WAIT_MS = 5_000;
 
@@ -214,7 +215,9 @@ export const RUN_CLOSE_WAIT_MS = 5_000;
 export function isRunFailureNode(name: string): boolean {
   // Characters as Postgres counts them (code points). No C0 or C1 control and no white space at either end: at least
   // what 180's CHECK refuses (its `[[:cntrl:]]` and btrim), which stays the last word.
-  return name !== "" && name === name.trim() && [...name].length <= RUN_FAILURE_NODE_MAX && !/[\u0000-\u001f\u007f-\u009f]/.test(name);
+  // Well-formed, too: a lone surrogate is no text Postgres takes.
+  const loneSurrogate = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
+  return name !== "" && name === name.trim() && !loneSurrogate.test(name) && [...name].length <= RUN_FAILURE_NODE_MAX && !/[\u0000-\u001f\u007f-\u009f]/.test(name);
 }
 
 /** How a run ended, as closeRun takes it: its state, and on an end that did not succeed a code and the failing node's name. */

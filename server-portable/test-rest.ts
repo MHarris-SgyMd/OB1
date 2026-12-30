@@ -2467,15 +2467,22 @@ console.log("\n[19] The coordinator's report of a run's end over a stub core (SM
   // Inside the stack, on the main listener: not through /api, not on the run listener, and not with a run's id beside it.
   fresh();
   const viaApi = await end({ run: DIGEST }, { "x-brain-key": "coord-raw", "x-forwarded-prefix": "/api" });
+  // An empty X-Forwarded-Prefix is one the proxy set all the same (review pass 1).
+  const viaApiEmpty = await end({ run: DIGEST }, { "x-brain-key": "coord-raw", "x-forwarded-prefix": "" });
+  assert(viaApiEmpty.status === 404 && viaApiEmpty.body.code === "NO_ROUTE" && asked.length === 0, `an empty X-Forwarded-Prefix is no route either (${viaApiEmpty.status} ${String(viaApiEmpty.body.code)})`);
   const viaRun = await end({ run: DIGEST }, { "x-brain-key": "coord-raw" }, { door: "run" });
   const withRunId = await end({ run: DIGEST }, { "x-brain-key": "coord-raw", "x-brain-run": `${"a".repeat(32)}.1` });
-  assert(viaApi.status === 404 && viaApi.body.code === "NO_ROUTE" && viaRun.status === 404 && viaRun.body.code === "RUN_CALLS_ONLY" && withRunId.status === 403 && withRunId.body.code === "RUN_LISTENER_ONLY" && asked.length === 0,
-    `through /api it is no route, the run listener does not serve it, and a run's id beside it is refused as a run call: the core asked by none (${viaApi.status} ${String(viaApi.body.code)}; ${viaRun.status} ${String(viaRun.body.code)}; ${withRunId.status} ${String(withRunId.body.code)})`);
+  // The run door with a run's id beside the report (review pass 1): it served any /v1/ path that carried one, this route among them.
+  const viaRunWithId = await end({ run: DIGEST }, { "x-brain-key": "coord-raw", "x-brain-run": `${"a".repeat(32)}.1` }, { door: "run" });
+  const viaRunWithIdNoKey = await end({ run: DIGEST }, { "x-brain-run": "x" }, { door: "run" });
+  assert(viaApi.status === 404 && viaApi.body.code === "NO_ROUTE" && viaRun.status === 404 && viaRun.body.code === "RUN_CALLS_ONLY" && withRunId.status === 403 && withRunId.body.code === "RUN_LISTENER_ONLY"
+    && viaRunWithId.status === 404 && viaRunWithId.body.code === "RUN_CALLS_ONLY" && viaRunWithIdNoKey.status === 404 && viaRunWithIdNoKey.body.code === "RUN_CALLS_ONLY" && asked.length === 0,
+    `through /api it is no route, the run listener does not serve it with a run's id beside it or without, and on the main listener a run's id beside it is refused as a run call: the core asked by none (${viaApi.status} ${String(viaApi.body.code)}; ${viaRun.status} ${String(viaRun.body.code)}; ${withRunId.status} ${String(withRunId.body.code)}; ${viaRunWithId.status} ${String(viaRunWithId.body.code)}; ${viaRunWithIdNoKey.status} ${String(viaRunWithIdNoKey.body.code)})`);
   const wrongMethod = await endApp.fetch(new Request("http://api/v1/run-end", { headers: { "x-brain-key": "coord-raw" } }));
   assert(wrongMethod.status === 405 && wrongMethod.headers.get("allow") === "POST", `a GET of the route is told it takes a POST (${wrongMethod.status}, Allow ${wrongMethod.headers.get("allow")})`);
   const doc = (await (await endApp.fetch(new Request("http://api/openapi.json"))).json()) as { paths: Record<string, { post?: { operationId?: string; security?: unknown; responses?: Record<string, unknown> } }>; components: { securitySchemes: Record<string, unknown> } };
   const documented = doc.paths["/v1/run-end"]?.post;
-  assert(documented?.operationId === "run_end" && JSON.stringify(documented.security) === JSON.stringify([{ coordinate: [] }]) && "coordinate" in doc.components.securitySchemes && ["200", "400", "401", "404", "405", "413", "500", "503"].every((code) => code in (documented.responses ?? {})),
+  assert(documented?.operationId === "run_end" && JSON.stringify(documented.security) === JSON.stringify([{ coordinate: [] }]) && "coordinate" in doc.components.securitySchemes && ["200", "400", "401", "403", "404", "405", "413", "500", "503"].every((code) => code in (documented.responses ?? {})) && "Retry-After" in ((documented.responses?.["503"] as { headers?: Record<string, unknown> } | undefined)?.headers ?? {}),
     `the OpenAPI document lists the route, its coordinate scheme and each status it answers (${Object.keys(documented?.responses ?? {}).join(", ")})`);
 }
 

@@ -1412,7 +1412,7 @@ export interface paths {
         put?: never;
         /**
          * A run's end, as the coordinator reports it
-         * @description The coordinator reports that n8n ended an execution of a run, with its `coordinate` key (SMD-5501): the run by the SHA-256 of its id, never the id, and the failing node's name where n8n's answer gave one. The REST core records when the end was reported and, on a run closed `failed` or `outcome_unknown`, the node's name, once; a report on a closed run changes nothing else. A run it finds open past its deadline it closes as its sweep would (`unavailable` where no handle was spent, else `outcome_unknown`, code DEADLINE_PASSED), the end in the close. Inside the stack only: a request that came through the public /api is answered NO_ROUTE, and the run listener does not serve it.
+         * @description The coordinator reports that n8n ended an execution of a run, with its `coordinate` key (SMD-5501): the run by the SHA-256 of its id, never the id, and the failing node's name where n8n's answer gave one. The REST core records when the end was reported and, on a run closed `failed` or `outcome_unknown`, the node's name, once; a report on a closed run changes nothing else. A run it finds open past its deadline it closes as its sweep would (`unavailable` where no handle was spent, else `outcome_unknown`, code DEADLINE_PASSED), the end in the close. Inside the stack only: a request that came through the public /api is answered NO_ROUTE, and the run listener does not serve it (RUN_CALLS_ONLY).
          */
         post: operations["run_end"];
         delete?: never;
@@ -10543,6 +10543,15 @@ export interface operations {
                     "application/json": components["schemas"]["Refusal"];
                 };
             };
+            /** @description A run's id in x-brain-run beside it: a run call, which the main listener refuses (RUN_LISTENER_ONLY). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
             /** @description The digest names no run (RUN_NOT_FOUND); or the request came through /api (NO_ROUTE). */
             404: {
                 headers: {
@@ -10579,9 +10588,11 @@ export interface operations {
                     "application/json": components["schemas"]["Refusal"];
                 };
             };
-            /** @description Calls the REST core accepted for the run are still in flight past the report's wait, so nothing was recorded (RUN_HELD, retryable, with Retry-After); the registry busy on the key (BUSY, `credential: "coordinate"`); or the store did not answer (STORE_UNAVAILABLE). */
+            /** @description Retry, after Retry-After: calls the REST core accepted for the run are still in flight past the report's wait, so nothing was recorded (RUN_HELD); the registry busy on the key (BUSY, `credential: "coordinate"`); or the store did not answer (STORE_UNAVAILABLE). */
             503: {
                 headers: {
+                    /** @description Seconds to wait before retrying. */
+                    "Retry-After"?: number;
                     [name: string]: unknown;
                 };
                 content: {

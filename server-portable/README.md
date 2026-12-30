@@ -3631,12 +3631,14 @@ stored in the same write").
   holds the run's row on one of them for as long as the call runs, model calls
   included. So a REST core runs at most `OB1_PG_POOL` run calls at once, and a
   run's call past that waits for one to end. A third pool, of two connections,
-  is the one the run sweep, a run's close, a retry's new handle and the
-  coordinator's report of an end use; the sweep opens it at its first tick, a
-  few seconds after the server starts, and reads through it every 5 s, so one
-  of its connections stays open on a brain that runs no workflow. The sweep's
-  leader lock shares the vector mender's one connection. Its budget is twice
-  `OB1_PG_POOL` and two more, plus two per such plugin.
+  opened at the first of them, is the one a run's close, a retry's new handle
+  and the coordinator's report of an end use: each keeps a connection while it
+  waits for its run's calls in flight, so two that wait keep the others queued
+  for up to their waits. The run sweep works through one connection of its
+  own, the one its leader lock and the vector mender's are on, opened at its
+  first tick a few seconds after the server starts: it reads there every 5 s,
+  on a brain that runs no workflow too. Its budget is twice `OB1_PG_POOL` and
+  two more, plus two per such plugin, beside that one connection.
 - **Auth is unchanged**, which means it is still a single shared key accepted from
   a header or a `?key=` query parameter. Moving runtimes does not improve that; see
   [issue #216](https://github.com/NateBJones-Projects/OB1/issues/216).

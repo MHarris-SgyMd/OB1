@@ -29,7 +29,7 @@ export const RUN_SWEEP_WAIT_MS = 250;
 const RUN_PRUNE_EVERY_MS = 3_600_000;
 /** The first tick's delay after start, so the runs a restart orphaned are closed soon after it. */
 const FIRST_SWEEP_DELAY_MS = 2_000;
-/** The most a run of ticks that throw (the database away, the grant missing) stretches the interval, as a multiple of it. */
+/** The most a run of ticks that throw (the database away, the read refused) stretches the interval, as a multiple of it. */
 const MAX_TICK_BACKOFF = 64;
 /** setTimeout's ceiling: a longer delay fires at once (Bun, as Node), so every delay is clamped to it. */
 const MAX_TIMER_MS = 2_147_483_647;
@@ -65,8 +65,10 @@ export type RunSweepTick = {
   firstError: string | null;
   /** The tick read as many runs as it may: more may be past their deadline. */
   more: boolean;
-  /** Closed runs' rows deleted past retention; null when this tick did not prune. */
+  /** Closed runs' rows deleted past retention; null when this tick did not prune, or its deletion failed. */
   pruned: number | null;
+  /** Why this tick's deletion past retention failed, in the error's words; null when it did not, or was not tried. */
+  pruneError: string | null;
   /** The leader lock was not let go by the session that took it, which is still open (a pooler in statement or transaction mode). */
   lockKept: boolean;
 };
@@ -77,10 +79,12 @@ const cut = (s: string) => (s.length > 300 ? `${s.slice(0, 300)}…` : s);
  * One tick: under the leader lock, each open run past its deadline, oldest deadline first, closed in a transaction
  * of its own (one run's refusal closes no other's, migration 180's note), then, given `pruneDays`, the closed runs
  * past retention deleted. A run a call is held on is counted `held` and left; one another closer reached first is
- * nothing to count. A database that stops answering throws out of the tick, and the loop backs off.
+ * nothing to count. The deletion's failure is its own (`pruneError`): the closes before it stand and are reported.
+ * A read of the runs that throws, the database away or the role refused, throws out of the tick, and the loop
+ * backs off.
  */
 export async function sweepRunsOnce(ctx: Ctx, opts: { pruneDays?: number | null } = {}): Promise<RunSweepTick> {
-  const tick: RunSweepTick = { skipped: false, unavailable: 0, outcomeUnknown: 0, held: 0, failed: 0, firstError: null, more: false, pruned: null, lockKept: false };
+  const tick: RunSweepTick = { skipped: false, unavailable: 0, outcomeUnknown: 0, held: 0, failed: 0, firstError: null, more: false, pruned: null, pruneError: null, lockKept: false };
   const store = await ctx.store();
   if (!store.runsPastDeadline || !store.closeRun) return { ...tick, skipped: true };
   // A suite's fake store may hold no lock: it acts alone.
@@ -103,32 +107,41 @@ export async function sweepRunsOnce(ctx: Ctx, opts: { pruneDays?: number | null 
         tick.firstError ??= cut(e instanceof Error ? e.message : String(e));
       }
     }
-    if (opts.pruneDays != null && store.pruneRuns) tick.pruned = await store.pruneRuns(opts.pruneDays);
+    if (opts.pruneDays != null && store.pruneRuns) {
+      try {
+        tick.pruned = await store.pruneRuns(opts.pruneDays);
+      } catch (e) {
+        tick.pruneError = cut(e instanceof Error ? e.message : String(e));
+      }
+    }
   } finally {
-    tick.lockKept = !(await release());
+    // A release that throws has lost its session, and the lock went with it: not kept, and never the tick's failure.
+    tick.lockKept = !(await release().catch(() => true));
   }
   return tick;
 }
 
-/** Why a tick that threw can do nothing until an operator acts, in a line's words; null for any other failure. */
+/** Why a tick whose read of the runs threw can do nothing until an operator acts, in a line's words; null for any other failure. */
 function idleCause(e: unknown): string | null {
   const state = sqlState(e);
-  if (state === "42P01" || state === "42883") return "this database has no coordinator_runs table or no prune_coordinator_runs (migration 180 not applied?), so no run is opened here either";
-  if (state === "42501") return "this server's database role holds no grant on the runs' tables (the runs group: cd db && bun migrate.ts --url <the owner's connection string> --grant <role> --groups runs), so it opens no run either";
+  if (state === "42P01") return "this database has no coordinator_runs table (migration 180 not applied?), so there is no run to close";
+  if (state === "42501") return "this server's database role may not read the runs' table (the runs group grants it: cd db && bun migrate.ts --url <the owner's connection string> --grant <role> --groups runs)";
   return null;
 }
 
 /**
  * The loop: a tick FIRST_SWEEP_DELAY_MS after start, then one every `intervalS`, or at once after a tick that closed
  * something and read as many runs as it may; never two at once. A tick that throws doubles the wait, up to
- * MAX_TICK_BACKOFF times, and a tick that runs resets it. The closed runs past `retentionDays` are deleted at the
- * first tick and then once an hour.
+ * MAX_TICK_BACKOFF times the interval, and a tick that runs resets it. The closed runs past `retentionDays` are
+ * deleted at the first tick and then once every `pruneEveryMs`, an hour unless a suite names another; a deletion that
+ * fails is tried again after as long, and holds no tick back.
  *
  * Says a line when a tick closed runs, when runs past their deadline are first found held by a call, when closes
- * fail and their count changes, when rows are deleted past retention, a tick that throws when its words differ from
- * the last, and once if the lock was not let go. Never one per idle tick, and never a run's id or digest.
+ * fail and their count changes, when rows are deleted past retention, when that deletion fails in words that differ
+ * from the last, a tick that throws when its words differ from the last, and once if the lock was not let go.
+ * Never one per idle tick, and never a run's id or digest.
  */
-export function startRunSweep(ctx: Ctx, opts: { intervalS?: number; retentionDays: number; log?: (line: string) => void; firstDelayMs?: number }): { stop(): void; ticks(): number } {
+export function startRunSweep(ctx: Ctx, opts: { intervalS?: number; retentionDays: number; log?: (line: string) => void; firstDelayMs?: number; pruneEveryMs?: number }): { stop(): void; ticks(): number } {
   const log = opts.log ?? ((line: string) => console.log(line));
   const intervalMs = (opts.intervalS ?? RUN_SWEEP_INTERVAL_S) * 1000;
   let stopped = false;
@@ -139,6 +152,8 @@ export function startRunSweep(ctx: Ctx, opts: { intervalS?: number; retentionDay
   let lockSaid = false;
   let heldSaid = false;
   let failedSaid = 0;
+  let pruneSaid = "";
+  const pruneEveryMs = opts.pruneEveryMs ?? RUN_PRUNE_EVERY_MS;
   let prunedAt: number | null = null;
   const schedule = (ms: number) => {
     if (stopped) return;
@@ -149,7 +164,7 @@ export function startRunSweep(ctx: Ctx, opts: { intervalS?: number; retentionDay
   const run = async () => {
     let next = intervalMs;
     try {
-      const prune = prunedAt === null || Date.now() - prunedAt >= RUN_PRUNE_EVERY_MS;
+      const prune = prunedAt === null || Date.now() - prunedAt >= pruneEveryMs;
       const t = await sweepRunsOnce(ctx, { pruneDays: prune ? opts.retentionDays : null });
       ticks++;
       backoff = 1;
@@ -160,7 +175,7 @@ export function startRunSweep(ctx: Ctx, opts: { intervalS?: number; retentionDay
         lockSaid = true;
       }
       if (t.skipped) return;
-      if (t.pruned !== null) prunedAt = Date.now();
+      if (t.pruned !== null || t.pruneError !== null) prunedAt = Date.now();
       const closed = t.unavailable + t.outcomeUnknown;
       if (closed > 0) log(`run sweep: closed ${closed} run${closed === 1 ? "" : "s"} past the deadline that nothing else had closed — ${t.unavailable} unavailable (no handle was spent, so nothing ran), ${t.outcomeUnknown} outcome_unknown (a handle was spent); each one's input row went with it`);
       if (t.held > 0 && !heldSaid) log(`run sweep: ${t.held} run${t.held === 1 ? "" : "s"} past the deadline ${t.held === 1 ? "has" : "have"} a call still in flight, begun before it; each is closed once its calls end`);
@@ -168,6 +183,8 @@ export function startRunSweep(ctx: Ctx, opts: { intervalS?: number; retentionDay
       if (t.failed > 0 && t.failed !== failedSaid) log(`run sweep: ${t.failed} run${t.failed === 1 ? "" : "s"} past the deadline could not be closed, and ${t.failed === 1 ? "is" : "are"} tried again at the next tick${t.firstError ? ` (first: ${t.firstError})` : ""}`);
       failedSaid = t.failed;
       if (t.pruned) log(`run sweep: deleted ${t.pruned} run row${t.pruned === 1 ? "" : "s"} closed more than ${opts.retentionDays} day${opts.retentionDays === 1 ? "" : "s"} ago (OB1_RUN_RETENTION_DAYS)`);
+      if (t.pruneError !== null && t.pruneError !== pruneSaid) log(`run sweep: the closed runs' rows past retention could not be deleted, and are tried again in ${Math.round(pruneEveryMs / 60_000)} min; runs are still closed at their deadline (${t.pruneError})`);
+      if (t.pruned !== null || t.pruneError !== null) pruneSaid = t.pruneError ?? "";
       // More past the deadline than a tick reads, and this one made headway: the next comes at once.
       if (t.more && closed > 0) next = 0;
     } catch (e) {

@@ -23,9 +23,9 @@ const APPLY_180 = "Apply db/migrations/180_coordinator_runs.sql.";
  * the retention function, and the server role's privileges on the tables. The `runs` group is granted by name alone
  * (db/grants.mjs NAMED_ONLY_GRANT_GROUPS), so a role without it is the usual case for a server that is no stack's
  * REST core: that is a warning only where the key list holds a `run` or a `coordinate` key, which says runs are meant
- * to be served here. Without the grant a run's fetch, its calls and the coordinator's report answer
- * STORE_UNAVAILABLE, and the run sweep idles, saying so once. On a brain before 180 the row is not there: the ledger
- * row says a brain is behind.
+ * to be served here. What then fails is whatever needs the missing privilege: the row names each one missing and
+ * says no more of which call that is. On a brain before 180 the row is not there: the ledger row says a brain is
+ * behind.
  */
 export async function check(ctx: Context, s: Base & Pick<CaptureOut, "ledger" | "ledgerPresent" | "ledgerRead" | "ledgerRemedy" | "whyUnread">): Promise<void> {
   const { add, runRetention } = ctx;
@@ -44,14 +44,14 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "ledger" | 
     add("runs", "warn", `could not verify: ${(read as Error).message}`, "The check reads coordinator_runs, coordinator_run_inputs and prune_coordinator_runs in public, and this role's privileges on the tables; the message says why it failed.");
   } else if (gone.length && ledger.has("180")) {
     // Recorded and not there (a --baseline adoption, a dropped table): no run can be opened, served or swept.
-    add("runs", "fail", `migration 180's ${gone.join(", ")} missing though the ledger records 180; no run can be opened, and the REST core's run sweep idles`, ledgerRemedy("180", APPLY_180));
+    add("runs", "fail", `migration 180's ${gone.join(", ")} missing though the ledger records 180; ${row.absent.length ? "no run can be opened, served or closed, and the REST core's run sweep idles" : "the REST core's run sweep cannot delete closed runs past retention, though runs open and close"}`, ledgerRemedy("180", APPLY_180));
   } else if (gone.length && ledgerPresent && !ledgerRead) {
-    add("runs", "warn", `${gone.join(", ")} missing, and ${whyUnread}, so whether migration 180 is recorded is unknown; no run can be opened until it is there`, ledgerRemedy("180", APPLY_180));
+    add("runs", "warn", `${gone.join(", ")} missing, and ${whyUnread}, so whether migration 180 is recorded is unknown; ${row.absent.length ? "no run can be opened until it is there" : "closed runs are not deleted past retention until it is there"}`, ledgerRemedy("180", APPLY_180));
   } else if (gone.length) {
     // A brain before 180: nothing to say.
     quiet.runs = true;
   } else if (row.ungranted.length && serviceKeys.length) {
-    add("runs", "warn", `the server's role lacks ${row.ungranted.join(", ")}, and the key list holds ${serviceKeys.join(", ")}: a run's fetch and calls, and the coordinator's report of a run's end, answer STORE_UNAVAILABLE, and the run sweep idles`,
+    add("runs", "warn", `the server's role lacks ${row.ungranted.join(", ")}, and the key list holds ${serviceKeys.join(", ")}: the REST core opens, serves, closes and deletes runs with all four privileges on both tables, so what needs a missing one answers STORE_UNAVAILABLE, or fails in the run sweep`,
         "Grant the runs group to the REST core's role, and to no other: cd db && bun migrate.ts --url <the owner's connection string> --grant <role> --groups runs (db/README.md, Grants for a capturing role). A plain --grant leaves this group out.");
   } else if (row.ungranted.length) {
     add("runs", "ok", `the server's role lacks ${row.ungranted.join(", ")}, and the key list holds no run or coordinate key: no run is served here (the runs group is granted by name alone, to the REST core of a stack that runs plugin workflows)`);

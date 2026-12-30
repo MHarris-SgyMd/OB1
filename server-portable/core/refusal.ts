@@ -468,7 +468,7 @@ export const refuse = <T = never, C extends RefusalCode = RefusalCode>(refusal: 
  * How long a caller told to retry is asked to wait, in seconds. The REST core
  * (rest/app.ts) sends it as `Retry-After` with each 503 it marks retryable: a
  * busy registry, an unavailable store, an operation's or a plugin's retryable
- * refusal. The exception is the 503 for an unreachable authorization server,
+ * refusal, a run's reported end that its calls in flight outlasted (RUN_HELD). The exception is the 503 for an unreachable authorization server,
  * which asks for UNREACHABLE_RETRY_AFTER_SECONDS (oauth-edge.ts) instead. The
  * MCP server sends it with its busy refusal (mcp-server/app.ts). Advisory, as
  * `Retry-After` is: the "few seconds" that mcp-edge.ts's BUSY_MESSAGE names.

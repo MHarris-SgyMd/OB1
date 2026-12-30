@@ -348,8 +348,26 @@ export function poolSizeFrom(raw: string | undefined, fallback = DEFAULT_PG_POOL
 /** Connections in each plugin's own pool (SMD-2310): its handlers' transactions queue past two. */
 const PLUGIN_POOL_SIZE = 2;
 
-/** Connections in the pool a run's close, its next handle, a reported end and the sweep use (SMD-5501 PR 2): each is a few short statements, queued past two. */
+/**
+ * Connections in the pool a run's close, its next handle and a reported end use (SMD-5501 PR 2). Each keeps one for
+ * as long as it waits for its run's rows, so two waiting on held runs keep every other one queued for up to their
+ * waits; the wait of one that queued counts its time there (withRunLocked). The sweep is not among them: it has a
+ * connection of its own (sweepClient), so no close a request makes holds it back (review pass 1).
+ */
 const RUN_END_POOL_SIZE = 2;
+
+/** The least a lock on one of a run's rows is given, in milliseconds, when the wait's budget is nearly spent: room for a lock nothing holds to be granted. */
+const RUN_LOCK_FLOOR_MS = 5;
+
+/**
+ * Whether an error is migration 180's refusal of a write the clock carried past its run's deadline: the run's guard
+ * (an open run past its deadline can only be closed) or its input's (written only for an open run within its
+ * deadline). Each reads the clock itself, after the statement that read the run inside its deadline, so a write
+ * begun within a round trip of the deadline can meet it. Asked only where the run is known open, its row locked or
+ * a close of it shut out, so the refusal is the deadline's.
+ */
+const pastDeadlineRefusal = (e: unknown): boolean =>
+  sqlState(e) === "23001" && /past its deadline can only be closed|only for an open run within its deadline/.test(e instanceof Error ? e.message : "");
 
 /**
  * A run as a close finds it (withRunLocked), read after both of its rows are locked: its state, whether it is inside
@@ -510,9 +528,9 @@ export class SqlStore implements ThoughtStore {
   /** The pool that holds a run's row through each of its calls (SMD-5501, withRunHeld): opened at the first, never the store's own, and as large. */
   private runSql: SQL | null = null;
   /**
-   * The pool a run's close, its next handle, a reported end and the sweep use (SMD-5501 PR 2): opened at the first.
-   * Apart from the store's own, which a held call writes through, so closes waiting on held calls never keep those
-   * calls from a connection; and apart from the hold's, which held calls can fill, so a close never queues behind them.
+   * The pool a run's close, its next handle and a reported end use (SMD-5501 PR 2): opened at the first. Apart from
+   * the store's own, which a held call writes through, so closes waiting on held calls never keep those calls from a
+   * connection; and apart from the hold's, which held calls can fill, so a close never queues behind them.
    */
   private runEndSql: SQL | null = null;
   /** The store's own pool's size, which the hold's pool takes too. */
@@ -871,14 +889,23 @@ export class SqlStore implements ThoughtStore {
     return this.leaderLock("ob1:run-sweep");
   }
 
+  /**
+   * The one connection the leader locks are taken on, and the run sweep works through (SMD-5501 PR 2): its read of
+   * the runs past their deadline, each close it makes and its deletion past retention. So a tick's work is on the
+   * session that holds its lock, and waits behind no close a request makes. The mender's lock and unlock, on the
+   * same connection, wait at most for the sweep's statement in flight: a close's wait for a held run at the longest.
+   */
+  private sweepClient(): SQL {
+    return (this.lockSql ??= new SQL({ url: this.url, max: 1, onclose: () => { this.lockCloses++; } }));
+  }
+
   private async leaderLock(name: string): Promise<(() => Promise<boolean>) | null> {
     // A session-level lock, held for the tick, on a client of one connection
     // of its own: never a pool connection, so live requests do not wait on a
     // tick's provider calls, and a pool of one does not wedge — the tick's
     // own reads and writes went through the pool while its lock held the
     // pool's only connection (review pass 2: OB1_PG_POOL=1 hung the server).
-    this.lockSql ??= new SQL({ url: this.url, max: 1, onclose: () => { this.lockCloses++; } });
-    const lock = this.lockSql;
+    const lock = this.sweepClient();
     const closes = this.lockCloses;
     const [r] = await lock`SELECT pg_try_advisory_lock(hashtext(${name}::text)) AS got`;
     if (r.got !== true) return null;
@@ -2390,6 +2417,18 @@ export class SqlStore implements ThoughtStore {
     // guard takes the run's row FOR SHARE as the spend is written, and on a run's first spend 180's AFTER trigger
     // updates the run's row (fetched_at), which waits for any call held on it. Every refusal is decided before the
     // spend, so a refused fetch spends nothing: the key's plugin before anything else of the run.
+    try {
+      return await this.fetchRunInputOnce(handle, runKeyHash, callerStands);
+    } catch (e) {
+      // The deadline passed between the read below and the spend's guards (the input's, or the run's as the first
+      // spend stamps it): refused as a moment later, the transaction rolled back and nothing spent (SMD-5501 PR 2's
+      // review pass 1). The input's row is locked from the read on, so no close came between, and the run is open.
+      if (pastDeadlineRefusal(e)) return { status: "past_deadline" };
+      throw e;
+    }
+  }
+
+  private async fetchRunInputOnce(handle: string, runKeyHash: string, callerStands: (caller: RunCaller) => boolean): Promise<RunFetch> {
     return await this.sql.begin("isolation level read committed", async (tx) => {
       const [r] = await tx`
         SELECT i.run_sha256, encode(i.run_id, 'hex') AS run_id, i.input::text AS input, i.handle_spent_at IS NOT NULL AS spent, i.handles_made,
@@ -2443,23 +2482,40 @@ export class SqlStore implements ThoughtStore {
    * `fn` in a READ COMMITTED transaction with a run's rows locked as a close locks them: the input's row, then the
    * run's (180's lock order, which a fetch's spend keeps too, so the two never deadlock), each FOR UPDATE by a
    * statement of its own. The run's row FOR UPDATE waits for every call held on it (withRunHeld's FOR SHARE) and for
-   * a fetch's first spend; the wait is capped at `waitMs` by lock_timeout, and a wait past it answers `held`, nothing
-   * changed. The run is then read by a third statement, whose snapshot holds whatever committed before the locks
+   * a fetch's first spend. The two locks together are given `waitMs` from this call's start, the time it queued for
+   * one of `pool`'s connections included, by a statement timeout on each lock's statement: a lock timeout would bound
+   * each lock's wait apart, and each holder of a shared row lock apart again. Past it the answer is `held`, nothing
+   * changed; a call whose wait was spent in the queue still gets RUN_LOCK_FLOOR_MS a lock, so one whose run nothing
+   * holds goes through. A role's own statement timeout or lock timeout, where nearer, ends the wait the same way.
+   * `pool` is the run-end pool, or the sweep's own connection for the sweep's close. The run is then read by a third statement, whose snapshot holds whatever committed before the locks
    * were granted: one statement that locked and read would evaluate `deadline > clock_timestamp()` and read the
    * other table's row before its wait. `run` is null for a digest that names no run. A share lock asked for after
    * this one began to wait is granted at once, not queued behind it (measured on PostgreSQL 16.15), so calls that
    * keep arriving can keep a close waiting to its bound; a close asked again finds them refused once the run is past
    * its deadline or its execution superseded.
    */
-  private async withRunLocked<T>(runDigest: string, waitMs: number, fn: (tx: RunTx, run: LockedRun | null) => Promise<T>): Promise<T | { status: "held" }> {
+  private async withRunLocked<T>(runDigest: string, waitMs: number, fn: (tx: RunTx, run: LockedRun | null) => Promise<T>, pool?: SQL): Promise<T | { status: "held" }> {
     if (!(Number.isInteger(waitMs) && waitMs >= 1)) throw new Error(`a run's rows are locked with a wait of at least 1 ms, a whole number, not ${waitMs}: 0 would wait without end`);
-    this.runEndSql ??= new SQL({ url: this.url, max: RUN_END_POOL_SIZE });
+    const on = pool ?? (this.runEndSql ??= new SQL({ url: this.url, max: RUN_END_POOL_SIZE }));
+    const began = performance.now();
+    // Whether the statement in flight is one of the two that take the locks: its timeout is the wait's end, any other's a fault.
+    let locking = false;
     try {
-      return await this.runEndSql.begin("isolation level read committed", async (sqlTx) => {
+      return await on.begin("isolation level read committed", async (sqlTx) => {
         const tx = sqlTx as unknown as RunTx;
-        await tx`SELECT set_config('lock_timeout', ${String(waitMs)}::text, true)`;
-        await tx`SELECT 1 FROM coordinator_run_inputs WHERE run_sha256 = decode(${runDigest}::text, 'hex') FOR UPDATE`;
-        await tx`SELECT 1 FROM coordinator_runs WHERE id_sha256 = decode(${runDigest}::text, 'hex') FOR UPDATE`;
+        // The role's own statement timeout, in milliseconds (0 for none): kept where it is nearer, and put back once the locks are held.
+        const [own] = await tx`SELECT setting::int AS ms FROM pg_settings WHERE name = 'statement_timeout'`;
+        const ownMs = Number(own.ms);
+        const lock = async (take: () => Promise<unknown>) => {
+          const left = Math.max(RUN_LOCK_FLOOR_MS, Math.ceil(waitMs - (performance.now() - began)));
+          await tx`SELECT set_config('statement_timeout', ${String(ownMs > 0 ? Math.min(ownMs, left) : left)}::text, true)`;
+          locking = true;
+          await take();
+          locking = false;
+        };
+        await lock(() => tx`SELECT 1 FROM coordinator_run_inputs WHERE run_sha256 = decode(${runDigest}::text, 'hex') FOR UPDATE`);
+        await lock(() => tx`SELECT 1 FROM coordinator_runs WHERE id_sha256 = decode(${runDigest}::text, 'hex') FOR UPDATE`);
+        await tx`SELECT set_config('statement_timeout', ${String(ownMs)}::text, true)`;
         const [r] = await tx`
           SELECT r.state, r.deadline > clock_timestamp() AS within, r.fetched_at IS NOT NULL AS fetched, r.failure_node,
                  i.run_sha256 IS NOT NULL AS has_input, i.handle_spent_at IS NOT NULL AS spent, i.handles_made
@@ -2471,8 +2527,9 @@ export class SqlStore implements ThoughtStore {
         } : null);
       }) as T;
     } catch (e) {
-      // lock_not_available: the wait for the run's rows passed its bound. The transaction is rolled back, nothing written.
-      if (sqlState(e) === "55P03") return { status: "held" };
+      // The wait for the run's rows passed its bound: the lock's statement cancelled (query_canceled), or a role's
+      // own lock timeout met first (lock_not_available). The transaction is rolled back, nothing written.
+      if (locking && (sqlState(e) === "57014" || sqlState(e) === "55P03")) return { status: "held" };
       throw e;
     }
   }
@@ -2502,10 +2559,20 @@ export class SqlStore implements ThoughtStore {
       if (run.state !== "open") return { status: "already", state: run.state };
       if (close.pastDeadline && run.within) return { status: "not_due" };
       return { status: "closed", ...(await this.closeLocked(tx, runDigest, run, close)), fetched: run.fetched };
-    });
+    }, close.pastDeadline ? this.sweepClient() : undefined); // the sweep's close, on the sweep's own connection
   }
 
   async newRunHandle(runDigest: string, handle: string, opts: { whenSpent: "replace" | "refuse"; waitMs: number }): Promise<RunHandleMade> {
+    try {
+      return await this.newRunHandleLocked(runDigest, handle, opts);
+    } catch (e) {
+      // The deadline passed between this transaction's read of the run and the input's guard: no handle, as a moment later.
+      if (pastDeadlineRefusal(e)) return { status: "past_deadline" };
+      throw e;
+    }
+  }
+
+  private async newRunHandleLocked(runDigest: string, handle: string, opts: { whenSpent: "replace" | "refuse"; waitMs: number }): Promise<RunHandleMade> {
     return await this.withRunLocked<RunHandleMade>(runDigest, opts.waitMs, async (tx, run) => {
       if (!run) return { status: "no_run" };
       if (run.state !== "open") return { status: "closed" };
@@ -2524,6 +2591,17 @@ export class SqlStore implements ThoughtStore {
   }
 
   async recordRunEnd(runDigest: string, opts: { node: string | null; pastDeadlineCode: string; waitMs: number }): Promise<RunEndRecorded> {
+    try {
+      return await this.recordRunEndLocked(runDigest, opts);
+    } catch (e) {
+      // The deadline passed between this transaction's read of the run, open inside it, and the run's guard. Asked
+      // again the run is read past its deadline, and the end goes in its close; once, since a deadline passes once.
+      if (!pastDeadlineRefusal(e)) throw e;
+      return await this.recordRunEndLocked(runDigest, opts);
+    }
+  }
+
+  private async recordRunEndLocked(runDigest: string, opts: { node: string | null; pastDeadlineCode: string; waitMs: number }): Promise<RunEndRecorded> {
     return await this.withRunLocked<RunEndRecorded>(runDigest, opts.waitMs, async (tx, run) => {
       if (!run) return { status: "no_run" };
       if (run.state === "open" && !run.within) {
@@ -2544,15 +2622,13 @@ export class SqlStore implements ThoughtStore {
   }
 
   async runsPastDeadline(limit: number): Promise<string[]> {
-    this.runEndSql ??= new SQL({ url: this.url, max: RUN_END_POOL_SIZE });
     // 180's partial index on the open runs' deadlines. The clock's time, not the transaction's: 180 reads a deadline so.
-    const rows = await this.runEndSql`SELECT encode(id_sha256, 'hex') AS digest FROM coordinator_runs WHERE state = 'open' AND deadline < clock_timestamp() ORDER BY deadline LIMIT ${limit}::int`;
+    const rows = await this.sweepClient()`SELECT encode(id_sha256, 'hex') AS digest FROM coordinator_runs WHERE state = 'open' AND deadline < clock_timestamp() ORDER BY deadline LIMIT ${limit}::int`;
     return rows.map((r: Record<string, unknown>) => String(r.digest));
   }
 
   async pruneRuns(days: number): Promise<number> {
-    this.runEndSql ??= new SQL({ url: this.url, max: RUN_END_POOL_SIZE });
-    const [r] = await this.runEndSql`SELECT prune_coordinator_runs(${days}::int) AS n`;
+    const [r] = await this.sweepClient()`SELECT prune_coordinator_runs(${days}::int) AS n`;
     return Number(r.n);
   }
 

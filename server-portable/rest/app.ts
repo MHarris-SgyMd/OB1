@@ -436,7 +436,8 @@ export function createRestApp(deps: RestDeps): Hono<RestEnv> {
     // What the run listener serves is narrower than what the main one refuses (SMD-5501 review pass 2): a run's id
     // reaches a route that reads a caller, under /v1/, and no other. A route that reads none (a keyed /health,
     // /openapi.json, a webhook, the standing route) would ignore the id and serve its own answer there.
-    const served = c.req.path === RUN_INPUT_PATH || (runCall && c.req.path.startsWith("/v1/") && c.req.path !== "/v1/callers/standing");
+    // The coordinator's report of a run's end reads none either, and is the main listener's (SMD-5501 PR 2's review pass 1).
+    const served = c.req.path === RUN_INPUT_PATH || (runCall && c.req.path.startsWith("/v1/") && c.req.path !== "/v1/callers/standing" && c.req.path !== RUN_END_PATH);
     if (onRun && !served && !liveness) return refuse(c, 404, { code: "RUN_CALLS_ONLY" });
     if (!onRun && runCall) return refuse(c, 403, { code: "RUN_LISTENER_ONLY" });
     return next();
@@ -963,7 +964,9 @@ export function createRestApp(deps: RestDeps): Hono<RestEnv> {
   // whose calls in flight outlast the wait (RUN_HELD, 503, retryable: nothing
   // was recorded). Inside the stack only: reached through /api it is no
   // route, as a webhook is not (X-Forwarded-Prefix, which the proxy sets and
-  // a client cannot unset), and the run listener serves run calls alone.
+  // a client cannot unset), and the run listener serves run calls alone: it
+  // refuses this route with or without a run's id beside it (RUN_CALLS_ONLY),
+  // and the main listener refuses it with one (RUN_LISTENER_ONLY).
   app.post(RUN_END_PATH, async (c) => {
     const named = traceOf(c.req.raw);
     if (named) named.route = c.req.routePath;
