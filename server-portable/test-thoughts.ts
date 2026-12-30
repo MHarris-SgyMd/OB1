@@ -1243,11 +1243,16 @@ console.log("\n[13] A provider that does not answer (SMD-2888): providerDown nam
   // A chat failure that is no outage — TLS spoken to a plain-HTTP port, a
   // misconfiguration (Bun: EPROTO) — still fails the capture, and nothing is
   // written (review pass 2: no test showed the chat catch rethrowing).
+  // Its embeddings answer, from a stub of its own held open beside `plain`, so
+  // `plain` can't be given their number, and no closed port's number reaches
+  // the row (SMD-5359: `plain` was once given `embedPort`'s, and the capture
+  // was refused at its embedding call, before the chat call the row tests).
   const plain = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("{}") });
+  const embeds = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => Response.json({ data: [{ embedding: [0.1, 0.2, 0.3, 0.4] }] }) });
   try {
     const written2: unknown[] = [];
     const ctx2 = createContext({
-      env: () => ({ OB1_LLM_BASE_URL: `http://127.0.0.1:${embedPort}/v1`, OB1_LLM_LOCAL: "1", OB1_CHAT_BASE_URL: `https://127.0.0.1:${plain.port}/v1`, OB1_CHAT_LOCAL: "1" }),
+      env: () => ({ OB1_LLM_BASE_URL: `http://127.0.0.1:${embeds.port}/v1`, OB1_LLM_LOCAL: "1", OB1_EMBEDDING_DIM: "4", OB1_CHAT_BASE_URL: `https://127.0.0.1:${plain.port}/v1`, OB1_CHAT_LOCAL: "1" }),
       store: async () => ({ textForgottenAt: async () => null, captureThought: async (args: unknown) => { written2.push(args); return { id: "00000000-0000-4000-8000-0000000000b2", existed: false }; } }) as never,
       door: "test",
     });
@@ -1295,6 +1300,7 @@ console.log("\n[13] A provider that does not answer (SMD-2888): providerDown nam
     }
   } finally {
     plain.stop(true);
+    embeds.stop(true);
   }
 
   // A search the provider does not answer for (SMD-2891): the store is asked
