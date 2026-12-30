@@ -6606,6 +6606,7 @@ dump is the only way back.
 bash deploy/backup.sh --env-file deploy/.env --runtime podman run      # a backup now
 bash deploy/backup.sh --env-file deploy/.env --runtime podman status   # how old each copy is; exit 1 when stale
 bash deploy/backup.sh --env-file deploy/.env --runtime podman install  # the nightly run, as a macOS LaunchAgent
+bash deploy/backup.sh --env-file deploy/.env --runtime podman restore-test  # restore the newest copy into a scratch postgres
 ```
 
 `--help` gives every option. `--runtime` names what runs the stack. Without
@@ -6664,6 +6665,11 @@ on macOS, `security`.
   login, uploads the copy owed.
 - **Nothing remote is deleted by the job.** The bucket's own rules keep and
   expire the copies.
+- **Each copy carries its dump's counts** as its metadata (`thoughts`,
+  `audit`), so a restore of it can be checked without this machine's status
+  file.
+- **The restore test, once a month,** where it is set up (step 7 below, and
+  "The restore test").
 
 **Setting it up.** Each step is the operator's. The settings name no secret.
 
@@ -6792,12 +6798,26 @@ on macOS, `security`.
      PATH=/usr/local/bin:/usr/bin:/bin
      30 3 * * * bash /path/to/deploy/backup.sh --env-file /path/to/deploy/.env --runtime podman --if-due run
      ```
+7. **The restore test.** It needs the age private key on this machine, so
+   setting it up is a choice: a copy whose key is here can be read here.
+   - **On macOS,** in the Keychain, with `security` alone, as the upload key's
+     secret:
+     `security add-generic-password -s open-brain-backup-age -a age -w`
+     prompts for it: paste the `AGE-SECRET-KEY-…` line from your password
+     manager. Then add `AGE_IDENTITY_KEYCHAIN=open-brain-backup-age` to the
+     settings.
+   - **Elsewhere,** the key's file, mode 0600, named with
+     `AGE_IDENTITY_FILE=`.
+   - **Then run it once by hand** (`restore-test`). Its last line says
+     `restore test passed:`, and `status` names the copy it restored. From
+     then on the nightly run takes one each month.
 
-**The warning.** A run warns in five cases:
+**The warning.** A run warns in six cases:
 - a step fails;
 - it can't start (no env file, no runtime, a project compose can't read);
 - the newest good dump or the newest off-machine copy is over 48 hours old
   (`--stale-hours`), or was never made;
+- the restore test is set up, and it fails, or none has passed in 35 days;
 - another run holds the lock and the backup is stale;
 - it stops on anything unforeseen, saying its exit status.
 
@@ -6815,8 +6835,38 @@ file and exits 1 when something is stale.
 missing off-machine copy as stale. Use it where the directory is copied off
 the machine some other way.
 
-**Reading a copy back.** Until the restore test lands, this checks a copy by
-hand:
+**The restore test** (`restore-test`, and once a month in the nightly run
+where step 7 is done). It shows that the newest copy off the machine can be
+read, decrypted and restored, and holds what the dump did. It takes the
+brain's lock, so it never runs beside a backup.
+- **The copy.** It downloads the newest copy under
+  `<PREFIX>/<project>/daily/`, by its name, with the stored checksum checked,
+  into a directory of the run's own, and checks its size.
+- **The counts it must hold:** the status file's, where the copy is of the
+  dump it names, else the copy's own metadata. A copy with neither is refused.
+- **The key.** The private key goes from the Keychain into a file of mode
+  0600 in that directory, and is removed as soon as `age` has read it. It is
+  never an argument, an environment variable or printed.
+- **The scratch postgres:** a container named
+  `<project>-restore-test-<UTC time>`, from the image the brain's own postgres
+  runs, on no network, its data on a volume of its own. It is never the live
+  brain. The dump goes in with `pg_restore --no-owner --no-privileges
+  --exit-on-error`, so any error fails the test.
+- **What it checks:** the thoughts and audit events lie within the counts the
+  dump recorded; the vector search (`match_thoughts`) finds a thought as its
+  own nearest; and the keyword search (`search_thoughts_keyword`) finds a word
+  of that thought's.
+- **What it leaves:** nothing. The container and its volume are removed by
+  name, and a test that was killed leaves them for the next one, which
+  removes them.
+- **Disk:** room for the copy and its decrypted dump at once, plus the
+  reserve, on this machine's disk; the restored database takes about the live
+  one's size in the runtime's own storage while the test runs.
+- **Its record:** `status` says when the last test ran, which copy it
+  restored and what it counted. A failed test warns and is tried again a day
+  later. It never marks the backup itself as failed.
+
+**Reading a copy back by hand**, on a machine without the test:
 1. Download the copy with the provider's web console, or its CLI under a key
    of your own. The job's key lives only inside its runs.
 2. Put the key back in a file from your password manager, then run

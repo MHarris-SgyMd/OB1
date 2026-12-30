@@ -36,6 +36,7 @@ const KEY_ID = "0041a2b3c4d5e6f70000000001";
 const RECIPIENT = "age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p";
 const PQ_RECIPIENT = "age1pq1" + "qpzry9x8gf2tvdw0s3jn54khce6mua7l".repeat(60);
 const BUCKET = "ob1-backups-test";
+const IDENTITY = "AGE-SECRET-KEY-PQ-1TESTIDENTITYNEVERPRINTTHIS0123456789";
 
 const root = mkdtempSync(join(tmpdir(), "ob1-test-backup-sh-"));
 const cleanup = (): void => { try { rmSync(root, { recursive: true, force: true }); } catch { /* best effort */ } };
@@ -66,12 +67,61 @@ case "$1" in
       c="$(state downcount)"; c="\${c:-0}"; echo $((c + 1)) > "$S/downcount"
       [ "$c" -ge "$(state downtimes)" ] || { echo "Cannot connect to the container runtime" >&2; exit 125; }
     fi
+    # The restore test's leftovers: the containers carrying its label, by name.
+    if [ "$2" = -a ]; then
+      [ $# -eq 6 ] && [ "$3 $4 $5 $6" = "--filter label=org.openbrain.backup.restore-test=open-brain --format {{.Names}}" ] || bad
+      [ ! -f "$S/leftcontainers" ] || cat "$S/leftcontainers"
+      exit 0
+    fi
     [ $# -eq 8 ] && [ "$2 $3 $4 $5 $6 $7 $8" = "-q --filter label=com.docker.compose.project=open-brain --filter label=com.docker.compose.service=postgres --filter label=com.docker.compose.oneoff=False" ] || bad
     case "$(state pgs)" in none) ;; two) echo cid-pg; echo cid-pg2 ;; *) echo cid-pg ;; esac
     exit 0 ;;
+  inspect)
+    [ $# -eq 4 ] && [ "$2 $3 $4" = "--format {{.Config.Image}} cid-pg" ] || bad
+    i="$(state image)"; echo "\${i:-docker.io/pgvector/pgvector:0.8.6-pg16}"; exit 0 ;;
+  run)
+    # The restore test's scratch postgres: on no network, with its label, trusting the socket.
+    [ $# -eq 13 ] && [ "$2 $3" = "-d --name" ] && [ "$5 $6 $7 $8 $9 \${10} \${11} \${12}" = "--network none --label org.openbrain.backup.restore-test=open-brain -e POSTGRES_HOST_AUTH_METHOD=trust -e POSTGRES_DB=restore" ] || bad
+    case "$4" in open-brain-restore-test-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T[0-9][0-9][0-9][0-9][0-9][0-9]Z) ;; *) bad ;; esac
+    [ "$(state rtrun)" != fails ] || { echo "Error: docker.io/pgvector/pgvector: image not known" >&2; exit 125; }
+    p="$(cat "$S/ageidentitypath" 2>/dev/null)"; if [ -n "$p" ] && [ -e "$p" ]; then echo "$p" >> "$S/identityatrun"; fi
+    echo "$4" >> "$S/rtstarted"; echo "\${13}" > "$S/rtimage"; echo cid-rt; exit 0 ;;
+  rm)
+    [ $# -eq 4 ] && [ "$2 $3" = "-f -v" ] || bad
+    echo "$4" >> "$S/rtremoved"; exit 0 ;;
   exec)
     # pg_dump, pg_restore and psql run under the container's own timeout, at the run's --step-timeout.
     st="$(state steptimeout)"; st="\${st:-3600}"
+    # The restore test's scratch postgres, which a call reaches only once it has been started.
+    rt=""; case "$2" in open-brain-restore-test-*) rt="$2" ;; esac
+    if [ "$2" = -i ]; then case "$3" in open-brain-restore-test-*) rt="$3" ;; esac; fi
+    if [ -n "$rt" ]; then
+      grep -qxF "$rt" "$S/rtstarted" 2>/dev/null || bad
+      if [ "$2" = -i ]; then
+        [ $# -eq 13 ] && [ "$4 $5 $6 $7 $8 $9 \${10} \${11} \${12} \${13}" = "timeout $st pg_restore -U postgres -d restore --no-owner --no-privileges --exit-on-error" ] || bad
+        cat > "$S/restored"
+        [ "$(state rtrestore)" != fails ] || { echo 'pg_restore: error: could not execute query: ERROR:  type "vector" does not exist' >&2; exit 1; }
+        exit 0
+      fi
+      if [ "$3" = sh ]; then
+        [ $# -eq 5 ] && [ "$4" = -c ] && [ "$5" = 'test "$(cat /proc/1/comm)" = postgres && pg_isready -q -U postgres -d restore' ] || bad
+        c="$(state rtreadycount)"; c="\${c:-0}"; echo $((c + 1)) > "$S/rtreadycount"
+        n="$(state rtnotready)"; n="\${n:-0}"
+        [ "$c" -ge "$n" ] || exit 1
+        exit 0
+      fi
+      [ $# -eq 14 ] && [ "$3 $4 $5 $6" = "timeout -s INT $st" ] && [ "$7 $8 $9 \${10} \${11} \${12} \${13}" = "psql -U postgres -d restore -X -tAc" ] || bad
+      case "\${14}" in *";"*) bad ;; esac
+      case "\${14}" in
+        "SELECT count(*) FROM thoughts") v="$(state rtthoughts)"; echo "\${v:-6000}" ;;
+        "SELECT count(*) FROM thought_audit") v="$(state rtaudit)"; echo "\${v:-24000}" ;;
+        "SELECT count(*) FROM thoughts WHERE embedding IS NOT NULL") v="$(state rtembedded)"; echo "\${v:-5}" ;;
+        *"search_thoughts_keyword(w.word)"*) echo "\${14}" > "$S/rtkeywordsql"; v="$(state rtkeyword)"; echo "\${v:-3}" ;;
+        *"match_thoughts("*) echo "\${14}" > "$S/rtnearestsql"; v="$(state rtnearest)"; echo "\${v:-true}" ;;
+        *) bad ;;
+      esac
+      exit 0
+    fi
     if [ "$2 $3" = "cid-pg pg_isready" ]; then
       [ $# -eq 6 ] && [ "$4 $5 $6" = "-q -U postgres" ] || bad
       c="$(state readycount)"; c="\${c:-0}"; echo $((c + 1)) > "$S/readycount"
@@ -156,19 +206,43 @@ case "$1 $2" in
     [ "$3 $4" = "--only-show-errors --no-progress" ] || { echo "aws stub: bad cp $line" >&2; exit 97; }
     shift 4
     if [ "$1" = --checksum-algorithm ]; then echo "$2" >> "$S/checksums"; shift 2; else echo none >> "$S/checksums"; fi
+    meta=""; if [ "$1" = --metadata ]; then meta="$2"; shift 2; fi
     [ $# -eq 2 ] || { echo "aws stub: bad cp $line" >&2; exit 97; }
     [ "$(state cp)" != fails ] || { echo "upload failed: Could not connect to the endpoint URL" >&2; exit 1; }
     [ "$(state cp)" != hangs ] || exec /bin/sleep 30
-    dst="\${2#s3://}"; mkdir -p "$S/store/$(dirname "$dst")"; cp "$1" "$S/store/$dst" ;;
+    dst="\${2#s3://}"; mkdir -p "$S/store/$(dirname "$dst")"; cp "$1" "$S/store/$dst"
+    # The object's metadata, kept apart from the store's objects.
+    rm -f "$S/meta/$dst"; if [ -n "$meta" ]; then mkdir -p "$S/meta/$(dirname "$dst")"; printf '%s' "$meta" > "$S/meta/$dst"; fi ;;
   "s3api head-object")
+    if [ "$8" = "[Metadata.thoughts,Metadata.audit]" ]; then
+      [ $# -eq 10 ] && [ "$3 $5 $7 $9 \${10}" = "--bucket --key --query --output text" ] || { echo "aws stub: bad head $line" >&2; exit 97; }
+      [ -f "$S/store/$4/$6" ] || { echo "Not Found" >&2; exit 254; }
+      m="$(cat "$S/meta/$4/$6" 2>/dev/null)"
+      t="$(printf '%s' "$m" | tr ',' '\n' | sed -n 's/^thoughts=//p')"; a="$(printf '%s' "$m" | tr ',' '\n' | sed -n 's/^audit=//p')"
+      printf '%s\t%s\n' "\${t:-None}" "\${a:-None}"; exit 0
+    fi
     [ "$3 $5 $7 $8 $9 \${10}" = "--bucket --key --query ContentLength --output text" ] || { echo "aws stub: bad head $line" >&2; exit 97; }
     f="$S/store/$4/$6"; [ -f "$f" ] || { echo "Not Found" >&2; exit 254; }
     if [ "$(state head)" = short ]; then echo 7; else echo "  $(wc -c < "$f" | tr -d ' ')  "; fi ;;
   "s3api list-objects-v2")
+    # The restore test's listing: every key under the prefix, with its size, a tab between.
+    if [ "$7 $8" = "--query Contents[].[Key,Size]" ]; then
+      [ $# -eq 10 ] && [ "$3 $5 $9 \${10}" = "--bucket --prefix --output text" ] || { echo "aws stub: bad list $line" >&2; exit 97; }
+      [ "$(state rtlist)" != fails ] || { echo "AccessDenied" >&2; exit 1; }
+      k="$(cd "$S/store/$4" 2>/dev/null && find . -type f | sed 's|^\./||' | grep "^$6" | sort)"
+      if [ -z "$k" ]; then echo None; else printf '%s\n' "$k" | while IFS= read -r x; do printf '%s\t%s\n' "$x" "$(wc -c < "$S/store/$4/$x" | tr -d ' ')"; done; fi
+      exit 0
+    fi
     [ "$3 $5 $7 $8 $9 \${10} \${11} \${12}" = "--bucket --prefix --max-items 1 --query Contents[].Key --output text" ] || { echo "aws stub: bad list $line" >&2; exit 97; }
     [ "$(state list)" != fails ] || { echo "AccessDenied" >&2; exit 1; }
     k="$(cd "$S/store/$4" 2>/dev/null && find . -type f | sed 's|^\\./||' | grep "^$6" | head -n 1)"
     echo "\${k:-None}" ;;
+  "s3api get-object")
+    [ $# -eq 9 ] && [ "$3 $5 $7 $8" = "--bucket --key --checksum-mode ENABLED" ] || { echo "aws stub: bad get $line" >&2; exit 97; }
+    [ "$(state getfails)" != 1 ] || { echo "An error occurred (InvalidRequest): checksum mismatch" >&2; exit 254; }
+    f="$S/store/$4/$6"; [ -f "$f" ] || { echo "NoSuchKey" >&2; exit 254; }
+    if [ "$(state getshort)" = 1 ]; then head -c 30 "$f" > "$9"; else cp "$f" "$9"; fi
+    printf '{"ContentLength": %s}\n' "$(wc -c < "$9" | tr -d ' ')" ;;
   *) echo "aws stub: unexpected $line" >&2; exit 97 ;;
 esac
 `;
@@ -177,8 +251,16 @@ const AGE_STUB = `#!/bin/bash
 S="$STUB_DIR"
 line="age"; for a in "$@"; do line="$line $a"; done
 printf '%s\\n' "$line" >> "$S/calls"
+if [ "$1" = --decrypt ]; then
+  [ "$2 $4" = "-i -o" ] && [ $# -eq 6 ] || { echo "age stub: bad call" >&2; exit 97; }
+  echo "$3" > "$S/ageidentitypath"
+  # As age 1.4 does: the error, then a line asking for reports of unhelpful errors.
+  grep -q '^AGE-SECRET-KEY-' "$3" || { echo "age: error: no identity matched any of the recipients" >&2; echo "age: report unexpected or unhelpful errors at https://filippo.io/age/report" >&2; exit 1; }
+  [ ! -f "$S/agedecryptfails" ] || { echo "age: error: no identity matched any of the recipients" >&2; echo "age: report unexpected or unhelpful errors at https://filippo.io/age/report" >&2; exit 1; }
+  tail -n +3 "$6" > "$5"; exit 0
+fi
 [ "$1 $2 $4" = "--encrypt -r -o" ] && [ $# -eq 6 ] || { echo "age stub: bad call" >&2; exit 97; }
-[ ! -f "$S/agefails" ] || { echo "age: error: bad recipient" >&2; exit 1; }
+[ ! -f "$S/agefails" ] || { echo "age: error: bad recipient" >&2; echo "age: report unexpected or unhelpful errors at https://filippo.io/age/report" >&2; exit 1; }
 [ ! -f "$S/agegarbage" ] || { echo "garbage" > "$5"; exit 0; }
 [ ! -f "$S/agehangs" ] || { echo "$$" > "$S/agepid"; exec /bin/sleep 30; }
 { printf 'age-encryption.org/v1\\n-> X25519 %s\\n' "$3"; cat "$6"; } > "$5"
@@ -191,6 +273,10 @@ printf '%s\\n' "$line" >> "$S/calls"
 [ "$1 $2 $4 $6" = "find-generic-password -s -a -w" ] && [ $# -eq 6 ] || { echo "security stub: bad call" >&2; exit 97; }
 [ ! -f "$S/nokeychain" ] || { echo "security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain." >&2; exit 44; }
 [ ! -f "$S/securityhangs" ] || exec /bin/sleep 30
+if [ "$5" = age ]; then
+  [ ! -f "$S/noagekey" ] || { echo "security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain." >&2; exit 44; }
+  cat "$S/identity"; exit 0
+fi
 cat "$S/secret"
 `;
 
@@ -288,6 +374,7 @@ function sandbox(o: Opts): Box {
   put("rm", RM_STUB);
   if (!o.noLaunchctl) put("launchctl", LAUNCHCTL_STUB);
   writeFileSync(join(stub, "secret"), SECRET + "\n");
+  writeFileSync(join(stub, "identity"), IDENTITY + "\n");
   for (const [k, v] of Object.entries(o.state ?? {})) writeFileSync(join(stub, k), v);
   const envFile = join(sb, "stack.env");
   writeFileSync(envFile, o.envFile ?? "POSTGRES_PASSWORD=never-print-this-password\n");
@@ -376,6 +463,7 @@ for (const [args, why] of [
   [["--wait-runtime", "12345678", "run"], "--wait-runtime of eight digits"],
   [["--at", "24:00", "plist"], "--at 24:00"],
   [["--if-due", "status"], "--if-due without run"],
+  [["--local-only", "restore-test"], "--local-only with restore-test"],
   [["--env-file"], "--env-file without a value"],
 ] as [string[], string][]) {
   const r = run({ args });
@@ -542,7 +630,7 @@ for (const [o, why, words] of [
   [{ state: { cp: "fails" } }, "the upload fails", "the upload to"],
   [{ state: { head: "short" } }, "the stored size differs", "bytes where"],
   [{ state: { list: "fails" } }, "the monthly listing fails", "could not be listed"],
-  [{ state: { agefails: "1" } }, "age fails", "age could not encrypt"],
+  [{ state: { agefails: "1" } }, "age fails, its error said and not its report line", "age could not encrypt the dump (age: error: bad recipient)"],
   [{ state: { agegarbage: "1" } }, "age writes no age file", "age wrote no age file"],
   [{ state: { nokeychain: "1" } }, "no Keychain item", "the Keychain holds no item"],
   [{ state: { secret: "has a space\n" } }, "a secret with white space", "holds white space"],
@@ -1230,6 +1318,223 @@ const lcCalls = (b: Box): string[] => lines(join(b.stub, "calls")).filter((c) =>
   ok(r.code === 2 && r.err.includes("launchctl is not on PATH") && r.err.includes("cron"), `install without launchctl: exit 2, cron named (${r.code}: ${r.err.trim()})`);
   const none = Bun.spawnSync(["/bin/sh", "-c", "command -v launchctl || echo none"], { env: sandbox({ args: [], noLaunchctl: true }).env }).stdout.toString().trim();
   ok(none === "none", `no launchctl: none on the row's PATH, so no real agent is loaded (found ${none})`);
+}
+
+// ── the restore test: the newest off-machine copy into a scratch postgres, counted and searched ───────────────────
+const rtConfig = (extra = "AGE_IDENTITY_KEYCHAIN=open-brain-backup-age\n"): string => goodConfig(extra);
+/** The age private key in nothing the script printed, no stub's argv, nothing in aws's environment, and no file left. */
+function noIdentity(r: Result, label: string): void {
+  ok(!r.out.includes(IDENTITY) && !r.err.includes(IDENTITY), `${label}: the private key was printed`);
+  ok(!r.calls.some((c) => c.includes(IDENTITY)), `${label}: the private key was an argument`);
+  ok(awsEnvs(r).every((e) => !e.includes(IDENTITY)), `${label}: the private key was in aws's environment`);
+  const left = walk(join(r.sb, "my backups")).filter((f) => read(f).includes(IDENTITY));
+  ok(left.length === 0, `${label}: the private key is in a file left behind: ${left.join(", ")}`);
+}
+const started = (r: Result): string[] => lines(join(r.stub, "rtstarted"));
+const removed = (r: Result): string[] => lines(join(r.stub, "rtremoved"));
+/** A box whose run (no restore test set up) left a good dump and its copy; then the settings name the age key. */
+function seeded(state: Record<string, string> = {}, config = rtConfig()): Box {
+  const b = sandbox({ args: [] });
+  const r = again(b, ["run"]);
+  if (r.code !== 0) throw new Error(`seeded: the run failed: ${r.err}`);
+  writeFileSync(b.conf, config);
+  for (const [k, v] of Object.entries(state)) writeFileSync(join(b.stub, k), v);
+  return b;
+}
+const dailyOf = (b: Box): string => `open-brain/open-brain/daily/${status(b.dir).dump}.age`;
+{
+  // A run with the restore test set up and none passed: the backup, then the test.
+  const r = run({ args: ["run"], config: rtConfig() });
+  ok(r.code === 0, `restore test in a run: exit 0 (${r.code}: ${r.err.trim()})`);
+  ok(r.unexpected === "", `restore test in a run: unexpected runtime calls: ${r.unexpected}`);
+  const st = status(r.dir);
+  ok(st.last_run === "ok" && st.restore_test === "ok", `restore test in a run: the run and the test recorded ok (${st.last_run}, ${st.restore_test})`);
+  ok(st.restore_test_counts === "thoughts 6000 (recorded 6000:6002), audit events 24000 (24000:24003)", `restore test in a run: the counts recorded (${st.restore_test_counts})`);
+  ok(st.restore_test_copy === `s3://${BUCKET}/open-brain/open-brain/daily/${st.dump}.age`, `restore test in a run: the copy tested is the new dump's (${st.restore_test_copy})`);
+  ok(Math.abs(Number(st.restore_test_at) - now()) < 60 && st.restore_test_ok_at === st.restore_test_at, "restore test in a run: tried and passed now");
+  ok(read(join(r.stub, "meta", BUCKET, "open-brain/open-brain/daily", `${st.dump}.age`)) === "thoughts=6000:6002,audit=24000:24003", "restore test in a run: the upload carries the dump's counts as its metadata");
+  ok(r.calls.includes("security find-generic-password -s open-brain-backup-age -a age -w"), "restore test in a run: the private key is read from the Keychain item named, account age");
+  ok(r.calls.includes("docker inspect --format {{.Config.Image}} cid-pg") && read(join(r.stub, "rtimage")).trim() === "docker.io/pgvector/pgvector:0.8.6-pg16", "restore test in a run: the scratch postgres runs the project's own image");
+  ok(started(r).length === 1 && removed(r).includes(started(r)[0]), `restore test in a run: the scratch postgres started and removed with its volume (${started(r)} / ${removed(r)})`);
+  ok(read(join(r.stub, "restored")) === read(join(r.dir, st.dump)), "restore test in a run: what pg_restore was handed is the dump itself, decrypted from the copy");
+  const idPath = read(join(r.stub, "ageidentitypath")).trim();
+  ok(/\/my backups\/nightly\/\.open-brain\.work\.[A-Za-z0-9]{6}\/identity$/.test(idPath) && !existsSync(idPath), `restore test in a run: the key was a file of the run's own, gone after (${idPath})`);
+  ok(!existsSync(join(r.stub, "identityatrun")), "restore test in a run: the key's file was gone before the scratch postgres started, as soon as age had read it");
+  const i = (s: string): number => r.calls.findIndex((c) => c.includes(s));
+  ok(i("Contents[].[Key,Size]") > i("s3 cp") && i("get-object") > i("Contents[].[Key,Size]") && i("age --decrypt") > i("get-object") && i("docker run -d") > i("age --decrypt") && i("pg_restore -U postgres -d restore") > i("docker run -d") && i("-d restore -X -tAc SELECT count(*) FROM thoughts") > i("pg_restore -U postgres -d restore") && r.calls.lastIndexOf(`docker rm -f -v ${started(r)[0]}`) > i("search_thoughts_keyword"), `restore test in a run: its steps in order (${r.calls.join(" | ")})`);
+  ok(read(join(r.stub, "rtnearestsql")).includes("match_thoughts((SELECT embedding FROM thoughts WHERE id = (SELECT id FROM y)), 0.0, 1)") && read(join(r.stub, "rtkeywordsql")).includes("search_thoughts_keyword(w.word)"), "restore test in a run: the vector search for the thought's own embedding, and the keyword search for its word");
+  ok(r.err.includes("restore test passed") || r.out.includes("restore test passed"), "restore test in a run: said it passed");
+  ok(r.notified.length === 0 && leftovers(r.dir).length === 0, `restore test in a run: no warning, nothing left (${r.notified} / ${leftovers(r.dir)})`);
+  noSecret(r, "restore test in a run");
+  noIdentity(r, "restore test in a run");
+}
+{
+  // Passed today: the next --if-due run takes no test; restore-test on demand takes one all the same; status says it.
+  const b = sandbox({ args: [], config: rtConfig() });
+  again(b, ["run"]);
+  const n0 = lines(join(b.stub, "calls")).length;
+  const r = again(b, ["--if-due", "run"]);
+  ok(r.code === 0 && !r.calls.slice(n0).some((c) => c.includes("get-object") || c.includes("docker run")), `restore test passed today: an --if-due run takes none (${r.code})`);
+  const t = again(b, ["restore-test"]);
+  ok(t.code === 0 && started(t).length === 2 && removed(t).includes(started(t)[1]), `restore test on demand: taken all the same, exit 0 (${t.code}: ${t.err.trim()})`);
+  const s = again(b, ["status"]);
+  ok(s.code === 0 && s.out.includes("last restore test: ok (0 hours old), of s3://") && s.out.includes("it held thoughts 6000 (recorded 6000:6002), audit events 24000 (24000:24003)"), `status after a restore test: says it (${s.code}: ${s.out.trim()})`);
+}
+{
+  // Set up and never passed: status counts it stale; not set up: status says so and counts nothing.
+  const b = seeded();
+  const s = again(b, ["status"]);
+  ok(s.code === 1 && s.out.includes("last restore test: none yet") && s.err.includes("no restore test of open-brain has passed"), `status, set up and never tested: stale (${s.code}: ${s.out.trim()} / ${s.err.trim()})`);
+  writeFileSync(b.conf, goodConfig());
+  const u = again(b, ["status"]);
+  ok(u.code === 0 && u.out.includes("restore test: not set up"), `status, not set up: said, nothing stale (${u.code}: ${u.out.trim()})`);
+}
+for (const [state, words, why] of [
+  [{ rtthoughts: "5999" }, "the restore holds 5999 thoughts, where the dump recorded 6000, then 6002", "fewer thoughts than the dump had"],
+  [{ rtthoughts: "6003" }, "the restore holds 6003 thoughts, where the dump recorded 6000, then 6002", "more thoughts than the dump could"],
+  [{ rtaudit: "24004" }, "the restore holds 24004 audit events, where the dump recorded 24000, then 24003", "more audit events than the dump could"],
+  [{ rtthoughts: "lots" }, "the thoughts' count in the restore is no number (lots)", "a count that is no number"],
+  [{ rtnearest: "false" }, "the vector search (match_thoughts) did not find a thought as its own nearest (it answered false)", "the vector search finding another"],
+  [{ rtnearest: "none" }, "did not find a thought as its own nearest (it answered none)", "the vector search finding nothing"],
+  [{ rtkeyword: "0" }, "the keyword search (search_thoughts_keyword) found nothing", "the keyword search finding nothing"],
+  [{ rtrestore: "fails" }, 'pg_restore could not restore open-brain-nightly-', "pg_restore failing"],
+  [{ rtrun: "fails" }, "a scratch postgres could not be started from docker.io/pgvector/pgvector:0.8.6-pg16", "the scratch postgres not starting"],
+  [{ agedecryptfails: "1" }, "with the settings' private key (age: error: no identity matched any of the recipients)", "age not decrypting, its error said"],
+  [{ identity: "not a key at all\n" }, "the age private key from the settings holds no line AGE-SECRET-KEY-", "a Keychain item that is no age key"],
+  [{ noagekey: "1" }, "the Keychain holds no item with service open-brain-backup-age and account age", "no key in the Keychain"],
+  [{ getshort: "1" }, "downloaded as 30 bytes where the listing says", "a download cut short"],
+  [{ getfails: "1" }, "could not be downloaded (An error occurred (InvalidRequest): checksum mismatch)", "a download whose checksum fails"],
+  [{ rtlist: "fails" }, "the copies under s3://ob1-backups-test/open-brain/open-brain/daily/ could not be listed (AccessDenied)", "the listing refused"],
+  [{ image: "bad image;rm" }, "open-brain's postgres names no image the test can run", "an image name the test won't pass on"],
+] as [Record<string, string>, string, string][]) {
+  const b = seeded(state);
+  const before = status(b.dir);
+  const r = again(b, ["restore-test"]);
+  const st = status(b.dir);
+  ok(r.code === 1 && r.err.includes("backup: WARNING the restore test failed: ") && r.err.includes(words), `restore test, ${why}: exit 1, warned (${r.code}: ${r.err.trim()})`);
+  ok(r.notified.length === 1 && r.notified[0].startsWith("the restore test failed: "), `restore test, ${why}: one notification (${r.notified.join(" | ")})`);
+  ok((st.restore_test ?? "").startsWith("failed: ") && st.restore_test_ok_at === undefined, `restore test, ${why}: recorded as failed (${st.restore_test})`);
+  ok(st.last_run === before.last_run && st.last_run_at === before.last_run_at && st.dump === before.dump, "restore test, " + why + ": the backup's own record stands");
+  ok(started(r).every((c) => removed(r).includes(c)), `restore test, ${why}: every scratch postgres removed (${started(r)} / ${removed(r)})`);
+  ok(leftovers(b.dir).length === 0, `restore test, ${why}: nothing left (${leftovers(b.dir)})`);
+  noIdentity(r, `restore test, ${why}`);
+}
+{
+  // A failed test in a run: the backup recorded good first; tried again a day later, not at every login.
+  const b = sandbox({ args: [], config: rtConfig(), state: { rtthoughts: "5999" } });
+  const r = again(b, ["run"]);
+  ok(r.code === 1 && status(b.dir).last_run === "ok" && (status(b.dir).restore_test ?? "").startsWith("failed: "), `a run whose test fails: exit 1, the backup recorded good (${r.code}: ${status(b.dir).last_run})`);
+  const n0 = started(r).length;
+  const l = again(b, ["--if-due", "run"]);
+  ok(started(l).length === n0, `a failed test: not tried again at the next login (${started(l).length})`);
+  const day = String(now() - 21 * 3600);
+  writeFileSync(join(b.dir, "open-brain.status"), read(join(b.dir, "open-brain.status")).replace(/^restore_test_at=.*$/m, `restore_test_at=${day}`));
+  rmSync(join(b.stub, "rtthoughts"));
+  const d = again(b, ["--if-due", "run"]);
+  ok(d.code === 0 && started(d).length === n0 + 1 && status(b.dir).restore_test === "ok", `a failed test: tried again 21 hours on, and passing (${d.code}: ${d.err.trim()})`);
+}
+{
+  // A test passed 31 days ago is due again; one passed 36 days ago is stale.
+  const b = sandbox({ args: [], config: rtConfig() });
+  again(b, ["run"]);
+  const past = (days: number): void => {
+    const t = String(now() - days * 86400);
+    writeFileSync(join(b.dir, "open-brain.status"), read(join(b.dir, "open-brain.status")).replace(/^restore_test_at=.*$/m, `restore_test_at=${t}`).replace(/^restore_test_ok_at=.*$/m, `restore_test_ok_at=${t}`));
+  };
+  past(36);
+  const s = again(b, ["status"]);
+  ok(s.code === 1 && s.err.includes("the last restore test of open-brain to pass is 36 days old"), `a test passed 36 days ago: stale (${s.code}: ${s.err.trim()})`);
+  past(29);
+  const n0 = started(again(b, ["--if-due", "run"])).length;
+  ok(n0 === 1, `a test passed 29 days ago: not due (${n0})`);
+  past(31);
+  const r = again(b, ["--if-due", "run"]);
+  ok(r.code === 0 && started(r).length === 2, `a test passed 31 days ago: due, and taken (${started(r).length})`);
+}
+{
+  // The copy tested is the newest by its name; a key of another form, or deeper under the listing's prefix, is passed
+  // over.
+  const b = seeded();
+  const daily = join(b.stub, "store", BUCKET, "open-brain/open-brain/daily");
+  const real = join(daily, `${status(b.dir).dump}.age`);
+  const meta = join(b.stub, "meta", BUCKET, "open-brain/open-brain/daily");
+  for (const k of ["open-brain-nightly-20200101T000000Z.dump.age", "open-brain-nightly-29991231T235959Z.dump.age", "open-brain-nightly-latest.dump.age", "open-brain-nightly-sub/open-brain-nightly-39991231T235959Z.dump.age", "open-brain-nightly-39991231T235959Z.dump.age.bak"]) {
+    mkdirSync(dirname(join(daily, k)), { recursive: true });
+    writeFileSync(join(daily, k), read(real));
+    mkdirSync(dirname(join(meta, k)), { recursive: true });
+    writeFileSync(join(meta, k), "thoughts=6000:6002,audit=24000:24003");
+  }
+  const r = again(b, ["restore-test"]);
+  ok(r.code === 0 && status(b.dir).restore_test_copy === `s3://${BUCKET}/open-brain/open-brain/daily/open-brain-nightly-29991231T235959Z.dump.age`, `the newest copy by name is tested (${r.code}: ${status(b.dir).restore_test_copy})`);
+  ok(r.calls.some((c) => c.includes("head-object") && c.includes("[Metadata.thoughts,Metadata.audit]")), "a copy of another dump than the status file's: its counts are read from its metadata");
+}
+{
+  // A copy with no counts recorded, in the status file or on it, is refused.
+  const b = seeded();
+  const daily = join(b.stub, "store", BUCKET, "open-brain/open-brain/daily");
+  writeFileSync(join(daily, "open-brain-nightly-29991231T235959Z.dump.age"), read(join(daily, `${status(b.dir).dump}.age`)));
+  const r = again(b, ["restore-test"]);
+  ok(r.code === 1 && r.err.includes("no counts are recorded for open-brain-nightly-29991231T235959Z.dump.age"), `a copy with no counts: refused (${r.code}: ${r.err.trim()})`);
+  ok(!r.calls.some((c) => c.includes("get-object")) && started(r).length === 0, "a copy with no counts: nothing downloaded or started");
+}
+{
+  // No copy at all.
+  const b = seeded();
+  rmSync(join(b.stub, "store", BUCKET, "open-brain/open-brain/daily"), { recursive: true });
+  const r = again(b, ["restore-test"]);
+  ok(r.code === 1 && r.err.includes("no off-machine copy of open-brain is under s3://ob1-backups-test/open-brain/open-brain/daily/"), `no copy: refused (${r.code}: ${r.err.trim()})`);
+}
+{
+  // Too little room for the copy and its decrypted dump: refused before the download.
+  const b = seeded({ freekb: "1000" });
+  const r = again(b, ["restore-test"]);
+  ok(r.code === 1 && r.err.includes("and the test needs") && !r.calls.some((c) => c.includes("get-object")), `too little room for the test: refused, nothing downloaded (${r.code}: ${r.err.trim()})`);
+}
+{
+  // Containers a killed test left: those of its label and its exact names alone are removed.
+  const b = seeded({ leftcontainers: "open-brain-restore-test-20261201T000000Z\nsomeone-elses\nopen-brain-restore-test-x\nopen-brain-restore-test-20261201T000000Z-2\n" });
+  const r = again(b, ["restore-test"]);
+  ok(r.code === 0 && removed(r).includes("open-brain-restore-test-20261201T000000Z"), `left by a killed test: removed (${removed(r)})`);
+  ok(!removed(r).some((c) => ["someone-elses", "open-brain-restore-test-x", "open-brain-restore-test-20261201T000000Z-2"].includes(c)), `left by a killed test: nothing of another name removed (${removed(r)})`);
+}
+{
+  // Waiting for the scratch postgres: until postgres itself is PID 1 and takes connections; two minutes at most.
+  const b = seeded({ rtnotready: "3" });
+  const r = again(b, ["restore-test"]);
+  ok(r.code === 0 && read(join(b.stub, "rtreadycount")).trim() === "4", `a scratch postgres ready on the fourth ask: waited for (${r.code}, ${read(join(b.stub, "rtreadycount")).trim()})`);
+  const s = seeded({ rtnotready: "500" });
+  writeFileSync(join(s.bin, "sleep"), "#!/bin/sh\nexit 0\n");
+  chmodSync(join(s.bin, "sleep"), 0o755);
+  const t = again(s, ["restore-test"]);
+  ok(t.code === 1 && t.err.includes("the scratch postgres was not ready after two minutes") && read(join(s.stub, "rtreadycount")).trim() === "120", `a scratch postgres never ready: refused after 120 asks (${t.code}, ${read(join(s.stub, "rtreadycount")).trim()})`);
+  ok(started(t).every((c) => removed(t).includes(c)), "a scratch postgres never ready: removed");
+}
+{
+  // A brain with no embedded thought: counted, nothing to search; a thought with no word of five letters: no keyword.
+  const b = seeded({ rtembedded: "0" });
+  const r = again(b, ["restore-test"]);
+  ok(r.code === 0 && !existsSync(join(b.stub, "rtnearestsql")) && (r.err + r.out).includes("no search to run"), `no embedded thought: passes, no search (${r.code})`);
+  const w = seeded({ rtkeyword: "noword" });
+  const q = again(w, ["restore-test"]);
+  ok(q.code === 0 && (q.err + q.out).includes("holds no word of five letters"), `no word of five letters: passes, said (${q.code})`);
+}
+{
+  // The key from a file: mode 0600 taken, the Keychain not asked; mode 0644 refused; both named, or neither, refused.
+  const b = seeded();
+  const kf = join(b.sb, "age-key.txt");
+  writeFileSync(kf, `# created: test\n${IDENTITY}\n`, { mode: 0o600 });
+  writeFileSync(b.conf, rtConfig(`AGE_IDENTITY_FILE=${kf}\n`));
+  const r = again(b, ["restore-test"]);
+  ok(r.code === 0 && !r.calls.some((c) => c.includes("-a age")) && read(join(b.stub, "ageidentitypath")).trim() === kf && existsSync(kf), `the key from a 0600 file: taken in place, the Keychain not asked (${r.code}: ${r.err.trim()})`);
+  chmodSync(kf, 0o644);
+  const o = again(b, ["restore-test"]);
+  ok(o.code === 1 && o.err.includes(`${kf} can be read by others`), `the key from a 0644 file: refused (${o.code})`);
+  writeFileSync(b.conf, rtConfig(`AGE_IDENTITY_KEYCHAIN=open-brain-backup-age\nAGE_IDENTITY_FILE=${kf}\n`));
+  const both = again(b, ["restore-test"]);
+  ok(both.code === 1 && both.err.includes("name both AGE_IDENTITY_KEYCHAIN and AGE_IDENTITY_FILE"), `both keys named: refused (${both.code})`);
+  writeFileSync(b.conf, goodConfig());
+  const none = again(b, ["restore-test"]);
+  ok(none.code === 1 && none.err.includes("the settings name neither AGE_IDENTITY_KEYCHAIN nor AGE_IDENTITY_FILE"), `no key named, on demand: refused (${none.code})`);
 }
 
 // ── plist ────────────────────────────────────────────────────────────────────────────────────────────────────────
