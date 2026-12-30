@@ -1147,6 +1147,15 @@ function walk(dir: string, out: string[] = [], match = /\.(sql|md)$/, odd: (rel:
   return out;
 }
 
+/**
+ * Whether a listing's entry is a regular file, through a link as before: false for a pipe, a socket or a device, and
+ * for a link to nothing or a loop of links, which statSync would throw out of the checker. The listings of one
+ * directory that ask this before a read pass the odd entry over; the shared walk names it (SMD-5674).
+ */
+function statFile(p: string): boolean {
+  try { return statSync(p).isFile(); } catch { return false; }
+}
+
 /** The walk's rule holds: the classes by kind, and a walk of a real directory past a link to nothing and a link git does not track (SMD-5674). */
 function probeWalkRule() {
   const kind = (k: keyof EntryStat): EntryStat => {
@@ -3464,7 +3473,7 @@ function checkPublishedPorts() {
   }
 
   const dir = join(ROOT, "deploy");
-  const files = readdirSync(dir).filter((f) => COMPOSE_FILE.test(f) && statSync(join(dir, f)).isFile()).sort();
+  const files = readdirSync(dir).filter((f) => COMPOSE_FILE.test(f) && statFile(join(dir, f))).sort();
   for (const name of Object.keys(PUBLISHES)) {
     if (!files.includes(name)) fail(`deploy/${name}`, `missing — PUBLISHES in ${SELF} says ${PUBLISHES[name].map((s) => `\`${s}\``).join(" and ")} publish from it (SMD-1844)`);
   }
@@ -4404,7 +4413,7 @@ function checkServerEnvForwarded() {
 
   const dir = join(ROOT, "deploy");
   const files: ComposeFile[] = [], texts = new Map<string, string>();
-  for (const name of readdirSync(dir).filter((f) => COMPOSE_FILE.test(f) && statSync(join(dir, f)).isFile()).sort()) {
+  for (const name of readdirSync(dir).filter((f) => COMPOSE_FILE.test(f) && statFile(join(dir, f))).sort()) {
     const text = readFileSync(join(dir, name), "utf8");
     let doc: YamlValue;
     try { doc = Bun.YAML.parse(text) as YamlValue; } catch { if (name === "compose.yaml") return; continue; } // check 13 reports the parse failure; nothing to hold without the base
@@ -8651,7 +8660,7 @@ function starReadFiles(): string[] | null {
 function checkStarReads() {
   const pluginMigrations = existsSync(join(ROOT, "plugins")) ? readdirSync(join(ROOT, "plugins")).flatMap((p) => {
     const dir = join(ROOT, "plugins", p, "migrations");
-    return existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith(".sql")).sort().map((f): [string, string] => [`${p}/${f}`, readFileSync(join(dir, f), "utf8")]) : [];
+    return existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith(".sql") && statFile(join(dir, f))).sort().map((f): [string, string] => [`${p}/${f}`, readFileSync(join(dir, f), "utf8")]) : [];
   }) : [];
   const names = schemaNamesIn([...MIGRATION_TEXTS, ...pluginMigrations]);
   const q = (s: string) => "sql`" + s + "`";
@@ -10173,7 +10182,7 @@ const ROUTE_TABLE_PROBES: [string, string, string, string][] = [
 ];
 function checkRouteTables() {
   // Every compose file under deploy/, an overlay added later included.
-  const texts = new Map(readdirSync(join(ROOT, "deploy")).filter((f) => sweptCompose(f) && statSync(join(ROOT, "deploy", f)).isFile()).sort().map((f) => [f, readFileSync(join(ROOT, "deploy", f), "utf8")]));
+  const texts = new Map(readdirSync(join(ROOT, "deploy")).filter((f) => sweptCompose(f) && statFile(join(ROOT, "deploy", f))).sort().map((f) => [f, readFileSync(join(ROOT, "deploy", f), "utf8")]));
   for (const [file] of ROUTE_FILES) if (!texts.has(file)) { fail(`deploy/${file}`, "missing — check 28 holds the route table it carries (SMD-2658)"); return; }
   let clean = true;
   for (const [file, text] of texts) {
@@ -11167,8 +11176,9 @@ async function checkPlugins() {
   for (const problem of workflowListProblems(readFileSync(join(ROOT, "plugins", "README.md"), "utf8"), WORKFLOW_LISTS)) fail("plugins/README.md", `"A plugin's workflows" ${problem} (check 31, SMD-5502)`);
   const base = join(ROOT, "plugins");
   if (!existsSync(base)) return;
-  // A link to nothing has no stat: passed over here, named by the shared walk (SMD-5674).
-  const dirs = readdirSync(base).filter((d) => statSync(join(base, d), { throwIfNoEntry: false })?.isDirectory() && !d.startsWith(".") && d !== "node_modules");
+  // A link to nothing or a loop of links has no stat: passed over here, named by the shared walk (SMD-5674).
+  const isDir = (p: string) => { try { return statSync(p).isDirectory(); } catch { return false; } };
+  const dirs = readdirSync(base).filter((d) => isDir(join(base, d)) && !d.startsWith(".") && d !== "node_modules");
   /** Each plugin's GUI page paths, read from its manifest (`gui: { pages: [{ path: "…", … }] }`). */
   const declared: Record<string, string[]> = {};
   // The registry: exactly the directories, each by its index.ts, each in PLUGINS; held to the plugin rules itself.
@@ -15222,7 +15232,7 @@ const EDGE_PROBES: [string, "compose.yaml" | "edge.ts" | "files", string, string
 async function checkEdge() {
   const dir = join(ROOT, "deploy", "edge");
   if (!existsSync(join(dir, "compose.yaml")) || !existsSync(join(dir, "edge.ts")) || !existsSync(join(dir, "brains.example.yaml"))) { fail("deploy/edge", "compose.yaml, edge.ts or brains.example.yaml is missing — check 36 holds the edge proxy (SMD-2876)"); return; }
-  const files = readdirSync(dir).filter((f) => statSync(join(dir, f)).isFile());
+  const files = readdirSync(dir).filter((f) => statFile(join(dir, f)));
   const compose = readFileSync(join(dir, "compose.yaml"), "utf8");
   const edgeTs = readFileSync(join(dir, "edge.ts"), "utf8");
   const example = readFileSync(join(dir, "brains.example.yaml"), "utf8");

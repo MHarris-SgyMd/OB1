@@ -44,8 +44,10 @@ export function contributionDirs(root: string): ContribDir[] {
     for (const name of readdirSync(base).sort()) {
       if (NOT_CONTRIBUTIONS.includes(name)) continue;
       const dir = join(base, name);
-      // A link to nothing has no stat: passed over, where check-consistency.ts's walk names it (SMD-5674).
-      if (statSync(dir, { throwIfNoEntry: false })?.isDirectory()) out.push({ cat, name, dir, rel: `${cat}/${name}` });
+      // A link to nothing or a loop of links has no stat: passed over, where check-consistency.ts's walk names it (SMD-5674).
+      let isDir = false;
+      try { isDir = statSync(dir).isDirectory(); } catch { isDir = false; }
+      if (isDir) out.push({ cat, name, dir, rel: `${cat}/${name}` });
     }
   }
   return out;
