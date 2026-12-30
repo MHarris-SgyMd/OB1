@@ -3143,8 +3143,8 @@ console.log("\n[readwise] its webhook: each highlight captured once, through the
       secret: READWISE_SECRET, captureSeconds: 30, defer: () => undefined,
     };
     const answer = await manifest.hooks!.highlight.handler(stubCtx as never, { headers: {}, query: {}, body: new Uint8Array(), text: JSON.stringify(event({ id: 9101 })) });
-    assert(answer.status === 503 && answer.body?.code === "EMBEDDING_PROVIDER_REFUSED" && answer.body?.refused === "EMBEDDING_PROVIDER_ERROR" && answer.body?.retryable === true,
-      `the embedding provider answering ${status}: 503 EMBEDDING_PROVIDER_REFUSED (${JSON.stringify(answer)})`);
+    assert(answer.status === 503 && answer.body?.code === "EMBEDDING_PROVIDER_REFUSED" && answer.body?.refused === "EMBEDDING_PROVIDER_ERROR" && answer.body?.retryable === true && answer.verified === true,
+      `the embedding provider answering ${status}: 503 EMBEDDING_PROVIDER_REFUSED, its sender verified (${JSON.stringify(answer)})`);
   }
   for (const retryable of [true, false]) {
     const queries: string[] = [];
@@ -3161,10 +3161,23 @@ console.log("\n[readwise] its webhook: each highlight captured once, through the
       secret: READWISE_SECRET, captureSeconds: 30, defer: () => undefined,
     };
     const answer = await manifest.hooks!.highlight.handler(stubCtx as never, { headers: {}, query: {}, body: new Uint8Array(), text: JSON.stringify(event({ id: 9100 })) });
-    assert(answer.status === (retryable ? 503 : 422) && answer.body?.code === "CORE_REFUSED" && answer.body?.retryable === retryable && answer.body?.refused === "STUB_REFUSED"
+    assert(answer.status === (retryable ? 503 : 422) && answer.body?.code === "CORE_REFUSED" && answer.body?.retryable === retryable && answer.body?.refused === "STUB_REFUSED" && answer.verified === true
       && !queries.some((q) => q.includes("INSERT INTO highlights")) && queries.some((q) => q.includes("DELETE FROM deliveries") && q.includes("RETURNING id"))
       && values[queries.findIndex((q) => q.includes("RETURNING claimed_at"))]?.includes(LEASE_S),
       `a ${retryable ? "retryable" : "final"} refusal of the core's: ${retryable ? 503 : 422} CORE_REFUSED naming it, no row written, the id given back, the claim held for LEASE_S (${JSON.stringify(answer)})`);
+  }
+
+  // A highlight carrying the secret is its verified sender's, whatever becomes of it (SMD-4083): the telemetry budget reads
+  // the answer's `verified`, which no sender sees, so it is read here from the handler. Captured, sent again, still
+  // running, and one it cannot store.
+  for (const [label, held, over, status] of [["captured", undefined, {}, 200], ["sent again", [{ thought_id: NO_ROW }], {}, 200], ["still running", [{ thought_id: null }], {}, 409], ["with no text", undefined, { text: undefined }, 400]] as const) {
+    const stubSql = (strings: TemplateStringsArray) => {
+      const q = strings.join("$");
+      return Promise.resolve(q.includes("RETURNING claimed_at") ? (held ? [] : [{ claimed: "2026-11-05 00:00:00+00" }]) : q.includes("SELECT thought_id") ? held ?? [] : []);
+    };
+    const stubCtx = { call: async () => ({ ok: true, value: { id: NO_ROW } }), db: { tx: async (fn: (sql: unknown) => Promise<unknown>) => fn(stubSql) }, secret: READWISE_SECRET, captureSeconds: 30, defer: () => undefined };
+    const answer = await manifest.hooks!.highlight.handler(stubCtx as never, { headers: {}, query: {}, body: new Uint8Array(), text: JSON.stringify(event({ id: 9102, ...over })) });
+    assert(answer.status === status && answer.verified === true, `a highlight ${label}: ${status}, its sender verified (${JSON.stringify(answer)})`);
   }
 
   // The README's copy block, as the README gives it: the standalone server's thoughts become the plugin's rows.
