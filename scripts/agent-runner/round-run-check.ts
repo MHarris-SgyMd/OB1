@@ -222,6 +222,8 @@ export async function selfCheck(): Promise<number> {
       startHead?: string;
       /** The round's feedback window's start (`RoundInput.since`), where it differs from the PR's opening. */
       since?: string;
+      /** The round's read time (`RoundInput.readAt`), where it differs from 10:00 on 12-22. */
+      readAt?: string;
       noRound?: boolean;
       /** Called as each suites run starts, with its number from 1 and the commit it runs on. */
       onSuites?: (n: number, head: string) => void;
@@ -336,7 +338,7 @@ export async function selfCheck(): Promise<number> {
         sizeCapBytes: 1_000_000,
         limits: LIMITS,
         deps,
-        ...(o.noRound ? {} : { round: { published: PUBLISHED, pr: 12, branch: BRANCH, claimId: CLAIM, startHead: o.startHead ?? w.startHead, readAt: "2026-12-22T10:00:00.000Z", since: o.since ?? "2026-12-20T10:00:00.000Z", items } }),
+        ...(o.noRound ? {} : { round: { published: PUBLISHED, pr: 12, branch: BRANCH, claimId: CLAIM, startHead: o.startHead ?? w.startHead, readAt: o.readAt ?? "2026-12-22T10:00:00.000Z", since: o.since ?? "2026-12-20T10:00:00.000Z", items } }),
       });
       const pub = readRecord(w.pubDir);
       const entry = (pub.rounds ?? []).at(-1);
@@ -423,6 +425,11 @@ export async function selfCheck(): Promise<number> {
         }
         ok(threw.includes(says) && readdirSync(runsDir(x.state)).join() === PUBLISHED && readRecord(x.pubDir).rounds === undefined, `${what}: refused before any write, no record of the round, no entry (${threw.slice(0, 120)})`);
       }
+      // Review pass 2: a read time that isn't a time is said as that, not as a start after it.
+      const noRead = world();
+      let noReadThrew = "";
+      await scenario({ w: noRead, readAt: "not a time" }).catch((e: unknown) => { noReadThrew = String((e as Error)?.message ?? e); });
+      ok(noReadThrew.includes("the round's read is at not a time, which isn't a time") && !noReadThrew.includes("after the round's read") && readdirSync(runsDir(noRead.state)).join() === PUBLISHED && readRecord(noRead.pubDir).rounds === undefined, `a read time that isn't a time: refused before any write, saying so (${noReadThrew.slice(0, 120)})`);
       let atReadThrew = "";
       const atRead = await scenario({ since: "2026-12-22T10:00:00.000Z" }).catch((e: unknown) => { atReadThrew = String((e as Error)?.message ?? e); return undefined; });
       ok(atRead?.record.round?.n === 1, `a window starting at the round's read itself is taken (the boundary; ${atRead?.record.round?.n ?? atReadThrew.slice(0, 120)})`);

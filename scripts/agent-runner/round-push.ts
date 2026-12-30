@@ -9,14 +9,15 @@
  *      (the maintainer's call, 2026-12-29, "3 tries, 30 s then 90 s"), then an environment end marked `step8End`;
  *   2. the PR's feedback read again (rework-reads.ts `readFeedback`, one GraphQL read, tried again while unread as step 8
  *      is, never tried with no read token; SMD-5327 PR 2c-3b), and on that one answer, in turn: an answer of another PR
- *      ends the round marked `step8End`; the PR no longer open hands it over, as step 8's PR merged or closed does; a
- *      read incomplete ends it marked `step8End`; the PR closed or reopened since agent-rework's add, or approved by the
- *      maintainer's login since it (rework.ts `actsSinceAdd`), ends it short; the feedback the round took no longer the
- *      window's (rework.ts `takenFeedbackChanged`: an item edited or withdrawn, or one in the window it didn't take) ends
- *      it before its push, marked `step8End`, and so do a read past its tries or with no token, a time it can't place
- *      (an act in the add's own second among them), no maintainer login, and feedback or a window's start handed to it
- *      that isn't what the round started with ("Decided by the maintainer", 2026-12-22, 2026-12-29 and 2026-12-30;
- *      review pass 1);
+ *      ends the round marked `step8End`; the PR no longer open hands it over, as step 8's PR merged or closed does; the
+ *      PR closed or reopened since agent-rework's add, or approved by the maintainer's login since it, placed after the
+ *      add for certain (rework.ts `actsSinceAdd`), ends it short, whatever else is in doubt (review pass 2, "Clear act
+ *      wins"); with no such act, a read incomplete, a time it can't place (an act in the add's own second among them),
+ *      no maintainer login, feedback or a window's start handed to it that isn't what the round started with, an item
+ *      made or edited in a bound's own second, and the feedback the round took no longer the window's (rework.ts
+ *      `takenFeedbackChanged`: an item edited or withdrawn, or one in the window it didn't take) each end it before its
+ *      push, marked `step8End`, as a read past its tries or with no token does ("Decided by the maintainer", 2026-12-22,
+ *      2026-12-29 and 2026-12-30; review passes 1 and 2);
  *   3. the claim's renewal with the published run's token (claims.ts `renewClaim`, read by `renewalOf`), tried again as
  *      step 8 is; past the lease's end as the published run's record knows it, the ticket's claims listed too and read
  *      as step 0 reads them (claims.ts `listClaims`, `othersSinceLapse`); a claim the renewal or that list finds no
@@ -121,12 +122,13 @@ export type RoundPushDeps = {
  *     kept, its entry marked `again`, counted toward no cap;
  *   - `step8End`: step 8's reads, the feedback's read, or the claim's renewal (the ticket's claims listed after it among
  *     them), kept failing past their tries (or the claim's token couldn't be read); or the feedback's read had no read
- *     token, or answered another PR, incomplete, with a time it can't place (an act in agent-rework's add's own second
- *     among them), or with no maintainer login to read it by, untried again; or the feedback and window's start the
- *     push was handed aren't those the round started with; or the feedback the round took was edited or withdrawn
- *     since, or the window holds an item the round didn't take (SMD-5327 PR 2c-3b and its review pass 1); an
- *     environment end, the label kept, its entry marked `step8End`, counted toward no cap (the push's outages are
- *     `env`, marked so too);
+ *     token, or answered another PR; or, with no act placed after agent-rework's add for certain (`short` wins over
+ *     each of these: review pass 2), it answered incomplete, with a time it can't place (an act in the add's own
+ *     second among them), or with no maintainer login to read it by, untried again; or the feedback and window's start
+ *     the push was handed aren't those the round started with; or an item of the window's was made or edited in a
+ *     bound's own second; or the feedback the round took was edited or withdrawn since, or the window holds an item the
+ *     round didn't take (SMD-5327 PR 2c-3b and its review passes 1 and 2); an environment end, the label kept, its
+ *     entry marked `step8End`, counted toward no cap (the push's outages are `env`, marked so too);
  *   - `step7End`: `main` read again just before the push answered anything but carried on, or GitHub refused the push for
  *     a workflow; an environment end, the label kept, its entry marked `step7End`, counted toward no cap;
  *   - `env`: the push couldn't be sent past its tries, or was sent and not seen landed by the read after its last try
@@ -135,9 +137,9 @@ export type RoundPushDeps = {
  *     counted toward no cap unless its push landed (the maintainer's call, 2026-12-29, review pass 1: "Uncounted");
  *   - `short`: the push refused before it was sent, for good (the head doesn't descend from the one the round started
  *     from, or the bare repository's config was tampered with); or, before the renewal, the PR closed or reopened since
- *     agent-rework's add, or approved by the maintainer since it (SMD-5327 PR 2c-3b; the maintainer's call, 2026-12-30,
- *     "Ends short, counted"); a work failure, the label off, the claim held and stamped waiting on the maintainer,
- *     counted;
+ *     agent-rework's add, or approved by the maintainer since it, for certain, whatever else is in doubt (SMD-5327 PR
+ *     2c-3b; the maintainer's calls, 2026-12-30, "Ends short, counted" and, at review pass 2, "Clear act wins"); a
+ *     work failure, the label off, the claim held and stamped waiting on the maintainer, counted;
  *   - `handed-over`: someone acted (step 8's reasons; the PR found merged or closed by the feedback's read after it, as
  *     step 8 hands that over; the push's lease found the branch moved, GitHub refused it, or it
  *     overwrote the branch; the branch at another commit, or gone, after a push not known to have landed, or the lease
@@ -294,18 +296,21 @@ export async function roundPush(input: RoundPushInput, deps: RoundPushDeps): Pro
   if (fb.number !== published.pr) return unread(`the read answered PR ${shownText(fb.number, 20)} for PR ${published.pr}`);
   // (a) Merged or closed since step 8 read it: someone's act, handed over as step 8 hands it.
   if (!fb.open) return end("handed-over", "handed-over", `the PR's feedback read again: ${prEndedReason(published.pr, fb.state === "MERGED" ? "merged" : "closed")}: the round ends before its push, handed over`, { labelKept: false });
-  // A read incomplete before any act is read: its reviews are the oldest the read takes, so an approval past them is
-  // unseen, and whether the round counts would turn on where the approval falls (review pass 1). The PR's state above,
-  // and its latest closes and reopens, an incomplete read still holds whole.
-  if (!fb.complete) return unread("its PR holds more feedback than the read takes, so neither an approval since agent-rework's add nor the feedback the round took can be read whole");
-  // (b), (c) Closed or reopened since the add, or approved by the maintainer since it: the round ends short, no push
-  // (2026-12-30, item 1, "Ends short, counted"). With no maintainer login a close or reopen still counts, which needs
-  // none; an approval can't be told the maintainer's, so the login's check below ends the round.
+  // (b), (c) Closed or reopened since the add, or approved by the maintainer since it, each placed after the add for
+  // certain: the round ends short, no push (2026-12-30, item 1, "Ends short, counted"), whatever else below is in doubt
+  // (review pass 2, the maintainer's call of 2026-12-30, "Clear act wins"): a read incomplete, another act's time it
+  // can't place, no maintainer login, a window's start or feedback not the round's, an item's time in doubt. A close or
+  // reopen needs no login; with none no approval is looked for, so only a close or reopen can be certain. An approval
+  // among the reviews an incomplete read holds is as certain as any.
   const login = cfg.maintainerGithubLogin;
   const bots = [...new Set([...(input.bot !== null ? [input.bot] : []), ...(cfg.githubAppSlug ? [botLogin(cfg.githubAppSlug)] : [])])];
   const acts = actsSinceAdd(fb, login, bots, input.labels.reworkAt);
-  if (acts.unplaceable !== null) return unread(acts.unplaceable);
   if (acts.reasons.length) return end("short", "work-failure", `the PR's feedback read again: ${trunc(acts.reasons.join("; "), 400)}: the round ends short, nothing pushed`, { labelKept: false });
+  // With no certain act, each doubt ends the round marked `step8End`, uncounted. A read incomplete first: its reviews
+  // are the oldest the read takes, so an approval past them is unseen (review pass 1). The PR's state above, and its
+  // latest closes and reopens, an incomplete read still holds whole.
+  if (!fb.complete) return unread("its PR holds more feedback than the read takes, so neither an approval since agent-rework's add nor the feedback the round took can be read whole");
+  if (acts.unplaceable !== null) return unread(acts.unplaceable);
   // (d) The feedback the round took, compared with the window read again; feedback made after the add is outside the
   // window, no round's yet (2026-12-30, item 2, "Ignore it"). What the push is handed must be what the round started
   // with: its record keeps their digest (round-run.ts `roundTakenDigest`; review pass 1).

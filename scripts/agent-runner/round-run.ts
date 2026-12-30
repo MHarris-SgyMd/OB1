@@ -89,8 +89,9 @@ const trunc = (s: string, n = 200): string => oneLine(maskTokens(s ?? ""), n);
  * run's record must be a directory under the runs, no round's own, of this ticket, still open, naming the PR, the
  * branch and the claim the caller gave, its rounds readable with none still open, and its head the runner last pushed
  * (record.ts `lastPushedHead`) the caller's `startHead`, and the feedback's window starting at a time no later than the
- * round's read (`since`, `readAt`; `windowStartOf`). The number is past every entry's, counted or not (`lastN`). The
- * round it returns keeps the digest of the feedback and the window's start it was handed (`roundTakenDigest`).
+ * round's read (`since`, `readAt`; `windowStartOf`), the read's own time a time (review pass 2). The number is past
+ * every entry's, counted or not (`lastN`). The round it returns keeps the digest of the feedback and the window's start
+ * it was handed (`roundTakenDigest`).
  * Throws, naming what differs, where any of it fails: the rework rule read the same record to take the ticket, so a
  * difference is a caller's or the record's, and nothing is written for it.
  */
@@ -115,10 +116,13 @@ export function roundStart(state: string, ticket: string, ri: RoundInput): { n: 
   const last = lastPushedHead(pub);
   if (last !== ri.startHead) refuse(`the head the runner last pushed is ${last === null ? "unknown" : last.slice(0, 12)}, not ${shownText(ri.startHead, 12)}`);
   if (!OBJECT_ID.test(ri.startHead)) refuse("the head it starts from is no full commit id");
-  // The window's start, read as the rework rule read it: a time, no later than the round's read (SMD-5327 PR 2c-3b).
+  // The window's start, read as the rework rule read it: a time, no later than the round's read (SMD-5327 PR 2c-3b),
+  // whose own time must be one, or no start can be held to it (review pass 2).
   const since = windowStartOf(ri.since);
+  const readAt = typeof ri.readAt === "string" ? Date.parse(ri.readAt) : Number.NaN;
   if (since === null) refuse(`its feedback's window starts at ${shownText(ri.since, 40)}, which isn't a time`);
-  else if (!(since <= Date.parse(ri.readAt))) refuse(`its feedback's window starts at ${shownText(ri.since, 40)}, after the round's read at ${shownText(ri.readAt, 40)}`);
+  else if (!Number.isFinite(readAt)) refuse(`the round's read is at ${shownText(ri.readAt, 40)}, which isn't a time`);
+  else if (!(since <= readAt)) refuse(`its feedback's window starts at ${shownText(ri.since, 40)}, after the round's read at ${shownText(ri.readAt, 40)}`);
   const n = readRounds(pub).lastN + 1;
   return { n, publishedDir: dir, round: { n, published: ri.published, pr: ri.pr, claimId: ri.claimId, startHead: ri.startHead, main: null, merged: null, taken: roundTakenDigest(ri.since, ri.items) } };
 }

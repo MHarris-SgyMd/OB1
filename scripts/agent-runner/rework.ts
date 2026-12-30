@@ -273,8 +273,65 @@ export function maintainersFeedback(items: FeedbackItem[], login: string, botLog
 /** Whether any of those items holds a time that can't be placed: its own, or its edit's. */
 const unplaceable = (mine: FeedbackItem[]): boolean => mine.some((i) => !Number.isFinite(time(i.at as string)) || (i.editedAt !== null && !Number.isFinite(time(i.editedAt))));
 
-/** The items of the window: made after `since` and up to the label's last add (`labelAt`), each in ms. */
-const windowOf = (mine: FeedbackItem[], since: number, labelAt: number): FeedbackItem[] => mine.filter((i) => time(i.at as string) > since && time(i.at as string) <= labelAt);
+/**
+ * Where a GitHub time falls against a Linear time (`at`, in ms: agent-rework's add, or a window's start, the add of the
+ * round before), by whole seconds, since GitHub gives its events', reviews' and comments' times in whole seconds
+ * (SMD-5327 PR 2c-3b review pass 1): `after`, in a later second; `before`, in an earlier one; `same`, in that time's own
+ * second, where a time just after it reads as just before it, so its order can't be told; `unread`, a time that can't
+ * be read. `actsSinceAdd` places every act by it, and `windowPlace` every item and edit of the window (review pass 2,
+ * the maintainer's call of 2026-12-30, "Fix it here"), for the selection and a round's read before its push alike.
+ */
+function placeAgainstAdd(iso: string, at: number): "after" | "before" | "same" | "unread" {
+  const t = time(iso);
+  if (!Number.isFinite(t) || !Number.isFinite(at)) return "unread";
+  const s = Math.floor(t / 1000);
+  const add = Math.floor(at / 1000);
+  return s > add ? "after" : s < add ? "before" : "same";
+}
+
+/**
+ * Where an item falls against the window (made after `since`, up to the label's last add, `labelAt`), each bound placed
+ * by whole seconds (`placeAgainstAdd`): `in`; `out`, in an earlier second than the start's or a later one than the
+ * add's; `same`, in the start's own second or the add's, where which side of the bound it falls can't be told (or a
+ * bound that can't be read). The next round's window starts at this round's add (2026-12-30, item 4), so an item in the
+ * add's second is in doubt on both sides: each window reads it `same`, and it is never silently either's (SMD-5327 PR
+ * 2c-3b review pass 2, the maintainer's call of 2026-12-30, "Fix it here").
+ */
+const windowPlace = (i: FeedbackItem, since: number, labelAt: number): "in" | "out" | "same" => {
+  const start = placeAgainstAdd(i.at as string, since);
+  const end = placeAgainstAdd(i.at as string, labelAt);
+  if (start === "before" || end === "after") return "out";
+  return start === "after" && end === "before" ? "in" : "same";
+};
+
+/** The items of the window: made after `since` and up to the label's last add (`labelAt`), both in ms, each bound placed by whole seconds (`windowPlace`). */
+const windowOf = (mine: FeedbackItem[], since: number, labelAt: number): FeedbackItem[] => mine.filter((i) => windowPlace(i, since, labelAt) === "in");
+
+/**
+ * Why the window can't be read whole by whole seconds, or null (SMD-5327 PR 2c-3b review pass 2, the maintainer's call
+ * of 2026-12-30, "Fix it here"): an item with a body made in the window's start's own second or the add's (`windowPlace`
+ * `same`), or an item of the window edited in the add's own second, which may be an edit after the add, voiding it, or
+ * one before. An item with no body is taken by no window, so its second holds nothing; an edit of an item made before
+ * the window's start voids nothing, so neither does its second. `feedbackFor` holds the ticket on it, and a round's read
+ * before its push ends marked `step8End` (`takenFeedbackChanged`).
+ */
+function windowSecondsDoubt(mine: FeedbackItem[], since: number, labelAt: number): { atAdd: number; atStart: number } | null {
+  const made = withBody(mine).filter((i) => windowPlace(i, since, labelAt) === "same");
+  const edited = windowOf(mine, since, labelAt).filter((i) => i.editedAt !== null && placeAgainstAdd(i.editedAt, labelAt) === "same").length;
+  const atStart = made.filter((i) => placeAgainstAdd(i.at as string, since) !== "after").length;
+  const atAdd = made.length - atStart + edited;
+  return atAdd + atStart > 0 ? { atAdd, atStart } : null;
+}
+
+/** Those doubts in words: how many items, and which second (`windowSecondsDoubt`). */
+const secondsWords = (d: { atAdd: number; atStart: number }, since: number, labelAt: number): string => {
+  const iso = (ms: number): string => (Number.isFinite(ms) ? new Date(ms).toISOString() : "a time that can't be read");
+  const parts = [
+    ...(d.atAdd ? [`${d.atAdd} piece(s) of the maintainer's feedback made or edited in the same second as agent-rework's add (${iso(labelAt)})`] : []),
+    ...(d.atStart ? [`${d.atStart} piece(s) made in the same second as the window's start (${iso(since)})`] : []),
+  ];
+  return `${parts.join(", and ")}: GitHub gives whole seconds, so which side of it each falls can't be told`;
+};
 
 /** Those with a body: a review whose body is empty says its piece in its line comments, which are items of their own. */
 const withBody = (items: FeedbackItem[]): FeedbackItem[] => items.filter((i) => i.body.trim() !== "");
@@ -294,6 +351,11 @@ const withBody = (items: FeedbackItem[]): FeedbackItem[] => items.filter((i) => 
  * `since`, with a body (review pass 5). The reason names both times and the way out: the label taken off and added
  * again a few minutes after the maintainer's last change, so Linear writes a new entry; a re-add folded into the same
  * entry keeps the hold.
+ *
+ * GitHub gives whole seconds, so the window's bounds, and an edit's place against the add, are read by whole seconds
+ * (`windowPlace`): an item with a body made in the window's start's own second or the add's, or one of the window
+ * edited in the add's, holds the ticket, its side of the bound unknown (`windowSecondsDoubt`; SMD-5327 PR 2c-3b review
+ * pass 2, the maintainer's call of 2026-12-30, "Fix it here").
  */
 export function feedbackFor(pr: PrFeedback, rules: ReworkRules, since: number, labelAt: number, foldedTo: number = labelAt): { items: FeedbackItem[]; reasons: string[] } {
   const reasons: string[] = [];
@@ -317,18 +379,28 @@ export function feedbackFor(pr: PrFeedback, rules: ReworkRules, since: number, l
   if (asking.length) reasons.push(`a review requests changes (${asking.join(", ")}): step 0 hands the PR over, so no round takes it`);
   const mine = maintainersFeedback(pr.items, login, rules.botLogins);
   if (unplaceable(mine)) return { items: [], reasons: [...reasons, "the maintainer's feedback holds a time the read can't place"] };
+  // Made or edited in the add's own second, or made in the window's start's: which side of it each falls can't be told,
+  // as GitHub gives whole seconds (SMD-5327 PR 2c-3b review pass 2, the maintainer's call of 2026-12-30, "Fix it here").
+  // The way out of the add's: a new add, in a later second; of the start's, which no add moves: the item hidden or
+  // deleted, posted again for a round to take.
+  const doubt = windowSecondsDoubt(mine, since, labelAt);
+  if (doubt !== null) {
+    const out = [...(doubt.atAdd ? ["take agent-rework off and add it again, so its add falls in a later second"] : []), ...(doubt.atStart ? ["hide or delete what was made in the window's start's second, and post it again for a round to take"] : [])];
+    return { items: [], reasons: [...reasons, `${secondsWords(doubt, since, labelAt)}: ${out.join("; ")}`] };
+  }
   // Made or edited in the span Linear folded into the add's entry: whether the add came after it can't be told. Only
-  // what the window would count holds: an item made after `since`, with a body (review pass 5).
-  const folded = (ms: number): boolean => ms > labelAt && ms <= foldedTo;
+  // what the window would count holds: an item made after `since`, with a body (review pass 5). Each bound placed by
+  // whole seconds, its own second held above (review pass 2).
+  const folded = (iso: string): boolean => placeAgainstAdd(iso, labelAt) === "after" && time(iso) <= foldedTo;
   const inFold = mine
-    .filter((i) => time(i.at as string) > since)
+    .filter((i) => placeAgainstAdd(i.at as string, since) === "after")
     .filter((i) => i.body.trim() !== "")
-    .filter((i) => folded(time(i.at as string)) || (i.editedAt !== null && folded(time(i.editedAt))));
+    .filter((i) => folded(i.at as string) || (i.editedAt !== null && folded(i.editedAt)));
   if (inFold.length) reasons.push(`${inFold.length} piece(s) of the maintainer's feedback made or edited after agent-rework's add (${new Date(labelAt).toISOString()}) and by its entry's latest write (${new Date(foldedTo).toISOString()}), where Linear may have folded in another change: take agent-rework off and add it again a few minutes after your last change to the ticket, so Linear writes a new entry; a re-add folded into the same entry keeps the hold`);
   const inWindow = windowOf(mine, since, labelAt);
   // An edit voids the label only where the label vouched: the window's feedback (review pass 1). A comment written
   // after the add, or before the last round read its feedback, is no round's, so its edits void nothing.
-  const edited = inWindow.filter((i) => i.editedAt !== null && time(i.editedAt) > labelAt);
+  const edited = inWindow.filter((i) => i.editedAt !== null && placeAgainstAdd(i.editedAt, labelAt) === "after");
   if (edited.length) reasons.push(`the maintainer edited ${edited.length} piece(s) of feedback after agent-rework's last add, which voids it: the maintainer adds the label again to vouch for the new text`);
   const items = withBody(inWindow);
   if (!items.length) reasons.push("no feedback from the maintainer since the last round read it (or the PR opened) and up to agent-rework's last add");
@@ -343,54 +415,43 @@ export function feedbackFor(pr: PrFeedback, rules: ReworkRules, since: number, l
 }
 
 /**
- * Where a GitHub time falls against agent-rework's add (`reworkAt`, Linear's, in ms), by whole seconds, since GitHub
- * gives its events' and reviews' times in whole seconds (SMD-5327 PR 2c-3b review pass 1): `after`, in a later second;
- * `before`, in an earlier one; `same`, in the add's own second, where an act just after the add reads as just before
- * it, so its order can't be told; `unread`, a time that can't be read. `actsSinceAdd` places every act by it, for the
- * selection and a round's read before its push alike.
- */
-function placeAgainstAdd(iso: string, reworkAt: number): "after" | "before" | "same" | "unread" {
-  const t = time(iso);
-  if (!Number.isFinite(t) || !Number.isFinite(reworkAt)) return "unread";
-  const s = Math.floor(t / 1000);
-  const add = Math.floor(reworkAt / 1000);
-  return s > add ? "after" : s < add ? "before" : "same";
-}
-
-/**
  * The acts on a PR since agent-rework's last add (`reworkAt`, ms) that end a round short with no push, and hold the
  * ticket at selection (SMD-5327 PR 2c-3b; "Decided by the maintainer, 2026-12-22", item 3, and 2026-12-30, items 1
  * and 3): the PR closed or reopened after the add, by anyone (`events`); then a review approving it, made after the
  * add, by the maintainer's GitHub login (`login`, case aside), not the App's (`botLogins`): "the maintainer's login
  * only" (2026-12-29, item 2). Its state is the review's current one, so an approval since dismissed no longer counts; a
  * hidden one still does, as its verdict does (`feedbackFor`). With no login, no approval is looked for (the caller
- * says why). `unplaceable` names a time among them whose order against the add can't be told: one that can't be read,
- * or one in the add's own second (`placeAgainstAdd`), checked before any act of its kind is counted. Selection holds
- * on either; a round's read before its push ends marked `step8End` (round-push.ts `roundPush`).
+ * says why). `reasons` names each act placed after the add, for certain; `unplaceable` names the first time among them
+ * whose order against the add can't be told: one that can't be read, or one in the add's own second
+ * (`placeAgainstAdd`). Each is read whatever the other holds: selection holds on either, and a round's read before its
+ * push ends short on a certain act whatever else is in doubt, marked `step8End` on a doubt only with none (round-push.ts
+ * `roundPush`; review pass 2, the maintainer's call of 2026-12-30, "Clear act wins").
  */
 export function actsSinceAdd(pr: PrFeedback, login: string | null, botLogins: string[], reworkAt: number): { reasons: string[]; unplaceable: string | null } {
   const reasons: string[] = [];
+  const doubts: string[] = [];
   const addIso = Number.isFinite(reworkAt) ? new Date(reworkAt).toISOString() : "a time that can't be read";
   const inAddSecond = (what: string, at: string): string => `${what} at ${at}, in the same second as agent-rework's add (${addIso}): GitHub gives whole seconds, so whether it came after the add can't be told`;
   const events = pr.events.map((e) => ({ e, place: placeAgainstAdd(e.at, reworkAt) }));
-  if (events.some((x) => x.place === "unread")) return { reasons, unplaceable: `a close or reopen of its PR #${pr.number} holds a time the read can't place` };
+  if (events.some((x) => x.place === "unread")) doubts.push(`a close or reopen of its PR #${pr.number} holds a time the read can't place`);
   const sameEvent = events.find((x) => x.place === "same");
-  if (sameEvent !== undefined) return { reasons, unplaceable: inAddSecond(`its PR #${pr.number} was ${sameEvent.e.kind}`, sameEvent.e.at) };
+  if (sameEvent !== undefined) doubts.push(inAddSecond(`its PR #${pr.number} was ${sameEvent.e.kind}`, sameEvent.e.at));
   const moved = events.filter((x) => x.place === "after").map((x) => x.e);
   if (moved.length) {
     const last = moved[moved.length - 1];
     reasons.push(`its PR #${pr.number} was closed or reopened since agent-rework's add (${moved.length} time(s), the last ${last.kind} at ${last.at} by ${last.actor || "a deleted account"})`);
   }
-  if (login === null) return { reasons, unplaceable: null };
-  const approvals = pr.items
-    .filter((i) => i.kind === "review" && i.reviewState === "APPROVED" && i.at !== null && same(i.author, login) && !botLogins.some((b) => same(i.author, b)))
-    .map((i) => ({ at: i.at as string, place: placeAgainstAdd(i.at as string, reworkAt) }));
-  if (approvals.some((x) => x.place === "unread")) return { reasons, unplaceable: `an approval of its PR #${pr.number} by the maintainer holds a time the read can't place` };
-  const sameApproval = approvals.find((x) => x.place === "same");
-  if (sameApproval !== undefined) return { reasons, unplaceable: inAddSecond(`an approval of its PR #${pr.number} by the maintainer was made`, sameApproval.at) };
-  const since = approvals.filter((x) => x.place === "after");
-  if (since.length) reasons.push(`its PR #${pr.number} was approved by the maintainer since agent-rework's add (at ${since[since.length - 1].at})`);
-  return { reasons, unplaceable: null };
+  if (login !== null) {
+    const approvals = pr.items
+      .filter((i) => i.kind === "review" && i.reviewState === "APPROVED" && i.at !== null && same(i.author, login) && !botLogins.some((b) => same(i.author, b)))
+      .map((i) => ({ at: i.at as string, place: placeAgainstAdd(i.at as string, reworkAt) }));
+    if (approvals.some((x) => x.place === "unread")) doubts.push(`an approval of its PR #${pr.number} by the maintainer holds a time the read can't place`);
+    const sameApproval = approvals.find((x) => x.place === "same");
+    if (sameApproval !== undefined) doubts.push(inAddSecond(`an approval of its PR #${pr.number} by the maintainer was made`, sameApproval.at));
+    const since = approvals.filter((x) => x.place === "after");
+    if (since.length) reasons.push(`its PR #${pr.number} was approved by the maintainer since agent-rework's add (at ${since[since.length - 1].at})`);
+  }
+  return { reasons, unplaceable: doubts[0] ?? null };
 }
 
 /** An item's identity, as a round's read before its push compares items: its kind, author (case aside), time and file; never its line. */
@@ -407,11 +468,16 @@ const itemWords = (i: FeedbackItem): string => JSON.stringify([i.body, i.editedA
  * HTML, which GitHub may render anew, nor its line, which GitHub nulls when the line is outdated. `changed` counts the
  * taken items not found so (edited, withdrawn: dismissed, hidden, resolved or deleted), `untaken` the window's items
  * the round didn't take (one restored: unhidden, unresolved). Feedback made after the add is outside the window, so no
- * round's yet (2026-12-30, item 2). `unplaceable` when one of the maintainer's items holds a time that can't be read.
+ * round's yet (2026-12-30, item 2). `unplaceable` when one of the maintainer's items holds a time that can't be read,
+ * or one with a body was made in the window's start's own second or the add's, or one of the window edited in the add's
+ * (`windowSecondsDoubt`; review pass 2, the maintainer's call of 2026-12-30, "Fix it here").
  */
 export function takenFeedbackChanged(pr: PrFeedback, taken: FeedbackItem[], login: string, botLogins: string[], since: number, reworkAt: number): { unplaceable: string } | { changed: number; untaken: number } {
   const mine = maintainersFeedback(pr.items, login, botLogins);
   if (unplaceable(mine)) return { unplaceable: "the maintainer's feedback holds a time the read can't place" };
+  // An item made, or edited, in a bound's own second, as `feedbackFor` holds on it (review pass 2, "Fix it here").
+  const doubt = windowSecondsDoubt(mine, since, reworkAt);
+  if (doubt !== null) return { unplaceable: secondsWords(doubt, since, reworkAt) };
   // Each identity's items, as taken and as read now: the same words pair off, one for one (a multiset); what is left
   // taken was edited or withdrawn, and what is left read now past those is the window's, untaken.
   const byId = new Map<string, { taken: string[]; now: string[] }>();
