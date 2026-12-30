@@ -24,8 +24,9 @@ import { isRedirect, ProviderError, providerDown, refuseRedirect, refusesLength,
 import { DecisionRefused, jevInfo, type JevConfig } from "../server-portable/jev.ts";
 import { modelCall } from "../server-portable/model-call.ts";
 // ProviderEndpoint's `headers` are what probeChat sends, as the workers' own calls do.
-import { hashKey, isClientScope, parseKeyRecords } from "../server-portable/auth.ts";
+import { hashKey, parseKeyRecords, type Scope } from "../server-portable/auth.ts";
 import { SqlStore } from "../server-portable/store-sql.ts";
+import type { AgentResolution } from "../server-portable/store.ts";
 import { sleepUnless } from "./lease.ts";
 
 // ── Egress ───────────────────────────────────────────────────────────────────
@@ -91,11 +92,21 @@ export function regateMessage(verb: string, reason: string): string {
 export type WorkerIdentity = { agentId: string | null; keyName: string | undefined };
 
 /**
+ * The scopes a worker's key may hold: those the server lets add a thought
+ * (auth.ts canCapture). A worker writes under its key's agent — mentions,
+ * edges, proposals, the agent's own first sight — so a read key, which the
+ * server registers no write tool for, names no worker (SMD-2667).
+ */
+const WORKER_SCOPES: readonly Scope[] = Object.freeze(["capture", "write"]);
+
+/**
  * The claim workers' identity bootstrap (SMD-2303), extract-entities.ts's and
  * consolidate.ts's ~45-line block in one place. The same decision the server
  * makes: OB1_WORKER_KEY must be a key MCP_ACCESS_KEYS holds, of a caller's
  * scope — one the server would refuse, a forwarder's included (SMD-2284), is no
- * identity here either — and the record's own name and scope are what get
+ * identity here either — and of one the server lets write (WORKER_SCOPES): a
+ * read key is refused in every mode, a run that writes nothing included, before
+ * the registry is asked (SMD-2667). The record's own name and scope are what get
  * registered. Resolution goes through the store's capped path
  * (SqlStore.resolveAgent, which bounds lock_timeout so a lookup of a locked
  * registry holds its connection for the cap, not the lock — what the raw
@@ -124,6 +135,11 @@ export async function workerIdentity(
      * rather than warned about with the rows going on unattributed.
      */
     outage?: (e: unknown) => boolean;
+    /**
+     * The registry's lookup: unset, SqlStore.resolveAgent on the one-connection
+     * store this opens and closes. A test's stand-in sees what is asked of it.
+     */
+    resolve?: (a: { keyHash: string; label: string; scope: string }) => Promise<AgentResolution>;
   },
 ): Promise<{ ok: true; identity: WorkerIdentity } | { ok: false; message: string }> {
   const write = opts.write ?? ((l: string) => console.log(l));
@@ -139,30 +155,39 @@ export async function workerIdentity(
     return { ok: false, message: "\n  OB1_WORKER_KEY is set but MCP_ACCESS_KEYS is not, so the key cannot be checked or named. Set both, as the server has them." };
   }
   const hash = hashKey(rawKey);
-  // As the server picks (auth.ts authenticate): the first record of the digest
-  // whose scope it admits as a caller's. A service's key is no caller's: a
-  // forwarder's names who carried another key's request (SMD-2284), and n8n's
-  // run key and the coordinator's are for the run path (SMD-5499). Every server
-  // refuses each as a caller, and its scope is one the registry's CHECK does not
-  // hold (agents.ts, recordedScope).
+  // The first record of the digest whose scope lets the server write
+  // (WORKER_SCOPES). A read key is a caller's the server registers no write
+  // tool for, and a worker writes under its key's agent, so it is refused here
+  // before the registry is asked, whatever the run's mode (SMD-2667). A
+  // service's key is no caller's at all: a forwarder's names who carried
+  // another key's request (SMD-2284), and n8n's run key and the coordinator's
+  // are for the run path (SMD-5499). Every server refuses each as a caller,
+  // and its scope is one the registry's CHECK does not hold (agents.ts,
+  // recordedScope). Where the digest is listed twice (preflight fails the
+  // config), a capture or write record is taken over the other.
   const matching = parseKeyRecords(env.MCP_ACCESS_KEYS).keys.filter((k) => k.sha256 === hash);
-  const record = matching.find((k) => isClientScope(k.scope));
+  const record = matching.find((k) => WORKER_SCOPES.includes(k.scope));
+  const reader = matching.find((k) => k.scope === "read");
+  if (!record && reader) {
+    return { ok: false, message: `\n  OB1_WORKER_KEY is "${reader.name}", a read-scope key — the server registers no write tool for it, and a worker writes under its key's agent, so this refuses it, whatever the run. Give the worker a capture or write key of its own: cd server-portable && bun keygen.ts --name <worker> --scope capture (or write).` };
+  }
   if (!record && matching.length) {
     return { ok: false, message: `\n  OB1_WORKER_KEY is "${matching[0].name}", a ${matching[0].scope}-scope key — it is no caller's and names no worker; the server refuses it as a caller, and so does this. Give the worker a key of its own: cd server-portable && bun keygen.ts --name <worker> --scope capture (or write).` };
   }
   if (!record) {
     return { ok: false, message: "\n  OB1_WORKER_KEY is not one of the keys in MCP_ACCESS_KEYS. The server would refuse it; so does this." };
   }
-  const store = new SqlStore(url, { max: 1 });
-  let res: Awaited<ReturnType<SqlStore["resolveAgent"]>>;
+  const store = opts.resolve ? null : new SqlStore(url, { max: 1 });
+  const resolve = opts.resolve ?? ((a: { keyHash: string; label: string; scope: string }) => store!.resolveAgent(a));
+  let res: AgentResolution;
   try {
-    res = await store.resolveAgent({ keyHash: hash, label: record.name, scope: record.scope });
+    res = await resolve({ keyHash: hash, label: record.name, scope: record.scope });
   } catch (e) {
     if (opts.outage?.(e)) throw e;
     warn(`  ⚠  could not resolve the worker's identity (${(e as Error).message}); rows will carry no agent id`);
     return { ok: true, identity: none };
   } finally {
-    await store.close();
+    await store?.close();
   }
   // Outside the resolve's try: a writer that throws on the agent line is the
   // writer's error, not an identity that did not resolve (SMD-2304 review pass 2).
