@@ -5619,7 +5619,7 @@ else {
       // one gone is a failure naming it and 190's file; all gone with no ledger a skip; all gone where the ledger records
       // 190 a failure whose remedy is the re-run.
       const upstreamsLine = (out: string) => out.split("\n").find((l) => /^\s*\S+\s+upstreams\s{2,}\S/.test(l))?.trim() ?? "(no upstreams row)";
-      const UPSTREAMS_OBJECTS = [["FUNCTION", "record_thought_upstreams", "(uuid, jsonb)"], ["FUNCTION", "withdraw_thought_upstream", "(uuid, text, jsonb)"], ["FUNCTION", "thought_upstreams", "(uuid)"], ["TABLE", "thought_upstreams", ""]] as const;
+      const UPSTREAMS_OBJECTS = [["FUNCTION", "record_thought_upstreams", "(uuid, jsonb)"], ["FUNCTION", "withdraw_thought_upstream", "(uuid, text, jsonb)"], ["FUNCTION", "thought_upstreams", "(uuid)"], ["FUNCTION", "record_import_upstream", "(uuid)"], ["TABLE", "thought_upstreams", ""]] as const;
       const away190 = async (which: readonly (typeof UPSTREAMS_OBJECTS)[number][], recorded: boolean) => {
         const s = new SQL({ url: LIVE, max: 1 });
         for (const [kind, name, args] of which) await s.unsafe(`ALTER ${kind} ${name}${args} RENAME TO ${name}_away190`);
@@ -5634,11 +5634,11 @@ else {
       const upAllAway = await away190(UPSTREAMS_OBJECTS, false);
       const upAllAwayRecorded = await away190(UPSTREAMS_OBJECTS, true);
       const upBack = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL });
-      assert(/^✓\s+upstreams\s+record_thought_upstreams, withdraw_thought_upstream, thought_upstreams and their table present; the server's role holds the support group's grants on them$/.test(upstreamsLine(okRun.out))
+      assert(/^✓\s+upstreams\s+record_thought_upstreams, record_import_upstream, withdraw_thought_upstream, thought_upstreams and their table present; the server's role holds the grants on them$/.test(upstreamsLine(okRun.out))
              && /^✗\s+upstreams\s+migration 190's withdraw_thought_upstream\(uuid,text,jsonb\) missing under 190's signature/.test(upstreamsLine(upOneAway.out))
              && /Apply db\/migrations\/190_thought_upstreams\.sql\./.test(fix(upOneAway.out, "upstreams"))
              && /^·\s+upstreams\s+not checked — thought_upstreams does not exist \(migration 190 not applied\)/.test(upstreamsLine(upAllAway.out))
-             && /^✗\s+upstreams\s+migration 190's record_thought_upstreams\(uuid,jsonb\), withdraw_thought_upstream\(uuid,text,jsonb\), thought_upstreams\(uuid\), the table thought_upstreams missing/.test(upstreamsLine(upAllAwayRecorded.out))
+             && /^✗\s+upstreams\s+migration 190's record_thought_upstreams\(uuid,jsonb\), record_import_upstream\(uuid\), withdraw_thought_upstream\(uuid,text,jsonb\), thought_upstreams\(uuid\), the table thought_upstreams missing/.test(upstreamsLine(upAllAwayRecorded.out))
              && /The ledger records that migration but the schema installed is older/.test(fix(upAllAwayRecorded.out, "upstreams"))
              && /^✓\s+upstreams\s/.test(upstreamsLine(upBack.out))
              // Before 190 the support row reads as it did: 190's objects are the upstreams row's alone.

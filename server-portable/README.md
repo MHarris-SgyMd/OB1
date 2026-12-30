@@ -3154,22 +3154,24 @@ and close them, over REST and MCP alike:
 | `thought_upstreams` | `GET /v1/thoughts/{id}/upstreams` | read | `{thoughtId, found, forgottenAt, entries, history, more}` |
 | `withdraw_upstream` | `POST /v1/upstreams/{id}/withdraw`, `reason` in the body | write | `{outcome: withdrawn \| nothing_to_withdraw, entry}` |
 
-- **The status is the brain's.** `verified` only for an `import` entry whose ref
-  (`<system>:<identity>`) and version (the canonical's sha256) are the thought's own
-  `thought_sources` row; `asserted` for any key's word; `unknown` for a write naming no
-  key. A status the caller sends that differs is kept beside it (`askedStatus`).
-- **Each key owns its set**, read by its agent id or its name. Sent again the same in
+- **The status is the brain's.** `asserted` for any key's word, an `import` entry
+  naming the thought's own source row too; `unknown` for a write naming no key;
+  `verified` only for the brain's own import entry, which its importers write. A status
+  the caller sends that differs is kept beside it (`askedStatus`).
+- **Each key owns its set**, read by its agent id, or by its name where none was
+  recorded (a new key given an old key's name takes none of its entries). Sent again the same in
   every field (kind, ref, version, `observed_at`, the status asked), an entry is kept;
   one the key no longer sends is closed `replaced`; another key's entries are never
   touched; an empty list closes the key's open ones. `withdraw_upstream` closes one
   entry, `withdrawn` (into the history) or `unavailable` (kept among the thought's
   upstreams, marked, and in the key's set: sent again, it stays so; it cannot be
-  reopened): an operator key any, any other key its own (`REFUSED_UPSTREAM_NOT_YOURS`,
+  reopened): an operator key any, any other key its own and never the brain's own
+  (`REFUSED_UPSTREAM_NOT_YOURS`,
   403, naming the writer, the reply saying how to record the source in one's own set).
 - **A verified import is the brain's own**, one per source and in no key's set: the
-  import path keeps it whoever wrote it, closing one that no longer matches the source
-  row and writing one where none does; a key sending one that stands is told it is
-  kept. `observed_at` is a day (its UTC midnight) or a time with its zone: anything else,
+  import path (the board sync and the importers) writes it from the thought's source
+  row, closes one that no longer matches, on this thought or on one a take left, and
+  never re-creates one an operator withdrew or marked unavailable. `observed_at` is a day (its UTC midnight) or a time with its zone: anything else,
   a NUL in a ref and a ref on two lines are refused by the schema (`REFUSED_INPUT`).
 - **Written after the thought**, in a transaction of its own, as a support record is:
   refusals (`BAD_ENTRIES`, `THOUGHT_NOT_FOUND`, `FORGOTTEN`, `UPSTREAM_NOT_FOUND`) and the

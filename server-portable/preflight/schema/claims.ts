@@ -724,7 +724,8 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "SIG_SQL" |
    * and withdraw_upstream fail. Before 190 (none of them, and a ledger that does not record it) a skip.
    */
   {
-    const UPSTREAMS_FNS = ["record_thought_upstreams(uuid,jsonb)", "withdraw_thought_upstream(uuid,text,jsonb)", "thought_upstreams(uuid)"];
+    // record_import_upstream too (review pass 2): ingest-structure.ts skips the import entry where it is missing.
+    const UPSTREAMS_FNS = ["record_thought_upstreams(uuid,jsonb)", "record_import_upstream(uuid)", "withdraw_thought_upstream(uuid,text,jsonb)", "thought_upstreams(uuid)"];
     const UPSTREAMS_GRANTS = ROLE_GRANTS.support.filter((g) => UPSTREAMS_OBJECTS.has((g.table ?? g.view) as string))
       .flatMap((g) => g.privileges.map((p) => [(g.table ?? g.view) as string, p] as const));
     const uRows = await sql.unsafe(`
@@ -746,7 +747,7 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "SIG_SQL" |
       add("upstreams", "warn", `the server's role holds no ${up.ungranted.join(", ")}: thought_upstreams and withdraw_upstream fail naming the table, and a capture's or an edit's upstream entries are not written (its reply says UNAVAILABLE, no_upstreams_grant, the thought standing); nothing else fails`,
           "Grant the support group (SMD-3895): cd db && bun migrate.ts --url <the owner's connection string> --grant <role> --groups support (db/README.md, Grants for a capturing role).");
     } else {
-      add("upstreams", "ok", "record_thought_upstreams, withdraw_thought_upstream, thought_upstreams and their table present; the server's role holds the support group's grants on them");
+      add("upstreams", "ok", "record_thought_upstreams, record_import_upstream, withdraw_thought_upstream, thought_upstreams and their table present; the server's role holds the grants on them");
     }
   }
 

@@ -20,22 +20,27 @@
 --        hash) or thought (another thought of this brain, by id);
 --      * a ref, and an optional version and observed_at;
 --      * THE STATUS, set by the database, never by the caller:
---          verified  an import entry whose system, identity and hash are the
+--          verified  the brain's own import entry, written by the import path
+--                    alone (record_import_upstream, the backfill) from the
 --                    thought's own thought_sources row: the brain read it;
---          unknown   otherwise, written with no key named (a raw write);
---          asserted  otherwise: a key's word.
+--          unknown   a key's entry written with no key named (a raw write);
+--          asserted  any other key's entry: a key's word, an import entry
+--                    naming the thought's own source row too (2026-12-30,
+--                    review pass 2).
 --        A status the caller sent that differs is kept beside it
 --        (asked_status), as 073 keeps a raised trust under claimed;
 --      * the writer, stamped from the key (ob1.actor through 117's
 --        ob1_actor_maker): its name, agent id, registry kind and scope;
 --      * recorded_at, and the window's close: closed_at, close_reason
 --        (`replaced`, `withdrawn` or `unavailable`) and who closed it.
---      A row changes only to close its window, once. One open entry per
---      thought, writer, kind, ref and version.
+--      A row changes only to close its window, once. One open key's entry
+--      per thought, writer, kind, ref and version; one open verified import
+--      per thought and source.
 --   2. EACH KEY OWNS ITS SET (176's rule). record_thought_upstreams(thought,
 --      entries) replaces the entries of the key that writes, read by its
---      agent id or its name (ob1_upstream_mine, so a key whose agent id
---      resolves later keeps one set): an entry it sends again the same in
+--      agent id, or by its name where none was recorded (ob1_upstream_mine:
+--      a key whose agent id resolves later keeps one set, and a new key
+--      given an old key's name takes none of its entries): an entry it sends again the same in
 --      every field is kept, one it no longer sends is closed `replaced`, a
 --      new one added. An entry it closed `unavailable` stays in its set: sent
 --      again (kind, ref and version), it is kept as it is, still unavailable,
@@ -43,15 +48,17 @@
 --      touched. An empty list closes the key's open ones.
 --      withdraw_thought_upstream closes one entry by id, `withdrawn`, or
 --      `unavailable` (the source cannot be reached): an operator key any
---      entry, any other key its own.
---   3. THE BRAIN'S OWN (2026-12-30, review pass 1): a verified import entry
---      is the brain's reading, not a key's word (ob1_upstream_brains), one
---      per source. record_import_upstream(thought), which the board sync and
---      the importers call after the source row (ingest-structure.ts), closes
---      `replaced` every open verified import entry on the thought that is not
---      its source row now, whoever wrote it, and writes one where none open
---      matches. A key's set neither keeps nor closes them; a key sending one
---      that stands is told it is kept.
+--      entry, any other key its own and never the brain's own.
+--   3. THE BRAIN'S OWN (2026-12-30, review passes 1 and 2): a verified import
+--      entry is the brain's reading, not a key's word (ob1_upstream_brains),
+--      one per source, in no key's set. record_import_upstream(thought), which
+--      the board sync and the importers call after the source row
+--      (ingest-structure.ts), closes `replaced` every open verified import on
+--      the thought that is not its source row now, and on any other thought
+--      that no longer holds that source (a take), whoever wrote it; and writes
+--      one where the thought never had one of that source and hash. Only an
+--      operator closes one otherwise, and it stays closed: the import path
+--      re-creates none an operator withdrew or marked unavailable.
 --   4. MARKS, read, never stored: an entry naming a thought that is not there
 --      reads `gone`, or `forgotten` (139's ledger); a verified import that is
 --      no longer its thought's source row (the canonical changed, the
@@ -67,11 +74,12 @@
 --        is a JSON array of at most 20 {kind, ref, version?, observed_at? (a
 --        day, or a time with its zone), status?}. {ok: true, thought_id,
 --        unchanged, added, closed, kept, entries (this writer's open and
---        unavailable entries, and the brain's it named, marked)}, or {ok:
+--        unavailable entries, marked)}, or {ok:
 --        false, error, thought_id, ...}: THOUGHT_NOT_FOUND or FORGOTTEN (with
 --        forgotten_at), asked first, then BAD_ENTRIES with a reason,
---        UPSTREAM_NOT_FOUND (a thought entry naming no thought, each with
---        forgotten). The writer is read from ob1.actor, as record_support
+--        UPSTREAM_NOT_FOUND (a thought entry to add naming no thought, each
+--        with forgotten; one the key holds already is kept, its thought gone
+--        or not). The writer is read from ob1.actor, as record_support
 --        reads it, so a caller sets it for the transaction first.
 --      * record_import_upstream(p_thought_id): jsonb, as above, its entries
 --        the thought's open verified imports; the writer ob1.actor's.
@@ -192,20 +200,27 @@ CREATE TABLE IF NOT EXISTS thought_upstreams (
                                               AND (closed_by_agent_id IS NULL OR closed_by_name IS NOT NULL))
 );
 COMMENT ON TABLE thought_upstreams IS
-  'A thought''s upstream entries (SMD-3895): where its content came from — a kind (url, document, dataset, instrument, import, thought), a ref, an optional version and observed_at — with a status the database sets (verified: an import entry matching the thought''s own thought_sources row; unknown: written with no key named; asserted: any other key''s word), the status a caller asked for where it differs, the writer stamped from the key, and a window closed once (replaced by the same writer''s later set, withdrawn, or unavailable). Append-only; deleted with its thought. Written through record_thought_upstreams and withdraw_thought_upstream; read through thought_upstreams. Migration 190.';
+  'A thought''s upstream entries (SMD-3895): where its content came from — a kind (url, document, dataset, instrument, import, thought), a ref, an optional version and observed_at — with a status the database sets (verified: the brain''s own import, written by the import path alone from the thought''s thought_sources row; asserted: a key''s word; unknown: written with no key named), the status a caller asked for where it differs, the writer stamped from the key, and a window closed once (replaced by the same writer''s later set or by the import path, withdrawn, or unavailable). Append-only; deleted with its thought. Written through record_thought_upstreams, record_import_upstream and withdraw_thought_upstream; read through thought_upstreams. Migration 190.';
 COMMENT ON COLUMN thought_upstreams.status IS
-  'Set by the database, never by the caller: verified where kind is import and the ref (<system>:<identity>) and version (the canonical''s sha256) are the thought''s own thought_sources row at the write; unknown where the write named no key; asserted otherwise. asked_status keeps a caller''s other word, as 073 files a raised trust under claimed. Migration 190.';
+  'Set by the database, never by the caller: verified for the brain''s own import, which only the import path writes (record_import_upstream, and the backfill), from the thought''s own thought_sources row (<system>:<identity> at the canonical''s sha256); asserted for a key''s entry, an import entry naming that row too; unknown where the write named no key. asked_status keeps a caller''s other word, as 073 files a raised trust under claimed. Migration 190.';
 COMMENT ON COLUMN thought_upstreams.writer_name IS
   'The writing key''s name, from the call''s actor envelope (117''s ob1_actor_maker), never an argument; NULL for a write naming no key. `migration 190` for the backfill''s entries. A key''s entries on a thought are its set: record_thought_upstreams replaces that set alone. Migration 190.';
 
--- ob1:upstreams-one-open — one open entry per thought, writer, kind, ref and
--- version; the ref and version hashed, as a ref may be longer than a btree
--- entry holds.
-CREATE UNIQUE INDEX IF NOT EXISTS thought_upstreams_one_open
+-- ob1:upstreams-one-open — a key's entries: one open per thought, writer,
+-- kind, ref and version; the brain's own (verified imports): one open per
+-- thought and source (review pass 2: one index for both refused writes the
+-- rules allow). The ref and version hashed, as a ref may be longer than a
+-- btree entry holds.
+CREATE UNIQUE INDEX IF NOT EXISTS thought_upstreams_one_open_key
   ON thought_upstreams (thought_id, (COALESCE(writer_agent_id::text, 'name:' || writer_name, '')), kind, md5(ref), md5(COALESCE(version, '')))
-  WHERE closed_at IS NULL;
-COMMENT ON INDEX thought_upstreams_one_open IS
-  'One open entry per thought, writer (its agent id, else its name), kind, ref and version: what record_thought_upstreams''s set keeps, held for a write made without its lock. Migration 190.';
+  WHERE closed_at IS NULL AND NOT (kind = 'import' AND status = 'verified');
+COMMENT ON INDEX thought_upstreams_one_open_key IS
+  'One open key''s entry per thought, writer (its agent id, else its name), kind, ref and version: what record_thought_upstreams''s set keeps, held for a write made without its lock. The brain''s own are thought_upstreams_one_open_source''s. Migration 190.';
+CREATE UNIQUE INDEX IF NOT EXISTS thought_upstreams_one_open_source
+  ON thought_upstreams (thought_id, md5(ref), md5(COALESCE(version, '')))
+  WHERE closed_at IS NULL AND kind = 'import' AND status = 'verified';
+COMMENT ON INDEX thought_upstreams_one_open_source IS
+  'One open verified import per thought and source (its ref and hash), whoever wrote it: the brain''s own, which record_import_upstream keeps. Migration 190.';
 CREATE INDEX IF NOT EXISTS thought_upstreams_thought_seq ON thought_upstreams (thought_id, seq);
 COMMENT ON INDEX thought_upstreams_thought_seq IS
   'A thought''s entries in the order written: thought_upstreams''s read and the writer''s set. Migration 190.';
@@ -317,46 +332,44 @@ $$;
 COMMENT ON FUNCTION ob1_upstream_json(thought_upstreams) IS
   'One upstream entry as a reader sees it: id, kind, ref, version, observed_at, status, asked_status, writer {name, agent_id, kind, scope} (null where no key was named), recorded_at, closed_at, close_reason, closed_by {name, agent_id}, and mark, read now: unavailable (closed so), gone or forgotten (a thought entry whose thought is not there; forgotten by 139''s ledger), moved (a verified import whose thought_sources row no longer matches), else null. Migration 190.';
 
--- The status the database sets: verified for an import entry that is the
--- thought's own source row, unknown for a write naming no key, else asserted.
-CREATE OR REPLACE FUNCTION ob1_upstream_status(p_thought_id uuid, p_kind text, p_ref text, p_version text, p_named boolean)
+-- The status a key's entry takes (review pass 2, the maintainer's decision):
+-- unknown for a write naming no key, else asserted. verified is the import
+-- path's alone (record_import_upstream and the backfill): a key naming even
+-- the thought's own source row asserts it.
+CREATE OR REPLACE FUNCTION ob1_upstream_status(p_named boolean)
 RETURNS text
 LANGUAGE sql
-STABLE
+IMMUTABLE
 AS $$
-  SELECT CASE
-    -- ob1:upstreams-verified-is-read
-    WHEN p_kind = 'import' AND EXISTS (SELECT 1 FROM thought_sources s
-                                        WHERE s.thought_id = p_thought_id AND s.system || ':' || s.identity = p_ref AND s.canonical_hash = p_version)
-      THEN 'verified'
-    WHEN NOT p_named THEN 'unknown'
-    ELSE 'asserted' END
+  -- ob1:upstreams-verified-is-read — never verified here.
+  SELECT CASE WHEN p_named THEN 'asserted' ELSE 'unknown' END
 $$;
-COMMENT ON FUNCTION ob1_upstream_status(uuid, text, text, text, boolean) IS
-  'The status record_thought_upstreams stores, never the caller''s: verified where p_kind is import and p_ref (<system>:<identity>) and p_version (the canonical''s sha256) are the thought''s own thought_sources row; unknown where the write named no key (p_named false); asserted otherwise. Migration 190.';
+COMMENT ON FUNCTION ob1_upstream_status(boolean) IS
+  'The status record_thought_upstreams stores for a key''s entry, never the caller''s: unknown where the write named no key (p_named false), asserted otherwise. verified is written by the import path alone (record_import_upstream, and the backfill), from the thought''s own thought_sources row (the maintainer, 2026-12-30). Migration 190.';
 
 -- ---------------------------------------------------------------------------
 -- Whose an entry is, and the brain's own
 -- ---------------------------------------------------------------------------
 
--- A writer's entries: by its agent id where it has one, and by its name, so a
--- key whose agent id resolves after it first wrote keeps one set (review pass
--- 1: keyed on the id alone, its earlier entries were orphaned). No name: the
--- entries written with none.
+-- A writer's entries: those its agent id wrote, and those written under its
+-- name with no agent id recorded, so a key whose agent id resolves after it
+-- first wrote keeps one set (review pass 1), and a new key given an old key's
+-- name takes none of the old key's (review pass 2). No name: the entries
+-- written with none.
 CREATE OR REPLACE FUNCTION ob1_upstream_mine(u thought_upstreams, p_name text, p_agent uuid)
 RETURNS boolean
 LANGUAGE sql
 IMMUTABLE
 AS $$
   SELECT CASE WHEN p_name IS NULL THEN u.writer_name IS NULL
-              ELSE (p_agent IS NOT NULL AND u.writer_agent_id IS NOT DISTINCT FROM p_agent) OR u.writer_name IS NOT DISTINCT FROM p_name END
+              ELSE (p_agent IS NOT NULL AND u.writer_agent_id = p_agent) OR (u.writer_agent_id IS NULL AND u.writer_name = p_name) END
 $$;
 COMMENT ON FUNCTION ob1_upstream_mine(thought_upstreams, text, uuid) IS
-  'Whether an upstream entry is the writer''s: its agent id where the writer has one, or its name; with no name, an entry written with none. A key whose agent id resolves after it first wrote keeps one set. Migration 190.';
+  'Whether an upstream entry is the writer''s: one its agent id wrote, or one written under its name with no agent id recorded; with no name, an entry written with none. A key whose agent id resolves after it first wrote keeps one set; a new key given an old key''s name takes none of the old key''s. Migration 190.';
 
 -- A verified import entry is the brain's own reading, not a key's word (the
--- maintainer, 2026-12-30, review pass 1): one per source, kept by the import
--- path whoever wrote it, and in no key's set.
+-- maintainer, 2026-12-30, review passes 1 and 2): written by the import path
+-- alone, one per source, closed by it or an operator, and in no key's set.
 CREATE OR REPLACE FUNCTION ob1_upstream_brains(u thought_upstreams)
 RETURNS boolean
 LANGUAGE sql
@@ -365,7 +378,7 @@ AS $$
   SELECT u.kind = 'import' AND u.status = 'verified'
 $$;
 COMMENT ON FUNCTION ob1_upstream_brains(thought_upstreams) IS
-  'Whether an upstream entry is the brain''s own: a verified import, one per source, written and closed by the import path (record_import_upstream) whoever wrote it, and in no key''s set. Migration 190.';
+  'Whether an upstream entry is the brain''s own: a verified import, which only the import path (record_import_upstream) and the backfill write, one per source, closed by the import path or an operator key, and in no key''s set. Migration 190.';
 
 -- ---------------------------------------------------------------------------
 -- record_thought_upstreams — a key's set of entries on a thought
@@ -396,8 +409,6 @@ DECLARE
   v_kept    int := 0;
   v_hit     uuid;
   v_keep    uuid[] := '{}';
-  v_new     uuid;
-  v_made    uuid[] := '{}';
   v_insert  jsonb := '[]'::jsonb;
 BEGIN
   -- The thought first, unlocked: an id that is no thought answers so whatever
@@ -520,51 +531,28 @@ BEGIN
     END IF;
     RETURN jsonb_build_object('ok', false, 'error', 'THOUGHT_NOT_FOUND', 'thought_id', p_thought_id);
   END IF;
-  -- A thought entry names a thought that stands, locked KEY SHARE as support's
-  -- sources are, so it stands through the write.
-  PERFORM 1 FROM thoughts t
-   WHERE t.id IN (SELECT (c->>'ref')::uuid FROM jsonb_array_elements(v_clean) c WHERE c->>'kind' = 'thought')
-   ORDER BY t.id FOR KEY SHARE;
-  SELECT jsonb_agg(jsonb_build_object('ref', c->>'ref',
-                                      'forgotten', EXISTS (SELECT 1 FROM thought_forgotten f WHERE f.thought_id = (c->>'ref')::uuid)))
-    INTO v_list
-    FROM jsonb_array_elements(v_clean) c
-   WHERE c->>'kind' = 'thought' AND NOT EXISTS (SELECT 1 FROM thoughts t WHERE t.id = (c->>'ref')::uuid);
-  IF v_list IS NOT NULL THEN
-    RETURN jsonb_build_object('ok', false, 'error', 'UPSTREAM_NOT_FOUND', 'thought_id', p_thought_id, 'upstreams', v_list);
-  END IF;
-
-  -- ob1:upstreams-keys-set — each entry sent is matched once:
-  --   * the brain's own (a verified import): kept where an open one of that
-  --     source stands, whoever wrote it, else added;
-  --   * the writer's open entry the same in every field: kept;
-  --   * the writer's entry closed `unavailable` of that kind, ref and version:
-  --     kept as it is, still unavailable (the maintainer, 2026-12-30);
+  -- ob1:upstreams-keys-set — each entry sent is matched once against the
+  -- writer's own (the brain's verified imports are in no key's set):
+  --   * its open entry the same in every field: kept;
+  --   * its entry closed `unavailable` of that kind, ref and version: kept as
+  --     it is, still unavailable (the maintainer, 2026-12-30);
   --   * else added.
-  -- Then the writer's open entries not kept, the brain's aside, are closed
-  -- `replaced`.
+  -- Then its open entries not kept are closed `replaced`.
   FOR v_el IN SELECT e FROM jsonb_array_elements(v_clean) AS e LOOP
-    v_status := ob1_upstream_status(p_thought_id, v_el->>'kind', v_el->>'ref', v_el->>'version', v_name IS NOT NULL);
+    v_status := ob1_upstream_status(v_name IS NOT NULL);
     v_asked := CASE WHEN v_el->>'asked' IS DISTINCT FROM v_status THEN v_el->>'asked' END;
     v_hit := NULL;
-    IF v_el->>'kind' = 'import' AND v_status = 'verified' THEN
+    SELECT u.id INTO v_hit FROM thought_upstreams u
+     WHERE u.thought_id = p_thought_id AND u.closed_at IS NULL AND ob1_upstream_mine(u, v_name, v_agent) AND NOT ob1_upstream_brains(u)
+       AND u.kind = v_el->>'kind' AND u.ref = v_el->>'ref' AND u.version IS NOT DISTINCT FROM v_el->>'version'
+       AND u.status = v_status AND u.asked_status IS NOT DISTINCT FROM v_asked
+       AND u.observed_at IS NOT DISTINCT FROM (v_el->>'observed_at')::timestamptz
+     ORDER BY u.seq LIMIT 1;
+    IF v_hit IS NULL THEN
       SELECT u.id INTO v_hit FROM thought_upstreams u
-       WHERE u.thought_id = p_thought_id AND u.closed_at IS NULL AND ob1_upstream_brains(u)
-         AND u.ref = v_el->>'ref' AND u.version IS NOT DISTINCT FROM v_el->>'version'
-       ORDER BY u.seq LIMIT 1;
-    ELSE
-      SELECT u.id INTO v_hit FROM thought_upstreams u
-       WHERE u.thought_id = p_thought_id AND u.closed_at IS NULL AND ob1_upstream_mine(u, v_name, v_agent) AND NOT ob1_upstream_brains(u)
+       WHERE u.thought_id = p_thought_id AND u.close_reason = 'unavailable' AND ob1_upstream_mine(u, v_name, v_agent) AND NOT ob1_upstream_brains(u)
          AND u.kind = v_el->>'kind' AND u.ref = v_el->>'ref' AND u.version IS NOT DISTINCT FROM v_el->>'version'
-         AND u.status = v_status AND u.asked_status IS NOT DISTINCT FROM v_asked
-         AND u.observed_at IS NOT DISTINCT FROM (v_el->>'observed_at')::timestamptz
-       ORDER BY u.seq LIMIT 1;
-      IF v_hit IS NULL THEN
-        SELECT u.id INTO v_hit FROM thought_upstreams u
-         WHERE u.thought_id = p_thought_id AND u.close_reason = 'unavailable' AND ob1_upstream_mine(u, v_name, v_agent)
-           AND u.kind = v_el->>'kind' AND u.ref = v_el->>'ref' AND u.version IS NOT DISTINCT FROM v_el->>'version'
-         ORDER BY u.seq DESC LIMIT 1;
-      END IF;
+       ORDER BY u.seq DESC LIMIT 1;
     END IF;
     IF v_hit IS NOT NULL THEN
       v_keep := v_keep || v_hit;
@@ -573,6 +561,21 @@ BEGIN
       v_insert := v_insert || jsonb_build_array(v_el || jsonb_build_object('status', v_status, 'asked', v_asked));
     END IF;
   END LOOP;
+  -- A thought entry to add names a thought that stands, locked KEY SHARE as
+  -- support's sources are, so it stands through the write; one kept is the
+  -- key's already, its thought gone or not, and is never refused (review
+  -- pass 2: a resend of the same set was refused UPSTREAM_NOT_FOUND).
+  PERFORM 1 FROM thoughts t
+   WHERE t.id IN (SELECT (c->>'ref')::uuid FROM jsonb_array_elements(v_insert) c WHERE c->>'kind' = 'thought')
+   ORDER BY t.id FOR KEY SHARE;
+  SELECT jsonb_agg(jsonb_build_object('ref', c->>'ref',
+                                      'forgotten', EXISTS (SELECT 1 FROM thought_forgotten f WHERE f.thought_id = (c->>'ref')::uuid)))
+    INTO v_list
+    FROM jsonb_array_elements(v_insert) c
+   WHERE c->>'kind' = 'thought' AND NOT EXISTS (SELECT 1 FROM thoughts t WHERE t.id = (c->>'ref')::uuid);
+  IF v_list IS NOT NULL THEN
+    RETURN jsonb_build_object('ok', false, 'error', 'UPSTREAM_NOT_FOUND', 'thought_id', p_thought_id, 'upstreams', v_list);
+  END IF;
   UPDATE thought_upstreams u
      SET closed_at = now(), close_reason = 'replaced', closed_by_name = v_name, closed_by_agent_id = v_agent
    WHERE u.thought_id = p_thought_id AND u.closed_at IS NULL
@@ -583,26 +586,22 @@ BEGIN
     INSERT INTO thought_upstreams (thought_id, kind, ref, version, observed_at, status, asked_status,
                                    writer_name, writer_agent_id, writer_kind, writer_scope)
     VALUES (p_thought_id, v_el->>'kind', v_el->>'ref', v_el->>'version', (v_el->>'observed_at')::timestamptz, v_el->>'status', v_el->>'asked',
-            v_name, v_agent, v_wkind, v_scope)
-    RETURNING id INTO v_new;
-    v_made := v_made || v_new;
+            v_name, v_agent, v_wkind, v_scope);
     v_added := v_added + 1;
   END LOOP;
 
   RETURN jsonb_build_object(
     'ok', true, 'thought_id', p_thought_id, 'unchanged', v_added = 0 AND v_closed = 0,
     'added', v_added, 'closed', v_closed, 'kept', v_kept,
-    -- The writer's entries as they stand (its open ones and those it marked
-    -- unavailable), and the brain's this call named.
+    -- The writer's entries as they stand: its open ones and those marked
+    -- unavailable.
     'entries', COALESCE((SELECT jsonb_agg(ob1_upstream_json(u) ORDER BY u.seq) FROM thought_upstreams u
-                          WHERE u.thought_id = p_thought_id
-                            AND (u.id = ANY (v_keep || v_made)
-                                 OR (ob1_upstream_mine(u, v_name, v_agent) AND NOT ob1_upstream_brains(u)
-                                     AND (u.closed_at IS NULL OR u.close_reason = 'unavailable')))), '[]'::jsonb));
+                          WHERE u.thought_id = p_thought_id AND ob1_upstream_mine(u, v_name, v_agent) AND NOT ob1_upstream_brains(u)
+                            AND (u.closed_at IS NULL OR u.close_reason = 'unavailable')), '[]'::jsonb));
 END;
 $$;
 COMMENT ON FUNCTION record_thought_upstreams(uuid, jsonb) IS
-  'Writes the calling key''s set of upstream entries on a thought (SMD-3895 PR 2): p_entries, a JSON array of at most 20 {kind, ref, version?, observed_at? (a day, or a time with its zone), status?}. The writer is stamped from ob1.actor (117''s ob1_actor_maker), never an argument; with no key named, none. Its set is its entries by agent id or name (ob1_upstream_mine). The status is the database''s (ob1_upstream_status), a caller''s differing word kept as asked_status. A verified import is the brain''s own (ob1_upstream_brains): kept where an open one of that source stands, whoever wrote it, and never closed here. Otherwise an entry the key holds open, the same in every field, is kept; one it closed unavailable, of the same kind, ref and version, is kept as it is; any other is added; the key''s open entries not kept are closed `replaced`; another key''s are never touched; an empty array closes the key''s own. Takes an advisory lock per thought, then KEY SHARE on the thought and on each thought an entry names, in id order. {ok: true, thought_id, unchanged, added, closed, kept, entries (the key''s open and unavailable entries and the brain''s it named, ob1_upstream_json)}; refusals as values {ok: false, error, thought_id, ...}: THOUGHT_NOT_FOUND and FORGOTTEN (forgotten_at), asked first, then BAD_ENTRIES (reason), UPSTREAM_NOT_FOUND (upstreams: each ref with forgotten). Migration 190.';
+  'Writes the calling key''s set of upstream entries on a thought (SMD-3895 PR 2): p_entries, a JSON array of at most 20 {kind, ref, version?, observed_at? (a day, or a time with its zone), status?}. The writer is stamped from ob1.actor (117''s ob1_actor_maker), never an argument; with no key named, none. Its set is its entries by agent id, or by name where none was recorded (ob1_upstream_mine), the brain''s verified imports aside (ob1_upstream_brains). Each entry is asserted, or unknown with no key named (ob1_upstream_status): an import entry too, verified being the import path''s alone; a caller''s differing word is kept as asked_status. An entry the key holds open, the same in every field, is kept; one it closed unavailable, of the same kind, ref and version, is kept as it is; any other is added; the key''s open entries not kept are closed `replaced`; another key''s are never touched; an empty array closes the key''s open ones. Takes an advisory lock per thought, then KEY SHARE on the thought and on each thought an entry to add names, in id order. {ok: true, thought_id, unchanged, added, closed, kept, entries (the key''s open and unavailable entries, ob1_upstream_json)}; refusals as values {ok: false, error, thought_id, ...}: THOUGHT_NOT_FOUND and FORGOTTEN (forgotten_at), asked first, then BAD_ENTRIES (reason), UPSTREAM_NOT_FOUND (upstreams: each ref of an entry to add whose thought is not there, with forgotten). Migration 190.';
 
 -- ---------------------------------------------------------------------------
 -- record_import_upstream — the brain's own import entry, one per source
@@ -620,6 +619,7 @@ DECLARE
   v_wkind  text;
   v_scope  text;
   v_closed int := 0;
+  v_away   int := 0;
   v_added  int := 0;
 BEGIN
   v_name := NULLIF(btrim(COALESCE(ob1_current_actor()->>'name', '')), '');
@@ -639,29 +639,43 @@ BEGIN
   SELECT s.system || ':' || s.identity, s.canonical_hash INTO v_ref, v_hash FROM thought_sources s WHERE s.thought_id = p_thought_id;
   -- ob1:upstreams-one-per-source — every open verified import entry on the
   -- thought that is not its source row now is closed `replaced`, whoever
-  -- wrote it (the maintainer, 2026-12-30): the backfill's, another importer's,
-  -- a key's.
+  -- wrote it (the maintainer, 2026-12-30): the backfill's, another importer's.
   UPDATE thought_upstreams u
      SET closed_at = now(), close_reason = 'replaced', closed_by_name = v_name, closed_by_agent_id = v_agent
    WHERE u.thought_id = p_thought_id AND u.closed_at IS NULL AND ob1_upstream_brains(u)
      AND (v_ref IS NULL OR u.ref <> v_ref OR u.version IS DISTINCT FROM v_hash);
   GET DIAGNOSTICS v_closed = ROW_COUNT;
-  IF v_ref IS NOT NULL AND NOT EXISTS (SELECT 1 FROM thought_upstreams u
-                                        WHERE u.thought_id = p_thought_id AND u.closed_at IS NULL AND ob1_upstream_brains(u)
-                                          AND u.ref = v_ref AND u.version = v_hash) THEN
-    INSERT INTO thought_upstreams (thought_id, kind, ref, version, status, writer_name, writer_agent_id, writer_kind, writer_scope)
-    VALUES (p_thought_id, 'import', v_ref, v_hash, 'verified', v_name, v_agent, v_wkind, v_scope);
-    v_added := 1;
+  IF v_ref IS NOT NULL THEN
+    -- …and on any other thought that no longer holds this source (a take moved
+    -- the identity here, review pass 2): one per source, across thoughts.
+    UPDATE thought_upstreams u
+       SET closed_at = now(), close_reason = 'replaced', closed_by_name = v_name, closed_by_agent_id = v_agent
+     WHERE u.thought_id <> p_thought_id AND u.closed_at IS NULL AND ob1_upstream_brains(u) AND u.ref = v_ref
+       AND NOT EXISTS (SELECT 1 FROM thought_sources s WHERE s.thought_id = u.thought_id AND s.system || ':' || s.identity = u.ref);
+    GET DIAGNOSTICS v_away = ROW_COUNT;
+    -- Written only where the thought never had a verified entry of this source
+    -- and hash: one an operator withdrew or marked unavailable stays so (the
+    -- maintainer, 2026-12-30), as the backfill's re-apply leaves it.
+    IF NOT EXISTS (SELECT 1 FROM thought_upstreams u
+                    WHERE u.thought_id = p_thought_id AND ob1_upstream_brains(u) AND u.ref = v_ref AND u.version = v_hash) THEN
+      INSERT INTO thought_upstreams (thought_id, kind, ref, version, status, writer_name, writer_agent_id, writer_kind, writer_scope)
+      VALUES (p_thought_id, 'import', v_ref, v_hash, 'verified', v_name, v_agent, v_wkind, v_scope);
+      v_added := 1;
+    END IF;
   END IF;
   RETURN jsonb_build_object(
-    'ok', true, 'thought_id', p_thought_id, 'unchanged', v_added = 0 AND v_closed = 0,
-    'added', v_added, 'closed', v_closed, 'kept', CASE WHEN v_ref IS NOT NULL AND v_added = 0 THEN 1 ELSE 0 END,
+    'ok', true, 'thought_id', p_thought_id, 'unchanged', v_added = 0 AND v_closed = 0 AND v_away = 0,
+    'added', v_added, 'closed', v_closed + v_away,
+    'kept', (SELECT count(*)::int FROM thought_upstreams u
+              WHERE u.thought_id = p_thought_id AND ob1_upstream_brains(u) AND u.ref = v_ref AND u.version = v_hash
+                AND (u.closed_at IS NULL OR u.close_reason IN ('withdrawn', 'unavailable'))) - v_added,
     'entries', COALESCE((SELECT jsonb_agg(ob1_upstream_json(u) ORDER BY u.seq) FROM thought_upstreams u
-                          WHERE u.thought_id = p_thought_id AND u.closed_at IS NULL AND ob1_upstream_brains(u)), '[]'::jsonb));
+                          WHERE u.thought_id = p_thought_id AND ob1_upstream_brains(u)
+                            AND (u.closed_at IS NULL OR u.close_reason = 'unavailable')), '[]'::jsonb));
 END;
 $$;
 COMMENT ON FUNCTION record_import_upstream(uuid) IS
-  'The brain''s own import entry on a thought (SMD-3895 PR 2; the maintainer, 2026-12-30): from its thought_sources row, ref <system>:<identity> and version the canonical''s sha256, status verified, the writer ob1.actor''s. Closes `replaced` every open verified import entry on the thought that is not that row now, whoever wrote it; writes one where none open matches it. A thought with no source row has its verified import entries closed and none written. The board sync and the importers call it after the source row (db/ingest-structure.ts). Answers as record_thought_upstreams does, its entries the thought''s open verified imports. Migration 190.';
+  'The brain''s own import entry on a thought (SMD-3895 PR 2; the maintainer, 2026-12-29 and 2026-12-30), the one writer of verified but the backfill: from its thought_sources row, ref <system>:<identity> and version the canonical''s sha256, the writer ob1.actor''s. Closes `replaced` every open verified import on the thought that is not that row now, and on every other thought that no longer holds that source (a take), whoever wrote it; writes one where the thought never had a verified entry of that source and hash, so one an operator withdrew or marked unavailable stays so. A thought with no source row has its verified imports closed and none written. The board sync and the importers call it after the source row (db/ingest-structure.ts). Answers as record_thought_upstreams does: kept counts the entry of that source and hash that stands (open, or closed by an operator), entries the thought''s verified imports open or unavailable. Migration 190.';
 
 -- ---------------------------------------------------------------------------
 -- withdraw_thought_upstream — one entry closed, withdrawn or unavailable
@@ -684,9 +698,10 @@ BEGIN
   IF NOT FOUND THEN
     RETURN jsonb_build_object('outcome', 'refused', 'code', 'NOT_FOUND', 'entry', NULL);
   END IF;
-  -- An operator key closes any entry; any other key its own (by its agent id
-  -- or its name, ob1_upstream_mine, as its set is read).
-  IF v_maker.kind IS DISTINCT FROM 'operator' AND NOT ob1_upstream_mine(v_row, v_maker.name, v_maker.agent_id) THEN
+  -- An operator key closes any entry; any other key its own (ob1_upstream_mine,
+  -- as its set is read), never the brain's own verified imports (the
+  -- maintainer, 2026-12-30).
+  IF v_maker.kind IS DISTINCT FROM 'operator' AND (ob1_upstream_brains(v_row) OR NOT ob1_upstream_mine(v_row, v_maker.name, v_maker.agent_id)) THEN
     RETURN jsonb_build_object('outcome', 'refused', 'code', 'NOT_YOURS', 'entry', ob1_upstream_json(v_row));
   END IF;
   IF v_row.closed_at IS NOT NULL THEN

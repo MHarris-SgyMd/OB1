@@ -2926,12 +2926,12 @@ function upstreamsLine(u: UpstreamsWrite | null | undefined, after: "capture" | 
   }
   const head = u.unchanged ? `Upstream entries unchanged: your key's ${counted(u.kept, "entry stands", "entries stand")} as sent`
     : `Upstream entries: ${u.added} added, ${u.closed} closed (replaced), ${u.kept} kept`;
-  // An entry the key marked unavailable stays so, sent again (the maintainer, 2026-12-30): said, so a resend is not
-  // read as reopening it.
+  // An entry of the key's marked unavailable (by it or an operator) stays so, sent again (the maintainer, 2026-12-30):
+  // said, so a resend is not read as reopening it.
   const unavailable = u.entries.filter((e) => e.closeReason === "unavailable").length;
-  const still = unavailable ? ` ${counted(unavailable, "entry you marked unavailable stays", "entries you marked unavailable stay")} so; it cannot be reopened.` : "";
-  if (u.entries.length === 0) return `${head}. Your key holds no entries on this thought now.${still}`;
-  return [`${head}.${still} Your key's entries on this thought, and the brain's own imports you named (${u.entries.length}):`, ...u.entries.map(upstreamEntryLine)].join("\n");
+  const still = unavailable ? ` ${counted(unavailable, "entry marked unavailable stays", "entries marked unavailable stay")} so; it cannot be reopened.` : "";
+  if (u.entries.length === 0) return `${u.unchanged ? "Upstream entries unchanged" : head}. Your key holds no entries on this thought now.${still}`;
+  return [`${head}.${still} Your key's entries on this thought (${u.entries.length}):`, ...u.entries.map(upstreamEntryLine)].join("\n");
 }
 
 /** Each of the server's words for a support write that raised (review pass 1), said. */

@@ -557,7 +557,7 @@ const FUNCTIONS = [
   "thought_upstreams(uuid)",
   "ob1_upstreams_guard()",
   "ob1_upstream_json(thought_upstreams)",
-  "ob1_upstream_status(uuid, text, text, text, boolean)",
+  "ob1_upstream_status(boolean)",
   "ob1_upstream_mine(thought_upstreams, text, uuid)",
   "ob1_upstream_brains(thought_upstreams)",
   "record_import_upstream(uuid)",

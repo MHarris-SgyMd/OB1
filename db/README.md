@@ -2845,27 +2845,32 @@ Migration 190 records where a thought's content came from (SMD-3895 PR 2):
 it, so a forget erases its entries too), a kind (`url`, `document`,
 `dataset`, `instrument`, `import` or `thought`), a ref, and where given a
 version and `observed_at` — with a status the database sets, never the
-caller: `verified` only for an `import` entry whose ref (`<system>:<identity>`)
-and version (the canonical's sha256) are the thought's own `thought_sources`
-row, `unknown` for a write naming no key, `asserted` otherwise; a status the
+caller: `verified` for the brain's own import entry, which only the import
+path writes (`record_import_upstream`, and the backfill), its ref
+(`<system>:<identity>`) and version (the canonical's sha256) the thought's own
+`thought_sources` row; `asserted` for a key's entry (an import naming that row
+too); `unknown` for a write naming no key; a status the
 caller asked for that differs is kept beside it (`asked_status`), as 073
 files a raised trust. The writer is stamped from `ob1.actor` (117's
-`ob1_actor_maker`). Each key owns its set (176's rule), read by its agent id
-or its name (`ob1_upstream_mine`, so a key whose agent id resolves later
-keeps one set): `record_thought_upstreams(thought, entries)` keeps the key's
+`ob1_actor_maker`). Each key owns its set (176's rule), read by its agent id,
+or by its name where none was recorded (`ob1_upstream_mine`: a key whose
+agent id resolves later keeps one set, and a new key given an old key's name
+takes none of its entries): `record_thought_upstreams(thought, entries)` keeps the key's
 entries sent again the same in every field, closes `replaced` those it no
 longer sends and adds the new ones, never touching another key's; an entry
 the key closed `unavailable` stays in its set, kept as it is when sent again,
 and cannot be reopened; `withdraw_thought_upstream(id, reason, actor)` closes
 one entry, `withdrawn` or `unavailable`, an operator key any and any other key
-its own; `thought_upstreams(thought)` reads the open entries and those closed
+its own but never the brain's; `thought_upstreams(thought)` reads the open entries and those closed
 `unavailable`, then the newest 100 closed otherwise. A verified import entry
 is the brain's own (`ob1_upstream_brains`), one per source and in no key's
 set: `record_import_upstream(thought)`, which `ingest-structure.ts` calls for
 the board sync and the importers after the source row (under a savepoint, so
 a role short of the grant keeps its structure), closes `replaced` every open
-one on the thought that is not its source row now, whoever wrote it, and
-writes one where none open matches. Each entry's mark is read, never stored:
+one on the thought that is not its source row now, and on any other thought
+that no longer holds that source (a take), whoever wrote it, and writes one
+where the thought never had one of that source and hash: one an operator
+withdrew or marked unavailable stays so. Each entry's mark is read, never stored:
 `gone` or `forgotten` for a thought entry whose thought is not there, `moved`
 for a verified import that is no longer its thought's source row (the
 canonical changed, the identity taken by another thought, or the row gone),
@@ -2876,8 +2881,8 @@ and 176's records. The migration backfills a verified import entry for every
 `thought_sources` row that never had one, its writer named `migration 190`,
 which the import path replaces when the source next moves. An
 `observed_at` is a day (its UTC midnight) or a time with its zone.
-`capture_thought` and `update_thought` send `upstreams` (at most 20), written after the thought in a write of their own as a support record
-is; a capture-only key may not name a `thought` or an `import` entry
+`capture_thought` and `update_thought` send `upstreams` (at most 20),
+written after the thought in a write of their own as a support record is; a capture-only key may not name a `thought` or an `import` entry
 (`REFUSED_UPSTREAMS_SCOPE`). The derivation read and the backup are SMD-3895's
 PR 3. The support group gains SELECT, INSERT and UPDATE on the table and
 SELECT on `thought_sources`, the structure group the table's three, carried
@@ -4184,7 +4189,7 @@ rows, as it does for every worker; narrowing it would take row-level policy.
 | | `subject_repo_settings` (153) | `SELECT, INSERT, UPDATE` — the operator's subject-key repository (SMD-3887): a subject writer reads it to scope its keys (`record_thought_subjects` since 153, for the sweep and every subject pass), and `set_subject_repo`, which runs as the caller, writes it and maps the standing keys, a trigger holding the write to an operator key by its agent id. 153 carries these to every role writing both `thought_facets` and `thought_sources`, this group's mark |
 | | `board_findings_posted` (087) | `SELECT, INSERT` — board-sync's findings step (`board-findings.ts`, SMD-2681) reads it for the daily cap and to post nothing twice, and inserts a row per ticket pair and word after Linear answers |
 | | `supersession_proposals` (029) | `SELECT` — the proposal queue the findings step posts from (the server group holds it too, but with it UPDATE on `ob1_agent_keys`) |
-| | `thought_upstreams` (190, SMD-3895) | `SELECT, INSERT, UPDATE` — `ingest-structure.ts` writes the thought's own import as a verified upstream entry after its source row, closing its run's earlier one when the canonical moves. Soft: without it the entry is not written (under a savepoint) and the structure stands, the run's summary counting it `not written no_upstreams_grant` |
+| | `thought_upstreams` (190, SMD-3895) | `SELECT, INSERT, UPDATE` — `ingest-structure.ts` keeps the thought's own import as a verified upstream entry after its source row (`record_import_upstream`), closing any writer's that no longer matches it, the backfill's included. Soft: without it the entry is not written (under a savepoint) and the structure stands, the run's summary counting it `not written no_upstreams_grant` |
 | **querylog** — the opt-in query log (`OB1_QUERY_LOG=on`, off by default, SMD-1295); the server writes it only when enabled, and only inserts | `query_log` (034) | `INSERT` |
 | **jobs** — the durable async job registry (069, SMD-2318): the server writes a row per long-running job as the in-memory registry moves it along (INSERT on start, UPDATE on each state change, SELECT for the poll's read-back after a restart or an eviction), and the owner or a scheduler prunes terminal rows with `prune_jobs` (DELETE). Soft like the query log — without it the async handles fall back to the in-memory registry (SMD-2273), so a role missing it is not refused, only less durable | `jobs` (069) | `SELECT, INSERT, UPDATE, DELETE` |
 | **pages** — the page store (064, SMD-1812): a role that writes pages through `upsert_page`, `write_page_section`, `accept_page_section`, `reject_page_section`, `release_page_section`, `lock_page_section` and `delete_page_section` (SECURITY INVOKER; PUBLIC's EXECUTE, as every core function) — beside `capture`, since a page is a thought and the store writes it through `upsert_thought` / `update_thought` and records lineage in `derivations`. A page's rows go with its thought's delete, whose cascade runs as the owner | `pages` (064) | `SELECT, INSERT, UPDATE` |

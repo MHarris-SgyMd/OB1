@@ -308,8 +308,9 @@ export const ROLE_GRANTS = Object.freeze({
     // server group it also took UPDATE on ob1_agent_keys, for one SELECT).
     Object.freeze({ table: "supersession_proposals", privileges: Object.freeze(["SELECT"]),                     since: "029" }),
     // The thought's own import as a verified upstream entry (190, SMD-3895 PR
-    // 2): ingest-structure.ts writes it after the source row, replacing the
-    // run's own entry when the canonical moves. Soft: without it the entry is
+    // 2): ingest-structure.ts keeps it after the source row
+    // (record_import_upstream), closing any writer's that no longer matches,
+    // the backfill's included. Soft: without it the entry is
     // not written, under a savepoint, and the structure stands.
     Object.freeze({ table: "thought_upstreams", privileges: Object.freeze(["SELECT", "INSERT", "UPDATE"]),     since: "190" }),
   ]),
