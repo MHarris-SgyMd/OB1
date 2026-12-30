@@ -19,10 +19,10 @@
  *    can only make the answer stricter: a detector that is right 98% of the
  *    time is a compliance failure two times in a hundred, so it never gets to
  *    say yes. (`mayLeaveBox` consults it only on an answer that is already
- *    "allowed", and a hook that throws refuses.) Metadata it cannot read — no
- *    JSON object — is not read as metadata with no units: a deny term might
- *    have named it, so any deny term holds it back and no allow term releases
- *    it (SMD-4499; EGRESS_UNITS has the rule).
+ *    "allowed", and a hook that throws refuses.) Metadata the gate cannot read
+ *    — no JSON object — is not read as metadata with no units: a deny term
+ *    might have named it, so mayLeaveBox lets any deny term hold it back and no
+ *    allow term release it (SMD-4499; EGRESS_UNITS has the rule).
  *
  * 2. "Local" is declared, never guessed. `OB1_LLM_LOCAL=1` / `OB1_CHAT_LOCAL=1`
  *    say an endpoint is on this machine or its private network; a loopback
