@@ -128,8 +128,10 @@ case "$url" in
   *python-build-standalone*)
     out=""; prev=""; for a in "$@"; do [ "$prev" = -o ] && out="$a"; prev="$a"; done
     [ ! -e "$S/download-fails" ] || exit 22
-    # state/download-hold: the download waits until the row lets it go.
-    while [ -e "$S/download-hold" ]; do sleep 0.1; done
+    # state/download-hold: the download waits until the row lets it go, a minute at most: an install whose suite
+    # was killed outright fails its download then, where it would wait for ever.
+    n=0; while [ -e "$S/download-hold" ] && [ "$n" -lt 600 ]; do sleep 0.1; n=$((n + 1)); done
+    [ ! -e "$S/download-hold" ] || exit 28
     cp "$S/py.tar.gz" "$out" ;;
   */health) serving || exit 7; if [ -e "$S/health-text" ]; then cat "$S/health-text"; else printf ok; fi ;;
   */info) serving || exit 7; cat "$S/info" ;;
@@ -240,6 +242,8 @@ const sandbox = (o: { label?: string; name?: string; noPython?: boolean } = {}):
   };
 };
 type Result = { code: number; out: string; err: string; calls: string[]; unexpected: string };
+/** What a stub was asked and did not know, by sandbox: read after every run, and held empty by the last row. */
+const askedUnknown = new Map<string, string>();
 type RunOpts = { real?: boolean; umask?: string; shell?: string; env?: Record<string, string>; script?: string; cwd?: string };
 /**
  * Run the script. `real` leaves the label and the port at the script's defaults, the tier's own, and is for
@@ -254,7 +258,9 @@ const run = (b: Box, args: string[] = [], o: RunOpts = {}): Result => {
   const argv = o.umask || o.shell ? ["/bin/bash", "-c", `${prefix}/bin/bash "$0" "$@" ${o.shell ?? ""}`, script, ...all] : ["/bin/bash", script, ...all];
   const p = Bun.spawnSync(argv, { env: { ...b.env, ...o.env }, cwd: o.cwd ?? b.sb, stdout: "pipe", stderr: "pipe" });
   const u = join(b.state, "unexpected");
-  return { code: p.exitCode ?? -1, out: p.stdout.toString(), err: p.stderr.toString(), calls: read(join(b.state, "calls")).split("\n").filter(Boolean), unexpected: existsSync(u) ? read(u) : "" };
+  const unexpected = existsSync(u) ? read(u) : "";
+  if (unexpected) askedUnknown.set(b.sb, unexpected);
+  return { code: p.exitCode ?? -1, out: p.stdout.toString(), err: p.stderr.toString(), calls: read(join(b.state, "calls")).split("\n").filter(Boolean), unexpected };
 };
 const set = (b: Box, name: string, text = "1\n"): void => writeFileSync(join(b.state, name), text);
 const unset = (b: Box, name: string): void => rmSync(join(b.state, name), { force: true });
@@ -527,6 +533,15 @@ for (const [args, words, prep] of [
     const held = read(join(b.state, "loaded"));
     set(b, "loaded", held.replace(`<string>${PORT}</string>`, `<string>0${PORT}</string>`));
     ok(run(b, ["--check"]).out.includes("agent        ok"), "a loaded job whose port has a leading zero: the same port");
+    // Six characters are still a number, and white space around one is not part of it (serve.py's int() drops it).
+    set(b, "loaded", held.replace(`<string>${PORT}</string>`, `<string>00${PORT}</string>`));
+    ok(run(b, ["--check"]).out.includes("agent        ok"), "a loaded job whose port is written with six digits: the same port");
+    set(b, "loaded", held.replace(`<string>${PORT}</string>`, `<string> ${PORT} </string>`));
+    ok(run(b, ["--check"]).out.includes("agent        ok"), "a loaded job whose port has white space around it: the same port");
+    // A port that is no number is said as it is written, never handed to the shell's arithmetic, which would end the run.
+    set(b, "loaded", held.replace(`<string>${PORT}</string>`, "<string>80a</string>"));
+    const word = run(b, ["--check"]);
+    ok(word.code === 1 && new RegExp(`agent +DIFFERS .* serves port 80a, not ${PORT}`).test(word.out) && /tier +ok/.test(word.out), `a loaded job whose port is no number, check: said as written, and the rows after it are read (${word.code}: ${word.out} ${word.err.trim()})`);
     // A job that names no port serves serve.py's default, 8022: asked for on 8922 it would be moved, and is not.
     set(b, "loaded", held.replace(/\s*<key>JEV_PORT<\/key>\s*<string>\d+<\/string>/, ""));
     const none = run(b);
@@ -550,10 +565,23 @@ for (const [args, words, prep] of [
   ok(edited.code === 0 && !edited.out.includes("Nothing to do") && read(b.plist) === filled(b, env, app) && boots(edited) === "bootout,bootstrap", `the plist file edited under a pinned agent: written again and loaded (${edited.code}: ${boots(edited)})`);
   rmSync(join(b.dir, "backups"), { recursive: true });
 
-  // A copy a killed run left half-made is removed by the next install, which holds the lock.
+  // A copy a killed run left half-made is removed by the next install, which holds the lock: the first name's or a
+  // counted one's. No other name is the script's to remove: other words for an id, an id of another length, a name
+  // that goes on after the pid, a link of such a name.
   mkdirSync(join(b.dir, `${app}.new.4242`, "h2o"), { recursive: true });
+  mkdirSync(join(b.dir, `${app}-2.new.4243`, "h2o"), { recursive: true });
+  const notItsOwn = ["app-notes.new.2026", "app-0123.new.7", `${app}0.new.5`, `${app}.new.4242.keep`];
+  for (const n of notItsOwn) mkdirSync(join(b.dir, n));
+  const aside = join(b.sb, "linked-aside");
+  mkdirSync(aside);
+  symlinkSync(aside, join(b.dir, `${app}.new.4244`));
   const tidy = run(b);
   ok(tidy.code === 0 && tidy.out.includes("Nothing to do") && !existsSync(join(b.dir, `${app}.new.4242`)) && tidy.out.includes("which a run that was killed left unfinished"), `a half-made copy left by a killed run: removed, said (${tidy.code}: ${dirs(b, "app-")})`);
+  ok(!existsSync(join(b.dir, `${app}-2.new.4243`)), `a half-made copy of a counted name: removed too (${dirs(b, "app-")})`);
+  ok(notItsOwn.every((n) => existsSync(join(b.dir, n))), `a directory that only looks like a half-made copy (other words, a shorter or a longer id, a name that goes on after the pid): left (${dirs(b, "app-")})`);
+  ok(there(join(b.dir, `${app}.new.4244`)) && existsSync(aside), "a link of a half-made copy's name: left, and what it points at");
+  for (const n of notItsOwn) rmSync(join(b.dir, n), { recursive: true });
+  rmSync(join(b.dir, `${app}.new.4244`));
 
   // ── what launchd holds, not what the file says ──────────────────────────────────────────────────────────────────
   // The plist on disk is the pinned one, but the job launchd holds was loaded from an older text.
@@ -880,6 +908,21 @@ for (const [args, words, prep] of [
     `a plist that names no port put back: it is 8022 that is read (${r.code}: ${r.err.trim().split("\n").at(-1)})`);
 }
 
+// A hand-made plist may keep the key and its string on one line, or name a port that is no number: the first is read
+// as the number it is, and the second leaves the run's own port, the old plist loaded all the same.
+for (const [port, url, what] of [
+  ["<key>JEV_PORT</key><string>08931</string>", "http://127.0.0.1:8931", "its port on the key's own line, with a zero before it: it is 8931 that is read"],
+  ["<key>JEV_PORT</key>\n<string>80a</string>", URL_, "a port that is no number: loaded all the same, and the run's own port is read"],
+] as const) {
+  const b = sandbox();
+  const hand = `a plist made by hand\n${port}\n`;
+  mkdirSync(b.agents, { recursive: true });
+  writeFileSync(b.plist, hand);
+  set(b, "cannot-start", "env-\n");
+  const r = run(b);
+  ok(r.code === 1 && read(b.plist) === hand && loadedText(b) === hand && r.err.includes(`and loaded, and ${url} answers.`), `a plist put back with ${what} (${r.code}: ${r.err.trim().split("\n").at(-1)})`);
+}
+
 // ── the port answers as pinned while the agent just loaded is not running: that answer is another process's ───────
 {
   const b = sandbox();
@@ -1114,6 +1157,8 @@ for (const umask of ["002", "077"]) {
   ok(r.code === 0 && (statSync(b.plist).mode & 0o777) === 0o644, `under umask ${umask}: the plist is mode 644, which launchd loads (${r.code}: ${existsSync(b.plist) ? (statSync(b.plist).mode & 0o777).toString(8) : "none"})`);
   const made = join(b.dir, dirs(b, "env-")[0] ?? "none", "installed");
   ok(existsSync(made) && (statSync(made).mode & 0o777) === 0o644 && (statSync(join(b.dir, dirs(b, "app-")[0] ?? "none", "contract.py")).mode & 0o022) === 0, `under umask ${umask}: what the agent runs is the user's alone to write, and readable (${existsSync(made) ? (statSync(made).mode & 0o777).toString(8) : "none"})`);
+  const madeDirs = [b.dir, join(b.dir, dirs(b, "env-")[0] ?? "none"), join(b.dir, dirs(b, "app-")[0] ?? "none", "h2o"), join(b.dir, "backups")].filter((d) => existsSync(d));
+  ok(madeDirs.length >= 3 && madeDirs.every((d) => (statSync(d).mode & 0o777) === 0o755), `under umask ${umask}: the directories it makes are anyone's to enter and the user's alone to write (${madeDirs.map((d) => (statSync(d).mode & 0o777).toString(8))})`);
 }
 
 // ── an offline answer without the weights, or with another commit's snapshot, is not "cached" ─────────────────────
@@ -1172,6 +1217,24 @@ for (const umask of ["002", "077"]) {
   ok(run(b, ["--dir", dir, "--agents", agents, "--log", log]).out.includes("Nothing to do"), "odd paths, install again: nothing to do");
   ok(run(b, ["--dir", dir, "--agents", agents, "--log", log, "--check", "--port", "8930"]).out.includes("1 line(s) differ"), "check with another port: the plist differs by that line");
   ok(run(b, ["--dir", dir, "--agents", agents, "--check"]).out.includes(`2 line(s) differ`), "check with the log left to its default, <label>.log: the plist differs by its two log lines");
+
+  // A plist holds such a path escaped, and that is how a directory's name is looked for in one.
+  {
+    // Two as pinned, the plist naming the second of each: the tier stays where it is.
+    for (const n of [env, app]) Bun.spawnSync(["mv", join(dir, n), join(dir, `${n}-2`)]);
+    const second = text.replaceAll(`/${env}/`, `/${env}-2/`).replaceAll(`/${app}/`, `/${app}-2/`);
+    writeFileSync(plist, second);
+    set(b, "loaded", second);
+    for (const n of [env, app]) Bun.spawnSync(["cp", "-R", join(dir, `${n}-2`), join(dir, n)]);
+    const r2 = run(b, ["--dir", dir, "--agents", agents, "--log", log]);
+    ok(second !== text && r2.code === 0 && r2.out.includes("Nothing to do") && boots(r2) === "" && read(plist) === second, `odd paths, two environments and two copies as pinned: the ones the plist names are kept, and the tier is not moved (${r2.code}: ${boots(r2)} ${r2.err.trim()})`);
+    // A directory another label's plist names, beside this one, is in use; one that nothing names is not.
+    mkdirSync(join(dir, "app-000000000000", "h2o"), { recursive: true });
+    mkdirSync(join(dir, "env-000000000000"));
+    writeFileSync(join(agents, "test.ob1.another.plist"), `<string>${xml(join(dir, "app-000000000000"))}/h2o/serve.py</string>\n`);
+    const c2 = run(b, ["--dir", dir, "--agents", agents, "--log", log, "--check"]);
+    ok(c2.out.includes(`not used by ${b.label}: ${join(dir, "env-000000000000")} `) && !c2.out.includes(`not used by ${b.label}: ${join(dir, "app-000000000000")} `), `odd paths: a directory another label's plist names is not said to be unused, and one nothing names is (${c2.out})`);
+  }
 }
 
 // ── a signal while the old agent is being unloaded: the plist is already replaced, so it is put back ──────────────
@@ -1208,6 +1271,8 @@ for (const [second, first] of [[false, "SIGTERM"], [false, "SIGINT"], [false, "S
   ok(code === want && err.includes("stopped before the new tier had answered") && read(b.plist) === HAND, `${why}: exit ${want}, the old plist back (${code}: ${err.trim()})`);
   if (!second) ok(loadedText(b) === HAND, `${why}: and loaded`);
 }
+
+ok(askedUnknown.size === 0, `no stub was asked something it does not know, in any run of the script (${[...askedUnknown.values()].join(" ").trim()})`);
 
 console.log(`test-h2o-install: ${pass} passed, ${fail} failed`);
 if (fail > 0) process.exit(1);
