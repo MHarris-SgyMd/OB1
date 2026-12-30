@@ -11263,13 +11263,19 @@ first, and each says why it matters: its level and where it came from, its due
 time or overdue. A brain before migration 122, or a priority read that fails (a
 role without the priority group's grants, a refused operator's setting), leaves
 the share by recency, and the run says why; `importance`, which any key could
-set on its own rows, is retired (SMD-2653). `test-weekly-digest.ts` holds the pick, the
+set on its own rows, is retired (SMD-2653). Before the worker key is resolved
+(its registry write) or anything read, the run asks the connection which
+database it reached, and one that is not the URL's (an exported `PGDATABASE`
+beats it in Bun's client) is refused, exit 2, the refusal naming the two
+databases and nothing else of the URL (SMD-4505, as `lint-sweep.ts` does).
+`test-weekly-digest.ts` holds the pick, the
 priority read's fallbacks, each pick's reason, the
-chunking and the gate over a digest subject (the drop-the-gate mutant and each
-allow term); `test-live.ts` [36] the sink end to end — a stub that records zero
+chunking, the gate over a digest subject (the drop-the-gate mutant and each
+allow term) and that refusal over a stub connection, the key's lookup never
+called; `test-live.ts` [36] the sink end to end — a stub that records zero
 Telegram sends under deny and one when allowed, an Urgent ticket's row and an
-overdue item leading the prompt before newer rows, and a burst stated Urgent kept
-to its share.
+overdue item leading the prompt before newer rows, a burst stated Urgent kept
+to its share, and `PGDATABASE=template1` refused with no agent registered.
 
 ```bash
 bun weekly-digest.ts --url … --output stdout                 # synthesize + print; no send hop
