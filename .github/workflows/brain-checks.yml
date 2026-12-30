@@ -1723,9 +1723,12 @@ jobs:
     env:
       OB1_TEST_COUNTS: /tmp/ob1-test-counts/counts.jsonl
 
-    # The live suite in six shards, one cell each, on a database of its own
-    # (SMD-3048): sleep, long and extract are the sections test-live.ts's
-    # SHARDS lists, split by their CI times into cells about equally long
+    # The live suite in twelve shards, two a cell, each on a Postgres of its
+    # own (SMD-5762): a cell runs the shard it is named for and that name with
+    # a b, side by side, since each mostly waits out real clocks (the two
+    # heaviest used 7% of four cores between them). The cells were six shards
+    # until then, one each, and no section changed cells (SMD-3048): sleep,
+    # long and extract are the sections test-live.ts's SHARDS lists, split by their CI times into cells about equally long
     # (SMD-3469); sweep began as [38s] alone, the subject sweep under sleep,
     # which no other cell had room for (SMD-3306 PR 6b-2), and went back
     # to the rest when [38p] had grown to make sweep the run's longest
@@ -1741,8 +1744,9 @@ jobs:
         shard: [rest, sleep, long, extract, sweep, claims]
 
     steps:
-      # The job's Postgres, started by its first step in the background
-      # (SMD-3474): a service container was pulled and started in "Initialize
+      # The job's Postgres, one for each of the cell's two shards (each drops the
+      # schema, and roles are the cluster's), started by its first step in the
+      # background (SMD-3474): a service container was pulled and started in "Initialize
       # containers", 7-10 s before the first step, most of it the pull; this
       # pull overlaps the checkout, Bun's setup and the installs. Not
       # with-postgres.sh, which exists for developers, who mostly run podman.
@@ -1760,7 +1764,8 @@ jobs:
         run: |
           pull() { local try; for try in 1 2 3; do docker pull -q "$IMAGE" && return 0; echo "pull try $try failed"; [ "$try" = 3 ] || sleep $((try * 3)); done; return 1; }
           (set +e
-           pull && docker run -d --name postgres -p 5432:5432 -e POSTGRES_PASSWORD=ob1test -e POSTGRES_DB=ob1test "$IMAGE"
+           pull && docker run -d --name postgres -p 5432:5432 -e POSTGRES_PASSWORD=ob1test -e POSTGRES_DB=ob1test "$IMAGE" \
+             && docker run -d --name postgres-b -p 5433:5432 -e POSTGRES_PASSWORD=ob1test -e POSTGRES_DB=ob1test "$IMAGE"
            rc=$?; echo "$rc" > "$RUNNER_TEMP/postgres-start.rc.part"; mv "$RUNNER_TEMP/postgres-start.rc.part" "$RUNNER_TEMP/postgres-start.rc") > "$RUNNER_TEMP/postgres-start.log" 2>&1 < /dev/null &
         env:
           IMAGE: pgvector/pgvector:0.8.6-pg16
@@ -1821,18 +1826,20 @@ jobs:
             done
           }
           started
-          ready postgres
+          ready postgres; ready postgres-b
 
       # Covers what test-schema does not reach (PGlite structurally could not,
       # until SMD-5549): the migration runner over TCP, Bun's driver-level jsonb
       # binding (where the double-encoding bug lived), and whether the planner
-      # actually reaches for the HNSW index at a size worth its while.
-      - name: Run the live suite's shard
+      # actually reaches for the HNSW index at a size worth its while. Each
+      # shard is a leg of .github/ci/legs.sh (SMD-4722), its lines stamped so
+      # its sections can be timed from the log; the step waits on both.
+      - name: Run the cell's two shards of the live suite
         working-directory: db
-        run: bun test-live.ts
-        env:
-          DATABASE_URL: postgres://postgres:ob1test@127.0.0.1:5432/ob1test
-          OB1_LIVE_SHARD: ${{ matrix.shard }}
+        run: |
+          DATABASE_URL=postgres://postgres:ob1test@127.0.0.1:5432/ob1test OB1_LIVE_SHARD=${{ matrix.shard }} bash ../.github/ci/legs.sh start --stamp db-live 660 test-live-${{ matrix.shard }} -- bun test-live.ts
+          DATABASE_URL=postgres://postgres:ob1test@127.0.0.1:5433/ob1test OB1_LIVE_SHARD=${{ matrix.shard }}b bash ../.github/ci/legs.sh start --stamp db-live 660 test-live-${{ matrix.shard }}b -- bun test-live.ts
+          bash ../.github/ci/legs.sh collect db-live "Schema against real Postgres (${{ matrix.shard }})"
 
       # pgvector installed off the connection's search_path — how Supabase and
       # several managed providers ship it. The runner heals its own session and
@@ -1868,7 +1875,7 @@ jobs:
         if: always()
         run: |
           for _ in $(seq 50); do [ -s "$RUNNER_TEMP/postgres-start.rc" ] && break; sleep 0.2; done
-          for c in postgres; do
+          for c in postgres postgres-b; do
             echo "::group::$c's log"; docker logs "$c" 2>&1 || true; echo "::endgroup::"
             docker rm -f "$c" > /dev/null 2>&1 || true
           done
