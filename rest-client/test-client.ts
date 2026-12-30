@@ -187,6 +187,9 @@ console.log("\n[3] Every operation through the client: its input arrives as the 
     // Support records (SMD-3896 PR 2): the thought in the path, the limit in the query.
     thought_support: { id: ID },
     thought_dependents: { id: ID, limit: 7 },
+    // Upstream entries (SMD-3895 PR 2): the read's id in the path; a withdrawal's id in the path and its reason in the body.
+    thought_upstreams: { id: ID },
+    withdraw_upstream: { id: ID, reason: "unavailable" },
     // What correcting a thought touches (SMD-3897 PR 2): the thought in the path; the version, bounds and a cursor with characters a query would mangle in the query.
     thought_impact: { id: ID, fingerprint: "c".repeat(64), max_depth: 3, work_cap: 50, after: "a+b/c=?&d", limit: 7 },
     // The agenda (SMD-3669): its scope and flags ride the query string.

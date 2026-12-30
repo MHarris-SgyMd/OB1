@@ -1350,13 +1350,14 @@ const forwarded = (p: Principal): boolean => p.act !== undefined && p.run === un
  * not answer it (SMD-2888), and `support` (null: SMD-3896's record is refused
  * such a key), and `grounding` (SMD-1733: the stance it declared, the same
  * whatever the brain holds), and `window` (SMD-2011: that it stated one, not
- * whether it was written) — and not the provider's address, the egress
+ * whether it was written), and `upstreams` (SMD-3895 PR 2: its own entries'
+ * write, its key's set alone) — and not the provider's address, the egress
  * gate's reasons or the extractor's tags (the maintainer's call, SMD-2284
  * review pass 1). A reader is told the whole value.
  */
 type Captured = Extract<Awaited<ReturnType<Core["capture"]>>, { ok: true }>["value"];
 const capturedFor = (p: Principal, v: Captured): object =>
-  canRead(p) ? v : { id: v.id, ...(v.existed === undefined ? {} : { existed: v.existed }), embeddingCall: v.embeddings.allowed, chunks: v.chunks, contextFailures: v.contextFailures, ...(v.vectorFailed ? { vectorFailed: v.vectorFailed.reason } : {}), support: v.support, ...(v.grounding ? { grounding: v.grounding } : {}), ...(v.window ? { window: v.window } : {}) };
+  canRead(p) ? v : { id: v.id, ...(v.existed === undefined ? {} : { existed: v.existed }), embeddingCall: v.embeddings.allowed, chunks: v.chunks, contextFailures: v.contextFailures, ...(v.vectorFailed ? { vectorFailed: v.vectorFailed.reason } : {}), support: v.support, upstreams: v.upstreams, ...(v.grounding ? { grounding: v.grounding } : {}), ...(v.window ? { window: v.window } : {}) };
 
 /**
  * Where this server's routes sit in the URL its caller used: "" on the mesh,
