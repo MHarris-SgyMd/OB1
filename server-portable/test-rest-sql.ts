@@ -9923,6 +9923,18 @@ console.log("\n[54] Upstream entries through both doors (SMD-3895 PR 2, migratio
         && onForgotten.status === 404 && onForgotten.body.code === "NOT_FOUND",
       `a ref on two lines is refused REFUSED_INPUT, nothing written; an edit of upstreams alone on a forgotten thought is NOT_FOUND (${twoLines.status} ${onForgotten.status} ${String(onForgotten.body.code)})`);
 
+    // Review pass 4. What 190 would refuse is the schema's refusal, nothing written: a day there is not, a thought entry
+    // whose ref is no id, an import ref that is no <system>:<identity>, one upstream named twice at a version.
+    const early = await Promise.all([
+      rest("POST", "/v1/thoughts", { content: "[54] upstreams: refused early, a day there is not", upstreams: [{ kind: "url", ref: "https://example.com/d", observed_at: "2026-02-30" }] }),
+      rest("POST", "/v1/thoughts", { content: "[54] upstreams: refused early, a thought ref no id", upstreams: [{ kind: "thought", ref: "not-an-id" }] }),
+      rest("POST", "/v1/thoughts", { content: "[54] upstreams: refused early, an import ref", upstreams: [{ kind: "import", ref: "no system here" }] }, KEYS.writer),
+      rest("POST", "/v1/thoughts", { content: "[54] upstreams: refused early, named twice", upstreams: [{ kind: "url", ref: "https://example.com/t", observed_at: "2026-12-01" }, { kind: "url", ref: "https://example.com/t", observed_at: "2026-12-02" }] }),
+    ]);
+    const earlyRows = Number((await sql`SELECT count(*)::int AS n FROM thoughts WHERE content LIKE '[54] upstreams: refused early%'`)[0].n);
+    assert(early.every((r) => r.status === 400 && r.body.code === "REFUSED_INPUT") && earlyRows === 0,
+      `a day there is not, a thought ref that is no id, an import ref that is no <system>:<identity> and an upstream named twice at a version are refused REFUSED_INPUT, nothing written (${early.map((r) => r.status).join(" ")}; ${earlyRows} written)`);
+
     // Review pass 3. The brain's own verified import, refused to its importer key as the brain's, not as another key's;
     // an empty set from a key holding none says so, not "0 entries stand as sent".
     const imported = await rest("POST", "/v1/thoughts", { content: "[54] upstreams: an imported ticket" });

@@ -3172,9 +3172,17 @@ and close them, over REST and MCP alike:
   import path (the board sync and the importers) writes it from the thought's source
   row, closes one that no longer matches, on this thought or on one a take left, and
   never re-creates one an operator withdrew or marked unavailable, of that source at that
-  hash (a new hash is a new entry); one it replaced itself is written again when the
-  source comes back to that hash (a revert, a take back). `observed_at` is a day (its UTC midnight) or a time with its zone: anything else,
-  a NUL in a ref and a ref on two lines are refused by the schema (`REFUSED_INPUT`).
+  hash on that thought (a new hash is a new entry, and so is a take of the source to
+  another thought); one it replaced itself is written again when the source comes back
+  to that hash (a revert, a take back).
+- **Refused before anything is written.** `observed_at` is a day (its UTC midnight) or
+  a time with its zone, and a time there is. Anything else, a NUL in a ref, a ref on two
+  lines, a `thought` ref that is no id, an `import` ref that is no `<system>:<identity>`,
+  and two entries of one kind, ref and version in one list are refused by the schema
+  (`REFUSED_INPUT`), nothing written.
+- **History keeps a ref whole.** A withdrawn or replaced entry stays readable in
+  `thought_upstreams`' history: a ref that holds a secret (a URL with a token) is removed
+  by deleting or forgetting its thought, nothing else.
 - **Written after the thought**, in a transaction of its own, as a support record is:
   refusals (`BAD_ENTRIES`, `THOUGHT_NOT_FOUND`, `FORGOTTEN`, `UPSTREAM_NOT_FOUND`) and the
   server's `UNAVAILABLE` (a raise, its reason one of the server's words) are values beside

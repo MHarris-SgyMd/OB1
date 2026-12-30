@@ -2871,7 +2871,8 @@ one on the thought that is not its source row now, and on any other thought
 that no longer holds that source (a take), whoever wrote it, and writes one
 unless one of that source and hash stands open or an operator closed one:
 one an operator withdrew or marked unavailable stays so for that source at
-that hash (a new hash is a new entry), while one the import path replaced
+that hash on that thought (a new hash is a new entry, and so is a take of the
+source to another thought), while one the import path replaced
 itself is written again when the source comes back to that hash (a revert, a
 take back). Each entry's mark is read, never stored:
 `gone` or `forgotten` for a thought entry whose thought is not there, `moved`
