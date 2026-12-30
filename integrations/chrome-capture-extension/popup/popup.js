@@ -1,6 +1,14 @@
 (function () {
   'use strict';
 
+  const { ERR } = OBConfig.logger();
+
+  // The display name is the manifest's alone (SMD-4093).
+  const displayName = chrome.runtime.getManifest().name;
+  document.title = displayName;
+  document.getElementById('popup-heading').textContent = displayName;
+  document.getElementById('config-missing-heading').textContent = `Configure ${displayName}`;
+
   const statusDot = document.getElementById('status-dot');
   const configMissing = document.getElementById('config-missing');
   const openConfigBtn = document.getElementById('open-config-btn');
@@ -69,7 +77,7 @@
       return;
     }
     statusDot.classList.add('disconnected');
-    statusDot.title = 'Daemonic Brain not configured';
+    statusDot.title = OBConfig.NOT_CONFIGURED_MESSAGE;
   }
 
   function showResult(message, kind) {
@@ -290,7 +298,7 @@
     try {
       const config = await OBConfig.getConfig();
       if (!OBConfig.isConfigured(config)) {
-        throw new Error('Daemonic Brain is not configured. Click "Reconfigure API URL & Key" on the Settings tab.');
+        throw new Error(OBConfig.NOT_CONFIGURED_MESSAGE);
       }
       const response = await chrome.runtime.sendMessage({
         type: 'TEST_CONNECTION',
@@ -361,7 +369,7 @@
         syncAutoToggle.checked = Boolean(response.syncState.autoSyncEnabled);
       }
     } catch (err) {
-      console.error('[Daemonic Brain Capture] Failed to load Claude sync state', err);
+      ERR('Failed to load Claude sync state', err);
     }
     try {
       const response = await chrome.runtime.sendMessage({ type: 'GET_CHATGPT_SYNC_STATE' });
@@ -370,7 +378,7 @@
         chatgptSyncAutoToggle.checked = Boolean(response.syncState.autoSyncEnabled);
       }
     } catch (err) {
-      console.error('[Daemonic Brain Capture] Failed to load ChatGPT sync state', err);
+      ERR('Failed to load ChatGPT sync state', err);
     }
     await refreshGeminiSyncUI();
   }
@@ -471,7 +479,7 @@
         }
       }
     } catch (err) {
-      console.error('[Daemonic Brain Capture] Failed to load Gemini sync state', err);
+      ERR('Failed to load Gemini sync state', err);
     }
   }
 
@@ -489,7 +497,7 @@
           }
         }
       } catch (err) {
-        console.error('[Daemonic Brain Capture] Gemini sync poll failed', err);
+        ERR('Gemini sync poll failed', err);
         stopGeminiSyncPolling();
       }
     }, 2000);
@@ -628,7 +636,7 @@
       // it completes or is canceled. Progress surfaces via GEMINI_SYNC_STATUS
       // polling below.
       chrome.runtime.sendMessage({ type: messageType }).catch((err) => {
-        console.error(`[Daemonic Brain Capture] Gemini sync ${isResume ? 'resume' : 'start'} errored`, err);
+        ERR(`Gemini sync ${isResume ? 'resume' : 'start'} errored`, err);
       });
       startGeminiSyncPolling();
       refreshGeminiSyncUI();
@@ -642,7 +650,7 @@
         await chrome.runtime.sendMessage({ type: 'GEMINI_SYNC_CANCEL' });
         await refreshGeminiSyncUI();
       } catch (err) {
-        console.error('[Daemonic Brain Capture] Gemini sync cancel failed', err);
+        ERR('Gemini sync cancel failed', err);
       } finally {
         geminiSyncCancelBtn.disabled = false;
       }
@@ -657,7 +665,7 @@
       geminiSyncProgressBar.style.width = '4%';
       geminiSyncProgressText.textContent = 'Starting incremental sync...';
       chrome.runtime.sendMessage({ type: 'GEMINI_SYNC_INCREMENTAL' }).catch((err) => {
-        console.error('[Daemonic Brain Capture] Gemini sync incremental errored', err);
+        ERR('Gemini sync incremental errored', err);
       });
       startGeminiSyncPolling();
       refreshGeminiSyncUI();
@@ -684,7 +692,7 @@
           'success'
         );
       } catch (err) {
-        console.error('[Daemonic Brain Capture] Gemini auto-sync toggle failed', err);
+        ERR('Gemini auto-sync toggle failed', err);
         // Revert the checkbox on failure so the UI matches persisted state.
         geminiSyncAutoToggle.checked = !enabled;
         showSyncResult(err.message, 'error');
@@ -693,7 +701,7 @@
   }
 
   refresh().catch((error) => {
-    console.error('[Daemonic Brain Capture] Popup init failed', error);
+    ERR('Popup init failed', error);
     showResult(error.message, 'error');
     setStatusDot(false, true);
   });

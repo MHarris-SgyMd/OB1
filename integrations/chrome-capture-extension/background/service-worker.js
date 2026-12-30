@@ -11,6 +11,8 @@ importScripts(
   './gemini-sync.js'
 );
 
+const { LOG, WARN, ERR } = OBConfig.logger();
+
 const RETRY_ALARM_NAME = 'ob_capture_retry_queue';
 const SYNC_ALARM_NAME = 'ob_capture_sync';
 const CHATGPT_SYNC_ALARM_NAME = 'ob_capture_chatgpt_sync';
@@ -51,10 +53,10 @@ function persistSessionMetrics() {
   if (!chrome.storage.session) return;
   try {
     chrome.storage.session.set({ [SESSION_METRICS_KEY]: sessionMetrics }).catch((err) => {
-      console.warn('[Daemonic Brain Capture] persistSessionMetrics failed', err);
+      WARN('persistSessionMetrics failed', err);
     });
   } catch (err) {
-    console.warn('[Daemonic Brain Capture] persistSessionMetrics threw', err);
+    WARN('persistSessionMetrics threw', err);
   }
 }
 
@@ -68,13 +70,13 @@ async function restoreSessionMetrics() {
       }
     }
   } catch (err) {
-    console.warn('[Daemonic Brain Capture] restoreSessionMetrics failed', err);
+    WARN('restoreSessionMetrics failed', err);
   }
   await refreshBadge();
 }
 
 const REDACTED_RESTRICTED_PREVIEW = '[restricted content blocked locally]';
-const NOT_CONFIGURED_ERROR = 'Daemonic Brain is not configured. Click the extension icon and complete the Configure screen.';
+const NOT_CONFIGURED_ERROR = OBConfig.NOT_CONFIGURED_MESSAGE;
 
 function withStorageLock(fn) {
   _storageLock = _storageLock.then(fn, fn);
@@ -167,7 +169,7 @@ async function ensureSeenFpCache() {
         }
         await chrome.storage.local.set(buckets);
         await chrome.storage.local.remove(legacyKey);
-        console.log(`[Daemonic Brain Capture] Migrated ${legacy.length} fingerprints to bucketed storage`);
+        LOG(`Migrated ${legacy.length} fingerprints to bucketed storage`);
       }
 
       seenFpCache = cache;
@@ -220,7 +222,7 @@ async function rememberFingerprint(fingerprint) {
     } catch (err) {
       // Quota or IO failure: keep the in-memory entry so this SW lifetime
       // still dedups, but surface the problem instead of failing silently.
-      console.error('[Daemonic Brain Capture] Failed to persist fingerprint bucket', err);
+      ERR('Failed to persist fingerprint bucket', err);
       sessionMetrics.lastError = `Fingerprint store write failed: ${err.message}`;
       persistSessionMetrics();
     }
@@ -247,7 +249,7 @@ async function refreshBadge() {
     const config = await OBConfig.getConfig();
     updateBadge(config);
   } catch (err) {
-    console.error('[Daemonic Brain Capture] Failed to refresh badge', err);
+    ERR('Failed to refresh badge', err);
   }
 }
 
@@ -767,7 +769,7 @@ async function ensureGeminiSyncAlarm() {
       chrome.alarms.create(GEMINI_SYNC_ALARM_NAME, { periodInMinutes: s.autoSyncIntervalMinutes || 240 });
     }
   } catch (err) {
-    console.error('[Daemonic Brain Capture] ensureGeminiSyncAlarm failed', err);
+    ERR('ensureGeminiSyncAlarm failed', err);
   }
 }
 
@@ -882,7 +884,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === RETRY_ALARM_NAME) {
     processRetryQueue(false).catch((error) => {
-      console.error('[Daemonic Brain Capture] Retry queue processing failed', error);
+      ERR('Retry queue processing failed', error);
     });
   }
   if (alarm.name === SYNC_ALARM_NAME) {
@@ -890,9 +892,9 @@ chrome.alarms.onAlarm.addListener((alarm) => {
       captureHandler: processCaptureRequest,
       onProgress: null
     }).then((result) => {
-      console.log(`[Daemonic Brain Capture] Claude auto-sync complete: ${result.synced} synced, ${result.skipped} skipped, ${result.errors} errors`);
+      LOG(`Claude auto-sync complete: ${result.synced} synced, ${result.skipped} skipped, ${result.errors} errors`);
     }).catch((error) => {
-      console.error('[Daemonic Brain Capture] Claude auto-sync failed', error);
+      ERR('Claude auto-sync failed', error);
     });
   }
   if (alarm.name === CHATGPT_SYNC_ALARM_NAME) {
@@ -900,14 +902,14 @@ chrome.alarms.onAlarm.addListener((alarm) => {
       captureHandler: processCaptureRequest,
       onProgress: null
     }).then((result) => {
-      console.log(`[Daemonic Brain Capture] ChatGPT auto-sync complete: ${result.synced} synced, ${result.skipped} skipped, ${result.errors} errors`);
+      LOG(`ChatGPT auto-sync complete: ${result.synced} synced, ${result.skipped} skipped, ${result.errors} errors`);
     }).catch((error) => {
-      console.error('[Daemonic Brain Capture] ChatGPT auto-sync failed', error);
+      ERR('ChatGPT auto-sync failed', error);
     });
   }
   if (alarm.name === GEMINI_SYNC_ALARM_NAME) {
     if (!self.OBGeminiSync || typeof self.OBGeminiSync.syncIncremental !== 'function') {
-      console.warn('[Daemonic Brain Capture] Gemini auto-sync fired but OBGeminiSync is unavailable');
+      WARN('Gemini auto-sync fired but OBGeminiSync is unavailable');
       return;
     }
     // If the previous run is paused on a Google challenge (state=canceled
@@ -920,14 +922,14 @@ chrome.alarms.onAlarm.addListener((alarm) => {
         const status = await self.OBGeminiSync.getStatus();
         const s = status && status.status;
         if (s && s.state === 'canceled' && Number(s.pending) > 0) {
-          console.log('[Daemonic Brain Capture] Gemini auto-sync skipped: previous run paused (resume from popup)');
+          LOG('Gemini auto-sync skipped: previous run paused (resume from popup)');
           return;
         }
         const result = await self.OBGeminiSync.syncIncremental({ trigger: 'alarm' });
-        console.log(`[Daemonic Brain Capture] Gemini auto-sync complete:`,
+        LOG('Gemini auto-sync complete:',
           result && (result.message || `captured=${result.totals?.captured || 0} completed=${result.completed || 0}`));
       } catch (error) {
-        console.error('[Daemonic Brain Capture] Gemini auto-sync failed', error);
+        ERR('Gemini auto-sync failed', error);
       }
     })();
   }
@@ -950,7 +952,7 @@ chrome.runtime.onInstalled.addListener((details) => {
     if (!OBConfig.isConfigured(config)) {
       chrome.tabs.create({ url: chrome.runtime.getURL('popup/config.html') });
     }
-  }).catch((err) => console.error('[Daemonic Brain Capture] Install config check failed', err));
+  }).catch((err) => ERR('Install config check failed', err));
 });
 
 // Rehydrate metrics (and repaint the badge) on every service-worker wake,

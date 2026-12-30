@@ -37,7 +37,7 @@
  */
 
 import type { SQL } from "bun";
-import { admitted, leaseRefusal, DEFAULT_HEARTBEAT_S, DEFAULT_TTL_S, heartbeatFor, MAX_BATCH, MAX_WORKERS, sleepUnless, type Admit, type PassStop } from "./lease.ts";
+import { admitted, leaseRefusal, leaseRelease, DEFAULT_HEARTBEAT_S, DEFAULT_TTL_S, heartbeatFor, MAX_BATCH, MAX_WORKERS, sleepUnless, type Admit, type PassStop } from "./lease.ts";
 import { databaseUnavailable, followedPass, lookupOutage, MAX_CALL_TIMEOUT_S, probeAtStart, regateMessage, throughOutage, waitAtStart, workerIdentity, type FollowerRefusal, type Probe, type StartRefusal, type StartResult } from "./worker-bootstrap.ts";
 import { printFailures } from "./claim-loop.ts";
 import { passStamper, stampKey, type MalformedBlock, type PassStamper, type StampingWorker } from "./pass-stamp.ts";
@@ -672,12 +672,12 @@ export async function failedRows(o: { sql: SQL; job: string; err: Writer["err"] 
 
 /**
  * What a run leaves in the pool: rows still leased, unless it stopped, and rows still pending, unless it stopped or
- * reached its --limit. `holders` adds how a holder is found and a dead one's rows returned (consolidation's and
- * extraction's).
+ * reached its --limit. `holders` adds how a holder is found and a dead one's rows returned under `job` (consolidation's
+ * and extraction's): lease.ts's leaseRelease, preflight's release_stale_leases tool (SMD-2656).
  */
-export function leftInPool(after: { claimed: number; pending: number }, o: { err: Writer["err"]; ttl: number; stopping: boolean; limitReached: () => boolean; holders: boolean }): void {
+export function leftInPool(after: { claimed: number; pending: number }, o: { err: Writer["err"]; job: string; ttl: number; stopping: boolean; limitReached: () => boolean; holders: boolean }): void {
   if (after.claimed > 0 && !o.stopping) {
-    o.err(`\n  ${after.claimed} row(s) are still leased — by another process running this job, or left by a worker that failed. They return to the pool within ${o.ttl} s of the holder's last heartbeat${o.holders ? "; --status names each holder, and a dead one's rows return at once with SELECT release_claims_for_worker(job, worker_id)" : ""}.`);
+    o.err(`\n  ${after.claimed} row(s) are still leased — by another process running this job, or left by a worker that failed. They return to the pool within ${o.ttl} s of the holder's last heartbeat${o.holders ? `; --status names each holder. A dead one's rows: ${leaseRelease(o.job)}` : ""}.`);
   }
   if (after.pending > 0 && !o.stopping && !o.limitReached()) {
     o.err(`\n  ${after.pending} row(s) are still pending: every worker stopped before the pool was empty. Re-run.`);
