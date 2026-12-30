@@ -3406,7 +3406,8 @@ called which tool, when, and how much came back — so name keys after clients,
 not people (`ob1.agent`), before pointing at a collector elsewhere.
 
 A request the server did not accept — no key, one it refused (revoked, busy,
-outside the door's scopes), a webhook delivery its plugin refused — sends its
+outside the door's scopes), a webhook delivery whose sender its plugin did not
+verify, a 2xx included (readwise's 200 to an empty body, SMD-4083) — sends its
 span and log record within 60 a minute per server; past that, its point on
 `http.server.request.duration` and its line still count it, the line naming a
 trace that was not sent, and one line says how many sent neither: at the
@@ -3418,7 +3419,8 @@ parent. A keyless flood otherwise put about 1 KB a request on a collector's
 disk (measured on the profile below before the budget: 5,000 in under a
 second, about 5 MB; with it, Loki took 28 KB for the same 5,000 and Tempo held
 60 of their traces), and its Loki and Tempo expire by age alone. A key
-accepted, or a delivery its plugin accepted, is never held to it. A keyed
+accepted, or a delivery whose sender its plugin verified (`verified: true` on
+its answer, whatever the status), is never held to it. A keyed
 client can still fill a batch's queue (a 100-call batch, 101 spans), and while
 the collector lags what is past it is dropped — said as `queue full` — though
 every line is still written.

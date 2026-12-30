@@ -15,7 +15,7 @@ An architecture decision record. **Proposed and accepted by the maintainer on 20
 
 Whether a thought still holds is answered on main by several records, each in its own words, and no read puts them together:
 
-- **The `supersedes` pointer** (025), on the newer thought. It is shown as `⚠ Superseded by a newer thought` (`server-portable/render.ts:786`, `:1001`, `:1128`), and `node_state.superseded_by` (068's `ob1_superseded_by`) demotes the older thought under `prefer_current` (059; 075 and 077 carry that demotion in today's bodies).
+- **The `supersedes` pointer** (025), on the newer thought. It is shown as `⚠ Superseded by a newer thought` (`server-portable/render.ts:786`, `:1001`, `:1128`), and `node_state.superseded_by` (068's `ob1_superseded_by`) demotes the older thought under `prefer_current` (059; 189 carries that demotion in today's body, on 077's).
 - **Supersession proposals** (029): `pending`, `accepted`, `rejected`, and since 063 `stale`. A pending conflict leaves both sides reading plain in search and fetch. The write-path eval's reader marks a thought contested by reading the proposal list itself (`evals/write-path.ts`).
 - **Judged relations** (084, 102): `related`, `evolves`, `duplicate`, `distinct`, and thread edges (120), which are `evolves` with a subject key.
 - **Citation facets** (042): active, expired or superseded, detached when their source is deleted.

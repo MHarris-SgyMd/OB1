@@ -22,6 +22,13 @@ const EXPOSURE =
 const APPLY_014 = "Apply the migrations through db/migrations/014_filtered_match_thoughts.sql.";
 
 /**
+ * 189 last defines search_thoughts_current's 8-argument body, on 077's (SMD-5728 PR 2): a remedy that applies 075 or 077
+ * by hand puts a body back that ranks an ended fact as a current one. It needs 179's window columns and refuses without
+ * them, so a brain from before 179 stops at 077 and gets it from the migrator.
+ */
+export const THEN_189 = " Then, where thoughts has valid_until (migration 179), db/migrations/189_ended_facts_rank_lower.sql, which last defines search_thoughts_current's 8-argument body.";
+
+/**
  * 020 gave match_thoughts and search_thoughts_hybrid the forms the servers
  * call; 027 last defines search_thoughts_hybrid (the relative floor) and 074
  * match_thoughts (041's body — 039's half-precision walk over 038's gate, run
@@ -32,7 +39,7 @@ const APPLY_014 = "Apply the migrations through db/migrations/014_filtered_match
  * 6-argument match_thoughts beside 074's, every 6-argument call ambiguous; so
  * the signature remedies name all three, in order.
  */
-const APPLY_020 = "Apply db/migrations/020_match_thoughts_recency.sql, then 027_search_thoughts_relative_floor.sql, 074_min_trust.sql, 075_min_trust_hybrid.sql and 077_references_settled.sql (075 and 074 the last definers of search_thoughts_hybrid and match_thoughts, 077 of search_thoughts_current's 8-argument body, 027's body the hybrid's).";
+const APPLY_020 = "Apply db/migrations/020_match_thoughts_recency.sql, then 027_search_thoughts_relative_floor.sql, 074_min_trust.sql, 075_min_trust_hybrid.sql and 077_references_settled.sql (075 and 074 the last definers of search_thoughts_hybrid and match_thoughts, 027's body the hybrid's)." + THEN_189;
 
 const APPLY_074 = "Apply db/migrations/074_min_trust.sql.";
 
@@ -107,9 +114,10 @@ const RUNS_COLUMNS = `COALESCE(b.runs, CASE WHEN i.indrelid = (SELECT oid FROM t
 /** The duplicate fingerprints' remedy: the tool that lists them, and what to do. */
 const RESOLVE_TWICE = "`cd db && bun reembed.ts --url … --status` lists up to ten groups a run, by id; keep one row of each and delete_thought the rest (its text stays in the audit row)";
 
-// 075 also re-creates search_thoughts_current's 8-argument form; 077 last
-// defines its body (SMD-2271), so a hand apply of 075 is followed by 077's.
-const APPLY_075 = "Apply db/migrations/075_min_trust_hybrid.sql, then 077_references_settled.sql (077 last defines search_thoughts_current's 8-argument body).";
+// 075 also re-creates search_thoughts_current's 8-argument form; 077 defines
+// its body again (SMD-2271) and 189 last (SMD-5728), so a hand apply of 075 is
+// followed by both.
+const APPLY_075 = "Apply db/migrations/075_min_trust_hybrid.sql, then 077_references_settled.sql." + THEN_189;
 
 const APPLY_042 = "Apply db/migrations/042_thought_citations.sql.";
 
@@ -283,7 +291,7 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "ident" | "
       const extra = [...mt.filter((r) => r.nargs !== mtKeep), ...hy.filter((r) => r.nargs !== 7 && r.nargs !== 8)].map((r) => r.sig);
       // 075 refuses without 074, so a brain needing both is told both,
       // in order (second review pass: 075 alone was named, and refused).
-      const then075 = mt020Only ? "Apply db/migrations/074_min_trust.sql, then 075_min_trust_hybrid.sql and 077_references_settled.sql." : APPLY_075;
+      const then075 = mt020Only ? "Apply db/migrations/074_min_trust.sql, then 075_min_trust_hybrid.sql and 077_references_settled.sql." + THEN_189 : APPLY_075;
       const behind = [
         ...(mt020Only ? ["match_thoughts' is 020's, from before migration 074"] : []),
         ...(hy8 ? [] : ["search_thoughts_hybrid has no 8-argument min_trust form, from before migration 075"]),
@@ -292,7 +300,7 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "ident" | "
       if (mtNew && hyWrapperAlone && extra.length === 0) {
         add("search signatures", "fail",
             `${hy[0].sig} is 075's 7-argument search_thoughts_hybrid, which calls its 8-argument form, and that form is missing — dropped by hand? — so every search would fail`,
-            `${then075} It re-creates the 8-argument form beside the 7.`);
+            `${then075} 075 re-creates the hybrid's 8-argument form beside the 7.`);
       } else if (mtNew && hyNew && extra.length === 0 && behind.length) {
         add("search signatures", "warn", `${mt[0].sig} and ${hy[0].sig}: the forms the servers call since migration 020, one of each — but ${behind.join("; and ")}: every search answers, and min_trust (SMD-1724) ${mt020Only ? "is not on this brain" : hy8 ? "is on the 8-argument form alone" : "does not reach the hybrid the search tools read"}`,
             mt020Only && hy8 && !hyStale7 ? APPLY_074 : then075);
@@ -301,7 +309,7 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "ident" | "
       } else if (mtNew && !hyNew && hy8 && extra.length === 0) {
         add("search signatures", "fail",
             `${hy.map((r) => r.sig).join(", ")}: the 7-argument search_thoughts_hybrid the servers call is missing beside 075's 8-argument form — dropped by hand? — so every search would fail`,
-            `${then075} Its CREATE OR REPLACE puts the 7-argument form back, calling the 8.`);
+            `${then075} 075's CREATE OR REPLACE puts the hybrid's 7-argument form back, calling the 8.`);
       } else if (mtNew && hyNew) {
         add("search signatures", "fail",
             `beside the forms the servers call there ${extra.length === 1 ? "is an earlier one" : `are ${extra.length} earlier ones`}: ${extra.join(", ")} — an earlier migration re-applied by hand over 020 or 074 — so every call that sends fewer arguments than the form it stands beside, which is every PostgREST caller by name, every hand-written SELECT and the servers' six-argument match_thoughts call, fails with "function is not unique"`,

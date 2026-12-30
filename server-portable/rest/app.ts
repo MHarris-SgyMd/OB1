@@ -1189,9 +1189,10 @@ export function createRestApp(deps: RestDeps): Hono<RestEnv> {
       traceOf(c.req.raw)?.fault(err);
       return answerError(c, { code: "FAILED", retryable: false }, 500);
     }
-    const { status, text } = answer;
-    // A delivery the plugin accepted is its verified sender's, not held to the anonymous budget (telemetry.ts, review pass 3).
-    if (status < 400) {
+    const { status, text, verified } = answer;
+    // A delivery whose sender the handler says it verified is not held to the anonymous budget (telemetry.ts, review pass 3).
+    // The handler's word, not the status: a 2xx may answer anyone, as readwise's Test Endpoint 200 does (SMD-4083).
+    if (verified) {
       const accepted = traceOf(c.req.raw);
       if (accepted) accepted.hookAccepted = true;
     }

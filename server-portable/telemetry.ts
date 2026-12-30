@@ -234,7 +234,8 @@ let stopping: Promise<void> | undefined;
 
 /**
  * A request the server did not accept — no key, one it refused (revoked, busy,
- * outside the door's scopes), a webhook delivery its plugin refused — sends its
+ * outside the door's scopes), a webhook delivery whose sender its plugin did not
+ * verify, a 2xx included (SMD-4083) — sends its
  * span and log record within this many a minute per server, each start of the
  * SDK a fresh count; past it, its point on the request-duration histogram and
  * its line still count it (the line naming a trace that was not sent), and one
@@ -244,7 +245,8 @@ let stopping: Promise<void> | undefined;
  * expire by age alone). Only the request's own span is held: work it ran under
  * it — a refused key's registry lookup, a delivery its plugin refused after a
  * capture — still sends its spans, without their parent. A key accepted, or a
- * delivery its plugin accepted, is never held to it.
+ * delivery whose answer says its plugin verified the sender (`verified: true`,
+ * whatever the status), is never held to it.
  */
 export const ANONYMOUS_PER_MINUTE = 60;
 let anonymous = { minute: -1, sent: 0, unsent: 0 };
@@ -438,7 +440,7 @@ export class RequestTrace {
   deferred = false;
   /** Set where the request was refused at its key, before any tool could run (the MCP route's refusal, a keyed mirror's, the REST core's). */
   refusedAtKey = false;
-  /** Set where a plugin accepted a webhook delivery (an answer under 400): its sender verified, it is not held to the anonymous budget (review pass 3). */
+  /** Set where a plugin's webhook answer says it verified its sender (`verified: true`, whatever the status, SMD-4083): not held to the anonymous budget (review pass 3). */
   hookAccepted = false;
   /**
    * Set where a request was liveness alone — the MCP server's keyed HEAD, which asks the REST core nothing, so knows

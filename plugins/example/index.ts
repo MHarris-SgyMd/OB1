@@ -41,19 +41,22 @@ export default definePlugin({
       async handler(ctx, request) {
         // Over the bytes sent; the REST core has refused already if no secret is set.
         const verdict = verifyTimestamped(request, ctx.secret, { signatureHeader: "x-example-signature", timestampHeader: "x-example-timestamp", toleranceSeconds: TOLERANCE_S });
+        // Unverified, as an answer is unless it says otherwise: held to the anonymous telemetry budget (SMD-4083).
         if (!verdict.ok) return { status: 401, body: { code: verdict.code, retryable: false } };
+        // Every answer from here is to a delivery the signature verified, a refusal included: `verified: true`
+        // keeps it off the anonymous budget, which the status alone does not decide (SMD-4083).
         let text: unknown;
         let id: unknown;
         try {
           ({ text, id } = JSON.parse(request.text) as { text?: unknown; id?: unknown });
         } catch {
-          return { status: 400, body: { code: "NOT_JSON", retryable: false } };
+          return { status: 400, body: { code: "NOT_JSON", retryable: false }, verified: true };
         }
-        if (typeof text !== "string" || !text.trim()) return { status: 400, body: { code: "NO_TEXT", retryable: false } };
+        if (typeof text !== "string" || !text.trim()) return { status: 400, body: { code: "NO_TEXT", retryable: false }, verified: true };
         // A NUL Postgres will not store: refused here, before the capture's
         // model calls, which would otherwise run on every resend and fail.
-        if (text.includes("\u0000")) return { status: 400, body: { code: "BAD_TEXT", retryable: false } };
-        if (id !== undefined && !isDeliveryId(id)) return { status: 400, body: { code: "BAD_ID", retryable: false } };
+        if (text.includes("\u0000")) return { status: 400, body: { code: "BAD_TEXT", retryable: false }, verified: true };
+        if (id !== undefined && !isDeliveryId(id)) return { status: 400, body: { code: "BAD_ID", retryable: false }, verified: true };
         const content = text;
         const capture = () => ctx.call("capture_thought", { content, source: "example-hook", trust: "ingested" });
         // A delivery with an id runs once (the SDK's onceById, over
@@ -68,16 +71,16 @@ export default definePlugin({
             const captured = await capture();
             return { value: captured, thoughtId: captured.ok ? captured.value.id : null };
           }, { keepSeconds: KEEP_S });
-        if ("duplicate" in once) return { status: 200, body: { id: once.duplicate, duplicate: true } };
-        if ("inFlight" in once) return { status: 409, body: { code: "IN_FLIGHT", retryable: true } };
+        if ("duplicate" in once) return { status: 200, body: { id: once.duplicate, duplicate: true }, verified: true };
+        if ("inFlight" in once) return { status: 409, body: { code: "IN_FLIGHT", retryable: true }, verified: true };
         const captured = once.ran;
         // The brain's embedding provider refusing the call, any status (SMD-2892; the maintainer's call, 2026-11-12: a 400
         // may be a setting it will not take, for every call): an operator's to mend, so a 503 the sender sends again once
         // it is, rather than a final 422 that loses the delivery.
-        if (!captured.ok && captured.refusal.code === "EMBEDDING_PROVIDER_ERROR") return { status: 503, body: { code: "EMBEDDING_PROVIDER_REFUSED", retryable: true, refused: captured.refusal.code } };
+        if (!captured.ok && captured.refusal.code === "EMBEDDING_PROVIDER_ERROR") return { status: 503, body: { code: "EMBEDDING_PROVIDER_REFUSED", retryable: true, refused: captured.refusal.code }, verified: true };
         // The core's refusal, as the sender reads it: one the core says is worth retrying is a 503 it will send again.
-        if (!captured.ok) return { status: captured.refusal.retryable ? 503 : 422, body: { code: "CORE_REFUSED", retryable: captured.refusal.retryable, refused: captured.refusal.code } };
-        return { status: 202, body: { id: captured.value.id } };
+        if (!captured.ok) return { status: captured.refusal.retryable ? 503 : 422, body: { code: "CORE_REFUSED", retryable: captured.refusal.retryable, refused: captured.refusal.code }, verified: true };
+        return { status: 202, body: { id: captured.value.id }, verified: true };
       },
     },
   },
