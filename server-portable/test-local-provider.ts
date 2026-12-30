@@ -2946,7 +2946,6 @@ console.log("\n[13] A redirect is never followed: each call that sends brain tex
     `the guard's scanner counts each shape a cold read found passing as unguarded or an alias, and a guarded call as guarded (${JSON.stringify(teeth.filter((t) => t.got.unguarded !== t.want.unguarded || (t.want.aliases !== undefined && t.got.aliases !== t.want.aliases)))})`);
   /** Calls and aliases that dial no brain text, by repository path and kind, with the count there and why. */
   const NOT_DIALLERS = new Map<string, { calls?: number; aliases?: number }>([
-    ["db/bench-live.ts", { calls: 1 }], // the benchmark's calls to the brain's own /mcp
     ["server-portable/oauth-edge.ts", { calls: 1 }], // a pass-through: its caller passes redirect: "manual"
     ["mcp-server/exchange.ts", { calls: 1 }], // globalThis.fetch(request): the Request it builds carries redirect: "manual"
     ["mcp-server/ended-grants.ts", { calls: 1 }], // the same, of the pass's question to the authorization server (SMD-4493): test-mcp.ts holds that a redirect is not followed
