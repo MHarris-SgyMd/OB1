@@ -10,7 +10,7 @@ at the answer slot, the shipped temperatures. `conformance.py` checks the port a
 log-probabilities. It serves the contract of jev/serve.ts and jev/decider/serve.py, so a caller switches models by
 OB1_JEV_BASE_URL / OB1_JEV_MODEL alone.
 
-  ~/decider-probe/.venv/bin/python jev/h2o/serve.py     # serve 127.0.0.1:8022
+  <python> -I jev/h2o/serve.py     # serve 127.0.0.1:8022; <python> is the environment's, which install.sh makes
 
 How the contract maps onto H2O's questions:
   choice  the question is the instructions, and each option a line `A) id: description`. A description that begins
