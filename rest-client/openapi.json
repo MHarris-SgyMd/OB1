@@ -15165,7 +15165,7 @@
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 128,
-                    "description": "The failing node's name: trimmed, no control character."
+                    "description": "The failing node's name: trimmed, well-formed text, no control character."
                   }
                 }
               }

@@ -5170,7 +5170,7 @@ else {
           if (planted) await claims.unsafe(`CREATE TABLE schema_migrations (name text PRIMARY KEY, sha256 text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())`);
           const held = (await claims.unsafe(`SELECT 1 FROM schema_migrations WHERE name = '${RUNS_FILE}'`)).length > 0;
           const roleReads = !planted && Boolean((await claims`SELECT has_table_privilege('ob1_pf_capture', 'schema_migrations', 'SELECT') AS r`)[0].r);
-          let gone: { out: string }, goneUnread: { out: string }, goneBefore: { out: string }, noPrune: { out: string };
+          let gone: { out: string }, goneUnread: { out: string }, goneBefore: { out: string }, noPrune: { out: string }, noPruneUnread: { out: string };
           await claims.unsafe("ALTER TABLE coordinator_run_inputs RENAME TO coordinator_run_inputs_away_pf");
           try {
             // A brain before the file: its ledger does not record it.
@@ -5183,6 +5183,7 @@ else {
             await claims.unsafe("ALTER TABLE coordinator_run_inputs_away_pf RENAME TO coordinator_run_inputs");
             await claims.unsafe("ALTER FUNCTION prune_coordinator_runs(integer) RENAME TO prune_coordinator_runs_away_pf");
             noPrune = await run({ ...SQL_ENV, DATABASE_URL: LIVE });
+            noPruneUnread = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL });
           } finally {
             await claims.unsafe("DO $$ BEGIN IF to_regclass('public.coordinator_run_inputs_away_pf') IS NOT NULL THEN ALTER TABLE coordinator_run_inputs_away_pf RENAME TO coordinator_run_inputs; END IF; IF to_regprocedure('public.prune_coordinator_runs_away_pf(integer)') IS NOT NULL THEN ALTER FUNCTION prune_coordinator_runs_away_pf(integer) RENAME TO prune_coordinator_runs; END IF; END $$");
             if (roleReads) await claims.unsafe("GRANT SELECT ON schema_migrations TO ob1_pf_capture");
@@ -5194,6 +5195,8 @@ else {
                  && goneUnread.out.includes(`Apply db/migrations/${RUNS_FILE}.`) && !gone.out.includes(`Apply db/migrations/${RUNS_FILE}.`)
                  && new RegExp(`^✗  runs\\s+migration ${RUNS_NUM}'s prune_coordinator_runs\\(integer\\) missing though the ledger records ${RUNS_NUM}; the REST core's run sweep cannot delete closed runs past retention, though runs open and close$`).test(runsLine(noPrune.out)),
                  `…a runs table or the retention function gone while the ledger records the migration is a failure whose remedy is the re-run, each saying what then fails, and to a role that cannot read the ledger a warning naming the one file (${runsLine(gone.out).slice(0, 110)} | ${runsLine(goneUnread.out).slice(0, 90)} | ${runsLine(noPrune.out).slice(0, 90)})`);
+          assert(new RegExp(`^!  runs\\s+prune_coordinator_runs\\(integer\\) missing, and .*so whether migration ${RUNS_NUM} is recorded is unknown; closed runs are not deleted past retention until it is there$`).test(runsLine(noPruneUnread.out)),
+                 `…and the retention function alone gone, to a role that cannot read the ledger, a warning that says what stops (${runsLine(noPruneUnread.out).slice(0, 140)})`);
           assert(runsLine(goneBefore.out) === "(no runs row)" && !/runs\s+.*not reached/.test(goneBefore.out), `…and on a brain before the file, its ledger not recording it, preflight says nothing of runs, a listed run key notwithstanding (${runsLine(goneBefore.out)})`);
         }
 

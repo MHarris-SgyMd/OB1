@@ -211,7 +211,7 @@ export const RUN_SWEPT_CODE = "DEADLINE_PASSED";
  */
 export const RUN_CLOSE_WAIT_MS = 5_000;
 
-/** A failing node's name as a run's row keeps one: not empty, trimmed, at most RUN_FAILURE_NODE_MAX characters, no control character. */
+/** A failing node's name as a run's row keeps one: not empty, trimmed, at most RUN_FAILURE_NODE_MAX characters, well-formed text, no control character. */
 export function isRunFailureNode(name: string): boolean {
   // Characters as Postgres counts them (code points). No C0 or C1 control and no white space at either end: at least
   // what 180's CHECK refuses (its `[[:cntrl:]]` and btrim), which stays the last word.
@@ -253,7 +253,7 @@ export async function closeRun(store: ThoughtStore, runDigest: string, outcome: 
   if (outcome.state === "succeeded" && outcome.code !== undefined) throw new Error("a run that succeeded closes with no code");
   if (outcome.state === "refused" && outcome.code === undefined) throw new Error("a refused run closes with its refusal's code");
   if (outcome.node !== undefined && !(outcome.state === "failed" || outcome.state === "outcome_unknown")) throw new Error(`a failing node's name goes with a failed or an unknown outcome, not ${outcome.state}`);
-  if (outcome.node !== undefined && !isRunFailureNode(outcome.node)) throw new Error(`a failing node's name is not empty, trimmed, at most ${RUN_FAILURE_NODE_MAX} characters and holds no control character`);
+  if (outcome.node !== undefined && !isRunFailureNode(outcome.node)) throw new Error(`a failing node's name is not empty, trimmed, at most ${RUN_FAILURE_NODE_MAX} characters, well-formed text, and holds no control character`);
   return store.closeRun(runDigest, { state: outcome.state, failureCode: outcome.code ?? null, failureNode: outcome.node ?? null, ended: outcome.ended === true, waitMs: opts.waitMs ?? RUN_CLOSE_WAIT_MS });
 }
 
@@ -290,6 +290,6 @@ export async function newRunHandle(store: ThoughtStore, runDigest: string, opts:
 export async function recordRunEnd(store: ThoughtStore, runDigest: string, opts: { node?: string; waitMs?: number } = {}): Promise<RunEndRecorded> {
   if (!store.recordRunEnd) throw noRunStore(store);
   assertRunDigest(runDigest);
-  if (opts.node !== undefined && !isRunFailureNode(opts.node)) throw new Error(`a failing node's name is not empty, trimmed, at most ${RUN_FAILURE_NODE_MAX} characters and holds no control character`);
+  if (opts.node !== undefined && !isRunFailureNode(opts.node)) throw new Error(`a failing node's name is not empty, trimmed, at most ${RUN_FAILURE_NODE_MAX} characters, well-formed text, and holds no control character`);
   return store.recordRunEnd(runDigest, { node: opts.node ?? null, pastDeadlineCode: RUN_SWEPT_CODE, waitMs: opts.waitMs ?? RUN_CLOSE_WAIT_MS });
 }

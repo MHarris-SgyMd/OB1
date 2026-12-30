@@ -191,7 +191,7 @@ const RUN_END_BODY_LIMIT = 4 * 1024;
 /** A reported end's body: the run by its id's sha256, never the id, which the main listener is sent nowhere; and the failing node's name where n8n's answer gave one. */
 const RUN_END_BODY = z.object({
   run: z.string().regex(RUN_DIGEST_RE, "not 64 lower-case hex digits"),
-  node: z.string().refine(isRunFailureNode, "not a node's name: empty, untrimmed, over 128 characters or holding a control character").optional(),
+  node: z.string().refine(isRunFailureNode, "not a node's name: empty, untrimmed, over 128 characters, not well-formed text or holding a control character").optional(),
 }).strict();
 
 /** The `Retry-After` header for each 503 marked retryable, set to core/refusal.ts's RETRY_AFTER_SECONDS, whose docblock lists those 503s. */

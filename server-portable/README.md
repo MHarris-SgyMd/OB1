@@ -3637,8 +3637,9 @@ stored in the same write").
   for up to their waits. The run sweep works through one connection of its
   own, the one its leader lock and the vector mender's are on, opened at its
   first tick a few seconds after the server starts: it reads there every 5 s,
-  on a brain that runs no workflow too. Its budget is twice `OB1_PG_POOL` and
-  two more, plus two per such plugin, beside that one connection.
+  on a brain that runs no workflow too. The REST core's budget is twice
+  `OB1_PG_POOL` and two more, plus two per such plugin, beside that one
+  connection.
 - **Auth is unchanged**, which means it is still a single shared key accepted from
   a header or a `?key=` query parameter. Moving runtimes does not improve that; see
   [issue #216](https://github.com/NateBJones-Projects/OB1/issues/216).

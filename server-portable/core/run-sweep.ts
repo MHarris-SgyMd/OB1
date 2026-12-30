@@ -139,7 +139,8 @@ function idleCause(e: unknown): string | null {
  * Says a line when a tick closed runs, when runs past their deadline are first found held by a call, when closes
  * fail and their count changes, when rows are deleted past retention, when that deletion fails in words that differ
  * from the last, a tick that throws when its words differ from the last, and once if the lock was not let go.
- * Never one per idle tick, and never a run's id or digest.
+ * Never one per idle tick, and never a run's id or digest. A tick in flight when the loop is stopped still says its
+ * lines as it ends, and no other tick follows it.
  */
 export function startRunSweep(ctx: Ctx, opts: { intervalS?: number; retentionDays: number; log?: (line: string) => void; firstDelayMs?: number; pruneEveryMs?: number }): { stop(): void; ticks(): number } {
   const log = opts.log ?? ((line: string) => console.log(line));
@@ -169,7 +170,8 @@ export function startRunSweep(ctx: Ctx, opts: { intervalS?: number; retentionDay
       ticks++;
       backoff = 1;
       threw = "";
-      if (stopped) return;
+      // No stop check here: a tick that ended as the loop was stopped still says what it closed and deleted, since
+      // its writes are committed (review pass 2). The stop only keeps the next tick from being scheduled.
       if (t.lockKept && !lockSaid) {
         log("run sweep: the leader lock was not let go by the session that took it — a pooler in statement or transaction mode between this server and Postgres? Point DATABASE_URL at Postgres itself; no other server sweeps until this one's connection closes");
         lockSaid = true;

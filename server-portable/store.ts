@@ -3627,7 +3627,7 @@ export interface ThoughtStore {
   listVectorless(opts: { limit: number; after: string | null }): Promise<VectorlessRow[]>;
 
   /**
-   * The vector mender's leader lock (SMD-2889): both servers run a mender, and
+   * The vector mender's leader lock (SMD-2889; on the connection the run sweep's lock and work share, SMD-5501): both servers run a mender, and
    * a tick acts only while it holds this — a session advisory lock on a
    * connection of its own, so one mender acts at a time across processes and
    * replicas, and a process that dies lets it go with its connection. The

@@ -356,8 +356,12 @@ const PLUGIN_POOL_SIZE = 2;
  */
 const RUN_END_POOL_SIZE = 2;
 
-/** The least a lock on one of a run's rows is given, in milliseconds, when the wait's budget is nearly spent: room for a lock nothing holds to be granted. */
-const RUN_LOCK_FLOOR_MS = 5;
+/**
+ * The least a lock on one of a run's rows is given, in milliseconds, when the wait's budget is nearly spent, or the
+ * whole wait where that is less: room for a lock nothing holds to be granted on a loaded server, and for the
+ * setting's own statement beside it. So a call may outlast its wait by twice this, and no more.
+ */
+const RUN_LOCK_FLOOR_MS = 100;
 
 /**
  * Whether an error is migration 180's refusal of a write the clock carried past its run's deadline: the run's guard
@@ -521,7 +525,7 @@ export class SqlStore implements ThoughtStore {
   /** The store's own database URL and OB1_PLUGIN_DB_PASSWORD: a plugin's login URL is built from them at its first transaction. */
   private readonly url: string;
   private readonly pluginPassword: string | undefined;
-  /** The vector mender's leader lock's own connection (SMD-2889): opened at the first tick, never one of the pool's. */
+  /** The leader locks' own connection (the vector mender's, SMD-2889, and the run sweep's, whose work goes through it too: sweepClient): opened at the first tick, never one of the pool's. */
   private lockSql: SQL | null = null;
   /** How often that connection has closed: an unlock on a new session after one is no pooler's doing. */
   private lockCloses = 0;
@@ -884,7 +888,7 @@ export class SqlStore implements ThoughtStore {
     return this.leaderLock("ob1:vector-mender");
   }
 
-  /** The run sweep's leader lock (SMD-5501 PR 2): the mender's connection, a name of its own, so neither loop keeps the other waiting. */
+  /** The run sweep's leader lock (SMD-5501 PR 2): on the mender's lock's connection, under a name of its own, so neither loop's lock shuts the other out. */
   sweepLock(): Promise<(() => Promise<boolean>) | null> {
     return this.leaderLock("ob1:run-sweep");
   }
@@ -893,7 +897,9 @@ export class SqlStore implements ThoughtStore {
    * The one connection the leader locks are taken on, and the run sweep works through (SMD-5501 PR 2): its read of
    * the runs past their deadline, each close it makes and its deletion past retention. So a tick's work is on the
    * session that holds its lock, and waits behind no close a request makes. The mender's lock and unlock, on the
-   * same connection, wait at most for the sweep's statement in flight: a close's wait for a held run at the longest.
+   * same connection, queue behind whatever of the sweep's is in flight there: a close's transaction (its wait for a
+   * held run, then its write) or the hourly deletion, which has no bound of its own. The mender is a background
+   * loop, and waits.
    */
   private sweepClient(): SQL {
     return (this.lockSql ??= new SQL({ url: this.url, max: 1, onclose: () => { this.lockCloses++; } }));
@@ -2485,8 +2491,8 @@ export class SqlStore implements ThoughtStore {
    * a fetch's first spend. The two locks together are given `waitMs` from this call's start, the time it queued for
    * one of `pool`'s connections included, by a statement timeout on each lock's statement: a lock timeout would bound
    * each lock's wait apart, and each holder of a shared row lock apart again. Past it the answer is `held`, nothing
-   * changed; a call whose wait was spent in the queue still gets RUN_LOCK_FLOOR_MS a lock, so one whose run nothing
-   * holds goes through. A role's own statement timeout or lock timeout, where nearer, ends the wait the same way.
+   * changed; a call whose wait was spent in the queue still gets RUN_LOCK_FLOOR_MS a lock (or its whole wait, where
+   * that is less), so one whose run nothing holds goes through. A role's own statement timeout or lock timeout, where nearer, ends the wait the same way.
    * `pool` is the run-end pool, or the sweep's own connection for the sweep's close. The run is then read by a third statement, whose snapshot holds whatever committed before the locks
    * were granted: one statement that locked and read would evaluate `deadline > clock_timestamp()` and read the
    * other table's row before its wait. `run` is null for a digest that names no run. A share lock asked for after
@@ -2498,7 +2504,8 @@ export class SqlStore implements ThoughtStore {
     if (!(Number.isInteger(waitMs) && waitMs >= 1)) throw new Error(`a run's rows are locked with a wait of at least 1 ms, a whole number, not ${waitMs}: 0 would wait without end`);
     const on = pool ?? (this.runEndSql ??= new SQL({ url: this.url, max: RUN_END_POOL_SIZE }));
     const began = performance.now();
-    // Whether the statement in flight is one of the two that take the locks: its timeout is the wait's end, any other's a fault.
+    // Whether the transaction is still taking its locks, their timeouts' settings among its statements: a timeout
+    // there is the wait's end, and one after it, the role's own cutting the write, a fault.
     let locking = false;
     try {
       return await on.begin("isolation level read committed", async (sqlTx) => {
@@ -2507,15 +2514,16 @@ export class SqlStore implements ThoughtStore {
         const [own] = await tx`SELECT setting::int AS ms FROM pg_settings WHERE name = 'statement_timeout'`;
         const ownMs = Number(own.ms);
         const lock = async (take: () => Promise<unknown>) => {
-          const left = Math.max(RUN_LOCK_FLOOR_MS, Math.ceil(waitMs - (performance.now() - began)));
+          const left = Math.max(Math.min(RUN_LOCK_FLOOR_MS, waitMs), Math.ceil(waitMs - (performance.now() - began)));
+          // For this transaction alone (the third argument): a session's setting would outlive the commit on a pooled connection.
           await tx`SELECT set_config('statement_timeout', ${String(ownMs > 0 ? Math.min(ownMs, left) : left)}::text, true)`;
-          locking = true;
           await take();
-          locking = false;
         };
+        locking = true;
         await lock(() => tx`SELECT 1 FROM coordinator_run_inputs WHERE run_sha256 = decode(${runDigest}::text, 'hex') FOR UPDATE`);
         await lock(() => tx`SELECT 1 FROM coordinator_runs WHERE id_sha256 = decode(${runDigest}::text, 'hex') FOR UPDATE`);
         await tx`SELECT set_config('statement_timeout', ${String(ownMs)}::text, true)`;
+        locking = false;
         const [r] = await tx`
           SELECT r.state, r.deadline > clock_timestamp() AS within, r.fetched_at IS NOT NULL AS fetched, r.failure_node,
                  i.run_sha256 IS NOT NULL AS has_input, i.handle_spent_at IS NOT NULL AS spent, i.handles_made
@@ -2527,8 +2535,8 @@ export class SqlStore implements ThoughtStore {
         } : null);
       }) as T;
     } catch (e) {
-      // The wait for the run's rows passed its bound: the lock's statement cancelled (query_canceled), or a role's
-      // own lock timeout met first (lock_not_available). The transaction is rolled back, nothing written.
+      // The wait for the run's rows passed its bound: a statement of the lock phase cancelled (query_canceled), or a
+      // role's own lock timeout met first (lock_not_available). The transaction is rolled back, nothing written.
       if (locking && (sqlState(e) === "57014" || sqlState(e) === "55P03")) return { status: "held" };
       throw e;
     }
@@ -2591,13 +2599,15 @@ export class SqlStore implements ThoughtStore {
   }
 
   async recordRunEnd(runDigest: string, opts: { node: string | null; pastDeadlineCode: string; waitMs: number }): Promise<RunEndRecorded> {
+    const began = performance.now();
     try {
       return await this.recordRunEndLocked(runDigest, opts);
     } catch (e) {
       // The deadline passed between this transaction's read of the run, open inside it, and the run's guard. Asked
-      // again the run is read past its deadline, and the end goes in its close; once, since a deadline passes once.
+      // again the run is read past its deadline, and the end goes in its close; once, since a deadline passes once,
+      // and with what is left of the wait, so the two together keep to it.
       if (!pastDeadlineRefusal(e)) throw e;
-      return await this.recordRunEndLocked(runDigest, opts);
+      return await this.recordRunEndLocked(runDigest, { ...opts, waitMs: Math.max(1, Math.ceil(opts.waitMs - (performance.now() - began))) });
     }
   }
 

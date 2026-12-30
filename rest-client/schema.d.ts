@@ -10505,7 +10505,7 @@ export interface operations {
                 "application/json": {
                     /** @description The SHA-256 of the run's id, in hex. */
                     run: string;
-                    /** @description The failing node's name: trimmed, no control character. */
+                    /** @description The failing node's name: trimmed, well-formed text, no control character. */
                     node?: string;
                 };
             };

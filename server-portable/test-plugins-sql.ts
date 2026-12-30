@@ -1042,6 +1042,7 @@ console.log("\n[7b] Runs (SMD-5501): a run opened as its caller, its input fetch
       await thrown(() => closeRun(counted, dv, { state: "failed", node: "two\nlines" })),
       await thrown(() => closeRun(counted, dv, { state: "failed", node: "n".repeat(129) })),
       await thrown(() => closeRun(counted, dv, { state: "failed", node: "\ud800 alone" })),
+      await thrown(() => closeRun(counted, dv, { state: "failed", node: "alone \udc00" })),
       await thrown(() => closeRun(counted, dv, { state: "failed", node: "next\u0085line" })),
       await thrown(() => closeRun(counted, dv, { state: "failed", node: "😀".repeat(129) })),
     ];
@@ -1090,10 +1091,12 @@ console.log("\n[7b] Runs (SMD-5501): a run opened as its caller, its input fetch
     const rowIdle = await seen(() => one<{ n: number }>(sql`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND state = 'idle in transaction' AND query LIKE 'SELECT 1 FROM coordinator_run_inputs WHERE run_sha256 = sha256%'`));
     const loClose = closeRun(store, runDigestOf(lo.runId), { state: "succeeded" }, { waitMs: 20_000 });
     const waitsOnInput = await seen(() => one<{ n: number }>(sql`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE 'SELECT 1 FROM coordinator_run_inputs WHERE run_sha256 = decode%FOR UPDATE'`), 5_000);
+    // …and has not taken the run's row yet (review pass 2: with the two locks swapped it would wait at the same statement, the run's row already its own).
+    const runRowFree = await sql.begin(async (tx) => { await tx`SELECT 1 FROM coordinator_runs WHERE id_sha256 = sha256(decode(${lo.runId}, 'hex')) FOR UPDATE NOWAIT`; return true; }).catch(() => false);
     letRow();
     await rowHeld;
     const loClosed = await loClose;
-    assert(rowIdle && waitsOnInput && loClosed.status === "closed", `a close takes the input's row first: with that row held it waits on its own lock of it (seen: ${waitsOnInput}), then closes (${loClosed.status})`);
+    assert(rowIdle && waitsOnInput && runRowFree && loClosed.status === "closed", `a close takes the input's row first: with that row held it waits on its own lock of it (seen: ${waitsOnInput}), the run's row not yet taken (${runRowFree}), then closes (${loClosed.status})`);
 
     // A retry's handle (row 16's second invariant): it replaces the last, the count goes up, and the execution before it is over.
     const n1 = await open({ caller: writer(), input: { limit: 3 } });
@@ -1190,7 +1193,7 @@ console.log("\n[7b] Runs (SMD-5501): a run opened as its caller, its input fetch
       `no key, a caller's key and a run key report nothing: 401 UNAUTHORIZED, credential coordinate (${said(noCoordinator)}; ${said(callersKey)}; ${said(runsKey)})`);
     const forwardedReport = await report(KEYS.coordinator, { run: dq }, { "x-brain-forwarder": "anything" });
     assert(forwardedReport.status === 401 && forwardedReport.body.credential === "forwarder", `a report is never forwarded: the forwarder slot beside it is refused (${said(forwardedReport)})`);
-    const badBodies = await Promise.all([{ run: q1.runId }, { run: dq.toUpperCase() }, { run: dq, extra: 1 }, { node: "Step" }, { run: dq, node: " padded" }, { run: dq, node: "" }, { run: dq, node: "two\nlines" }, { run: dq, node: "n".repeat(129) }, { run: dq, node: "a\ud800" }].map((b) => report(KEYS.coordinator, b)));
+    const badBodies = await Promise.all([{ run: q1.runId }, { run: dq.toUpperCase() }, { run: dq, extra: 1 }, { node: "Step" }, { run: dq, node: " padded" }, { run: dq, node: "" }, { run: dq, node: "two\nlines" }, { run: dq, node: "n".repeat(129) }, { run: dq, node: "a\ud800" }, { run: dq, node: "\udc00b" }].map((b) => report(KEYS.coordinator, b)));
     const bigReport = await report(KEYS.coordinator, { run: dq, pad: "x".repeat(5_000) });
     assert(badBodies.every((r) => r.status === 400 && r.body.code === "REFUSED_INPUT") && bigReport.status === 413,
       `a body that is not a run's digest with at most a node's name is refused: the run's id, a field too many, a name out of shape (400 REFUSED_INPUT), a body past 4 KiB (413) (${badBodies.map((r) => r.status).join(", ")}; ${bigReport.status})`);
@@ -1210,49 +1213,103 @@ console.log("\n[7b] Runs (SMD-5501): a run opened as its caller, its input fetch
     assert(qHold.idle && heldReport.status === "held" && !(await full(q1.runId)).ended, `a report whose run has a call held on it past the wait records nothing: held (${JSON.stringify(heldReport)})`);
 
     // The deadline passing between a transaction's read of the run and 180's guards, which read the clock again
-    // (review pass 1): a new handle, a fetch and a reported end begun 250 ms before it, each write held 400 ms by a
-    // trigger planted ahead of the guard, are answered as a moment later, never as a fault.
-    await sql.unsafe(`CREATE FUNCTION smd5501_delay() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(0.4); RETURN NEW; END $$`);
-    let edgeHandle, edgeFetch, edgeReport, slowWrite, ownTimeoutWrite = "", ownTimeoutWait = "", ownTimeoutMs = 0;
-    const edge = { h: await open({ caller: writer(), deadlineSeconds: 1 }), f: await open({ caller: writer(), deadlineSeconds: 1 }), r: await open({ caller: writer(), deadlineSeconds: 1 }), c: await open({ caller: writer() }), t: await open({ caller: writer() }), u: await open({ caller: writer() }) };
-    // A role with a statement timeout of its own, 200 ms: nearer than a close's wait, and shorter than a write the trigger below slows.
-    await sql.unsafe(`CREATE ROLE smd5501_slow LOGIN SUPERUSER PASSWORD 'slow5501'; ALTER ROLE smd5501_slow SET statement_timeout = '200ms'`);
-    const slowRoleStore = new SqlStore(URL_.replace(/\/\/[^@]*@/, "//smd5501_slow:slow5501@"), { max: 2 });
+    // (review pass 1). A trigger planted ahead of each guard waits at a gate this test holds, an advisory lock: a
+    // new handle, a fetch and a reported end each read their run inside its deadline, are seen waiting at the gate
+    // while it still is, and reach the guard only once the deadline has passed. Each is answered as a moment
+    // later, never as a fault. (Review pass 2: a fixed sleep let a slow machine pass by the ordinary path, and the
+    // role and the function had fixed names a killed run would leave for the next.)
+    const GATE = 55_015_501;
+    const gateFn = `smd5501_gate_${RUN}`;
+    const slowRole = `smd5501_slow_${RUN}`;
+    const lockRole = `smd5501_lock_${RUN}`;
+    const slowPw = mintRunSecret();
+    const gateKeeper = await sql.reserve();
+    const atGate = (n: number, ms = 10_000) => seen(async () => ({ n: (await one<{ n: number }>(sql`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND wait_event = 'advisory'`)).n >= n ? 1 : 0 }), ms);
+    let edgeHandle = "", slowWrite = "", ownTimeoutWrite = "", ownTimeoutWait = "", ownTimeoutMs = 0, ownLongerWait = "", ownLongerMs = 0, ownLockWait = "", ownLockMs = 0;
+    let edgeFetch: Answer | undefined, edgeReport: Answer | undefined;
+    let gatedInside = false, deadlinesPassed = false, gatedSlow = false;
+    let slowRoleStore: InstanceType<typeof SqlStore> | undefined;
+    let lockRoleStore: InstanceType<typeof SqlStore> | undefined;
+    const edge = { h: await open({ caller: writer(), deadlineSeconds: 2 }), f: await open({ caller: writer(), deadlineSeconds: 2 }), r: await open({ caller: writer(), deadlineSeconds: 2 }), c: await open({ caller: writer() }), t: await open({ caller: writer() }), u: await open({ caller: writer() }) };
+    const edgeIds = [edge.h, edge.f, edge.r].map((r) => runDigestOf(r.runId));
+    const edgeAhead = async () => (await one<{ n: number }>(sql`SELECT count(*)::int AS n FROM coordinator_runs WHERE encode(id_sha256, 'hex') = ANY(${sql.array(edgeIds, "TEXT")}::text[]) AND deadline > clock_timestamp()`)).n;
     try {
+      await sql.unsafe(`CREATE FUNCTION ${gateFn}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_advisory_xact_lock(${GATE}); RETURN NEW; END $$`);
       // Named to fire before the guards: a table's BEFORE triggers fire in name order.
-      await sql.unsafe(`CREATE TRIGGER a_smd5501_delay BEFORE UPDATE ON coordinator_run_inputs FOR EACH ROW EXECUTE FUNCTION smd5501_delay()`);
-      await sql.unsafe(`CREATE TRIGGER a_smd5501_delay BEFORE UPDATE ON coordinator_runs FOR EACH ROW EXECUTE FUNCTION smd5501_delay()`);
-      await Bun.sleep(700);
-      [edgeHandle, edgeFetch, edgeReport] = await Promise.all([
-        newRunHandle(store, runDigestOf(edge.h.runId), { whenSpent: "replace" }).then((made) => JSON.stringify(made), (err: Error) => `threw: ${err.message.slice(0, 120)}`),
+      await sql.unsafe(`CREATE TRIGGER a_smd5501_gate BEFORE UPDATE ON coordinator_run_inputs FOR EACH ROW EXECUTE FUNCTION ${gateFn}()`);
+      await sql.unsafe(`CREATE TRIGGER a_smd5501_gate BEFORE UPDATE ON coordinator_runs FOR EACH ROW EXECUTE FUNCTION ${gateFn}()`);
+      // A role with a statement timeout of its own, 200 ms: nearer than a close's wait, and shorter than a write held at the gate.
+      madeRoles.push(slowRole);
+      await sql.unsafe(`CREATE ROLE ${slowRole} LOGIN SUPERUSER PASSWORD '${slowPw}'`);
+      await sql.unsafe(`ALTER ROLE ${slowRole} SET statement_timeout = '200ms'`);
+      slowRoleStore = new SqlStore(URL_.replace(/\/\/[^@]*@/, `//${slowRole}:${slowPw}@`), { max: 2 });
+      // And one with a lock timeout of its own, 150 ms, and no statement timeout.
+      madeRoles.push(lockRole);
+      await sql.unsafe(`CREATE ROLE ${lockRole} LOGIN SUPERUSER PASSWORD '${slowPw}'`);
+      await sql.unsafe(`ALTER ROLE ${lockRole} SET lock_timeout = '150ms'`);
+      lockRoleStore = new SqlStore(URL_.replace(/\/\/[^@]*@/, `//${lockRole}:${slowPw}@`), { max: 2 });
+      await gateKeeper`SELECT pg_advisory_lock(${GATE})`;
+      const edgeCalls = Promise.all([
+        newRunHandle(store, edgeIds[0], { whenSpent: "replace" }).then((made) => JSON.stringify(made), (err: Error) => `threw: ${err.message.slice(0, 120)}`),
         fetchInput(KEYS.runExample, edge.f.handle),
-        report(KEYS.coordinator, { run: runDigestOf(edge.r.runId) }),
+        report(KEYS.coordinator, { run: edgeIds[2] }),
       ]);
-      // The wait bounds the locks, not the write under them: a close given 50 ms, its rows free, closes though its UPDATE takes 400.
-      slowWrite = await closeRun(store, runDigestOf(edge.c.runId), { state: "succeeded" }, { waitMs: 50 }).then((c) => c.status, (err: Error) => `threw: ${err.message.slice(0, 120)}`);
-      // A role's own statement timeout that ends the write, the locks held, is a fault, thrown, never `held`…
-      ownTimeoutWrite = await closeRun(slowRoleStore, runDigestOf(edge.t.runId), { state: "succeeded" }, { waitMs: 5_000 }).then((c) => c.status, (err: Error) => `threw: ${err.message.slice(0, 120)}`);
-      // …and where it is nearer than the close's wait, it ends the wait for a held run's rows as that wait would.
+      // All three at the gate, their runs read, with every deadline still ahead: the guards are what will meet it.
+      gatedInside = (await atGate(3)) && (await edgeAhead()) === 3;
+      deadlinesPassed = await seen(async () => ({ n: (await edgeAhead()) === 0 ? 1 : 0 }), 10_000);
+      await gateKeeper`SELECT pg_advisory_unlock(${GATE})`;
+      [edgeHandle, edgeFetch, edgeReport] = await edgeCalls;
+      // The wait bounds the locks, not the write under them: a close given 50 ms, its rows free, closes though its
+      // write is held at the gate for 400. Beside it, a role's own statement timeout that ends the write, the locks
+      // held, is a fault, thrown, never `held`.
+      await gateKeeper`SELECT pg_advisory_lock(${GATE})`;
+      const slowWriting = closeRun(store, runDigestOf(edge.c.runId), { state: "succeeded" }, { waitMs: 50 }).then((c) => c.status, (err: Error) => `threw: ${err.message.slice(0, 120)}`);
+      const ownWriting = closeRun(slowRoleStore, runDigestOf(edge.t.runId), { state: "succeeded" }, { waitMs: 5_000 }).then((c) => c.status, (err: Error) => `threw: ${err.message.slice(0, 120)}`);
+      gatedSlow = await atGate(1);
+      await Bun.sleep(400);
+      await gateKeeper`SELECT pg_advisory_unlock(${GATE})`;
+      [slowWrite, ownTimeoutWrite] = [await slowWriting, await ownWriting];
+      // …and where the role's own timeout is nearer than the close's wait, it ends the wait for a held run's rows as that wait would.
       const uHold = await hold(edge.u.runId);
       const ownFrom = performance.now();
       ownTimeoutWait = await closeRun(slowRoleStore, runDigestOf(edge.u.runId), { state: "succeeded" }, { waitMs: 5_000 }).then((c) => c.status, (err: Error) => `threw: ${err.message.slice(0, 120)}`);
       ownTimeoutMs = performance.now() - ownFrom;
+      // A role's statement timeout longer than the close's wait does not stretch the wait (review pass 2): 40 ms asked, 200 its own.
+      const longerFrom = performance.now();
+      ownLongerWait = await closeRun(slowRoleStore, runDigestOf(edge.u.runId), { state: "succeeded" }, { waitMs: 40 }).then((c) => c.status, (err: Error) => `threw: ${err.message.slice(0, 120)}`);
+      ownLongerMs = performance.now() - longerFrom;
+      // A role's own lock timeout, nearer than the close's wait, ends the wait the same way: held, not thrown.
+      const lockFrom = performance.now();
+      ownLockWait = await closeRun(lockRoleStore, runDigestOf(edge.u.runId), { state: "succeeded" }, { waitMs: 5_000 }).then((c) => c.status, (err: Error) => `threw: ${err.message.slice(0, 120)}`);
+      ownLockMs = performance.now() - lockFrom;
       await uHold.release();
     } finally {
-      await slowRoleStore.close();
-      await sql.unsafe(`DROP TRIGGER IF EXISTS a_smd5501_delay ON coordinator_run_inputs; DROP TRIGGER IF EXISTS a_smd5501_delay ON coordinator_runs; DROP FUNCTION smd5501_delay(); DROP ROLE smd5501_slow`);
+      // Each on its own, so one that fails leaves the others done; the role goes with madeRoles at the suite's end.
+      await gateKeeper`SELECT pg_advisory_unlock_all()`.catch(() => {});
+      gateKeeper.release();
+      await slowRoleStore?.close().catch(() => {});
+      await lockRoleStore?.close().catch(() => {});
+      for (const drop of [`DROP TRIGGER IF EXISTS a_smd5501_gate ON coordinator_run_inputs`, `DROP TRIGGER IF EXISTS a_smd5501_gate ON coordinator_runs`, `DROP FUNCTION IF EXISTS ${gateFn}()`]) await sql.unsafe(drop).catch(() => {});
     }
+    const edgeRows = { h: await full(edge.h.runId), f: await rowOf(edge.f.runId), r: await full(edge.r.runId) };
+    assert(gatedInside && deadlinesPassed, `a new handle, a fetch and a reported end are each held at the gate with their run read inside its deadline, until the deadline has passed (at the gate inside the deadline: ${gatedInside}; deadlines passed before the gate opened: ${deadlinesPassed})`);
+    assert(edgeHandle === JSON.stringify({ status: "past_deadline" }) && edgeRows.h.handles === 1 && edgeRows.h.state === "open",
+      `a new handle whose write meets the deadline at the guard is answered past_deadline, none made, not thrown (${edgeHandle})`);
+    assert(edgeFetch?.status === 401 && edgeFetch.body.code === "RUN_PAST_DEADLINE" && edgeRows.f?.fetched_at === null,
+      `a fetch whose spend meets the deadline at the guard is refused RUN_PAST_DEADLINE, nothing spent, not a store's fault (${edgeFetch ? said(edgeFetch) : "no answer"})`);
+    assert(edgeReport?.status === 200 && edgeReport.body.state === "unavailable" && edgeReport.body.closed === true && edgeRows.r.state === "unavailable" && edgeRows.r.failure_code === RUN_SWEPT_CODE && edgeRows.r.ended,
+      `a reported end whose write meets the deadline at the guard is asked again, and closes the run with the end in the close (${edgeReport ? said(edgeReport) : "no answer"}; ${JSON.stringify(edgeRows.r)})`);
+    assert(gatedSlow && slowWrite === "closed" && (await full(edge.c.runId)).state === "succeeded", `a close's wait is for its run's rows alone: one whose write is held past the wait still closes (${slowWrite})`);
     assert(/^threw: canceling statement due to statement timeout/.test(ownTimeoutWrite) && (await full(edge.t.runId)).state === "open",
       `a role's own statement timeout that cuts the close's write, its rows locked, is thrown as a fault, not answered held (${ownTimeoutWrite})`);
     assert(ownTimeoutWait === "held" && ownTimeoutMs < 2_000 && (await full(edge.u.runId)).state === "open", `a role's own statement timeout nearer than the close's wait ends the wait for a held run: held, after ${Math.round(ownTimeoutMs)} ms of a 5 s wait`);
-    const edgeRows = { h: await full(edge.h.runId), f: await rowOf(edge.f.runId), r: await full(edge.r.runId) };
-    assert(edgeHandle === JSON.stringify({ status: "past_deadline" }) && edgeRows.h.handles === 1 && edgeRows.h.state === "open",
-      `a new handle whose write meets the deadline at the guard is answered past_deadline, none made, not thrown (${edgeHandle})`);
-    assert(slowWrite === "closed" && (await full(edge.c.runId)).state === "succeeded", `a close's wait is for its run's rows alone: one whose write outlasts the wait still closes (${slowWrite})`);
-    assert(edgeFetch.status === 401 && edgeFetch.body.code === "RUN_PAST_DEADLINE" && edgeRows.f?.fetched_at === null,
-      `a fetch whose spend meets the deadline at the guard is refused RUN_PAST_DEADLINE, nothing spent, not a store's fault (${said(edgeFetch)})`);
-    assert(edgeReport.status === 200 && edgeReport.body.state === "unavailable" && edgeReport.body.closed === true && edgeRows.r.state === "unavailable" && edgeRows.r.failure_code === RUN_SWEPT_CODE && edgeRows.r.ended,
-      `a reported end whose write meets the deadline at the guard is asked again, and closes the run with the end in the close (${said(edgeReport)}; ${JSON.stringify(edgeRows.r)})`);
+    assert(ownLongerWait === "held" && ownLongerMs < 160, `a role's statement timeout longer than the close's wait leaves the wait the close's: held after ${Math.round(ownLongerMs)} ms of a 40 ms wait, the role's being 200`);
+    assert(ownLockWait === "held" && ownLockMs < 2_000 && (await full(edge.u.runId)).state === "open", `a role's own lock timeout nearer than the close's wait ends the wait as held, not as a fault (${ownLockWait} after ${Math.round(ownLockMs)} ms of a 5 s wait)`);
+    // A transaction's timeouts are its own (review pass 2): after closes that waited, timed out and committed, every
+    // session of the closes' pool and the sweep's connection still has the role's statement timeout, none.
+    const pools = store as unknown as { runEndSql: SQL | null; lockSql: SQL | null };
+    const leftSet = [...(pools.runEndSql ? await Promise.all([0, 1, 2, 3].map(() => pools.runEndSql!`SHOW statement_timeout`)) : []), ...(pools.lockSql ? [await pools.lockSql`SHOW statement_timeout`] : [])].map((rows) => String((rows as { statement_timeout: string }[])[0].statement_timeout));
+    assert(leftSet.length >= 4 && leftSet.every((v) => v === "0"), `no connection is left with a wait's statement timeout once its transaction ends (${leftSet.join(", ")})`);
 
     // The sweep (row 16's fourth invariant). The runs this section left open are closed here by SQL, so the counts below are the sweep's own.
     await sql`UPDATE coordinator_runs SET state = 'succeeded', closed_at = clock_timestamp() WHERE state = 'open'`;
@@ -1302,6 +1359,8 @@ console.log("\n[7b] Runs (SMD-5501): a run opened as its caller, its input fetch
     await sql.begin(async (tx) => {
       await tx`SET LOCAL session_replication_role = replica`;
       await tx`UPDATE coordinator_runs SET opened_at = opened_at - interval '7 days 12 hours', deadline = deadline - interval '7 days 12 hours', closed_at = closed_at - interval '7 days 12 hours' WHERE id_sha256 = sha256(decode(${s1.runId}, 'hex'))`;
+      // And one half a day inside the 7 days, which a day too few would delete (review pass 2).
+      await tx`UPDATE coordinator_runs SET opened_at = opened_at - interval '6 days 12 hours', deadline = deadline - interval '6 days 12 hours', fetched_at = fetched_at - interval '6 days 12 hours', closed_at = closed_at - interval '6 days 12 hours' WHERE id_sha256 = sha256(decode(${s3.runId}, 'hex'))`;
     });
     const count = async (runId: string) => (await one<{ n: number }>(sql`SELECT count(*)::int AS n FROM coordinator_runs WHERE id_sha256 = sha256(decode(${runId}, 'hex'))`)).n;
     const unpruned = await sweepRunsOnce(ctx);
@@ -1309,8 +1368,8 @@ console.log("\n[7b] Runs (SMD-5501): a run opened as its caller, its input fetch
     const longer = await sweepRunsOnce(ctx, { pruneDays: 30 });
     const keptLonger = await count(s1.runId);
     const pruned = await sweepRunsOnce(ctx, { pruneDays: 7 });
-    assert(unpruned.pruned === null && keptAll === 1 && longer.pruned === 0 && keptLonger === 1 && pruned.pruned === 1 && (await count(s1.runId)) === 0 && (await count(s2.runId)) === 1 && (await count(s4.runId)) === 1,
-      `a tick given the days deletes the run closed seven and a half days ago under 7 days' retention and not under 30, keeps one closed today and the open one, and a tick given none deletes nothing (${unpruned.pruned}, ${longer.pruned}, ${pruned.pruned})`);
+    assert(unpruned.pruned === null && keptAll === 1 && longer.pruned === 0 && keptLonger === 1 && pruned.pruned === 1 && (await count(s1.runId)) === 0 && (await count(s3.runId)) === 1 && (await count(s2.runId)) === 1 && (await count(s4.runId)) === 1,
+      `a tick given the days deletes the run closed seven and a half days ago under 7 days' retention and not under 30, keeps one closed six and a half days ago, one closed today and the open one, and a tick given none deletes nothing (${unpruned.pruned}, ${longer.pruned}, ${pruned.pruned})`);
 
     // Closes that wait on held runs keep their pool's two connections (review pass 1). Two wait at once; the sweep, on
     // a connection of its own, is not held back by them; a close queued behind them counts its time in the queue,
@@ -1323,18 +1382,34 @@ console.log("\n[7b] Runs (SMD-5501): a run opened as its caller, its input fetch
     const closeA = closeRun(store, runDigestOf(pa.runId), { state: "succeeded" }, { waitMs: 1_500 });
     const closeB = closeRun(store, runDigestOf(pb.runId), { state: "succeeded" }, { waitMs: 1_500 });
     const bothWait = await seen(async () => ({ n: (await one<{ n: number }>(sql`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE 'SELECT 1 FROM coordinator_runs WHERE id_sha256%FOR UPDATE'`)).n >= 2 ? 1 : 0 }), 1_200);
-    const queuedHeld = closeRun(store, runDigestOf(pa.runId), { state: "succeeded" }, { waitMs: 1_500 }).then((c) => ({ status: c.status, ms: performance.now() - twoFrom }));
-    const queuedFree = closeRun(store, runDigestOf(pc.runId), { state: "succeeded" }, { waitMs: 1_500 }).then((c) => ({ status: c.status, ms: performance.now() - twoFrom }));
+    // Each asks a 600 ms wait, spent long before the two ahead give up their connections at 1,500 (review pass 2: with
+    // the same wait as theirs the floor was never the value used). Counted from the call, the one on a held run is
+    // told held about 100 ms after it gets a connection; counted from there it would be 600.
+    const queuedHeld = closeRun(store, runDigestOf(pa.runId), { state: "succeeded" }, { waitMs: 600 }).then((c) => ({ status: c.status, ms: performance.now() - twoFrom }));
+    const queuedFree = closeRun(store, runDigestOf(pc.runId), { state: "succeeded" }, { waitMs: 600 }).then((c) => ({ status: c.status, ms: performance.now() - twoFrom }));
+    // The mender's lock is asked for and let go on the connection the sweep works through (review pass 2): beside
+    // a tick that closes a run in a transaction there, and ten more ticks, each lock is got and let go, no tick
+    // fails, and the lock is free afterwards.
+    const menderTurns = Promise.all(Array.from({ length: 10 }, async () => { const release = await store.mendLock(); return release ? await release() : null; }));
     const sweepFrom = performance.now();
-    const besideWaiters = await sweepRunsOnce(ctx);
+    // The tick's deletion past retention is on the sweep's connection too: given the days, it waits behind no close.
+    const besideWaiters = await sweepRunsOnce(ctx, { pruneDays: 3_650 });
     const sweepMs = performance.now() - sweepFrom;
     const [waitedA, waitedB, afterHeld, afterFree] = [await closeA, await closeB, await queuedHeld, await queuedFree];
     await holdA.release();
     await holdB.release();
     assert(bothWait && waitedA.status === "held" && waitedB.status === "held", `two closes wait on two held runs at once, each on a connection of the pool (both seen waiting: ${bothWait})`);
-    assert(besideWaiters.unavailable === 1 && sweepMs < 700 && (await full(due.runId)).state === "unavailable", `the sweep closes a run past its deadline while both wait, on its own connection (${Math.round(sweepMs)} ms; ${JSON.stringify(besideWaiters)})`);
-    assert(afterHeld.status === "held" && afterHeld.ms < 2_300 && afterFree.status === "closed" && afterFree.ms < 2_500 && (await full(pc.runId)).state === "succeeded",
-      `a close queued behind them counts its time in the queue: on a held run it is told held as its own wait ends (${Math.round(afterHeld.ms)} ms), and on a run nothing holds it closes once a connection is free (${Math.round(afterFree.ms)} ms)`);
+    const tickTurns = await Promise.all(Array.from({ length: 10 }, () => sweepRunsOnce(ctx).then((t) => (t.failed === 0 && !t.lockKept ? "ok" : JSON.stringify(t)), (err: Error) => `threw: ${err.message.slice(0, 80)}`)));
+    const mended = await menderTurns;
+    const menderFree = await store.mendLock();
+    const menderFreed = menderFree ? await menderFree() : false;
+    assert(tickTurns.every((t) => t === "ok") && mended.every((r) => r === true || r === null) && mended.some((r) => r === true) && menderFreed,
+      `the vector mender's lock and the sweep share one connection: ten of each at once, every tick sound, each lock taken let go, and the lock free after (${tickTurns.filter((t) => t !== "ok").join("; ") || "ticks ok"}; ${JSON.stringify(mended)})`);
+    assert(besideWaiters.unavailable === 1 && besideWaiters.pruned === 0 && sweepMs < 700 && (await full(due.runId)).state === "unavailable", `the sweep closes a run past its deadline and makes its deletion while both wait, on its own connection (${Math.round(sweepMs)} ms; ${JSON.stringify(besideWaiters)})`);
+    assert(afterHeld.status === "held" && afterHeld.ms < 1_900 && afterFree.status === "closed" && afterFree.ms < 2_500 && (await full(pc.runId)).state === "succeeded",
+      `a close queued behind them past its own wait still gets a floor for each lock, no more: on a held run it is told held once a connection is free (${Math.round(afterHeld.ms)} ms, the two ahead having waited 1,500), where no floor would leave it waiting for the holder; and on a run nothing holds it closes (${Math.round(afterFree.ms)} ms)`);
+    const sessionsAfter = [...await Promise.all([0, 1, 2, 3].map(() => pools.runEndSql!`SHOW statement_timeout`)), await pools.lockSql!`SHOW statement_timeout`].map((rows) => String((rows as { statement_timeout: string }[])[0].statement_timeout));
+    assert(sessionsAfter.every((v) => v === "0"), `after closes that timed out in the queue and the sweep's own closes, no session of the closes' pool or the sweep's connection keeps a wait's statement timeout (${sessionsAfter.join(", ")})`);
 
     // The real server: `bun api.ts` over this database sweeps by itself, soon after it starts, and reads the setting.
     const boot1 = await open({ caller: writer(), deadlineSeconds: 1 });
@@ -1343,6 +1418,8 @@ console.log("\n[7b] Runs (SMD-5501): a run opened as its caller, its input fetch
     await sql.begin(async (tx) => {
       await tx`SET LOCAL session_replication_role = replica`;
       await tx`UPDATE coordinator_runs SET opened_at = opened_at - interval '5 days', deadline = deadline - interval '5 days', fetched_at = fetched_at - interval '5 days', closed_at = closed_at - interval '5 days' WHERE id_sha256 = sha256(decode(${s2.runId}, 'hex'))`;
+      // And one half a day inside the 3 days the server is given.
+      await tx`UPDATE coordinator_runs SET opened_at = opened_at - interval '2 days 12 hours', deadline = deadline - interval '2 days 12 hours', closed_at = closed_at - interval '2 days 12 hours' WHERE id_sha256 = sha256(decode(${pc.runId}, 'hex'))`;
     });
     await Bun.sleep(1_100);
     const served = await serveChild(HERE, "api.ts", {
@@ -1351,7 +1428,9 @@ console.log("\n[7b] Runs (SMD-5501): a run opened as its caller, its input fetch
     });
     let servedOut = "";
     try {
-      await seen(async () => ({ n: (await full(boot1.runId)).state !== "open" && (await full(boot2.runId)).state !== "open" && (await count(s2.runId)) === 0 ? 1 : 0 }), 20_000);
+      await seen(async () => ({ n: (await full(boot1.runId)).state !== "open" && (await full(boot2.runId)).state !== "open" && (await count(s2.runId)) === 0 && (await count(s3.runId)) === 0 ? 1 : 0 }), 20_000);
+      // The tick says its lines once its lock is let go, a round trip after its last write: given that long before the stop (review pass 2: 3 of 14 stops within a millisecond of the write found no line yet).
+      await Bun.sleep(300);
     } finally {
       servedOut = await served.stop();
       served.kill();
@@ -1361,8 +1440,8 @@ console.log("\n[7b] Runs (SMD-5501): a run opened as its caller, its input fetch
       && (servedOut.match(/^run sweep: closed 2 runs past the deadline that nothing else had closed — 1 unavailable \(no handle was spent, so nothing ran\), 1 outcome_unknown \(a handle was spent\)/gm) ?? []).length === 1
       && servedOut.split("\n").filter((l) => l.startsWith("run sweep: closed")).length === 1,
       `a started api.ts closes the runs past their deadline by itself, and says so once, leaving the run inside its deadline (${JSON.stringify(bootRow1)}; ${JSON.stringify(bootRow2)}; ${servedOut.split("\n").filter((l) => l.startsWith("run sweep")).join(" | ").slice(0, 300) || servedOut.slice(-300)})`);
-    assert((await count(s2.runId)) === 0 && (await count(s3.runId)) === 1 && /^run sweep: deleted 1 run row closed more than 3 days ago \(OB1_RUN_RETENTION_DAYS\)$/m.test(servedOut),
-      `…and deletes the run closed 5 days ago under OB1_RUN_RETENTION_DAYS=3, read trimmed, keeping the ones closed today (${servedOut.split("\n").filter((l) => /deleted/.test(l)).join(" | ") || "no line"})`);
+    assert((await count(s2.runId)) === 0 && (await count(s3.runId)) === 0 && (await count(pc.runId)) === 1 && (await count(due.runId)) === 1 && /^run sweep: deleted 2 run rows closed more than 3 days ago \(OB1_RUN_RETENTION_DAYS\)$/m.test(servedOut),
+      `…and deletes the runs closed 5 and 6½ days ago under OB1_RUN_RETENTION_DAYS=3, read trimmed, keeping one closed 2½ days ago and one closed today (${servedOut.split("\n").filter((l) => /deleted/.test(l)).join(" | ") || "no line"})`);
 
     // The setting, and the loop over a store that is not there: what it says, when, and that it stops.
     const settings = ["", undefined, "30", " 14 ", "1", "3650", "0", "3651", "1.5", "abc", "-3"].map((raw) => runRetentionFrom(raw));
@@ -1433,13 +1512,15 @@ console.log("\n[7b] Runs (SMD-5501): a run opened as its caller, its input fetch
       let letTick!: () => void;
       const tickGate = new Promise<void>((r) => { letTick = r; });
       let slowReads = 0;
-      const slowStore = { ...fakeStore, runsPastDeadline: async () => { slowReads++; await tickGate; return []; }, pruneRuns: async () => 0 };
-      const slowLoop = startRunSweep({ store: async () => slowStore } as unknown as Parameters<typeof startRunSweep>[0], { intervalS: 0.02, retentionDays: 7, firstDelayMs: 1, log: () => {} });
+      const slowLines: string[] = [];
+      const slowStore = { ...fakeStore, runsPastDeadline: async () => { slowReads++; await tickGate; return ["z1"]; }, closeRun: async () => ({ status: "closed", state: "unavailable", closedAt: "now", fetched: false }), pruneRuns: async () => 3 };
+      const slowLoop = startRunSweep({ store: async () => slowStore } as unknown as Parameters<typeof startRunSweep>[0], { intervalS: 0.02, retentionDays: 7, firstDelayMs: 1, log: (l) => slowLines.push(l) });
       for (const until = Date.now() + 5_000; slowReads === 0 && Date.now() < until;) await Bun.sleep(5);
       slowLoop.stop();
       letTick();
       await Bun.sleep(150);
-      assert(slowReads === 1, `a loop stopped while its tick is in flight lets that tick end and starts no other (${slowReads} read(s))`);
+      assert(slowReads === 1 && slowLines.length === 2 && /^run sweep: closed 1 run past the deadline/.test(slowLines[0]) && /^run sweep: deleted 3 run rows/.test(slowLines[1]),
+        `a loop stopped while its tick is in flight lets that tick end, says what it closed and deleted, and starts no other (${slowReads} read(s); ${JSON.stringify(slowLines.map((l) => l.slice(0, 40)))})`);
       // A deletion past retention that fails is its own failure (review pass 1): the tick's closes are said, no tick
       // is held back, the failure is said once, and the deletion is tried again after its period, not at every tick.
       const fakeOf = (st: unknown) => ({ store: async () => st }) as unknown as Parameters<typeof startRunSweep>[0];
@@ -1469,6 +1550,26 @@ console.log("\n[7b] Runs (SMD-5501): a run opened as its caller, its input fetch
       await Bun.sleep(60);
       pruneLoop.stop();
       assert(pruneCalls === 3 && pruneLines.length === 3 && /^run sweep: deleted 2 run rows closed more than 7 days ago/.test(pruneLines[2]), `…and once it goes through, the rows deleted are said (${pruneCalls} call(s); ${JSON.stringify(pruneLines.slice(2))})`);
+      // The same failure after a deletion that went through is news again; and the line's wait is the deletion's period, in minutes (review pass 2).
+      const againLines: string[] = [];
+      let againCalls = 0;
+      const againStore = { ...fakeStore, runsPastDeadline: async () => [], pruneRuns: async () => { againCalls++; if (againCalls === 2) return 0; throw new Error("the deletion failed"); } };
+      const againLoop = startRunSweep(fakeOf(againStore), { intervalS: 0.02, retentionDays: 7, firstDelayMs: 1, pruneEveryMs: 150, log: (l) => againLines.push(l) });
+      for (const until = Date.now() + 5_000; againCalls < 3 && Date.now() < until;) await Bun.sleep(5);
+      await Bun.sleep(60);
+      againLoop.stop();
+      assert(againCalls === 3 && againLines.length === 2 && againLines.every((l) => /could not be deleted.*\(the deletion failed\)$/.test(l)), `a deletion that fails, goes through, and fails again in the same words is said both times (${againCalls} call(s); ${againLines.length} line(s))`);
+      const hourLines: string[] = [];
+      const hourLoop = startRunSweep(fakeOf({ ...fakeStore, runsPastDeadline: async () => [], pruneRuns: async () => { throw new Error("the deletion failed"); } }), { intervalS: 0.02, retentionDays: 7, firstDelayMs: 1, pruneEveryMs: 7_200_000, log: (l) => hourLines.push(l) });
+      for (const until = Date.now() + 5_000; hourLoop.ticks() < 2 && Date.now() < until;) await Bun.sleep(5);
+      hourLoop.stop();
+      assert(hourLines.length === 1 && /are tried again in 120 min;/.test(hourLines[0]), `the failed deletion's line says its own period, not the tick's (${JSON.stringify(hourLines)})`);
+      // A database with no runs table: idle, said once in those words.
+      const noTableLines: string[] = [];
+      const noTableLoop = startRunSweep(fakeOf({ ...fakeStore, runsPastDeadline: async () => { throw Object.assign(new Error('relation "coordinator_runs" does not exist'), { errno: "42P01" }); } }), { intervalS: 0.02, retentionDays: 7, firstDelayMs: 1, log: (l) => noTableLines.push(l) });
+      for (const until = Date.now() + 5_000; noTableLoop.ticks() < 2 && Date.now() < until;) await Bun.sleep(5);
+      noTableLoop.stop();
+      assert(noTableLines.length === 1 && /^run sweep: idle — this database has no coordinator_runs table \(migration 180 not applied\?\), so there is no run to close$/.test(noTableLines[0]), `a database without the runs' table leaves the loop idle, said once (${JSON.stringify(noTableLines)})`);
       // A release that throws has lost its session and the lock with it: the tick's counts are kept, and nothing is thrown.
       const lostLock = await sweepRunsOnce(fakeOf({ ...fakeStore, runsPastDeadline: async () => ["k1"], closeRun: async () => ({ status: "closed", state: "unavailable", closedAt: "now", fetched: false }), sweepLock: async () => async () => { throw new Error("the lock's connection closed"); } }));
       assert(lostLock.unavailable === 1 && lostLock.lockKept === false, `a tick whose lock's release throws keeps its counts and is not thrown (${JSON.stringify(lostLock)})`);
