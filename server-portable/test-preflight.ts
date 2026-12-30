@@ -4702,6 +4702,11 @@ else {
       assert(/!  support\s+the server's role holds no thought_facets INSERT, thought_facets UPDATE: update_thought with support alone fails naming the table, and a capture's or an edit's support record is not written \(its reply says UNAVAILABLE, the thought standing\); every delete of a thought fails, as 042's citation guard and 084's close of relations read and write thought_facets as the caller \(the capture group's grants too: the write privileges row\)$/m.test(missingBoth.out)
              && /Grant the support group \(SMD-3896\): cd db && bun migrate\.ts --url <the owner's connection string> --grant <role> --groups support/.test(fix(missingBoth.out, "support")),
              `…and the support group it lacks is a warning naming each write, the support write alone failing for it, a capture's or an edit's record not written and every delete failing (${missingBoth.out.split("\n").find((l) => /!  support\s/.test(l))?.trim().slice(0, 260)})`);
+      // 190's upstream entries (SMD-3895 PR 2): the support group's writes on thought_upstreams, each named, the entries
+      // not written and the two tools failing, the support group the fix.
+      assert(/!  upstreams\s+the server's role holds no thought_upstreams INSERT, thought_upstreams UPDATE: thought_upstreams and withdraw_upstream fail naming the table, and a capture's or an edit's upstream entries are not written \(its reply says UNAVAILABLE, no_upstreams_grant, the thought standing\); nothing else fails$/m.test(missingBoth.out)
+             && /Grant the support group \(SMD-3895\): cd db && bun migrate\.ts --url <the owner's connection string> --grant <role> --groups support/.test(fix(missingBoth.out, "upstreams")),
+             `…and the upstream writes it lacks are a warning naming each, with the support group the fix (${missingBoth.out.split("\n").find((l) => /!  upstreams\s/.test(l))?.trim().slice(0, 200)})`);
       // …and one short of a table the reads need too (review pass 1): thought_forgotten's SELECT taken away, the
       // warning names thought_support failing as well, then the grant is put back.
       const runWithout = async (table: string) => {
@@ -5754,6 +5759,35 @@ else {
              && /The ledger records that migration but the schema installed is older/.test(fix(allAwayRecorded.out, "support"))
              && /^✓\s+support\s/.test(supportLine(supportBack.out)),
              `granted, the support row is ok; a function of 173's gone fails naming it and 173's file; all gone with no ledger is a skip; all gone where the ledger records 173 fails, the remedy the re-run; put back, ok again (${[okRun, oneAway, allAway, allAwayRecorded, supportBack].map((r) => supportLine(r.out).slice(0, 90)).join(" | ")})`);
+      // 190's upstreams row (SMD-3895 PR 2), granted: ok. Then 190's functions and table, each renamed away and put back:
+      // one gone is a failure naming it and 190's file; all gone with no ledger a skip; all gone where the ledger records
+      // 190 a failure whose remedy is the re-run.
+      const upstreamsLine = (out: string) => out.split("\n").find((l) => /^\s*\S+\s+upstreams\s{2,}\S/.test(l))?.trim() ?? "(no upstreams row)";
+      const UPSTREAMS_OBJECTS = [["FUNCTION", "record_thought_upstreams", "(uuid, jsonb)"], ["FUNCTION", "withdraw_thought_upstream", "(uuid, text, jsonb)"], ["FUNCTION", "thought_upstreams", "(uuid)"], ["FUNCTION", "record_import_upstream", "(uuid)"], ["TABLE", "thought_upstreams", ""]] as const;
+      const away190 = async (which: readonly (typeof UPSTREAMS_OBJECTS)[number][], recorded: boolean) => {
+        const s = new SQL({ url: LIVE, max: 1 });
+        for (const [kind, name, args] of which) await s.unsafe(`ALTER ${kind} ${name}${args} RENAME TO ${name}_away190`);
+        if (recorded) await s.unsafe(`CREATE TABLE schema_migrations (name text PRIMARY KEY, sha256 text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now()); INSERT INTO schema_migrations (name, sha256) VALUES ('190_thought_upstreams.sql', 'test')`);
+        try { return await run(SQL_ENV); } finally {
+          if (recorded) await s.unsafe("DROP TABLE schema_migrations");
+          for (const [kind, name, args] of which) await s.unsafe(`ALTER ${kind} ${name}_away190${args} RENAME TO ${name}`);
+          await s.close();
+        }
+      };
+      const upOneAway = await away190([UPSTREAMS_OBJECTS[1]], false);
+      const upAllAway = await away190(UPSTREAMS_OBJECTS, false);
+      const upAllAwayRecorded = await away190(UPSTREAMS_OBJECTS, true);
+      const upBack = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL });
+      assert(/^✓\s+upstreams\s+record_thought_upstreams, record_import_upstream, withdraw_thought_upstream, thought_upstreams and their table present; the server's role holds the grants on them$/.test(upstreamsLine(okRun.out))
+             && /^✗\s+upstreams\s+migration 190's withdraw_thought_upstream\(uuid,text,jsonb\) missing under 190's signature/.test(upstreamsLine(upOneAway.out))
+             && /Apply db\/migrations\/190_thought_upstreams\.sql\./.test(fix(upOneAway.out, "upstreams"))
+             && /^·\s+upstreams\s+not checked — thought_upstreams does not exist \(migration 190 not applied\)/.test(upstreamsLine(upAllAway.out))
+             && /^✗\s+upstreams\s+migration 190's record_thought_upstreams\(uuid,jsonb\), record_import_upstream\(uuid\), withdraw_thought_upstream\(uuid,text,jsonb\), thought_upstreams\(uuid\), the table thought_upstreams missing/.test(upstreamsLine(upAllAwayRecorded.out))
+             && /The ledger records that migration but the schema installed is older/.test(fix(upAllAwayRecorded.out, "upstreams"))
+             && /^✓\s+upstreams\s/.test(upstreamsLine(upBack.out))
+             // Before 190 the support row reads as it did: 190's objects are the upstreams row's alone.
+             && /^✓\s+support\s/.test(supportLine(upAllAway.out)),
+             `granted, the upstreams row is ok; a function of 190's gone fails naming it and 190's file; all gone with no ledger is a skip, the support row still ok; all gone where the ledger records 190 fails, the remedy the re-run; put back, ok again (${[okRun, upOneAway, upAllAway, upAllAwayRecorded, upBack].map((r) => upstreamsLine(r.out).slice(0, 90)).join(" | ")})`);
       // 181 (SMD-5472) last defines support_of, support_dependents and the view: 173's remedy names 181 after it, and
       // 173 applied by hand where 181 stands is a warning naming 181, gone once 181 and then 182 are applied again.
       await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => /^173_/.test(f) });
