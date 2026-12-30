@@ -7,13 +7,19 @@
 // What the sweep closes a run as is what the REST core knows of it (row 16's first invariant): `unavailable` where no
 // handle of the run was spent, so nothing ran, and `outcome_unknown` where one was. The code is RUN_SWEPT_CODE.
 //
-// A run with a call still held on it (store.withRunHeld) is not closed under that call: the sweep waits a moment for
-// the run's row, leaves it, and comes back at the next tick, so nothing the REST core accepted for a run commits
-// after its close (row 16's third invariant, which the maintainer's choice of the same day keeps by having a close
-// wait). Such a run closes late, by as long as its last call runs. No new call begins on it meanwhile: a call past
-// the deadline is refused as it begins.
+// A run with a call still held on it (store.withRunHeld) is not closed under that call: the sweep waits for the
+// run's row a quarter of a second (RUN_SWEEP_WAIT_MS), then leaves the run open and tries it again at the next tick,
+// so nothing the REST core accepted for a run commits after its close (row 16's third invariant; the maintainer's
+// choice of the same day has a close wait for calls in flight, and the sweep's close waits by coming back). Such a
+// run closes late, by as long as its last call runs. No new call begins on it meanwhile: a call past the deadline
+// is refused as it begins.
 //
-// One sweeps at a time: a tick acts only under the store's leader lock (sweepLock), as the vector mender's does.
+// One sweeps at a time: a tick acts only under the store's leader lock (sweepLock), as the vector mender's does,
+// and does its work through that lock's one connection, so no close a request makes holds it back.
+//
+// What the loop does beside sweeping: it is idle, said once, where the runs' tables are not there or its role lacks
+// what closing a run needs; it deletes nothing where the retention setting did not read; and when it is stopped it
+// says at once what the tick in flight has closed, since the server exits milliseconds later (startRunSweep).
 
 import type { Ctx } from "./context.ts";
 import { RUN_SWEPT_CODE } from "./runs.ts";
@@ -84,6 +90,9 @@ export type RunSweepTick = {
 };
 
 const cut = (s: string) => (s.length > 300 ? `${s.slice(0, 300)}…` : s);
+
+/** Why a tick made no deletion past retention where the role may not delete a run's row: closes go on. */
+export const NO_DELETE_WORDS = "this server's database role lacks DELETE on coordinator_runs";
 
 /** A tick's counts before it has done anything: what sweepRunsOnce fills, and the loop reads while the tick is in flight. */
 export const newRunSweepTick = (): RunSweepTick => ({ skipped: false, idle: null, unavailable: 0, outcomeUnknown: 0, held: 0, failed: 0, firstError: null, more: false, pruned: null, pruneError: null, lockKept: false });
@@ -159,13 +168,10 @@ export async function sweepRunsOnce(ctx: Ctx, opts: { pruneDays?: number | null;
   return tick;
 }
 
-/** Why a tick made no deletion past retention where the role may not delete a run's row: closes go on. */
-export const NO_DELETE_WORDS = "this server's database role lacks DELETE on coordinator_runs";
-
 /** Why an idle loop has nothing to sweep, in a line's words: neither is a fault of a server that serves no plugin workflow. */
 const IDLE_WORDS: Record<"absent" | "ungranted", string> = {
-  absent: "this database has no coordinator_runs table (migration 180 not applied?), so there is no run to close",
-  ungranted: "this server's database role lacks what closing a run needs on the runs' tables, so it serves no run and has none to close; a REST core that serves plugin workflows is granted the runs group (cd db && bun migrate.ts --url <the owner's connection string> --grant <role> --groups runs)",
+  absent: "this database lacks one or both of the runs' tables, coordinator_runs and coordinator_run_inputs (migration 180 not applied?), so there is no run to close",
+  ungranted: "this server's database role lacks what closing a run needs on the runs' tables, so it closes none; a REST core that serves plugin workflows is granted the runs group (cd db && bun migrate.ts --url <the owner's connection string> --grant <role> --groups runs)",
 };
 
 /**
@@ -180,7 +186,8 @@ const IDLE_WORDS: Record<"absent" | "ungranted", string> = {
  * Says a line when a tick closed runs, when runs past their deadline are first found held by a call, when closes
  * fail and their count changes, when rows are deleted past retention, when that deletion fails in words that differ
  * from the last, a tick that throws when its words differ from the last, and once if the lock was not let go.
- * Never one per idle tick, and never a run's id or digest.
+ * Never one per idle tick, and never a run's id or digest of the loop's own writing: an error's words, where a
+ * line carries them, are the database's.
  *
  * A stop says at once, in `stop()` itself, what the tick in flight has closed so far: a started server exits
  * milliseconds after its signal (review pass 3: 16 ms, and the 305 runs its tick had closed went unsaid), and waits

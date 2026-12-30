@@ -52,7 +52,7 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "ledger" | 
     // A brain before 180: nothing to say.
     quiet.runs = true;
   } else if (row.ungranted.length && serviceKeys.length) {
-    add("runs", "warn", `the server's role lacks ${row.ungranted.join(", ")}, and the key list holds ${serviceKeys.join(", ")}: the REST core opens, serves, closes and deletes runs with all four privileges on both tables, so what needs a missing one answers STORE_UNAVAILABLE, or fails in the run sweep; a run opened that cannot then be closed stays open, its input with it`,
+    add("runs", "warn", `the server's role lacks ${row.ungranted.join(", ")}, and the key list holds ${serviceKeys.join(", ")}: the REST core opens, serves, closes and deletes runs with all four privileges on both tables, so what needs a missing one answers STORE_UNAVAILABLE; the run sweep is idle without what a close needs, and deletes nothing without DELETE on coordinator_runs; a run opened that cannot then be closed stays open, its input with it`,
         "Grant the runs group to the REST core's role, and to no other: cd db && bun migrate.ts --url <the owner's connection string> --grant <role> --groups runs (db/README.md, Grants for a capturing role). A plain --grant leaves this group out.");
   } else if (row.ungranted.length) {
     add("runs", "ok", `the server's role lacks ${row.ungranted.join(", ")}, and the key list holds no run or coordinate key: no run is served here (the runs group is granted by name alone, to the REST core of a stack that runs plugin workflows)`);

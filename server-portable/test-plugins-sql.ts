@@ -1312,6 +1312,7 @@ console.log("\n[7b] Runs (SMD-5501): a run opened as its caller, its input fetch
     // A transaction's timeouts are its own (review pass 2): after closes that waited, timed out and committed, every
     // session of the closes' pool and the sweep's connection still has the role's statement timeout, none.
     const pools = store as unknown as { runEndSql: SQL | null; lockSql: SQL | null };
+    // The closes' pool here; the sweep's connection is read with it after the sweep's own cases, below, once it is open.
     const leftSet = [...(pools.runEndSql ? await Promise.all([0, 1, 2, 3].map(() => pools.runEndSql!`SHOW statement_timeout`)) : []), ...(pools.lockSql ? [await pools.lockSql`SHOW statement_timeout`] : [])].map((rows) => String((rows as { statement_timeout: string }[])[0].statement_timeout));
     assert(leftSet.length >= 4 && leftSet.every((v) => v === "0"), `no connection is left with a wait's statement timeout once its transaction ends (${leftSet.join(", ")})`);
 
@@ -1441,13 +1442,16 @@ console.log("\n[7b] Runs (SMD-5501): a run opened as its caller, its input fetch
     await holdA.release();
     await holdB.release();
     assert(bothWait && waitedA.status === "held" && waitedB.status === "held", `two closes wait on two held runs at once, each on a connection of the pool (both seen waiting: ${bothWait})`);
+    // Ten more turns of the mender's lock begun with ten ticks, so the two are on the connection together (the tidy's
+    // reader: the first ten turns had ended before the ten ticks began).
+    const besideTicks = Promise.all(Array.from({ length: 10 }, async () => { const release = await store.mendLock(); return release ? await release() : null; }));
     const tickTurns = await Promise.all(Array.from({ length: 10 }, () => sweepRunsOnce(ctx).then((t) => (t.failed === 0 && !t.lockKept ? "ok" : JSON.stringify(t)), (err: Error) => `threw: ${err.message.slice(0, 80)}`)));
-    const mended = await menderTurns;
+    const mended = [...await menderTurns, ...await besideTicks];
     const menderFree = await store.mendLock();
     const menderFreed = menderFree ? await menderFree() : false;
     assert(tickTurns.every((t) => t === "ok") && mended.every((r) => r === true || r === null) && mended.some((r) => r === true) && menderFreed,
-      `the vector mender's lock and the sweep share one connection: ten of each at once, every tick sound, each lock taken let go, and the lock free after (${tickTurns.filter((t) => t !== "ok").join("; ") || "ticks ok"}; ${JSON.stringify(mended)})`);
-    assert(besideWaiters.unavailable === 1 && besideWaiters.pruned === 0 && sweepMs < 700 && (await full(due.runId)).state === "unavailable", `the sweep closes a run past its deadline and makes its deletion while both wait, on its own connection (${Math.round(sweepMs)} ms; ${JSON.stringify(besideWaiters)})`);
+      `the vector mender's lock and the sweep share one connection: ten turns of the lock beside a tick that closes a run, ten more beside ten ticks, every tick sound, each lock taken let go, and the lock free after (${tickTurns.filter((t) => t !== "ok").join("; ") || "ticks ok"}; ${JSON.stringify(mended)})`);
+    assert(besideWaiters.unavailable === 1 && besideWaiters.pruned === 0 && sweepMs < 700 && (await full(due.runId)).state === "unavailable", `the sweep closes a run past its deadline and makes its deletion while both wait, on its leader lock's connection (${Math.round(sweepMs)} ms; ${JSON.stringify(besideWaiters)})`);
     assert(afterHeld.status === "held" && afterHeld.ms < 1_900 && afterFree.status === "closed" && afterFree.ms < 2_500 && (await full(pc.runId)).state === "succeeded",
       `a close queued behind them past its own wait still gets a floor for each lock, no more: on a held run it is told held once a connection is free (${Math.round(afterHeld.ms)} ms, the two ahead having waited 1,500), where no floor would leave it waiting for the holder; and on a run nothing holds it closes (${Math.round(afterFree.ms)} ms)`);
     const sessionsAfter = [...await Promise.all([0, 1, 2, 3].map(() => pools.runEndSql!`SHOW statement_timeout`)), await pools.lockSql!`SHOW statement_timeout`].map((rows) => String((rows as { statement_timeout: string }[])[0].statement_timeout));
@@ -1471,7 +1475,8 @@ console.log("\n[7b] Runs (SMD-5501): a run opened as its caller, its input fetch
     let servedOut = "";
     try {
       await seen(async () => ({ n: (await full(boot1.runId)).state !== "open" && (await full(boot2.runId)).state !== "open" && (await count(s2.runId)) === 0 && (await count(s3.runId)) === 0 ? 1 : 0 }), 20_000);
-      // The tick says its lines once its lock is let go, a round trip after its last write: given that long before the stop (review pass 2: 3 of 14 stops within a millisecond of the write found no line yet).
+      // A stop says the closes of the tick in flight itself (review pass 4); the deletion's line is said only once the tick's lock is let go, a round trip
+      // after its last write, so the tick is given that long before the stop (review pass 2: 3 of 14 stops within a millisecond of the write found no line yet).
       await Bun.sleep(300);
     } finally {
       servedOut = await served.stop();
@@ -1577,7 +1582,7 @@ console.log("\n[7b] Runs (SMD-5501): a run opened as its caller, its input fetch
       const ticksPast = async (n: number) => { for (const until = Date.now() + 5_000; loop.ticks() < n && Date.now() < until;) await Bun.sleep(5); };
       await ticksPast(3);
       assert(lines.length === 1 && /^run sweep: deleted 4 run rows closed more than 3 days ago \(OB1_RUN_RETENTION_DAYS\)$/.test(lines[0]) && JSON.stringify(fake.prunes) === "[3]",
-        `the loop deletes past retention at its first tick, saying how many, and not again within the hour; an idle tick says nothing (${JSON.stringify(lines)}; prunes ${JSON.stringify(fake.prunes)})`);
+        `the loop deletes past retention at its first tick, saying how many, and not again within the hour; a tick with nothing to close says nothing (${JSON.stringify(lines)}; prunes ${JSON.stringify(fake.prunes)})`);
       lines.length = 0;
       fake.closes = { a: "closed-u", b: "closed-k", c: "closed-k", d: "held", e: "throw" };
       fake.due = ["a", "b", "c", "d", "e"];
@@ -1702,21 +1707,21 @@ console.log("\n[7b] Runs (SMD-5501): a run opened as its caller, its input fetch
       // A database with no runs table, or a role that lacks what closing a run needs on the runs' tables: idle, said
       // once in its own words, nothing read, looked at again at its own pace, and sweeping again, said, once the
       // tables can be swept (review pass 3).
-      for (const [cause, words] of [["absent", /^run sweep: idle — this database has no coordinator_runs table \(migration 180 not applied\?\), so there is no run to close; looked at again every 5 min$/], ["ungranted", /^run sweep: idle — this server's database role lacks what closing a run needs on the runs' tables, so it serves no run and has none to close; a REST core that serves plugin workflows is granted the runs group \(cd db && bun migrate.ts .*--groups runs\); looked at again every 5 min$/]] as const) {
+      for (const [cause, words] of [["absent", /^run sweep: idle — this database lacks one or both of the runs' tables, coordinator_runs and coordinator_run_inputs \(migration 180 not applied\?\), so there is no run to close; looked at again every 5 min$/], ["ungranted", /^run sweep: idle — this server's database role lacks what closing a run needs on the runs' tables, so it closes none; a REST core that serves plugin workflows is granted the runs group \(cd db && bun migrate.ts .*--groups runs\); looked at again every 5 min$/]] as const) {
         const idleLines: string[] = [];
-        let readable: "ok" | "absent" | "ungranted" = cause;
+        let sweepable: "ok" | "absent" | "ungranted" = cause;
         let idleReads = 0, looks = 0;
         // No idleLookMs given: the five minutes the line says are the loop's own.
-        const idleLoop = startRunSweep(fakeOf({ ...fakeStore, runsGrants: async () => { looks++; return { absent: readable === "absent", close: readable === "ok", prune: readable === "ok" }; }, runsPastDeadline: async () => { idleReads++; return []; }, pruneRuns: async () => 0 }), { intervalS: 0.02, retentionDays: 7, firstDelayMs: 1, log: (l) => idleLines.push(l) });
+        const idleLoop = startRunSweep(fakeOf({ ...fakeStore, runsGrants: async () => { looks++; return { absent: sweepable === "absent", close: sweepable === "ok", prune: sweepable === "ok" }; }, runsPastDeadline: async () => { idleReads++; return []; }, pruneRuns: async () => 0 }), { intervalS: 0.02, retentionDays: 7, firstDelayMs: 1, log: (l) => idleLines.push(l) });
         for (const until = Date.now() + 5_000; idleLoop.ticks() < 1 && Date.now() < until;) await Bun.sleep(5);
         await Bun.sleep(150);
         idleLoop.stop();
         assert(idleLines.length === 1 && words.test(idleLines[0]) && idleReads === 0 && looks === 1 && idleLoop.ticks() === 1, `runs' tables that are ${cause} leave the loop idle: said once, nothing read, and not looked at again at each tick (${looks} look(s), ${idleReads} read(s); ${JSON.stringify(idleLines)})`);
         const backLines: string[] = [];
-        readable = cause;
-        const backLoop = startRunSweep(fakeOf({ ...fakeStore, runsGrants: async () => ({ absent: readable === "absent", close: readable === "ok", prune: readable === "ok" }), runsPastDeadline: async () => { idleReads++; return []; }, pruneRuns: async () => 0 }), { intervalS: 0.02, retentionDays: 7, firstDelayMs: 1, idleLookMs: 40, log: (l) => backLines.push(l) });
+        sweepable = cause;
+        const backLoop = startRunSweep(fakeOf({ ...fakeStore, runsGrants: async () => ({ absent: sweepable === "absent", close: sweepable === "ok", prune: sweepable === "ok" }), runsPastDeadline: async () => { idleReads++; return []; }, pruneRuns: async () => 0 }), { intervalS: 0.02, retentionDays: 7, firstDelayMs: 1, idleLookMs: 40, log: (l) => backLines.push(l) });
         for (const until = Date.now() + 5_000; backLoop.ticks() < 2 && Date.now() < until;) await Bun.sleep(5);
-        readable = "ok";
+        sweepable = "ok";
         for (const until = Date.now() + 5_000; idleReads < 2 && Date.now() < until;) await Bun.sleep(5);
         backLoop.stop();
         assert(backLines.length === 2 && /^run sweep: the runs' tables can be swept now; runs past their deadline are closed from here on$/.test(backLines[1]) && idleReads >= 2, `…and once they can be swept the loop says so and sweeps (${JSON.stringify(backLines.map((l) => l.slice(0, 50)))}; ${idleReads} read(s))`);

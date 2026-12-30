@@ -11,15 +11,15 @@ import { networkInterfaces } from "node:os";
 import { agents, closeStore, db, env, hooks, initEnv, plugins, serveHere } from "./root.ts";
 import { listenHostFrom, routable } from "./auth.ts";
 import { createCore, installBackgroundSlots, mendIntervalFrom, reprobeIntervalFrom, runRetentionFrom } from "./core/index.ts";
-
-/** How long a stop gives the run sweep's close in hand to end and be said, in milliseconds, before the store is closed under it. */
-const RUN_STOP_MOMENT_MS = 100;
 import { createCallCount, drainBoundFrom, drainOnSignal, isStoppable, type Stoppable } from "./shutdown.ts";
 import { markRunningLost } from "./jobs.ts";
 import { createRestApp } from "./rest/app.ts";
 import { remoteChecker, tokenSettings, type TokenCheck } from "./oauth-token.ts";
 import { runListenFrom } from "./run-listener.ts";
 import { cutOpenRequests, cutTelemetry, flushTelemetry, markTelemetry, startTelemetry } from "./telemetry.ts";
+
+/** How long a stop gives the run sweep's close in hand to end and be said, in milliseconds, before the store is closed under it. */
+const RUN_STOP_MOMENT_MS = 100;
 
 /**
  * The door a write through this server names in its actor (`via`), which

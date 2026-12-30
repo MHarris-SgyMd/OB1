@@ -141,16 +141,30 @@ when its state begins or changes, not at each tick:
 | --- | --- | --- |
 | `run sweep: closed N runs past the deadline that nothing else had closed` | Runs whose request was lost, whose coordinator or n8n went away, or which no request waited on, closed at their deadline. | Nothing. Many of them on a stack that serves workflows means runs are being lost upstream: look at the coordinator and n8n. |
 | `run sweep: N runs past the deadline have a call still in flight` | A call begun before the deadline is still running (a slow model call); the run closes at the first tick after it ends. Said when it begins, not again while it lasts. | Nothing, unless it never clears: then find the call (`SELECT pid, state, query_start FROM pg_stat_activity WHERE query LIKE '%coordinator_runs r LEFT JOIN%' AND state = 'idle in transaction'`). |
-| `run sweep: N runs past the deadline could not be closed` | A close was refused; the line carries the first error. | Read the error. The runs are `SELECT encode(id_sha256, 'hex'), plugin, declaration, deadline FROM coordinator_runs WHERE state = 'open' AND deadline < now()`. |
+| `run sweep: N runs past the deadline could not be closed` | A close threw; the line carries the first error. | Read the error. The runs are `SELECT encode(id_sha256, 'hex'), plugin, declaration, deadline FROM coordinator_runs WHERE state = 'open' AND deadline < now()`. |
 | `run sweep: deleted N run rows closed more than D days ago` | Retention. | Nothing. |
-| `run sweep: the closed runs' rows past retention could not be deleted` | The deletion failed, or was not asked because the role lacks `DELETE` on `coordinator_runs` (the line says which); it is tried again in an hour. | Grant the `runs` group whole (`db/README.md`, "Grants for a capturing role"). |
-| `run sweep: idle — this server's database role lacks what closing a run needs on the runs' tables` | The role was never given the `runs` group, which a plain `--grant` leaves out, or holds part of it (the read alone, say). Not a fault on a server that serves no plugin workflow: it has no run to close. It looks again every 5 minutes. | Nothing, or grant the group if this REST core is to serve workflows, and restart it: a running server takes up to 5 minutes to see the grant, and sweeps nothing meanwhile. |
+| `run sweep: the closed runs' rows past retention could not be deleted` | The deletion failed, or was not asked because the role lacks `DELETE` on `coordinator_runs` (the line says which); it is tried again in an hour. | Where the line names the role's missing `DELETE`, grant the `runs` group whole (`db/README.md`, "Grants for a capturing role"). Otherwise read the error in the line. |
+| `run sweep: idle — this server's database role lacks what closing a run needs on the runs' tables` | The role was never given the `runs` group, which a plain `--grant` leaves out, or holds part of it (the read alone, say). Not a fault on a server that serves no plugin workflow: it has no run to close. It looks again every 5 minutes. | Nothing, or grant the group if this REST core is to serve workflows (the line gives the command), and restart it: a running server takes up to 5 minutes to see the grant, and sweeps nothing meanwhile. |
 | `run sweep: the runs' tables can be swept now` | A server that was idle found the tables, or the grant, at one of its looks. | Nothing. |
-| `run sweep: idle — this database has no coordinator_runs table` | Migration 180 is not applied. | Run the migrator. |
+| `run sweep: idle — this database lacks one or both of the runs' tables` | Migration 180 is not applied, or one of its two tables is gone. It looks again every 5 minutes. | Run the migrator. |
 | `run sweep: the tick failed: …; tried again in N s` | The database did not answer, or refused; the wait doubles to at most 320 s and is 5 s again once a tick runs. | Read the error. |
 | `run sweep: the leader lock was not let go` | A pooler in statement or transaction mode sits between the server and Postgres. | Point `DATABASE_URL` at Postgres itself. |
 
-Nothing shows counts of runs yet: `brain_info` reads none.
+Nothing opens a run outside the suites yet (SMD-5503), so on a brain today
+the sweep's silence, or its one idle line, is what to expect. A retention
+value that does not read is said once at start, before any of these lines:
+`OB1_RUN_RETENTION_DAYS="…" is not a whole number of days from 1 to 3650; no
+closed run's row is deleted until it is`. Where two REST cores share a
+database, each tick is made by whichever takes the lock, so the lines can be
+in either server's log.
+
+A call that never ends keeps its run open. Once the query above has found
+it, `SELECT pg_terminate_backend(<pid>)` ends its hold: the call is answered
+`RUN_HOLD_LOST`, what it had still to write may yet be written, and the run
+closes at the next tick.
+
+Nothing shows counts of runs yet: `brain_info` reads none. Until it does,
+`SELECT state, count(*) FROM coordinator_runs GROUP BY state`.
 
 The **vector mender** (`core/mend.ts`, SMD-2889) is what gives a thought with
 no vector its vector, by itself — one the provider did not answer for, one the

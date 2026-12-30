@@ -3629,7 +3629,7 @@ export interface ThoughtStore {
   /**
    * The vector mender's leader lock (SMD-2889; on the connection the run sweep's lock and work share, SMD-5501): both servers run a mender, and
    * a tick acts only while it holds this — a session advisory lock on a
-   * connection of its own, so one mender acts at a time across processes and
+   * connection apart from the pool's, so one mender acts at a time across processes and
    * replicas, and a process that dies lets it go with its connection. The
    * release — true when it let the lock go, false when the session that
    * took it was not the one asked (a pooler between) — or null when another

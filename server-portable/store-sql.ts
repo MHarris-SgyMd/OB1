@@ -908,7 +908,8 @@ export class SqlStore implements ThoughtStore {
 
   private async leaderLock(name: string): Promise<(() => Promise<boolean>) | null> {
     // A session-level lock, held for the tick, on a client of one connection
-    // of its own: never a pool connection, so live requests do not wait on a
+    // apart from every pool (the leader locks share it, and the run sweep
+    // works through it: sweepClient): never a pool connection, so live requests do not wait on a
     // tick's provider calls, and a pool of one does not wedge — the tick's
     // own reads and writes went through the pool while its lock held the
     // pool's only connection (review pass 2: OB1_PG_POOL=1 hung the server).
@@ -918,8 +919,8 @@ export class SqlStore implements ThoughtStore {
     if (r.got !== true) return null;
     // False when the session that took it is not the one that lets it go —
     // a pooler in statement or transaction mode between here and Postgres —
-    // and the lock is then left on a backend no tick will reach; the mender
-    // says so. Not when that session closed since (a restart, a dropped
+    // and the lock is then left on a backend no tick will reach; the loop
+    // that took it says so. Not when that session closed since (a restart, a dropped
     // connection): the lock went with it (review pass 3).
     return async () => {
       const [u] = await lock`SELECT pg_advisory_unlock(hashtext(${name}::text)) AS released`;
