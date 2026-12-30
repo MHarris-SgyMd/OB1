@@ -447,8 +447,8 @@ and fails the start when it is down, and capture's genre facet keeps asking
 it. Unset, the genre facet is off.
 
 **Keep it running.** `jev/h2o/install.sh` installs the tier as a LaunchAgent
-(SMD-5704). It starts the adapter at login, restarts it when it exits, and logs
-to `~/Library/Logs/ob1-h2o-tier.log`.
+(SMD-5704). The agent starts the adapter at login, restarts it when it exits,
+and logs to `~/Library/Logs/ob1-h2o-tier.log`.
 
 ```bash
 jev/h2o/install.sh            # make the environment, install the agent, start the tier, check its answer
@@ -464,8 +464,8 @@ checkout reads its pins and an install from there moves the shared tier.
 
 Before a first install, or one that changes the list: about 1.2 GB of disk for
 the environment (and 9.1 GB for the weights where they are not cached), the
-network for github.com and pypi.org, and no one-shot consolidation run in
-progress (the switch, below).
+network for github.com and pypi.org (and huggingface.co for those weights),
+and no one-shot consolidation run in progress (the switch, below).
 
 **Where things go.** The plist goes to `~/Library/LaunchAgents` and the log to
 `~/Library/Logs`. What the tier runs, the weights apart, goes into
@@ -537,10 +537,10 @@ says what `launchd` would load next, not what it runs now.
 **The check** prints a line each for the Python, the packages, `serve.py`,
 `contract.py`, the weights, the plist, the agent and the tier's answer, and
 exits 1 when any differs. An install makes them as the checkout pins, starting
-the tier again to do it; where the `agent` row says the label is loaded from
-another plist, or on another port, the install refuses and says what to do. A Python that is gone is named by its path. The
-packages are read by name and version; their hashes were held when they were
-installed.
+the tier again where it has to; where the `agent` row says the label is loaded
+from another plist, or on another port, the install refuses and says what to
+do. A Python that is gone is named by its path. The packages are read by name
+and version; their hashes were held when they were installed.
 
 **After a restart of the machine, check that the tier answers:**
 `jev/h2o/install.sh --check`, or `curl -s http://127.0.0.1:8022/health`. Give
@@ -581,12 +581,13 @@ launchctl bootout gui/$(id -u)/com.openbrain.h2o-tier-trial    # when done: it i
 
 `launchd` knows an agent by its label alone, so an install whose label is
 loaded from another plist than the one it would write is refused before it
-makes anything. So is one that would move a loaded label to another port
-(a trial that forgot its `--label`), one whose label is loaded from a plist
-that is gone, one whose plist is a symbolic link, and one run as root. A trial that forgets its
-`--port` stops at the switch, since the first tier still answers there. A directory named through a link, or
-with a doubled slash, is the same directory: the script writes each as its
-real path, which is how `launchd` reports the plist it loaded.
+makes anything. So is one that would move a loaded label to another port (a
+trial that forgot its `--label`), one whose label is loaded from a plist that
+is gone, one whose plist is a symbolic link, and one run as root. A trial that
+forgets its `--port` stops at the switch, since the first tier still answers
+there. A directory named through a link, or with a doubled slash, is the same
+directory: the script writes each as its real path, which is how `launchd`
+reports the plist it loaded.
 
 To move the tier to another `serve.py` or another pin, run the install from
 the checkout that holds it. Directories nothing uses any more are left, and

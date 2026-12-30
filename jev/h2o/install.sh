@@ -14,6 +14,7 @@
 #   <dir>/app-<id>/           this checkout's serve.py and ../contract.py, laid out as a checkout lays them
 #                             (h2o/serve.py, contract.py); <id> names their bytes
 #   <dir>/backups/            each plist an install replaced
+#   <dir>/install.lock        there while an install runs (a link whose text is its pid): one at a time in a directory
 #
 # The weights are not there: they are in Hugging Face's cache, ~/.cache/huggingface, 9.1 GB, where serve.py reads
 # them. --check says whether they are whole.
@@ -31,8 +32,8 @@
 #                       the plist, the agent and the tier's answer; exit 0 when every one is as pinned, else 1
 #   --dir DIR           the tier's directory (default ~/.local/share/open-brain/h2o-tier)
 #   --label NAME        the LaunchAgent's label (default com.openbrain.h2o-tier). A second tier for a trial needs
-#                       a label of its own: a label launchd holds from another plist than <agents>/<label>.plist is
-#                       refused, since the install would replace that agent
+#                       a label of its own: a label launchd holds from another plist than <agents>/<label>.plist,
+#                       or on another port than --port, is refused, since the install would replace that agent
 #   --port N            the port the tier serves (default 8022)
 #   --agents DIR        where the plist goes (default ~/Library/LaunchAgents)
 #   --log FILE          the tier's log (default ~/Library/Logs/ob1-h2o-tier.log; <label>.log under another label)
@@ -49,7 +50,7 @@
 set -euo pipefail
 # A CDPATH of the caller's would make `cd` print where it went, into the paths read from it below.
 unset CDPATH
-# What it makes is the user's to write and anyone's to read, whatever the caller's umask: the agent runs it.
+# What it makes is the user's alone to write and anyone's to read, whatever the caller's umask: the agent runs it.
 umask 022
 unset ENV APP PY BUILDING SWITCHING BACKUP NEWPLIST ENV_OK ENV_WHY APP_OK APP_WHY 2>/dev/null || true
 unset A_LOADED A_PATH A_PROGRAM A_STATE A_EXIT A_SERVE EXITED ENV_BAD APP_BAD WHY_PY WHY_APP STUCK ASKED A_PORT A_OUT LOCK MINE 2>/dev/null || true
@@ -171,11 +172,11 @@ ENV_ID="$({ printf '%s %s %s\n' "$PYTHON_VERSION" "$PYTHON_BUILD" "$PYTHON_SHA25
 APP_ID="$(cat "$SERVE_PY" "$CONTRACT_PY" | sha256 | cut -c1-12)"
 PLIST="$AGENTS/$LABEL.plist"
 LOCK="$DIR/install.lock"
-MINE=0        # 1 once this run has made the lock
+MINE=0        # 1 from just before this run makes the lock
 DOMAIN="gui/$(id -u)"
 URL="http://127.0.0.1:$PORT"
 
-# ── the environment ───────────────────────────────────────────────────────────────────────────────────────────────
+# ── the environment and the copies ────────────────────────────────────────────────────────────────────────────────
 # name==version of every pinned package, names folded as PEP 503 folds them, sorted.
 pinned_packages() {
   awk '/^[A-Za-z0-9]/ { split($1, a, "=="); n = tolower(a[1]); gsub(/[-_.]+/, "-", n); print n "==" a[2] }' "$REQUIREMENTS" | LC_ALL=C sort
@@ -223,7 +224,7 @@ app_problem() {
 # earlier directory that was removed leaves a gap, and the one the plist runs is past it. A directory that is there
 # and is not as pinned is never changed: a plist may run it. ENV_OK says which it was; ENV_WHY is what was wrong
 # with the last one that is there, WHY_PY that one's Python, and ENV_BAD how many are there and not as pinned. The
-# same for the copies.
+# same for the copies, where WHY_APP is that one's directory.
 choose_env() {
   local n=1 why free="" good="" named=""
   ENV_OK=0; ENV_WHY=""; ENV_BAD=0; WHY_PY=""
@@ -264,7 +265,8 @@ choose_app() {
 SNAPSHOT='import importlib.util, sys
 spec = importlib.util.spec_from_file_location("h2o_serve", sys.argv[1]); serve = importlib.util.module_from_spec(spec); spec.loader.exec_module(serve)
 print(serve.snapshot())'
-# The snapshot's directory when the cache holds the weights whole; nothing otherwise.
+# The snapshot's directory when the cache answers with the pinned commit's and model.safetensors is a file in it;
+# nothing otherwise. The file's bytes are not read here: a start hashes them, and /info names what it found.
 weights_cached() {
   local snap
   snap="$(env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin HF_HUB_OFFLINE=1 H2O_REVISION="$MODEL_REVISION" "$PY" -I -B -c "$SNAPSHOT" "$APP/h2o/serve.py" 2>/dev/null | tail -n 1)" || return 0
@@ -274,9 +276,10 @@ weights_cached() {
 }
 
 # ── the plist ─────────────────────────────────────────────────────────────────────────────────────────────────────
+# A value as a plist's XML holds it, & < > escaped: what the template is filled with and what a plist is searched for.
+xml() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
 # The template with its six placeholders filled, each value escaped for XML. Plain text replacement, no pattern: a
 # path may hold anything but a line break.
-xml() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
 rendered_plist() {
   F_LABEL="$(xml "$LABEL")" F_PYTHON="$(xml "$PY")" F_SERVE="$(xml "$APP/h2o/serve.py")" F_PORT="$PORT" F_LOG="$(xml "$LOG")" F_REVISION="$MODEL_REVISION" awk '
     BEGIN { v["__LABEL__"] = ENVIRON["F_LABEL"]; v["__PYTHON__"] = ENVIRON["F_PYTHON"]; v["__SERVE_PY__"] = ENVIRON["F_SERVE"]; v["__PORT__"] = ENVIRON["F_PORT"]; v["__LOG__"] = ENVIRON["F_LOG"]; v["__REVISION__"] = ENVIRON["F_REVISION"] }
@@ -293,7 +296,8 @@ rendered_plist() {
 # What launchd holds under the label, read from `launchctl print`: the plist it was loaded from, the program and
 # whether serve.py's copy is among its arguments, its state, and how its program last ended, when it has ended
 # since it was loaded (a code, or the signal that killed it). The file at $PLIST says what launchd would load next;
-# this says what it runs now. A_PORT is the port its environment gives the tier.
+# this says what it runs now. A_PORT is the port its environment gives the tier, and A_OUT all that was printed,
+# which list_unused searches for a directory's name.
 agent_read() {
   local out line
   A_LOADED=0; A_PATH=""; A_PROGRAM=""; A_STATE=""; A_EXIT=""; A_SERVE=0; A_PORT=""; A_OUT=""
@@ -317,12 +321,13 @@ EOF
   case "$A_PORT" in '') A_PORT=8022 ;; *[!0-9]*) ;; *) [ "${#A_PORT}" -gt 6 ] || A_PORT=$((10#$A_PORT)) ;; esac
 }
 loaded() { agent_read; [ "$A_LOADED" = 1 ]; }
-# What is wrong with the agent; nothing when launchd runs this plist's program on this copy of serve.py.
+# What is wrong with the agent; nothing when launchd holds the label from this plist, on this port, and is running
+# this Python on this copy of serve.py.
 agent_problem() {
   agent_read
   [ "$A_LOADED" = 1 ] || { echo "$LABEL is not loaded in $DOMAIN"; return 0; }
   [ "$A_PATH" = "$PLIST" ] || { echo "$LABEL is loaded from $A_PATH, not $PLIST"; return 0; }
-  [ -z "$A_PORT" ] || [ "$A_PORT" = "$PORT" ] || { echo "$LABEL serves port $A_PORT, not $PORT"; return 0; }
+  [ "$A_PORT" = "$PORT" ] || { echo "$LABEL serves port $A_PORT, not $PORT"; return 0; }
   [ "$A_PROGRAM" = "$PY" ] || { echo "under $LABEL launchd runs ${A_PROGRAM:-a program it does not name}, not $PY"; return 0; }
   [ "$A_SERVE" = 1 ] || { echo "under $LABEL launchd runs $PY on another serve.py than $APP/h2o/serve.py"; return 0; }
   [ "$A_STATE" = running ] || { echo "$LABEL is loaded and not running (state: ${A_STATE:-none}${A_EXIT:+, its program last ended with $A_EXIT})"; return 0; }
@@ -339,10 +344,11 @@ info_problem() {
   case "$info" in *"\"weights_sha256\":\"$WEIGHTS_SHA256\""*) ;; *) echo "$URL/info does not name the pinned weights $WEIGHTS_SHA256"; return 0 ;; esac
 }
 
+# ── the directories this run uses, and the ones nothing uses ──────────────────────────────────────────────────────
 choose_env
 choose_app
 
-# The directories under $DIR of these names that nothing uses: not the two this checkout pins, not one a plist in
+# The env-* and app-* directories under $DIR that nothing uses: not the two this checkout pins, not one a plist in
 # $AGENTS names (this label's in place, or another label's beside it), not one launchd's job runs. Those differ
 # when the check is not as pinned, and a directory a live tier runs is never one that "can go". Each is said with
 # whether a copied plist names it.
@@ -396,7 +402,7 @@ if [ "$CHECK" = 1 ]; then
   if healthy; then row tier "$(info_problem)" "$URL answers, at the pinned revision and weights"; else row tier "$URL/health does not answer" ""; fi
   list_unused
   if [ "$bad" = 0 ]; then say "as pinned."; exit 0; fi
-  say "not as pinned. jev/h2o/install.sh, with these options and no --check, makes it as this checkout pins and starts the tier again to do it, or says why it will not. If the machine has just started, the tier may still be loading its model: check again in a minute or two first."
+  say "not as pinned. jev/h2o/install.sh, with these options and no --check, makes it as this checkout pins, starting the tier again where it has to, or says why it will not. If the machine has just started, the tier may still be loading its model: check again in a minute or two first."
   exit 1
 fi
 
@@ -408,7 +414,7 @@ agent_read
   || refuse "$LABEL is loaded from $A_PATH, and this install would replace it with $PLIST. For a second tier, name another --label; to move that one, name the --agents directory its plist is in."
 
 # The same label on another port is a second tier asked for without its --label: the first would be unloaded.
-[ "$A_LOADED" = 0 ] || [ -z "$A_PORT" ] || [ "$A_PORT" = "$PORT" ] \
+[ "$A_LOADED" = 0 ] || [ "$A_PORT" = "$PORT" ] \
   || refuse "$LABEL serves port $A_PORT, and this install would move it to port $PORT. For a second tier, name another --label (with --dir, --agents and --log of its own); to move this one, unload it first (launchctl bootout $DOMAIN/$LABEL) and run this again."
 
 # A job launchd holds from a plist that is gone could not be put back if the new tier failed.
@@ -441,7 +447,8 @@ stop_agent() {
   while loaded; do [ "$SECONDS" -lt "$end" ] || return 1; sleep 1; done
 }
 # Load $PLIST, asked up to three times a second apart, for a launchd still letting go of the job it unloaded. Four
-# loads straight after an unload all went through when tried (2026-12-29); the tries cost nothing when it does.
+# loads straight after an unload all went through when tried (2026-12-29); the later tries cost nothing when the
+# first goes through.
 start_agent() {
   for _ in 1 2 3; do
     launchctl bootstrap "$DOMAIN" "$PLIST" >/dev/null 2>&1 && return 0
@@ -502,8 +509,8 @@ restore() {
     return 0
   fi
   # From here what is read is the tier the plist put back starts. It answers where its own plist says, which is
-  # another port when the run was moving it:
-  # the string after its JEV_PORT key, on that line or the next, and serve.py's 8022 where it names none.
+  # another port when the run was moving it: the first string after its JEV_PORT key, and serve.py's 8022 where it
+  # names none.
   port="$(awk '/<key>JEV_PORT<\/key>/ { f = 1; sub(/.*<key>JEV_PORT<\/key>/, "") } f && /<string>/ { sub(/^[^<]*<string>/, ""); sub(/<\/string>.*$/, ""); print; exit }' "$BACKUP" 2>/dev/null)" || port=""
   case "$port" in '') URL="http://127.0.0.1:8022" ;; *[!0-9]*) ;; *) [ "${#port}" -gt 6 ] || URL="http://127.0.0.1:$((10#$port))" ;; esac
   if ! start_agent; then warn "the plist it replaced is back at $PLIST, and launchd would NOT load it: launchctl bootstrap $DOMAIN $PLIST says why."; return 0; fi

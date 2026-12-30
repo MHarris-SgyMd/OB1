@@ -878,11 +878,12 @@ jobs:
       # launchd, no model. Held: the refusals with nothing made; the pip
       # call, by hash and with no dependencies of its own choosing; the
       # plist as the template filled, with & < > escaped; check mode changing
-      # nothing and naming a Python that is gone; a repair; and the plist it
-      # replaced put back, byte for byte, when the new tier exits, never
-      # answers, names other weights, is refused by launchd or the run is
-      # signalled. What it pins is held to the list, the template and
-      # serve.py.
+      # nothing and naming a Python that is gone; a directory that is not as
+      # pinned left as it is and another made beside it; one install at a
+      # time in a directory; and the plist it replaced put back, byte for
+      # byte, when the new tier exits, never answers, names other weights,
+      # is refused by launchd or the run is signalled. What it pins is held
+      # to the list, the template and serve.py.
       - name: H2O tier — the install script against stubs
         working-directory: jev
         run: bun test-h2o-install.ts

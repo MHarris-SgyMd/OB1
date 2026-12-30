@@ -13,12 +13,15 @@
  * before each argument, `spawn scheduled` with `last exit code = 78: EX_CONFIG` for a program that can't be run and
  * `last terminating signal = Killed: 9` for one that was killed. `/health` is `ok`, `/info` serve.py's compact
  * JSON, pip an exit code. What a row decides is in files under the sandbox's `state/`: whether the weights are
- * cached, which plists can't start, what `/info` names.
+ * cached, which plists can't start, what `/info` names; the comment on each stub names the files it reads, and
+ * what a stub is asked and does not know goes to `state/unexpected`.
  *
  * Nothing here can reach the machine's own launchd or tier. PATH is the stubs and a directory of links to the
  * tools the script may use, with no system directory on it (macOS keeps the real `launchctl` in /bin), and the
- * suite stops before its first row unless `launchctl`, `curl` and `uname` resolve to the stubs. Every row that
- * installs names a label and a port of the suite's own; the tier's real label is used by `--check` alone.
+ * suite stops before its first row unless `launchctl`, `curl` and `uname` resolve to the stubs. The script gives
+ * one program the system's PATH, the Python it asks for the weights under `env -i`: that is the stub Python, which
+ * calls neither `launchctl` nor `curl`. Every row that installs names a label and a port of the suite's own; the
+ * tier's real label is used by `--check` alone.
  *
  *   cd jev && bun test-h2o-install.ts
  */
@@ -64,7 +67,15 @@ process.on("exit", cleanup);
 for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(sig, () => { cleanup(); process.exit(128 + ({ SIGINT: 2, SIGTERM: 15, SIGHUP: 1 } as const)[sig]); });
 
 // ── the stubs ─────────────────────────────────────────────────────────────────────────────────────────────────────
-// The stub Python. Its state directory is written into it: the script asks for the weights under `env -i`.
+// The stub Python. Its state directory is written into it: the script asks for the weights under `env -i`. Each
+// call goes to state/calls, an argument of several lines as `<program>`. Its version is state/python-version. pip
+// fails under state/pip-fails; else it notes the config file it was given (state/pip-config) and writes the list's
+// names and versions as `installed` in the environment, which the packages' listing answers, state/extra-package
+// after it. The import of what serve.py needs fails under state/import-fails. A snapshot notes what it was asked
+// (a `fetch` line in state/calls, state/fetch-env) and answers state/snaps/<revision> after a line of some
+// library's: offline it fails unless the weights are there or state/snap-without-weights is, and under
+// state/snap-other-name answers another commit's directory; online it fails under state/fetch-fails, else makes
+// the directory, and the weights in it unless state/fetch-empty is there. Anything else: state/unexpected, exit 9.
 const pythonStub = (state: string): string => `#!/bin/bash
 S='${state}'
 envroot="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -95,12 +106,16 @@ case "$*" in
 esac
 `;
 
+// uname: -s and -m, from state/uname-s and state/uname-m.
 const UNAME_STUB = `#!/bin/bash
 case "$1" in -s) cat "$S/uname-s" ;; -m) cat "$S/uname-m" ;; *) echo "uname $*" >> "$S/unexpected" ;; esac
 `;
 
-// curl: the Python's archive, /health and /info. A loaded plist that holds a line of state/cannot-start starts no
-// tier; with nothing loaded, state/squatter is another process on the port.
+// curl: the Python's archive, /health and /info; each call goes to state/calls, and the arguments of a /health or
+// an /info to state/curl-args. The archive is state/py.tar.gz: state/download-fails ends the download with 22, and
+// state/download-hold keeps it waiting. A loaded plist that holds a line of state/cannot-start starts no tier;
+// with nothing loaded, state/squatter is another process on the port. /health answers `ok`, or state/health-text
+// when that is there; /info answers state/info.
 const CURL_STUB = `#!/bin/bash
 url="\${!#}"
 printf 'curl %s\\n' "$url" >> "$S/calls"
@@ -122,10 +137,15 @@ case "$url" in
 esac
 `;
 
-// launchctl: print, bootout, bootstrap. state/loaded is the plist launchd holds and state/loaded-path where it was
-// loaded from. A plist that can't start is `spawn scheduled`, ended with 78 or, under state/killed, by a signal;
-// under state/hangs it runs and never answers. state/slow-bootout makes an unload take three seconds. Its path is
-// the real one, as launchd gave it for a plist loaded through a link, a doubled slash and a dot-dot (2026-12-29).
+// launchctl: print, bootout, bootstrap; each call goes to state/calls. state/loaded is the plist launchd holds and
+// state/loaded-path where it was loaded from: `print` gives its program and arguments and, when it names one, its
+// port (`JEV_PORT => N`, in an environment block that holds a `state` and a `path` of its own, two tabs in). A
+// plist that can't start (it holds a line of state/cannot-start) is `spawn scheduled`, ended with 78 or, under
+// state/killed, by a signal; under state/hangs it runs and never answers. state/agent-state is the state said,
+// whatever the plist. An unload takes three seconds under state/slow-bootout, returns two seconds before the job
+// is gone under state/late-unload, and leaves the job under state/stuck. A load is refused once under
+// state/refuse-once, and every time for a plist that holds a line of state/refused. A load records the plist's
+// real path, as launchd gave it for a plist loaded through a link, a doubled slash and a dot-dot (2026-12-29).
 const LAUNCHCTL_STUB = `#!/bin/bash
 printf 'launchctl %s\\n' "$*" >> "$S/calls"
 case "$1" in
@@ -336,7 +356,7 @@ const seen = async (b: Box, text: string, p: { kill: (sig?: number | NodeJS.Sign
   ok(REAL.serve.includes('(here / "contract.py", here.parent / "contract.py")'), "serve.py reads contract.py beside itself and one directory up: the two places the copies' layout keeps inside its own directory");
 }
 
-// ── refusals: exit 2, nothing made, nothing asked of the network, nothing changed in launchd ──────────────────────
+// ── refusals before launchd is read: exit 2, nothing made, nothing asked of the network or of launchd ─────────────
 for (const [args, words, prep] of [
   [["--port", "0"], "--port is a port number", null],
   [["--port", "65536"], "--port is a port number", null],
@@ -375,6 +395,7 @@ for (const [args, words, prep] of [
     ok(!existsSync(b.dir) && !existsSync(b.agents) && r.calls.length === 0, `${why}: nothing made, nothing asked`);
   }
 }
+// ── --help, and a check under a directory whose name holds the rows' own words ────────────────────────────────────
 {
   const b = sandbox();
   const r = run(b, ["--help"]);
@@ -389,6 +410,7 @@ for (const [args, words, prep] of [
   const c = run(b, ["--check", "--dir", join(b.sb, "contract.py packages| the packages of x")]);
   ok(c.code === 1 && /python +DIFFERS/.test(c.out) && /serve\.py +DIFFERS/.test(c.out) && (c.out.match(/DIFFERS/g) ?? []).length === 8, `check on a directory whose name holds the rows' own words: every row still differs (${c.out})`);
 }
+// ── refusals once launchd has been read: exit 2, nothing made ─────────────────────────────────────────────────────
 {
   // A plist that is a symbolic link is refused: replacing it would leave a file where the link was.
   const b = sandbox();
@@ -445,7 +467,7 @@ for (const [args, words, prep] of [
   const fetchEnv = read(join(b.state, "fetch-env")).trim().split("\n");
   ok(fetchEnv.length === 3 && fetchEnv.every((l) => l.startsWith(`${MODEL_REVISION} `)) && fetchEnv[1] === `${MODEL_REVISION} token=1`, `install: the weights are asked for by the model's commit each time, and fetched with no token of the user's (${fetchEnv})`);
   ok(read(join(b.state, "pip-config")).trim() === "/dev/null", "install: pip is given no config file, the caller's or the machine's");
-  ok(read(b.plist) === filled(b, env, app), "install: the plist is the template with its five placeholders filled");
+  ok(read(b.plist) === filled(b, env, app), "install: the plist is the template with its six placeholders filled");
   ok(lint(b.plist) && (statSync(b.plist).mode & 0o777) === 0o644, "install: plutil reads the plist, mode 644");
   ok(loadedText(b) === read(b.plist) && read(join(b.state, "loaded-path")).trim() === b.plist, "install: the plist is what launchd was given");
   const order = r.calls.filter((c) => /^launchctl (bootout|bootstrap)/.test(c) || c.includes("pip install") || c.startsWith("fetch offline=0"));
@@ -832,6 +854,7 @@ for (const [args, words, prep] of [
   ok(r.code === 1 && !existsSync(b.plist) && r.err.includes("launchd still holds the job this run loaded") && r.err.includes("launchctl bootout gui/"), `a first install that fails and will not unload: no plist left, the job launchd still holds named with the command that removes it (${r.code}: ${r.err.trim()})`);
 }
 
+// ── the way back reads the port of the plist it puts back ─────────────────────────────────────────────────────────
 {
   // An unloaded tier moved to another port, and the move fails: the old plist comes back, and its own port is the one read.
   const b = sandbox();
@@ -982,6 +1005,7 @@ for (const [why, flag, words, envLeft] of [
   ok(code === 0 && dirs(b, "env-").length === 1 && existsSync(join(b.dir, dirs(b, "env-")[0], ".complete")) && !there(lockOf(b)), `and the first ends well, its environment whole (${code})`);
 }
 
+// ── a plist that can't be read, and names already taken ───────────────────────────────────────────────────────────
 {
   // A plist that can't be read is said so, not counted as differing by no lines.
   const b = sandbox();
@@ -1043,6 +1067,7 @@ for (const [why, flag, words, envLeft] of [
     }
   }
 }
+// ── the switch: an unload that is late, a signal as the plist goes in, a plist that can't be put back ─────────────
 {
   // An unload that returns before the job is gone is waited on.
   const b = sandbox();
@@ -1082,7 +1107,7 @@ for (const stuck of [false, true]) {
     `the plist can't be put back${stuck ? ", and the new job will not unload" : ""}: exit 1, the copy named and whole, and what launchd holds said as it is (${r.code}: ${r.err.trim().split("\n").at(-1)})`);
 }
 
-// ── a caller's umask does not reach the plist ─────────────────────────────────────────────────────────────────────
+// ── a caller's umask does not reach what an install makes ─────────────────────────────────────────────────────────
 for (const umask of ["002", "077"]) {
   const b = sandbox();
   const r = run(b, [], { umask });
@@ -1091,7 +1116,7 @@ for (const umask of ["002", "077"]) {
   ok(existsSync(made) && (statSync(made).mode & 0o777) === 0o644 && (statSync(join(b.dir, dirs(b, "app-")[0] ?? "none", "contract.py")).mode & 0o022) === 0, `under umask ${umask}: what the agent runs is the user's alone to write, and readable (${existsSync(made) ? (statSync(made).mode & 0o777).toString(8) : "none"})`);
 }
 
-// ── an offline answer that names a directory without the weights is not "cached" ──────────────────────────────────
+// ── an offline answer without the weights, or with another commit's snapshot, is not "cached" ─────────────────────
 {
   const b = sandbox();
   mkdirSync(join(b.state, "snaps", MODEL_REVISION), { recursive: true });
