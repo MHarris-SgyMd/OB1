@@ -394,7 +394,7 @@ guards against the accident (`plugins/README.md`).
 `./with-postgres.sh bun test-schema.ts` prints `N assertions: N passed, 0 failed` and `PASS`. The
 wiki's [Test-counts](https://github.com/MHarris-SgyMd/OB1/wiki/Test-counts)
 page has N as main's last run counted it (SMD-3614).
-Against a real database, `bun migrate.ts` reports one hundred and eighty-eight (188) migrations applied, and
+Against a real database, `bun migrate.ts` reports one hundred and eighty-nine (189) migrations applied, and
 `\d thoughts` shows thirteen columns and thirteen indexes — twelve of our own plus
 the primary key, which `\d` also lists. Twelve with `OB1_TRGM_INDEX=off`. `\d
 thought_chunks` shows five columns since 013 added `context`.
@@ -435,7 +435,7 @@ Migrations 024 onward are described in `changes/`, one numbered change each
 045 SMD-1490, 046 SMD-1730, 047 SMD-1492, 048 SMD-1804, 049 SMD-1298, 050 SMD-1726,
 051 SMD-1804, 052 SMD-1296, 053 SMD-1867, 054 SMD-2090, 055 SMD-2115, 056 SMD-1935, 057 SMD-1804,
 058 SMD-2074, 059 SMD-2255, 060 SMD-2116, 061 SMD-1731, 062 SMD-1804, 063 SMD-1732, 064 SMD-1812, 065 SMD-2300, 066 SMD-2292, 067 SMD-2297,
-068 SMD-2256, 069 SMD-2318, 070 SMD-2313, 071 SMD-2267, 072 SMD-1804, 073 SMD-1724, 074 SMD-1724, 075 SMD-1724, 076 SMD-1804, 077 SMD-2271, 078 SMD-2284, 079 SMD-2448, 080 SMD-2539, 081 SMD-1804, 082 SMD-2638, 083 SMD-1804, 084 SMD-1873, 085 SMD-2664, 086 SMD-2744, 087 SMD-2681, 088 SMD-2744, 089 SMD-1804, 090 SMD-2898, 091 SMD-2913, 092 SMD-2708, 093 SMD-2694, 094 SMD-2707, 095 SMD-2540, 096 SMD-1849, 097 SMD-3035, 098 SMD-2540, 099 SMD-3045, 100 SMD-3056, 101 SMD-3060, 102 SMD-3117, 103 SMD-1804, 104 SMD-3046, 105 SMD-2935, 106 SMD-2891, 107 SMD-3036, 108 SMD-3160, 109 SMD-3248, 110 SMD-3249, 111 SMD-3306, 112 SMD-3314, 113 SMD-3306, 114 SMD-2608, 115 SMD-3597, 116 SMD-3663, 117 SMD-3665, 118 SMD-3600, 119 SMD-3778, 120 SMD-3306, 121 SMD-1804, 122 SMD-3667, 123 SMD-3669, 124 SMD-4162, 125 SMD-4149, 126 SMD-2684, 127 SMD-4177, 128 SMD-4194, 129 SMD-4192, 130 SMD-3306, 131 SMD-4193, 132 SMD-4193, 133 SMD-4127, 134 SMD-1715, 135 SMD-3306, 136 SMD-3711, 137 SMD-4264, 138 SMD-4238, 139 SMD-1723, 140 SMD-3606, 141 SMD-4241, 142 SMD-3671, 143 SMD-3606, 144 SMD-1723, 145 SMD-3606, 146 SMD-1804, 147 SMD-1804, 148 SMD-2298, 149 SMD-3887, 150 SMD-2298, 151 SMD-4446, 152 SMD-4540, 153 SMD-3887, 154 SMD-4446, 155 SMD-3887, 156 SMD-4594, 157 SMD-4594, 158 SMD-4596, 159 SMD-4596, 160 SMD-4493, 161 SMD-4716, 162 SMD-3339, 163 SMD-4446, 164 SMD-4446, 165 SMD-4446, 166 SMD-4742, 167 SMD-5193, 168 SMD-1804, 169 SMD-5218, 170 SMD-2993, 171 SMD-4446, 172 SMD-5390, 173 SMD-3896, 174 SMD-5000, 175 SMD-4446, 176 SMD-5001, 177 SMD-3897, 178 SMD-5632, 179 SMD-2011, 180 SMD-5500, 181 SMD-5472, 182 SMD-5645, 183 SMD-2011, 184 SMD-1733, 185 SMD-5605, 186 SMD-5688, 187 SMD-2011, 188 SMD-3895).
+068 SMD-2256, 069 SMD-2318, 070 SMD-2313, 071 SMD-2267, 072 SMD-1804, 073 SMD-1724, 074 SMD-1724, 075 SMD-1724, 076 SMD-1804, 077 SMD-2271, 078 SMD-2284, 079 SMD-2448, 080 SMD-2539, 081 SMD-1804, 082 SMD-2638, 083 SMD-1804, 084 SMD-1873, 085 SMD-2664, 086 SMD-2744, 087 SMD-2681, 088 SMD-2744, 089 SMD-1804, 090 SMD-2898, 091 SMD-2913, 092 SMD-2708, 093 SMD-2694, 094 SMD-2707, 095 SMD-2540, 096 SMD-1849, 097 SMD-3035, 098 SMD-2540, 099 SMD-3045, 100 SMD-3056, 101 SMD-3060, 102 SMD-3117, 103 SMD-1804, 104 SMD-3046, 105 SMD-2935, 106 SMD-2891, 107 SMD-3036, 108 SMD-3160, 109 SMD-3248, 110 SMD-3249, 111 SMD-3306, 112 SMD-3314, 113 SMD-3306, 114 SMD-2608, 115 SMD-3597, 116 SMD-3663, 117 SMD-3665, 118 SMD-3600, 119 SMD-3778, 120 SMD-3306, 121 SMD-1804, 122 SMD-3667, 123 SMD-3669, 124 SMD-4162, 125 SMD-4149, 126 SMD-2684, 127 SMD-4177, 128 SMD-4194, 129 SMD-4192, 130 SMD-3306, 131 SMD-4193, 132 SMD-4193, 133 SMD-4127, 134 SMD-1715, 135 SMD-3306, 136 SMD-3711, 137 SMD-4264, 138 SMD-4238, 139 SMD-1723, 140 SMD-3606, 141 SMD-4241, 142 SMD-3671, 143 SMD-3606, 144 SMD-1723, 145 SMD-3606, 146 SMD-1804, 147 SMD-1804, 148 SMD-2298, 149 SMD-3887, 150 SMD-2298, 151 SMD-4446, 152 SMD-4540, 153 SMD-3887, 154 SMD-4446, 155 SMD-3887, 156 SMD-4594, 157 SMD-4594, 158 SMD-4596, 159 SMD-4596, 160 SMD-4493, 161 SMD-4716, 162 SMD-3339, 163 SMD-4446, 164 SMD-4446, 165 SMD-4446, 166 SMD-4742, 167 SMD-5193, 168 SMD-1804, 169 SMD-5218, 170 SMD-2993, 171 SMD-4446, 172 SMD-5390, 173 SMD-3896, 174 SMD-5000, 175 SMD-4446, 176 SMD-5001, 177 SMD-3897, 178 SMD-5632, 179 SMD-2011, 180 SMD-5500, 181 SMD-5472, 182 SMD-5645, 183 SMD-2011, 184 SMD-1733, 185 SMD-5605, 186 SMD-5688, 187 SMD-2011, 188 SMD-3895, 189 SMD-5728).
 
 Migration 044 records `schema_version` in `ob1_config` — the version the brain was
 migrated under (`MAJOR.MINOR.PATCH`, plain from 2.0.0, SMD-3317; the releases before
@@ -2822,6 +2822,24 @@ one of those bodies (046, 055, 060, 061, 073, 080, 148, 179, 184, 187) names
 call, 148, 179, 184 and 187, refusing by name without them; a re-apply is a
 no-op. test-schema [170], test-rest-sql [52].
 
+Migration 189 ranks a fact that has ended, and one that hasn't started yet,
+below current ones (SMD-5728 PR 2): 077's `search_thoughts_current` carried
+whole, a row whose `valid_until` has come or whose stated start (`valid_from`)
+is still to come weighed `search_demote_weight()` as a superseded one is, once
+whatever the reasons. `plan_context` calls it for its knowledge and
+`search_thoughts` under `prefer_current`, so the two rank alike; the default
+search moves nothing. `demoted` says `expired` or `not started yet`, neither
+beside `superseded`. A thought counts as superseded there only once one that
+supersedes it has started, so a fact with a planned successor ranks as current
+until then. The clock is the
+transaction's, so nothing is stored and a fact moves on the first search after
+its time comes. The window is read by id for the hybrid's 100 rows at most (0.2 ms
+more at the median on 20,000 thoughts, 200 interleaved pairs).
+Preflight's remedies that apply 075 or 077 by hand name 189 after them. Needs
+068, 077 and 179, refusing by name without them; the signature, columns and
+privileges are unchanged, and a re-apply is a no-op. test-schema [171],
+test-upgrade [20dj], test-live [27], test-rest-sql [53].
+
 Migration 180 records runs (SMD-5500, the first build step of SMD-3477's
 runs: `docs/brain-coordinator.md`). A run is one call of a plugin operation,
 hook or task carried out as an n8n workflow, and `coordinator_runs` holds one
@@ -4817,9 +4835,11 @@ each window's own answer in `parts` beside the merged one. Why, measured:
 **A thought over the bound is extracted over its prefix (SMD-2240).** One
 thought is extracted in at most `OB1_EXTRACT_MAX_WINDOWS` windows (24 unset,
 `db/extract-config.mjs`'s `EXTRACT_MAX_WINDOWS`; a window's runaway retry is a
-second call) — ~29,000 estimated tokens of text at the default window, and
-under twice that at most for a thought of more than one window, since `chunk.ts`
-fills a window with whole words and the last may run past the size. The bound
+second call) — ~29,000 estimated tokens of text at the default window, since
+`chunk.ts` closes a window before the word that would pass the size and cuts a
+run with no whitespace by characters (SMD-1974); before SMD-1974 a window could
+run past the size by the word that filled it, and a thought of more than one
+window could send under twice that. The bound
 was sized at four times the longest thought on the maintainer's brain; ingested
 documents broke that, and on one pass 8 of 53 thoughts (PDFs and pages of 26
 to 74 windows) were failed before any call with nothing in the graph. A
@@ -4833,19 +4853,18 @@ prefix only), 0 failed`) and list each with its caveat; `--dump`'s line carries
 `coverage`. Raise `OB1_EXTRACT_MAX_WINDOWS` and run `--retry-partial`: the rows
 go back to the pool and `record_thought_entities` replaces the prefix's rows
 with the longer reading's. A row failed by the old rule (`over
-EXTRACT_MAX_WINDOWS (24); not extracted`) comes back with `--retry-failed`. A
-run `chunk.ts` cannot split (SMD-1974) — a whitespace-free blob — is sent
-whole however long, in one window or, carried by the overlap, in two, and
-nothing bounded it until this; the windows now meet a text bound,
+EXTRACT_MAX_WINDOWS (24); not extracted`) comes back with `--retry-failed`.
+Until SMD-1974 a whitespace-free run — a pasted blob — was one window to
+`chunk.ts` however long, sent whole in one window or, carried by the overlap,
+in two, and nothing bounded it until this; the windows meet a text bound,
 `OB1_EXTRACT_MAX_WINDOWS` windows' worth, in which a window of twice the size
-or more (only such a run makes one) counts its whole length and any other its
-length up to the size (a filling word past it, or unspaced CJK prose just over
-it, is not a run), and the window that passes it is cut there, with a caveat
-saying so. A single call's size over a window stays SMD-1974's. The prompt
+or more counts its whole length and any other its length up to the size, and
+the window that passes it is cut there, with a caveat saying so. Since
+SMD-1974 `chunk.ts` cuts such a run by characters, so every window it makes
+is within the size, a blob is extracted in windows like any long thought, and
+the text bound is a backstop no window of its making reaches. The prompt
 version is unchanged: a whole extraction is what it was. What changes is a
-thought over the count, which stored nothing and now stores its opening, and a
-thought whose runs pass the text bound, which was sent whole and is now cut at
-it.
+thought over the count, which stored nothing and now stores its opening.
 
 **A malformed window is left out, not the thought (SMD-2260).** A windowed
 thought some of whose windows the model answers with something other than JSON

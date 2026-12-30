@@ -169,8 +169,10 @@ export function malformedAlarm(answers, malformed) {
 /**
  * The window count one thought is extracted in at most: OB1_EXTRACT_MAX_WINDOWS
  * when it is a positive safe integer once floored, else EXTRACT_MAX_WINDOWS.
- * It sets the text bound a run chunk.ts cannot split meets too, so widening
- * it widens both. Empty, non-numeric and non-positive mean unset, as for every
+ * It sets the text bound too (server-portable/entities.ts, boundedWindows), a
+ * backstop for windows of twice the size or more — which chunk.ts no longer
+ * makes, since it cuts a whitespace-free run (SMD-1974) — so widening it
+ * widens both. Empty, non-numeric and non-positive mean unset, as for every
  * numeric variable server-portable/embed.ts reads, and so does a number past
  * the safe integers, which that rule alone would admit. `from` says which,
  * for the banner and preflight.
