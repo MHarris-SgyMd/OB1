@@ -65,9 +65,9 @@ const gqlComment = (body: string, more: Record<string, unknown> = {}) => ({ auth
 const gqlReview = (state: string, submittedAt: string | null, more: Record<string, unknown> = {}) => ({ author: { __typename: "User", login: LOGIN }, state, submittedAt, lastEditedAt: null, isMinimized: false, body: "", bodyHTML: "", comments: conn([]), ...more });
 /** A close or reopen at `at`, by someone. */
 const gqlEvent = (kind: "closed" | "reopened", at: string) => ({ __typename: kind === "closed" ? "ClosedEvent" : "ReopenedEvent", createdAt: at, actor: { __typename: "User", login: "someone" } });
-/** PR 12 as GitHub's GraphQL API answers FEEDBACK_QUERY: open, the App's, with the feedback the round took and no close or reopen, unless `o` says otherwise. */
-const gqlAnswer = (o: { number?: number; state?: string; comments?: unknown[]; reviews?: unknown[]; events?: unknown[]; more?: boolean } = {}) => ({
-  data: { repository: { pullRequest: { number: o.number ?? 12, state: o.state ?? "OPEN", createdAt: SINCE, headRefName: BRANCH, headRefOid: "a".repeat(40), author: { __typename: "Bot", login: "ob1-agent-runner" }, timelineItems: { nodes: o.events ?? [] }, comments: conn(o.comments ?? [gqlComment("Rename the helper.")], o.more === true), reviewThreads: conn([]), reviews: conn(o.reviews ?? []) } } },
+/** PR 12 as GitHub's GraphQL API answers FEEDBACK_QUERY: open, the App's, opened at SINCE, with the feedback the round took and no close or reopen, unless `o` says otherwise. */
+const gqlAnswer = (o: { number?: number; state?: string; createdAt?: string; comments?: unknown[]; reviews?: unknown[]; events?: unknown[]; more?: boolean } = {}) => ({
+  data: { repository: { pullRequest: { number: o.number ?? 12, state: o.state ?? "OPEN", createdAt: o.createdAt ?? SINCE, headRefName: BRANCH, headRefOid: "a".repeat(40), author: { __typename: "Bot", login: "ob1-agent-runner" }, timelineItems: { nodes: o.events ?? [] }, comments: conn(o.comments ?? [gqlComment("Rename the helper.")], o.more === true), reviewThreads: conn([]), reviews: conn(o.reviews ?? []) } } },
 });
 const BRAIN = "http://brain.test";
 const WEEK = 604_800;
@@ -609,7 +609,6 @@ export async function selfCheck(): Promise<number> {
       for (const [what, comments, says] of [
         ["an item of the maintainer's made in the add's own second", [gqlComment("Rename the helper."), gqlComment("At the add.", { createdAt: "2026-12-21T12:00:00Z" })], AT_ADD],
         ["the item the round took, edited in the add's own second", [gqlComment("Rename the helper.", { lastEditedAt: "2026-12-21T12:00:00Z" })], AT_ADD],
-        ["an item made in the window's start's own second", [gqlComment("Rename the helper."), gqlComment("At the start.", { createdAt: "2026-12-20T10:00:00Z" })], "made in the same second as the window's start (2026-12-20T10:00:00.000Z)"],
       ] as [string, unknown[], string][]) {
         const x = await scenario({ feedback: answer({ comments }) });
         ok(x.end?.kind === "step8End" && x.end.outcome === "env-failure" && x.end.labelKept === true && x.entry?.step8End === true && x.calls().feedbacks === 1 && x.sleeps.length === 0 && x.calls().renews === 0 && pushedNothing(x) && JSON.stringify(counted(x.pub)) === "[]" && x.end.note.includes(says), `${what}: an end marked step8End, the label kept, uncounted, not read again, its side of the bound unknown (${x.end?.kind}, ${x.end?.note.slice(0, 160) ?? x.threw})`);
@@ -617,7 +616,21 @@ export async function selfCheck(): Promise<number> {
       const nextSecond = await scenario({ feedback: answer({ comments: [gqlComment("Rename the helper."), gqlComment("A second after.", { createdAt: "2026-12-21T12:00:01Z" })] }), real: true });
       ok(nextSecond.end?.kind === "pushed" && branchAt(nextSecond.w.gh) === nextSecond.w.head, `an item a second after the add's second: outside the window, ignored, the push lands (${nextSecond.end?.kind}, ${nextSecond.end?.note.slice(0, 120) ?? nextSecond.threw})`);
       const beforeStart = await scenario({ feedback: answer({ comments: [gqlComment("Rename the helper."), gqlComment("Before the start.", { createdAt: "2026-12-20T09:59:59Z" })] }), real: true });
-      ok(beforeStart.end?.kind === "pushed", `an item a second before the window's start's second: outside the window, ignored, the push lands (${beforeStart.end?.kind})`);
+      ok(beforeStart.end?.kind === "pushed", `an item a second before the window's start's second, the PR's opening (no PR holds one): outside the window, ignored, the push lands (${beforeStart.end?.kind})`);
+      // After review pass 2: a window starting at the PR's opening holds nothing in its second, since nothing on a PR comes
+      // before it opens; a later read's start keeps its second's doubt. The round took the item in that second each time.
+      const atStart: FeedbackItem = { ...TAKEN[0], at: "2026-12-20T10:00:00Z", body: "At the start.", html: `<p dir="auto">At the start.</p>` };
+      const tookIt = async (opened: string, real?: true) => {
+        const w = world();
+        updateRecord(w.dir, (r) => {
+          if (r.round) r.round.taken = roundTakenDigest(SINCE, [...TAKEN, atStart]);
+        });
+        return await scenario({ w, round: { items: [...TAKEN, atStart] }, feedback: answer({ createdAt: opened, comments: [gqlComment("Rename the helper."), gqlComment("At the start.", { createdAt: "2026-12-20T10:00:00Z" })] }), real });
+      };
+      const opening = await tookIt(SINCE, true);
+      ok(opening.end?.kind === "pushed" && branchAt(opening.w.gh) === opening.w.head && opening.entry?.step8End === undefined, `an item in the PR's opening second, the window starting at the opening, the round having taken it: in the window, nothing changed, the push lands (${opening.end?.kind}, ${opening.end?.note.slice(0, 120) ?? opening.threw})`);
+      const laterRead = await tookIt("2026-12-19T10:00:00.000Z");
+      ok(laterRead.end?.kind === "step8End" && laterRead.end.labelKept === true && laterRead.entry?.step8End === true && pushedNothing(laterRead) && laterRead.calls().renews === 0 && JSON.stringify(counted(laterRead.pub)) === "[]" && laterRead.end.note.includes("made in the same second as the window's start (2026-12-20T10:00:00.000Z)"), `the same item, the window starting at a later read in its second (the PR opened a day before): an end marked step8End, uncounted, its side of the start unknown (${laterRead.end?.kind}, ${laterRead.end?.note.slice(0, 160) ?? laterRead.threw})`);
     });
 
     await section("the push reads the acts and the window against agent-rework's add itself, never its entry's latest write (SMD-5327 PR 2c-3b review pass 2)", async () => {

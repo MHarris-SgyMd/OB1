@@ -439,21 +439,30 @@ export async function selfCheck(): Promise<number> {
     ok(is(diff([item(), item({ body: "the review", at: "2026-12-14T11:10:00Z" }), line()]), 1, 1), "only the kind differs, a comment where a review was, its body and time the same: one gone, one untaken (an item's identity)");
     ok(is(diff([item(), review(), line({ path: "b.ts" })]), 1, 1), "only the file differs, a line comment on another file: one gone, one untaken (an item's identity)");
     // Review pass 1: the window opens after `since`, never at it: 2d hands the add's time as the next round's `since`.
-    // Review pass 2 (the maintainer's call of 2026-12-30, "Fix it here"): by whole seconds, so an item in the start's own
-    // second, which the round before read in its add's second, is in doubt on both sides, and neither window takes it.
+    // Review pass 2 (the maintainer's call of 2026-12-30, "Fix it here"): by whole seconds, so an item in a later round's
+    // start's own second, which the round before read in its add's second, is in doubt on both sides, and neither window
+    // takes it. Here the window starts at a read's time, the PR opened an hour before it.
+    const read = (now: FeedbackItem[], took: FeedbackItem[] = taken) => takenFeedbackChanged(pr(now, { createdAt: "2026-12-14T09:00:00Z" }), took, LOGIN, [BOT], SINCE, ADD);
     const atStartSecond = (d: ReturnType<typeof diff>): boolean => "unplaceable" in d && d.unplaceable.startsWith("1 piece(s) made in the same second as the window's start (2026-12-14T10:00:00.000Z)");
-    ok(atStartSecond(diff([...taken, item({ at: "2026-12-14T10:00:00Z", body: "at the window's start" })])) && atStartSecond(diff([...taken, item({ at: "2026-12-14T10:00:00.001Z", body: "a millisecond after" })])), "an item made at the window's start, or a millisecond after, in its own second: unplaceable (review pass 2)");
-    ok(is(diff([...taken, item({ at: "2026-12-14T10:00:01Z", body: "a second after" })]), 0, 1) && is(diff([...taken, item({ at: "2026-12-14T09:59:59Z", body: "a second before" })]), 0, 0), "an item a second after the window's start's second: in it, untaken; a second before: outside it, ignored");
-    const atStart = feedbackFor(pr([item({ at: "2026-12-14T10:00:00Z" })]), RULES, SINCE, ADD);
-    const pastStart = feedbackFor(pr([item({ at: "2026-12-14T10:00:01Z" })]), RULES, SINCE, ADD);
-    ok(atStart.items.length === 0 && atStart.reasons.length === 1 && atStart.reasons[0].includes("same second as the window's start") && atStart.reasons[0].endsWith("hide or delete what was made in the window's start's second, and post it again for a round to take") && pastStart.items.length === 1 && pastStart.reasons.length === 0, `the selection's window alike: an item in its start's second holds the ticket, naming the way out; one a second after is the round's (${JSON.stringify(atStart.reasons)})`);
+    ok(atStartSecond(read([...taken, item({ at: "2026-12-14T10:00:00Z", body: "at the window's start" })])) && atStartSecond(read([...taken, item({ at: "2026-12-14T10:00:00.001Z", body: "a millisecond after" })])), "an item made at a later round's start, or a millisecond after, in its own second: unplaceable (review pass 2)");
+    ok(is(read([...taken, item({ at: "2026-12-14T10:00:01Z", body: "a second after" })]), 0, 1) && is(read([...taken, item({ at: "2026-12-14T09:59:59Z", body: "a second before" })]), 0, 0), "an item a second after a later round's start's second: in it, untaken; a second before: outside it, ignored");
+    const atStart = feedbackFor(pr([item({ at: "2026-12-14T10:00:00Z" })], { createdAt: "2026-12-14T09:00:00Z" }), RULES, SINCE, ADD);
+    const pastStart = feedbackFor(pr([item({ at: "2026-12-14T10:00:01Z" })], { createdAt: "2026-12-14T09:00:00Z" }), RULES, SINCE, ADD);
+    ok(atStart.items.length === 0 && atStart.reasons.length === 1 && atStart.reasons[0].includes("same second as the window's start") && atStart.reasons[0].endsWith("hide or delete what was made in the window's start's second, and post it again for a round to take") && pastStart.items.length === 1 && pastStart.reasons.length === 0, `the selection's window alike: an item in a later round's start's second holds the ticket, naming the way out; one a second after is the round's (${JSON.stringify(atStart.reasons)})`);
+    // After review pass 2: a window starting at the PR's opening (SINCE, the PR opened at 10:00) holds nothing in its
+    // second, since nothing on a PR comes before it opens: an item there is the window's.
+    const atOpening = item({ at: "2026-12-14T10:00:00Z", body: "at the PR's opening" });
+    ok(same(diff([...taken, atOpening], [...taken, atOpening])) && is(diff([...taken, atOpening]), 0, 1), "an item in the PR's opening second, the window starting at the opening: the round that took it finds nothing changed; one that didn't, an item of its window untaken");
+    ok(is(diff([...taken, item({ at: "2026-12-14T09:59:59Z", body: "a second before the opening" })]), 0, 0), "an item a second before the PR's opening second (no PR holds one): outside the window, ignored");
+    const openingSecond = feedbackFor(pr([atOpening]), RULES, SINCE, ADD);
+    ok(openingSecond.items.length === 1 && openingSecond.reasons.length === 0, `the selection's window alike: an item in the PR's opening second is the round's, no hold (${JSON.stringify(openingSecond.reasons)})`);
   });
 
   await section("an item or an edit in a bound's own second holds the ticket, and the push's compare alike (rework.ts `windowSecondsDoubt`; SMD-5327 PR 2c-3b review pass 2, the maintainer's call of 2026-12-30, \"Fix it here\")", () => {
     const SINCE = Date.parse("2026-12-14T10:00:00Z");
     const ADD = Date.parse("2026-12-14T12:00:00Z");
     const AT_ADD = "same second as agent-rework's add";
-    const fb = (items: FeedbackItem[], since = SINCE, add = ADD) => feedbackFor(pr(items), RULES, since, add);
+    const fb = (items: FeedbackItem[], since = SINCE, add = ADD, more: Partial<PrFeedback> = {}) => feedbackFor(pr(items, more), RULES, since, add);
     const heldAt = (r: { items: FeedbackItem[]; reasons: string[] }, words: string): boolean => r.items.length === 0 && r.reasons.length === 1 && r.reasons[0].includes(words);
     // Made: GitHub writes 12:00:00 for anything from 12:00:00.000 to .999, before or after an add at 12:00:00.000.
     ok(heldAt(fb([item(), item({ at: "2026-12-14T12:00:00Z", body: "at the add" })]), AT_ADD), "an item made in the add's own second: held (the window's end placed by whole seconds)");
@@ -475,7 +484,11 @@ export async function selfCheck(): Promise<number> {
     // Both windows: this round's ends at the add, the next round's starts there (2d, 2026-12-30, item 4); each holds it.
     const next = fb([item({ at: "2026-12-14T12:30:00Z", body: "the next round's" }), item({ at: "2026-12-14T12:00:00Z", body: "at the add" })], ADD, Date.parse("2026-12-14T13:00:00Z"));
     ok(heldAt(fb([item(), item({ at: "2026-12-14T12:00:00Z", body: "at the add" })]), AT_ADD) && heldAt(next, "same second as the window's start (2026-12-14T12:00:00.000Z)"), `an item in the add's second: this round's window holds it, and so does the next round's, which starts at the add: never silently either's (${next.reasons[0]})`);
-    ok(fb([item(), item({ at: "2026-12-14T12:00:00Z", body: "at the add" }), item({ at: "2026-12-14T10:00:00Z", body: "at the start" })]).reasons[0]?.startsWith("1 piece(s) of the maintainer's feedback made or edited in the same second as agent-rework's add (2026-12-14T12:00:00.000Z), and 1 piece(s) made in the same second as the window's start (2026-12-14T10:00:00.000Z)"), "one in each second: both counted, in one reason");
+    ok(fb([item(), item({ at: "2026-12-14T12:00:00Z", body: "at the add" }), item({ at: "2026-12-14T10:00:00Z", body: "at the start" })], SINCE, ADD, { createdAt: "2026-12-14T09:00:00Z" }).reasons[0]?.startsWith("1 piece(s) of the maintainer's feedback made or edited in the same second as agent-rework's add (2026-12-14T12:00:00.000Z), and 1 piece(s) made in the same second as the window's start (2026-12-14T10:00:00.000Z)"), "one in each second (the window starting at a read's time, after the PR opened): both counted, in one reason");
+    // After review pass 2: the add in the PR's opening second, the window starting at the opening: an item in that second
+    // is after the start, but its side of the add still can't be told.
+    const addAtOpening = fb([item({ at: "2026-12-14T10:00:00Z", body: "at the opening and the add" })], SINCE, Date.parse("2026-12-14T10:00:00.500Z"));
+    ok(heldAt(addAtOpening, AT_ADD) && !addAtOpening.reasons[0].includes("window's start"), `an item in the PR's opening second, the add in that second too: held by the add's bound alone (${addAtOpening.reasons[0]})`);
     // The selection holds on it, and the dry run says why.
     const v = selectRework([ticket("SMD-1")], facts({ feedback: pr([item(), item({ at: "2026-12-14T12:00:00Z", body: "at the add" })]) }), RULES)[0];
     ok(!v.take && v.reasons.length === 1 && v.reasons[0].includes(AT_ADD) && v.feedback === null, `the selection holds it, saying why (${v.reasons[0]})`);
@@ -506,6 +519,16 @@ export async function selfCheck(): Promise<number> {
     const odd = reworkReasons(ticket("SMD-1"), facts({ feedback: pr([item()], { events: [{ kind: "closed", at: "then", actor: LOGIN }] }) }), RULES);
     ok(odd.reasons.length === 1 && odd.reasons[0].includes("can't place"), "a close or reopen at a time that can't be read holds it");
     ok(reworkReasons(ticket("SMD-1"), facts({ runs: [run({ lastReadAt: "2026-12-14T10:30:00Z" })] }), RULES).since === "2026-12-14T10:30:00Z" && reworkReasons(ticket("SMD-1"), facts({ runs: [] }), RULES).since === null, "`since` is the last landed round's read time where there is one; null where the rule stopped before it");
+    // After review pass 2: the selection's window starts at the PR's opening on a first round, and holds nothing in its
+    // second; a later read's start keeps its second's doubt, though the read falls in the opening's own second.
+    const opening = (at: string, lastReadAt: string | null = null) => reworkReasons(ticket("SMD-1"), facts({ runs: [run({ lastReadAt })], feedback: pr([item({ at, body: "at the PR's opening" })]) }), RULES);
+    const firstRound = opening("2026-12-14T10:00:00Z");
+    ok(firstRound.reasons.length === 0 && firstRound.items.length === 1 && firstRound.since === "2026-12-14T10:00:00Z", `a maintainer comment in the PR's opening second, the window starting at the opening: taken, no hold (${firstRound.reasons.join("; ")})`);
+    const laterRead = opening("2026-12-14T10:30:00Z", "2026-12-14T10:30:00Z");
+    const readInOpening = opening("2026-12-14T10:00:00Z", "2026-12-14T10:00:00.500Z");
+    ok(laterRead.reasons.length === 1 && laterRead.reasons[0].includes("same second as the window's start (2026-12-14T10:30:00.000Z)") && readInOpening.reasons.length === 1 && readInOpening.reasons[0].includes("same second as the window's start (2026-12-14T10:00:00.500Z)"), `the same item in the second of a later read the window starts at, that read in the PR's opening second or after it: held (${laterRead.reasons.join("; ")}; ${readInOpening.reasons.join("; ")})`);
+    const beforeOpening = opening("2026-12-14T09:59:59Z");
+    ok(beforeOpening.reasons.length === 1 && beforeOpening.reasons[0].startsWith("no feedback from the maintainer"), `an item a second before the PR's opening second: outside the window (${beforeOpening.reasons.join("; ")})`);
     // Review pass 2: null where the window's start, reached, can't be read.
     const noStart = reworkReasons(ticket("SMD-1"), facts({ feedback: pr([item()], { createdAt: "not a time" }) }), RULES);
     ok(noStart.since === null && noStart.reasons.some((r) => r.includes("when the last round read its feedback, or the PR opened, can't be read")), `the PR's opening that can't be read, no round landed: held, \`since\` null (${noStart.since}, ${noStart.reasons.join("; ")})`);

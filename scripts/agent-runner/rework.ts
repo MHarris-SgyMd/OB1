@@ -279,7 +279,8 @@ const unplaceable = (mine: FeedbackItem[]): boolean => mine.some((i) => !Number.
  * (SMD-5327 PR 2c-3b review pass 1): `after`, in a later second; `before`, in an earlier one; `same`, in that time's own
  * second, where a time just after it reads as just before it, so its order can't be told; `unread`, a time that can't
  * be read. `actsSinceAdd` places every act by it, and `windowPlace` every item and edit of the window (review pass 2,
- * the maintainer's call of 2026-12-30, "Fix it here"), for the selection and a round's read before its push alike.
+ * the maintainer's call of 2026-12-30, "Fix it here"), for the selection and a round's read before its push alike, its
+ * start by `placeAgainstStart`.
  */
 function placeAgainstAdd(iso: string, at: number): "after" | "before" | "same" | "unread" {
   const t = time(iso);
@@ -290,35 +291,48 @@ function placeAgainstAdd(iso: string, at: number): "after" | "before" | "same" |
 }
 
 /**
- * Where an item falls against the window (made after `since`, up to the label's last add, `labelAt`), each bound placed
- * by whole seconds (`placeAgainstAdd`): `in`; `out`, in an earlier second than the start's or a later one than the
- * add's; `same`, in the start's own second or the add's, where which side of the bound it falls can't be told (or a
- * bound that can't be read). The next round's window starts at this round's add (2026-12-30, item 4), so an item in the
- * add's second is in doubt on both sides: each window reads it `same`, and it is never silently either's (SMD-5327 PR
- * 2c-3b review pass 2, the maintainer's call of 2026-12-30, "Fix it here").
+ * Where a GitHub time falls against the window's start (`since`, ms), by whole seconds as `placeAgainstAdd` places it,
+ * save that a start at the PR's opening (`opened`, ms, the same time) holds nothing in its own second: nothing on a PR
+ * comes before it opens, so a time in that second is after the start. A later round's start, a read's time or an add's,
+ * keeps its second's doubt (SMD-5327 PR 2c-3b, after review pass 2).
  */
-const windowPlace = (i: FeedbackItem, since: number, labelAt: number): "in" | "out" | "same" => {
-  const start = placeAgainstAdd(i.at as string, since);
+function placeAgainstStart(iso: string, since: number, opened: number): "after" | "before" | "same" | "unread" {
+  const place = placeAgainstAdd(iso, since);
+  return place === "same" && Number.isFinite(opened) && since === opened ? "after" : place;
+}
+
+/**
+ * Where an item falls against the window (made after `since`, up to the label's last add, `labelAt`), each bound placed
+ * by whole seconds (`placeAgainstStart`, `placeAgainstAdd`): `in`; `out`, in an earlier second than the start's or a
+ * later one than the add's; `same`, in the start's own second or the add's, where which side of the bound it falls
+ * can't be told (or a bound that can't be read). A start at the PR's opening (`opened`) holds nothing in its second. The
+ * next round's window starts at this round's add (2026-12-30, item 4), so an item in the add's second is in doubt on
+ * both sides: each window reads it `same`, and it is never silently either's (SMD-5327 PR 2c-3b review pass 2, the
+ * maintainer's call of 2026-12-30, "Fix it here").
+ */
+const windowPlace = (i: FeedbackItem, since: number, labelAt: number, opened: number): "in" | "out" | "same" => {
+  const start = placeAgainstStart(i.at as string, since, opened);
   const end = placeAgainstAdd(i.at as string, labelAt);
   if (start === "before" || end === "after") return "out";
   return start === "after" && end === "before" ? "in" : "same";
 };
 
-/** The items of the window: made after `since` and up to the label's last add (`labelAt`), both in ms, each bound placed by whole seconds (`windowPlace`). */
-const windowOf = (mine: FeedbackItem[], since: number, labelAt: number): FeedbackItem[] => mine.filter((i) => windowPlace(i, since, labelAt) === "in");
+/** The items of the window: made after `since` and up to the label's last add (`labelAt`), both in ms, each bound placed by whole seconds (`windowPlace`; `opened`, the PR's opening). */
+const windowOf = (mine: FeedbackItem[], since: number, labelAt: number, opened: number): FeedbackItem[] => mine.filter((i) => windowPlace(i, since, labelAt, opened) === "in");
 
 /**
  * Why the window can't be read whole by whole seconds, or null (SMD-5327 PR 2c-3b review pass 2, the maintainer's call
  * of 2026-12-30, "Fix it here"): an item with a body made in the window's start's own second or the add's (`windowPlace`
  * `same`), or an item of the window edited in the add's own second, which may be an edit after the add, voiding it, or
  * one before. An item with no body is taken by no window, so its second holds nothing; an edit of an item made before
- * the window's start voids nothing, so neither does its second. `feedbackFor` holds the ticket on it, and a round's read
- * before its push ends marked `step8End` (`takenFeedbackChanged`).
+ * the window's start voids nothing, so neither does its second, nor does the start's second where the start is the PR's
+ * opening (`opened`; `placeAgainstStart`). `feedbackFor` holds the ticket on it, and a round's read before its push ends
+ * marked `step8End` (`takenFeedbackChanged`).
  */
-function windowSecondsDoubt(mine: FeedbackItem[], since: number, labelAt: number): { atAdd: number; atStart: number } | null {
-  const made = withBody(mine).filter((i) => windowPlace(i, since, labelAt) === "same");
-  const edited = windowOf(mine, since, labelAt).filter((i) => i.editedAt !== null && placeAgainstAdd(i.editedAt, labelAt) === "same").length;
-  const atStart = made.filter((i) => placeAgainstAdd(i.at as string, since) !== "after").length;
+function windowSecondsDoubt(mine: FeedbackItem[], since: number, labelAt: number, opened: number): { atAdd: number; atStart: number } | null {
+  const made = withBody(mine).filter((i) => windowPlace(i, since, labelAt, opened) === "same");
+  const edited = windowOf(mine, since, labelAt, opened).filter((i) => i.editedAt !== null && placeAgainstAdd(i.editedAt, labelAt) === "same").length;
+  const atStart = made.filter((i) => placeAgainstStart(i.at as string, since, opened) !== "after").length;
   const atAdd = made.length - atStart + edited;
   return atAdd + atStart > 0 ? { atAdd, atStart } : null;
 }
@@ -355,7 +369,8 @@ const withBody = (items: FeedbackItem[]): FeedbackItem[] => items.filter((i) => 
  * GitHub gives whole seconds, so the window's bounds, and an edit's place against the add, are read by whole seconds
  * (`windowPlace`): an item with a body made in the window's start's own second or the add's, or one of the window
  * edited in the add's, holds the ticket, its side of the bound unknown (`windowSecondsDoubt`; SMD-5327 PR 2c-3b review
- * pass 2, the maintainer's call of 2026-12-30, "Fix it here").
+ * pass 2, the maintainer's call of 2026-12-30, "Fix it here"). A start at the PR's opening holds nothing in its second,
+ * since nothing on the PR comes before it (`placeAgainstStart`).
  */
 export function feedbackFor(pr: PrFeedback, rules: ReworkRules, since: number, labelAt: number, foldedTo: number = labelAt): { items: FeedbackItem[]; reasons: string[] } {
   const reasons: string[] = [];
@@ -382,8 +397,9 @@ export function feedbackFor(pr: PrFeedback, rules: ReworkRules, since: number, l
   // Made or edited in the add's own second, or made in the window's start's: which side of it each falls can't be told,
   // as GitHub gives whole seconds (SMD-5327 PR 2c-3b review pass 2, the maintainer's call of 2026-12-30, "Fix it here").
   // The way out of the add's: a new add, in a later second; of the start's, which no add moves: the item hidden or
-  // deleted, posted again for a round to take.
-  const doubt = windowSecondsDoubt(mine, since, labelAt);
+  // deleted, posted again for a round to take. A start at the PR's opening holds nothing in its second (`placeAgainstStart`).
+  const opened = time(pr.createdAt);
+  const doubt = windowSecondsDoubt(mine, since, labelAt, opened);
   if (doubt !== null) {
     const out = [...(doubt.atAdd ? ["take agent-rework off and add it again, so its add falls in a later second"] : []), ...(doubt.atStart ? ["hide or delete what was made in the window's start's second, and post it again for a round to take"] : [])];
     return { items: [], reasons: [...reasons, `${secondsWords(doubt, since, labelAt)}: ${out.join("; ")}`] };
@@ -393,11 +409,11 @@ export function feedbackFor(pr: PrFeedback, rules: ReworkRules, since: number, l
   // whole seconds, its own second held above (review pass 2).
   const folded = (iso: string): boolean => placeAgainstAdd(iso, labelAt) === "after" && time(iso) <= foldedTo;
   const inFold = mine
-    .filter((i) => placeAgainstAdd(i.at as string, since) === "after")
+    .filter((i) => placeAgainstStart(i.at as string, since, opened) === "after")
     .filter((i) => i.body.trim() !== "")
     .filter((i) => folded(i.at as string) || (i.editedAt !== null && folded(i.editedAt)));
   if (inFold.length) reasons.push(`${inFold.length} piece(s) of the maintainer's feedback made or edited after agent-rework's add (${new Date(labelAt).toISOString()}) and by its entry's latest write (${new Date(foldedTo).toISOString()}), where Linear may have folded in another change: take agent-rework off and add it again a few minutes after your last change to the ticket, so Linear writes a new entry; a re-add folded into the same entry keeps the hold`);
-  const inWindow = windowOf(mine, since, labelAt);
+  const inWindow = windowOf(mine, since, labelAt, opened);
   // An edit voids the label only where the label vouched: the window's feedback (review pass 1). A comment written
   // after the add, or before the last round read its feedback, is no round's, so its edits void nothing.
   const edited = inWindow.filter((i) => i.editedAt !== null && placeAgainstAdd(i.editedAt, labelAt) === "after");
@@ -470,20 +486,22 @@ const itemWords = (i: FeedbackItem): string => JSON.stringify([i.body, i.editedA
  * the round didn't take (one restored: unhidden, unresolved). Feedback made after the add is outside the window, so no
  * round's yet (2026-12-30, item 2). `unplaceable` when one of the maintainer's items holds a time that can't be read,
  * or one with a body was made in the window's start's own second or the add's, or one of the window edited in the add's
- * (`windowSecondsDoubt`; review pass 2, the maintainer's call of 2026-12-30, "Fix it here").
+ * (`windowSecondsDoubt`; review pass 2, the maintainer's call of 2026-12-30, "Fix it here"); a start at the PR's opening
+ * holds nothing in its second (`placeAgainstStart`), as at selection.
  */
 export function takenFeedbackChanged(pr: PrFeedback, taken: FeedbackItem[], login: string, botLogins: string[], since: number, reworkAt: number): { unplaceable: string } | { changed: number; untaken: number } {
   const mine = maintainersFeedback(pr.items, login, botLogins);
   if (unplaceable(mine)) return { unplaceable: "the maintainer's feedback holds a time the read can't place" };
   // An item made, or edited, in a bound's own second, as `feedbackFor` holds on it (review pass 2, "Fix it here").
-  const doubt = windowSecondsDoubt(mine, since, reworkAt);
+  const opened = time(pr.createdAt);
+  const doubt = windowSecondsDoubt(mine, since, reworkAt, opened);
   if (doubt !== null) return { unplaceable: secondsWords(doubt, since, reworkAt) };
   // Each identity's items, as taken and as read now: the same words pair off, one for one (a multiset); what is left
   // taken was edited or withdrawn, and what is left read now past those is the window's, untaken.
   const byId = new Map<string, { taken: string[]; now: string[] }>();
   const slot = (i: FeedbackItem) => byId.get(itemId(i)) ?? byId.set(itemId(i), { taken: [], now: [] }).get(itemId(i))!;
   for (const i of taken) slot(i).taken.push(itemWords(i));
-  for (const i of withBody(windowOf(mine, since, reworkAt))) slot(i).now.push(itemWords(i));
+  for (const i of withBody(windowOf(mine, since, reworkAt, opened))) slot(i).now.push(itemWords(i));
   let changed = 0;
   let untaken = 0;
   for (const { taken: t, now: n } of byId.values()) {
