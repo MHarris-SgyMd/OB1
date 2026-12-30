@@ -1566,7 +1566,7 @@ export async function selfCheck(): Promise<number> {
         const unreadApprovals = await takeTicket({ ...plainWith(ticketGql("SMD-10")), approvals: { read: { unreadable: "no route" }, lastRun: () => null } }, "SMD-10", "execute");
         await ok(() => !unreadApprovals.ok && unreadApprovals.code === 1 && unreadApprovals.scope === "run" && unreadApprovals.message.includes("the approvals can't be read: no route"), "approvals that can't be read refuse an execute as a read that failed (code 1), about every run");
         const keyInError = await takeTicket(plainWith(stubGql(null, [{ message: `bad key ${sharedLinearKey}` }])), "SMD-10", "execute");
-        await ok(() => !keyInError.ok && keyInError.message.includes("Linear errored reading SMD-10") && !keyInError.message.includes(sharedLinearKey), "a Linear error quoting the key is refused, the key masked (review pass 2)");
+        await ok(() => !keyInError.ok && keyInError.code === 2 && keyInError.message.includes("Linear errored reading SMD-10") && !keyInError.message.includes(sharedLinearKey), "a Linear error quoting the key is refused, code 2 (a first run's, unlike a round's: SMD-5327 PR 2d review pass 2), the key masked (review pass 2)");
         const hidden = await takeTicket(plainWith(ticketGql("SMD-10", "Fix\u200bit")), "SMD-10", "execute");
         await ok(() => !hidden.ok && hidden.code === 2 && hidden.message.includes("doesn't show"), "a ticket whose brief doesn't read (a character that doesn't show) is refused, code 2");
         const taken = await takeTicket(plainWith(ticketGql("SMD-10", "Fix it", "## Verify\n- it works")), "SMD-10", "execute");

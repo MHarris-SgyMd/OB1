@@ -30,9 +30,10 @@
  *              --rework reads only, runs no step 0, and prints what the round would take. --execute --rework runs step
  *              0 under the lock, reads the round, and runs it: `run()` then `roundPush`, in one hold of the lock, the
  *              sessions' CLAUDE.md read from local main as a first run's, no gate asked; then it says what a person
- *              writes by hand until SMD-5328 does (the label, the comments, the claim's stamp). Its step 0 is a
- *              publishing tick's, the App's wiring loaded: it may retry another ticket's owed publish and open that
- *              ticket's draft PR, as the next tick would anyway, which a plain --execute without --publish doesn't do.
+ *              writes by hand until SMD-5328 does (the label, the comments, and the claim's renewal, stamp or
+ *              release). Its step 0 is a publishing tick's, the App's wiring loaded: it may retry another ticket's
+ *              owed publish and open that ticket's draft PR, as the next tick would anyway, which a plain --execute
+ *              without --publish doesn't do.
  *              0 once the round ran, whatever its end, or a plan was printed; 1 for a read that failed (the fetch of
  *              main into the bare repository among them), step 0 that couldn't start, or a throw (nothing more
  *              written: step 0 settles the round); 2 for a refusal.
@@ -1772,14 +1773,30 @@ export function roundPlanLines(take: RoundTake, feedback: { comments: number; re
   ];
 }
 
-/** The run directories under `state`, a record read or not, or null where they can't be listed (`reworkIn` then takes a round as started). */
-function runsNow(state: string): string[] | null {
+/**
+ * The run directories under `state`, a record read (`runs`) or not (`unreadable`), or null where they can't be told:
+ * `runs/` not listed, which record.ts `listRuns` answers as none (`exists` false), never a throw (EACCES, EMFILE, EIO),
+ * or a throw all the same (review pass 2).
+ */
+function runsNow(state: string): { runs: string[]; unreadable: string[] } | null {
   try {
     const l = listRuns(state);
-    return [...l.runs, ...l.unreadable];
+    return l.exists ? { runs: l.runs, unreadable: l.unreadable } : null;
   } catch {
     return null;
   }
+}
+
+/**
+ * Whether a throw in `runRework` came after the round's own record was made, from the run records before it and after:
+ * `yes` where a record not there before reads; `unknown` where either list can't be told, or a directory not there
+ * before holds a record that can't be read (a round's, perhaps); `no` otherwise (review pass 2).
+ */
+function roundBegan(before: { runs: string[]; unreadable: string[] } | null, after: { runs: string[]; unreadable: string[] } | null): "yes" | "unknown" | "no" {
+  if (before === null || after === null) return "unknown";
+  const was = new Set([...before.runs, ...before.unreadable]);
+  if (after.runs.some((r) => !was.has(r))) return "yes";
+  return after.unreadable.some((r) => !was.has(r)) ? "unknown" : "no";
 }
 
 /**
@@ -1791,8 +1808,8 @@ function runsNow(state: string): string[] | null {
  * would anyway, where a plain --execute without --publish holds it ("Decided by the maintainer, 2026-12-30 (PR 2d)",
  * call 6). 0 once the round ran (whatever its end) or a plan was printed; 1 for a read that failed (the fetch of
  * `main` into the bare repository among them), step 0 that couldn't start, or a throw (nothing more written: step 0
- * settles a round that began, and one that threw before its record was made started none, review pass 1); 2 for a
- * refusal.
+ * settles a round that began, and one that threw before its record was made started none, review pass 1, or may have
+ * where the run records can't be read to tell, review pass 2); 2 for a refusal.
  */
 async function reworkIn(io: Io, made: string[], a: { state: string; bareRepo: string; loaded: Loaded; board: Board; mode: "plan" | "execute"; ticketId: string; claude: { path: string | true | undefined; sha256: string | true | undefined; version: string | true | undefined } }): Promise<number> {
   const refuse = (m: string): number => { io.err(`live-run: ${m}`); return 2; };
@@ -1835,7 +1852,7 @@ async function reworkIn(io: Io, made: string[], a: { state: string; bareRepo: st
         ...(await runsOnLines(io, state, bareRepo, bare.base, typeof a.claude.version === "string" ? a.claude.version : "", podman, "the round's")),
         ...openRunLines(state, io.runnerDir),
         "",
-        `--plan --rework only: no step 0, no session, no claim renewal, no push, no Linear write, no spend; the bare repo's one write is the fetch of main. --execute --rework runs step 0, then this round under the lock (~${usd(cfg.limits.workerUsd + cfg.limits.reviewUsd)}), pushes to PR #${took.take.pr} when it passes, and says what a person writes by hand until SMD-5328 (the label, the comments, the claim's stamp).`,
+        `--plan --rework only: no step 0, no session, no claim renewal, no push, no Linear write, no spend; the bare repo's one write is the fetch of main. --execute --rework runs step 0, then this round under the lock (~${usd(cfg.limits.workerUsd + cfg.limits.reviewUsd)}), pushes to PR #${took.take.pr} when it passes, and says what a person writes by hand until SMD-5328 (the label, the comments, and the claim's renewal, stamp or release).`,
         // Call 6 of "Decided by the maintainer, 2026-12-30 (PR 2d)": said before it is run.
         "Its step 0 is a publishing tick's (the App's wiring is loaded): it may retry another ticket's owed publish and open that ticket's draft PR, as the next tick would anyway, which a plain --execute without --publish doesn't do.",
       ].join("\n")));
@@ -1845,15 +1862,20 @@ async function reworkIn(io: Io, made: string[], a: { state: string; bareRepo: st
     }
     let ran: Awaited<ReturnType<typeof runRework>>;
     // The run records before the round, so a throw is told apart (review pass 1): one before the round's own record was
-    // made (`roundStart` refusing, the session checks) started no round.
+    // made (`roundStart` refusing, the session checks) started no round, and one where they can't be told may have
+    // (`roundBegan`, review pass 2).
     const before = runsNow(state);
     try {
       ran = await runRework(env, took.take, zero, lock);
     } catch (e) {
       // Never an end written here (the maintainer's call 3 of 2026-12-30, PR 2d): step 0 settles the round.
-      const after = runsNow(state);
-      const started = before === null || after === null || after.some((r) => !before.includes(r));
-      io.err(`live-run: the rework round threw: ${mask(thrownWords(e, 600))}. ${started ? "Nothing more was written: step 0 settles the round at its next tick, as one that died at its step (counted once its worker session began)" : "No round was started: its record was never made, so nothing was written for it and nothing counts; a round may be run again once what threw is mended"}`);
+      const began = roundBegan(before, runsNow(state));
+      const said = {
+        yes: "Nothing more was written: step 0 settles the round at its next tick, as one that died at its step (counted once its worker session began)",
+        unknown: "The run records can't be read to tell whether the round's record was made, so a round may have started: step 0 settles it at its next tick, as one that died at its step (counted once its worker session began), and finds none if none started",
+        no: "No round was started: its record was never made, so nothing was written for it and nothing counts; a round may be run again once what threw is mended",
+      }[began];
+      io.err(`live-run: the rework round threw: ${mask(thrownWords(e, 600))}. ${said}`);
       return 1;
     }
     if (ran.kind === "refused") { io.err(`live-run: ${ran.message}`); return ran.code; }
@@ -1899,10 +1921,12 @@ export async function runRework(env: ExecEnv, take: RoundTake, zero: ReconcileRe
 
 /**
  * A round's sessions as `runRework` runs them where the self-check stands in none (`ExecEnv.roundSessions`): a first
- * run's checks and context (`sessionSetup`), and its deps (`runDepsFor`), `done` removing the two temp directories.
+ * run's checks and context (`sessionSetup`), and its deps (`runDepsFor`), `done` removing the two temp directories,
+ * which a throw making the deps removes too. `setup` is `sessionSetup` but in the self-check, whose stand-in makes the
+ * context past the macOS checks, so a row sees `done` remove what was made (review pass 2).
  */
-async function roundSessions(env: ExecEnv): Promise<RoundSessions | { ok: false; message: string }> {
-  const pre = await sessionSetup(env);
+export async function roundSessions(env: ExecEnv, setup: (env: ExecEnv) => ReturnType<typeof sessionSetup> = sessionSetup): Promise<RoundSessions | { ok: false; message: string }> {
+  const pre = await setup(env);
   if (!pre.ok) return pre;
   const { ctx, bot, runsOn } = pre;
   const done = (): void => {

@@ -14,7 +14,7 @@
  *     missing, a client with no `fetchMain` of its own, a git HOME that isn't an empty directory, a window's end that
  *     isn't agent-rework's add or is after the read.
  *   - `liveRound` asks the lock before `run()` and again before the push, and says what a person does by hand until
- *     SMD-5328 writes it (the label, the comment, the claim's stamp).
+ *     SMD-5328 writes it (the label, the comments, and the claim's renewal, stamp or release).
  *
  * A throw in `run()` or `roundPush` (a record unwritable, a full disk) is never caught here: nothing more is written,
  * `live-run.ts` exits 1, and step 0 settles the round at its next tick, as one that died at its step, counted toward

@@ -11,19 +11,20 @@
  */
 
 import { generateKeyPairSync } from "node:crypto";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Gql } from "../../db/linear-api.ts";
 import { claimsDir, writeToken } from "./claims.ts";
 import type { Config, Fetch, Runner } from "./facts.ts";
 import { START_FLAGS } from "./dry-run.ts";
+import { DEFAULT_LIMITS } from "./gates.ts";
 import { APP_KEY_FILE, appClient } from "./github.ts";
-import { heldAfterStepZero, lockBareRepo, main, runRework, type ExecEnv, type Io } from "./live-run.ts";
+import { heldAfterStepZero, lockBareRepo, main, roundSessions, runRework, type ExecCtx, type ExecEnv, type Io } from "./live-run.ts";
 import { liveRound, roundClient, roundTakeOf, roundTodo, roundWiring, type RoundClient, type RoundEnv, type RoundTake } from "./live-round.ts";
 import type { InstallRun } from "./packages.ts";
 import type { RoundLabels } from "./precheck.ts";
-import { listRuns, readRecord, recordFile, runDir, startRecord, updateRecord } from "./record.ts";
+import { listRuns, readRecord, recordFile, runDir, runsDir, startRecord, updateRecord } from "./record.ts";
 import type { ProcessDeps } from "./reconcile.ts";
 import { GRAPHQL_URL, publishedRun, readReworkTake } from "./rework-reads.ts";
 import { feedbackFor, type FeedbackItem, type PrFeedback, type PublishedRun, type ReworkRules } from "./rework.ts";
@@ -377,8 +378,8 @@ export async function selfCheck(): Promise<number> {
     };
     const linearGql = (async (q: string) => ({ data: linearData(q), errors: [] })) as unknown as Gql;
     const CLAIM_ROW = { id: CLAIM, issue: TICKET.identifier, piece: null, holder: "agent-runner", holderKind: "agent", label: `agent-runner@mac ${BRANCH}`, state: "live", expiresAt: "2027-01-06T00:00:00.000Z" };
-    type Drive = { code: number; out: string; err: string; sent: string[]; seen: string[]; homes: string[]; appHomes: string[]; sessions: number; queries: string[] };
-    type DriveOpts = { argv?: string[]; tier?: () => string; onWorker?: (w: World) => void; onFeedback?: (n: number, w: World) => void; ticketText?: "errors" | "fails"; sessions?: (w: World) => void; outDone?: (w: World) => Promise<void>; locked?: (l: { release: () => void; held: () => boolean }) => void };
+    type Drive = { code: number; out: string; err: string; sent: string[]; seen: string[]; homes: string[]; appHomes: string[]; sessions: number; queries: string[]; tmps: string[] };
+    type DriveOpts = { argv?: string[]; tier?: () => string; onWorker?: (w: World) => void; onFeedback?: (n: number, w: World) => void; ticketText?: "errors" | "fails" | "hidden"; claimLabel?: string; prsAll?: "throws"; sessions?: (w: World) => void; outDone?: (w: World) => Promise<void>; locked?: (l: { release: () => void; held: () => boolean }) => void };
     /** One run of live-run.ts's `main` on a fresh world, its bare repository where live-run keeps it. */
     const drive = async (o: DriveOpts = {}): Promise<Drive & { w: World }> => {
       const w = fx.fresh({ inState: true });
@@ -390,7 +391,7 @@ export async function selfCheck(): Promise<number> {
       writeFileSync(join(r, "linear.key"), `${LINEAR_KEY}\n`, { mode: 0o600 });
       writeFileSync(join(r, "github.token"), `${READ_TOKEN}\n`, { mode: 0o600 });
       writeFileSync(join(r, APP_KEY_FILE), `${PEM}\n`, { mode: 0o600 });
-      const d: Drive = { code: -1, out: "", err: "", sent: [], seen: [], homes: [], appHomes: [], sessions: 0, queries: [] };
+      const d: Drive = { code: -1, out: "", err: "", sent: [], seen: [], homes: [], appHomes: [], sessions: 0, queries: [], tmps: [] };
       const outs: string[] = [];
       const errs: string[] = [];
       let graphql = 0;
@@ -408,13 +409,14 @@ export async function selfCheck(): Promise<number> {
           if (url === `${REST}/v1/brain`) return json({ tier: o.tier ? o.tier() : "stable" });
           if (url === `${REST}/v1/claims/${CLAIM}/renew`) return json({ claim: CLAIM_ROW });
           if (url.startsWith(`${REST}/v1/claims/neighbours?`)) return json({ known: true, neighbours: [] });
-          if (url.startsWith(`${REST}/v1/claims?`)) return json({ claims: [CLAIM_ROW], truncated: false });
+          if (url.startsWith(`${REST}/v1/claims?`)) return json({ claims: [{ ...CLAIM_ROW, ...(o.claimLabel === undefined ? {} : { label: o.claimLabel }) }], truncated: false });
           if (url === "https://api.linear.app/graphql") {
             const q = String(JSON.parse(String(init.body)).query);
             d.queries.push(q);
             if (q.includes("issue(id:") && q.includes("title description }")) {
               if (o.ticketText === "errors") return json({ data: { issue: null }, errors: [{ message: "not authorized" }] });
               if (o.ticketText === "fails") return json({ message: `the key ${BRAIN_KEY} was refused` }, 500);
+              if (o.ticketText === "hidden") return json({ data: { issue: { identifier: TICKET.identifier, title: `${TICKET.title}\u200b`, description: DESC } } });
             }
             return json({ data: linearData(q) });
           }
@@ -430,7 +432,10 @@ export async function selfCheck(): Promise<number> {
             }
             const path = url.slice(repoApi.length);
             if (path.startsWith("pulls?state=open")) return json([pr()]);
-            if (path.startsWith("pulls?state=all")) return json([pr()]);
+            if (path.startsWith("pulls?state=all")) {
+              if (o.prsAll === "throws") throw new Error(`the connection was reset reading ${path.slice(0, 40)} with ${BRAIN_KEY}`);
+              return json([pr()]);
+            }
             if (/^pulls\/12\/reviews\b/.test(path)) return json([]);
             if (/^pulls\/12\/commits\b/.test(path)) return json([{ sha: w.startHead, parents: [{ sha: w.main0 }] }]);
             if (path === "pulls/12") return json(pr());
@@ -442,7 +447,7 @@ export async function selfCheck(): Promise<number> {
         spawnImpl: (cmd, opts) => {
           d.homes.push(opts.env.HOME ?? "");
           const a = cmd.join(" ");
-          const out = a.includes("ls-remote") ? `${w.main0}\trefs/heads/main\n${branchAt(w.gh)}\trefs/heads/${BRANCH}\n` : a.includes("for-each-ref") ? `${w.main0} main\n` : a.includes("worktree list") ? `worktree ${mc}\nHEAD ${w.main0}\nbranch refs/heads/main\n` : null;
+          const out = a.includes("ls-remote") ? `${w.main0}\trefs/heads/main\n${o.prsAll === "throws" ? "" : `${branchAt(w.gh)}\trefs/heads/${BRANCH}\n`}` : a.includes("for-each-ref") ? `${w.main0} main\n` : a.includes("worktree list") ? `worktree ${mc}\nHEAD ${w.main0}\nbranch refs/heads/main\n` : null;
           return { stdout: stream(out ?? ""), stderr: stream(out === null ? "the stand-in runs no such git" : ""), exited: Promise.resolve(out === null ? 1 : 0), kill() {} };
         },
         round: {
@@ -459,7 +464,10 @@ export async function selfCheck(): Promise<number> {
             o.sessions?.(w);
             const deps = depsOf(w, d.seen);
             const worker = deps.runWorker;
-            return { ok: true, deps: { ...deps, runWorker: async (req) => { d.sent.push("WORKER"); o.onWorker?.(w); return worker(req); } }, bot: BOT, runner: { commit: null, pinned: "2.1.319" }, said: null, done: () => {} };
+            // A temp directory made for the sessions, as `roundSessions` makes two, which `done` removes.
+            const tmp = mkdtempSync(join(fixture, "sessions-tmp-"));
+            d.tmps.push(tmp);
+            return { ok: true, deps: { ...deps, runWorker: async (req) => { d.sent.push("WORKER"); o.onWorker?.(w); return worker(req); } }, bot: BOT, runner: { commit: null, pinned: "2.1.319" }, said: null, done: () => rmSync(tmp, { recursive: true, force: true }) };
           },
           sleep: async () => {},
           ...(o.locked ? { locked: o.locked } : {}),
@@ -498,6 +506,7 @@ export async function selfCheck(): Promise<number> {
       ok(d.homes.length > 0 && d.homes.every((h) => h === d.homes[0]) && d.appHomes.length > 0 && d.appHomes.every((h) => h === d.homes[0]) && d.homes[0] !== homedir(), `the App client's git runs with the very empty HOME main made for git's reads, never the user's (${[...new Set([...d.homes, ...d.appHomes])].join(", ")})`);
       ok(d.sessions === 1 && !d.queries.some((q) => /^\s*mutation\b/.test(q)) && !d.sent.some((s) => s.includes("/release")) && d.out.includes("by hand until SMD-5328:") && d.out.includes("take agent-rework off SMD-9"), "one session setup, no Linear write and no claim released: what a person writes by hand is printed instead");
       ok(![BRAIN_KEY, LINEAR_KEY, READ_TOKEN, GH_TOKEN].some((k) => d.out.includes(k) || d.err.includes(k)), "no key in anything it said");
+      ok(d.tmps.length === 1 && !existsSync(d.tmps[0] ?? ""), "the sessions' temp directory is removed once the round ends (runRework's `done`, review pass 2)");
     });
 
     await section("live-run.ts's --rework exits, through main (review pass 1)", async () => {
@@ -517,9 +526,35 @@ export async function selfCheck(): Promise<number> {
       });
       if (locked) chmodSync(locked, 0o700);
       ok(threw.code === 1 && threw.err.includes("the rework round threw") && threw.err.includes("step 0 settles the round at its next tick") && !threw.err.includes("No round was started") && branchAt(threw.w.gh) === threw.w.startHead, `a throw once the round began: exit 1, said, step 0 to settle it, nothing pushed (${threw.code}: ${threw.err.slice(0, 200)})`);
+      ok(threw.tmps.length === 1 && !existsSync(threw.tmps[0] ?? ""), "and the sessions' temp directory is removed all the same (runRework's `done`, review pass 2)");
       // An earlier round's entry found open as the round starts (round-run.ts `roundStart` refusing before any write).
       const unstarted = await drive({ sessions: (w) => updateRecord(w.pubDir, (rec) => { rec.rounds = [{ n: 1, run: "2026-12-21T10-00-00-000Z", readAt: "2026-12-21T13:00:00.000Z", sessionStarted: false, pushedHead: null }]; }) });
       ok(unstarted.code === 1 && unstarted.err.includes("hasn't ended") && unstarted.err.includes("No round was started") && !unstarted.err.includes("step 0 settles the round") && listRuns(unstarted.w.state).runs.join() === PUBLISHED, `a throw before the round's record was made: exit 1, saying no round was started, and none was (${unstarted.err.slice(0, 220)})`);
+      // An earlier round's entry found open, and `runs/` then made unlistable (read refused, write and search kept), as
+      // EACCES, EMFILE or EIO would: listRuns answers none, never a throw, so whether the round began can't be told.
+      const earlierOpen = (w: World) => updateRecord(w.pubDir, (rec) => { rec.rounds = [{ n: 1, run: "2026-12-21T10-00-00-000Z", readAt: "2026-12-21T13:00:00.000Z", sessionStarted: false, pushedHead: null }]; });
+      let unlisted = "";
+      let blind: Drive;
+      try {
+        blind = await drive({ sessions: (w) => { earlierOpen(w); unlisted = runsDir(w.state); chmodSync(unlisted, 0o300); } });
+      } finally {
+        if (unlisted) chmodSync(unlisted, 0o700);
+      }
+      ok(blind.code === 1 && blind.err.includes("the rework round threw") && blind.err.includes("a round may have started") && !blind.err.includes("No round was started"), `runs/ that can't be listed after the throw: exit 1, a round may have started, never "no round was started" (review pass 2; ${blind.err.slice(0, 220)})`);
+      // A run directory not there before whose record can't be read, a round's perhaps: may have started.
+      const NEW_RUN = "2026-12-30T00-00-00-000Z";
+      const halfMade = await drive({ sessions: (w) => { earlierOpen(w); mkdirSync(runDir(w.state, NEW_RUN), { recursive: true }); writeFileSync(recordFile(runDir(w.state, NEW_RUN)), "{"); } });
+      ok(halfMade.code === 1 && listRuns(halfMade.w.state).unreadable.includes(NEW_RUN) && halfMade.err.includes("a round may have started") && !halfMade.err.includes("No round was started"), `a new run directory whose record can't be read: exit 1, a round may have started (review pass 2; ${halfMade.err.slice(0, 220)})`);
+      // The round's reads answering a read that failed: the published run's branch, which neither GitHub's branch list
+      // nor the claim's label now names, is looked up by the rule itself, and its fetch throws with a key in its words.
+      const unread = await drive({ claimLabel: "agent-runner@mac", prsAll: "throws" });
+      ok(unread.code === 1 && unread.err.includes("the rework reads for SMD-9 failed") && unread.err.includes("<a key>") && !unread.err.includes(BRAIN_KEY) && unread.sessions === 0, `readReworkTake answering a read that failed: exit 1, said with the key masked, no session (review pass 2; ${unread.code}: ${unread.err.slice(0, 200)})`);
+      // A throw in the round with a key in its words (the session checks throwing): said masked.
+      const keyThrow = await drive({ sessions: () => { throw new Error(`the disk is full near ${BRAIN_KEY}`); } });
+      ok(keyThrow.code === 1 && keyThrow.err.includes("the rework round threw: the disk is full near <a key>") && !keyThrow.err.includes(BRAIN_KEY), `a throw with a key in its words: exit 1, the key masked (review pass 2; ${keyThrow.err.slice(0, 160)})`);
+      // A ticket's text the brief refuses (a character that doesn't show): a refusal, exit 2.
+      const hidden = await drive({ ticketText: "hidden" });
+      ok(hidden.code === 2 && hidden.err.includes("SMD-9 can't be briefed") && hidden.sessions === 0, `a ticket's text the brief refuses: exit 2, not a read that failed (review pass 2; ${hidden.code}: ${hidden.err.slice(0, 160)})`);
       const errored = await drive({ ticketText: "errors" });
       ok(errored.code === 1 && errored.err.includes("Linear errored reading SMD-9") && errored.sessions === 0, `Linear erroring on the ticket's text: a read that failed, exit 1, not a refusal (${errored.code}: ${errored.err.slice(0, 120)})`);
       const failed = await drive({ ticketText: "fails" });
@@ -527,6 +562,56 @@ export async function selfCheck(): Promise<number> {
       let tier = "stable";
       const brainGone = await drive({ tier: () => tier, onFeedback: (n) => { if (n === 2) tier = "canary"; } });
       ok(brainGone.code === 0 && branchAt(brainGone.w.gh) === brainGone.w.startHead && readRecord(brainGone.w.pubDir).rounds?.at(-1)?.step8End === true && !brainGone.sent.slice(brainGone.sent.lastIndexOf(`POST ${GRAPHQL_URL}`)).some((s) => s.includes("/renew")), `the brain no longer stable at the renewal: the round ends marked step8End, not renewed and not pushed, exit 0 (${brainGone.code}: ${brainGone.out.split("\n").filter((l) => l.startsWith("live-run: rework round 1")).join(" ").slice(0, 200)})`);
+    });
+
+    await section("--help names --rework and says its step 0 is a publishing tick's (call 6, review pass 2)", async () => {
+      const help = await drive({ argv: ["--help"] });
+      ok(help.code === 0 && help.out.includes("(--plan | --execute) --rework") && help.out.includes("--execute --rework runs step 0 as a publishing tick's: it may retry another ticket's owed publish and open that ticket's draft PR"), `--help: exit 0, the --rework line and call 6's sentence (${help.code}: ${help.out.slice(0, 120)})`);
+    });
+
+    await section("roundWiring's own waits and clock where no seam stands them in (review pass 2)", async () => {
+      const w = fx.fresh();
+      const env = envOf(w);
+      const wired = roundWiring(env, takeOf(w), { run: firstOf(w, depsOf(w, [])), client: roundClient(env) });
+      if (!wired.ok) throw new Error(wired.problem);
+      const t0 = performance.now();
+      await wired.wired.pushDeps.sleep(40);
+      const slept = performance.now() - t0;
+      ok(slept >= 35, `the push's waits are real ones: a 40 ms wait took ${Math.round(slept)} ms`);
+      const drift = Math.abs(wired.wired.pushDeps.now().getTime() - Date.now());
+      ok(drift < 5_000, `the push's clock is the real one (${drift} ms off Date.now())`);
+    });
+
+    await section("roundSessions's temp directories, removed by its `done` and by runRework on each way out (review pass 2)", async () => {
+      const w = fx.fresh();
+      // sessionSetup stood in past its macOS checks: the context a first run's would make, its two temp directories real.
+      let made: string[] = [];
+      const ctxOf = (tmps: string[], throwing = false): ExecCtx => {
+        const ctx = { install: fixture, bun: process.execPath, devGit: "/usr/bin/git", runnerGit: git, pinned: { path: join(fixture, "claude"), sha256: "a".repeat(64), version: "2.1.319" }, gitConfig: join(fixture, "gitconfig"), keyFile: join(fixture, "anthropic.key"), home: fixture, user: "runner", uid: 501, bareRepo: w.bare, base: w.main0, workerTmp: tmps[0] ?? "", reviewTmp: tmps[1] ?? "", installCache: join(fixture, "cache"), installHome: join(fixture, "ihome"), suitesCache: join(fixture, "scache"), hostPaths: [], hostNames: [] } as unknown as ExecCtx;
+        if (throwing) Object.defineProperty(ctx, "runnerGit", { get: () => { throw new Error("the deps couldn't be made"); } });
+        return ctx;
+      };
+      const setupOf = (throwing = false) => async () => {
+        made = [mkdtempSync(join(fixture, "wtmp-real-")), mkdtempSync(join(fixture, "rtmp-real-"))];
+        return { ok: true as const, ctx: ctxOf(made, throwing), bot: { ...BOT, app: true }, runsOn: { runner: { commit: null, pinned: "2.1.319" }, problem: null, said: null } };
+      };
+      const base = envOf(w);
+      const env = { ...base, loaded: { ...base.loaded, cfg: { ...CFG, limits: { ...DEFAULT_LIMITS } } }, io: { runnerDir: w.runnerDir, git, out: () => {}, err: () => {} }, base: w.main0, scanSecrets: () => [] } as unknown as ExecEnv;
+      const s = await roundSessions(env, setupOf());
+      const both = [...made];
+      ok(s.ok && both.length === 2 && both.every((d) => existsSync(d)), "roundSessions makes the run's deps over the context's two temp directories");
+      if (s.ok) s.done();
+      ok(both.every((d) => !existsSync(d)), "its `done` removes both");
+      let threw = "";
+      try {
+        await roundSessions(env, setupOf(true));
+      } catch (e) {
+        threw = String((e as Error)?.message ?? e);
+      }
+      ok(threw.includes("the deps couldn't be made") && made.length === 2 && made.every((d) => !existsSync(d)), `a throw making the deps: both removed, the throw passed on (${threw})`);
+      // runRework with the real roundSessions, refused after it (roundWiring refusing a read before the add): removed.
+      const refused = await runRework({ ...env, roundSessions: (e) => roundSessions(e, setupOf()) }, takeOf(w, { readAt: "2026-12-21T11:59:59.999Z" }), { reports: [], unreadable: [], ended: [] }, { held: () => true });
+      ok(refused.kind === "refused" && refused.message.includes("before agent-rework's add") && made.length === 2 && made.every((d) => !existsSync(d)), `runRework refused after the sessions' setup: both temp directories removed (${refused.kind === "refused" ? refused.message.slice(0, 100) : "it ran"})`);
     });
 
     await section("--plan --rework through main: the round's reads with no step 0, the lock let go before the wait for its output (SMD-5579, review pass 1)", async () => {
