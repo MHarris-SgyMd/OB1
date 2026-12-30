@@ -14948,6 +14948,20 @@ console.log("\n[40] The GUI's settled parts page reads the listing's row (SMD-44
       && browse.cursorIn(` ${cursor}\n`) === cursor && browse.cursorIn("") === undefined && browse.cursorIn(null) === undefined && browse.cursorIn("a b") === undefined
       && read(`after=%20${cursor}%0A`).after === cursor && read("after=a%20b").after === undefined,
     `both lists read a cursor off the address through one reader, trimmed as the core's reader trims one: white space at its edge is no part of it, in \`after\` and in each entry of the thoughts page's trail, and a text of another shape is no cursor (${JSON.stringify(readThoughts(`after=${cursor}&back=c0.c1%20`).trail)})`);
+  // The change feed's cursor, an audit row's id, read off the address as the core reads the same text (SMD-4836). The
+  // page asked its pattern of `after` untrimmed: white space at its edge opened the newest changes with the damaged
+  // address kept, where the core trims the text and reads the cursor (parseSince). Its load reads `after` by the reader.
+  const feed = await import("../dashboard/src/lib/params.ts");
+  const { parseSince } = await import("./core/since.ts");
+  const AUDIT = "48360000-0000-4000-a000-00000000abcd";
+  const coreAfter = (v: string) => { const r = parseSince(v); return "after" in r ? r.after ?? undefined : undefined; };
+  const feedSamples = [AUDIT, ` ${AUDIT}`, `${AUDIT}\n`, `\t${AUDIT.toUpperCase()} `, `${NBSP}${AUDIT}${NBSP}`, "", " ", "2026-12-01", `${AUDIT}0`, `${AUDIT} x`, "not a cursor"];
+  const feedLoad = readFileSync(new URL("../dashboard/src/routes/changes/+page.server.ts", import.meta.url), "utf8");
+  assert(feedSamples.every((v) => feed.changeCursorIn(v) === coreAfter(v)) && feedSamples.slice(0, 5).every((v) => feed.changeCursorIn(v) === AUDIT)
+      && feed.changeCursorIn(new URLSearchParams(`after=%20${AUDIT}`).get("after")) === AUDIT && feed.changeCursorIn(new URLSearchParams(`after=+${AUDIT}%0A`).get("after")) === AUDIT
+      && feed.changeCursorIn(null) === undefined && feed.changeCursorIn(undefined) === undefined
+      && /after: changeCursorIn\(params\.get\('after'\)\)/.test(feedLoad) && !/CURSOR\.test/.test(feedLoad),
+    `the change feed reads its cursor through a reader of its own, as the core reads the same text: trimmed, then an audit row's id, lower-cased; white space at its edge is no part of it, a time or a text of another shape is no cursor, and the page's load reads \`after\` by it (${JSON.stringify(feedSamples.map((v) => feed.changeCursorIn(v) === undefined ? "none" : "cursor"))})`);
 
   // SMD-4446 PR 3d-2: the page decides a part, by dashboard/src/lib/part-decision.ts. Its words and bounds against
   // the core's own, and the core's answers read through it. The page's module is pure and typed by nothing of the
