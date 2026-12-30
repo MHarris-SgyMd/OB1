@@ -9176,7 +9176,9 @@ needs `--key-from` beside it, as another brain refuses the canary's key, or
 `--key-file`, a file holding that brain's key alone (a scratch brain no
 connector names; SMD-3379 PR 3b-3b). A
 stack's own endpoint is `/mcp` on its `SERVER_PORT` (8000 by default). Stable's `/canary/mcp` is no canary's: it is the proxy's
-404 from v2.0.0 (SMD-3101).
+404 from v2.0.0 (SMD-3101). A redirect from the endpoint is not followed, so the
+key goes to no other origin: a 3xx at `initialize` is said as `refused initialize
+(HTTP 3xx)` and no probe is written (SMD-4380).
 
 Captures are real writes:
 - **Which brain:** it runs only against a brain whose `brain_info` says tier
@@ -10943,11 +10945,12 @@ page, which Brain Checks writes on every push to main (SMD-3614).
 ```bash
 ./with-postgres.sh bun test-schema.ts       # the migrations section by section, on a throwaway PostgreSQL 16 (on PGlite until SMD-5549)
 ./with-postgres.sh bun test-live.ts         # real server, throwaway container (fewer assertions when a group is skipped — PostgreSQL 18, JIT off)
-OB1_LIVE_SHARD=rest ./with-postgres.sh bun test-live.ts     # one shard, as its Brain Checks cell runs it — [1] and every section SHARDS does not list (SMD-3048)
-OB1_LIVE_SHARD=sleep ./with-postgres.sh bun test-live.ts    # the shards SHARDS lists in test-live.ts, each its own cell
+OB1_LIVE_SHARD=rest ./with-postgres.sh bun test-live.ts     # one shard — [1] and every section SHARDS does not list (SMD-3048)
+OB1_LIVE_SHARD=restb ./with-postgres.sh bun test-live.ts    # each Brain Checks cell runs two shards side by side, rest and restb, and so on (SMD-5762)
+OB1_LIVE_SHARD=sleep ./with-postgres.sh bun test-live.ts    # the shards SHARDS lists in test-live.ts
 OB1_LIVE_SHARD=long ./with-postgres.sh bun test-live.ts
-OB1_LIVE_SHARD=sweep ./with-postgres.sh bun test-live.ts    # [38s], the subject sweep under sleep, alone at first (SMD-3306 PR 6b-2); since SMD-4882 [38p], [50]-[52] and four short sections, with [38s] back in the rest
-OB1_LIVE_SHARD=claims ./with-postgres.sh bun test-live.ts   # [10] from the rest, which was the longest cell by ~110 s, and [38b] from long (SMD-4366); [38y] from sleep (SMD-4538)
+OB1_LIVE_SHARD=sweep ./with-postgres.sh bun test-live.ts    # [38p]; sweepb has [50]-[52] and four short sections
+OB1_LIVE_SHARD=claims ./with-postgres.sh bun test-live.ts   # [10]; claimsb has [38b] and [38y]
 OB1_LIVE_SHARD=extract ./with-postgres.sh bun test-live.ts  # an assertion outside every section would count in each shard, which [doc] fails on; from one checkout they run side by side, each on a Postgres of its own, as db/ci-parity.sh runs them (SMD-3688): never two in one Postgres, since each drops the schema and roles are the cluster's
 ./with-postgres.sh bun test-search-path.ts  # pgvector installed OFF the search_path (managed-Postgres shape)
 bun test-cli.ts                             # every script's flags through cli.ts — no database

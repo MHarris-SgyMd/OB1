@@ -877,6 +877,8 @@ for (const [sig, target, code] of [["SIGTERM", "script", 143], ["SIGHUP", "scrip
   if (target === "group") { try { process.kill(-p.pid, sig); } catch { p.kill(sig); } } else p.kill(sig);
   const c = await p.exited;
   ok(c === code, `${sig} to the ${target}: exit ${code}, got ${c}`);
+  const said = await new Response(p.stderr).text();
+  ok(said === "", `${sig} to the ${target}: nothing on standard error, bash's notice of the watchdog's end included (${said.trim().slice(0, 200)})`);
   ok(Date.now() - t1 < 5000, `${sig} to the ${target}: ended within 5 s, took ${Date.now() - t1} ms`);
   ok(JSON.stringify(dumps(b.dir)) === JSON.stringify([OLD]) && leftovers(b.dir).length === 0, `${sig} to the ${target}: only the old dump, nothing left (${readdirSync(b.dir).join(",")})`);
   ok(lines(join(b.stub, "notified")).length === 0, `${sig} to the ${target}: a signal is no failure to warn of`);
@@ -1276,6 +1278,18 @@ const lint = (text: string): boolean => {
 {
   const r = run({ args: ["plist"], state: { pgs: "none" } });
   ok(r.code === 2 && r.err.includes("finds no running postgres") && r.out === "", `plist with no postgres found: refused, nothing printed (${r.code}: ${r.err.trim()})`);
+}
+
+// ── the watchdog stopped as soon as a quick command ends (SMD-5748) ─────────────────────────────────────────────
+// run_bg's own text, under a trap that removes WORK as the script's does, 600 quick commands four at a time: a watchdog
+// told to end before it had put the traps aside ran them, and WORK went from under the run (bash 5.2: 56 of
+// these 600; bash 3.2 was not seen to). A chance row: green is not proof, and with TERM back it fails on CI's bash.
+{
+  const text = /^run_bg\(\) \{\n[\s\S]*?^\}\n/m.exec(readFileSync(SCRIPT, "utf8"))?.[0] ?? "";
+  const loop = `set -uo pipefail\nSTEP_TIMEOUT=30; TIMED=0; CHILD=""; WATCH=""; gone=0\nWORK="$(mktemp -d "$1/w.XXXXXX")"\ntrap 'rm -rf "$WORK"' EXIT; trap 'exit 143' TERM\n${text}`
+    + `for ((i = 0; i < 150; i++)); do run_bg true > "$WORK/q" || true; [ -d "$WORK" ] || { gone=$((gone + 1)); mkdir -p "$WORK"; }; done\necho "$gone"\n`;
+  const four = await Promise.all([1, 2, 3, 4].map(async () => { const p = Bun.spawn(["bash", "-c", loop, "bash", root], { stdout: "pipe", stderr: "pipe" }); return (await Promise.all([p.stdout, p.stderr].map((o) => new Response(o).text()))).join("").trim(); }));
+  ok(text !== "" && four.join() === "0,0,0,0", `a watchdog stopped at once never runs the script's own traps: WORK stands after each of 600 quick commands (gone: ${four.join(", ")})`);
 }
 
 console.log(`test-backup-sh: ${pass} passed, ${fail} failed`);

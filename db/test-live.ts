@@ -31,11 +31,11 @@
  *   DATABASE_URL=... bun test-live.ts          # against a LOCAL one you already have
  *   OB1_ALLOW_REMOTE_DB=1 DATABASE_URL=... bun test-live.ts   # anything else
  *
- * OB1_LIVE_SHARD=sleep|long|extract|sweep|claims|rest runs one shard of the
- * sections (SHARDS below). Brain Checks runs the six side by side, one matrix
- * cell each, every one on a database of its own (SMD-3048, SMD-3169), and so
- * does db/ci-parity.sh, from one checkout, each on a Postgres of its own
- * under a with-postgres.sh (SMD-3688): [2] edits a copy of the migrations,
+ * OB1_LIVE_SHARD=<shard> runs one shard of the sections: one SHARDS lists
+ * below, or rest. Brain Checks runs the twelve in six matrix cells, two a cell
+ * side by side, <cell> and <cell>b, every one on a Postgres of its own
+ * (SMD-3048, SMD-3169, SMD-5762), and db/ci-parity.sh runs them all side by
+ * side, from one checkout, each under a with-postgres.sh (SMD-3688): [2] edits a copy of the migrations,
  * not the tracked tree (SMD-3639). Never two in one Postgres: each drops the
  * schema, and roles and backends are the cluster's.
  */
@@ -201,6 +201,13 @@ if (!URL_) {
  * and [48] (~25 s), in sweep. On those runs' section times sweep ~413 s, the
  * rest ~408, claims ~422, sleep ~420, long ~411 and extract ~390; on this
  * laptop at a load of 5 every shard ended in 405-434 s.
+ * SMD-5762: a cell's runner sat ~95% idle, so each cell runs two shards side
+ * by side, and each of the six above was cut in two where it stood: no section
+ * changed cells. By run 52767026110's section times (main, 2026-12-30): rest
+ * ~240 s and restb, [16], 204; sleep, [38], 249 and sleepb 176; long, [9f],
+ * 199 and longb 216; extract, [10h], 322 and extractb 76; sweep, [38p], 343
+ * and sweepb 49; claims, [10], 233 and claimsb 190. [38p] is the floor while
+ * it is one section, so extractb and sweepb have the most room.
  * A new section is listed here under the shard with the most room by main's
  * CI section times (each header's timestamp in a cell's log to the next
  * one's), the rest keeping more room than the others since it grows most
@@ -212,11 +219,17 @@ if (!URL_) {
  * shard; [doc] fails a run that makes one (trackSections).
  */
 const SHARDS: Readonly<Record<string, readonly string[]>> = {
-  sleep: ["5d", "10g", "26", "37b", "38", "38c"],
-  long: ["9", "9f", "10e", "17", "29", "38r", "39"],
-  extract: ["10f", "10h", "38t", "53"],
-  sweep: ["8", "37", "41", "48", "50", "51", "52", "38p"],
-  claims: ["10", "38b", "38y"],
+  restb: ["16"],
+  sleep: ["38"],
+  sleepb: ["5d", "10g", "26", "37b", "38c"],
+  long: ["9f"],
+  longb: ["9", "10e", "17", "29", "38r", "39"],
+  extract: ["10h"],
+  extractb: ["10f", "38t", "53"],
+  sweep: ["38p"],
+  sweepb: ["8", "37", "41", "48", "50", "51", "52"],
+  claims: ["10"],
+  claimsb: ["38b", "38y"],
 };
 /** Every shard's name: SHARDS' and the rest. */
 const SHARD_NAMES = [...Object.keys(SHARDS), "rest"];

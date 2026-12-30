@@ -7,7 +7,9 @@
  * round that passed its gate. Step 8 and the brain are stood in for, and GitHub is either stood in for, end by end, or
  * github.ts's own `appClient` pushing into the local "GitHub" (its token requests answered here). One row runs
  * run.ts `run` for a round and then `roundPush` over that client; some run step 0 (reconcile.ts `reconcile`) over what a
- * round leaves, its PR read from the local "GitHub" (SMD-5327 PR 2c-3a review pass 1). No key, no network. CI runs it.
+ * round leaves, its PR read from the local "GitHub" (SMD-5327 PR 2c-3a review pass 1). GitHub's GraphQL API, which the
+ * read of the PR's feedback before the renewal asks (SMD-5327 PR 2c-3b), answers by default with the PR open and the
+ * very feedback the round took. No key, no network. CI runs it.
  *
  *   bun scripts/agent-runner/round-push-check.ts --self-check
  */
@@ -32,7 +34,9 @@ import { readReading } from "./reading.ts";
 import { readRecord, readRounds, recordFile, runDir, startRecord, updateRecord, type ReworkRound, type RunRecord } from "./record.ts";
 import { reportOf, RUN_MAX_MIN } from "./report.ts";
 import { ROUND_PUSH_WAITS_MIN, ROUND_RETRIED_STEPS, ROUND_TRIES, ROUND_WAITS_MS, roundPush, type RoundPushDeps, type RoundPushEnd } from "./round-push.ts";
-import { writeRoundHead, type MainRead } from "./round-run.ts";
+import { GRAPHQL_URL } from "./rework-reads.ts";
+import type { FeedbackItem } from "./rework.ts";
+import { roundTakenDigest, writeRoundHead, type MainRead } from "./round-run.ts";
 import { besideClassify, type Fold } from "./run-events.ts";
 import { run, type RunDeps, type RunLimits, type RunSession, type SessionRequest } from "./run.ts";
 import type { SessionOutcome } from "./session.ts";
@@ -45,7 +49,26 @@ const ROUND = "2026-12-22T10-00-00-000Z";
 const CLAIM = "11111111-2222-3333-4444-555555555555";
 const BOT = { name: "Agent Bot", email: "bot@runner" };
 const BOT_LOGIN = "ob1-agent-runner[bot]";
-const LABELS: RoundLabels = { pair: "ready", reworkAt: 1, pairAt: 0, reworkWrittenAt: 1, pairWrittenAt: 0 };
+/** agent-rework added at 12:00 on 12-21, after agent-ready (12-20 09:00), as the round was taken. */
+const REWORK_AT = Date.parse("2026-12-21T12:00:00.000Z");
+const LABELS: RoundLabels = { pair: "ready", reworkAt: REWORK_AT, pairAt: Date.parse("2026-12-20T09:00:00.000Z"), reworkWrittenAt: REWORK_AT, pairWrittenAt: Date.parse("2026-12-20T09:00:00.000Z") };
+const LOGIN = "MHarris-SgyMd";
+/** The feedback the round took: one comment of the maintainer's, after the PR opened (12-20 10:00) and before the add. */
+const TAKEN: FeedbackItem[] = [{ kind: "comment", author: LOGIN, at: "2026-12-21T10:00:00Z", editedAt: null, body: "Rename the helper.", html: `<p dir="auto">Rename the helper.</p>`, reviewState: null }];
+/** The window's start the round was handed: the PR's opening, no round having landed yet. */
+const SINCE = "2026-12-20T10:00:00.000Z";
+const READ_TOKEN = `ghp_${"R3adT0k3n".repeat(4)}`;
+const conn = (nodes: unknown[], more = false) => ({ pageInfo: { hasNextPage: more }, nodes });
+/** A comment as GitHub's GraphQL API answers one, the maintainer's at 10:00 on 12-21 unless `more` says otherwise. */
+const gqlComment = (body: string, more: Record<string, unknown> = {}) => ({ author: { __typename: "User", login: LOGIN }, createdAt: "2026-12-21T10:00:00Z", lastEditedAt: null, isMinimized: false, body, bodyHTML: `<p dir="auto">${body}</p>`, ...more });
+/** A review with no body and no line comments, the maintainer's unless `more` says otherwise. */
+const gqlReview = (state: string, submittedAt: string | null, more: Record<string, unknown> = {}) => ({ author: { __typename: "User", login: LOGIN }, state, submittedAt, lastEditedAt: null, isMinimized: false, body: "", bodyHTML: "", comments: conn([]), ...more });
+/** A close or reopen at `at`, by someone. */
+const gqlEvent = (kind: "closed" | "reopened", at: string) => ({ __typename: kind === "closed" ? "ClosedEvent" : "ReopenedEvent", createdAt: at, actor: { __typename: "User", login: "someone" } });
+/** PR 12 as GitHub's GraphQL API answers FEEDBACK_QUERY: open, the App's, opened at SINCE, with the feedback the round took and no close or reopen, unless `o` says otherwise. */
+const gqlAnswer = (o: { number?: number; state?: string; createdAt?: string; comments?: unknown[]; reviews?: unknown[]; events?: unknown[]; more?: boolean } = {}) => ({
+  data: { repository: { pullRequest: { number: o.number ?? 12, state: o.state ?? "OPEN", createdAt: o.createdAt ?? SINCE, headRefName: BRANCH, headRefOid: "a".repeat(40), author: { __typename: "Bot", login: "ob1-agent-runner" }, timelineItems: { nodes: o.events ?? [] }, comments: conn(o.comments ?? [gqlComment("Rename the helper.")], o.more === true), reviewThreads: conn([]), reviews: conn(o.reviews ?? []) } } },
+});
 const BRAIN = "http://brain.test";
 const WEEK = 604_800;
 const APP = { appId: "123456", installationId: "7890", repo: "MHarris-SgyMd/OB1", botLogin: BOT_LOGIN };
@@ -189,7 +212,7 @@ export async function selfCheck(): Promise<number> {
         r.rounds = [...(o.rounds ?? []), { n: (o.rounds?.length ?? 0) + 1, run: ROUND, readAt: "2026-12-22T09:00:00.000Z", sessionStarted: true, pushedHead: null }];
       });
       const n = (o.rounds?.length ?? 0) + 1;
-      startRecord(state, { run: ROUND, ticket: TICKET.identifier, base: main0, branch: BRANCH, round: { n, published: PUBLISHED, pr: 12, claimId: CLAIM, startHead, main: main0, merged: null } });
+      startRecord(state, { run: ROUND, ticket: TICKET.identifier, base: main0, branch: BRANCH, round: { n, published: PUBLISHED, pr: 12, claimId: CLAIM, startHead, main: main0, merged: null, taken: roundTakenDigest(SINCE, TAKEN) } });
       const dir = runDir(state, ROUND);
       updateRecord(dir, (r) => {
         r.step = "gate";
@@ -270,6 +293,19 @@ export async function selfCheck(): Promise<number> {
       brainKey?: string;
       /** What `roundPush` is given, where it differs from the world's. */
       input?: { n?: number; head?: string; startHead?: string; branch?: string };
+      /** GitHub's GraphQL answer to the read of the PR's feedback, given how many times it was asked (`gqlAnswer()` where absent). */
+      feedback?: (call: number) => Response | Promise<Response>;
+      /** The config's maintainerGithubLogin (LOGIN where absent). */
+      login?: string | null;
+      /** The feedback the round took and its window's start (TAKEN and SINCE where absent). */
+      round?: { since?: string; items?: FeedbackItem[] };
+      /** The read token (READ_TOKEN where absent). */
+      githubToken?: string | null;
+      /** The App's login `roundPush` is given (BOT_LOGIN where absent), and the config's App slug ("ob1-agent-runner" where absent). */
+      bot?: string | null;
+      slug?: string | null;
+      /** The labels as the round took them (LABELS where absent). */
+      labels?: RoundLabels;
     };
     const scenario = async (o: Opts = {}) => {
       const w = o.w ?? world();
@@ -282,6 +318,7 @@ export async function selfCheck(): Promise<number> {
       let pushes = 0;
       let reads = 0;
       let lists = 0;
+      let feedbacks = 0;
       let clock = 0;
       const brainFetch: Fetch = async (url, init = {}) => {
         if ((init.method ?? "GET") === "POST" && url === `${BRAIN}/v1/claims/${CLAIM}/renew`) {
@@ -293,10 +330,14 @@ export async function selfCheck(): Promise<number> {
           log.push("list");
           return (o.list ?? (() => json({ claims: [], truncated: false })))(++lists);
         }
+        if ((init.method ?? "GET") === "POST" && url === GRAPHQL_URL) {
+          log.push("feedback");
+          return (o.feedback ?? (() => json(gqlAnswer())))(++feedbacks);
+        }
         return json({ message: "unrouted" }, 404);
       };
       const real = o.real === undefined ? null : realClient(w, o.real === true ? localGit : o.real);
-      const precheck = { fetch: brainFetch, brainKey: o.brainKey ?? "obk_runner_key" } as unknown as RoundPrecheckDeps;
+      const precheck = { fetch: brainFetch, brainKey: o.brainKey ?? "obk_runner_key", githubToken: o.githubToken === undefined ? READ_TOKEN : o.githubToken, cfg: { repo: APP.repo, maintainerGithubLogin: o.login === undefined ? LOGIN : o.login, githubAppSlug: o.slug === undefined ? "ob1-agent-runner" : o.slug } } as unknown as RoundPrecheckDeps;
       const deps: RoundPushDeps = {
         precheck,
         step8: async () => {
@@ -339,7 +380,7 @@ export async function selfCheck(): Promise<number> {
       const before = files();
       const i = o.input ?? {};
       try {
-        end = await roundPush({ dir: w.dir, n: i.n ?? readRecord(w.dir).round?.n ?? 1, pushable: { head: i.head ?? w.head, startHead: i.startHead ?? w.startHead, ciBase: w.main0, step7Merge: o.step7Merge ?? null }, published: { dir: w.pubDir, pr: 12, branch: i.branch ?? BRANCH, claimId: CLAIM }, briefed: { identifier: TICKET.identifier, title: TICKET.title, description: TICKET.description }, labels: LABELS, bot: BOT_LOGIN, bareRepo: w.bare, runnerDir: w.runnerDir }, deps);
+        end = await roundPush({ dir: w.dir, n: i.n ?? readRecord(w.dir).round?.n ?? 1, pushable: { head: i.head ?? w.head, startHead: i.startHead ?? w.startHead, ciBase: w.main0, step7Merge: o.step7Merge ?? null }, published: { dir: w.pubDir, pr: 12, branch: i.branch ?? BRANCH, claimId: CLAIM }, briefed: { identifier: TICKET.identifier, title: TICKET.title, description: TICKET.description }, labels: o.labels ?? LABELS, round: { since: o.round?.since ?? SINCE, items: o.round?.items ?? TAKEN }, bot: o.bot === undefined ? BOT_LOGIN : o.bot, bareRepo: w.bare, runnerDir: w.runnerDir }, deps);
       } catch (e) {
         threw = String((e as Error)?.message ?? e);
       }
@@ -348,7 +389,7 @@ export async function selfCheck(): Promise<number> {
       const entry = (pub.rounds ?? []).at(-1);
       foldBeside(pub, "file");
       foldBeside(readRecord(w.dir), "none");
-      return { w, end, threw, pub, entry, own: readRecord(w.dir), log, sleeps, renewBodies, untouched, calls: () => ({ step8s, renews, brains, pushes, reads, lists }) };
+      return { w, end, threw, pub, entry, own: readRecord(w.dir), log, sleeps, renewBodies, untouched, calls: () => ({ step8s, renews, brains, pushes, reads, lists, feedbacks }) };
     };
     const fate = (r: RunRecord): string => reportOf(r, { trees: [], token: "none" }, null, new Date()).fate;
     const counted = (pub: RunRecord): number[] => readRounds(pub).counted.map((x) => x.n);
@@ -407,7 +448,7 @@ export async function selfCheck(): Promise<number> {
     };
 
     await section("the constants: three tries, 30 s then 90 s apart, and a run's longest counting the waits (the maintainer's call, 2026-12-29)", () => {
-      ok(ROUND_TRIES === 3 && JSON.stringify(ROUND_WAITS_MS) === "[30000,90000]" && ROUND_RETRIED_STEPS === 3 && ROUND_PUSH_WAITS_MIN === 6 && RUN_MAX_MIN === 129, `3 tries, 30 s then 90 s; six minutes of waits for step 8, the renewal and the push; RUN_MAX_MIN 129 (${ROUND_TRIES}, ${JSON.stringify(ROUND_WAITS_MS)}, ${ROUND_PUSH_WAITS_MIN}, ${RUN_MAX_MIN})`);
+      ok(ROUND_TRIES === 3 && JSON.stringify(ROUND_WAITS_MS) === "[30000,90000]" && ROUND_RETRIED_STEPS === 4 && ROUND_PUSH_WAITS_MIN === 8 && RUN_MAX_MIN === 131, `3 tries, 30 s then 90 s; eight minutes of waits for step 8, the feedback's read (SMD-5327 PR 2c-3b), the renewal and the push; RUN_MAX_MIN 131 (${ROUND_TRIES}, ${JSON.stringify(ROUND_WAITS_MS)}, ${ROUND_RETRIED_STEPS}, ${ROUND_PUSH_WAITS_MIN}, ${RUN_MAX_MIN})`);
     });
 
     await section("a round that pushes: its entry and its record, the push leased on the head it started from", async () => {
@@ -417,7 +458,7 @@ export async function selfCheck(): Promise<number> {
       ok(s.own.outcome === "published" && s.own.step === "publish" && s.own.endedAt === "2026-12-22T12:00:00.000Z" && fate(s.own) === "round pushed", `its own record: \`published\` at \`publish\`, fate round pushed (${fate(s.own)})`);
       const read = readRounds(s.pub);
       ok(read.pushedHead === s.w.head && read.unsettled === null && read.lastLanded?.n === 1 && JSON.stringify(counted(s.pub)) === "[1]", "the rounds read: its head the one the runner last pushed, the round counted and landed");
-      ok(s.log.join() === "step8,brain,renew,fetchMain,pushRound" && s.sleeps.length === 0, `step 8, the renewal, main, then the push, in that order, with no wait (${s.log.join()})`);
+      ok(s.log.join() === "step8,feedback,brain,renew,fetchMain,pushRound" && s.sleeps.length === 0 && s.own.notes.some((x) => x.includes("nothing changed since agent-rework's add")), `step 8, the feedback read again, the renewal, main, then the push, in that order, with no wait (${s.log.join()})`);
       ok(JSON.stringify(s.renewBodies[0]) === JSON.stringify({ token: "wc_round_token", lease_seconds: WEEK, branch: BRANCH }), `the claim renewed with the published run's token and its stored lease, and its branch (${JSON.stringify(s.renewBodies[0])})`);
     });
 
@@ -440,6 +481,214 @@ export async function selfCheck(): Promise<number> {
       const down = await scenario({ step8: (k) => { throw new Error(`the brain's claims couldn't be read (${k})`); } });
       ok(down.end?.kind === "step8End" && down.end.outcome === "env-failure" && down.end.labelKept === true && down.calls().step8s === 3 && JSON.stringify(down.sleeps) === "[30000,90000]", `failing every time: three tries, then an environment end, the label kept (${down.calls().step8s} tries, ${JSON.stringify(down.sleeps)})`);
       ok(down.entry?.step8End === true && down.entry.outcome === "env-failure" && down.entry.endedAt !== undefined && pushedNothing(down) && down.calls().renews === 0 && JSON.stringify(counted(down.pub)) === "[]" && down.end?.note.includes("3 tries") === true, "its entry marked step8End, nothing renewed or pushed, counted toward no cap (the maintainer's call, 2026-12-29, \"Uncounted\")");
+    });
+
+    await section("the PR's feedback read again before the renewal: each end (SMD-5327 PR 2c-3b; the maintainer's calls, 2026-12-30)", async () => {
+      const after = "2026-12-21T12:30:00Z";
+      const answer = (o: Parameters<typeof gqlAnswer>[0]) => () => json(gqlAnswer(o));
+      for (const state of ["CLOSED", "MERGED"]) {
+        const c = await scenario({ feedback: answer({ state }) });
+        ok(c.end?.kind === "handed-over" && c.end.outcome === "handed-over" && c.end.labelKept === false && c.end.acted === true && c.entry?.acted === true && c.entry.step8End === undefined && pushedNothing(c) && c.calls().renews === 0 && JSON.stringify(counted(c.pub)) === "[1]" && c.end.note.includes(`its PR #12 was ${state.toLowerCase()}`) && fate(c.own) === "round handed over", `the PR ${state.toLowerCase()} since step 8: handed over, an act, the label off, nothing renewed or pushed, counted (${c.end?.kind}, ${c.end?.note.slice(0, 120) ?? c.threw})`);
+      }
+      const reopened = await scenario({ feedback: answer({ events: [gqlEvent("closed", after), gqlEvent("reopened", "2026-12-21T12:31:00Z")] }) });
+      ok(reopened.end?.kind === "short" && reopened.end.outcome === "work-failure" && reopened.end.labelKept === false && reopened.end.acted === false && reopened.entry?.step8End === undefined && reopened.entry?.acted === undefined && pushedNothing(reopened) && reopened.calls().renews === 0 && JSON.stringify(counted(reopened.pub)) === "[1]" && fate(reopened.own) === "round ended short" && reopened.end.note.includes("closed or reopened since agent-rework's add"), `closed and reopened since the add: ends short, the label off, nothing renewed or pushed, counted (\"Ends short, counted\"; ${reopened.end?.kind}, ${reopened.end?.note.slice(0, 120) ?? reopened.threw})`);
+      const approved = await scenario({ feedback: answer({ reviews: [gqlReview("APPROVED", after)] }) });
+      ok(approved.end?.kind === "short" && approved.end.outcome === "work-failure" && approved.end.labelKept === false && pushedNothing(approved) && approved.calls().renews === 0 && JSON.stringify(counted(approved.pub)) === "[1]" && approved.end.note.includes("approved by the maintainer since agent-rework's add"), `approved by the maintainer since the add: ends short, counted (${approved.end?.kind}, ${approved.end?.note.slice(0, 120) ?? approved.threw})`);
+      const stranger = await scenario({ feedback: answer({ reviews: [gqlReview("APPROVED", after, { author: { __typename: "User", login: "a-stranger" } })] }), real: true });
+      ok(stranger.end?.kind === "pushed", `a stranger's approval since the add: ignored, the push lands (${stranger.end?.kind})`);
+      const both = await scenario({ feedback: answer({ reviews: [gqlReview("APPROVED", after)], comments: [gqlComment("Rename the helper, and the file.", { lastEditedAt: after })] }) });
+      ok(both.end?.kind === "short" && both.entry?.step8End === undefined, `approved and the feedback edited, both since the add: the act decides, short, not step8End (${both.end?.kind})`);
+      const closedToo = await scenario({ feedback: answer({ state: "CLOSED", events: [gqlEvent("closed", after)] }) });
+      ok(closedToo.end?.kind === "handed-over" && closedToo.end.acted === true, `closed since the add and closed now: handed over as merged or closed is, before the close is read as an act since the add (${closedToo.end?.kind})`);
+      const edited = await scenario({ feedback: answer({ comments: [gqlComment("Rename the helper, and the file.", { lastEditedAt: after })] }) });
+      ok(edited.end?.kind === "step8End" && edited.end.outcome === "env-failure" && edited.end.labelKept === true && edited.entry?.step8End === true && pushedNothing(edited) && edited.calls().renews === 0 && JSON.stringify(counted(edited.pub)) === "[]" && fate(edited.own) === "round environment end" && edited.end.note.includes("1 of the 1 piece(s) the round took edited or withdrawn"), `the feedback the round took edited since: an end marked step8End, the label kept, nothing renewed or pushed, counted toward no cap (${edited.end?.kind}, ${edited.end?.note.slice(0, 140) ?? edited.threw})`);
+      const withdrawn = await scenario({ feedback: answer({ comments: [gqlComment("Rename the helper.", { isMinimized: true })] }) });
+      ok(withdrawn.end?.kind === "step8End" && withdrawn.entry?.step8End === true && pushedNothing(withdrawn), `the feedback the round took hidden since: step8End (${withdrawn.end?.kind})`);
+      const restored = await scenario({ feedback: answer({ comments: [gqlComment("Rename the helper."), gqlComment("And the tests.", { createdAt: "2026-12-21T11:00:00Z" })] }) });
+      ok(restored.end?.kind === "step8End" && restored.end.note.includes("in its window the round didn't take"), `an item in the window the round didn't take: step8End (${restored.end?.note.slice(0, 140)})`);
+      const newer = await scenario({ feedback: answer({ comments: [gqlComment("Rename the helper."), gqlComment("One more thing.", { createdAt: after })] }), real: true });
+      ok(newer.end?.kind === "pushed" && branchAt(newer.w.gh) === newer.w.head, `new feedback made after the add: ignored, the push lands (\"Ignore it\"; ${newer.end?.kind})`);
+      const flaky = await scenario({ feedback: (k) => (k < 3 ? json({ message: "down" }, 502) : json(gqlAnswer())), real: true });
+      ok(flaky.end?.kind === "pushed" && flaky.calls().feedbacks === 3 && JSON.stringify(flaky.sleeps) === "[30000,90000]", `unread twice, then read: three tries, 30 s then 90 s, the push lands (${flaky.calls().feedbacks}, ${JSON.stringify(flaky.sleeps)})`);
+      const down = await scenario({ feedback: () => json({ message: "down" }, 502) });
+      ok(down.end?.kind === "step8End" && down.end.labelKept === true && down.entry?.step8End === true && down.calls().feedbacks === 3 && JSON.stringify(down.sleeps) === "[30000,90000]" && down.calls().renews === 0 && pushedNothing(down) && JSON.stringify(counted(down.pub)) === "[]" && down.end.note.includes("3 tries"), `unread three times: an end marked step8End, no renewal, counted toward no cap (${down.end?.kind}, ${down.calls().feedbacks})`);
+      for (const [what, o, says] of [
+        ["more feedback than the read takes", { feedback: answer({ more: true }) }, "more feedback than the read takes"],
+        ["no maintainerGithubLogin", { login: null }, "names no maintainerGithubLogin"],
+        ["a close at a time that can't be read", { feedback: answer({ events: [gqlEvent("closed", "not a time")] }) }, "a close or reopen of its PR #12 holds a time"],
+        ["an item of the maintainer's at a time that can't be read", { feedback: answer({ comments: [gqlComment("Rename the helper.", { lastEditedAt: "then" })] }) }, "the maintainer's feedback holds a time"],
+        ["an answer of another PR", { feedback: answer({ number: 13 }) }, "answered PR 13 for PR 12"],
+        ["a window's start that isn't a time", { round: { since: "not a time" } }, "isn't a time"],
+      ] as const) {
+        const x = await scenario(o as Opts);
+        ok(x.end?.kind === "step8End" && x.entry?.step8End === true && x.end.labelKept === true && x.calls().feedbacks === 1 && x.sleeps.length === 0 && x.calls().renews === 0 && pushedNothing(x) && x.end.note.includes(says), `${what}: an end marked step8End, saying so, not read again, nothing renewed or pushed (${x.end?.kind}, ${x.calls().feedbacks}, ${x.end?.note.slice(0, 120) ?? x.threw})`);
+      }
+    });
+
+    await section("an act in agent-rework's add's own second can't be placed: GitHub's whole seconds against Linear's milliseconds (SMD-5327 PR 2c-3b review pass 1)", async () => {
+      const answer = (o: Parameters<typeof gqlAnswer>[0]) => () => json(gqlAnswer(o));
+      // The add is at 12:00:00.000; GitHub writes an act anywhere in 12:00:00.000 to .999 as 12:00:00Z.
+      for (const [what, o] of [
+        ["an approval by the maintainer", { reviews: [gqlReview("APPROVED", "2026-12-21T12:00:00Z")] }],
+        ["a reopen", { events: [gqlEvent("reopened", "2026-12-21T12:00:00Z")] }],
+      ] as [string, Parameters<typeof gqlAnswer>[0]][]) {
+        const x = await scenario({ feedback: answer(o) });
+        ok(x.end?.kind === "step8End" && x.end.outcome === "env-failure" && x.end.labelKept === true && x.entry?.step8End === true && x.calls().feedbacks === 1 && x.sleeps.length === 0 && x.calls().renews === 0 && pushedNothing(x) && JSON.stringify(counted(x.pub)) === "[]" && x.end.note.includes("in the same second as agent-rework's add (2026-12-21T12:00:00.000Z)"), `${what} in the add's own second: an end marked step8End, the label kept, counted toward no cap, not read again (${x.end?.kind}, ${x.end?.note.slice(0, 160) ?? x.threw})`);
+      }
+      for (const [what, o] of [
+        ["an approval by the maintainer", { reviews: [gqlReview("APPROVED", "2026-12-21T12:00:01Z")] }],
+        ["a reopen", { events: [gqlEvent("reopened", "2026-12-21T12:00:01Z")] }],
+      ] as [string, Parameters<typeof gqlAnswer>[0]][]) {
+        const x = await scenario({ feedback: answer(o) });
+        ok(x.end?.kind === "short" && x.end.outcome === "work-failure" && x.end.labelKept === false && pushedNothing(x) && JSON.stringify(counted(x.pub)) === "[1]", `${what} one second after the add's second: an act, the round ends short, counted (${x.end?.kind}, ${x.end?.note.slice(0, 120) ?? x.threw})`);
+      }
+      for (const [what, o] of [
+        ["an approval by the maintainer", { reviews: [gqlReview("APPROVED", "2026-12-21T11:59:59Z")] }],
+        ["a close and reopen", { events: [gqlEvent("closed", "2026-12-21T11:59:58Z"), gqlEvent("reopened", "2026-12-21T11:59:59Z")] }],
+      ] as [string, Parameters<typeof gqlAnswer>[0]][]) {
+        const x = await scenario({ feedback: answer(o), real: true });
+        ok(x.end?.kind === "pushed" && branchAt(x.w.gh) === x.w.head, `${what} one second before the add's second: before the add, ignored, the push lands (${x.end?.kind}, ${x.end?.note.slice(0, 120) ?? x.threw})`);
+      }
+    });
+
+    await section("the seam's order: a certain act before any doubt, then a read incomplete, then the login's check (SMD-5327 PR 2c-3b review passes 1 and 2)", async () => {
+      const answer = (o: Parameters<typeof gqlAnswer>[0]) => () => json(gqlAnswer(o));
+      const after = "2026-12-21T12:30:00Z";
+      // Review pass 2 (the maintainer's call of 2026-12-30, "Clear act wins"): an act placed after the add for certain
+      // ends the round short, counted, though the read is incomplete, as pass 1 had it end marked step8End.
+      for (const [what, o] of [
+        ["an approval by the maintainer since the add", { reviews: [gqlReview("APPROVED", after)], more: true }],
+        ["a close and reopen since the add", { events: [gqlEvent("closed", after), gqlEvent("reopened", "2026-12-21T12:31:00Z")], more: true }],
+      ] as [string, Parameters<typeof gqlAnswer>[0]][]) {
+        const x = await scenario({ feedback: answer(o) });
+        ok(x.end?.kind === "short" && x.end.outcome === "work-failure" && x.end.labelKept === false && x.entry?.step8End === undefined && pushedNothing(x) && JSON.stringify(counted(x.pub)) === "[1]" && x.end.note.includes("since agent-rework's add"), `${what}, the read incomplete: the act is certain, so the round ends short, counted ("Clear act wins"; ${x.end?.kind}, ${x.end?.note.slice(0, 120) ?? x.threw})`);
+      }
+      const closedNoLogin = await scenario({ login: null, feedback: answer({ events: [gqlEvent("closed", after), gqlEvent("reopened", "2026-12-21T12:31:00Z")] }) });
+      ok(closedNoLogin.end?.kind === "short" && closedNoLogin.end.labelKept === false && JSON.stringify(counted(closedNoLogin.pub)) === "[1]" && closedNoLogin.end.note.includes("closed or reopened since agent-rework's add"), `a close and reopen since the add, no maintainerGithubLogin: the act needs no login, short, counted (${closedNoLogin.end?.kind}, ${closedNoLogin.end?.note.slice(0, 120) ?? closedNoLogin.threw})`);
+      const approvedNoLogin = await scenario({ login: null, feedback: answer({ reviews: [gqlReview("APPROVED", after)] }) });
+      ok(approvedNoLogin.end?.kind === "step8End" && approvedNoLogin.entry?.step8End === true && approvedNoLogin.end.note.includes("names no maintainerGithubLogin"), `an approval since the add, no maintainerGithubLogin: no approval can be told the maintainer's, no act is certain, so the login's check ends it marked step8End (${approvedNoLogin.end?.kind}, ${approvedNoLogin.end?.note.slice(0, 120) ?? approvedNoLogin.threw})`);
+    });
+
+    await section("a certain act wins over every doubt; with none, each doubt ends the round marked step8End (SMD-5327 PR 2c-3b review pass 2, the maintainer's call of 2026-12-30, \"Clear act wins\")", async () => {
+      const after = "2026-12-21T12:30:00Z";
+      const inSecond = "2026-12-21T12:00:00Z";
+      const reopen = [gqlEvent("closed", after), gqlEvent("reopened", "2026-12-21T12:31:00Z")];
+      const approval = gqlReview("APPROVED", after);
+      // Each doubt as scenario options, given the act's part of the answer (`a`: events and reviews) to add it to.
+      type Part = { events?: unknown[]; reviews?: unknown[] };
+      const doubts: [string, (a: Part) => Opts, string][] = [
+        ["the read incomplete", (a) => ({ feedback: () => json(gqlAnswer({ ...a, more: true })) }), "more feedback than the read takes"],
+        ["a close in the add's own second", (a) => ({ feedback: () => json(gqlAnswer({ ...a, events: [gqlEvent("closed", inSecond), ...(a.events ?? [])] })) }), "was closed at 2026-12-21T12:00:00Z, in the same second as agent-rework's add"],
+        ["a close at a time that can't be read", (a) => ({ feedback: () => json(gqlAnswer({ ...a, events: [gqlEvent("closed", "not a time"), ...(a.events ?? [])] })) }), "a close or reopen of its PR #12 holds a time the read can't place"],
+        ["an approval in the add's own second", (a) => ({ feedback: () => json(gqlAnswer({ ...a, reviews: [gqlReview("APPROVED", inSecond), ...(a.reviews ?? [])] })) }), "an approval of its PR #12 by the maintainer was made at 2026-12-21T12:00:00Z, in the same second"],
+        ["an approval at a time that can't be read", (a) => ({ feedback: () => json(gqlAnswer({ ...a, reviews: [gqlReview("APPROVED", "then"), ...(a.reviews ?? [])] })) }), "an approval of its PR #12 by the maintainer holds a time the read can't place"],
+        ["a window's start and feedback not the round's (the digest differs)", (a) => ({ feedback: () => json(gqlAnswer(a)), round: { since: "2026-12-20T11:00:00.000Z" } }), "isn't what the round started with"],
+        ["a window's start that isn't a time", (a) => ({ feedback: () => json(gqlAnswer(a)), round: { since: "not a time" } }), "isn't a time"],
+        ["an item made in the add's own second", (a) => ({ feedback: () => json(gqlAnswer({ ...a, comments: [gqlComment("Rename the helper."), gqlComment("At the add.", { createdAt: inSecond })] })) }), "made or edited in the same second as agent-rework's add"],
+        ["an item's time that can't be read", (a) => ({ feedback: () => json(gqlAnswer({ ...a, comments: [gqlComment("Rename the helper.", { lastEditedAt: "then" })] })) }), "the maintainer's feedback holds a time"],
+      ];
+      for (const [act, part] of [["a close and reopen since the add", { events: reopen }], ["an approval by the maintainer since the add", { reviews: [approval] }]] as [string, Part][]) {
+        for (const [doubt, opts] of doubts) {
+          const x = await scenario(opts(part));
+          ok(x.end?.kind === "short" && x.end.outcome === "work-failure" && x.end.labelKept === false && x.entry?.step8End === undefined && pushedNothing(x) && x.calls().renews === 0 && JSON.stringify(counted(x.pub)) === "[1]" && x.end.note.includes("since agent-rework's add"), `${act}, and ${doubt}: the act wins, short, counted (${x.end?.kind}, ${x.end?.note.slice(0, 120) ?? x.threw})`);
+        }
+      }
+      // No maintainer login: only a close or reopen can be certain, and it wins too.
+      const noLogin = await scenario({ login: null, feedback: () => json(gqlAnswer({ events: reopen })) });
+      ok(noLogin.end?.kind === "short" && JSON.stringify(counted(noLogin.pub)) === "[1]", `a close and reopen since the add, and no maintainerGithubLogin: the act wins, short, counted (${noLogin.end?.kind})`);
+      // No certain act: each doubt alone ends the round marked step8End, uncounted, saying which.
+      for (const [doubt, opts, says] of [...doubts, ["no maintainerGithubLogin, an approval since the add", () => ({ login: null, feedback: () => json(gqlAnswer({ reviews: [approval] })) }), "names no maintainerGithubLogin"]] as [string, (a: Part) => Opts, string][]) {
+        const x = await scenario(opts({}));
+        ok(x.end?.kind === "step8End" && x.end.outcome === "env-failure" && x.end.labelKept === true && x.entry?.step8End === true && pushedNothing(x) && x.calls().renews === 0 && JSON.stringify(counted(x.pub)) === "[]" && x.end.note.includes(says), `${doubt}, no certain act: an end marked step8End, uncounted, saying so (${x.end?.kind}, ${x.end?.note.slice(0, 140) ?? x.threw})`);
+      }
+    });
+
+    await section("an item made, or edited, in a bound's own second ends the round marked step8End (SMD-5327 PR 2c-3b review pass 2, the maintainer's call of 2026-12-30, \"Fix it here\")", async () => {
+      const answer = (o: Parameters<typeof gqlAnswer>[0]) => () => json(gqlAnswer(o));
+      const AT_ADD = "made or edited in the same second as agent-rework's add (2026-12-21T12:00:00.000Z)";
+      for (const [what, comments, says] of [
+        ["an item of the maintainer's made in the add's own second", [gqlComment("Rename the helper."), gqlComment("At the add.", { createdAt: "2026-12-21T12:00:00Z" })], AT_ADD],
+        ["the item the round took, edited in the add's own second", [gqlComment("Rename the helper.", { lastEditedAt: "2026-12-21T12:00:00Z" })], AT_ADD],
+      ] as [string, unknown[], string][]) {
+        const x = await scenario({ feedback: answer({ comments }) });
+        ok(x.end?.kind === "step8End" && x.end.outcome === "env-failure" && x.end.labelKept === true && x.entry?.step8End === true && x.calls().feedbacks === 1 && x.sleeps.length === 0 && x.calls().renews === 0 && pushedNothing(x) && JSON.stringify(counted(x.pub)) === "[]" && x.end.note.includes(says), `${what}: an end marked step8End, the label kept, uncounted, not read again, its side of the bound unknown (${x.end?.kind}, ${x.end?.note.slice(0, 160) ?? x.threw})`);
+      }
+      const nextSecond = await scenario({ feedback: answer({ comments: [gqlComment("Rename the helper."), gqlComment("A second after.", { createdAt: "2026-12-21T12:00:01Z" })] }), real: true });
+      ok(nextSecond.end?.kind === "pushed" && branchAt(nextSecond.w.gh) === nextSecond.w.head, `an item a second after the add's second: outside the window, ignored, the push lands (${nextSecond.end?.kind}, ${nextSecond.end?.note.slice(0, 120) ?? nextSecond.threw})`);
+      const beforeStart = await scenario({ feedback: answer({ comments: [gqlComment("Rename the helper."), gqlComment("Before the start.", { createdAt: "2026-12-20T09:59:59Z" })] }), real: true });
+      ok(beforeStart.end?.kind === "pushed", `an item a second before the window's start's second, the PR's opening (no PR holds one): outside the window, ignored, the push lands (${beforeStart.end?.kind})`);
+      // After review pass 2: a window starting at the PR's opening holds nothing in its second, since nothing on a PR comes
+      // before it opens; a later read's start keeps its second's doubt. The round took the item in that second each time.
+      const atStart: FeedbackItem = { ...TAKEN[0], at: "2026-12-20T10:00:00Z", body: "At the start.", html: `<p dir="auto">At the start.</p>` };
+      const tookIt = async (opened: string, real?: true) => {
+        const w = world();
+        updateRecord(w.dir, (r) => {
+          if (r.round) r.round.taken = roundTakenDigest(SINCE, [...TAKEN, atStart]);
+        });
+        return await scenario({ w, round: { items: [...TAKEN, atStart] }, feedback: answer({ createdAt: opened, comments: [gqlComment("Rename the helper."), gqlComment("At the start.", { createdAt: "2026-12-20T10:00:00Z" })] }), real });
+      };
+      const opening = await tookIt(SINCE, true);
+      ok(opening.end?.kind === "pushed" && branchAt(opening.w.gh) === opening.w.head && opening.entry?.step8End === undefined, `an item in the PR's opening second, the window starting at the opening, the round having taken it: in the window, nothing changed, the push lands (${opening.end?.kind}, ${opening.end?.note.slice(0, 120) ?? opening.threw})`);
+      const laterRead = await tookIt("2026-12-19T10:00:00.000Z");
+      ok(laterRead.end?.kind === "step8End" && laterRead.end.labelKept === true && laterRead.entry?.step8End === true && pushedNothing(laterRead) && laterRead.calls().renews === 0 && JSON.stringify(counted(laterRead.pub)) === "[]" && laterRead.end.note.includes("made in the same second as the window's start (2026-12-20T10:00:00.000Z)"), `the same item, the window starting at a later read in its second (the PR opened a day before): an end marked step8End, uncounted, its side of the start unknown (${laterRead.end?.kind}, ${laterRead.end?.note.slice(0, 160) ?? laterRead.threw})`);
+    });
+
+    await section("the push reads the acts and the window against agent-rework's add itself, never its entry's latest write (SMD-5327 PR 2c-3b review pass 2)", async () => {
+      // The add at 12:00, its entry written again at 12:10 (Linear folding a later change in): the push reads 12:00.
+      const folded: RoundLabels = { ...LABELS, reworkWrittenAt: Date.parse("2026-12-21T12:10:00.000Z") };
+      const between = "2026-12-21T12:05:00Z";
+      const approved = await scenario({ labels: folded, feedback: () => json(gqlAnswer({ reviews: [gqlReview("APPROVED", between)] })) });
+      ok(approved.end?.kind === "short" && JSON.stringify(counted(approved.pub)) === "[1]" && approved.end.note.includes(`approved by the maintainer since agent-rework's add (at ${between})`), `an approval after the add and before its entry's latest write: an act since the add, short (${approved.end?.kind}, ${approved.end?.note.slice(0, 120) ?? approved.threw})`);
+      const newer = await scenario({ labels: folded, feedback: () => json(gqlAnswer({ comments: [gqlComment("Rename the helper."), gqlComment("Between.", { createdAt: between })] })), real: true });
+      ok(newer.end?.kind === "pushed" && branchAt(newer.w.gh) === newer.w.head, `an item made after the add and before its entry's latest write: outside the window, which ends at the add, the push lands (${newer.end?.kind}, ${newer.end?.note.slice(0, 120) ?? newer.threw})`);
+    });
+
+    await section("the round handed to the push held to the digest its record keeps (round-run.ts `roundTakenDigest`; SMD-5327 PR 2c-3b review pass 1)", async () => {
+      const HANDED = "isn't what the round started with";
+      // Each mismatch is one the window's compare alone passes: the item still in a later window's start, an HTML GitHub may render anew.
+      for (const [what, round] of [
+        ["another window's start", { since: "2026-12-20T11:00:00.000Z" }],
+        ["the feedback's HTML other than the round took", { items: [{ ...TAKEN[0], html: "<p>Rename the helper, rendered anew.</p>" }] }],
+        ["one item fewer", { items: [] }],
+      ] as [string, { since?: string; items?: FeedbackItem[] }][]) {
+        const x = await scenario({ round });
+        ok(x.end?.kind === "step8End" && x.end.labelKept === true && x.entry?.step8End === true && x.calls().renews === 0 && pushedNothing(x) && JSON.stringify(counted(x.pub)) === "[]" && x.end.note.includes(HANDED), `${what} handed to the push: an end marked step8End, uncounted, nothing renewed or pushed (${x.end?.kind}, ${x.end?.note.slice(0, 140) ?? x.threw})`);
+      }
+      // The same feedback in a new object, its keys in another order: the digest reads canonical JSON.
+      const reordered = TAKEN.map((i) => Object.fromEntries(Object.entries(i).reverse()) as FeedbackItem);
+      const matching = await scenario({ round: { since: SINCE, items: reordered }, real: true });
+      ok(Object.keys(reordered[0])[0] !== Object.keys(TAKEN[0])[0] && matching.end?.kind === "pushed" && branchAt(matching.w.gh) === matching.w.head, `the same window's start and feedback, its keys in another order: the digests agree, the push lands (${matching.end?.kind}, ${matching.end?.note.slice(0, 120) ?? matching.threw})`);
+      // Review pass 2: a key whose value is undefined is no key in JSON, so the digest drops it.
+      const unsetItems: FeedbackItem[] = [{ ...TAKEN[0], path: undefined }];
+      const unset = await scenario({ round: { since: SINCE, items: unsetItems }, real: true });
+      ok("path" in unsetItems[0] && unset.end?.kind === "pushed" && branchAt(unset.w.gh) === unset.w.head, `the same feedback with a key set to undefined: the digests agree, the push lands (${unset.end?.kind}, ${unset.end?.note.slice(0, 120) ?? unset.threw})`);
+      const w = world();
+      updateRecord(w.dir, (r) => {
+        if (r.round) delete r.round.taken;
+      });
+      const none = await scenario({ w });
+      ok(none.end?.kind === "step8End" && none.end.note.includes(HANDED), `a round's record keeping no digest: step8End (${none.end?.kind})`);
+    });
+
+    await section("no read token: the feedback's read ends the round at once, with no try and no wait (SMD-5327 PR 2c-3b review pass 1)", async () => {
+      const x = await scenario({ githubToken: null });
+      ok(x.end?.kind === "step8End" && x.end.outcome === "env-failure" && x.end.labelKept === true && x.entry?.step8End === true && x.calls().feedbacks === 0 && x.sleeps.length === 0 && x.calls().renews === 0 && pushedNothing(x) && JSON.stringify(counted(x.pub)) === "[]" && x.end.note.includes("no read token"), `an end marked step8End, uncounted, no read sent and no wait (${x.end?.kind}, ${x.calls().feedbacks}, ${JSON.stringify(x.sleeps)}, ${x.end?.note.slice(0, 120) ?? x.threw})`);
+    });
+
+    await section("the App's logins at the push: `input.bot`'s, the config slug's, or none (SMD-5327 PR 2c-3b review pass 1)", async () => {
+      const after = "2026-12-21T12:30:00Z";
+      // GitHub's GraphQL API names a Bot by its slug alone; the feedback read adds `[bot]` (rework-reads.ts `loginOf`).
+      const byApp = (slug: string) => () => json(gqlAnswer({ reviews: [gqlReview("APPROVED", after, { author: { __typename: "Bot", login: slug } })] }));
+      // The maintainer's login configured as one of the App's by mistake: the App's approval is never the maintainer's,
+      // so no act; the window, the App's own left out, then lacks what the round took.
+      const viaInput = await scenario({ bot: "runner-a[bot]", slug: "runner-b", login: "runner-a[bot]", feedback: byApp("runner-a") });
+      ok(viaInput.end?.kind === "step8End" && !viaInput.end.note.includes("approved"), `the App's approval under the login \`roundPush\` is given (\`input.bot\`), configured as the maintainer's: no act (${viaInput.end?.kind}, ${viaInput.end?.note.slice(0, 120) ?? viaInput.threw})`);
+      const viaSlug = await scenario({ bot: "runner-a[bot]", slug: "runner-b", login: "runner-b[bot]", feedback: byApp("runner-b") });
+      ok(viaSlug.end?.kind === "step8End" && !viaSlug.end.note.includes("approved"), `the App's approval under its config slug's login (\`<slug>[bot]\`), configured as the maintainer's: no act (${viaSlug.end?.kind}, ${viaSlug.end?.note.slice(0, 120) ?? viaSlug.threw})`);
+      const noneApproved = await scenario({ bot: null, slug: null, feedback: () => json(gqlAnswer({ reviews: [gqlReview("APPROVED", after)] })) });
+      ok(noneApproved.end?.kind === "short" && noneApproved.end.note.includes("approved by the maintainer"), `no App login known (no \`input.bot\`, no slug): the maintainer's approval since the add still ends the round short (${noneApproved.end?.kind}, ${noneApproved.end?.note.slice(0, 120) ?? noneApproved.threw})`);
+      const noneSame = await scenario({ bot: null, slug: null, real: true });
+      ok(noneSame.end?.kind === "pushed", `no App login known, the feedback unchanged: the push lands (${noneSame.end?.kind}, ${noneSame.end?.note.slice(0, 120) ?? noneSame.threw})`);
     });
 
     await section("the claim's renewal before the push", async () => {
@@ -959,13 +1208,14 @@ export async function selfCheck(): Promise<number> {
         round: { github, gitSpawn: localGit, home },
         now: () => new Date(),
       };
-      const items = [{ kind: "comment" as const, author: "maintainer", at: "2026-12-21T10:00:00Z", editedAt: null, body: "Rename the helper.", html: `<p dir="auto">Rename the helper.</p>`, reviewState: null }];
-      const ran = await run({ state, ticket: TICKET, base: main0, claimId: null, bareRepo: bare, bot: BOT, sizeCapBytes: 1_000_000, limits: LIMITS, deps, round: { published: PUBLISHED, pr: 12, branch: BRANCH, claimId: CLAIM, startHead, readAt: "2026-12-22T10:00:00.000Z", items } });
+      // The very object run() is given goes to roundPush too (PR 2d's assembly; SMD-5327 PR 2c-3b).
+      const roundInput = { published: PUBLISHED, pr: 12, branch: BRANCH, claimId: CLAIM, startHead, readAt: "2026-12-22T10:00:00.000Z", since: SINCE, items: TAKEN };
+      const ran = await run({ state, ticket: TICKET, base: main0, claimId: null, bareRepo: bare, bot: BOT, sizeCapBytes: 1_000_000, limits: LIMITS, deps, round: roundInput });
       const p = ran.round?.pushable;
       ok(ran.outcome === null && p !== null && p !== undefined, `run() leaves the round pushable (${ran.outcome}, ${ran.record.notes.at(-1)?.slice(0, 120)})`);
       if (p === null || p === undefined || ran.round === undefined) return;
-      const end = await roundPush({ dir: ran.dir, n: ran.round.n, pushable: p, published: { dir: pubDir, pr: 12, branch: BRANCH, claimId: CLAIM }, briefed: { identifier: TICKET.identifier, title: TICKET.title, description: TICKET.description }, labels: LABELS, bot: BOT_LOGIN, bareRepo: bare, runnerDir }, {
-        precheck: { fetch: async (url: string) => (url === `${BRAIN}/v1/claims/${CLAIM}/renew` ? RENEWED(1) : json({}, 404)), brainKey: "obk_runner_key" } as unknown as RoundPrecheckDeps,
+      const end = await roundPush({ dir: ran.dir, n: ran.round.n, pushable: p, published: { dir: pubDir, pr: 12, branch: BRANCH, claimId: CLAIM }, briefed: { identifier: TICKET.identifier, title: TICKET.title, description: TICKET.description }, labels: LABELS, round: roundInput, bot: BOT_LOGIN, bareRepo: bare, runnerDir }, {
+        precheck: { fetch: async (url: string) => (url === `${BRAIN}/v1/claims/${CLAIM}/renew` ? RENEWED(1) : url === GRAPHQL_URL ? json(gqlAnswer()) : json({}, 404)), brainKey: "obk_runner_key", githubToken: READ_TOKEN, cfg: { repo: APP.repo, maintainerGithubLogin: LOGIN, githubAppSlug: "ob1-agent-runner" } } as unknown as RoundPrecheckDeps,
         step8: async () => ({ ok: true }),
         github,
         git,
