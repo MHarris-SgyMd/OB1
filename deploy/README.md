@@ -2290,6 +2290,7 @@ traces, which would refuse the rest and have their losses said every minute.
 | `OTEL_EXPORTER_OTLP_PROTOCOL` (or a signal's own) | not read: every signal goes as OTLP/HTTP JSON, which a collector's port 4318 takes; a value other than `http/json` is said at start |
 | `OTEL_SDK_DISABLED=true` | all of them off, with an endpoint set; said at start |
 | `OTEL_EXPORTER_OTLP_HEADERS` | headers for the collector (`authorization=Bearer …`) |
+| `OTEL_EXPORTER_OTLP_TIMEOUT`, `OTEL_EXPORTER_OTLP_TRACES_TIMEOUT`, `…_METRICS_TIMEOUT`, `…_LOGS_TIMEOUT` | each export's timeout in milliseconds, the signal's own over the shared one; 10 s by default, and held to 1,073,740,823 (about 12.4 days), so that twice it plus 2 s still fits a timer. A value that is no finite number above 0 is ignored: a signal's own falls to the shared one, the shared one to 10 s. Either is said at start (SMD-3277) |
 | `OTEL_EXPORTER_OTLP_CERTIFICATE` | the path to a PEM CA certificate, for an https collector with its own; never `NODE_TLS_REJECT_UNAUTHORIZED=0`, which turns off every certificate check the server makes |
 | `OB1_OTEL_TRUST_TRACEPARENT=1` | continue a caller's `traceparent`, for a deployment whose proxy sets it. Unset — the default — a request starts its own trace and links the caller's: a caller chooses its `traceparent`, and continued it would choose the request's trace (joining any trace it knows, colliding with another request's line) and, under a ratio, its sampling. The REST core continues one its forwarder carried whatever this says — a forward-scope key in `x-brain-forwarder`, the MCP server's tool call (SMD-2287) |
 | `OTEL_BSP_MAX_QUEUE_SIZE`, `OTEL_BLRP_MAX_QUEUE_SIZE` | the span batch's queue and the log batch's, 2,048 by default and 65,536 at most (said at start when held): each item waiting holds memory (a span 1–2 KB measured) |
@@ -2301,11 +2302,12 @@ traces, which would refuse the rest and have their losses said every minute.
 | `OTEL_RESOURCE_ATTRIBUTES` | more of the resource (`deployment.environment.name=home` on a plain brain; a `service.namespace` would make Prometheus's `job` `<namespace>/<name>`); a key it names wins, `service.version` included — but not over a pipeline tier's `deployment.environment.name`, which a canary's env file would otherwise take from stable's |
 | `OTEL_TRACES_SAMPLER` | the SDK's sampler; by default `parentbased_always_on`. A request's own trace is a root, so a caller decides nothing — unless its `traceparent` is trusted, when the `parentbased_` samplers follow its sampled flag and `traceidratio` reads its trace id; the REST core trusts its forwarder's, so it samples the MCP server's tool calls as the MCP server does. Under `always_off` a line names a trace no span was exported for |
 
-A batch or metric setting above that is ignored or held is said at start,
+A timeout, batch or metric setting above that is ignored or held is said at start,
 and in `preflight --deep`'s telemetry row, by its name and the value used,
 never the value set: it may be a secret pasted into the wrong variable, even
 one of digits alone, which parses as a number. Where the value used is a
-queue or interval the operator set, that variable is named instead (SMD-3235).
+queue, interval or shared timeout the operator set, that variable is named
+instead (SMD-3235, SMD-3277).
 
 In `deploy/`'s compose stacks the MCP server at `/mcp` and the REST core take
 `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS`,
@@ -2314,8 +2316,9 @@ In `deploy/`'s compose stacks the MCP server at `/mcp` and the REST core take
 `OTEL_METRIC_EXPORT_INTERVAL` from `deploy/.env` (`x-otel-env`), each empty
 — read as unset — where the file names none; the workers take none. Not
 `OTEL_SERVICE_NAME`, which would give both one name, nor the per-signal
-endpoints, the batch and protocol settings or `OB1_OTEL_TRUST_TRACEPARENT`
-(no proxy in the stack sets a `traceparent`): name those in a second `-f` file.
+endpoints, the exports' timeouts, the batch and protocol settings or
+`OB1_OTEL_TRUST_TRACEPARENT` (no proxy in the stack sets a `traceparent`): name
+those in a second `-f` file.
 The `observability` profile below is a collector for them on the stack's own
 machine. A pipeline tier's brain (`OB1_TIER`, SMD-1806) adds
 `deployment.environment.name` with its tier to its resource, so a canary that

@@ -5845,6 +5845,46 @@ console.log("\n[22] A request's span and each tool call's (SMD-1849 PR 2b): the 
   const drainIn = Number(/stopped in ([\d.]+) s/.exec(drainLine)?.[1] ?? NaN);
   assert(mcp3.up && mcp3.sdk && callReached && ["1 span", "1 log record"].every((n) => drainLost.some((l) => l.startsWith(`telemetry: ${n} not sent`))) && drainIn >= 3.5 && /; telemetry not all sent; exit 1$/.test(drainLine),
     `bun index.ts, exports lost while its stop drains: said as no answer in time, and the stop, past their deadline, says not all sent (${drainLost.join(" / ") || "none lost"}; ${drainLine || "no stop line: killed 8 s after the signal?"}${callReached ? "" : "; the call never reached the REST core within 10 s"})`);
+
+  // SMD-3277: a real `bun index.ts` with a secret of digits alone in OTEL_EXPORTER_OTLP_TIMEOUT and each signal's own,
+  // and a collector that answers in a second. The SDK handed that value to its transport's timer, and Bun's
+  // TimeoutOverflowWarning printed it whole at every export; the exporters are given the bound now, so no line holds four
+  // characters of it, each signal's own is named held, and the stop's telemetry is sent, not timed out at once.
+  const OVERFLOW = "4111111111111111";
+  const slowSeen: string[] = [];
+  const slowCollector = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: async (req) => {
+    await req.text();
+    await Bun.sleep(1_000);
+    slowSeen.push(new URL(req.url).pathname);
+    return Response.json({});
+  } });
+  const slowPort = slowCollector.port;
+  const silent4 = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {}, open() {} } });
+  const mcp4 = await serveChild(`${import.meta.dir}/../mcp-server`, "index.ts", {
+    OB1_STOP_GRACE: "7", MCP_ACCESS_KEY: KEY, DATABASE_URL: `postgres://u:p@127.0.0.1:${silent4.port}/db`, OTEL_EXPORTER_OTLP_ENDPOINT: `http://127.0.0.1:${slowPort}`,
+    OTEL_EXPORTER_OTLP_TIMEOUT: OVERFLOW, OTEL_EXPORTER_OTLP_TRACES_TIMEOUT: OVERFLOW, OTEL_EXPORTER_OTLP_METRICS_TIMEOUT: OVERFLOW, OTEL_EXPORTER_OTLP_LOGS_TIMEOUT: OVERFLOW,
+    OTEL_BSP_SCHEDULE_DELAY: "200", OTEL_BLRP_SCHEDULE_DELAY: "200",
+    OB1_FORWARDER_KEY: "f".repeat(64), OB1_REST_URL: `http://127.0.0.1:${silent4.port}`, OB1_PLUGINS: "",
+  }, { waitForSdk: true });
+  let out4 = "";
+  try {
+    await fetch(`http://127.0.0.1:${mcp4.port}/mcp`, { method: "POST", headers: H, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) }).then((r) => r.text());
+    await Bun.sleep(1_500); // past the batches' delay: the span and log record sent, and answered, before the stop
+    out4 = await mcp4.stop();
+  } finally {
+    mcp4.kill();
+    slowCollector.stop(true);
+    silent4.stop(true);
+  }
+  const slowStop = out4.split("\n").find((l) => l.startsWith("SIGTERM: stopped")) ?? "";
+  // The ports and the hex ids holding a letter (a request line's trace) left out first, which could hold four of its
+  // digits by chance: the value, digits alone, is never one of them.
+  const out4Scrubbed = [mcp4.port, slowPort, silent4.port].reduce((s, p) => s.replaceAll(`:${p}`, ":<port>"), out4).replace(/\b(?=[0-9a-f]*[a-f])[0-9a-f]{16,32}\b/g, "<id>");
+  const overflowPieces = Array.from({ length: OVERFLOW.length - 3 }, (_, i) => OVERFLOW.slice(i, i + 4)).filter((piece) => out4Scrubbed.includes(piece));
+  const heldSaid = ["TRACES", "METRICS", "LOGS"].every((s) => out4.includes(`telemetry: OTEL_EXPORTER_OTLP_${s}_TIMEOUT (a value not shown) is held to `));
+  assert(mcp4.up && mcp4.sdk && !out4.includes("TimeoutOverflowWarning") && overflowPieces.length === 0 && heldSaid
+    && ["/v1/traces", "/v1/metrics", "/v1/logs"].every((p) => slowSeen.includes(p)) && !/not sent to/.test(out4) && /; telemetry sent; exit 0$/.test(slowStop),
+    `bun index.ts with the OTLP timeout variables at ${OVERFLOW.length} digits and a collector answering in 1 s: no TimeoutOverflowWarning, no four characters of the value in any line (${overflowPieces.join(", ") || "none said"}), each signal's own named held, its exports sent (${slowSeen.join(", ")}; ${slowStop || "no stop line"}; ${out4.split("\n").filter((l) => /telemetry|Warning/.test(l)).join(" / ").slice(0, 600)})`);
 }
 
 server.stop();
@@ -6675,7 +6715,7 @@ console.log("\n[25] Each request a point on the request-duration histogram and a
 {
   const { beginRequest, cutOpenRequests, endListenStream, flushTelemetry, listenEndLine, openRequestCount, planTelemetry, requestLine, startTelemetry, stopTelemetry, useRequestLog, withToolSpan } = await import("./telemetry.ts");
   const { faultOf } = await import("./spans.ts");
-  const { batchOptions, batchSizes, exportDeadlineFrom, exportTimeoutFrom, flushesResult, flushSignal, logDrops, metricTimes, partialBuckets, partialRejections, setUpTelemetry, watchExporter } = await import("./otel-setup.ts");
+  const { batchOptions, batchSizes, EXPORT_DEADLINE_MARGIN_MS, exportDeadlineFrom, exportTimeout, exportTimeoutFrom, flushesResult, flushSignal, logDrops, MAX_EXPORT_TIMEOUT_MS, metricTimes, partialBuckets, partialRejections, setUpTelemetry, watchExporter } = await import("./otel-setup.ts");
   const { ROOT_CONTEXT, metrics: metricsApi, trace: traceApi } = await import("@opentelemetry/api");
   const { InMemorySpanExporter } = await import("@opentelemetry/sdk-trace-base");
   const { AggregationTemporality, InMemoryMetricExporter } = await import("@opentelemetry/sdk-metrics");
@@ -6981,6 +7021,54 @@ console.log("\n[25] Each request a point on the request-duration histogram and a
     const pieces = Array.from({ length: SECRET.length - 3 }, (_, i) => SECRET.slice(i, i + 4)).filter((piece) => plantSaid.includes(piece));
     assert(JSON.stringify([...named].sort()) === JSON.stringify([...numeric].sort()) && plantLosses.length === 0 && pieces.length === 0,
       `a secret in each of the ${numeric.length} whole-number variables (${why}): each named once in a note of its whole shape, no four characters of it said (${pieces.join(", ") || "none said"}; ${plantSaid.slice(0, 300)})`);
+  }
+  // A secret of digits alone in the OTLP timeout variables, the shared one and each signal's own (SMD-3277): each exporter
+  // is given the bound, never the value — which the SDK's transport handed its timer whole, and Bun's
+  // TimeoutOverflowWarning printed — so a collector that answers in a second has every signal sent, not timed out at once,
+  // and each signal's own variable is named in a note, no four characters of the value in any line or warning.
+  {
+    const SECRET = "4111111111111111";
+    const timeoutVars = ["OTEL_EXPORTER_OTLP_TIMEOUT", "OTEL_EXPORTER_OTLP_TRACES_TIMEOUT", "OTEL_EXPORTER_OTLP_METRICS_TIMEOUT", "OTEL_EXPORTER_OTLP_LOGS_TIMEOUT"];
+    const saved = Object.fromEntries(timeoutVars.map((k) => [k, process.env[k]]));
+    const slowNotes: string[] = [];
+    const slowLosses: string[] = [];
+    const warned: string[] = [];
+    const onWarning = (w: Error) => warned.push(`${w.name}: ${w.message}`);
+    const answered: string[] = [];
+    const slow = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: async (req) => {
+      await req.text();
+      await Bun.sleep(1_000);
+      answered.push(new URL(req.url).pathname);
+      return Response.json({});
+    } });
+    let slowFlush = "";
+    let slowMs = NaN;
+    process.on("warning", onWarning);
+    try {
+      for (const k of timeoutVars) process.env[k] = SECRET;
+      const at = `http://127.0.0.1:${slow.port}`;
+      const slowSet = setUpTelemetry("open-brain-test", { report: { warn: (l) => slowLosses.push(l), note: (l) => slowNotes.push(l) }, urls: { traces: `${at}/v1/traces`, metrics: `${at}/v1/metrics`, logs: `${at}/v1/logs` } });
+      traceApi.getTracer("probe").startSpan("to a slow collector").end();
+      slowSet.emit({ body: { door: "api", status: 200 }, severity: "INFO", context: ROOT_CONTEXT, at: performance.now() });
+      const t0 = performance.now();
+      slowFlush = await slowSet.flush();
+      slowMs = performance.now() - t0;
+      await slowSet.shutdown();
+      await Bun.sleep(50); // a warning is emitted on the next tick
+    } finally {
+      process.off("warning", onWarning);
+      for (const k of timeoutVars) {
+        if (saved[k] === undefined) delete process.env[k];
+        else process.env[k] = saved[k];
+      }
+      slow.stop(true);
+    }
+    const slowSaid = [...slowNotes, ...slowLosses, ...warned].join("\n");
+    const slowPieces = Array.from({ length: SECRET.length - 3 }, (_, i) => SECRET.slice(i, i + 4)).filter((piece) => slowSaid.includes(piece));
+    const heldNamed = timeoutVars.slice(1).map((k) => `telemetry: ${k} (a value not shown) is held to ${MAX_EXPORT_TIMEOUT_MS} (SMD-1849)`);
+    assert(slowFlush === "sent" && slowMs >= 900 && ["/v1/traces", "/v1/metrics", "/v1/logs"].every((p) => answered.includes(p)) && slowLosses.length === 0
+      && !warned.some((w) => w.startsWith("TimeoutOverflowWarning")) && slowPieces.length === 0 && JSON.stringify([...slowNotes].sort()) === JSON.stringify(heldNamed.sort()),
+      `the OTLP timeout variables at ${SECRET.length} digits: a collector answering in 1 s has every signal sent (${slowFlush} in ${Math.round(slowMs)} ms; ${answered.join(", ")}), no TimeoutOverflowWarning, each signal's own named held, no four characters of the value said (${slowPieces.join(", ") || "none said"}; ${slowSaid.slice(0, 400)})`);
   }
   // The start passes each line with its kind (SMD-2909), from a real setUpTelemetry: where the signals go (goes), a
   // setting read as its default (note), and a full span queue's drop (not-sent) — the kinds preflight's row reads.
@@ -7330,6 +7418,42 @@ console.log("\n[25] Each request a point on the request-duration histogram and a
   const etCases = [et({}, "TRACES"), et({ OTEL_EXPORTER_OTLP_TIMEOUT: "3000" }, "LOGS"), et({ OTEL_EXPORTER_OTLP_TRACES_TIMEOUT: "500", OTEL_EXPORTER_OTLP_TIMEOUT: "3000" }, "TRACES"), et({ OTEL_EXPORTER_OTLP_TIMEOUT: "-1" }, "METRICS"), et({ OTEL_EXPORTER_OTLP_TIMEOUT: "soon" }, "METRICS"), et({ OTEL_EXPORTER_OTLP_METRICS_TIMEOUT: " " }, "METRICS")];
   assert(prCases.join(" ") === '{"traces":3} {"metrics":2} {} {} {} {}' && etCases.join(" ") === "10000 3000 500 10000 10000 10000" && edCases.join(" ") === "22000 4000 2147483647",
     `a partial success's counts by signal, a 0 none, another line or a body that is not JSON nothing; the exporter's timeout its signal's, else the shared, else 10 s; the deadline twice that plus 2 s, at most a timer's longest (${prCases.join(" ")}; ${etCases.join(" ")}; ${edCases.join(" ")})`);
+  // The timeout each OTLP exporter is given (SMD-3277): read as the SDK reads it, held so twice it plus the margin fits
+  // a timer, each variable held or not read said by its name alone, the shared one's note once.
+  const held = (name: string) => `telemetry: ${name} (a value not shown) is held to ${MAX_EXPORT_TIMEOUT_MS} (SMD-1849)`;
+  const unreadAs = (name: string, used: string) => `telemetry: ${name} (a value not shown) is not a finite number above 0: ${used} is used (SMD-1849)`;
+  const T = "OTEL_EXPORTER_OTLP_TRACES_TIMEOUT", S = "OTEL_EXPORTER_OTLP_TIMEOUT";
+  const xtCases: [Record<string, string>, "TRACES" | "METRICS" | "LOGS", number, string[]][] = [
+    [{}, "TRACES", 10_000, []],
+    [{ [S]: "3000" }, "LOGS", 3000, []],
+    [{ [T]: "1500.5" }, "TRACES", 1500.5, []],
+    [{ [T]: String(MAX_EXPORT_TIMEOUT_MS) }, "TRACES", MAX_EXPORT_TIMEOUT_MS, []],
+    [{ [T]: String(MAX_EXPORT_TIMEOUT_MS + 1) }, "TRACES", MAX_EXPORT_TIMEOUT_MS, [held(T)]],
+    [{ [S]: "4111111111111111" }, "METRICS", MAX_EXPORT_TIMEOUT_MS, [held(S)]],
+    [{ [T]: "500", [S]: "4111111111111111" }, "TRACES", 500, []],
+    [{ [T]: "soon", [S]: "3000" }, "TRACES", 3000, [unreadAs(T, `the value of ${S}`)]],
+    [{ [T]: "x", [S]: "4111111111111111" }, "TRACES", MAX_EXPORT_TIMEOUT_MS, [unreadAs(T, String(MAX_EXPORT_TIMEOUT_MS)), held(S)]],
+    [{ OTEL_EXPORTER_OTLP_LOGS_TIMEOUT: "-1" }, "LOGS", 10_000, [unreadAs("OTEL_EXPORTER_OTLP_LOGS_TIMEOUT", "10000")]],
+    [{ [T]: "Infinity", [S]: "0" }, "TRACES", 10_000, [unreadAs(T, "10000"), unreadAs(S, "10000")]],
+    [{ [T]: " ", [S]: "" }, "TRACES", 10_000, []],
+  ];
+  const xtWrong = xtCases.map(([env, signal, timeout, notes]) => [exportTimeout(env, signal), timeout, notes] as const)
+    .filter(([got, timeout, notes]) => got.timeout !== timeout || got.notes.join(" / ") !== notes.join(" / "));
+  assert(MAX_EXPORT_TIMEOUT_MS === 1_073_740_823 && xtWrong.length === 0,
+    `the exporter's timeout: its signal's, else the shared, else 10 s, held to ${MAX_EXPORT_TIMEOUT_MS} ms, each variable held or not read named, never its value (${JSON.stringify(xtWrong)})`);
+  // The deadline still ends past twice the timeout given plus the margin, inside a timer, at every value (SMD-2902 PR 2's reason).
+  const dlWrong = ["1", "10000", "1073740823", "1073740824", "2147483647", "3000000000", "4111111111111111", "1e300"].map((v) => {
+    const env = { [S]: v };
+    return [v, exportTimeout(env, "TRACES").timeout, exportDeadlineFrom(env, "TRACES")] as const;
+  }).filter(([, t, d]) => !(t <= MAX_EXPORT_TIMEOUT_MS && d >= 2 * t + EXPORT_DEADLINE_MARGIN_MS && d <= 2_147_483_647));
+  assert(dlWrong.length === 0, `a watched export's deadline at least twice the exporter's held timeout plus the margin, at most a timer's longest (${JSON.stringify(dlWrong)})`);
+  // A secret pasted into all four variables: no four characters of it in any note.
+  const xtLeaks = ["4111111111111111", "sk-live-S3CRET-I-abcdefghijklmnopqrstuvwxyz"].flatMap((secret) => {
+    const env = Object.fromEntries([S, T, "OTEL_EXPORTER_OTLP_METRICS_TIMEOUT", "OTEL_EXPORTER_OTLP_LOGS_TIMEOUT"].map((k) => [k, secret]));
+    const said = (["TRACES", "METRICS", "LOGS"] as const).flatMap((signal) => exportTimeout(env, signal).notes).join("\n");
+    return Array.from({ length: secret.length - 3 }, (_, i) => secret.slice(i, i + 4)).filter((piece) => said.includes(piece));
+  });
+  assert(xtLeaks.length === 0, `a secret in the timeout variables: no four characters of it in a note (${xtLeaks.join(", ") || "none said"})`);
 
   // The sizes and times read here, as the SDK reads none of them for log records and metrics.
   const times = [metricTimes(undefined, undefined), metricTimes("5000", undefined), metricTimes("500", "100"), metricTimes("10000", "20000"), metricTimes("3000000000", undefined)];
