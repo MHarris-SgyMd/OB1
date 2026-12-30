@@ -487,9 +487,12 @@ end of the step first: each run's `N assertions: …` line. "No summary line"
 means the run died before its report, and its log says where. Exit 124 means it
 hung past its 480-second limit. With 137, it ignored the stop and was killed,
 or ran out of memory. The self-checks after the schema step run whether
-it passes or fails. Portable-server and data-layer start and print their
-background suites the same way, through `.github/ci/legs.sh` (SMD-4722). That
-script's header says how a leg runs and what it refuses. `db/ci-parity.sh` runs
+it passes or fails. Portable-server, data-layer and repo-consistency start and
+print their background suites the same way, through `.github/ci/legs.sh`
+(SMD-4722, SMD-5748), where some suites count as `N passed, M failed`. That
+script's header says how a leg runs and what it refuses. A leg shares the runner's cores with the job's other steps, so a suite
+moved to one can show a race it hid when it ran alone: read the failure before
+calling it load. `db/ci-parity.sh` runs
 both widths, one after the other. To reproduce a 768-only failure on its own:
 
 ```bash
