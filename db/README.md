@@ -394,7 +394,7 @@ guards against the accident (`plugins/README.md`).
 `./with-postgres.sh bun test-schema.ts` prints `N assertions: N passed, 0 failed` and `PASS`. The
 wiki's [Test-counts](https://github.com/MHarris-SgyMd/OB1/wiki/Test-counts)
 page has N as main's last run counted it (SMD-3614).
-Against a real database, `bun migrate.ts` reports one hundred and eighty-nine (189) migrations applied, and
+Against a real database, `bun migrate.ts` reports one hundred and ninety (190) migrations applied, and
 `\d thoughts` shows thirteen columns and thirteen indexes — twelve of our own plus
 the primary key, which `\d` also lists. Twelve with `OB1_TRGM_INDEX=off`. `\d
 thought_chunks` shows five columns since 013 added `context`.
@@ -435,7 +435,7 @@ Migrations 024 onward are described in `changes/`, one numbered change each
 045 SMD-1490, 046 SMD-1730, 047 SMD-1492, 048 SMD-1804, 049 SMD-1298, 050 SMD-1726,
 051 SMD-1804, 052 SMD-1296, 053 SMD-1867, 054 SMD-2090, 055 SMD-2115, 056 SMD-1935, 057 SMD-1804,
 058 SMD-2074, 059 SMD-2255, 060 SMD-2116, 061 SMD-1731, 062 SMD-1804, 063 SMD-1732, 064 SMD-1812, 065 SMD-2300, 066 SMD-2292, 067 SMD-2297,
-068 SMD-2256, 069 SMD-2318, 070 SMD-2313, 071 SMD-2267, 072 SMD-1804, 073 SMD-1724, 074 SMD-1724, 075 SMD-1724, 076 SMD-1804, 077 SMD-2271, 078 SMD-2284, 079 SMD-2448, 080 SMD-2539, 081 SMD-1804, 082 SMD-2638, 083 SMD-1804, 084 SMD-1873, 085 SMD-2664, 086 SMD-2744, 087 SMD-2681, 088 SMD-2744, 089 SMD-1804, 090 SMD-2898, 091 SMD-2913, 092 SMD-2708, 093 SMD-2694, 094 SMD-2707, 095 SMD-2540, 096 SMD-1849, 097 SMD-3035, 098 SMD-2540, 099 SMD-3045, 100 SMD-3056, 101 SMD-3060, 102 SMD-3117, 103 SMD-1804, 104 SMD-3046, 105 SMD-2935, 106 SMD-2891, 107 SMD-3036, 108 SMD-3160, 109 SMD-3248, 110 SMD-3249, 111 SMD-3306, 112 SMD-3314, 113 SMD-3306, 114 SMD-2608, 115 SMD-3597, 116 SMD-3663, 117 SMD-3665, 118 SMD-3600, 119 SMD-3778, 120 SMD-3306, 121 SMD-1804, 122 SMD-3667, 123 SMD-3669, 124 SMD-4162, 125 SMD-4149, 126 SMD-2684, 127 SMD-4177, 128 SMD-4194, 129 SMD-4192, 130 SMD-3306, 131 SMD-4193, 132 SMD-4193, 133 SMD-4127, 134 SMD-1715, 135 SMD-3306, 136 SMD-3711, 137 SMD-4264, 138 SMD-4238, 139 SMD-1723, 140 SMD-3606, 141 SMD-4241, 142 SMD-3671, 143 SMD-3606, 144 SMD-1723, 145 SMD-3606, 146 SMD-1804, 147 SMD-1804, 148 SMD-2298, 149 SMD-3887, 150 SMD-2298, 151 SMD-4446, 152 SMD-4540, 153 SMD-3887, 154 SMD-4446, 155 SMD-3887, 156 SMD-4594, 157 SMD-4594, 158 SMD-4596, 159 SMD-4596, 160 SMD-4493, 161 SMD-4716, 162 SMD-3339, 163 SMD-4446, 164 SMD-4446, 165 SMD-4446, 166 SMD-4742, 167 SMD-5193, 168 SMD-1804, 169 SMD-5218, 170 SMD-2993, 171 SMD-4446, 172 SMD-5390, 173 SMD-3896, 174 SMD-5000, 175 SMD-4446, 176 SMD-5001, 177 SMD-3897, 178 SMD-5632, 179 SMD-2011, 180 SMD-5500, 181 SMD-5472, 182 SMD-5645, 183 SMD-2011, 184 SMD-1733, 185 SMD-5605, 186 SMD-5688, 187 SMD-2011, 188 SMD-3895, 189 SMD-5728).
+068 SMD-2256, 069 SMD-2318, 070 SMD-2313, 071 SMD-2267, 072 SMD-1804, 073 SMD-1724, 074 SMD-1724, 075 SMD-1724, 076 SMD-1804, 077 SMD-2271, 078 SMD-2284, 079 SMD-2448, 080 SMD-2539, 081 SMD-1804, 082 SMD-2638, 083 SMD-1804, 084 SMD-1873, 085 SMD-2664, 086 SMD-2744, 087 SMD-2681, 088 SMD-2744, 089 SMD-1804, 090 SMD-2898, 091 SMD-2913, 092 SMD-2708, 093 SMD-2694, 094 SMD-2707, 095 SMD-2540, 096 SMD-1849, 097 SMD-3035, 098 SMD-2540, 099 SMD-3045, 100 SMD-3056, 101 SMD-3060, 102 SMD-3117, 103 SMD-1804, 104 SMD-3046, 105 SMD-2935, 106 SMD-2891, 107 SMD-3036, 108 SMD-3160, 109 SMD-3248, 110 SMD-3249, 111 SMD-3306, 112 SMD-3314, 113 SMD-3306, 114 SMD-2608, 115 SMD-3597, 116 SMD-3663, 117 SMD-3665, 118 SMD-3600, 119 SMD-3778, 120 SMD-3306, 121 SMD-1804, 122 SMD-3667, 123 SMD-3669, 124 SMD-4162, 125 SMD-4149, 126 SMD-2684, 127 SMD-4177, 128 SMD-4194, 129 SMD-4192, 130 SMD-3306, 131 SMD-4193, 132 SMD-4193, 133 SMD-4127, 134 SMD-1715, 135 SMD-3306, 136 SMD-3711, 137 SMD-4264, 138 SMD-4238, 139 SMD-1723, 140 SMD-3606, 141 SMD-4241, 142 SMD-3671, 143 SMD-3606, 144 SMD-1723, 145 SMD-3606, 146 SMD-1804, 147 SMD-1804, 148 SMD-2298, 149 SMD-3887, 150 SMD-2298, 151 SMD-4446, 152 SMD-4540, 153 SMD-3887, 154 SMD-4446, 155 SMD-3887, 156 SMD-4594, 157 SMD-4594, 158 SMD-4596, 159 SMD-4596, 160 SMD-4493, 161 SMD-4716, 162 SMD-3339, 163 SMD-4446, 164 SMD-4446, 165 SMD-4446, 166 SMD-4742, 167 SMD-5193, 168 SMD-1804, 169 SMD-5218, 170 SMD-2993, 171 SMD-4446, 172 SMD-5390, 173 SMD-3896, 174 SMD-5000, 175 SMD-4446, 176 SMD-5001, 177 SMD-3897, 178 SMD-5632, 179 SMD-2011, 180 SMD-5500, 181 SMD-5472, 182 SMD-5645, 183 SMD-2011, 184 SMD-1733, 185 SMD-5605, 186 SMD-5688, 187 SMD-2011, 188 SMD-3895, 189 SMD-5728, 190 SMD-3895).
 
 Migration 044 records `schema_version` in `ob1_config` — the version the brain was
 migrated under (`MAJOR.MINOR.PATCH`, plain from 2.0.0, SMD-3317; the releases before
@@ -2814,7 +2814,7 @@ carried, each counting `acquisition` a declared event as it counts a stance: a
 write that changes nothing and declares `acquisition` alone (an edit, a
 reader's re-capture, a raw UPDATE under the trigger) records an audit event
 with an empty diff; a capture-only key's re-capture still records nothing.
-Upstream references and the derivation read are SMD-3895's PR 2 and PR 3.
+Upstream references are 190's (PR 2); the derivation read is SMD-3895's PR 3.
 Preflight's `acquisition` row warns where the column stands and a by-hand file
 put back a body without it, naming each; every remedy naming a file that holds
 one of those bodies (046, 055, 060, 061, 073, 080, 148, 179, 184, 187) names
@@ -2839,6 +2839,61 @@ Preflight's remedies that apply 075 or 077 by hand name 189 after them. Needs
 068, 077 and 179, refusing by name without them; the signature, columns and
 privileges are unchanged, and a re-apply is a no-op. test-schema [171],
 test-upgrade [20dj], test-live [27], test-rest-sql [53].
+
+Migration 190 records where a thought's content came from (SMD-3895 PR 2):
+`thought_upstreams`, one row per upstream entry — the thought (deleted with
+it, so a forget erases its entries too), a kind (`url`, `document`,
+`dataset`, `instrument`, `import` or `thought`), a ref, and where given a
+version and `observed_at` — with a status the database sets, never the
+caller: `verified` for the brain's own import entry, which only the import
+path writes (`record_import_upstream`, and the backfill), its ref
+(`<system>:<identity>`) and version (the canonical's sha256) the thought's own
+`thought_sources` row; `asserted` for a key's entry (an import naming that row
+too); `unknown` for a write naming no key; a status the
+caller asked for that differs is kept beside it (`asked_status`), as 073
+files a raised trust. The writer is stamped from `ob1.actor` (117's
+`ob1_actor_maker`). Each key owns its set (176's rule), read by its agent id,
+or by its name where none was recorded (`ob1_upstream_mine`: a key whose
+agent id resolves later keeps one set, and a new key given an old key's name
+takes none of the entries the old key's agent id wrote): `record_thought_upstreams(thought, entries)` keeps the key's
+entries sent again the same in every field, closes `replaced` those it no
+longer sends and adds the new ones, never touching another key's; an entry
+the key closed `unavailable` stays in its set, kept as it is when sent again,
+and cannot be reopened; `withdraw_thought_upstream(id, reason, actor)` closes
+one entry, `withdrawn` or `unavailable`, an operator key any and any other key
+its own but never the brain's; `thought_upstreams(thought)` reads the open entries and those closed
+`unavailable`, then the newest 100 closed otherwise. A verified import entry
+is the brain's own (`ob1_upstream_brains`), one per source and in no key's
+set: `record_import_upstream(thought)`, which `ingest-structure.ts` calls for
+the board sync and the importers after the source row (under a savepoint, so
+a role short of the grant keeps its structure), closes `replaced` every open
+one on the thought that is not its source row now, and on any other thought
+that no longer holds that source (a take), whoever wrote it, and writes one
+unless one of that source and hash stands open or an operator closed one:
+one an operator withdrew or marked unavailable stays so for that source at
+that hash on that thought (a new hash is a new entry, and so is a take of the
+source to another thought), while one the import path replaced
+itself is written again when the source comes back to that hash (a revert, a
+take back). Each entry's mark is read, never stored:
+`gone` or `forgotten` for a thought entry whose thought is not there, `moved`
+for a verified import that is no longer its thought's source row (the
+canonical changed, the identity taken by another thought, or the row gone),
+`unavailable`. Append-only: a trigger refuses any UPDATE but a window's close,
+any DELETE but its thought's cascade, and TRUNCATE, for the owner too; a role
+holding INSERT on the table can still write a row directly, as with 173's
+and 176's records. The migration backfills a verified import entry for every
+`thought_sources` row without one open, its writer named `migration 190`,
+which the import path replaces when the source next moves. An
+`observed_at` is a day (its UTC midnight) or a time with its zone.
+`capture_thought` and `update_thought` take `upstreams` (at most 20),
+written after the thought in a write of their own as a support record is; a capture-only key may not name a `thought` or an `import` entry
+(`REFUSED_UPSTREAMS_SCOPE`). The derivation read and the backup are SMD-3895's
+PR 3. The support group gains SELECT, INSERT and UPDATE on the table and
+SELECT on `thought_sources`, the structure group the table's three, carried
+to the roles holding each; preflight's `upstreams` row checks the functions,
+the table and the grants. Needs 008, 053, 117, 139 and 173, refusing by name without
+them; a re-apply keeps the rows and re-creates none an operator closed. test-schema [172],
+test-rest-sql [54].
 
 Migration 180 records runs (SMD-5500, the first build step of SMD-3477's
 runs: `docs/brain-coordinator.md`). A run is one call of a plugin operation,
@@ -2898,8 +2953,13 @@ the REST core's role and no other group grants them; a plain `--grant` leaves
 it out, and nothing is carried to a role granted before 180. The REST core
 opens a run, serves its input once per handle, and resolves a run's pair to its
 caller, holding the run's row through each of the pair's calls (SMD-5501 PR 1,
-`server-portable/core/runs.ts`); closing a run, the sweep and preflight's row
-are SMD-5501's PR 2.
+`server-portable/core/runs.ts`). It closes a run, taking the input's row first
+and stamping the close after its wait for the run's calls in flight; makes a
+retry's handle; records the coordinator's report of an end; and its run sweep
+(`server-portable/core/run-sweep.ts`) closes each run past its deadline that
+nothing else closed and calls `prune_coordinator_runs` with
+`OB1_RUN_RETENTION_DAYS` (SMD-5501 PR 2). Preflight's `runs` row reads the
+tables and the role's grant.
 Needs nothing beyond Postgres's `sha256()`; a re-apply keeps every row.
 test-schema [163], test-upgrade [20dh].
 
@@ -4138,6 +4198,7 @@ rows, as it does for every worker; narrowing it would take row-level policy.
 | | `subject_repo_settings` (153) | `SELECT, INSERT, UPDATE` — the operator's subject-key repository (SMD-3887): a subject writer reads it to scope its keys (`record_thought_subjects` since 153, for the sweep and every subject pass), and `set_subject_repo`, which runs as the caller, writes it and maps the standing keys, a trigger holding the write to an operator key by its agent id. 153 carries these to every role writing both `thought_facets` and `thought_sources`, this group's mark |
 | | `board_findings_posted` (087) | `SELECT, INSERT` — board-sync's findings step (`board-findings.ts`, SMD-2681) reads it for the daily cap and to post nothing twice, and inserts a row per ticket pair and word after Linear answers |
 | | `supersession_proposals` (029) | `SELECT` — the proposal queue the findings step posts from (the server group holds it too, but with it UPDATE on `ob1_agent_keys`) |
+| | `thought_upstreams` (190, SMD-3895) | `SELECT, INSERT, UPDATE` — `ingest-structure.ts` keeps the thought's own import as a verified upstream entry after its source row (`record_import_upstream`), closing any writer's that no longer matches it, the backfill's included. Soft: without it the entry is not written (under a savepoint) and the structure stands, the run's summary counting it `not written no_upstreams_grant` |
 | **querylog** — the opt-in query log (`OB1_QUERY_LOG=on`, off by default, SMD-1295); the server writes it only when enabled, and only inserts | `query_log` (034) | `INSERT` |
 | **jobs** — the durable async job registry (069, SMD-2318): the server writes a row per long-running job as the in-memory registry moves it along (INSERT on start, UPDATE on each state change, SELECT for the poll's read-back after a restart or an eviction), and the owner or a scheduler prunes terminal rows with `prune_jobs` (DELETE). Soft like the query log — without it the async handles fall back to the in-memory registry (SMD-2273), so a role missing it is not refused, only less durable | `jobs` (069) | `SELECT, INSERT, UPDATE, DELETE` |
 | **pages** — the page store (064, SMD-1812): a role that writes pages through `upsert_page`, `write_page_section`, `accept_page_section`, `reject_page_section`, `release_page_section`, `lock_page_section` and `delete_page_section` (SECURITY INVOKER; PUBLIC's EXECUTE, as every core function) — beside `capture`, since a page is a thought and the store writes it through `upsert_thought` / `update_thought` and records lineage in `derivations`. A page's rows go with its thought's delete, whose cascade runs as the owner | `pages` (064) | `SELECT, INSERT, UPDATE` |
@@ -4171,7 +4232,9 @@ rows, as it does for every worker; narrowing it would take row-level policy.
 | | `ob1_superseded_by` (068; whether a source is superseded, which `support_of` reads — the **capture** group holds it too) | `SELECT` |
 | | `thought_forgotten` (139; whether a source or the thought was forgotten — the **capture** group holds it too) | `SELECT` |
 | | view `thought_support_entries` (173; every record's entries, and `derived_from` listed in no set where a thought has none — a view needs its own `SELECT`) | `SELECT` |
-| **runs** — coordinator runs (180, SMD-5500): the REST core's alone. It opens and closes each run of a plugin operation, hook or task as an n8n workflow, keeps an open run's input and its one-time handle, and deletes closed runs past retention through `prune_coordinator_runs` (SECURITY INVOKER; PUBLIC's EXECUTE). No other group grants either table, so no other role reads a run's input, and a plain `--grant` leaves the group out (`NAMED_ONLY_GRANT_GROUPS`): only a role granted with `--groups` naming it holds it. Nothing is carried to a role granted before 180, since no server calls the tables yet; SMD-5501's preflight row will name the group. Both tables' triggers hold their rules for the owner too, short of DDL that drops or disables a trigger: a run closes once, an open run past its deadline can only be closed, closing a run deletes its input row, a close and an input's write are refused above READ COMMITTED, and only a closed run is deleted (TRUNCATE refused). The identity `seq` needs no sequence grant | `coordinator_runs` (180; a row per run: the run id's digest, the caller, the declaration, the bound, the class, the deadline, the parent, the state, the timings, and on failure a code and a node's name; no brain content) | `SELECT, INSERT, UPDATE, DELETE` |
+| | `thought_upstreams` (190, SMD-3895; a thought's upstream entries, written through `record_thought_upstreams` and `withdraw_thought_upstream` and read through `thought_upstreams` — append-only but for closing a window: any other UPDATE, a DELETE but its thought's cascade, and TRUNCATE refused by trigger, for the owner too; the identity `seq` needs no sequence grant) | `SELECT, INSERT, UPDATE` — capture_thought's and update_thought's `upstreams`, `withdraw_upstream` and `thought_upstreams` (SMD-3895 PR 2). Soft as the record: without it the entries are not written, the thought standing, its reply's `upstreams` saying `UNAVAILABLE`, `no_upstreams_grant` |
+| | `thought_sources` (053) | `SELECT` — every read of 190's entries reads it for a verified import's `moved` mark (the thought's own source row) |
+| **runs** — coordinator runs (180, SMD-5500): the REST core's alone. It opens and closes each run of a plugin operation, hook or task as an n8n workflow, keeps an open run's input and its one-time handle, and deletes closed runs past retention through `prune_coordinator_runs` (SECURITY INVOKER; PUBLIC's EXECUTE). No other group grants either table, so no other role reads a run's input, and a plain `--grant` leaves the group out (`NAMED_ONLY_GRANT_GROUPS`): only a role granted with `--groups` naming it holds it. Nothing is carried to a role granted before 180: a REST core whose role lacks what closing a run needs on the two tables sweeps none, saying so once, and preflight's `runs` row names the group where a `run` or `coordinate` key is listed and the role lacks it (SMD-5501). Both tables' triggers hold their rules for the owner too, short of DDL that drops or disables a trigger: a run closes once, an open run past its deadline can only be closed, closing a run deletes its input row, a close and an input's write are refused above READ COMMITTED, and only a closed run is deleted (TRUNCATE refused). The identity `seq` needs no sequence grant | `coordinator_runs` (180; a row per run: the run id's digest, the caller, the declaration, the bound, the class, the deadline, the parent, the state, the timings, and on failure a code and a node's name; no brain content) | `SELECT, INSERT, UPDATE, DELETE` |
 | | `coordinator_run_inputs` (180; an open run's input, its id in the clear and its current handle's digest, deleted as the run closes) | `SELECT, INSERT, UPDATE, DELETE` |
 | **community** — the schemas under `schemas/`, applied by hand beside the migrations (SMD-1796). Upstream's files granted these to Supabase's `service_role` and enabled RLS with a policy for it; neither exists off Supabase, so the files grant nothing now and this group does — the privileges upstream gave its service role, plus what Supabase's default privileges hid: `USAGE` on a `BIGSERIAL` column's sequence, and `EXECUTE` on a function `REVOKE`d `FROM PUBLIC`. Issued for whichever files you have applied; the rest are skipped and named | `thought_audit` (schemas/thought-audit — 008's table; upstream's `SELECT, INSERT`, kept) | `SELECT, INSERT` |
 | | view `thought_provenance` (schemas/thought-audit, `author-session-id.sql` — a view over `thoughts`, which needs its own `SELECT`) | `SELECT` |
@@ -10952,7 +11015,7 @@ page, which Brain Checks writes on every push to main (SMD-3614).
 ./with-postgres.sh bun test-schema.ts       # the migrations section by section, on a throwaway PostgreSQL 16 (on PGlite until SMD-5549)
 ./with-postgres.sh bun test-live.ts         # real server, throwaway container (fewer assertions when a group is skipped — PostgreSQL 18, JIT off)
 OB1_LIVE_SHARD=rest ./with-postgres.sh bun test-live.ts     # one shard — [1] and every section SHARDS does not list (SMD-3048)
-OB1_LIVE_SHARD=restb ./with-postgres.sh bun test-live.ts    # each Brain Checks cell runs two shards side by side, rest and restb, and so on (SMD-5762)
+OB1_LIVE_SHARD=restb ./with-postgres.sh bun test-live.ts    # each Brain Checks cell runs four shards side by side, each on its own Postgres (SMD-5765)
 OB1_LIVE_SHARD=sleep ./with-postgres.sh bun test-live.ts    # the shards SHARDS lists in test-live.ts
 OB1_LIVE_SHARD=long ./with-postgres.sh bun test-live.ts
 OB1_LIVE_SHARD=sweep ./with-postgres.sh bun test-live.ts    # [38p]; sweepb has [38q], its later cases (SMD-5764), [50]-[52] and four short sections
@@ -11278,13 +11341,19 @@ first, and each says why it matters: its level and where it came from, its due
 time or overdue. A brain before migration 122, or a priority read that fails (a
 role without the priority group's grants, a refused operator's setting), leaves
 the share by recency, and the run says why; `importance`, which any key could
-set on its own rows, is retired (SMD-2653). `test-weekly-digest.ts` holds the pick, the
+set on its own rows, is retired (SMD-2653). Before the worker key is resolved
+(its registry write) or anything read, the run asks the connection which
+database it reached, and one that is not the URL's (an exported `PGDATABASE`
+beats it in Bun's client) is refused, exit 2, the refusal naming the two
+databases and nothing else of the URL (SMD-4505, as `lint-sweep.ts` does).
+`test-weekly-digest.ts` holds the pick, the
 priority read's fallbacks, each pick's reason, the
-chunking and the gate over a digest subject (the drop-the-gate mutant and each
-allow term); `test-live.ts` [36] the sink end to end — a stub that records zero
+chunking, the gate over a digest subject (the drop-the-gate mutant and each
+allow term) and that refusal over a stub connection, the key's lookup never
+called; `test-live.ts` [36] the sink end to end — a stub that records zero
 Telegram sends under deny and one when allowed, an Urgent ticket's row and an
-overdue item leading the prompt before newer rows, and a burst stated Urgent kept
-to its share.
+overdue item leading the prompt before newer rows, a burst stated Urgent kept
+to its share, and `PGDATABASE=template1` refused with no agent registered.
 
 ```bash
 bun weekly-digest.ts --url … --output stdout                 # synthesize + print; no send hop

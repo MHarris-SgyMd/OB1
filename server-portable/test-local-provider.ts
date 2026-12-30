@@ -37,7 +37,7 @@ const EMB_MODEL = "nomic-embed-text";
 const META_MODEL = "llama3.2";
 
 // ── A stand-in for Ollama's /v1 surface ─────────────────────────────────────
-type Seen = { path: string; auth: string | null; model: string; jsonMode: boolean };
+type Seen = { method: string; path: string; auth: string | null; model: string; jsonMode: boolean };
 const seen: Seen[] = [];
 
 /**
@@ -60,9 +60,10 @@ let replyType = "idea";
 const provider = stubProvider({
   dim: DIM,
   metadata: () => ({ topics: ["local"], type: replyType, people: [] }),
-  // Every request is recorded, a GET (the decide tier's /info, [11]) with no body among them.
+  // Every request is recorded, a GET (the decide tier's /info, [11], which reads that it lands here) with no body among them.
   answer: ({ path, body, request }) => {
     seen.push({
+      method: request.method,
       path,
       auth: request.headers.get("authorization"),
       model: body.model,
@@ -1589,12 +1590,18 @@ console.log("\n[11] Every model call goes through the model-call seam, live insi
     await probeChat({ base: PROVIDER, headers: {} }, META_MODEL, 5000);
     const jev = resolveJevConfig({ OB1_JEV_BASE_URL: PROVIDER, OB1_JEV_LOCAL: "1", OB1_JEV_MODEL: "stub-decider" })!;
     // The stand-in answers the tier's /info in its contract: the call is read whole inside the seam.
+    const beforeInfo = seen.length;
     const info = await jevInfo(jev).then((i) => i, (e: unknown) => String(e));
+    const infoSeen = seen.slice(beforeInfo);
     const seen11 = calls.map((c) => `${c.call.type}/${c.call.purpose}/${c.call.cls}/${c.call.model}`);
     assert(seen11.includes(`chat/extraction/background/${META_MODEL}`) && seen11.includes(`chat/judge/background/${META_MODEL}`) && seen11.includes(`chat/probe/background/${META_MODEL}`)
       && seen11.includes("decide/info/background/stub-decider") && typeof info === "object" && info.contract === "ob1-jev/1"
       && calls.every((c) => c.answer !== undefined && !(c.answer instanceof Response)),
       `extraction, the judge, a worker's probe and the decide tier each go through the seam, background, each run returning what it read (${JSON.stringify(seen11)})`);
+    // The stand-in's record holds a GET as it holds a POST: the tier's /info, with no body, is the one request the
+    // call made, read off the stub's own record and not the seam's (SMD-5362).
+    assert(infoSeen.length === 1 && infoSeen[0].method === "GET" && infoSeen[0].path.endsWith("/info") && infoSeen[0].model === undefined,
+      `the decide tier's GET /info reaches the stand-in's record of every request, bodiless, as a POST does (${JSON.stringify(infoSeen)})`);
     // The seam is the way through, not a witness: a hook that refuses sends nothing to the provider.
     const before = seen.length;
     refuse = true;

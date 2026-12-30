@@ -1045,7 +1045,7 @@ async function main(): Promise<void> {
   const sql = openSql(url);
   const run = runName();
   const tally: Record<UpsertResult, number> = { inserted: 0, updated: 0, patched: 0, unchanged: 0, skipped: 0, held: 0, stale: 0, forgotten: 0 };
-  const structure = { canonical: { inserted: 0, updated: 0, unchanged: 0 } as Record<string, number>, links: { added: 0, closed: 0, kept: 0, dropped: 0 }, mentions: 0, records: 0 };
+  const structure = { canonical: { inserted: 0, updated: 0, unchanged: 0 } as Record<string, number>, links: { added: 0, closed: 0, kept: 0, dropped: 0 }, mentions: 0, records: 0, upstream: new Map<string, number>() };
   const heldBy = new Map<string, number>();
   // The records' priorities (SMD-3666), when the brain has 116's writers and this role may run them; else said once.
   const docsWithPriority = docs.filter((d) => d.priority).length;
@@ -1092,6 +1092,8 @@ async function main(): Promise<void> {
         structure.canonical[r.structure.canonical] = (structure.canonical[r.structure.canonical] ?? 0) + 1;
         for (const k of ["added", "closed", "kept", "dropped"] as const) structure.links[k] += r.structure.links[k];
         structure.mentions += r.structure.mentions;
+        // The verified import entry (SMD-3895 PR 2), counted by what became of it.
+        if (r.structure.upstream !== undefined) structure.upstream.set(r.structure.upstream, (structure.upstream.get(r.structure.upstream) ?? 0) + 1);
       }
     }
     await stampTier(sql, tier);
@@ -1105,7 +1107,7 @@ async function main(): Promise<void> {
   for (const [source, n] of heldBy) console.log(`  ${source}: ${n} record(s) HELD — another thought already is that source item${source === LINEAR_SYSTEM ? " (the board sync's row for a ticket, on a brain it keeps)" : ""}; nothing written for them. db/README.md, "Two writers of one identity".`);
   if (tally.stale) console.log(`  ${tally.stale} record(s) STALE — the row carries a newer watermark than the record${perSource.linear ? " (the board sync moved the ticket past this dump)" : ""}; nothing written for them. ${perSource.linear ? "Rebuild the dump, or let the sync keep the board." : "Re-export from the source, or let the newer row stand."}`);
   if (structure.records) {
-    console.log(`  structure (${structure.records} record(s), run ${run}): canonical inserted ${structure.canonical.inserted ?? 0} updated ${structure.canonical.updated ?? 0} unchanged ${structure.canonical.unchanged ?? 0}; links added ${structure.links.added} closed ${structure.links.closed} kept ${structure.links.kept} dropped ${structure.links.dropped}; structured mentions ${structure.mentions}`);
+    console.log(`  structure (${structure.records} record(s), run ${run}): canonical inserted ${structure.canonical.inserted ?? 0} updated ${structure.canonical.updated ?? 0} unchanged ${structure.canonical.unchanged ?? 0}; links added ${structure.links.added} closed ${structure.links.closed} kept ${structure.links.kept} dropped ${structure.links.dropped}; structured mentions ${structure.mentions}${structure.upstream.size ? `; verified import entries ${[...structure.upstream].map(([k, n]) => `${k} ${n}`).join(", ")}` : ""}`);
   }
   if (priorityTally.size) console.log(`  priorities (SMD-3666, as ${actor.name}): ${[...priorityTally].map(([k, n]) => `${k} ${n}`).join(", ")}`);
   if (supportTally.size) console.log(`  support records of the derived parts (SMD-3896, as ${actor.name}): ${[...supportTally].map(([k, n]) => `${k} ${n}`).join(", ")}`);

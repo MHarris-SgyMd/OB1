@@ -17,6 +17,8 @@
 (function (global) {
   'use strict';
 
+  const { WARN, ERR } = OBConfig.logger();
+
   const BATCH_DELAY_MS = 200; // More conservative than Claude (ChatGPT has stricter rate limits)
   // Below Chrome's ~30s MV3 idle threshold — a 30s setTimeout sleep is a
   // 30s window for Chrome to kill the worker mid-run.
@@ -64,7 +66,7 @@
         throw error;
       }
       const delayMs = backoffDelay(i);
-      console.warn(`[Daemonic Brain Capture] ChatGPT API returned ${response.status}, retrying in ${Math.round(delayMs)}ms (attempt ${i + 1}/${attempts})`);
+      WARN(`ChatGPT API returned ${response.status}, retrying in ${Math.round(delayMs)}ms (attempt ${i + 1}/${attempts})`);
       await sleep(delayMs);
     }
   }
@@ -135,7 +137,7 @@
       const merged = OBConfig.mergeSettings(stored[OBConfig.STORAGE_KEYS.settings]);
       return merged.enabledPlatforms.chatgpt !== false;
     } catch (err) {
-      console.error('[Daemonic Brain Capture] ChatGPT sync: failed to read settings, assuming enabled', err);
+      ERR('ChatGPT sync: failed to read settings, assuming enabled', err);
       return true;
     }
   }
@@ -183,7 +185,7 @@
       offset += items.length;
       pages += 1;
       if (pages >= MAX_PAGES) {
-        console.warn(`[Daemonic Brain Capture] ChatGPT pagination stopped at ${pages} pages (${all.length} conversations) — raise MAX_PAGES if this is a real account size`);
+        WARN(`ChatGPT pagination stopped at ${pages} pages (${all.length} conversations) — raise MAX_PAGES if this is a real account size`);
         break;
       }
 
@@ -395,11 +397,11 @@
           }
           updatedTimestamps[conv.id] = String(conv.update_time);
         } else {
-          console.warn(`[Daemonic Brain Capture] ChatGPT sync: not advancing cursor for "${conv.title}" (status=${result?.status || 'none'})`);
+          WARN(`ChatGPT sync: not advancing cursor for "${conv.title}" (status=${result?.status || 'none'})`);
           errors++;
         }
       } catch (err) {
-        console.error(`[Daemonic Brain Capture] Failed to sync ChatGPT conversation "${conv.title}":`, err);
+        ERR(`Failed to sync ChatGPT conversation "${conv.title}":`, err);
         errors++;
         if (isAuthError(err)) {
           await saveSyncTimestamps(updatedTimestamps);
