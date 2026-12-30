@@ -401,7 +401,9 @@
  *      overlay file for an overlay's router; a path a rule leaves out
  *      (` && !(…)`) has a row that says 404, names the overlay file and
  *      not the router's backend (SMD-5497); a router whose rule names no
- *      `Path` or `PathPrefix` fails (SMD-5671)
+ *      `Path` or `PathPrefix` fails (SMD-5671), as does one with a way to
+ *      match that names neither, or leaving out by any other matcher, by
+ *      the part it cannot read (SMD-5743)
  *  28c. in check 28's tables, every router that may reach the REST core is
  *      one of two held shapes, each deleting X-Brain-Forwarder and a run's id
  *      (the REST core's RUN_HEADER) and never reaching the fetch of a run's
@@ -8637,7 +8639,8 @@ checkStarReads();
 // ── 42: a suite's servers listen on 127.0.0.1, where they are reached (SMD-3323) ──
 /**
  * 42: in every suite and smoke script (each `test-*` or `smoke*` JavaScript or TypeScript file git tracks or would
- * track — a developer's untracked one too, as checks 15 and 41 read them — the suites' support modules among them),
+ * track — a developer's untracked one too, as checks 15 and 41 read them — the suites' support modules among them)
+ * and every eval child (`evals/_*`, SMD-3405),
  * every server and child is held to 127.0.0.1, and none is dialled at `localhost` (listenSites says how each is
  * read: a Bun.serve or Bun.listen call's own `hostname`, a node-style `.listen(`'s host, an object giving a child
  * `PORT` 0 or naming `OB1_LISTEN_HOST`, each that literal, set last and with no spread after it; a `localhost:` with a
@@ -8659,14 +8662,24 @@ checkStarReads();
  * address, by its file and a fragment that names it and no other, with why; a fragment that names none, several, or
  * one already held is reported, as is an entry whose file the walk no longer reads (walkProblems, with the walk's
  * own floor). Its probe pins each of these. PR 1 held test-rest.ts, test-server.ts and db/test-support.ts; PR 2a
- * every suite and smoke script; PR 2b the vendored servers integrations/test-auth.ts starts, so its exception went.
- * Without git the walk cannot list them, and the check is skipped with a word, as check 41 is.
+ * every suite and smoke script; PR 2b the vendored servers integrations/test-auth.ts starts, so its exception went;
+ * SMD-3405 the eval children (`evals/_*`), which serve the server under test on a port-0 bind and dial it as a suite
+ * does, though no suite name reaches them. Without git the walk cannot list them, and the check is skipped with a
+ * word, as check 41 is.
  */
 /**
- * The files check 42 reads: every `test-*` or `smoke*` JavaScript or TypeScript file git tracks or would track, and
- * every JavaScript or TypeScript file in a `test-*` directory (a suite's parts and helpers, SMD-4732),
- * declaration files and node_modules aside; null when git cannot list them.
+ * Whether check 42 reads the file at `name` (a path from the repository's root): a `test-*` or `smoke*` JavaScript or
+ * TypeScript file, any JavaScript or TypeScript file in a `test-*` directory (a suite's parts and helpers, SMD-4732),
+ * or an eval's child, an `evals/_*` file at the top of evals/ (`_write-path-arm.ts`, `_chunk-e2e-child.ts`: each
+ * serves the server under test on a port-0 bind and dials it, as a suite does; SMD-3405), declaration files and
+ * node_modules aside. evals/auth/ and evals/orchestration/ are not read: they bind 0.0.0.0 inside their containers.
  */
+function listenWalkReads(name: string): boolean {
+  const script = /\.(?:[cm]?[jt]s|[jt]sx)$/;
+  if (!script.test(name) || name.endsWith(".d.ts") || name.includes("/node_modules/")) return false;
+  return /(?:^|\/)(?:(?:test-[^/]*|smoke[^/]*)|test-[^/]*\/(?:[^/]+\/)*[^/]+)\.(?:[cm]?[jt]s|[jt]sx)$/.test(name) || /^evals\/_[^/]+$/.test(name);
+}
+/** The files check 42 reads (listenWalkReads), each one git tracks or would track; null when git cannot list them. */
 function listenLoopbackFiles(): string[] | null {
   let names: string[];
   try {
@@ -8675,8 +8688,7 @@ function listenLoopbackFiles(): string[] | null {
     console.warn(`  (git ls-files failed — ${(e as Error).message.split("\n")[0]} — so check 42 is skipped)`);
     return null;
   }
-  return names.filter((n) => /(?:^|\/)(?:(?:test-[^/]*|smoke[^/]*)|test-[^/]*\/(?:[^/]+\/)*[^/]+)\.(?:[cm]?[jt]s|[jt]sx)$/.test(n) && !n.endsWith(".d.ts") && !n.includes("/node_modules/"))
-    .filter((n) => existsSync(join(ROOT, n)) && statSync(join(ROOT, n)).isFile()).sort();
+  return names.filter(listenWalkReads).filter((n) => existsSync(join(ROOT, n)) && statSync(join(ROOT, n)).isFile()).sort();
 }
 const LISTEN_EVERY_ADDRESS: [file: string, fragment: string, why: string][] = [
   ["db/test-coordinator.ts", 'Bun.serve({ port: 0, fetch: () => new Response("") })', "the port-taken row: it holds a port on every address, as the coordinator's relay listener binds in its container, so that listener finds it taken (SMD-3379 PR 3b-2)"],
@@ -8952,8 +8964,8 @@ function listenProblems(text: string, allowed: string[] = []): ListenProblem[] {
 }
 
 // PR 1's three, a suite of another directory, two smoke scripts (`smoke.ts`, `smoke-oauth.ts`) and an .mjs suite: a narrowed
-// pattern drops one (PR 2a review passes 3–4).
-const LISTEN_WALK_HELD = ["server-portable/test-rest.ts", "server-portable/test-server.ts", "db/test-support.ts", "mcp-server/test-mcp.ts", "dashboard/smoke.ts", "dashboard/smoke-oauth.ts", "recipes/session-capture-hook/test-session-capture.mjs"];
+// pattern drops one (PR 2a review passes 3–4). And the two eval children, which a walk of suite names alone drops (SMD-3405).
+const LISTEN_WALK_HELD = ["server-portable/test-rest.ts", "server-portable/test-server.ts", "db/test-support.ts", "mcp-server/test-mcp.ts", "dashboard/smoke.ts", "dashboard/smoke-oauth.ts", "recipes/session-capture-hook/test-session-capture.mjs", "evals/_write-path-arm.ts", "evals/_chunk-e2e-child.ts"];
 /**
  * What is wrong with check 42's walk itself: it must reach the suites PR 1 held and dozens beside them (51 today), or a
  * narrowed walk passes silently; and each LISTEN_EVERY_ADDRESS entry must name a file it reads (PR 2a review pass 2).
@@ -8961,7 +8973,7 @@ const LISTEN_WALK_HELD = ["server-portable/test-rest.ts", "server-portable/test-
 function walkProblems(files: string[], exceptions: readonly (readonly [string, string, string])[] = LISTEN_EVERY_ADDRESS): string[] {
   const out: string[] = [];
   const missing = LISTEN_WALK_HELD.filter((f) => !files.includes(f));
-  if (files.length < 30 || missing.length) out.push(`check 42's walk read ${files.length} suite files${files.length < 30 ? ", under 30" : ""}${missing.length ? `, missing ${JSON.stringify(missing)}` : ""}: it lists every test-* and smoke* file`);
+  if (files.length < 30 || missing.length) out.push(`check 42's walk read ${files.length} suite files${files.length < 30 ? ", under 30" : ""}${missing.length ? `, missing ${JSON.stringify(missing)}` : ""}: it lists every test-* and smoke* file and each evals/_* child`);
   for (const [file, fragment] of exceptions) if (!files.includes(file)) out.push(`LISTEN_EVERY_ADDRESS names \`${fragment}\` in ${file}, which check 42's walk does not read — drop the entry`);
   return out;
 }
@@ -9109,6 +9121,9 @@ function checkLoopbackListeners() {
     ['const s = Bun.serve({ port: 0, fetch: () => new Response(token) });\nconst t = Bun.serve({ port: 0, fetch: () => new Response(token) });', 3, ["new Response(token)"]],
     ['const s = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response(token) });', 1, ["new Response(token)"]],
     ['const s = Bun.serve({ port: 0 });', 2, ["new Response(token)"]],
+    // The eval children's own shape (SMD-3405): the server under test on a port-0 bind, dialled by a base built on its port.
+    ["const server = Bun.serve({ port: 0, fetch: worker.fetch });\nconst BASE = `http://localhost:${server.port ?? 0}`;", ["site@1", "dial@2"]],
+    ['const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: worker.fetch });\nconst BASE = `http://127.0.0.1:${server.port ?? 0}`;', 0],
   ];
   const wrong = cases.map(([t, want, allowed]) => {
     const problems = listenProblems(t, allowed ?? []);
@@ -9125,6 +9140,17 @@ function checkLoopbackListeners() {
     /x\/gone\.ts, which check 42's walk does not read/.test(walkProblems(many, [["x/gone.ts", "f", "why"]]).join()),
   ].map((ok, i) => (ok ? -1 : i)).filter((i) => i >= 0);
   if (walkWrong.length) fail(SELF, `check 42's walk guard no longer reads its probe as written (cases ${walkWrong.join(", ")}): a full walk passes, so does one of 30, one of 29 or missing a held suite fails, an exception naming a file outside it fails (SMD-3323)`);
+  // The walk's names (SMD-3405): the suites and smoke scripts, a test-* directory's parts, and the eval children at the
+  // top of evals/; not an eval's parent or library, evals/auth/ or evals/orchestration/ (0.0.0.0 in their containers
+  // on purpose), an `_` file under another evals/, a declaration file, node_modules or a file that is no script.
+  const reads: [string, boolean][] = [
+    ["evals/_write-path-arm.ts", true], ["evals/_chunk-e2e-child.ts", true], ["evals/_child.mjs", true],
+    ["server-portable/test-rest.ts", true], ["dashboard/smoke-oauth.ts", true], ["db/test-x/part.ts", true],
+    ["evals/eval-write-path.ts", false], ["evals/write-path.ts", false], ["evals/auth/_x.ts", false], ["evals/orchestration/front.ts", false],
+    ["x/evals/_y.ts", false], ["evals/_types.d.ts", false], ["evals/_notes.md", false], ["db/node_modules/x/test-a.ts", false], ["db/run.ts", false],
+  ];
+  const readsWrong = reads.filter(([n, want]) => listenWalkReads(n) !== want).map(([n]) => n);
+  if (readsWrong.length) fail(SELF, `check 42's walk no longer reads its names as written (${JSON.stringify(readsWrong)}): it reads every test-* and smoke* script, each script in a test-* directory and each evals/_* script at the top of evals/, and leaves an eval's parent, evals/auth/, evals/orchestration/, declaration files, node_modules and what is no script (SMD-3405)`);
   if (wrong.length) fail(SELF, `check 42 no longer reads its probe as written (${JSON.stringify(wrong)}): code alone is read and an unreadable file reported, a call's own top-level hostname with no spread after it, a node listen's host, a child's OB1_LISTEN_HOST, and each exception naming one site still on every address (SMD-3323)`);
   const files = listenLoopbackFiles();
   if (files === null) return;
@@ -10116,7 +10142,14 @@ checkRouteTables();
 //       and fails;
 //   no path  a rule naming no `Path` or `PathPrefix` (a `PathRegexp`, or a
 //       `Host` or `Method` alone) is one this cannot read either, and fails
-//       (SMD-5671): it would need no row and have no backend checked.
+//       (SMD-5671): it would need no row and have no backend checked;
+//   a part unread  so does a rule with a way to match, its `&&` and `||`
+//       worked out, that names neither (`Path(…) || PathRegexp(…)`: the
+//       regexp's paths would need no row), and one leaving out by any other
+//       matcher (`A && !(PathRegexp(…))`: no row would say 404), each named
+//       in the failure (SMD-5743). A matcher beside a path in one way to
+//       match (`PathPrefix(…) && PathRegexp(…)`) only narrows a path with a
+//       row, and passes.
 // What each row says beyond that — a path kept or stripped, a 502 — is prose
 // this check does not read.
 type PathRow = { paths: string[]; answer: string };
@@ -10147,19 +10180,76 @@ const oneGroup = (s: string) => {
   }
   return depth === 0;
 };
-/** What 28b says of a rule `rulePaths` reads no path from (SMD-5671); it learns no other matcher. */
+/** What 28b says of a rule `rulePaths` reads no path from (SMD-5671), or of one way a rule can match that names none (SMD-5743); it learns no other matcher. */
 const PATHLESS = "names no path 28b can read: 28b reads only `Path` and `PathPrefix`";
+/** A matcher 28b reads a path from: `Path` or `PathPrefix` of one backtick literal, as `rulePaths` reads it. */
+const PATH_MATCHER = /^Path(?:Prefix)?\(`[^`]+`\)$/;
+/**
+ * The ways a rule's text can match (SMD-5743), each the matchers that must all hold, as Traefik reads `&&`, `||` (`&&`
+ * binding tighter) and groups: `(A || B) && C` matches as `A && C` or as `B && C`. A string saying where when the text is
+ * not matchers, `&&`, `||` and groups alone: a `!`, or a matcher whose arguments are not quoted strings.
+ */
+function ruleWays(text: string): string[][] | string {
+  const lex = /\s*(\(|\)|&&|\|\||[A-Za-z]\w*\(\s*(?:`[^`]*`|"[^"]*")(?:\s*,\s*(?:`[^`]*`|"[^"]*"))*\s*\))/y;
+  const tokens: string[] = [];
+  for (let at = 0; text.slice(at).trim() !== "";) {
+    lex.lastIndex = at;
+    const m = lex.exec(text);
+    if (!m) return `has no matcher, \`&&\`, \`||\` or group at ${JSON.stringify(text.slice(at).trim())}`;
+    tokens.push(m[1]);
+    at = lex.lastIndex;
+  }
+  let i = 0;
+  const no = (what: string): never => { throw new Error(what); };
+  const either = (): string[][] => { const ways = both(); while (tokens[i] === "||") { i++; ways.push(...both()); } return ways; };
+  const both = (): string[][] => {
+    let ways = one();
+    while (tokens[i] === "&&") { i++; const next = one(); ways = ways.flatMap((a) => next.map((b) => [...a, ...b])); }
+    return ways;
+  };
+  const one = (): string[][] => {
+    const t = tokens[i++];
+    if (t === "(") { const ways = either(); if (tokens[i++] !== ")") no("opens a group it does not close"); return ways; }
+    return t === undefined || t === ")" || t === "&&" || t === "||" ? no(`has ${t === undefined ? "nothing" : JSON.stringify(t)} where a matcher or group goes`) : [[t]];
+  };
+  try {
+    const ways = either();
+    return i < tokens.length ? `has ${JSON.stringify(tokens[i])} after its last matcher or group` : ways;
+  } catch (e) {
+    return (e as Error).message;
+  }
+}
 /**
  * A router's rule as the paths it routes and the paths it leaves out (SMD-5497): `A` routes A's paths, and `A && !(B)`, B
  * a group closing the rule with no `!` in A or B, and A one group or holding no `||`, leaves out B's. Any other use of `!`
  * is a rule this cannot read (`unread`): `(A && !(B)) || C` is never filed as leaving C out (review pass 1), nor
- * `X || Y && !(B)`, which Traefik reads as `X || (Y && !(B))`, as leaving B out of X (review pass 2).
+ * `X || Y && !(B)`, which Traefik reads as `X || (Y && !(B))`, as leaving B out of X (review pass 2). Nor is a rule naming
+ * no `Path` or `PathPrefix` before its negation (SMD-5671), one with a way to match that names neither, as the
+ * `PathRegexp` of `Path(…) || PathRegexp(…)` (a way naming one beside another matcher only narrows a path with a row), or
+ * one leaving out with a matcher other than those two, as `A && !(PathRegexp(…))` (SMD-5743).
  */
-const ruleParts = (rule: string): { paths: string[]; out: string[]; unread?: string } => {
-  if (!rule.includes("!")) return { paths: rulePaths(rule), out: [] };
-  const m = /^(.+) && !\(((?:[^()!]|\([^()!]*\))*)\)$/.exec(rule);
-  if (!m || m[1].includes("!") || (m[1].includes("||") && !oneGroup(m[1]))) return { paths: [], out: [], unread: `its rule ${JSON.stringify(rule)} negates other than as one trailing \` && !(…)\` after one group` };
-  return { paths: rulePaths(m[1]), out: rulePaths(m[2]) };
+const ruleParts = (rule: string): { paths: string[]; out: string[]; unread: string[] } => {
+  let [routes, leftOut] = [rule, ""];
+  if (rule.includes("!")) {
+    const m = /^(.+) && !\(((?:[^()!]|\([^()!]*\))*)\)$/.exec(rule);
+    if (!m || m[1].includes("!") || (m[1].includes("||") && !oneGroup(m[1]))) return { paths: [], out: [], unread: [`its rule ${JSON.stringify(rule)} negates other than as one trailing \` && !(…)\` after one group`] };
+    [routes, leftOut] = [m[1], m[2]];
+  }
+  const paths = rulePaths(routes);
+  const unread: string[] = [];
+  const said = `its rule ${JSON.stringify(rule)}`;
+  if (paths.length === 0) unread.push(`${said} ${PATHLESS}`);
+  else {
+    const ways = ruleWays(routes);
+    if (typeof ways === "string") unread.push(`${said} ${ways}, so 28b cannot read the ways it can match`);
+    else for (const way of ways) if (!way.some((t) => PATH_MATCHER.test(t))) unread.push(`${said} can match as ${JSON.stringify(way.join(" && "))}, which ${PATHLESS}`);
+  }
+  if (leftOut) {
+    const ways = ruleWays(leftOut);
+    if (typeof ways === "string") unread.push(`${said} leaves out a part that ${ways}, so 28b cannot read what it leaves out`);
+    else for (const t of new Set(ways.flat())) if (!PATH_MATCHER.test(t)) unread.push(`${said} leaves out by ${JSON.stringify(t)}, which 28b cannot read: it reads what a rule leaves out only from \`Path\` and \`PathPrefix\``);
+  }
+  return { paths, out: rulePaths(leftOut), unread };
 };
 /** Where deploy/README.md's path table and the route tables disagree, one line each (empty when they agree). */
 function pathTableProblems(readme: string, tables: readonly (readonly [file: string, table: string])[]): string[] {
@@ -10171,10 +10261,10 @@ function pathTableProblems(readme: string, tables: readonly (readonly [file: str
     const http = (Bun.YAML.parse(table) as { http: { routers: Record<string, { rule: string; service: string }>; services?: Record<string, { loadBalancer: { servers: { url: string }[] } }> } }).http;
     for (const [name, router] of Object.entries(http.routers)) {
       const { paths, out: leftOut, unread } = ruleParts(router.rule);
-      if (unread) out.push(`cannot read ${file}'s router ${name}: ${unread}`);
       // A rule naming no path literal (a `PathRegexp`, or a `Host` or `Method` alone) would need no row and have no backend
-      // checked: it fails rather than pass unread (SMD-5671).
-      else if (paths.length === 0) out.push(`cannot read ${file}'s router ${name}: its rule ${JSON.stringify(router.rule)} ${PATHLESS}`);
+      // checked (SMD-5671); one with a way to match naming none serves that way's paths with no row, and one leaving out by
+      // another matcher leaves paths out with no row saying 404 (SMD-5743): each fails rather than pass unread, by its part.
+      for (const u of unread) out.push(`cannot read ${file}'s router ${name}: ${u}`);
       for (const p of paths) {
         routed.add(p);
         if (!rows.some((r) => r.paths.includes(p))) out.push(`names no row for \`${p}\`, which ${file}'s router ${name} routes`);
@@ -10224,16 +10314,34 @@ function checkPathTable() {
   // tighter than `||` (review pass 2).
   const ungrouped = ruleParts("Path(`/a`) || PathPrefix(`/a/`) && !(Path(`/a/x`) || PathPrefix(`/a/x/`))");
   const grouped = ruleParts("(Path(`/a`) || PathPrefix(`/a/`)) && !(Path(`/a/x`) || PathPrefix(`/a/x/`))");
-  if (!ungrouped.unread || grouped.unread || grouped.out.join() !== "/a/x" || grouped.paths.join() !== "/a") fail(SELF, "check 28b's ruleParts no longer refuses `A || B && !(C)` while reading `(A || B) && !(C)` (its own probe)");
+  if (ungrouped.unread.length === 0 || grouped.unread.length > 0 || grouped.out.join() !== "/a/x" || grouped.paths.join() !== "/a") fail(SELF, "check 28b's ruleParts no longer refuses `A || B && !(C)` while reading `(A || B) && !(C)` (its own probe)");
   // A router the README has never heard of, added to compose.yaml's table.
   const added = tables.map(([file, table]) => [file, file === "compose.yaml" ? table.replace("  routers:\n", `  routers:\n${routeRouter("probe", "PathPrefix(\`/probe/\`)", 30, "", "mcp")}`) : table] as const);
   if (!pathTableProblems(readme, added).some((p) => p.includes("`/probe`"))) fail(SELF, "check 28b no longer catches a router added to compose.yaml's table with no row (its own probe)");
   // A router whose rule names no `Path` or `PathPrefix`, added to compose.yaml's table: each fails by name (SMD-5671).
+  // A function, not a string, so a regexp's `$` is no replacement pattern.
+  const plant = (name: string, rule: string) => pathTableProblems(readme, tables.map(([file, table]) => [file, file === "compose.yaml" ? table.replace("  routers:\n", () => `  routers:\n${routeRouter(name, rule, 30, "", "mcp")}`) : table] as const));
   const PATHLESS_RULES: [string, string][] = [["probe-regexp", "PathRegexp(`^/probe/[a-z]+$`)"], ["probe-host", "Host(`probe.example`)"], ["probe-method", "Method(`GET`)"]];
   for (const [name, rule] of PATHLESS_RULES) {
-    // A function, not a string, so the regexp's `$` is no replacement pattern.
-    const planted = tables.map(([file, table]) => [file, file === "compose.yaml" ? table.replace("  routers:\n", () => `  routers:\n${routeRouter(name, rule, 30, "", "mcp")}`) : table] as const);
-    if (!pathTableProblems(readme, planted).some((p) => p.includes(`compose.yaml's router ${name}:`) && p.includes(PATHLESS))) fail(SELF, `check 28b no longer fails a router whose rule is ${rule}, which names no \`Path\` or \`PathPrefix\` (its own probe, SMD-5671)`);
+    if (!plant(name, rule).some((p) => p.includes(`compose.yaml's router ${name}:`) && p.includes(PATHLESS))) fail(SELF, `check 28b no longer fails a router whose rule is ${rule}, which names no \`Path\` or \`PathPrefix\` (its own probe, SMD-5671)`);
+  }
+  // A router whose rule names a path beside a part 28b cannot read, added the same way: each fails by that part (SMD-5743).
+  const PART_RULES: [name: string, rule: string, want: string][] = [
+    ["probe-or-regexp", "Path(`/mcp`) || PathRegexp(`^/secret`)", `can match as "PathRegexp(\`^/secret\`)", which ${PATHLESS}`],
+    ["probe-or-host", "Path(`/mcp`) || Host(`p.example`)", `can match as "Host(\`p.example\`)", which ${PATHLESS}`],
+    ["probe-out-regexp", "(Path(`/mcp`)) && !(PathRegexp(`^/mcp/x`))", `leaves out by "PathRegexp(\`^/mcp/x\`)", which 28b cannot read`],
+    ["probe-unquoted", "Path(`/mcp`) || Method(GET)", `has no matcher, \`&&\`, \`||\` or group at "Method(GET)", so 28b cannot read the ways it can match`],
+    ["probe-out-unquoted", "(Path(`/mcp`)) && !(Method(GET))", `leaves out a part that has no matcher, \`&&\`, \`||\` or group at "Method(GET)", so 28b cannot read what it leaves out`],
+  ];
+  for (const [name, rule, want] of PART_RULES) {
+    if (!plant(name, rule).some((p) => p.startsWith(`cannot read compose.yaml's router ${name}: `) && p.includes(want))) fail(SELF, `check 28b no longer fails a router whose rule is ${rule} by the part it cannot read (its own probe, which expects "${want}", SMD-5743)`);
+  }
+  // …while a matcher beside a path in one way to match only narrows a path with a row, and the health router's rule matches
+  // only in ways that each name a path: neither fails (SMD-5743).
+  const READ_RULES: [name: string, rule: string][] = [["probe-narrowed", "PathPrefix(`/mcp/`) && PathRegexp(`x$`)"], ["probe-health", "(Path(`/health`) || Path(`/health/`)) && (Method(`GET`) || Method(`HEAD`) || Method(`OPTIONS`))"]];
+  for (const [name, rule] of READ_RULES) {
+    const said = plant(name, rule).filter((p) => p.includes(`router ${name}`));
+    if (said.length > 0) fail(SELF, `check 28b fails a router whose rule is ${rule}, which it reads: ${said.join("; ")} (its own probe, SMD-5743)`);
   }
 }
 checkPathTable();

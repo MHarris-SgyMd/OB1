@@ -1609,13 +1609,13 @@ else {
   const twoBehind = await run({ ...BASE_OK, ...NO_DB, OB1_STORE: "sql", DATABASE_URL: LIVE });
   await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("027") || f.startsWith("074") || f.startsWith("075") });
   const twoBack = await run({ ...BASE_OK, ...NO_DB, OB1_STORE: "sql", DATABASE_URL: LIVE });
-  assert(pre075.code === 0 && /search signatures[^\n]*search_thoughts_hybrid has no 8-argument min_trust form, from before migration 075: every search answers, and min_trust \(SMD-1724\) does not reach the hybrid the search tools read/.test(pre075.out) && /Apply db\/migrations\/075_min_trust_hybrid\.sql, then 077_references_settled\.sql \(077 last defines search_thoughts_current's 8-argument body\)\./.test(pre075.out),
+  assert(pre075.code === 0 && /search signatures[^\n]*search_thoughts_hybrid has no 8-argument min_trust form, from before migration 075: every search answers, and min_trust \(SMD-1724\) does not reach the hybrid the search tools read/.test(pre075.out) && /Apply db\/migrations\/075_min_trust_hybrid\.sql, then 077_references_settled\.sql\. Then, where thoughts has valid_until \(migration 179\), db\/migrations\/189_ended_facts_rank_lower\.sql, which last defines search_thoughts_current's 8-argument body\./.test(pre075.out),
     "a brain before 075 — the hybrid's 7-argument form alone, 027's body — starts with a warning naming 075");
-  assert(wrapperAlone.code === 1 && /search signatures[^\n]*is 075's 7-argument search_thoughts_hybrid, which calls its 8-argument form, and that form is missing/.test(wrapperAlone.out),
+  assert(wrapperAlone.code === 1 && /search signatures[^\n]*is 075's 7-argument search_thoughts_hybrid, which calls its 8-argument form, and that form is missing/.test(wrapperAlone.out) && /8-argument body\. 075 re-creates the hybrid's 8-argument form beside the 7\./.test(wrapperAlone.out),
     "…075's wrapper with its 8-argument form dropped fails the start: every search would fail");
-  assert(no7.code === 1 && /search signatures[^\n]*the 7-argument search_thoughts_hybrid the servers call is missing beside 075's 8-argument form/.test(no7.out) && bothBack.code === 0 && /search signatures[^\n]*with min_trust's 8-argument hybrid beside them \(075\)/.test(bothBack.out),
+  assert(no7.code === 1 && /search signatures[^\n]*the 7-argument search_thoughts_hybrid the servers call is missing beside 075's 8-argument form/.test(no7.out) && /8-argument body\. 075's CREATE OR REPLACE puts the hybrid's 7-argument form back/.test(no7.out) && bothBack.code === 0 && /search signatures[^\n]*with min_trust's 8-argument hybrid beside them \(075\)/.test(bothBack.out),
     "…its 8-argument form alone fails the start, the servers' call gone; 075 re-applied is the shipped pair again");
-  assert(stale7.code === 0 && /search signatures[^\n]*search_thoughts_hybrid's 7-argument form is not 075's — an earlier migration re-applied by hand over it — so the servers' call runs that body/.test(stale7.out) && /Apply db\/migrations\/075_min_trust_hybrid\.sql, then 077_references_settled\.sql \(077 last defines search_thoughts_current's 8-argument body\)\./.test(stale7.out),
+  assert(stale7.code === 0 && /search signatures[^\n]*search_thoughts_hybrid's 7-argument form is not 075's — an earlier migration re-applied by hand over it — so the servers' call runs that body/.test(stale7.out) && /Apply db\/migrations\/075_min_trust_hybrid\.sql, then 077_references_settled\.sql\. Then, where thoughts has valid_until \(migration 179\), db\/migrations\/189_ended_facts_rank_lower\.sql, which last defines search_thoughts_current's 8-argument body\./.test(stale7.out),
     "…and a 7-argument form that is not 075's wrapper beside the 8 — 027 re-applied by hand — is a warning naming 075 (first review pass, run-it)");
   assert(twoBehind.code === 0 && /search signatures[^\n]*match_thoughts' is 020's, from before migration 074; and search_thoughts_hybrid's 7-argument form is not 075's/.test(twoBehind.out)
       && /Apply db\/migrations\/074_min_trust\.sql, then 075_min_trust_hybrid\.sql and 077_references_settled\.sql\./.test(twoBehind.out)
@@ -8602,11 +8602,14 @@ if (want("11")) {
   console.log("\n[11] --deep's provider probes are each a span and a point where a collector is named, sent before the report and said in a telemetry row; a plain preflight starts no telemetry (SMD-1849 PR 2d)");
   const posted: { path: string; body: string }[] = [];
   let collectorStatus = 200;
+  // How long the collector takes to answer (SMD-3277's row: a second).
+  let collectorDelayMs = 0;
   const collector = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
     async fetch(req) {
       posted.push({ path: new URL(req.url).pathname, body: await req.text() });
+      if (collectorDelayMs > 0) await Bun.sleep(collectorDelayMs);
       return new Response(collectorStatus === 200 ? "{}" : "down", { status: collectorStatus, headers: { "content-type": "application/json" } });
     },
   });
@@ -8621,7 +8624,9 @@ if (want("11")) {
   });
   const OTEL_UNSET = Object.fromEntries(["OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT", "OTEL_SDK_DISABLED", "OTEL_SERVICE_NAME", "OTEL_TRACES_EXPORTER", "OTEL_METRICS_EXPORTER", "OTEL_LOGS_EXPORTER",
     // The whole-number settings too, so a developer's own cannot put a note ahead of a row's (SMD-3235 review pass 2).
-    ...["OTEL_BSP", "OTEL_BLRP"].flatMap((p) => [`${p}_MAX_QUEUE_SIZE`, `${p}_MAX_EXPORT_BATCH_SIZE`, `${p}_SCHEDULE_DELAY`, `${p}_EXPORT_TIMEOUT`]), "OTEL_METRIC_EXPORT_INTERVAL", "OTEL_METRIC_EXPORT_TIMEOUT"].map((k) => [k, undefined]));
+    ...["OTEL_BSP", "OTEL_BLRP"].flatMap((p) => [`${p}_MAX_QUEUE_SIZE`, `${p}_MAX_EXPORT_BATCH_SIZE`, `${p}_SCHEDULE_DELAY`, `${p}_EXPORT_TIMEOUT`]), "OTEL_METRIC_EXPORT_INTERVAL", "OTEL_METRIC_EXPORT_TIMEOUT",
+    // And the exporters' timeout, read here since SMD-3277.
+    "OTEL_EXPORTER_OTLP_TIMEOUT", "OTEL_EXPORTER_OTLP_TRACES_TIMEOUT", "OTEL_EXPORTER_OTLP_METRICS_TIMEOUT", "OTEL_EXPORTER_OTLP_LOGS_TIMEOUT"].map((k) => [k, undefined]));
   const ENV = { ...DB_DOWN, ...NO_KEYS, ...OTEL_UNSET, OB1_LLM_BASE_URL: `http://user:s3cret-2d@127.0.0.1:${provider.port}/v1`, OB1_METADATA_MODEL: "meta-7b" };
   const COLLECTOR = `http://127.0.0.1:${collector.port}`;
 
@@ -8687,6 +8692,23 @@ if (want("11")) {
   const pastedPieces = Array.from({ length: PASTED.length - 3 }, (_, i) => PASTED.slice(i, i + 4)).filter((piece) => pasted.out.includes(piece));
   assert(/!\s+telemetry\s+the provider probes' spans and points sent — OTEL_BSP_SCHEDULE_DELAY \(a value not shown\) is not a whole number of at least 0: 5000 is used; /.test(pasted.out) && pastedPieces.length === 0,
     `a secret in OTEL_BSP_SCHEDULE_DELAY: named in the row, no four characters of it in any line (${pastedPieces.join(", ") || "none said"}; ${row(pasted.out, "telemetry").trim().slice(0, 240)})`);
+  // A secret of digits alone in OTEL_EXPORTER_OTLP_TIMEOUT and each signal's own, the collector answering in a second
+  // (SMD-3277): the SDK handed it to its transport's timer, and Bun's TimeoutOverflowWarning printed it whole on
+  // stderr at every export. Now the exporters are given the bound: the probes' spans and points are sent, each signal's
+  // own named held, and no line holds four characters of the value.
+  const OVERFLOW = "4111111111111111";
+  const timeoutsPasted = Object.fromEntries(["OTEL_EXPORTER_OTLP_TIMEOUT", "OTEL_EXPORTER_OTLP_TRACES_TIMEOUT", "OTEL_EXPORTER_OTLP_METRICS_TIMEOUT", "OTEL_EXPORTER_OTLP_LOGS_TIMEOUT"].map((k) => [k, OVERFLOW]));
+  collectorDelayMs = 1_000;
+  posted.length = 0;
+  const overflowed = await run({ ...ENV, OTEL_EXPORTER_OTLP_ENDPOINT: COLLECTOR, ...timeoutsPasted }, "--deep");
+  collectorDelayMs = 0;
+  // The ports left out first, which could hold four of its digits by chance.
+  const overflowOut = [collector.port, provider.port].reduce((s, p) => s.replaceAll(`:${p}`, ":<port>"), overflowed.out);
+  const overflowPieces = Array.from({ length: OVERFLOW.length - 3 }, (_, i) => OVERFLOW.slice(i, i + 4)).filter((piece) => overflowOut.includes(piece));
+  assert(/!\s+telemetry\s+the provider probes' spans and points sent — /.test(overflowed.out)
+    && ["TRACES", "METRICS"].every((s) => row(overflowed.out, "telemetry").includes(`OTEL_EXPORTER_OTLP_${s}_TIMEOUT (a value not shown) is held to `))
+    && !overflowed.out.includes("TimeoutOverflowWarning") && overflowPieces.length === 0 && posted.some((p) => p.path === "/v1/traces") && posted.some((p) => p.path === "/v1/metrics"),
+    `the OTLP timeout variables at ${OVERFLOW.length} digits, a collector answering in 1 s: the probes' spans and points sent, each signal's own named held, no TimeoutOverflowWarning, no four characters of the value in any line (${overflowPieces.join(", ") || "none said"}; ${row(overflowed.out, "telemetry").trim().slice(0, 400)})`);
   const halfWrong = await run({ ...ENV, OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: "not a url", OTEL_EXPORTER_OTLP_METRICS_ENDPOINT: `${COLLECTOR}/v1/metrics` }, "--deep");
   assert(/!\s+telemetry\s+the provider probes' points sent — .*OTEL_EXPORTER_OTLP_TRACES_ENDPOINT is not an http\(s\) URL/.test(halfWrong.out),
     `a traces endpoint that is no URL beside one for metrics: a warning that names it, points sent (${row(halfWrong.out, "telemetry").trim().slice(0, 200)})`);

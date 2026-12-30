@@ -9764,4 +9764,42 @@ console.log("\n[24] --reapply on a brain holding rows a later migration's rule a
   await resetSchema(URL_, OPTS);
 }
 
+console.log("\n[20dj] Migration 189: onto a populated brain at the file before it — every thought with an open window answering row for row as before, one that ended and one not started yet demoted with their reasons, an operator's REVOKE on the 8-argument form kept, no row and no audit row moved; a re-apply of 077 by hand puts the older body back and 189 after it the shipped one (SMD-5728 PR 2)");
+{
+  const the189 = MIGRATIONS.find((f) => f.endsWith("_ended_facts_rank_lower.sql"))!;  // by name: renumbered when main takes its number
+  const the077 = MIGRATIONS.find((f) => f.endsWith("_references_settled.sql"))!;
+  const sql = await brainBefore(the189);
+  const put = async (content: string, axis: number, window: Record<string, string> = {}) => {
+    const id = ((await sql`SELECT upsert_thought(${content}, ${JSON.stringify({ metadata: { type: "note" } })}::text::jsonb, ${vec2(axis)}::vector) AS r`)[0].r as { id: string }).id;
+    if (Object.keys(window).length) await sql`UPDATE thoughts SET valid_from = ${window.from ?? null}::timestamptz, valid_until = ${window.until ?? null}::timestamptz WHERE id = ${id}::uuid`;
+    return id;
+  };
+  try {
+    for (let i = 0; i < 4; i++) await put(`[20dj] UPG-189 note ${i}`, i);
+    const ended = await put("[20dj] UPG-189 ended in June", 1, { until: "2026-06-01T00:00:00Z" }), notYet = await put("[20dj] UPG-189 starts in a hundred years", 1, { from: "2126-01-01T00:00:00Z" });
+    const ahead = await put("[20dj] UPG-189 ends in a hundred years", 1, { until: "2126-01-01T00:00:00Z" });
+    await sql.unsafe(`REVOKE ALL ON FUNCTION search_thoughts_current(vector, text, float, int, jsonb, float, float, text) FROM PUBLIC`);
+    type Row = { id: string; score: number; demoted: string[] | null; d: number };
+    const read = async () => (await sql.unsafe(`SELECT id::text AS id, score, demoted, window_demoted AS d FROM search_thoughts_current('${vec2(1)}'::vector, 'UPG-189', 0.0, 10, '{}'::jsonb)`)) as Row[];
+    const standing = (rows: Row[]) => JSON.stringify(rows.filter((r) => r.id !== ended && r.id !== notYet).map((r) => [r.id, r.score, r.demoted]));
+    const before = await read(), rowsBefore = await thoughtRowsWithEmbedding(sql), [{ c: auditBefore }] = await sql`SELECT count(*)::int AS c FROM thought_audit`;
+    await applyMigrations(URL_, { ...OPTS, only: (f) => f === the189 });
+    const after = await read(), [{ c: auditAfter }] = await sql`SELECT count(*)::int AS c FROM thought_audit`;
+    const [{ acl }] = await sql`SELECT proacl::text AS acl FROM pg_proc WHERE oid = 'search_thoughts_current(vector, text, float, int, jsonb, float, float, text)'::regprocedure`;
+    const why = (rows: Row[], id: string) => rows.find((r) => r.id === id)?.demoted?.join() ?? "-";
+    assert(before.length === 7 && before.every((r) => r.demoted === null) && standing(after) === standing(before) && why(after, ahead) === "-"
+        && (await thoughtRowsWithEmbedding(sql)) === rowsBefore && Number(auditAfter) === Number(auditBefore) && acl !== null && !/(^|[{,])=X/.test(String(acl)),
+      `every thought whose window is open, or ends ahead, answers as before; no row or audit row moved; the operator's REVOKE stands (${after.length} rows)`);
+    assert(why(after, ended) === "expired" && why(after, notYet) === "not started yet" && after.slice(-2).every((r) => r.id === ended || r.id === notYet) && after[0].d === 2,
+      `the fact that ended and the one not started yet come last, each with its reason (${why(after, ended)}; ${why(after, notYet)}; ${after[0]?.d} demoted)`);
+    // By hand: 077 again puts back a body that ranks them as current; 189 after it, as preflight's remedies say, the shipped one.
+    await applyMigrations(URL_, { ...OPTS, only: (f) => f === the077 });
+    const older = await read();
+    await applyMigrations(URL_, { ...OPTS, only: (f) => f === the189 });
+    assert(older.every((r) => r.demoted === null) && JSON.stringify(await read()) === JSON.stringify(after), "077 applied again by hand ranks them as current, and 189 after it gives the shipped answers back");
+  } finally {
+    await sql.close();
+  }
+}
+
 report();
