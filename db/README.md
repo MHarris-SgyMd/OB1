@@ -4431,7 +4431,7 @@ another writer moved and embeds it again, vector or not.
 OB1_EMBEDDING_MODEL=bge-m3 bun reembed.ts --url postgres://… --switch-model
 bun reembed.ts --url … --status              # where the pass stands
 bun reembed.ts --url … --dry-run             # what a run would do; writes nothing
-bun reembed.ts --url … --job reembed:x@1024:ctx   # a backfill under the same model (keep the reembed: prefix — preflight reports by it)
+bun reembed.ts --url … --job reembed:x@1024:ctx   # a backfill under the same model (the reembed: prefix is required — preflight reports by it)
 bun reembed.ts --url … --retry-failed        # failed rows back into the pool first
 bun reembed.ts --url … --retry-fallbacks     # …and the rows stored with a head window (below)
 bun reembed.ts --url … --follow [SECONDS]    # then poll every SECONDS (15 bare), pooling again at each, until a signal (SMD-2679); refused, exit 2, under a model name or --job its heartbeat row cannot carry — run it once instead (SMD-3486)
@@ -4539,9 +4539,15 @@ the server sends, and 009 or 036 re-applied by hand puts the two-argument form
 back beside it) — and `updated_at
 trigger` that 001's trigger is still enabled after 021's backfill held it off. `--status` and the end of a run print `preflight will
 warn until this finishes:` with the same counts, so the two never disagree. A
-`--job` key without the prefix is accepted and noted: preflight will not report
-it. A key whose model is no longer the recorded one — a switch abandoned or
-reverted — is reported as such, with its two remedies: finish that switch in
+`--job` key without the prefix is refused in every mode — a run,
+`--retry-failed`, `--retry-fallbacks`, `--accept-failed`, `--retire`,
+`--status` and `--dry-run` alike — with `--retire`'s words (`Refusing --job
+<key>: its key does not start with reembed:, so it is another tool's pass, not
+this one's. Nothing was written.`), exit 2, before anything is written: every
+reader and writer is scoped to the key alone, so another tool's key would put
+the requeues and the pool over that tool's rows (SMD-1311). A key whose model
+is no longer the recorded one — a switch abandoned or reverted — is reported as
+such, with its two remedies: finish that switch in
 its own environment, or retire its record with `--retire <key>`, which refuses
 the recorded model's keys, another tool's, an empty one and one with a live
 lease. A row the provider refuses permanently — a content filter, say — is the
