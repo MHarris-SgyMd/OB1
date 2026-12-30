@@ -454,7 +454,15 @@ jev/h2o/install.sh --check    # change nothing: is what runs what this checkout 
 
 Run it from a checkout at the commit the brain runs: a release's tree, not a
 worktree with work in progress. It installs that checkout's `serve.py` and
-pins.
+pins. Where two brains share the tier (stable and the canary reach the same
+:8022), it is one tier with one set of pins: install it, and check it, from
+the checkout you mean it to follow, since `--check` from the other brain's
+checkout reads its pins and an install from there moves the shared tier.
+
+Before a first install, or one that changes the list: about 1.2 GB of disk for
+the environment (and 9.1 GB for the weights where they are not cached), the
+network for github.com and pypi.org, and no one-shot consolidation run in
+progress (the switch, below).
 
 **Where things go.** The plist goes to `~/Library/LaunchAgents` and the log to
 `~/Library/Logs`. What the tier runs, the weights apart, goes into
@@ -476,8 +484,10 @@ offline (`HF_HUB_OFFLINE=1`). `--check` reads the cache for that reason: it
 asks for `serve.py`'s list of files offline, as a start does, and looks for
 `model.safetensors` in the answer.
 
-**What an install does,** in order. One install runs in a directory at a time
-(a lock, `install.lock`, a link whose text is the run's process id).
+**What an install does,** in order. One install runs in a directory at a time:
+a lock, `install.lock`, a link whose text is the run's process id. It is never
+taken over. A run that was killed outright leaves it, the next run says so
+with whether that process is still there, and you remove it.
 
 1. **The environment.** One that is as pinned is kept. Otherwise one is made
    whole under a name nothing has: the Python fetched and checked, then the
@@ -523,12 +533,16 @@ says what `launchd` would load next, not what it runs now.
 
 **The check** prints a line each for the Python, the packages, `serve.py`,
 `contract.py`, the weights, the plist, the agent and the tier's answer, and
-exits 1 when any differs. A Python that is gone is named by its path. The
+exits 1 when any differs. An install makes them as the checkout pins, starting
+the tier again to do it; where the `agent` row says the label is loaded from
+another plist, or on another port, the install refuses and says what to do. A Python that is gone is named by its path. The
 packages are read by name and version; their hashes were held when they were
 installed.
 
 **After a restart of the machine, check that the tier answers:**
-`jev/h2o/install.sh --check`, or `curl -s http://127.0.0.1:8022/health`. The
+`jev/h2o/install.sh --check`, or `curl -s http://127.0.0.1:8022/health`. Give
+it a minute or two after login: it answers once it has loaded the model, and
+until then the check's `tier` row differs while its `agent` row reads ok. The
 stack's containers read healthy while it is down. In `launchctl print
 gui/$(id -u)/com.openbrain.h2o-tier`, a `last exit code` of 78 means the
 program the plist names can't be run, and nothing reaches the log because the
@@ -541,23 +555,46 @@ The first install leaves them where they are and copies the hand-made plist to
 `backups/`, so that plist can be put back. Remove them once you no longer mean
 to go back to it. The install's last lines name the directories of its own
 making that the plist no longer uses; these hand-made files are not among
-them.
+them. To go back: the hand-made plist is the oldest file in `backups/`.
+
+```bash
+launchctl bootout gui/$(id -u)/com.openbrain.h2o-tier
+cp ~/.local/share/open-brain/h2o-tier/backups/<the oldest> ~/Library/LaunchAgents/com.openbrain.h2o-tier.plist
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.openbrain.h2o-tier.plist
+```
 
 **Another tier, for a trial,** needs a label of its own: `--label`, with
 `--port`, and `--dir`, `--agents` and `--log` to keep its files apart.
+
+```bash
+jev/h2o/install.sh --label com.openbrain.h2o-tier-trial --port 8029 \
+  --dir ~/.cache/h2o-trial/tier --agents ~/.cache/h2o-trial/agents --log ~/.cache/h2o-trial/tier.log
+launchctl bootout gui/$(id -u)/com.openbrain.h2o-tier-trial    # when done: it is kept alive, about 9.8 GB, until this
+```
+
 `launchd` knows an agent by its label alone, so an install whose label is
 loaded from another plist than the one it would write is refused before it
-makes anything. So is one whose label is loaded from a plist that is gone,
-and one whose plist is a symbolic link. A directory named through a link, or
+makes anything. So is one that would move a loaded label to another port
+(a trial that forgot its `--label`), one whose label is loaded from a plist
+that is gone, and one whose plist is a symbolic link. A trial that forgets its
+`--port` stops at the switch, since the first tier still answers there. A directory named through a link, or
 with a doubled slash, is the same directory: the script writes each as its
 real path, which is how `launchd` reports the plist it loaded.
 
 To move the tier to another `serve.py` or another pin, run the install from
-the checkout that holds it. Directories an install no longer uses are named at
-its end and left: a plist in `backups/` may still run them. To remove the tier,
-`launchctl bootout gui/$(id -u)/com.openbrain.h2o-tier`, delete the plist from
-`~/Library/LaunchAgents`, delete the tier's directory, and, when no other tier
-reads them, the weights under `~/.cache/huggingface`. One adapter serves every
+the checkout that holds it. Directories the plist no longer uses are left, and
+named by every install and every `--check`, each with whether a plist in
+`backups/` still names it. One that none names can go; one that a copied plist
+names can go with that copy, once you no longer mean to put it back.
+
+To remove the tier: unset `OB1_CONSOLIDATE_DECIDER` and its `_URL` and `_LOCAL`
+in each brain's env file first (left set, the pass decides nothing while the
+containers read healthy). Then `launchctl bootout
+gui/$(id -u)/com.openbrain.h2o-tier`, delete the plist from
+`~/Library/LaunchAgents`, the tier's directory, its log
+(`~/Library/Logs/ob1-h2o-tier.log`) and, when no other tier reads them, the
+weights (`~/.cache/huggingface/hub/models--h2oai--h2o-lightning-4b`). A trial
+tier goes the same way, under its own label and paths. One adapter serves every
 brain on the machine (stable and the canary reach the same :8022), and its
 queue bound holds them all. The script makes the tier of a Mac with Apple
 silicon; a compose service for Linux hosts is SMD-5705.

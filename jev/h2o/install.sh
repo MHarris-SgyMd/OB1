@@ -50,7 +50,7 @@ set -euo pipefail
 # A CDPATH of the caller's would make `cd` print where it went, into the paths read from it below.
 unset CDPATH
 unset ENV APP PY BUILDING SWITCHING BACKUP NEWPLIST ENV_OK ENV_WHY APP_OK APP_WHY 2>/dev/null || true
-unset A_LOADED A_PATH A_PROGRAM A_STATE A_EXIT A_SERVE EXITED ENV_BAD APP_BAD WHY_PY WHY_APP GAVE_UP STUCK LOCKED 2>/dev/null || true
+unset A_LOADED A_PATH A_PROGRAM A_STATE A_EXIT A_SERVE EXITED ENV_BAD APP_BAD WHY_PY WHY_APP STUCK ASKED A_PORT LOCK 2>/dev/null || true
 
 # ── what is pinned ────────────────────────────────────────────────────────────────────────────────────────────────
 # The Python: python-build-standalone's install_only build for Apple silicon. Its version is the one the tier was
@@ -128,17 +128,24 @@ for p in "$DIR" "$AGENTS" "$LOG"; do
 done
 # A path is compared as text with the one launchd reports, and launchd reports the real one: links followed, a
 # doubled slash and a `..` gone (read from a throwaway agent, 2026-12-29). So each directory is written that way,
-# for as much of it as is there; what is not there yet is added as given, with no slash at its end.
+# for as much of it as is there; what is not there yet is added as given.
 real_dir() {
   local d="$1" rest=""
+  # A slash at the end would hide a file of that name from the test below.
   while [ "$d" != / ] && [ "${d%/}" != "$d" ]; do d="${d%/}"; done
+  # Something of that name that is no directory, a file or a link to nowhere, can't become one.
+  [ -d "$d" ] || { [ ! -e "$d" ] && [ ! -L "$d" ]; } || return 1
   while [ ! -d "$d" ]; do rest="/$(basename "$d")$rest"; d="$(dirname "$d")"; done
-  d="$(cd -P "$d" && pwd -P)" || return 1
+  # A `.` or `..` in the part that is not there yet can't be resolved, and launchd would resolve it once it is.
+  case "$rest/" in */./*|*/../*) return 1 ;; esac
+  # /bin/pwd, not the shell's: it gives the names as the disk spells them, where the shell keeps the caller's case.
+  d="$(cd -P "$d" && /bin/pwd -P)" || return 1
   [ "$d" != / ] || d=""
   printf '%s\n' "$d$rest"
 }
-DIR="$(real_dir "$DIR")" || refuse "--dir can't be read."
-AGENTS="$(real_dir "$AGENTS")" || refuse "--agents can't be read."
+DIR="$(real_dir "$DIR")" || refuse "--dir can't be resolved: it must be a directory this user can enter, or a name nothing has yet, given without . or .. in the part that is not there."
+AGENTS="$(real_dir "$AGENTS")" || refuse "--agents can't be resolved: it must be a directory this user can enter, or a name nothing has yet, given without . or .. in the part that is not there."
+[ -n "$DIR" ] && [ -n "$AGENTS" ] || refuse "--dir and --agents are directories of the tier's own, not the root directory."
 
 # ── can it run here? Nothing is made before this passes ───────────────────────────────────────────────────────────
 [ "$(uname -s)" = Darwin ] && [ "$(uname -m)" = arm64 ] \
@@ -201,34 +208,39 @@ app_problem() {
   [ ! -e "$APP/h2o/contract.py" ] || { echo "contract|$APP/h2o/contract.py is a second contract.py"; return 0; }
 }
 
-# Which directory of each kind: the first of env-<id>, env-<id>-2, env-<id>-3, … that is as pinned, and with none,
-# the first name nothing has. A directory that is there and is not as pinned is never changed: a plist may run it.
-# ENV_OK says which it was; ENV_WHY is what was wrong with the last one that is there, WHY_PY that one's Python,
-# and ENV_BAD how many are there and not as pinned. The same for the copies.
+# Which directory of each kind: of env-<id>, env-<id>-2, … env-<id>-99, the first that is as pinned; with none,
+# the first name nothing has. Every name is looked at before a free one is taken: an earlier directory that was
+# removed leaves a gap, and the one the plist runs is past it. A directory that is there and is not as pinned is
+# never changed: a plist may run it. ENV_OK says which it was; ENV_WHY is what was wrong with the last one that is
+# there, WHY_PY that one's Python, and ENV_BAD how many are there and not as pinned. The same for the copies.
 choose_env() {
-  local n=1 why
+  local n=1 why free=""
   ENV_OK=0; ENV_WHY=""; ENV_BAD=0; WHY_PY=""
   while [ "$n" -le 99 ]; do
     if [ "$n" = 1 ]; then ENV="$DIR/env-$ENV_ID"; else ENV="$DIR/env-$ENV_ID-$n"; fi
     PY="$ENV/python/bin/python${PYTHON_VERSION%.*}"
-    [ -e "$ENV" ] || [ -L "$ENV" ] || return 0
+    n=$((n + 1))
+    if [ ! -e "$ENV" ] && [ ! -L "$ENV" ]; then [ -n "$free" ] || free="$ENV"; continue; fi
     why="$(env_problem)"
     [ -n "$why" ] || { ENV_OK=1; return 0; }
-    ENV_WHY="$why"; WHY_PY="$PY"; ENV_BAD=$((ENV_BAD + 1)); n=$((n + 1))
+    ENV_WHY="$why"; WHY_PY="$PY"; ENV_BAD=$((ENV_BAD + 1))
   done
-  refuse "$DIR holds 99 environments for these pins and none is as pinned: remove the ones no plist runs."
+  [ -n "$free" ] || refuse "$DIR holds 99 environments for these pins and none is as pinned: remove the ones no plist runs."
+  ENV="$free"; PY="$ENV/python/bin/python${PYTHON_VERSION%.*}"
 }
 choose_app() {
-  local n=1 why
+  local n=1 why free=""
   APP_OK=0; APP_WHY=""; APP_BAD=0; WHY_APP=""
   while [ "$n" -le 99 ]; do
     if [ "$n" = 1 ]; then APP="$DIR/app-$APP_ID"; else APP="$DIR/app-$APP_ID-$n"; fi
-    [ -e "$APP" ] || [ -L "$APP" ] || return 0
+    n=$((n + 1))
+    if [ ! -e "$APP" ] && [ ! -L "$APP" ]; then [ -n "$free" ] || free="$APP"; continue; fi
     why="$(app_problem)"
     [ -n "$why" ] || { APP_OK=1; return 0; }
-    APP_WHY="$why"; WHY_APP="$APP"; APP_BAD=$((APP_BAD + 1)); n=$((n + 1))
+    APP_WHY="$why"; WHY_APP="$APP"; APP_BAD=$((APP_BAD + 1))
   done
-  refuse "$DIR holds 99 copies of this serve.py and none is whole: remove the ones no plist runs."
+  [ -n "$free" ] || refuse "$DIR holds 99 copies of this serve.py and none is whole: remove the ones no plist runs."
+  APP="$free"
 }
 
 # ── the weights ───────────────────────────────────────────────────────────────────────────────────────────────────
@@ -266,10 +278,10 @@ rendered_plist() {
 # What launchd holds under the label, read from `launchctl print`: the plist it was loaded from, the program and
 # whether serve.py's copy is among its arguments, its state, and how its program last ended, when it has ended
 # since it was loaded (a code, or the signal that killed it). The file at $PLIST says what launchd would load next;
-# this says what it runs now.
+# this says what it runs now. A_PORT is the port its environment gives the tier, when it gives one.
 agent_read() {
   local out line
-  A_LOADED=0; A_PATH=""; A_PROGRAM=""; A_STATE=""; A_EXIT=""; A_SERVE=0
+  A_LOADED=0; A_PATH=""; A_PROGRAM=""; A_STATE=""; A_EXIT=""; A_SERVE=0; A_PORT=""
   out="$(launchctl print "$DOMAIN/$LABEL" 2>/dev/null)" || return 0
   A_LOADED=1
   while IFS= read -r line; do
@@ -280,6 +292,7 @@ agent_read() {
       "${TAB}last exit code = "[0-9]*) A_EXIT="${line#"${TAB}last exit code = "}"; A_EXIT="code ${A_EXIT%%:*}" ;;
       "${TAB}last terminating signal = "*) A_EXIT="signal ${line#"${TAB}last terminating signal = "}" ;;
       "${TAB}${TAB}$APP/h2o/serve.py") A_SERVE=1 ;;
+      "${TAB}${TAB}JEV_PORT => "*) A_PORT="${line#"${TAB}${TAB}JEV_PORT => "}" ;;
     esac
   done <<EOF
 $out
@@ -291,6 +304,7 @@ agent_problem() {
   agent_read
   [ "$A_LOADED" = 1 ] || { echo "$LABEL is not loaded in $DOMAIN"; return 0; }
   [ "$A_PATH" = "$PLIST" ] || { echo "$LABEL is loaded from $A_PATH, not $PLIST"; return 0; }
+  [ -z "$A_PORT" ] || [ "$A_PORT" = "$PORT" ] || { echo "$LABEL serves port $A_PORT, not $PORT"; return 0; }
   [ "$A_PROGRAM" = "$PY" ] && [ "$A_SERVE" = 1 ] || { echo "under $LABEL launchd runs ${A_PROGRAM:-a program it does not name}, not $PY on $APP/h2o/serve.py"; return 0; }
   [ "$A_STATE" = running ] || { echo "$LABEL is loaded and not running (state: ${A_STATE:-none}${A_EXIT:+, its program last ended with $A_EXIT})"; return 0; }
 }
@@ -308,6 +322,17 @@ info_problem() {
 
 choose_env
 choose_app
+
+# The directories of this script's making that this plist does not use, and whether a copied plist still names each.
+list_unused() {
+  local old
+  for old in "$DIR"/env-* "$DIR"/app-*; do
+    [ -e "$old" ] || [ -L "$old" ] || continue
+    case "$old" in "$ENV"|"$APP") continue ;; esac
+    if grep -q -s -F "$(xml "$old")/" "$DIR"/backups/*; then say "no longer used by this plist: $old (a plist in $DIR/backups still names it: it can go when that copy is of no more use)."
+    else say "no longer used by this plist: $old (no plist in $DIR/backups names it: it can go)."; fi
+  done
+}
 
 # ── --check ───────────────────────────────────────────────────────────────────────────────────────────────────────
 if [ "$CHECK" = 1 ]; then
@@ -337,11 +362,12 @@ if [ "$CHECK" = 1 ]; then
   if [ ! -f "$PLIST" ]; then row plist "$PLIST is not there" ""
   elif [ ! -r "$PLIST" ]; then row plist "$PLIST can't be read" ""
   elif [ "$(cat "$PLIST")" = "$(rendered_plist)" ]; then row plist "" "$PLIST"
-  else row plist "$PLIST is not the template filled for this checkout's pins: $(rendered_plist | diff - "$PLIST" | grep -c '^[<>]' || true) line(s) differ" ""; fi
+  else row plist "$PLIST is not the template filled for this checkout's pins: $(rendered_plist | diff - "$PLIST" | grep -c '^>' || true) line(s) differ" ""; fi
   row agent "$(agent_problem)" "$LABEL is loaded from this plist and running"
   if healthy; then row tier "$(info_problem)" "$URL answers, at the pinned revision and weights"; else row tier "$URL/health does not answer" ""; fi
+  list_unused
   if [ "$bad" = 0 ]; then say "as pinned."; exit 0; fi
-  say "not as pinned: jev/h2o/install.sh, with these options and no --check, makes it so."
+  say "not as pinned. jev/h2o/install.sh, with these options and no --check, makes it as this checkout pins, and starts the tier again to do it. If the machine has just started, the tier may still be loading its model: check again in a minute or two first."
   exit 1
 fi
 
@@ -352,6 +378,10 @@ agent_read
 [ "$A_LOADED" = 0 ] || [ "$A_PATH" = "$PLIST" ] \
   || refuse "$LABEL is loaded from $A_PATH, and this install would replace it with $PLIST. For a second tier, name another --label; to move that one, name the --agents directory its plist is in."
 
+# The same label on another port is a second tier asked for without its --label: the first would be unloaded.
+[ "$A_LOADED" = 0 ] || [ -z "$A_PORT" ] || [ "$A_PORT" = "$PORT" ] \
+  || refuse "$LABEL serves port $A_PORT, and this install would move it to port $PORT. For a second tier, name another --label (with --dir, --agents and --log of its own); to move this one, unload it first (launchctl bootout $DOMAIN/$LABEL) and run this again."
+
 # A job launchd holds from a plist that is gone could not be put back if the new tier failed.
 [ "$A_LOADED" = 0 ] || [ -f "$PLIST" ] \
   || refuse "$LABEL is loaded from $PLIST, and that file is gone: were the new tier to fail, nothing could be put back. Put the plist back, or unload the agent (launchctl bootout $DOMAIN/$LABEL), and run this again."
@@ -360,9 +390,9 @@ agent_read
 [ ! -L "$PLIST" ] || refuse "$PLIST is a symbolic link: this install replaces a file. Put the plist itself there, or name another --agents."
 
 BUILDING=""   # a directory this run made and is filling, removed if the run stops before it is whole
-LOCKED=0      # 1 while this run holds $DIR/install.lock
-GAVE_UP=0     # 1 when the switch was given up with its reason said
+ASKED=0       # 1 once this run has asked launchd to unload the agent
 STUCK=0       # 1 when launchd would not unload the job on the way back
+LOCK="$DIR/install.lock"
 SWITCHING=0   # 1 from the moment the plist is replaced until the new tier has answered as pinned
 BACKUP=""     # the copy of the plist this run replaced
 NEWPLIST=""
@@ -375,14 +405,15 @@ fresh() {
   printf '%s\n' "$name"
 }
 
-# Unload the agent and wait until launchd no longer holds it: 20 s, or --wait when that is less (launchd gives a
-# program 5 s to end before it kills it).
+# Unload the agent and wait until launchd no longer holds it: 20 s, or --wait when that is less (the live agent's
+# `exit timeout` reads 5 s in `launchctl print`).
 stop_agent() {
   local end=$((SECONDS + (WAIT < 20 ? WAIT : 20)))
   launchctl bootout "$DOMAIN/$LABEL" >/dev/null 2>&1 || true
   while loaded; do [ "$SECONDS" -lt "$end" ] || return 1; sleep 1; done
 }
-# Load $PLIST. launchd can refuse a load that follows an unload at once, so it is asked three times, a second apart.
+# Load $PLIST, asked up to three times a second apart, for a launchd still letting go of the job it unloaded. Four
+# loads straight after an unload all went through when tried (2026-12-29); the tries cost nothing when it does.
 start_agent() {
   for _ in 1 2 3; do
     launchctl bootstrap "$DOMAIN" "$PLIST" >/dev/null 2>&1 && return 0
@@ -405,16 +436,30 @@ wait_healthy() {
   done
 }
 # Put back what the run replaced, and start it. finish calls it, once, with signals held off: half of it done is
-# the one state worse than either plist.
+# the one state worse than either plist. The plist comes back as it went, by a copy beside it and one move.
 restore() {
   warn "putting back what this run replaced (it can take as long as an unload and a start; a signal does not stop it)."
+  if [ -n "$BACKUP" ]; then
+    if cp -p "$BACKUP" "$PLIST.back.$$" && mv -f "$PLIST.back.$$" "$PLIST"; then :
+    else
+      rm -f "$PLIST.back.$$"
+      # Not put back, and no need when the plist in place is the copy's bytes: it was never replaced.
+      cmp -s "$BACKUP" "$PLIST" || { warn "the plist it replaced could NOT be put back: it is at $BACKUP."; return 0; }
+    fi
+  fi
+  if [ "$ASKED" = 0 ]; then
+    # launchd was never asked to unload: what ran before still runs, and is left running.
+    if [ -n "$BACKUP" ]; then warn "the plist it replaced is back at $PLIST. launchd was not asked to unload anything, so what ran before still runs."
+    else rm -f "$PLIST"; warn "there was no plist before this run, so none is left, and this run started nothing."; fi
+    return 0
+  fi
   stop_agent || { STUCK=1; warn "$LABEL would not unload."; }
   if [ -z "$BACKUP" ]; then
     rm -f "$PLIST"
-    warn "there was no plist before this run, so none is left, and this run started nothing that still runs."
+    if [ "$STUCK" = 1 ]; then warn "there was no plist before this run, so none is left, but launchd still holds the job this run loaded: launchctl bootout $DOMAIN/$LABEL removes it."
+    else warn "there was no plist before this run, so none is left, and this run started nothing that still runs."; fi
     return 0
   fi
-  cp -p "$BACKUP" "$PLIST" || { warn "the plist it replaced could NOT be put back: it is at $BACKUP."; return 0; }
   if [ "$STUCK" = 1 ]; then
     # What launchd still holds is the job it would not unload, whichever plist that was: its answer is read, and
     # the plist on disk is not what runs until it is loaded.
@@ -426,48 +471,42 @@ restore() {
   if wait_healthy; then warn "the plist it replaced is back at $PLIST and loaded, and $URL answers."
   else warn "the plist it replaced is back at $PLIST and loaded, and $URL does NOT answer: see $LOG."; fi
 }
-# The one way out. From its first line no signal is taken and no failing command ends it: what it has to undo is
-# undone whole.
+# The one way out, for an exit and for a signal alike: each trap calls it with the code to end with, and its first
+# command holds further signals off, so what it has to undo is undone whole and once. No failing command ends it.
 finish() {
-  local code=$?
-  trap - EXIT
   trap '' HUP INT TERM QUIT
+  trap - EXIT
+  local code="$1"
   set +e
   [ -z "$NEWPLIST" ] || rm -f "$NEWPLIST"
   if [ -n "$BUILDING" ] && [ -d "$BUILDING" ]; then rm -rf "$BUILDING"; warn "removed the unfinished $BUILDING."; fi
   if [ "$SWITCHING" = 1 ]; then
     SWITCHING=0
-    [ "$GAVE_UP" = 1 ] || warn "stopped before the new tier had answered."
+    [ "$code" -lt 128 ] || warn "stopped before the new tier had answered."
     restore
     [ "$code" != 0 ] || code=1
   fi
-  # The lock is removed only while it is still this run's.
-  if [ "$LOCKED" = 1 ] && [ "$(readlink "$DIR/install.lock" 2>/dev/null)" = "$$" ]; then rm -f "$DIR/install.lock"; fi
+  # The lock is removed only while it is this run's.
+  [ "$(readlink "$LOCK" 2>/dev/null)" != "$$" ] || rm -f "$LOCK"
   exit "$code"
 }
-trap finish EXIT
-trap 'exit 129' HUP
-trap 'exit 130' INT
-trap 'exit 143' TERM
-trap 'exit 131' QUIT
+trap 'finish $?' EXIT
+trap 'finish 129' HUP
+trap 'finish 130' INT
+trap 'finish 143' TERM
+trap 'finish 131' QUIT
 fail() { warn "$*"; exit 1; }
 
 mkdir -p "$DIR"
 
 # One install at a time in a directory: two would each take the other's unfinished build for a name nothing has.
-# The lock is a symbolic link whose text is the run's pid, made in one step; one whose run is gone is taken over.
-LOCK="$DIR/install.lock"
-if ! { ln -s "$$" "$LOCK" 2>/dev/null && [ -L "$LOCK" ]; }; then
+# The lock is a symbolic link whose text is the run's pid, made in one step. One that is there is never taken
+# over: a run that was killed leaves it, and the operator who knows no install is running removes it.
+if [ -e "$LOCK" ] || [ -L "$LOCK" ] || ! ln -s "$$" "$LOCK" 2>/dev/null || [ "$(readlink "$LOCK" 2>/dev/null)" != "$$" ]; then
   other="$(readlink "$LOCK" 2>/dev/null || true)"
-  # A pid is digits and more than 1: 0 would ask after this run's own process group, which is always there.
-  case "$other" in ''|*[!0-9]*|0|1) other="" ;; esac
-  if [ -n "$other" ] && kill -0 "$other" 2>/dev/null; then
-    fail "another install is running in $DIR (pid $other). If none is, remove $LOCK."
-  fi
-  rm -rf "$LOCK"
-  ln -s "$$" "$LOCK" 2>/dev/null && [ -L "$LOCK" ] || fail "$LOCK could not be taken: another install took it first."
+  case "$other" in ''|*[!0-9]*|0|1) other="it names no run" ;; *) if kill -0 "$other" 2>/dev/null; then other="pid $other, which is running"; else other="pid $other, which is gone"; fi ;; esac
+  fail "$LOCK is there ($other): one install runs in a directory at a time. If none is running, remove it and run this again."
 fi
-LOCKED=1
 # With the lock held no other run is making copies, so a `.new.` directory is one a killed run left.
 for d in "$DIR"/app-*.new.*; do
   [ ! -d "$d" ] || [ -L "$d" ] || { rm -rf "$d"; say "removed $d, which a run that was killed left unfinished."; }
@@ -532,6 +571,7 @@ fi
 want="$(rendered_plist)"
 if [ -f "$PLIST" ] && [ "$(cat "$PLIST")" = "$want" ] && [ -z "$(agent_problem)" ] && healthy && [ -z "$(info_problem)" ]; then
   say "agent: $PLIST is the template filled for these pins, launchd runs it, and $URL answers at the pinned revision and weights. Nothing to do."
+  list_unused
   exit 0
 fi
 mkdir -p "$AGENTS" "$(dirname "$LOG")"
@@ -548,24 +588,21 @@ fi
 SWITCHING=1
 mv -f "$NEWPLIST" "$PLIST"
 NEWPLIST=""
-# Given up, with why: finish puts back what was replaced.
-give_up() { GAVE_UP=1; warn "$*"; exit 1; }
+# From here a failure is said and finish puts back what was replaced.
 ! loaded || say "agent: unloading $LABEL. Nothing serves $URL from here until the new tier has loaded the model."
-stop_agent || give_up "$LABEL would not unload."
-healthy && give_up "with $LABEL unloaded, something still answers at $URL/health: another process holds the port."
-start_agent || give_up "launchd would not load $PLIST (launchctl bootstrap $DOMAIN $PLIST says why)."
+ASKED=1
+stop_agent || fail "$LABEL would not unload."
+healthy && fail "with $LABEL unloaded, something still answers at $URL/health: another process holds the port."
+start_agent || fail "launchd would not load $PLIST (launchctl bootstrap $DOMAIN $PLIST says why)."
 say "agent: loaded; waiting up to $WAIT s for $URL/health."
 if ! wait_healthy; then
-  [ -z "$EXITED" ] || give_up "the tier's program ended at its start, with $EXITED (see $LOG; launchd's code 78 means the program the plist names can't be run)."
-  give_up "the tier did not answer within $WAIT s (see $LOG)."
+  [ -z "$EXITED" ] || fail "the tier's program ended at its start, with $EXITED (see $LOG; launchd's code 78 means the program the plist names can't be run)."
+  fail "the tier did not answer within $WAIT s (see $LOG)."
 fi
 p="$(info_problem)"
-[ -z "$p" ] || give_up "$p."
+[ -z "$p" ] || fail "$p."
 p="$(agent_problem)"
-[ -z "$p" ] || give_up "$URL answers as pinned, but not from this agent: $p."
+[ -z "$p" ] || fail "$URL answers as pinned, but not from this agent: $p."
 SWITCHING=0
 say "done: $URL answers at revision $MODEL_REVISION, weights $WEIGHTS_SHA256."
-for old in "$DIR"/env-* "$DIR"/app-*; do
-  [ -e "$old" ] || continue
-  case "$old" in "$ENV"|"$APP") ;; *) say "no longer used by this plist: $old (kept: a plist in $DIR/backups may still name it)." ;; esac
-done
+list_unused
