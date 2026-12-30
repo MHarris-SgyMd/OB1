@@ -19,7 +19,7 @@ import { botLogin, prReads } from "./github.ts";
 import { shownText } from "./guard.ts";
 import { branchLookups } from "./precheck.ts";
 import { listRuns, readNoFollow, readRecord, recordFile, runDir, runsDir, isRound, readRounds, type RunRecord } from "./record.ts";
-import { reworkFirstReasons, selectRework, type FeedbackItem, type PrFeedback, type PublishedRun, type ReworkFacts, type ReworkRules, type ReworkVerdict } from "./rework.ts";
+import { reworkFirstReasons, selectRework, type FeedbackItem, type PrEvent, type PrFeedback, type PublishedRun, type ReworkFacts, type ReworkRules, type ReworkVerdict } from "./rework.ts";
 import type { BranchPrs, ClaimsRead, Facts, NeighboursRead } from "./select.ts";
 
 // ── Published runs, from the runner's records ─────────────────────────────────────────────────────────────────────
@@ -153,6 +153,8 @@ export function readPublished(state: string, runnerDir: string): PublishedRecord
 export const GRAPHQL_URL = "https://api.github.com/graphql";
 /** How many of each kind one read takes: a PR's comments, its reviews, and each review's line comments. More is `complete: false`. */
 export const FEEDBACK_PAGE = 100;
+/** How many of a PR's latest closes and reopens one read takes (SMD-5327 PR 2c-3b). */
+export const TIMELINE_EVENTS = 20;
 
 /**
  * One PR's feedback: its number, state, opening, head and author; its comments, and its reviews, each with its line
@@ -161,13 +163,17 @@ export const FEEDBACK_PAGE = 100;
  * their ids): both are withdrawn (review pass 1). It asks each kind's `bodyHTML` too, the HTML GitHub renders from its
  * body, from which feedback-html.ts builds what a round's model reads (SMD-5327 PR 2b-2, in place of PR 2b's
  * `bodyText`): `bodyHTML` is on the Comment interface, which IssueComment, PullRequestReview and
- * PullRequestReviewComment all implement.
+ * PullRequestReviewComment all implement. Since SMD-5327 PR 2c-3b it asks the PR's latest closes and reopens
+ * (`timelineItems`, the last TIMELINE_EVENTS of those two kinds), which a round's read before its push and the rework
+ * rule read against agent-rework's add: the latest are enough, since any made after the add are among them unless
+ * every one taken is too.
  */
 export const FEEDBACK_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
       number state createdAt headRefName headRefOid
       author { __typename login }
+      timelineItems(itemTypes: [CLOSED_EVENT, REOPENED_EVENT], last: ${TIMELINE_EVENTS}) { nodes { __typename ... on ClosedEvent { createdAt actor { __typename login } } ... on ReopenedEvent { createdAt actor { __typename login } } } }
       comments(first: ${FEEDBACK_PAGE}) { pageInfo { hasNextPage } nodes { author { __typename login } createdAt lastEditedAt isMinimized body bodyHTML } }
       reviewThreads(first: ${FEEDBACK_PAGE}) { pageInfo { hasNextPage } nodes { isResolved comments(first: ${FEEDBACK_PAGE}) { pageInfo { hasNextPage } nodes { id } } } }
       reviews(first: ${FEEDBACK_PAGE}) {
@@ -213,8 +219,9 @@ const connection = (v: unknown): { nodes: unknown[]; more: boolean } | null => {
  * pending review takes its line comments with it. A comment the maintainer hid (`isMinimized`), and a line comment in a
  * resolved thread, are withdrawn (review pass 1); so is a hidden review's body, marked `hidden`, with its line comments
  * (review passes 3, 4). Any kind, or any thread, past what one read takes makes the PR `complete: false`, but for a
- * hidden review's line comments, which are none of the feedback (review pass 8). An answer of any other shape is
- * unread, and nothing of it is quoted.
+ * hidden review's line comments, which are none of the feedback (review pass 8). The PR's closes and reopens are its
+ * `events`, oldest first, each with its time and its actor's login (`loginOf`), any other node unread (SMD-5327 PR
+ * 2c-3b). An answer of any other shape is unread, and nothing of it is quoted.
  */
 export function mapFeedback(body: unknown): PrFeedback | { unread: string } {
   const odd = { unread: "GitHub's GraphQL API answered in a shape the runner doesn't read" };
@@ -229,7 +236,13 @@ export function mapFeedback(body: unknown): PrFeedback | { unread: string } {
   const comments = connection(p.comments);
   const reviews = connection(p.reviews);
   const threads = connection(p.reviewThreads);
-  if (author === null || !comments || !reviews || !threads) return odd;
+  if (author === null || !comments || !reviews || !threads || !isObj(p.timelineItems) || !Array.isArray(p.timelineItems.nodes)) return odd;
+  const events: PrEvent[] = [];
+  for (const e of p.timelineItems.nodes) {
+    const actor = isObj(e) ? loginOf(e.actor) : null;
+    if (!isObj(e) || actor === null || !str(e.createdAt) || (e.__typename !== "ClosedEvent" && e.__typename !== "ReopenedEvent")) return odd;
+    events.push({ kind: e.__typename === "ClosedEvent" ? "closed" : "reopened", at: e.createdAt, actor });
+  }
   const items: FeedbackItem[] = [];
   let more = comments.more || reviews.more || threads.more;
   // The ids of the line comments in resolved threads.
@@ -269,7 +282,7 @@ export function mapFeedback(body: unknown): PrFeedback | { unread: string } {
       items.push({ kind: "line", author: by, at: r.submittedAt, editedAt: l.lastEditedAt, body: l.body, html: htmlOf(l.bodyHTML), reviewState: r.state, path: l.path, line: l.line });
     }
   }
-  return { number: p.number, author, head: p.headRefName, headSha: p.headRefOid, open: p.state === "OPEN", createdAt: p.createdAt, items, complete: !more };
+  return { number: p.number, author, head: p.headRefName, headSha: p.headRefOid, open: p.state === "OPEN", state: p.state, createdAt: p.createdAt, items, events, complete: !more };
 }
 
 /** A GraphQL error's type when it is a plain word (NOT_FOUND), else nothing: no message of GitHub's is quoted. */

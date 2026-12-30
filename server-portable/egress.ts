@@ -19,7 +19,10 @@
  *    can only make the answer stricter: a detector that is right 98% of the
  *    time is a compliance failure two times in a hundred, so it never gets to
  *    say yes. (`mayLeaveBox` consults it only on an answer that is already
- *    "allowed", and a hook that throws refuses.)
+ *    "allowed", and a hook that throws refuses.) Metadata the gate cannot read
+ *    — no JSON object — is not read as metadata with no units: a deny term
+ *    might have named it, so mayLeaveBox lets any deny term hold it back and no
+ *    allow term release it (SMD-4499; EGRESS_UNITS has the rule).
  *
  * 2. "Local" is declared, never guessed. `OB1_LLM_LOCAL=1` / `OB1_CHAT_LOCAL=1`
  *    say an endpoint is on this machine or its private network; a loopback
@@ -37,7 +40,8 @@
  *    preflight names the one line that fixes it. `allow` (everything leaves
  *    unless an `OB1_EGRESS_DENY` term matches) and `off` (no gate) are the
  *    operator's to choose, in words. A knob that does not parse fails
- *    CLOSED: the effective mode is deny and preflight fails the row.
+ *    CLOSED: every call to an endpoint not declared local is refused, whatever
+ *    terms did parse (SMD-4190), and preflight fails the row.
  *
  * Nothing here dials a provider or reads a database. embed.ts's providerCall,
  * consolidate.ts's judgePair and entities.ts's extractEntities each call
@@ -81,6 +85,17 @@ export const DEFAULT_EGRESS_MODE: EgressMode = "deny";
  * its key, its plugin or a marker holds it; a `source:`, `type:` or `topic:`
  * term never does, nor another key's `actor:`, since the gate cannot see whose
  * rows the text holds (SMD-4195; preflight warns).
+ *
+ * Two rules for metadata not in the usual shape, which a raw writer or an old
+ * importer leaves (SMD-4499). A `topic:` term reads `topics` given as a
+ * string, as an array of strings, or as an array holding arrays of strings one
+ * level down; nothing deeper is read. Metadata that is present and is no JSON
+ * object (a string, say a double-encoded one, a number, a boolean, an array)
+ * carries unknown units: to an endpoint not declared local every deny term
+ * refuses it and no allow term releases it, whatever the term's unit, and the
+ * reason says the metadata could not be read (mayLeaveBox's `unreadable-metadata`
+ * rule). Metadata that is null or absent is no metadata: the row units match
+ * nothing and the other units decide.
  */
 export const EGRESS_UNITS = ["actor", "source", "type", "topic", "marker", "plugin"] as const;
 export type EgressUnit = (typeof EGRESS_UNITS)[number];
@@ -120,8 +135,10 @@ export type EgressPolicy = {
   deny: EgressTerm[];
   /**
    * Every value that did not parse — a mode outside the three, a term that is
-   * not `unit:value`. Each one fails closed: the mode is deny, and preflight
-   * prints them as failures with the fix.
+   * not `unit:value`. Each one fails closed: the mode is deny, mayLeaveBox
+   * refuses every call to an endpoint not declared local without reading
+   * `allow` or `deny` (SMD-4190), and preflight prints them as failures with
+   * the fix.
    */
   problems: string[];
 };
@@ -186,7 +203,11 @@ export type EgressSubject = {
   kind: "capture" | "edit" | "query" | "re-embed" | "judge" | "extraction" | "decision" | "digest" | "finding" | "lint" | "retag" | "plugin" | "profile";
   /** The access key's name — the `actor` unit. Absent for a pass with no worker key. */
   actor?: string;
-  /** The row's metadata — the `source`, `type` and `topic` units. */
+  /**
+   * The row's metadata — the `source`, `type` and `topic` units. A row read
+   * from the database holds whatever its jsonb holds, whatever this type says:
+   * mayLeaveBox reads metadata that is no object as unreadable (EGRESS_UNITS).
+   */
   metadata?: Record<string, unknown>;
   /** The text — the `marker` unit. */
   content?: string;
@@ -197,9 +218,11 @@ export type EgressSubject = {
 export type EgressDecision = {
   allowed: boolean;
   /**
-   * Which rule decided, as a short token for a record: `local`, `off`,
+   * Which rule decided, as a short token for a record: `local`, `unparsed`
+   * (the policy did not parse, so everything is refused), `off`,
    * `allow-term`, `no-allow-term`, `deny-term`, `no-deny-term`,
-   * `second-opinion`.
+   * `unreadable-metadata` (metadata that is no object, refused under deny and
+   * under allow with a deny term; SMD-4499), `second-opinion`.
    */
   rule: string;
   /** One sentence naming the rule and the knob, for a reply or a claim row. */
@@ -216,6 +239,31 @@ export type SecondOpinion = (subject: EgressSubject) => { sensitive: boolean; re
 
 const lower = (v: unknown): string => (typeof v === "string" ? v.trim().toLowerCase() : "");
 
+/**
+ * The topics a row's `topics` names: a string is one topic, an array its
+ * strings, and an array inside it its strings too, one level down and no
+ * deeper (SMD-4499). Anything else names none.
+ */
+export function topicsOf(raw: unknown): string[] {
+  if (typeof raw === "string") return [raw];
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap((t: unknown) => (typeof t === "string" ? [t] : Array.isArray(t) ? t.filter((u: unknown): u is string => typeof u === "string") : []));
+}
+
+/**
+ * What the subject's metadata is when it is present and is no JSON object — a
+ * string, a number, a boolean, an array — for the reason; null when it is an
+ * object, or null or absent (no metadata). Such metadata carries no unit a
+ * term can read, so the gate treats its units as unknown (SMD-4499).
+ */
+export function unreadableMetadata(subject: EgressSubject): string | null {
+  const m: unknown = subject.metadata;
+  if (m === undefined || m === null) return null;
+  if (Array.isArray(m)) return "an array";
+  if (typeof m === "object") return null;
+  return `a ${typeof m}`;
+}
+
 /** Whether one term names this subject. Exact, case-insensitive; `marker` is a substring of the text. */
 export function termMatches(term: EgressTerm, subject: EgressSubject): boolean {
   const want = term.value.toLowerCase();
@@ -231,10 +279,9 @@ export function termMatches(term: EgressTerm, subject: EgressSubject): boolean {
       return lower(subject.metadata?.source) === want;
     case "type":
       return lower(subject.metadata?.type) === want;
-    case "topic": {
-      const topics = subject.metadata?.topics;
-      return Array.isArray(topics) && topics.some((t) => lower(t) === want);
-    }
+    case "topic":
+      // A string, an array of strings, or arrays of strings one level down (topicsOf).
+      return topicsOf(subject.metadata?.topics).some((t) => lower(t) === want);
     case "marker":
       return (subject.content ?? "").toLowerCase().includes(want);
     case "plugin":
@@ -259,7 +306,13 @@ export function hostOf(base: string): string {
  * The gate. One pure function: the subject, the endpoint it would be sent to
  * (only `base` and `local` are read), the policy, and optionally a second
  * opinion that can only tighten the answer. A plugin's model call is released
- * under deny by a `plugin:` term alone (EGRESS_UNITS says why).
+ * under deny by a `plugin:` term alone (EGRESS_UNITS says why). A `topic:`
+ * term reads `topics` as a string, an array of strings, or arrays of strings
+ * one level down, and no deeper. Metadata that is present and is no object
+ * carries unknown units: unless the endpoint is declared local or the mode is
+ * `off`, it is refused under deny whatever allow term matches, and under allow
+ * by any deny term, whatever its unit, with the rule `unreadable-metadata`
+ * and a reason saying the metadata could not be read (SMD-4499).
  */
 export function mayLeaveBox(
   subject: EgressSubject,
@@ -271,10 +324,40 @@ export function mayLeaveBox(
   if (endpoint.local) {
     return { allowed: true, rule: "local", reason: `${host} is declared local — the text stays on the box` };
   }
+  // A policy that did not parse refuses everything, whatever terms did parse
+  // (SMD-4190, the maintainer's call: closed means closed). Its mode is deny,
+  // and deny read the allow terms that parsed, so an actor: or plugin: term
+  // let text out while refusesEverything, preflight and .env.example said
+  // every call was refused. No term is named as a way out: none is, until the
+  // policy parses. A refused subject is never put to the second opinion.
+  if (policy.problems.length) {
+    return {
+      allowed: false,
+      rule: "unparsed",
+      reason: `the egress policy did not parse (${policy.problems.join("; ")}), so the gate fails closed and refuses every call to ${host}, whatever terms did parse, until it does — the text was not sent to ${host}`,
+    };
+  }
+  // Metadata that is no object carries unknown units (SMD-4499): a deny term
+  // might have named it, so every deny term refuses it, and an allow term
+  // cannot vouch for what it cannot read, so none releases it, whatever its
+  // unit. Under allow with no deny term nothing would refuse it, as before.
+  const unreadable = policy.mode === "off" ? null : unreadableMetadata(subject);
+  const unknownUnits = `this ${subject.kind}'s metadata could not be read (it is ${unreadable}, not a JSON object), so its units are unknown`;
   let decision: EgressDecision;
-  const closed = policy.problems.length ? ` (the policy did not parse — ${policy.problems.join("; ")} — so the gate fails closed)` : "";
   if (policy.mode === "off") {
     decision = { allowed: true, rule: "off", reason: `OB1_EGRESS_POLICY=off — the gate is off; the text leaves to ${host}` };
+  } else if (unreadable && policy.mode === "deny") {
+    decision = {
+      allowed: false,
+      rule: "unreadable-metadata",
+      reason: `OB1_EGRESS_POLICY=deny${policy.configured === undefined ? " (the default)" : ""} and ${unknownUnits}: no OB1_EGRESS_ALLOW term releases it — the text was not sent to ${host}`,
+    };
+  } else if (unreadable && policy.deny.length) {
+    decision = {
+      allowed: false,
+      rule: "unreadable-metadata",
+      reason: `OB1_EGRESS_POLICY=allow and ${unknownUnits}: every OB1_EGRESS_DENY term (${policy.deny.map(showTerm).join(", ")}) refuses it — the text was not sent to ${host}`,
+    };
   } else if (policy.mode === "deny") {
     const releases = subject.kind === "plugin" ? policy.allow.filter((t) => t.unit === "plugin") : policy.allow;
     const hit = releases.find((t) => termMatches(t, subject));
@@ -284,7 +367,7 @@ export function mayLeaveBox(
       : {
           allowed: false,
           rule: "no-allow-term",
-          reason: `OB1_EGRESS_POLICY=deny${policy.configured === undefined && !closed ? " (the default)" : ""}${closed} and no OB1_EGRESS_ALLOW term matches this ${subject.kind}${policy.allow.length ? ` (${policy.allow.map(showTerm).join(", ")})` : " (none set)"}${pluginOnly} — the text was not sent to ${host}`,
+          reason: `OB1_EGRESS_POLICY=deny${policy.configured === undefined ? " (the default)" : ""} and no OB1_EGRESS_ALLOW term matches this ${subject.kind}${policy.allow.length ? ` (${policy.allow.map(showTerm).join(", ")})` : " (none set)"}${pluginOnly} — the text was not sent to ${host}`,
         };
   } else {
     const hit = policy.deny.find((t) => termMatches(t, subject));
@@ -393,13 +476,14 @@ export function localKnob(endpoints: { embeddings: ProviderEndpoint; chat: Provi
 export function describeEgress(endpoint: ProviderEndpoint, policy: EgressPolicy, knob: string): string {
   const host = hostOf(endpoint.base);
   if (endpoint.local) return `${host} is declared local (${knob}) — the gate does not apply`;
-  const closed = policy.problems.length ? `; the policy did not parse (${policy.problems.join("; ")}), so the gate fails closed` : "";
+  // The parsed allow terms are not named: the gate reads none of them while the policy does not parse (SMD-4190).
+  if (policy.problems.length) return `deny — the policy did not parse (${policy.problems.join("; ")}), so the gate fails closed and every call to ${host} is refused, whatever terms did parse`;
   switch (policy.mode) {
     case "off":
       return `off — every call carries the text to ${host}, which is not declared local`;
     case "allow":
       return `allow — every call carries the text to ${host} except under OB1_EGRESS_DENY (${policy.deny.length ? policy.deny.map(showTerm).join(", ") : "no terms"})`;
     case "deny":
-      return `deny${policy.configured === undefined && !closed ? " (the default)" : ""} — the text reaches ${host} only under OB1_EGRESS_ALLOW (${policy.allow.length ? policy.allow.map(showTerm).join(", ") : "no terms: every call is refused"})${closed}`;
+      return `deny${policy.configured === undefined ? " (the default)" : ""} — the text reaches ${host} only under OB1_EGRESS_ALLOW (${policy.allow.length ? policy.allow.map(showTerm).join(", ") : "no terms: every call is refused"})`;
   }
 }

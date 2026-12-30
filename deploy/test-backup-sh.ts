@@ -99,18 +99,22 @@ case "$1" in
       case "$body" in *"FAKE DUMP"*) ;; *) echo "pg_restore: error: not a dump" >&2; exit 1 ;; esac
       echo "; Archive created at 2026-12-28"; echo "4321; 0 16385 TABLE DATA public thoughts postgres"; echo "4322; 0 16390 TABLE DATA public thought_audit postgres"; exit 0
     fi
+    # psql's lock limit comes in PGOPTIONS, the one -e the stub takes.
+    pgo=""; if [ "$2" = -e ]; then pgo="$3"; set -- "$1" "\${@:4}"; fi
     [ "$2" = cid-pg ] || bad
     # psql and pg_dump under the container's timeout sending INT, so each cancels its query.
     if [ "$3" != printenv ]; then [ "$3 $4 $5 $6" = "timeout -s INT $st" ] || bad; set -- "$1" "$2" "\${@:7}"; fi
     case "$3" in
       printenv) [ $# -eq 4 ] && [ "$4" = POSTGRES_DB ] || bad; echo openbrain ;;
-      psql) [ $# -eq 10 ] && [ "$4 $5 $6 $7 $8 $9" = "-U postgres -d openbrain -X -tAc" ] || bad
+      psql) [ $# -eq 10 ] && [ "$4 $5 $6 $7 $8 $9" = "-U postgres -d openbrain -X -tAc" ] && [ "$pgo" = "PGOPTIONS=-c lock_timeout=60s" ] || bad
+        # One statement: psql 15 and later prints every statement's result, so "SET …; SELECT …" answers "SET" first.
+        case "\${10}" in *";"*) bad ;; esac
         case "\${10}" in
-          "SET lock_timeout = '60s'; SELECT count(*) FROM thoughts") [ "$(state psql)" != fails ] || { echo "psql: error: connection refused" >&2; exit 2; }
+          "SELECT count(*) FROM thoughts") [ "$(state psql)" != fails ] || { echo "psql: error: connection refused" >&2; exit 2; }
             [ "$(state psql)" != inner124 ] || exit 124
             n="$(state thoughts)"; n="\${n:-6000}"; echo "$n"; echo $((n + 2)) > "$S/thoughts" ;;
-          "SET lock_timeout = '60s'; SELECT count(*) FROM thought_audit") n="$(state audit)"; n="\${n:-24000}"; echo "$n"; echo $((n + 3)) > "$S/audit" ;;
-          "SET lock_timeout = '60s'; SELECT pg_database_size(current_database())") echo 405765143 ;;
+          "SELECT count(*) FROM thought_audit") n="$(state audit)"; n="\${n:-24000}"; echo "$n"; echo $((n + 3)) > "$S/audit" ;;
+          "SELECT pg_database_size(current_database())") echo 405765143 ;;
           *) bad ;;
         esac ;;
       pg_dump) [ $# -eq 8 ] && [ "$4 $5 $6 $7 $8" = "--lock-wait-timeout=60s -U postgres -Fc openbrain" ] || bad
@@ -211,6 +215,29 @@ if [ -f "$STUB_DIR/rmfails" ]; then for a in "$@"; do case "$a" in *.work.??????
 exec /bin/rm "$@"
 `;
 
+// launchctl, for install and uninstall: one agent's label, loaded or not, its run at load's exit as the row says.
+const LAUNCHCTL_STUB = `#!/bin/bash
+S="$STUB_DIR"
+line="launchctl"; for a in "$@"; do line="$line $a"; done
+printf '%s\\n' "$line" >> "$S/calls"
+state() { [ ! -f "$S/$1" ] || printf '%s\\n' "$(<"$S/$1")"; }
+u="gui/$(id -u)"; me="$u/org.openbrain.backup.open-brain"
+case "$1" in
+  print)
+    [ "$2" = "$me" ] && [ -f "$S/agentloaded" ] || { echo "Could not find service" >&2; exit 113; }
+    e="$(state agentexit)"; e="\${e:-0}"; [ "$e" != never ] || e="(never exited)"
+    printf '\\tstate = not running\\n\\truns = 1\\n\\tlast exit code = %s\\n' "$e" ;;
+  bootout)
+    [ "$2" = "$me" ] || { echo "launchctl stub: bad bootout $line" >&2; exit 97; }
+    [ -f "$S/bootoutstuck" ] || rm -f "$S/agentloaded" ;;
+  bootstrap)
+    [ "$2" = "$u" ] && [ $# -eq 3 ] || { echo "launchctl stub: bad bootstrap $line" >&2; exit 97; }
+    [ ! -f "$S/bootstrapfails" ] || { echo "Bootstrap failed: 5: Input/output error" >&2; exit 5; }
+    cp "$3" "$S/agent.loaded.plist"; : > "$S/agentloaded" ;;
+  *) echo "launchctl stub: unexpected $line" >&2; exit 97 ;;
+esac
+`;
+
 // The dump's name from the row's fixed time where it sets one; every other call to the system's date.
 const DATE_STUB = `#!/bin/bash
 if [ -f "$STUB_DIR/stamp" ] && [ "$*" = "-u +%Y%m%dT%H%M%SZ" ]; then cat "$STUB_DIR/stamp"; exit 0; fi
@@ -223,6 +250,7 @@ type Opts = {
   config?: string | null; // null: no settings file
   noAge?: boolean;
   noOsascript?: boolean;
+  noLaunchctl?: boolean;
   seed?: (dir: string) => void;
   status?: string;
   envFile?: string;
@@ -258,6 +286,7 @@ function sandbox(o: Opts): Box {
   put("df", DF_STUB);
   put("date", DATE_STUB);
   put("rm", RM_STUB);
+  if (!o.noLaunchctl) put("launchctl", LAUNCHCTL_STUB);
   writeFileSync(join(stub, "secret"), SECRET + "\n");
   for (const [k, v] of Object.entries(o.state ?? {})) writeFileSync(join(stub, k), v);
   const envFile = join(sb, "stack.env");
@@ -270,16 +299,18 @@ function sandbox(o: Opts): Box {
   if (o.status !== undefined) writeFileSync(join(dir, "open-brain.status"), o.status);
   o.seed?.(dir);
   // With no osascript stub, osascript must be absent, not the system's: /usr/bin/osascript would post a real
-  // notification on the machine running the suite. The system's tool directories are linked into one of the
-  // sandbox's own, osascript left out, and that stands in for them on PATH.
+  // notification on the machine running the suite. With no launchctl stub, the same for /bin/launchctl, which would
+  // load a real agent. The system's tool directories are linked into one of the sandbox's own, those left out, and that
+  // stands in for them on PATH.
   let sys = "/usr/bin:/bin:/usr/sbin:/sbin";
-  if (o.noOsascript) {
+  const hidden = [...(o.noOsascript ? ["osascript"] : []), ...(o.noLaunchctl ? ["launchctl", "osascript"] : [])];
+  if (hidden.length > 0) {
     const own = join(sb, "sys");
     mkdirSync(own);
     for (const d of ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]) {
       let names: string[] = [];
       try { names = readdirSync(d); } catch { continue; }
-      for (const nm of names) if (nm !== "osascript" && !existsSync(join(own, nm))) symlinkSync(join(d, nm), join(own, nm));
+      for (const nm of names) if (!hidden.includes(nm) && !existsSync(join(own, nm))) symlinkSync(join(d, nm), join(own, nm));
     }
     sys = own;
   }
@@ -405,7 +436,7 @@ for (const [o, why, words] of [
   ok(r.calls.some((c) => c === `security find-generic-password -s open-brain-backup -a ${KEY_ID} -w`), "good run: the secret is read from the Keychain item named");
   ok([
     "docker exec cid-pg timeout -s INT 3600 pg_dump --lock-wait-timeout=60s ",
-    "docker exec cid-pg timeout -s INT 3600 psql -U postgres -d openbrain -X -tAc SET lock_timeout = '60s'; SELECT count(*) FROM thoughts",
+    "docker exec -e PGOPTIONS=-c lock_timeout=60s cid-pg timeout -s INT 3600 psql -U postgres -d openbrain -X -tAc SELECT count(*) FROM thoughts",
     "docker exec -i cid-pg timeout 3600 sh -c pg_restore --list",
     "docker exec -i cid-pg timeout 3600 pg_restore -f /dev/null",
   ].every((w) => r.calls.some((c) => c.startsWith(w))), "good run: pg_dump and psql run under the container's timeout sending INT, with a minute's lock wait; pg_restore under its timeout");
@@ -846,6 +877,8 @@ for (const [sig, target, code] of [["SIGTERM", "script", 143], ["SIGHUP", "scrip
   if (target === "group") { try { process.kill(-p.pid, sig); } catch { p.kill(sig); } } else p.kill(sig);
   const c = await p.exited;
   ok(c === code, `${sig} to the ${target}: exit ${code}, got ${c}`);
+  const said = await new Response(p.stderr).text();
+  ok(said === "", `${sig} to the ${target}: nothing on standard error, bash's notice of the watchdog's end included (${said.trim().slice(0, 200)})`);
   ok(Date.now() - t1 < 5000, `${sig} to the ${target}: ended within 5 s, took ${Date.now() - t1} ms`);
   ok(JSON.stringify(dumps(b.dir)) === JSON.stringify([OLD]) && leftovers(b.dir).length === 0, `${sig} to the ${target}: only the old dump, nothing left (${readdirSync(b.dir).join(",")})`);
   ok(lines(join(b.stub, "notified")).length === 0, `${sig} to the ${target}: a signal is no failure to warn of`);
@@ -912,9 +945,11 @@ for (const [freekb, good] of [["2450000", false], ["2600000", true]] as [string,
 
 // ── a runtime not up yet is waited for ───────────────────────────────────────────────────────────────────────────
 {
+  // The budget counts from the run's start, the project read included, so on a slow machine less of it is left for
+  // the sleep: 5 s leaves at least 2 s of waiting where reading the project takes up to 3.
   const t0 = Date.now();
-  const r = run({ args: ["--wait-runtime", "3", "--local-only", "run"], config: null, state: { downtimes: "1" } });
-  ok(r.code === 0 && r.out.includes("waiting up to 3 s") && dumps(r.dir).length === 1 && Date.now() - t0 >= 2500, `a runtime down once: waited for, then a dump (${r.code}: ${r.out.trim()})`);
+  const r = run({ args: ["--wait-runtime", "5", "--local-only", "run"], config: null, state: { downtimes: "1" } });
+  ok(r.code === 0 && r.out.includes("waiting up to 5 s") && dumps(r.dir).length === 1 && Date.now() - t0 >= 2000, `a runtime down once: waited for, then a dump (${r.code}, ${Date.now() - t0} ms: ${r.out.trim()})`);
   const f = run({ args: ["--wait-runtime", "2", "--local-only", "run"], config: null, state: { runtime: "down" } });
   ok(f.code === 1 && f.notified.length === 1 && f.notified[0].includes("does not answer"), `a runtime down past --wait-runtime: warned (${f.code})`);
 }
@@ -1119,6 +1154,86 @@ for (const [dump, want] of [["multierr", "(second line)"], ["blankend", "(real e
   ok(x.code === 1 && x.err.includes("UPLOAD_CHECKSUM is CRC32"), `UPLOAD_CHECKSUM=MD5: refused (${x.err.trim()})`);
 }
 
+// ── install and uninstall: the LaunchAgent, through a stub launchctl, under the sandbox's HOME ─────────────────────
+const agentOf = (b: Box): string => join(b.sb, "home", "Library", "LaunchAgents", "org.openbrain.backup.open-brain.plist");
+const agentDirOf = (b: Box): string => dirname(agentOf(b));
+const lcCalls = (b: Box): string[] => lines(join(b.stub, "calls")).filter((c) => c.startsWith("launchctl "));
+{
+  // A first install: the agent written, loaded, its run at load read back.
+  const b = sandbox({ args: [] });
+  const r = again(b, ["install"]);
+  const printed = again(b, ["plist"]).out;
+  ok(r.code === 0 && r.out.includes("installed ") && r.out.includes("its run at load exited 0"), `install: loaded, its run at load exited 0 (${r.code}: ${r.out.trim()} / ${r.err.trim()})`);
+  ok(read(agentOf(b)) === printed && printed.includes("<key>Label</key>"), "install: the agent in place is the one plist prints");
+  ok((statSync(agentOf(b)).mode & 0o777) === 0o644, "install: the agent is mode 0644, as launchd reads it");
+  ok(read(join(b.stub, "agent.loaded.plist")) === printed, "install: the agent loaded is the one in place");
+  const lc = lcCalls(b).map((c) => c.split(" ")[1]);
+  ok(lc[0] === "print" && lc.includes("bootstrap") && !lc.includes("bootout"), `install over nothing: no bootout, then bootstrap (${lc.join(",")})`);
+  ok(readdirSync(agentDirOf(b)).length === 1, `install: nothing else left in LaunchAgents (${readdirSync(agentDirOf(b)).join(",")})`);
+  // Again, with another time: the agent loaded before is unloaded first, then replaced.
+  const r2 = again(b, ["--at", "04:05", "install"]);
+  const lc2 = lcCalls(b).slice(lc.length).map((c) => c.split(" ")[1]);
+  ok(r2.code === 0 && r2.out.includes("unloaded the agent installed before"), `install again: the old agent unloaded (${r2.code}: ${r2.out.trim()})`);
+  ok(lc2.indexOf("bootout") >= 0 && lc2.indexOf("bootout") < lc2.indexOf("bootstrap"), `install again: bootout before bootstrap (${lc2.join(",")})`);
+  ok(read(agentOf(b)).includes("<key>Hour</key><integer>4</integer><key>Minute</key><integer>5</integer>"), "install again: the agent replaced with the new time");
+  // uninstall: unloaded and removed; again, nothing to do.
+  const u = again(b, ["uninstall"]);
+  ok(u.code === 0 && u.out.includes("unloaded ") && u.out.includes("removed ") && !existsSync(agentOf(b)) && !existsSync(join(b.stub, "agentloaded")), `uninstall: unloaded and removed (${u.code}: ${u.out.trim()})`);
+  const u2 = again(b, ["uninstall"]);
+  ok(u2.code === 0 && u2.out.includes("nothing done"), `uninstall with nothing installed: nothing done, exit 0 (${u2.code}: ${u2.out.trim()})`);
+}
+{
+  // A refused agent (no postgres found) leaves the agent installed before as it was, loaded.
+  const b = sandbox({ args: [], state: { pgs: "none" } });
+  mkdirSync(agentDirOf(b), { recursive: true });
+  writeFileSync(agentOf(b), "THE AGENT BEFORE");
+  writeFileSync(join(b.stub, "agentloaded"), "");
+  const r = again(b, ["install"]);
+  ok(r.code === 2 && r.err.includes("finds no running postgres"), `install refused: exit 2, said (${r.code}: ${r.err.trim()})`);
+  ok(read(agentOf(b)) === "THE AGENT BEFORE" && existsSync(join(b.stub, "agentloaded")), "install refused: the agent before stays in place and loaded");
+  ok(!lcCalls(b).some((c) => c.startsWith("launchctl bootout") || c.startsWith("launchctl bootstrap")), "install refused: nothing unloaded or loaded");
+  ok(readdirSync(agentDirOf(b)).length === 1, `install refused: no file of its own left (${readdirSync(agentDirOf(b)).join(",")})`);
+}
+{
+  // launchd refusing the agent: said, exit 1.
+  const b = sandbox({ args: [], state: { bootstrapfails: "1" } });
+  const r = again(b, ["install"]);
+  ok(r.code === 1 && r.err.includes("launchctl could not load") && existsSync(agentOf(b)), `install, launchd refusing it: exit 1, said, the file in place (${r.code}: ${r.err.trim()})`);
+}
+{
+  // The run at load failing: said, with the log's last lines, exit 1; the agent stays loaded.
+  const b = sandbox({ args: [], state: { agentexit: "1" } });
+  mkdirSync(join(b.sb, "home", "Library", "Logs"), { recursive: true });
+  writeFileSync(join(b.sb, "home", "Library", "Logs", "open-brain-backup-open-brain.log"), "backup: WARNING the backup failed: the reason\n");
+  const r = again(b, ["install"]);
+  ok(r.code === 1 && r.err.includes("its run at load exited 1") && r.err.includes("the backup failed: the reason") && existsSync(join(b.stub, "agentloaded")), `install, its run at load failing: exit 1, the log quoted, still loaded (${r.code}: ${r.err.trim()})`);
+}
+{
+  // An agent launchd won't let go of: uninstall says so after ten seconds, exit 1. The seconds are counted through a
+  // sleep stub that returns at once: ten real ones would cost CI's consistency job ten seconds it hasn't got.
+  const b = sandbox({ args: [], state: { bootoutstuck: "1" } });
+  writeFileSync(join(b.stub, "agentloaded"), "");
+  writeFileSync(join(b.bin, "sleep"), `#!/bin/sh\nprintf 'sleep %s\\n' "$*" >> "$STUB_DIR/calls"\n`);
+  chmodSync(join(b.bin, "sleep"), 0o755);
+  const r = again(b, ["uninstall"]);
+  const sleeps = r.calls.filter((c) => c.startsWith("sleep "));
+  ok(r.code === 1 && r.err.includes("still holds") && sleeps.length === 10 && sleeps.every((c) => c === "sleep 1"), `uninstall, launchd holding on: exit 1 after its ten seconds (${r.code}, ${sleeps.length} x ${sleeps[0] ?? "no sleep"})`);
+}
+{
+  // A directory where the agent goes: refused, by hand to remove.
+  const b = sandbox({ args: [] });
+  mkdirSync(agentOf(b), { recursive: true });
+  const r = again(b, ["install"]);
+  ok(r.code === 2 && r.err.includes("not a plain file") && lcCalls(b).every((c) => c.startsWith("launchctl print")), `install over a directory: refused (${r.code}: ${r.err.trim()})`);
+}
+{
+  // No launchctl (not macOS): install and uninstall refuse, pointing at cron.
+  const r = run({ args: ["install"], noLaunchctl: true });
+  ok(r.code === 2 && r.err.includes("launchctl is not on PATH") && r.err.includes("cron"), `install without launchctl: exit 2, cron named (${r.code}: ${r.err.trim()})`);
+  const none = Bun.spawnSync(["/bin/sh", "-c", "command -v launchctl || echo none"], { env: sandbox({ args: [], noLaunchctl: true }).env }).stdout.toString().trim();
+  ok(none === "none", `no launchctl: none on the row's PATH, so no real agent is loaded (found ${none})`);
+}
+
 // ── plist ────────────────────────────────────────────────────────────────────────────────────────────────────────
 const plutil = Bun.spawnSync(["/bin/sh", "-c", "command -v plutil"]).stdout.toString().trim();
 const lint = (text: string): boolean => {
@@ -1163,6 +1278,18 @@ const lint = (text: string): boolean => {
 {
   const r = run({ args: ["plist"], state: { pgs: "none" } });
   ok(r.code === 2 && r.err.includes("finds no running postgres") && r.out === "", `plist with no postgres found: refused, nothing printed (${r.code}: ${r.err.trim()})`);
+}
+
+// ── the watchdog stopped as soon as a quick command ends (SMD-5748) ─────────────────────────────────────────────
+// run_bg's own text, under a trap that removes WORK as the script's does, 600 quick commands four at a time: a watchdog
+// told to end before it had put the traps aside ran them, and WORK went from under the run (bash 5.2: 56 of
+// these 600; bash 3.2 was not seen to). A chance row: green is not proof, and with TERM back it fails on CI's bash.
+{
+  const text = /^run_bg\(\) \{\n[\s\S]*?^\}\n/m.exec(readFileSync(SCRIPT, "utf8"))?.[0] ?? "";
+  const loop = `set -uo pipefail\nSTEP_TIMEOUT=30; TIMED=0; CHILD=""; WATCH=""; gone=0\nWORK="$(mktemp -d "$1/w.XXXXXX")"\ntrap 'rm -rf "$WORK"' EXIT; trap 'exit 143' TERM\n${text}`
+    + `for ((i = 0; i < 150; i++)); do run_bg true > "$WORK/q" || true; [ -d "$WORK" ] || { gone=$((gone + 1)); mkdir -p "$WORK"; }; done\necho "$gone"\n`;
+  const four = await Promise.all([1, 2, 3, 4].map(async () => { const p = Bun.spawn(["bash", "-c", loop, "bash", root], { stdout: "pipe", stderr: "pipe" }); return (await Promise.all([p.stdout, p.stderr].map((o) => new Response(o).text()))).join("").trim(); }));
+  ok(text !== "" && four.join() === "0,0,0,0", `a watchdog stopped at once never runs the script's own traps: WORK stands after each of 600 quick commands (gone: ${four.join(", ")})`);
 }
 
 console.log(`test-backup-sh: ${pass} passed, ${fail} failed`);

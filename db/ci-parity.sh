@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # ci-parity.sh — run what .github/workflows/brain-checks.yml runs, the way CI does:
 # the data-layer job's database-backed suites in CI's order against ONE shared
-# Postgres; beside them, all from the start, test-live.ts's six shards, each on
-# a Postgres of its own as CI's db-live cells are (SMD-3688), test-upgrade
+# Postgres; beside them, all from the start, test-live.ts's twelve shards, each
+# on a Postgres of its own as in CI's db-live cells (SMD-3688, SMD-5762), test-upgrade
 # beside test-preflight's first shard on a Postgres of their own and its rest
 # shard on one of its own as CI's are (SMD-4717), test-replay and test-schema's
 # two widths in a lane of their own, on a Postgres of its own (SMD-3715,
@@ -472,6 +472,7 @@ free_rows() {
   nodb .                 scripts/agent-runner/live-run.ts --self-check
   nodb .                 scripts/agent-runner/github-check.ts --self-check
   nodb jev                test-jev.ts
+  nodb jev                test-h2o-install.ts
   nodb db                 test-cli.ts
   typecheck scripts
   nodb .                 scripts/check-unused.ts
@@ -489,6 +490,7 @@ free_rows() {
   nodb dashboard          test-oauth.ts
   nodb dashboard          test-parts-page.ts
   nodb dashboard          test-approvals-page.ts
+  nodb dashboard          test-window-marks.ts
   nodb .                 deploy/edge/edge.ts --self-check
   nodb .                 deploy/federated/broker.ts --self-check
   nodb .                 deploy/federated/federated.ts --self-check
@@ -516,6 +518,7 @@ free_rows() {
   nodb .                 scripts/agent-runner/round-check.ts --self-check
   nodb .                 scripts/agent-runner/feedback-html-check.ts --self-check
   nodb .                 scripts/agent-runner/round-run-check.ts --self-check
+  nodb .                 scripts/agent-runner/round-push-check.ts --self-check
   nodb .                 scripts/agent-runner/approve.ts --self-check
   nodb .                 .github/ci/test-counts-page.ts --self-check
   nodb .                 deploy/test-forwarding-sh.ts
@@ -686,11 +689,12 @@ ran_row() {
   esac
 }
 
-# The live lanes (SMD-3688): test-live.ts's six shards side by side, each on a
-# Postgres of its own, as CI's db-live matrix runs them (SMD-3048, SMD-3169).
+# The live lanes (SMD-3688): test-live.ts's twelve shards side by side, each on
+# a Postgres of its own, as CI's db-live matrix runs them, two a cell (SMD-3048,
+# SMD-3169, SMD-5762).
 # The script runs itself again under a with-postgres.sh per shard with --live,
 # and that run does only its shard's row. One Postgres per shard, not one with
-# six databases: roles and backends are the cluster's, and the suite makes
+# twelve databases: roles and backends are the cluster's, and the suite makes
 # roles and counts connections. [2] edits a copy of the migrations, never the
 # tracked tree (SMD-3639), so no shard reads another's edit. Like the pair and
 # preflight-rest lanes, the live lanes need podman or docker even when
@@ -702,18 +706,30 @@ live_rows() {
   # Each row a line of its own, as check 35 reads them.
   if [ "$1" = rest ]; then
     OB1_LIVE_SHARD=rest run db test-live.ts
+  elif [ "$1" = restb ]; then
+    OB1_LIVE_SHARD=restb run db test-live.ts
   elif [ "$1" = sleep ]; then
     OB1_LIVE_SHARD=sleep run db test-live.ts
+  elif [ "$1" = sleepb ]; then
+    OB1_LIVE_SHARD=sleepb run db test-live.ts
   elif [ "$1" = long ]; then
     OB1_LIVE_SHARD=long run db test-live.ts
+  elif [ "$1" = longb ]; then
+    OB1_LIVE_SHARD=longb run db test-live.ts
   elif [ "$1" = extract ]; then
     OB1_LIVE_SHARD=extract run db test-live.ts
+  elif [ "$1" = extractb ]; then
+    OB1_LIVE_SHARD=extractb run db test-live.ts
   elif [ "$1" = sweep ]; then
     OB1_LIVE_SHARD=sweep run db test-live.ts
+  elif [ "$1" = sweepb ]; then
+    OB1_LIVE_SHARD=sweepb run db test-live.ts
   elif [ "$1" = claims ]; then
     OB1_LIVE_SHARD=claims run db test-live.ts
+  elif [ "$1" = claimsb ]; then
+    OB1_LIVE_SHARD=claimsb run db test-live.ts
   else
-    echo "ci-parity.sh --live takes rest, sleep, long, extract, sweep or claims, not '$1'" >&2; return 2
+    echo "ci-parity.sh --live takes rest, sleep, long, extract, sweep or claims, or one of them with a b, not '$1'" >&2; return 2
   fi
   # The lane ran its own shard's row, or it fails: check 35 and the sed below
   # read lines, and a row bash never reaches (dead code, after an exit, in a
@@ -802,6 +818,11 @@ start_lanes() {
   for shard in $LIVE_SHARDS; do
     lane "$LANES" "live-$shard" "$ROOT/db/with-postgres.sh" "$ROOT/db/${0##*/}" --live "$shard" "$LANES/live-$shard.now"
     LIVE_PIDS="$LIVE_PIDS $!" LANE_NAMES="$LANE_NAMES $!:live-$shard"
+    # Half a second apart: each lane's first podman call is a new ssh login to
+    # the podman machine, whose sshd refuses some past ten at once
+    # (MaxStartups 10:30), and a refused lane fails with no Postgres. Sixteen
+    # lanes at once lost one so (SMD-5762); the ten before them did not.
+    sleep 0.5
   done
   lane "$LANES" pair "$ROOT/db/with-postgres.sh" "$ROOT/db/${0##*/}" --pair "$LANES"
   PAIR_PID=$! LANE_NAMES="$LANE_NAMES $!:pair"
@@ -967,7 +988,7 @@ main() {
   BASE_ENV=$(env | LC_ALL=C sort)
   for dir in server-portable rest-client mcp-server db evals jev deploy/auth integrations scripts dashboard; do install "$dir"; done
 
-  # Every other lane starts now, beside this one (SMD-3688): the six test-live
+  # Every other lane starts now, beside this one (SMD-3688): the twelve test-live
   # shards (live_rows), test-upgrade beside test-preflight's first shard
   # (pair_rows), its rest shard (rest_rows), test-replay and test-schema
   # (schema_rows), and the database-free rows (free_rows). Until SMD-3639 test-live's rest shard's [2]
@@ -986,6 +1007,8 @@ main() {
   run server-portable    test-rest-sql.ts
   run server-portable    test-plugins-sql.ts
   run server-portable    test-plugin-ports.ts
+  # CI runs this one as a leg on a Postgres of its own (SMD-5764); here it stays
+  # among them, so what one leaves for another is caught.
   run server-portable    test-local-provider.ts
   run evals              eval-write-path.ts --gate
   # The check drops the schema and refuses a database holding thoughts unless

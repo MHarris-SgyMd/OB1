@@ -13,7 +13,7 @@ import type { Out as CaptureOut } from "./capture.ts";
 import { APPLY_046, APPLY_060, APPLY_061, PART_DECISIONS_FILE, WINDOW_READS_FILE, keyRuleHolds } from "./shared.ts";
 
 /** The rows this area adds, in the order it first adds each: its part of DIRECT_CHECKS (index.ts). */
-export const CHECKS = ["audit trail", "audit events", "grounding rule", "lineage", "agent identity"];
+export const CHECKS = ["audit trail", "audit events", "grounding rule", "acquisition", "lineage", "agent identity"];
 
 /**
  * The audit events check's finding where 139's table stands and the refusal
@@ -418,6 +418,48 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "gateBehind
           ledgerRemedy("184", "Apply db/migrations/184_grounding_rule.sql."));
     } else {
       add("grounding rule", "ok", "validate_write_event refuses a write that declares its content inferred and names nothing it rests on (UNGROUNDED), save one that says it may stand without (allow_ungrounded)");
+    }
+  }
+
+  /**
+   * How a thought's content was obtained (188, SMD-3895): thought_audit.acquisition, which validate_write_event takes,
+   * ob1_write_event_grounded holds to the grounding rule where it is inferred, and ob1_append_thought_event writes.
+   * Each was a body a by-hand 046, 055 or 184 puts back without it: the validator's refuses every write that declares
+   * an acquisition, the rule's lets an inferred acquisition land with nothing it rests on, the append's records none.
+   * And the writers that decide whether a write changing nothing is an event (upsert_thought's inserting forms,
+   * update_thought, the audit trigger), each counting acquisition a declared event since 188 (187's bodies carried):
+   * one a by-hand 060, 061, 073, 080, 148, 179 or 187 put back records none for such a write (review pass 1). A warning naming each one put back.
+   * Before 188 (no column), a skip.
+   */
+  {
+    const a = await sql.unsafe(`
+            SELECT (SELECT p.prosrc LIKE '%acquisition%' FROM pg_proc p WHERE p.oid = to_regprocedure('public.validate_write_event(jsonb)')) AS validates,
+                   (SELECT p.prosrc LIKE '%acquisition%' FROM pg_proc p WHERE p.oid = to_regprocedure('public.ob1_write_event_grounded(jsonb, boolean)')) AS grounds,
+                   (SELECT p.prosrc LIKE '%acquisition%' FROM pg_proc p WHERE p.oid = to_regprocedure('public.ob1_append_thought_event(uuid, text, text, jsonb, jsonb)')) AS appends,
+                   (SELECT string_agg(w.name, ', ' ORDER BY w.ord) FROM (VALUES
+                       (1, 'upsert_thought(text, jsonb)', 'public.upsert_thought(text, jsonb)'),
+                       (2, 'upsert_thought(text, jsonb, vector)', 'public.upsert_thought(text, jsonb, vector)'),
+                       (3, 'update_thought', 'public.update_thought(uuid, text, jsonb, vector, jsonb, timestamptz, jsonb, text, jsonb, jsonb, jsonb)'),
+                       (4, 'the audit trigger', 'public.thoughts_write_audit()')) AS w(ord, name, sig)
+                     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(w.sig)
+                    WHERE p.oid IS NULL OR p.prosrc NOT LIKE '%''actor_kind'', ''acquisition''], false)%') AS writers_without`)
+      .then((r) => (r as { validates: boolean | null; grounds: boolean | null; appends: boolean | null; writers_without: string | null }[])[0], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
+    if (!laterFiles.has188) {
+      add("acquisition", "skip", "not checked — thought_audit has no acquisition column (migration 188 not applied): a write that declares how its content was obtained is refused on a key the event's shape does not have");
+    } else if (a instanceof Error) {
+      add("acquisition", "warn", `could not verify: ${a.message}`, "The check reads validate_write_event, ob1_write_event_grounded and ob1_append_thought_event in pg_proc; the message says why it failed.");
+    } else if (a.validates && a.grounds && a.appends && a.writers_without === null) {
+      add("acquisition", "ok", "a write may declare how its content was obtained (observed, reported, copied, inferred or unknown), recorded on its audit event; an inferred one is held to the grounding rule");
+    } else {
+      // Each body put back without it, by what it does (a missing function reads as one put back: the rows above name it).
+      const lost = [
+        ...(a.validates ? [] : ["validate_write_event refuses every write that declares an acquisition, on a key the event's shape does not have"]),
+        ...(a.grounds ? [] : ["ob1_write_event_grounded lets an inferred acquisition land with nothing it rests on"]),
+        ...(a.appends ? [] : ["ob1_append_thought_event records no acquisition a write declares"]),
+        ...(a.writers_without === null ? [] : [`${a.writers_without} record${a.writers_without.includes(",") ? "" : "s"} no acquisition a write changing nothing declares`]),
+      ];
+      add("acquisition", "warn", `thought_audit.acquisition stands (188) but a re-applied file put back a body without it: ${lost.join("; ")}`,
+          ledgerRemedy("188", "Apply db/migrations/188_acquisition.sql."));
     }
   }
 

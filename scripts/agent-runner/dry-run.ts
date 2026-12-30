@@ -65,7 +65,7 @@ import {
   type Runner,
 } from "./facts.ts";
 import { START_FLAGS, isObject, printable, shownText, startFlagsProblem } from "./guard.ts";
-import { parseLimits } from "./gates.ts";
+import { parseHours, parseLimits } from "./gates.ts";
 import { readWorkFacts } from "./precheck.ts";
 import { feedbackFor } from "./rework.ts";
 import { DEFAULT_STATE, readRecord, recordFile, runDir, startRecord, updateRecord, type RunRecord } from "./record.ts";
@@ -162,8 +162,8 @@ export function riskyEnv(env: Record<string, string | undefined>): string[] {
     .sort();
 }
 
-/** The config's text keys: a value the file must give (required), or its default. `limits`, an object, is read apart (`parseLimits`). */
-const CONFIG_KEYS: Record<Exclude<keyof Config, "limits">, { required: true } | { default: string | null }> = {
+/** The config's text keys: a value the file must give (required), or its default. `limits` and `hours`, objects, are read apart (`parseLimits`, `parseHours`). */
+const CONFIG_KEYS: Record<Exclude<keyof Config, "limits" | "hours">, { required: true } | { default: string | null }> = {
   team: { default: "SMD" },
   initiative: { required: true },
   maintainerLinearId: { required: true },
@@ -201,13 +201,13 @@ export function checkRestUrl(value: string): { url: string } | { error: string }
   return { url: `${u.origin}${u.pathname.replace(/\/+$/, "")}` };
 }
 
-/** Every key the config may hold: the text keys, and `limits`. */
-const KNOWN_CONFIG_KEYS = [...Object.keys(CONFIG_KEYS), "limits"];
+/** Every key the config may hold: the text keys, `limits` and `hours`. */
+const KNOWN_CONFIG_KEYS = [...Object.keys(CONFIG_KEYS), "limits", "hours"];
 
 /**
  * The config file's JSON: every key a string (or null where it may be), the required ones given, no unknown key,
  * maintainerLinearId a UUID, each repo owner/name, and restUrl one checkRestUrl takes; `~/` expanded. `limits`, when
- * given, is gates.ts `parseLimits`'s, and the result always holds the limits whole.
+ * given, is gates.ts `parseLimits`'s, and `hours` its `parseHours`'s; the result always holds both whole.
  */
 export function parseConfig(text: string, home: string): Config | { error: string } {
   let raw: unknown;
@@ -221,9 +221,11 @@ export function parseConfig(text: string, home: string): Config | { error: strin
   const given = raw as Record<string, unknown>;
   const unknown = Object.keys(given).filter((k) => !KNOWN_CONFIG_KEYS.includes(k));
   if (unknown.length) return { error: `the config has ${unknown.length} key(s) the runner doesn't know (it knows ${KNOWN_CONFIG_KEYS.join(", ")})` };
-  // Read first, so a bad limit is said whatever else the file holds; read from the object's own key alone.
+  // Read first, so a bad limit or hour is said whatever else the file holds; read from the object's own key alone.
   const limits = parseLimits(Object.hasOwn(given, "limits") ? given.limits : undefined);
   if ("error" in limits) return limits;
+  const hours = parseHours(Object.hasOwn(given, "hours") ? given.hours : undefined);
+  if ("error" in hours) return hours;
   const out: Record<string, string | null> = {};
   for (const [key, rule] of Object.entries(CONFIG_KEYS)) {
     const v = given[key];
@@ -262,7 +264,7 @@ export function parseConfig(text: string, home: string): Config | { error: strin
     if ("error" in checked) return checked;
     out.restUrl = checked.url;
   }
-  return { ...(out as unknown as Omit<Config, "limits">), limits: limits.limits };
+  return { ...(out as unknown as Omit<Config, "limits" | "hours">), limits: limits.limits, hours: hours.hours };
 }
 
 /** Why `dir` can't hold the runner's keys, or null when it can: a real directory of this user's, with no group or other bits. */
@@ -764,8 +766,8 @@ const QUERY_HASHES = {
   board: "d3e265a89c25922684e69f7d7772d5d12a9856cf6b78a15eb8afe8b4b2ae63f2",
   initiative: "99b069c290b70b50aa83a40d0c104e3e97f5e8579685c8894777e3bc39148901",
   labels: "1ea985ef8b6ff599efda4133e00676ad274582dceaab500c2219dceb821f3460",
-  /** SMD-5325: a PR's feedback from GitHub's GraphQL API, each kind's `bodyHTML` since SMD-5327 PR 2b-2. The rework board is BOARD_QUERY with its own label (review pass 5). */
-  feedback: "4db0bede47556bf79e610758154eec61f1a5952e661f2ba471f311d9fe474adb",
+  /** SMD-5325: a PR's feedback from GitHub's GraphQL API, each kind's `bodyHTML` since SMD-5327 PR 2b-2, its latest closes and reopens since PR 2c-3b. The rework board is BOARD_QUERY with its own label (review pass 5). */
+  feedback: "25c0810dd3c8fdf6ccf532f8cd8a9a203d381f947c04ed73616e09f20844fff3",
   /** SMD-5325 review pass 2: the agent-rework label by name, the team's or the workspace's. */
   reworkLabel: "6c9b55d3427343004137445b340dac9c3891067338de8119a8231f2580017141",
 };
@@ -862,6 +864,10 @@ async function selfCheck(): Promise<number> {
     await ok(() => { const r = conf({ limits: { runsPerDay: 6, usdPerDay: 80 } }); return !("error" in r) && r.limits.runsPerDay === 6 && r.limits.usdPerDay === 80 && r.limits.workerUsd === 10; }, "limits sets the keys it gives, the rest today's");
     await ok(() => { const r = conf({ limits: { workerUsd: 0 } }); return "error" in r && r.error.includes("limits.workerUsd"); }, "a bad limit refuses the config, naming the setting");
     await ok(() => { const r = conf({ limits: null }); return "error" in r && r.error.includes("limits must be an object"); }, "a limits that isn't an object is refused");
+    // config.json's hours (SMD-4962): optional, the default without them, each bad one refusing the config by name.
+    await ok(() => { const r = conf({}); return !("error" in r) && r.hours.from === "09:00" && r.hours.to === "16:00" && r.hours.timeZone === "America/Chicago" && r.hours.days.length === 5; }, "a config with no hours holds the default: weekdays, 09:00 to 16:00 Central");
+    await ok(() => { const r = conf({ hours: { to: "22:00" } }); return !("error" in r) && r.hours.to === "22:00" && r.hours.from === "09:00" && r.limits.runsPerDay === 3; }, "hours sets the keys it gives, the rest the default's");
+    await ok(() => { const r = conf({ hours: { days: [] } }); return "error" in r && r.error.includes("hours.days"); }, "bad hours refuse the config, naming the setting");
     await ok(() => { const r = conf({ extra: 1 }); return "error" in r && r.error.includes("limits"); }, "an unknown key's refusal names limits among the keys the runner knows");
     const secretName = parseConfig(`{"lin_api_${"s".repeat(20)}": 1, ${minimal}}`, "/h");
     await ok(() => "error" in secretName && !secretName.error.includes("lin_api_") && secretName.error.includes("1 key(s)"), "an unknown key is counted, not named");
@@ -1884,9 +1890,10 @@ async function selfCheck(): Promise<number> {
 
     // ── Feedback, from GitHub's GraphQL API ──
     const conn = (nodes: unknown[], more = false) => ({ pageInfo: { hasNextPage: more }, nodes });
-    const gqlPr = (o: { comments?: unknown; reviews?: unknown; reviewThreads?: unknown; author?: unknown } = {}) => ({
+    const gqlPr = (o: { comments?: unknown; reviews?: unknown; reviewThreads?: unknown; author?: unknown; timelineItems?: unknown } = {}) => ({
       data: { repository: { pullRequest: {
         number: 300, state: "OPEN", createdAt: "2026-12-14T10:00:00Z", headRefName: "agent/smd-31-x", headRefOid: "a".repeat(40), author: "author" in o ? o.author : { __typename: "Bot", login: "ob1-agent-runner" },
+        timelineItems: "timelineItems" in o ? o.timelineItems : { nodes: [] },
         comments: o.comments ?? conn([{ author: { __typename: "User", login: "MHarris-SgyMd" }, createdAt: "2026-12-14T11:00:00Z", lastEditedAt: "2026-12-14T11:30:00Z", isMinimized: false, body: "please rename the flag", bodyHTML: "<p dir=\"auto\">please rename the flag</p>" }, { author: null, createdAt: "2026-12-14T11:05:00Z", lastEditedAt: null, isMinimized: false, body: "a ghost's" }]),
         reviewThreads: o.reviewThreads ?? conn([{ isResolved: false, comments: conn([{ id: "L1" }]) }]),
         reviews: o.reviews ?? conn([
@@ -1936,6 +1943,11 @@ async function selfCheck(): Promise<number> {
     await ok(() => ["unread" in mapFeedback(gqlPr({ reviewThreads: conn([{ isResolved: "yes", comments: conn([]) }]) })), "unread" in mapFeedback(gqlPr({ reviewThreads: conn([{ isResolved: true, comments: conn([{ id: 5 }]) }]) })), "unread" in mapFeedback(gqlPr({ comments: conn([{ author: null, createdAt: "2026-12-14T11:00:00Z", lastEditedAt: null, body: "x" }]) }))].every(Boolean), "a thread, a thread's comment id or a comment's hidden flag of another shape is unread");
     const odd = [null, {}, { data: {} }, { data: { repository: { pullRequest: { number: "300" } } } }, gqlPr({ comments: { nodes: [] } }), gqlPr({ author: { __typename: "User", login: 7 } }), gqlPr({ comments: conn([{ author: { __typename: "User", login: "x" }, createdAt: 5, lastEditedAt: null, body: "" }]) })];
     await ok(() => odd.every((b) => { const m = mapFeedback(b); return "unread" in m && m.unread.includes("shape"); }) && (mapFeedback({ data: { repository: { pullRequest: null } } }) as { unread: string }).unread.includes("no such PR"), "an answer of any other shape is unread, and a PR GitHub doesn't have says so");
+    // SMD-5327 PR 2c-3b: the PR's latest closes and reopens, each with its time and actor; any other node is unread.
+    const ev = (typename: string, actor: unknown = { __typename: "User", login: "MHarris-SgyMd" }) => ({ __typename: typename, createdAt: "2026-12-14T13:00:00Z", actor });
+    const evs = mapFeedback(gqlPr({ timelineItems: { nodes: [ev("ClosedEvent"), ev("ReopenedEvent", null), ev("ReopenedEvent", { __typename: "Bot", login: "some-app" })] } }));
+    await ok(() => !("unread" in evs) && JSON.stringify(evs.events) === JSON.stringify([{ kind: "closed", at: "2026-12-14T13:00:00Z", actor: "MHarris-SgyMd" }, { kind: "reopened", at: "2026-12-14T13:00:00Z", actor: "" }, { kind: "reopened", at: "2026-12-14T13:00:00Z", actor: "some-app[bot]" }]) && evs.state === "OPEN" && FEEDBACK_QUERY.includes("timelineItems(itemTypes: [CLOSED_EVENT, REOPENED_EVENT], last: 20)") && FEEDBACK_QUERY.includes("... on ClosedEvent { createdAt actor { __typename login } }") && FEEDBACK_QUERY.includes("... on ReopenedEvent { createdAt actor { __typename login } }"), "a PR's closes and reopens are read, oldest first, each with its time and its actor (a deleted account's \"\", a Bot's with [bot]); the query asks the last 20 of both kinds");
+    await ok(() => [gqlPr({ timelineItems: { nodes: [ev("MergedEvent")] } }), gqlPr({ timelineItems: { nodes: [ev("ClosedEvent", { login: "x" })] } }), gqlPr({ timelineItems: { nodes: [{ __typename: "ReopenedEvent", createdAt: 5, actor: null }] } }), gqlPr({ timelineItems: undefined }), gqlPr({ timelineItems: { nodes: "none" } })].every((b) => { const m = mapFeedback(b); return "unread" in m && m.unread.includes("shape"); }), "an event of another kind, an actor without its type, a time that isn't text, or no timeline at all: unread");
     const GH = `ghp_${"q".repeat(36)}`;
     const posted: { url: string; init?: RequestInit }[] = [];
     const answer = (res: Response | (() => never)): Fetch => async (u, init) => { posted.push({ url: u, init }); return typeof res === "function" ? res() : res; };
@@ -2000,11 +2012,14 @@ async function selfCheck(): Promise<number> {
       const prRow = (n: number, branch: string) => ({ number: n, html_url: `https://github.com/MHarris-SgyMd/OB1/pull/${n}`, state: "open", merged: false, user: { login: "ob1-agent-runner[bot]" }, head: { ref: branch, sha: H, repo: { full_name: "MHarris-SgyMd/OB1" } }, base: { ref: "main" } });
       let nearOf: (t: string) => unknown[] = () => [];
       let pr320 = "open";
+      /** PR 300's closes and reopens and its reviews, as GitHub's GraphQL answers them (SMD-5327 PR 2c-3b). */
+      let timeline300: unknown[] = [];
+      let reviews300: unknown[] = [];
       const fetchW: Fetch = async (u, init) => {
         sentW.push({ url: u, init });
         const approved = approvalsAnswer(u, readyBoard);
         if (approved) return approved;
-        if (u === GRAPHQL_URL) return json({ data: { repository: { pullRequest: { number: 300, state: "OPEN", createdAt: "2026-12-14T10:00:00Z", headRefName: "agent/smd-31-x", headRefOid: H, author: { __typename: "Bot", login: "ob1-agent-runner" }, comments: conn([{ author: { __typename: "User", login: LOGIN }, createdAt: "2026-12-14T11:00:00Z", lastEditedAt: null, isMinimized: false, body: "please rename the flag", bodyHTML: "<p dir=\"auto\">please rename the flag</p>" }]), reviewThreads: conn([]), reviews: conn([]) } } } });
+        if (u === GRAPHQL_URL) return json({ data: { repository: { pullRequest: { number: 300, state: "OPEN", createdAt: "2026-12-14T10:00:00Z", headRefName: "agent/smd-31-x", headRefOid: H, author: { __typename: "Bot", login: "ob1-agent-runner" }, timelineItems: { nodes: timeline300 }, comments: conn([{ author: { __typename: "User", login: LOGIN }, createdAt: "2026-12-14T11:00:00Z", lastEditedAt: null, isMinimized: false, body: "please rename the flag", bodyHTML: "<p dir=\"auto\">please rename the flag</p>" }]), reviewThreads: conn([]), reviews: conn(reviews300) } } } });
         if (u === `${REPO}/pulls/300`) return json(prRow(300, "agent/smd-31-x"));
         if (u === `${REPO}/pulls/320`) return json({ ...prRow(320, "agent/smd-32-x"), state: pr320 });
         if (u.startsWith(`${REPO}/pulls?state=open`)) return json([{ number: 300, title: "[agent] t (SMD-31)", body: "Closes SMD-31.", head: { ref: "agent/smd-31-x" }, user: { login: "ob1-agent-runner[bot]" } }, { number: 320, title: "[agent] t (SMD-32)", body: "", head: { ref: "agent/smd-32-x" }, user: { login: "ob1-agent-runner[bot]" } }]);
@@ -2058,6 +2073,16 @@ async function selfCheck(): Promise<number> {
       await ok(() => closedNear.rework?.taken === null && closedNear.rework.verdicts.find((v) => v.identifier === "SMD-31")?.reasons.some((r) => r.includes("SMD-32")) === true, "the same claim with that PR closed holds the ticket");
       nearOf = () => [];
       pr320 = "open";
+      // SMD-5327 PR 2c-3b: a PR closed and reopened, or approved by the maintainer, since agent-rework's add holds the
+      // ticket, the dry run saying why (the maintainer's call, 2026-12-30, "Hold at selection too").
+      timeline300 = [{ __typename: "ClosedEvent", createdAt: "2027-01-01T00:00:00Z", actor: { __typename: "User", login: LOGIN } }, { __typename: "ReopenedEvent", createdAt: "2027-01-01T00:01:00Z", actor: { __typename: "User", login: LOGIN } }];
+      const reopened = await dryRun(rcfg, { own: NO_RECORDS, gql, run: gitRun, fetch: fetchW, keys: { brain: SENTINEL_KEY, github: GHT }, rework: reworkDeps });
+      timeline300 = [];
+      reviews300 = [{ author: { __typename: "User", login: LOGIN }, state: "APPROVED", submittedAt: "2027-01-01T00:00:00Z", lastEditedAt: null, isMinimized: false, body: "", bodyHTML: "", comments: conn([]) }];
+      const approvedLater = await dryRun(rcfg, { own: NO_RECORDS, gql, run: gitRun, fetch: fetchW, keys: { brain: SENTINEL_KEY, github: GHT }, rework: reworkDeps });
+      reviews300 = [];
+      const heldText = (r: DryRun) => render(r, rcfg);
+      await ok(() => reopened.rework?.taken === null && heldText(reopened).includes("- its PR #300 was closed or reopened since agent-rework's add (2 time(s), the last reopened at 2027-01-01T00:01:00Z by MHarris-SgyMd): a round would end short at its push") && approvedLater.rework?.taken === null && heldText(approvedLater).includes("- its PR #300 was approved by the maintainer since agent-rework's add (at 2027-01-01T00:00:00Z): a round would end short at its push"), "a PR closed and reopened, or approved by the maintainer, since agent-rework's add: the rework ticket skipped, the dry run naming why (SMD-5327 PR 2c-3b)");
       const before = sentW.length;
       const reworkBoards = reworkReads;
       const without = await dryRun(rcfg, { own: NO_RECORDS, gql, run: gitRun, fetch: fetchW, keys: { brain: SENTINEL_KEY, github: GHT } });
@@ -2249,7 +2274,7 @@ async function selfCheck(): Promise<number> {
             if (body.query === REWORK_LABEL_QUERY) return json({ data: { issueLabels: { pageInfo: { hasNextPage: false }, nodes: [{ id: "L-rework", name: "agent-rework", team: { key: "SMD" } }] } } });
             if (body.query === BOARD_QUERY && body.variables?.label === "agent-rework") return json({ data: { issues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [issue({ identifier: "SMD-31", title: "rework me", state: { name: "In Progress", type: "started" }, labelIds: ["L-ready", "L-rework"], history: { pageInfo: { hasNextPage: false }, nodes: [at("2026-12-14T12:00:00Z", ["L-rework"]), at("2026-12-10T09:00:00Z", ["L-ready"])] } })] } } });
           }
-          if (u === GRAPHQL_URL) return json({ data: { repository: { pullRequest: { number: 300, state: "OPEN", createdAt: "2026-12-14T10:00:00Z", headRefName: "agent/smd-31-x", headRefOid: RH, author: { __typename: "Bot", login: "ob1-agent-runner" }, comments: { pageInfo: { hasNextPage: false }, nodes: [{ author: { __typename: "User", login: "MHarris-SgyMd" }, createdAt: "2026-12-14T11:00:00Z", lastEditedAt: null, isMinimized: false, body: "please rename the flag", bodyHTML: "<p dir=\"auto\">please rename the flag</p>" }] }, reviewThreads: { pageInfo: { hasNextPage: false }, nodes: [] }, reviews: { pageInfo: { hasNextPage: false }, nodes: [] } } } } });
+          if (u === GRAPHQL_URL) return json({ data: { repository: { pullRequest: { number: 300, state: "OPEN", createdAt: "2026-12-14T10:00:00Z", headRefName: "agent/smd-31-x", headRefOid: RH, author: { __typename: "Bot", login: "ob1-agent-runner" }, timelineItems: { nodes: [] }, comments: { pageInfo: { hasNextPage: false }, nodes: [{ author: { __typename: "User", login: "MHarris-SgyMd" }, createdAt: "2026-12-14T11:00:00Z", lastEditedAt: null, isMinimized: false, body: "please rename the flag", bodyHTML: "<p dir=\"auto\">please rename the flag</p>" }] }, reviewThreads: { pageInfo: { hasNextPage: false }, nodes: [] }, reviews: { pageInfo: { hasNextPage: false }, nodes: [] } } } } });
           if (u === "http://127.0.0.1:8010/api/v1/claims?ticket=SMD-31&include_ended=true&limit=1000") return json({ claims: [claim({ id: "c-SMD-31", issue: "SMD-31", holder: "agent-runner", label: "agent-runner agent/smd-31-x" })], truncated: false });
           return mainFetch(u, init);
         };

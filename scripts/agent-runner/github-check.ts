@@ -34,7 +34,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync, chmodSync } 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gitEnv, type Fetch } from "./facts.ts";
-import { DEFAULT_LIMITS } from "./gates.ts";
+import { DEFAULT_LIMITS, HOURS } from "./gates.ts";
 import { fixtureGit } from "./fixture-git.ts";
 import { branchFor } from "./record.ts";
 import { gitRunner, LOCAL_GIT } from "./live-run.ts";
@@ -255,6 +255,10 @@ export async function selfCheck(): Promise<number> {
     }
     const nonff = pushOutcome({ code: 1, stdout: `!\t${ref}\t[rejected] (fetch first)\n`, stderr: "" }, BRANCH);
     ok(!nonff.ok && nonff.final && nonff.detail.startsWith("the push was rejected"), "a non-fast-forward is final, and said as git's rejection, not GitHub's");
+    // SMD-5327 PR 2c-3a: a lease git found stale is marked, so a round tells it from GitHub's refusal; nothing else is.
+    const stale = pushOutcome({ code: 1, stdout: `!\t${ref}\t[rejected] (stale info)\n`, stderr: "" }, BRANCH);
+    const ruleset = pushOutcome({ code: 1, stdout: `!\t${ref}\t[remote rejected] (push declined due to repository rule violations)\n`, stderr: "" }, BRANCH);
+    ok(!stale.ok && stale.final && stale.stale === true && stale.detail.startsWith("the push was rejected") && !nonff.ok && nonff.stale === undefined && !ruleset.ok && ruleset.final && ruleset.stale === undefined && ruleset.workflow === undefined, "a lease git found stale is final and marked `stale`; a non-fast-forward and a ruleset's refusal are not (SMD-5327 PR 2c-3a)");
   });
 
   await section("pushOutcome: GitHub's refusal of a workflow file the App may not write is marked, and no other refusal is (SMD-5306)", () => {
@@ -825,6 +829,7 @@ export async function selfCheck(): Promise<number> {
       // The branch moved on since the round read it (r1 on it now): a plain push of r2 would fast-forward over r1.
       const moved = await client.pushRound({ branch: BRANCH, commit: r2, expect: tip });
       ok(!moved.ok && moved.final === true && moved.unsent === undefined && at(gh) === r1, "a branch moved since the round read it is refused as final, though the push would fast-forward it: the other push kept");
+      ok(!moved.ok && moved.stale === true && moved.workflow === undefined && moved.overwritten === undefined, `git's lease found it stale, and the push says so (\`stale\`, SMD-5327 PR 2c-3a), so a round tells it from GitHub refusing the push (${JSON.stringify(moved)})`);
       // Reset backwards (to main) or deleted since: a plain push of the round's head would land on either.
       sh(["-C", gh, "update-ref", `refs/heads/${BRANCH}`, base]);
       const reset = await client.pushRound({ branch: BRANCH, commit: r1, expect: tip });
@@ -847,6 +852,7 @@ export async function selfCheck(): Promise<number> {
       sh(["config", "http.proxy", "http://evil.example:1"], tamperedRunner);
       const tampered = await roundClient(tamperedRunner, gh, quiet).pushRound({ branch: BRANCH, commit: r1, expect: tip });
       ok(!tampered.ok && tampered.final === true && tampered.detail.includes("tampered") && mints(quiet.sent) === 0, "a bare repository whose config could redirect the token is refused before a token is minted");
+      ok(!tampered.ok && tampered.unsent === true && tampered.stale === undefined, "and, sent nothing, it says so (`unsent` with `final`: a round ends short on it, SMD-5327 PR 2c-3a)");
     });
 
     await section("branchHead: where the branch is on GitHub now, or null; another prefix refused (SMD-5327 PR 2b)", async () => {
@@ -1247,7 +1253,7 @@ export async function selfCheck(): Promise<number> {
       const badBin = bin("bad", ghScript(false));
       const emptyBin = join(dir, "none");
       mkdirSync(emptyBin);
-      const cfg = { team: "SMD", initiative: "I", maintainerLinearId: "x", repo: "MHarris-SgyMd/OB1", mainCheckout: "/x", restUrl: null, maintainerGithubLogin: null, githubAppId: "123456", githubAppInstallationId: "7890", githubAppSlug: "ob1-agent-runner", githubAppBotUserId: "4242", limits: { ...DEFAULT_LIMITS } };
+      const cfg = { team: "SMD", initiative: "I", maintainerLinearId: "x", repo: "MHarris-SgyMd/OB1", mainCheckout: "/x", restUrl: null, maintainerGithubLogin: null, githubAppId: "123456", githubAppInstallationId: "7890", githubAppSlug: "ob1-agent-runner", githubAppBotUserId: "4242", limits: { ...DEFAULT_LIMITS }, hours: HOURS };
       const META = TOKEN.replace("123456", "777777");
       const bearer = (init?: RequestInit) => String((init?.headers as Record<string, string> | undefined)?.Authorization ?? "").replace(/^Bearer /, "");
       const github = (over: { app?: Response; installation?: Response; mint?: Response; repos?: Response; bot?: Response; revokeMeta?: number; revokePublish?: number } = {}) => {

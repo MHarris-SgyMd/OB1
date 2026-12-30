@@ -2298,6 +2298,7 @@ traces, which would refuse the rest and have their losses said every minute.
 | `OTEL_EXPORTER_OTLP_PROTOCOL` (or a signal's own) | not read: every signal goes as OTLP/HTTP JSON, which a collector's port 4318 takes; a value other than `http/json` is said at start |
 | `OTEL_SDK_DISABLED=true` | all of them off, with an endpoint set; said at start |
 | `OTEL_EXPORTER_OTLP_HEADERS` | headers for the collector (`authorization=Bearer …`) |
+| `OTEL_EXPORTER_OTLP_TIMEOUT`, `OTEL_EXPORTER_OTLP_TRACES_TIMEOUT`, `…_METRICS_TIMEOUT`, `…_LOGS_TIMEOUT` | each export's timeout in milliseconds, the signal's own over the shared one; 10 s by default, and held to 1,073,740,823 (about 12.4 days), so that twice it plus 2 s still fits a timer. A value that is no finite number above 0 is ignored: a signal's own falls to the shared one, the shared one to 10 s. Either is said at start (SMD-3277) |
 | `OTEL_EXPORTER_OTLP_CERTIFICATE` | the path to a PEM CA certificate, for an https collector with its own; never `NODE_TLS_REJECT_UNAUTHORIZED=0`, which turns off every certificate check the server makes |
 | `OB1_OTEL_TRUST_TRACEPARENT=1` | continue a caller's `traceparent`, for a deployment whose proxy sets it. Unset — the default — a request starts its own trace and links the caller's: a caller chooses its `traceparent`, and continued it would choose the request's trace (joining any trace it knows, colliding with another request's line) and, under a ratio, its sampling. The REST core continues one its forwarder carried whatever this says — a forward-scope key in `x-brain-forwarder`, the MCP server's tool call (SMD-2287) |
 | `OTEL_BSP_MAX_QUEUE_SIZE`, `OTEL_BLRP_MAX_QUEUE_SIZE` | the span batch's queue and the log batch's, 2,048 by default and 65,536 at most (said at start when held): each item waiting holds memory (a span 1–2 KB measured) |
@@ -2309,11 +2310,12 @@ traces, which would refuse the rest and have their losses said every minute.
 | `OTEL_RESOURCE_ATTRIBUTES` | more of the resource (`deployment.environment.name=home` on a plain brain; a `service.namespace` would make Prometheus's `job` `<namespace>/<name>`); a key it names wins, `service.version` included — but not over a pipeline tier's `deployment.environment.name`, which a canary's env file would otherwise take from stable's |
 | `OTEL_TRACES_SAMPLER` | the SDK's sampler; by default `parentbased_always_on`. A request's own trace is a root, so a caller decides nothing — unless its `traceparent` is trusted, when the `parentbased_` samplers follow its sampled flag and `traceidratio` reads its trace id; the REST core trusts its forwarder's, so it samples the MCP server's tool calls as the MCP server does. Under `always_off` a line names a trace no span was exported for |
 
-A batch or metric setting above that is ignored or held is said at start,
+A timeout, batch or metric setting above that is ignored or held is said at start,
 and in `preflight --deep`'s telemetry row, by its name and the value used,
 never the value set: it may be a secret pasted into the wrong variable, even
 one of digits alone, which parses as a number. Where the value used is a
-queue or interval the operator set, that variable is named instead (SMD-3235).
+queue, interval or shared timeout the operator set, that variable is named
+instead (SMD-3235, SMD-3277).
 
 In `deploy/`'s compose stacks the MCP server at `/mcp` and the REST core take
 `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS`,
@@ -2322,8 +2324,9 @@ In `deploy/`'s compose stacks the MCP server at `/mcp` and the REST core take
 `OTEL_METRIC_EXPORT_INTERVAL` from `deploy/.env` (`x-otel-env`), each empty
 — read as unset — where the file names none; the workers take none. Not
 `OTEL_SERVICE_NAME`, which would give both one name, nor the per-signal
-endpoints, the batch and protocol settings or `OB1_OTEL_TRUST_TRACEPARENT`
-(no proxy in the stack sets a `traceparent`): name those in a second `-f` file.
+endpoints, the exports' timeouts, the batch and protocol settings or
+`OB1_OTEL_TRUST_TRACEPARENT` (no proxy in the stack sets a `traceparent`): name
+those in a second `-f` file.
 The `observability` profile below is a collector for them on the stack's own
 machine. A pipeline tier's brain (`OB1_TIER`, SMD-1806) adds
 `deployment.environment.name` with its tier to its resource, so a canary that
@@ -3411,7 +3414,8 @@ called which tool, when, and how much came back — so name keys after clients,
 not people (`ob1.agent`), before pointing at a collector elsewhere.
 
 A request the server did not accept — no key, one it refused (revoked, busy,
-outside the door's scopes), a webhook delivery its plugin refused — sends its
+outside the door's scopes), a webhook delivery whose sender its plugin did not
+verify, a 2xx included (readwise's 200 to an empty body, SMD-4083) — sends its
 span and log record within 60 a minute per server; past that, its point on
 `http.server.request.duration` and its line still count it, the line naming a
 trace that was not sent, and one line says how many sent neither: at the
@@ -3423,7 +3427,8 @@ parent. A keyless flood otherwise put about 1 KB a request on a collector's
 disk (measured on the profile below before the budget: 5,000 in under a
 second, about 5 MB; with it, Loki took 28 KB for the same 5,000 and Tempo held
 60 of their traces), and its Loki and Tempo expire by age alone. A key
-accepted, or a delivery its plugin accepted, is never held to it. A keyed
+accepted, or a delivery whose sender its plugin verified (`verified: true` on
+its answer, whatever the status), is never held to it. A keyed
 client can still fill a batch's queue (a 100-call batch, 101 spans), and while
 the collector lags what is past it is dropped — said as `queue full` — though
 every line is still written.
@@ -4327,8 +4332,8 @@ A decision, accept or reject, is recorded under the agent of the key in
 `OB1_WORKER_KEY` — on the proposal's row since migration 114, and in
 `thought_audit` too when it writes or clears a pointer — which in this
 container is the workers' key. To have it recorded as yours, give your
-own key, one `MCP_ACCESS_KEYS` holds, to that one command: set before it on
-the same line, it reaches neither your shell nor the next command, and the
+own key, a `capture` or `write` one `MCP_ACCESS_KEYS` holds (a `read` key is
+refused, exit 2), to that one command: set before it on the same line, it reaches neither your shell nor the next command, and the
 bare `-e` passes it into the container without putting it on the command
 line:
 
@@ -6608,7 +6613,7 @@ dump is the only way back.
 ```bash
 bash deploy/backup.sh --env-file deploy/.env --runtime podman run      # a backup now
 bash deploy/backup.sh --env-file deploy/.env --runtime podman status   # how old each copy is; exit 1 when stale
-bash deploy/backup.sh --env-file deploy/.env --runtime podman plist    # a macOS LaunchAgent for the nightly run
+bash deploy/backup.sh --env-file deploy/.env --runtime podman install  # the nightly run, as a macOS LaunchAgent
 ```
 
 `--help` gives every option. `--runtime` names what runs the stack. Without
@@ -6759,37 +6764,34 @@ on macOS, `security`.
    `bash deploy/backup.sh --env-file deploy/.env --runtime podman run`.
    Its last line says `done:`, and `status` then says nothing is stale.
 6. **The schedule.**
-   - **On macOS:** print the agent from the checkout the stack runs from, not
-     from a worktree you will remove, since the agent runs the script by its
-     path. Keep that checkout out of `~/Documents`, `~/Desktop`,
-     `~/Downloads` and iCloud Drive, which a LaunchAgent can't read without
-     Full Disk Access. To change an agent already installed, run
-     `launchctl bootout "gui/$(id -u)/org.openbrain.backup.open-brain"` first.
-     The agent is written to a new file, and moved into place and started only
-     if `plist` succeeds. A `plist` that refuses leaves the agent already there
-     as it was:
+   - **On macOS,** from the checkout the stack runs from:
 
      ```bash
-     mkdir -p ~/Library/LaunchAgents
-     agent=~/Library/LaunchAgents/org.openbrain.backup.open-brain.plist
-     if bash deploy/backup.sh --env-file deploy/.env --runtime podman plist > "$agent.new"; then
-       mv "$agent.new" "$agent" && launchctl bootstrap "gui/$(id -u)" "$agent"
-     else
-       rm -f "$agent.new"
-     fi
+     bash deploy/backup.sh --env-file deploy/.env --runtime podman install
      ```
 
-     `plist` refuses where it can't find the project's running postgres.
+     `install` writes the LaunchAgent to a file of its own, checks it, then
+     unloads any agent installed before, puts the new one in place and loads
+     it. It waits up to 30 seconds and says how the run at load exited. Run
+     it again after changing an option: it replaces the agent the same way.
+     It refuses where it can't find the project's running postgres, and then
+     leaves the agent already installed as it was.
+   - **Where to run it from:** the agent runs the script by its path, so use
+     the long-lived checkout, not a git worktree you will remove (`install`
+     says so if it is run from one). Keep that checkout out of
+     `~/Documents`, `~/Desktop`, `~/Downloads` and iCloud Drive, which a
+     LaunchAgent can't read without Full Disk Access.
    - **When the agent runs:** `run --if-due` at 03:30 (`--at`), at each
-     login, and once at the `bootstrap`. A night the Mac slept through runs
+     login, and once as it is loaded. A night the Mac slept through runs
      when it wakes. A night it was switched off for runs at the next login.
    - **What `--if-due` does:** it takes no dump when the newest good one is
      under 20 hours old, but uploads one whose copy is owed, and checks
      staleness either way.
    - **Its output** goes to `~/Library/Logs/open-brain-backup-<project>.log`.
-   - **To remove the agent,**
-     `launchctl bootout "gui/$(id -u)/org.openbrain.backup.open-brain"`, then
-     delete its file.
+   - **To remove the agent,** `bash deploy/backup.sh --env-file deploy/.env
+     --runtime podman uninstall`. It unloads the agent and deletes its file,
+     and leaves the backups, the status file and the settings as they are.
+   - **To see the agent itself,** `plist` prints what `install` writes.
    - **Elsewhere,** cron or a systemd timer runs the same command. Cron's
      `PATH` is short, so set one that holds the runtime, perl, `aws` and
      `age`:

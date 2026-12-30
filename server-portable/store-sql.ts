@@ -1322,7 +1322,7 @@ export class SqlStore implements ThoughtStore {
     }));
     // Eleven arguments since migration 061: the model beside the vector (021),
     // the provenance envelope — NULL when the edit named none (032) — the
-    // write event, NULL unless the edit declares a stance, cites (046; SMD-1733) or a window (187),
+    // write event, NULL unless the edit declares a stance, cites (046; SMD-1733), a window (187) or an acquisition (188),
     // and the lineage envelope, the windows' and the tags' recipes (061) —
     // NULL when the edit carries neither.
     const rows = await this.sql`

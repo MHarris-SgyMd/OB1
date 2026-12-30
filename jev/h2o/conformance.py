@@ -9,7 +9,7 @@ accuracy on the sample both ways. H2O's own two passes over one vLLM server diff
 a 99th percentile of 0.016 and 9 of 3,474 top answers (its README), so the port passes at 98% of top answers and a
 median gap of at most 0.01.
 
-  ~/decider-probe/.venv/bin/python -I jev/h2o/conformance.py <routing_reproducibility dir> [--n 300] [--seed 3058] [--out f.jsonl]
+  <python> -I jev/h2o/conformance.py <routing_reproducibility dir> [--n 300] [--seed 3058] [--out f.jsonl]
 
 The two-way read (SMD-4369) has a reference of its own. H2O publishes its per-row results on the Decision Index 0.3
 public suite (the dataset h2oai/h2o-lightning-4b-decision-index, runs/h2o-lightning-4b/results.jsonl.gz): each request
@@ -21,7 +21,7 @@ passes at the bar above, over the whole sample and in each of the two long strat
 read a probability per option. Yes/no questions are left out: that run applied the shim's yes/no floor (0.801), which
 this port never applies. So is a row answered from more than one read.
 
-  H2O_REVISION=v1.4.2 ~/decider-probe/.venv/bin/python -I jev/h2o/conformance.py --two-way results.jsonl.gz [--n 60] [--seed 4369] [--out f.jsonl]
+  H2O_REVISION=v1.4.2 <python> -I jev/h2o/conformance.py --two-way results.jsonl.gz [--n 60] [--seed 4369] [--out f.jsonl]
 """
 import argparse, gzip, importlib.util, json, random, statistics, sys, time, unicodedata
 from pathlib import Path

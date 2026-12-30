@@ -5,10 +5,8 @@
  * form posted as a browser posts one.
  *
  * src/routes/approvals/+page.svelte is compiled by the dashboard's own Svelte, with the options the build gives it, and
- * rendered with the data src/lib/approvals.ts makes. The server file runs here too: a Bun plugin writes SvelteKit's
- * `$lib` as the library's own path in what it loads and stands in for `$app/paths` and for the core's reader and
- * writer, which answer what a row sets and keep what they were asked. No stack, no server, no generated file: the
- * harness is test-parts-page.ts's.
+ * rendered with the data src/lib/approvals.ts makes. The server file runs here too, over page-harness.ts's
+ * stand-ins for the core's reader and writer. No stack, no server, no generated file.
  *
  * What it holds that nothing else does. The page's approval is of the text it showed: the hashes it carries in the
  * approve form are the server's, computed from the copy's text as the core answered it, and the text is shown with
@@ -19,47 +17,13 @@
  */
 
 import { createHash } from 'node:crypto';
-import { join } from 'node:path';
-import { compile } from 'svelte/compiler';
 import { render } from 'svelte/server';
 import { approvalDone, approvalRefusal, approvalsInput, defaultReasons, readApprovals, shownText, TICKET_KEY } from './src/lib/approvals.ts';
 import { HIDDEN_TEXT } from '../scripts/agent-runner/select.ts';
-import svelteConfig from './svelte.config.js';
+import { core, said, unescaped } from './page-harness.ts';
 
-const LIB = join(import.meta.dir, 'src/lib');
 const SESSION = 'session-one';
 const TAG = createHash('sha256').update(SESSION).digest('hex').slice(0, 16);
-const CORE = 'gui-test:the-core';
-type Asked = { op: string; input: unknown };
-const core: { asked: Asked[]; answer: unknown; wrote: Asked[]; writes: { status: number; ok: boolean; body: unknown }; may: Set<string> } =
-	{ asked: [], answer: null, wrote: [], writes: { status: 200, ok: true, body: {} }, may: new Set() };
-/** SvelteKit's `$lib` as the library's own path; the core's reader and writer as this suite's stand-in (test-parts-page.ts's rule). */
-const inLib = (code: string): string =>
-	code.replace(/(from\s*|import\s*\(\s*)(['"])\$lib\/([^'"]+)\2/g, (_m, lead: string, _q: string, rest: string) =>
-		`${lead}${JSON.stringify(rest === 'server/rest' ? CORE : join(LIB, /\.[a-z]+$/.test(rest) ? rest : `${rest}.ts`))}`);
-type BuildOptions = Record<string, unknown>;
-const compileAsBuilt = async (source: string, filename: string): Promise<string> => {
-	const ask = (svelteConfig as { vitePlugin?: { dynamicCompileOptions?: (data: { filename: string; code: string; compileOptions: BuildOptions }) => unknown } }).vitePlugin?.dynamicCompileOptions;
-	const options: BuildOptions = { generate: 'server', dev: false, ...((await ask?.({ filename, code: '', compileOptions: {} })) as BuildOptions | undefined ?? {}), filename };
-	return compile(source, options as never).js.code;
-};
-Bun.plugin({
-	name: 'the-page-compiled-for-the-server',
-	setup: (build) => {
-		build.onLoad({ filter: /\.svelte$/ }, async ({ path }) => ({ contents: inLib(await compileAsBuilt(await Bun.file(path).text(), path)), loader: 'js' }));
-		build.onLoad({ filter: /\+page\.server\.ts$/ }, async ({ path }) => ({ contents: inLib(await Bun.file(path).text()), loader: 'ts' }));
-		build.module('$app/paths', () => ({ exports: { base: '/dashboard' }, loader: 'object' }));
-		build.module(CORE, () => ({
-			exports: {
-				read: async (_e: unknown, _s: unknown, op: string, input: unknown) => { core.asked.push({ op, input }); return core.answer; },
-				write: async (_e: unknown, _s: unknown, op: string, input: unknown) => { core.wrote.push({ op, input }); return { ...core.writes, headers: new Headers(), sent: true }; },
-				may: (_s: unknown, op: string) => core.may.has(op),
-				codeOf: (body: unknown) => (typeof body === 'object' && body !== null && typeof (body as { code?: unknown }).code === 'string' ? (body as { code: string }).code : undefined),
-			},
-			loader: 'object',
-		}));
-	},
-});
 const Page = (await import('./src/routes/approvals/+page.svelte')).default;
 type Served = { load: (event: never) => Promise<unknown>; actions: Record<'approve' | 'withdraw', (event: never) => Promise<unknown>> };
 let load: Served['load'] | null = null;
@@ -75,12 +39,6 @@ const assert = (cond: boolean, msg: string) => {
 	else fail++;
 };
 const sha = (s: string) => createHash('sha256').update(s, 'utf8').digest('hex');
-const unescaped = (s: string) => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&');
-/** An element's text by its test id, up to the element's end. */
-const said = (html: string, id: string): string | null => {
-	const m = new RegExp(`<([a-z][a-z0-9]*) [^<>]*data-testid="${id}"[^<>]*>([\\s\\S]*?)</\\1>`).exec(html);
-	return m ? unescaped(m[2].replace(/<!--[\s\S]*?-->/g, '').replace(/<[^<>]+>/g, '')) : null;
-};
 const has = (html: string, id: string) => html.includes(`data-testid="${id}"`);
 const inputOf = (html: string, name: string): string | null => { const m = new RegExp(`<input type="hidden" name="${name}" value="([^"]*)"`).exec(html); return m ? unescaped(m[1]) : null; };
 

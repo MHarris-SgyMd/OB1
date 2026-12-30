@@ -24,7 +24,7 @@
  *   bun db/reembed.ts --url … --status                    # where the pass stands
  *   bun db/reembed.ts --url … --dry-run                   # what a run would do; writes nothing
  *   bun db/reembed.ts --url … --switch-model              # required when the model differs from ob1_config
- *   bun db/reembed.ts --url … --job reembed:x@1024:ctx    # a backfill under the same model (keep the reembed: prefix — see "What preflight sees")
+ *   bun db/reembed.ts --url … --job reembed:x@1024:ctx    # a backfill under the same model (the reembed: prefix is required — see "What preflight sees")
  *   bun db/reembed.ts --url … --retry-failed              # put this job's failed rows back in the pool first
  *   bun db/reembed.ts --url … --retry-fallbacks           # …and the rows stored with a head window (see Failure policy)
  *   bun db/reembed.ts --url … --accept-failed <thought-id…>   # a row the provider refuses permanently keeps its vector, and the row says so (see Saying "I know")
@@ -211,8 +211,9 @@
  * must name the configured one: a run under `reembed:B@d` with the shell set to
  * A would write A's vectors and record them as B's, and is refused — by a run,
  * and by --dry-run as the refusal it would make; --status reads and answers,
- * so the key preflight reports can be inspected from any shell. A key of
- * another shape cannot be judged and is accepted.
+ * so the key preflight reports can be inspected from any shell. A reembed:
+ * key of another shape cannot be judged and is accepted; a key without the
+ * prefix is refused in every mode (see "What preflight sees").
  *
  * ── What preflight sees ─────────────────────────────────────────────────────
  * A pass is UNFINISHED while any row under its key is pending, still leased or
@@ -228,10 +229,17 @@
  * labels are preflight's `vector models` check, beside the claim counts: a
  * vector at another model is a warning whether or not any claim row says so.
  * --status and the end of a run say when preflight will warn, so the two never
- * disagree. A --job key without the reembed: prefix is accepted and
- * noted: preflight attributes a pass to this tool by the prefix and will not
- * report it (extraction keys are excluded on purpose — 016's trigger keeps that
- * pool fed).
+ * disagree. Preflight attributes a pass to this tool by the reembed: prefix
+ * (extraction keys are excluded on purpose — 016's trigger keeps that pool
+ * fed), and a --job key without it is REFUSED, in every mode — a run,
+ * --retry-failed, --retry-fallbacks, --accept-failed, --retire, --status and
+ * --dry-run alike — in the shape --retire's refusal takes, exit 2, before the
+ * client opens and so before anything is written (SMD-1311). Every reader and
+ * writer here is scoped to the key alone, so another tool's key would have
+ * --retry-fallbacks clear the notes on that tool's succeeded rows and the run
+ * pool every thought under it. Until SMD-1311 such a key was accepted with a
+ * warning, to keep rows under an existing bare key reachable; no brain held a
+ * re-embed pool under one.
  *
  * ── What the audit log sees ─────────────────────────────────────────────────
  * Nothing, for a row that already had a vector. update_thought fires 008's
@@ -499,7 +507,7 @@ import { heartbeatKeyCarried, shellWord } from "../server-portable/brain-info.ts
 import { actorPayload } from "../server-portable/store.ts";
 import { chunkRecipe } from "../server-portable/lineage.ts";
 import { asPass, withCallWaits } from "../server-portable/model-call.ts";
-import { DEFAULT_TTL_S, heartbeatFor, leaseRefusal, MAX_BATCH, MAX_WORKERS, sleepUnless, stopOnSignals, STOPPED_EARLY, admitted, inHandCalls, callWaitsFor, type Admit, type InHandAbort, type PassStop } from "./lease.ts";
+import { DEFAULT_TTL_S, heartbeatFor, leaseRefusal, leaseRelease, MAX_BATCH, MAX_WORKERS, sleepUnless, stopOnSignals, STOPPED_EARLY, admitted, inHandCalls, callWaitsFor, type Admit, type InHandAbort, type PassStop } from "./lease.ts";
 import { commandLine, numberIn, optionReader, type Writer } from "./cli.ts";
 import { claimWorker, passRun, setBackAborted, type ReleaseHost } from "./claim-loop.ts";
 import { closeThenExit, databaseUrl, openSql, type SessionSettings } from "./connect.ts";
@@ -746,6 +754,19 @@ export function modeProblem(opts: Pick<ReembedOptions, "status" | "acceptFailed"
 }
 
 /**
+ * A --job key without the reembed: prefix, refused in every mode — a run,
+ * --retry-failed, --retry-fallbacks, --accept-failed, --retire, --status and
+ * --dry-run alike — before the client opens, so nothing is written (SMD-1311):
+ * every reader and writer here is scoped to the key alone, and another tool's
+ * key would put this tool's requeues and pool over that tool's rows. In the
+ * shape --retire's refusal of the same key takes. See "What preflight sees".
+ */
+function jobKeyProblem(job: string | null | undefined): string | null {
+  if (job == null || job.startsWith(REEMBED_KEY_PREFIX)) return null;
+  return `\n  Refusing --job ${job}: its key does not start with ${REEMBED_KEY_PREFIX}, so it is another tool's pass, not this one's. Nothing was written.`;
+}
+
+/**
  * The re-embed pass and its maintenance modes, callable: the CLI's run,
  * returning the code the CLI exits with — 0 done or nothing to do, 1 rows
  * failed, leased or pending, 2 usage, configuration, the schema or the
@@ -768,10 +789,10 @@ async function runPass(opts: ReembedOptions): Promise<number> {
     // A blank --job, --retire or --accept-failed is refused (review pass 1: run() pooled under the key '').
     blank: { job: opts.job, retire: opts.retire, "accept-failed": opts.acceptFailed },
     numbers: () => numbers(opts),
-    // The modes' rule, then check's: a follower's start, its probe included;
-    // beside --status or --dry-run the probe is skipped, and a start reported
-    // through would be none.
-    refusal: (settled) => modeProblem(opts) ?? (opts.check && (!settled.follow || opts.status === true || opts.dryRun === true) ? "reembed.ts: check is a follower's start — pass follow beside it, and no --status or --dry-run." : null),
+    // The modes' rule, then the key's (SMD-1311), then check's: a follower's
+    // start, its probe included; beside --status or --dry-run the probe is
+    // skipped, and a start reported through would be none.
+    refusal: (settled) => modeProblem(opts) ?? jobKeyProblem(opts.job) ?? (opts.check && (!settled.follow || opts.status === true || opts.dryRun === true) ? "reembed.ts: check is a follower's start — pass follow beside it, and no --status or --dry-run." : null),
     // --status and --dry-run only read, and read on; --retire and
     // --accept-failed write, and stop as a run does.
     writes: () => opts.status !== true && opts.dryRun !== true,
@@ -843,15 +864,12 @@ async function reembedWith(sql: SQL, opts: ReembedOptions, settled: { workers: n
     err(STOPPED_EARLY);
     return 130;
   };
-  /** The pass and its target. See migration 015's header on why the target is in the key. */
+  /**
+   * The pass and its target. See migration 015's header on why the target is
+   * in the key. It starts with the reembed: prefix — run() refused any other
+   * (jobKeyProblem) — so preflight attributes it to this tool.
+   */
   const JOB = opts.job ?? reembedKey(EMBEDDING_MODEL, EMBEDDING_DIM);
-  /** Whether preflight will attribute this key to the tool — see "What preflight sees". */
-  const PREFLIGHT_SEES = JOB.startsWith(REEMBED_KEY_PREFIX);
-  if (!PREFLIGHT_SEES) {
-    // Accepted — rows under an existing bare key must stay reachable — but said
-    // once: preflight attributes a pass to this tool by the prefix.
-    err(`  ⚠  --job ${JOB}: preflight will not report this pass unfinished — its key does not start with ${REEMBED_KEY_PREFIX}`);
-  }
   // A key that names a model must name this one — see "Changing model" in the
   // header. Judged from the same variables the embedder resolves; refused where
   // the other refusals are, so --status still answers and --dry-run reports it.
@@ -1116,7 +1134,7 @@ async function reembedWith(sql: SQL, opts: ReembedOptions, settled: { workers: n
    * passes it to print the failed rows and preflight's note.
    */
   const ctx: StatusContext = {
-    sql, job: JOB, out, err, embedConfig, target: TARGET, backfill: BACKFILL, hasLabel: HAS_LABEL, preflightSees: PREFLIGHT_SEES,
+    sql, job: JOB, out, err, embedConfig, target: TARGET, backfill: BACKFILL, hasLabel: HAS_LABEL,
     rules, recorded, modelChange, recordModel, refusalJob,
   };
 
@@ -2175,7 +2193,7 @@ async function reembedWith(sql: SQL, opts: ReembedOptions, settled: { workers: n
       err(
         `\n  ${after.claimed} row(s) are still leased — by another process running this job, or left by a worker that failed.\n` +
           `  They return to the pool when their leases expire (within ${TTL} s of the holder's last heartbeat); re-run then, or watch --status —\n` +
-          `  which names each holder; a holder that is dead can be returned at once: SELECT release_claims_for_worker(job, worker_id).`
+          `  which names each holder. A dead one's rows: ${leaseRelease(JOB)}.`
       );
     }
     if (after.pending > 0 && !stopping) {

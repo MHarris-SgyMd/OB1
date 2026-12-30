@@ -367,12 +367,16 @@ async function main(): Promise<void> {
   console.error(`  direct: embeddings ${cfg.embeddingModel} @ ${cfg.embeddingDim} via ${shownUrl(cfg.embeddings.base)}; metadata ${cfg.metadataModel} via ${shownUrl(cfg.chat.base)}; ${cfg.timeoutMs / 1000} s per call`);
 
   let seq = 0;
+  // A redirect is not followed, as bench-brains.ts's calls do not follow one: the url is whatever --mcp or a connector
+  // names, and a followed 3xx would carry the key to the target it points at (an auth proxy's login origin, say) and
+  // print that target's status as the brain's. A 3xx reads as HTTP 3xx (SMD-4380).
   const rpc = async (method: string, params: Record<string, unknown>, ms = callMs): Promise<Answer> => {
     const id = ++seq;
     const res = await fetch(mcp, {
       method: "POST",
       headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream", "x-brain-key": key },
       body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
+      redirect: "manual",
       signal: AbortSignal.timeout(ms),
     });
     return { status: res.status, msg: answerTo(await res.text(), id) };

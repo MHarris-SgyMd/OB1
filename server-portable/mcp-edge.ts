@@ -359,11 +359,23 @@ export function nameRoute(c: { req: { raw: Request } }, route: string, tool: Too
  */
 export const HEALTH_PATH = /(^|\/)health\/?$/;
 
-/** A request body read as JSON, for its line's parts; null when it is not JSON. */
+/**
+ * A request's body text as the SDK reads the body the MCP route hands it
+ * (SMD-4460): one leading byte-order mark dropped, as its decoder (a
+ * TextDecoder) drops one, and no more, since JSON.parse reads none. The
+ * runtime's read of a client's bytes (`Request.text()`) has dropped one
+ * already, so a body sent behind two marks reaches the route behind one,
+ * which the SDK reads and serves; behind three, it reaches it behind two,
+ * which the SDK refuses (400, -32700), and no reading of the route's reads it
+ * either. Dropping every mark would read that one as a call the SDK never read.
+ */
+export const asTheSdkReads = (bodyText: string): string => (bodyText.charCodeAt(0) === 0xfeff ? bodyText.slice(1) : bodyText);
+
+/** A request body read as JSON, as the SDK reads it (asTheSdkReads), for its line's parts; null when it is not JSON. */
 export type ParsedBody = { value: unknown } | null;
 export function parsedBody(bodyText: string | null): ParsedBody {
   try {
-    return { value: JSON.parse(bodyText ?? "") };
+    return { value: JSON.parse(asTheSdkReads(bodyText ?? "")) };
   } catch {
     return null;
   }

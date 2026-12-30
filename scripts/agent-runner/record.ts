@@ -149,8 +149,8 @@ export const SESSION_UNENDED = "unknown";
  *   - `endedAt` and `ended`, when the round ended and how, in the runner's words; absent while it runs;
  *   - `again`, set by the caller when it ends the round short because step 8 answered `again` (precheck.ts
  *     `RoundPrecheckAnswer`: agent-rework added again while the round worked, no other act found), as it writes
- *     `endedAt` (PR 2c-3's function before the push writes it, called by PR 2d's `live-run --rework`; nothing does
- *     before it). Such a round counts not toward `limits.reworkRounds` (`readRounds`), though its session started: the
+ *     `endedAt` (round-push.ts `roundPush` writes it, SMD-5327 PR 2c-3a, called by PR 2d's `live-run --rework`). Such a
+ *     round counts not toward `limits.reworkRounds` (`readRounds`), though its session started: the
  *     maintainer's new add asks for a round of its own (the maintainer's call, 2026-12-18, SMD-5327 PR 2b review pass
  *     3). It still counts against the day's runs and spend, which read the round's own record (gates.ts `dayUse`). It
  *     ends before its push, so it writes no head; one that did is counted all the same, so its push is read. The next
@@ -163,21 +163,42 @@ export const SESSION_UNENDED = "unknown";
  *     changing its workflows past the merges step 7 makes (round-run.ts STEP7_MERGES; the maintainer's call,
  *     2026-12-28, "loop, bounded", the bound the runner's default), or kept moving past the reads step 7 makes
  *     (round-run.ts STEP7_READS; the runner's default, SMD-5327 PR 2c-2 review pass 2), as it writes `endedAt`. A
- *     workflow `main` changed once is merged in since PR 2c-2, where 2c-1 ended the round so. From PR 2c-3, a push
- *     GitHub refuses for a workflow ends so too (the maintainer's call, 2026-12-28, "Re-read main, refusal kept"). Read
+ *     workflow `main` changed once is merged in since PR 2c-2, where 2c-1 ended the round so. From PR 2c-3a, a push
+ *     GitHub refuses for a workflow ends so too, its head written and its push `no` (`maybe` where an earlier try may
+ *     have landed, round-push.ts `unlessLanded`), and so does `main` read again just before the push answering
+ *     anything but carried on (round-push.ts `roundPush`; the maintainer's call, 2026-12-28, "Re-read main, refusal
+ *     kept", and the runner's default of 2026-12-29). Read
  *     as `again` is (the maintainer's call, 2026-12-23: "treat it like an `again` round: not counted toward the cap,
  *     still counted against the day's runs and spend"; SMD-5327 PR 2c-1 review pass 3): the round ends after its worker
  *     session, through no act of the work's, and a later tick takes the label again, so two such ends would otherwise
  *     spend the cap with nothing pushed;
- *   - `outcome`, the outcome run.ts is about to write into the round's own record, written with `endedAt` (round-run.ts
- *     `endRoundEntry`): a round stopped between the two writes is settled by step 0 with it and the entry's words
- *     (reconcile.ts `settleRound`, read through `roundEndOutcome`; SMD-5327 PR 2c-1 review pass 2). Absent on an entry
- *     step 0 ended, and on one written before.
+ *   - `step8End`, set by round-push.ts `roundPush` when the round ends before its push because step 8's reads, or the
+ *     claim's renewal, kept failing past their tries, or the claim's token couldn't be read (SMD-5327 PR 2c-3a; the
+ *     maintainer's calls, 2026-12-29, "Uncounted" and "3 tries, 30 s then 90 s"), and at its push for an outage: a push
+ *     not sent past its tries, one not seen landed by the read after its last try, one left `maybe` with where the
+ *     branch is unread (item 12 of 2026-12-29), as it writes `endedAt`; and, from PR 2c-3b, before the renewal when the
+ *     PR's feedback read again kept failing past its tries, answered incomplete, with a time it can't place or with no
+ *     maintainer login, or found the feedback the round took edited or withdrawn since the label's add, or an item in
+ *     its window the round didn't take ("Decided by the maintainer, 2026-12-29", items 3 and 5, and 2026-12-30). Read as
+ *     `step7End` is: counted toward no cap, still counted against the day's runs and spend, save a head whose push isn't
+ *     `no` (`readRounds`). Only `true` marks it;
+ *   - `acted` and `closed`, set by `roundPush` as it ends the round handed over (SMD-5327 PR 2c-3a review pass 3):
+ *     `acted`, someone acted on the ticket or its work (step 8's acts, the push's, a claim lost), absent on step 8's
+ *     read limits alone, nobody's act; `closed`, step 8 found the ticket closed, deleted or archived, which is to be left
+ *     as the person left it. Kept on the entry so a stop before the round's own record is written leaves them for step
+ *     0 and SMD-5328 to read. Neither counts or exempts a round. Only `true` marks either;
+ *   - `outcome`, the outcome run.ts or round-push.ts is about to write into the round's own record, written with
+ *     `endedAt` (round-run.ts `endRoundEntry`): a round stopped between the two writes is settled by step 0 with it and
+ *     the entry's words (reconcile.ts `settleRound`, read through `roundEndOutcome`; SMD-5327 PR 2c-1 review pass 2).
+ *     Absent on an entry step 0 ended, and on one written before.
  */
-export type ReworkRound = { n: number; run: string; readAt: string; sessionStarted: boolean; pushedHead: string | null; pushed?: "yes" | "maybe" | "no"; endedAt?: string; ended?: string; again?: true; step7End?: true; outcome?: Outcome };
+export type ReworkRound = { n: number; run: string; readAt: string; sessionStarted: boolean; pushedHead: string | null; pushed?: "yes" | "maybe" | "no"; endedAt?: string; ended?: string; again?: true; step7End?: true; step8End?: true; acted?: true; closed?: true; outcome?: Outcome };
 
-/** The outcomes a round's run can end with before its push (run.ts `run`'s `end`), and so the ones its entry's `outcome` may name. */
-export const ROUND_END_OUTCOMES: readonly Outcome[] = ["work-failure", "env-failure", "no-op"];
+/**
+ * The outcomes a round's run can end with (run.ts `run`'s `end` before its push; round-push.ts `roundPush` at and after
+ * it, `published` and `handed-over` among them: SMD-5327 PR 2c-3a), and so the ones its entry's `outcome` may name.
+ */
+export const ROUND_END_OUTCOMES: readonly Outcome[] = ["work-failure", "env-failure", "no-op", "published", "handed-over"];
 
 /** The outcome a round's ended entry names (`ReworkRound.outcome`), read from disk: one of ROUND_END_OUTCOMES, else null (none written, or anything else). */
 export const roundEndOutcome = (x: ReworkRound): Outcome | null => (typeof x.outcome === "string" && ROUND_END_OUTCOMES.includes(x.outcome) ? x.outcome : null);
@@ -189,13 +210,16 @@ export const roundEndOutcome = (x: ReworkRound): Outcome | null => (typeof x.out
  * null until the round has read or made it (none made when `main` was already in the head). `step7`, absent until step 7
  * merges a newer `main` into the gated head (round-run.ts `step7Merge`, SMD-5327 PR 2c-2), lists each such merge in
  * turn: that `main`, written before the merge is made, and the merge, null until it is made and held to the runner's.
+ * `taken`, the digest of the feedback the round was handed and its window's start (round-run.ts `roundTakenDigest`,
+ * written by `roundStart`; SMD-5327 PR 2c-3b review pass 1), to which round-push.ts `roundPush` holds what it is handed;
+ * absent on a round's record written before.
  *
  * A round's record keeps its own `pr` and `claimId` null: the published run's record holds both. `classify` and
  * `isPublished` read a round first, and step 0's delete of a token left beside a settled record and its orphan sweep's
  * named claims skip one (`isRound`, review pass 6); but live-run.ts `heldAfterStepZero` and live.ts `recordOfClaim`
  * find a record by its claim alone, and would take a round naming the claim for its holder (review pass 4).
  */
-export type RoundOf = { n: number; published: string; pr: number; claimId: string; startHead: string; main: string | null; merged: string | null; step7?: { main: string; merged: string | null }[] };
+export type RoundOf = { n: number; published: string; pr: number; claimId: string; startHead: string; main: string | null; merged: string | null; step7?: { main: string; merged: string | null }[]; taken?: string };
 
 /**
  * Whether a record is a rework round's own (`round` an object): every reader asks this one question, so a `round` of
@@ -225,7 +249,12 @@ export const roundPushOf = (x: ReworkRound): ReworkRound["pushed"] => x.pushed ?
  *     (`ReworkRound.again`, the maintainer's call, 2026-12-18), nor one step 7 ended for `main` unread, for a `main`
  *     force-pushed off the round's, or for a `main` that kept changing its workflows or kept moving
  *     (`ReworkRound.step7End`, the maintainer's calls, 2026-12-23 and 2026-12-28, and the defaults of review pass 4 and
- *     SMD-5327 PR 2c-2's review pass 2);
+ *     SMD-5327 PR 2c-2's review pass 2), nor one step 8 ended (`ReworkRound.step8End`, the maintainer's call,
+ *     2026-12-29). A head written makes a round counted, so its push is read, save where its push is `no` and its entry
+ *     is marked `step7End` or `step8End`: GitHub refused the push for a workflow, or the push was never sent, or was
+ *     sent and never landed, past its tries, so nothing landed and nothing is left to read (SMD-5327 PR 2c-3a; item 18
+ *     of the maintainer's calls of 2026-12-28, "uncounted", and the maintainer's call of 2026-12-29, review pass 1,
+ *     "Uncounted");
  *   - the latest counted round whose push ran decides the head the runner last pushed: a `yes`, its `pushedHead`; a
  *     `maybe` may have landed or not, so the head is unknown (`unsettled`, that round's number) until step 0 settles it
  *     from the PR; a `no`, or no push, leaves the head before it, back to the record's own `head`. `pushedHead` is ""
@@ -249,8 +278,13 @@ export function readRounds(r: Pick<RunRecord, "rounds" | "head">): { counted: Re
   // yet settled by step 0): counted, so its push is read (review pass 4).
   const wroteHead = (x: ReworkRound): boolean => typeof x.pushedHead === "string" && x.pushedHead !== "";
   // A round that ended `again` asked for a round of its own and counts not toward the cap, unless it wrote a head, whose
-  // push must be read (SMD-5327 PR 2b review pass 3); a step 7 end likewise (`step7End`, PR 2c-1 review passes 3, 4).
-  const counted = [...byN.values()].filter((x) => (x.sessionStarted === true && x.again !== true && x.step7End !== true) || wroteHead(x)).sort((a, b) => b.n - a.n);
+  // push must be read (SMD-5327 PR 2b review pass 3); a step 7 end likewise (`step7End`, PR 2c-1 review passes 3, 4), and
+  // a step 8 end (`step8End`, PR 2c-3a). A head whose push is `no` on an entry marked `step7End` or `step8End` was
+  // refused for a workflow, never sent, or sent and never landed: nothing to read, and uncounted (item 18 of the
+  // maintainer's calls of 2026-12-28; their call of 2026-12-29, PR 2c-3a review pass 1).
+  const exempt = (x: ReworkRound): boolean => x.again === true || x.step7End === true || x.step8End === true;
+  const refusedExempt = (x: ReworkRound): boolean => x.pushed === "no" && (x.step7End === true || x.step8End === true);
+  const counted = [...byN.values()].filter((x) => (x.sessionStarted === true && !exempt(x)) || (wroteHead(x) && !refusedExempt(x))).sort((a, b) => b.n - a.n);
   const lastPush = counted.find((x) => roundPushOf(x) === "yes" || roundPushOf(x) === "maybe");
   const unsettled = lastPush !== undefined && roundPushOf(lastPush) === "maybe" ? lastPush.n : null;
   const pushedHead = lastPush !== undefined && roundPushOf(lastPush) === "yes" ? (typeof lastPush.pushedHead === "string" ? lastPush.pushedHead : "") : unsettled === null && typeof r.head === "string" ? r.head : "";

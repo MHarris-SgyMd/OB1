@@ -57,7 +57,7 @@ chat only, beside Ollama:
 | `OB1_CONSOLIDATE_DECIDER_URL` / `OB1_CONSOLIDATE_DECIDER_LOCAL` | unset (decide mode asks the shared tier at `OB1_JEV_BASE_URL`) | Decide mode's own tier (a tier per caller, SMD-3326): H2O-Lightning-4B served on the host by `jev/h2o/serve.py` (port 8022), reached as `http://host.containers.internal:8022` under podman machine, and `1` declaring it on this machine, as `OB1_JEV_LOCAL` declares the shared tier. Held to the decider, so an answer from another model is refused. Preflight's decide tier row dials it on every start and warns when it does not answer: the server starts, and the consolidation pass decides nothing until it does (`jev/h2o/README.md`, "When the tier is down") |
 | `OB1_LLM_LOCAL` / `OB1_CHAT_LOCAL` | unset (remote) | `1` declares the embeddings / chat endpoint on this machine or its private network, so the egress gate does not apply to it. Declared, never guessed from the address: a loopback URL with the flag unset is remote to the gate. A chat endpoint at the same base is the same box: either knob declares it (SMD-1903) |
 | `OB1_EGRESS_POLICY` | `deny` | What may leave the box for an endpoint not declared local: `deny` (only what an `OB1_EGRESS_ALLOW` term names), `allow` (everything but what an `OB1_EGRESS_DENY` term names), `off`. A knob that does not parse fails preflight and closes the gate |
-| `OB1_EGRESS_ALLOW` / `OB1_EGRESS_DENY` | none | Comma-separated `unit:value` terms — `actor` (the access key's name), `source`, `type`, `topic` (a row's metadata), `marker` (a literal in the text), `plugin` (a plugin whose operation asks the model, `ctx.model`) — read under `deny` and `allow` respectively |
+| `OB1_EGRESS_ALLOW` / `OB1_EGRESS_DENY` | none | Comma-separated `unit:value` terms — `actor` (the access key's name), `source`, `type`, `topic` (a row's metadata), `marker` (a literal in the text), `plugin` (a plugin whose operation asks the model, `ctx.model`) — read under `deny` and `allow` respectively. A `topic` term matches `topics` given as a string, an array of strings, or an array holding arrays of strings one level down, and nothing deeper. Metadata that is present and is no JSON object (a string, a number, a boolean, an array) carries unknown units: for an endpoint not declared local, every deny term refuses it and no allow term releases it, whatever the term's unit, and the reason says the metadata could not be read (rule `unreadable-metadata`); null or absent metadata is no metadata (SMD-4499) |
 
 The two calls fail differently and deliberately. A metadata failure lets the
 capture succeed and records why, because the content is the durable part and the
@@ -481,10 +481,14 @@ the header says when one does). Since migration 077 (SMD-2271) a thought with no
 ticket of its own is demoted too when every ticket it is about is finished:
 the keys in its topics, action items or session-summary header all Done,
 Canceled or Duplicate — or, naming none of those, three or more keys in its text, all
-finished — and no open ticket named anywhere in it. Each
+finished — and no open ticket named anywhere in it. Since migration 189 (SMD-5728)
+a thought whose valid window has ended is demoted too, and one whose stated start
+is still to come; an end still to come moves nothing, and a fact whose every
+superseder states a start still to come ranks as current until one starts. Each
 demoted hit says `↓ Ranked ×0.25 — completed` (or `canceled`, `duplicate`, `superseded`,
-`references settled work (SMD-…)` with the deciding keys; the structured reply's
-`demoted` carries the token `references_settled`),
+`expired`, `not started yet`, `references settled work (SMD-…)` with the deciding
+keys; the structured reply's `demoted` carries the tokens `not_started` and
+`references_settled`),
 and the header says how many of the window were demoted, how many carry a
 lifecycle and the latest sync among them — and, when the window held fewer
 current matches than asked for, that one past it may have been missed (raise
@@ -829,14 +833,22 @@ stated and it ended before that), `until`
 before `from`) and `closedBy` (the thought it closed at: the earliest-starting
 thought whose pointer names it, ties by the lower id, where `supersededBy`
 names the newest; null while open). A closed window is a label: the thought is
-returned all the same, and nothing ranks by it. Over MCP a closed window adds
+returned all the same, and the default search ranks nothing by it; under
+`prefer_current`, and in `plan_context`, one that has ended ranks lower, as does
+one whose stated start is still to come (189, SMD-5728). Over MCP a closed window adds
 `⚠ Expired <when> — closed by <id>` after the Superseded line (`⚠ Valid until`
 where the end is still to come), or `— the end its writer stated` where that is
 what closed it (187); a stated start still to come adds `⚠ Valid from <when>`.
 `fetch`'s title carries `[expired <when>]`, `[valid until <when>]` or
-`[valid from <when>]` after its other marks.
-`fetch` and `search_thoughts_keyword` carry no `supersededBy`: there
-`closedBy` is the thought the window closed at, not the current replacement.
+`[valid from <when>]` (`, until <when>` after it where it also ends) after its
+other marks.
+All four carry `supersededBy` beside it, the newest thought whose pointer
+names it, read from the pointers and so not waiting for the window pass:
+`search_thoughts`, `list_thoughts` and `search_thoughts_keyword` give it on
+every result (null where none does), with a `⚠ Superseded by a newer thought`
+line over MCP; `fetch` only on a superseded thought, its title then saying
+`[superseded by <id>]` before the settled mark (SMD-5664). A read of the
+pointers that fails gives none, and nothing says so (SMD-4639).
 The window closes at sleep's next window pass after a pointer is set, not with
 the write, so a thought superseded since reads an open window until then; one
 whose pointers were cleared reads a closed window with no `closedBy`, and the
@@ -848,8 +860,15 @@ whose rule `validity` writes out); where it fails every result carries
 `window: null` and the log says why, once a reason (a result whose thought
 went between the two reads carries it too), and over MCP the page says
 windows were not read (`[window not read]` in `fetch`'s title).
-`plan_context`'s hits and `search`'s results carry none. `validity` carries
-the same window beside the validity state, moving none.
+`plan_context`'s hits carry it too, with the same lines over MCP, where the
+compact value gives `window` only where it says something: it ended, or an end
+or a stated start is still to come (null when not read). `search`, which keeps
+ChatGPT's shape, gives a result its `window` in those cases alone and its title
+the marks `fetch`'s has, and `supersededBy` with `[superseded by <id>]` where a
+newer thought supersedes it (SMD-5728). The operator GUI's lists and its page
+for one thought say both. What a window says at an instant is one rule
+(`window-words.ts`). `validity` carries the same window beside the validity
+state, moving none.
 
 ### valid_now and valid_at (SMD-2011 PR 2b)
 
@@ -1386,7 +1405,7 @@ thought that holds the statement**: `fetch` whole (PR 3c-1), and `search_thought
 (`parts-on.ts`). The `validity` read marks it too (PR 3c-3; Validity, below): migration 165's `thought_validity`
 makes the same read in the database. The accept supersedes and demotes nothing, and nothing ranks by a part: a
 search gives the same results, in the same order, with the same scores. A thought that another supersedes whole
-shows its parts all the same, and `fetch` does not name what supersedes it (SMD-4686).
+shows its parts all the same, and each of these reads names what supersedes it beside them (`supersededBy`).
 
 - **On `fetch`, `settled`** rides only where the thought holds one: the first 20 parts in the order its text says
   them, with `settledMore` for the rest. No tool lists the rest of one thought's parts yet (SMD-4685).
@@ -3126,11 +3145,13 @@ argument writes it and two tools read it, over REST and MCP alike:
 
 A write that declares its content inferred names the thoughts it was inferred from, or
 is refused (migration 184). `capture_thought` and `update_thought` take three arguments
-for it, over REST (in the body) and MCP alike:
+for it, and since 188 a fourth, `acquisition` (SMD-3895), over REST (in the body) and MCP
+alike:
 
 | Argument | Takes | What it does |
 | --- | --- | --- |
 | `stance` | `stated`, `retrieved` or `inferred` | recorded on the write's audit event; `inferred` must rest on something |
+| `acquisition` | `observed`, `reported`, `copied`, `inferred` or `unknown` | how the content was obtained, recorded beside the stance (`thought_audit.acquisition`); `inferred` must rest on something, as an inferred stance must |
 | `cites` | thought ids, or the client_key a thought keeps, up to 200 | what an inferred write rests on, beside `derived_from` and a support record's sources |
 | `allow_ungrounded` | `true` | lets an inferred write with nothing it rests on in the brain land, loudly |
 
@@ -3144,27 +3165,36 @@ for it, over REST (in the body) and MCP alike:
   before any model call, and nothing is written.
 - **Refusals:** a `cites` entry that is no id, `REFUSED_CITES_SHAPE` (400); one naming
   no thought, `CITES_MISSING` (422, its `positions`). A capture-only key may declare
-  `stated` or `retrieved`; `inferred`, `cites` and the override are refused it
+  `stated` or `retrieved`, and any acquisition but `inferred`; `inferred` (as a stance
+  or an acquisition), `cites` and the override are refused it
   (`REFUSED_GROUNDING_SCOPE`, 403, naming the `argument`): its answer would say whether
   a thought it named exists.
-- **The reply** carries `grounding: {stance, restsOn, ungrounded}` when the write
-  declared a stance or cites (`stance` null for cites alone). Over MCP a capture's reply
+- **The reply** carries `grounding: {stance, acquisition, restsOn, ungrounded}` when the
+  write declared a stance, an acquisition or cites (each of `stance` and `acquisition`
+  null where it declared none). Over MCP a capture's reply
   says it on a line of its own, the override's starting `Note:`; an edit's says it in
   the parentheses of its `Updated …` line. The audit event keeps the stance and what
   the write rests on, and only it: `thought_impact` and a delete's citation guard
   follow support records, so a write that should be re-checked when a source is
   corrected gives one (`support`); the reply says "citing N thoughts"; an inferred
   event with no cites is one the override let through, which nothing else writes.
-- **An edit** with a stance or cites and nothing else to change is recorded as a
-  restatement: an audit event with an empty diff (046), the text left as it is. An
-  empty `cites` declares nothing.
+- **An edit** with a stance, an acquisition or cites and nothing else to change is
+  recorded as a restatement: an audit event with an empty diff (046), the text left as
+  it is (migration 188 counts an acquisition a declared event, as 046 counts a stance).
+  An empty `cites` declares nothing. An `acquisition` beside a support record alone is
+  an edit, as a stance is, the record's sources its cites. A reader's re-capture of a
+  text already held, declaring an acquisition, records it the same way; a capture-only
+  key's re-capture leaves the row as it is.
 - **A support record refused after the thought** (`SOURCE_MOVED`, `THOUGHT_MOVED`)
   leaves the write grounded on the sources it named: the event records what the write
   claimed to rest on, and the reply's `support` says the record was not written.
 - **A write declaring no stance** is refused nothing new, and sends no stance.
 - Preflight's `grounding rule` row warns where 046 re-applied by hand put a validator
   without the rule back, and fails where 184's validator stands without
-  `ob1_write_event_grounded`; 046's remedy names 184 last.
+  `ob1_write_event_grounded`; 046's remedy names 184, then 187. Its `acquisition` row
+  warns where 188's column stands and a by-hand file put back a body without it, naming
+  each; every remedy naming a file that holds one of those bodies names 188 after
+  everything, 187 included.
 
 ### A stated valid window (SMD-2011 PR 3)
 
@@ -3192,8 +3222,9 @@ clock with no zone, or a zone's abbreviation, is refused (`REFUSED_INPUT`, 400).
   read, and is null (`why`: `not_told`) to one that cannot; its `from` and `until` are the
   ends as the database read them.
 - **Any key may state one:** it says nothing of the brain.
-- **A passed end** is a label. It leaves the validity state and `eligible` as they were;
-  `valid_now` and `valid_at` read it. A fact that ended before its capture, with no start
+- **A passed end** is a label on the default reads. It leaves the validity state and
+  `eligible` as they were; `valid_now` and `valid_at` read it, and `prefer_current`
+  and `plan_context` rank it lower (189). A fact that ended before its capture, with no start
   stated, has `from` null and is taken to have begun.
 - A brain before 187 records the ends on the audit event alone, and the reply says so.
 

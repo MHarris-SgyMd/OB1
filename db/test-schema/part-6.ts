@@ -14,7 +14,7 @@
 import { readFileSync } from "node:fs";
 import pg from "pg";
 import { createHash, randomBytes } from "node:crypto";
-import { EMBEDDING_MODEL } from "../config.mjs";
+import { EMBEDDING_DIM, EMBEDDING_MODEL } from "../config.mjs";
 import { EXTRACTION_TRIGGER_WRITES, grantPresenceSql, grantStatements, grantedObjects, NAMED_ONLY_GRANT_GROUPS, PLAIN_GRANT_GROUPS, ROLE_GRANT_GROUPS, ROLE_GRANTS } from "../grants.mjs";
 import { stripSqlComments } from "../sql-rules.mjs";
 import { join } from "node:path";
@@ -24,7 +24,7 @@ import { visibleIn } from "../../server-portable/one-line.ts";
 import { MENTION_ROLES, MENTION_TYPES } from "../../server-portable/mentions.ts";
 import { ENTITY_TYPES } from "../../server-portable/entities.ts";
 import {
-  MIGRATIONS, assert, unit, files, lastDefinerOf, FINGERPRINT_RULE, definedIn, brainHelpers, partBrain, partEnds,
+  MIGRATIONS, assert, unit, files, lastDefinerOf, FINGERPRINT_RULE, definedIn, brainHelpers, partBrain, partEnds, subst,
 } from "./support.ts";
 
 const db = await partBrain(import.meta.url);
@@ -7536,13 +7536,18 @@ console.log("\n[167] Migration 184: the grounding rule (SMD-1733) — validate_w
     assert(/^OB007 /.test(refusedEdit) && unchanged === "[167] a thought an edit restates" && restated.n === editAudits + 1 && restated.stance === "inferred" && J_(restated.cites) === J_([a1]),
       `update_thought refuses an ungrounded inference, the text left as it was; an edit that changes nothing and declares inferred with cites is recorded, an audit event with its stance and cites (${refusedEdit.slice(0, 60)}; ${restated.n - editAudits} event)`);
 
-    // A re-apply is a no-op: both bodies, their comments and settings.
+    // A re-apply is a no-op: both bodies, their comments and settings. A later file carries both (188, SMD-3895), so
+    // this file is applied once first and the shipped bodies put back after: a no-op is this file applied twice.
     const bodies = async () => J_(await q(`SELECT p.oid::regprocedure::text AS f, p.prosrc, p.provolatile, p.proconfig, p.proacl::text AS acl, obj_description(p.oid, 'pg_proc') AS c FROM pg_proc p
                                              WHERE p.oid IN ('validate_write_event(jsonb)'::regprocedure, 'ob1_write_event_grounded(jsonb, boolean)'::regprocedure) ORDER BY 1`));
-    const b0 = await bodies();
     let reapplied: string;
-    try { reapplied = await reapply(file); } catch (e) { reapplied = `threw: ${(e as Error).message}`; }
-    assert(reapplied === file && (await bodies()) === b0 && (await functionsNamed("validate_write_event")) === 1,
+    try {
+      await reapply(file);
+      const b0 = await bodies();
+      reapplied = await reapply(file);
+      if ((await bodies()) !== b0) reapplied = `changed: ${reapplied}`;
+    } catch (e) { reapplied = `threw: ${(e as Error).message}`; } finally { await restoreShipped("validate_write_event", "ob1_write_event_grounded"); }
+    assert(reapplied === file && (await functionsNamed("validate_write_event")) === 1,
       `a re-apply is a no-op: both bodies, their volatility, settings, grants and comments (${reapplied.slice(0, 80)})`);
   } catch (e) {
     assert(false, `the section ran to its end (it threw: ${(e as Error).message.slice(0, 300)})`);
@@ -8175,6 +8180,207 @@ console.log("\n[169] Migration 187: a stated valid window (SMD-2011 PR 3) — st
     assert((await reapply(file)) === file && (await snap()) === was, "a re-apply changes no window");
   } catch (e) {
     assert(false, `the section ran to its end (it threw: ${(e as Error).message.slice(0, 300)})`);
+  }
+}
+
+console.log("\n[170] Migration 188: how a thought's content was obtained (SMD-3895 PR 1) — thought_audit.acquisition, its five words held by a CHECK; validate_write_event takes acquisition and returns it, a bad word refused by name; acquisition inferred held to the grounding rule as stance inferred is (OB007 without cites, the override lets it through); ob1_append_thought_event writes it, NULL where none was declared; through upsert_thought and update_thought alike; an unchanged write declaring acquisition alone records an event with an empty diff — an edit, a re-capture through either inserting form, a raw UPDATE under the trigger — as one declaring a stance does; each comment names 188; a re-apply a no-op");
+{
+  // By name, not number: main may take the number.
+  const file = files.find((f) => f.endsWith("_acquisition.sql")) ?? "no NNN_acquisition.sql";
+  const J_ = (x: unknown) => JSON.stringify(x);
+  const raised = async (sql: string, params: unknown[] = []) => {
+    try { await db.query(sql, params); return ""; } catch (e) { const x = e as { code?: string; message: string }; return `${x.code ?? "?"} ${x.message}`; }
+  };
+  const event = async (e: unknown) => (await one<{ r: Record<string, unknown> | null }>(`SELECT validate_write_event($1::jsonb) AS r`, [J_(e)])).r;
+  const captureSql = `SELECT (upsert_thought($1::text, $2::jsonb, NULL::vector))->>'id' AS id`;
+  const editSql = `SELECT update_thought($1::uuid, $2::text, NULL::jsonb, NULL::vector, NULL::jsonb, NULL::timestamptz, '{"name": "[170] op"}'::jsonb, NULL::text, NULL::jsonb, $3::jsonb, NULL::jsonb) AS r`;
+  const lastAudit = async (id: string) => one<{ stance: string | null; acquisition: string | null; n: number }>(
+    `SELECT stance, acquisition, (SELECT count(*)::int FROM thought_audit WHERE thought_id = $1::uuid) AS n FROM thought_audit WHERE thought_id = $1::uuid ORDER BY seq DESC LIMIT 1`, [id]);
+  const made = async (content: string, ev?: unknown) => (await one<{ id: string }>(captureSql, [`[170] ${content}`, J_({ metadata: { source: "test" }, ...(ev === undefined ? {} : { event: ev }) })])).id;
+  try {
+    await restoreShipped("validate_write_event", "ob1_write_event_grounded", "ob1_append_thought_event");
+
+    // The shape: the column, its CHECK, its comment; the three functions name 188.
+    const col = await one<{ t: string; c: string | null }>(`SELECT format_type(a.atttypid, a.atttypmod) AS t, col_description(a.attrelid, a.attnum) AS c FROM pg_attribute a WHERE a.attrelid = 'thought_audit'::regclass AND a.attname = 'acquisition' AND NOT a.attisdropped`);
+    const chk = (await one<{ d: string | null }>(`SELECT pg_get_constraintdef(oid) AS d FROM pg_constraint WHERE conname = 'thought_audit_acquisition_check'`))?.d ?? "";
+    const comments = await q<{ c: string | null }>(`SELECT obj_description(p.oid, 'pg_proc') AS c FROM pg_proc p WHERE p.oid IN ('validate_write_event(jsonb)'::regprocedure, 'ob1_write_event_grounded(jsonb, boolean)'::regprocedure, 'ob1_append_thought_event(uuid, text, text, jsonb, jsonb)'::regprocedure)`);
+    assert(col?.t === "text" && /188 \/ SMD-3895/.test(col.c ?? "") && /'observed'.*'reported'.*'copied'.*'inferred'.*'unknown'/.test(chk)
+        && comments.length === 3 && comments.every((r) => /188/.test(r.c ?? "") && /SMD-3895/.test(r.c ?? "")),
+      `thought_audit.acquisition is text, its CHECK holds the five words, its comment and the three functions' name 188 (${chk.slice(0, 120)})`);
+
+    // The validator: each word returned; a bad one refused by name; inferred under the rule.
+    const src1 = await made("an acquisition's source");
+    const words = await Promise.all(["observed", "reported", "copied", "unknown"].map((w) => event({ acquisition: w })));
+    const bad = await raised(`SELECT validate_write_event($1::jsonb)`, [J_({ acquisition: "heard" })]);
+    const inferredBare = await raised(`SELECT validate_write_event($1::jsonb)`, [J_({ acquisition: "inferred" })]);
+    const inferredCited = await event({ acquisition: "inferred", cites: [src1] });
+    const inferredAllowed = await event({ acquisition: "inferred", allow_ungrounded: true });
+    assert(J_(words) === J_(["observed", "reported", "copied", "unknown"].map((w) => ({ acquisition: w })))
+        && /event\.acquisition must be observed, reported, copied, inferred or unknown/.test(bad)
+        && /^OB007 UNGROUNDED: /.test(inferredBare) && J_(inferredCited) === J_({ cites: [src1], acquisition: "inferred" }) && J_(inferredAllowed) === J_({ acquisition: "inferred" }),
+      `each of the four words is returned; a fifth is refused by name; acquisition inferred is refused OB007 with no cites and lands with them or the override (${inferredBare.slice(0, 60)})`);
+
+    // Through the writers: a capture records it, a declaring nothing records NULL, an edit that changes the text records
+    // it, an unchanged edit declaring acquisition alone records it too (188's update_thought), and the rule refuses a
+    // capture whole.
+    const copied = await made("a note copied from a report", { acquisition: "copied" });
+    const plain = await made("a note declaring nothing");
+    const [ac, ap] = [await lastAudit(copied), await lastAudit(plain)];
+    const edited = await made("a note an edit observes");
+    await db.query(editSql, [edited, "[170] a note an edit observes, seen first-hand", J_({ acquisition: "observed" })]);
+    const ae = await lastAudit(edited);
+    await db.query(editSql, [edited, null, J_({ acquisition: "reported" })]);
+    const ae2 = await lastAudit(edited);
+    const before = (await one<{ n: number }>(`SELECT count(*)::int AS n FROM thoughts WHERE content LIKE '[170]%'`)).n;
+    const refusedCap = await raised(captureSql, [`[170] an inference by acquisition alone`, J_({ metadata: { source: "test" }, event: { acquisition: "inferred" } })]);
+    const after = (await one<{ n: number }>(`SELECT count(*)::int AS n FROM thoughts WHERE content LIKE '[170]%'`)).n;
+    assert(ac.acquisition === "copied" && ac.stance === null && ap.acquisition === null
+        && ae.acquisition === "observed" && ae2.n === ae.n + 1 && ae2.acquisition === "reported"
+        && /^OB007 /.test(refusedCap) && after === before,
+      `a capture records its acquisition and one declaring nothing records NULL; an edit that changes the text records it; an unchanged edit declaring acquisition alone records it, an event of its own; acquisition inferred with nothing cited is refused whole (${J_({ ac, ap, ae, n2: ae2.n })} ${refusedCap.slice(0, 40)})`);
+
+    // The other writers that decide whether a write changing nothing is an event (188 carries them: review pass 1): a
+    // re-capture through each inserting form of upsert_thought, and a raw UPDATE that changes nothing under the trigger,
+    // each declaring acquisition alone, records it with an empty diff; the same with no event records nothing.
+    const again = await made("a text a re-capture restates");
+    const nA = (await lastAudit(again)).n;
+    await db.query(captureSql, [`[170] a text a re-capture restates`, J_({ metadata: { source: "test" }, event: { acquisition: "copied" } })]);
+    const r3 = await lastAudit(again);
+    await db.query(`SELECT upsert_thought($1::text, $2::jsonb)`, [`[170] a text a re-capture restates`, J_({ metadata: { source: "test" }, event: { acquisition: "unknown" } })]);
+    const r2 = await lastAudit(again);
+    await db.query(captureSql, [`[170] a text a re-capture restates`, J_({ metadata: { source: "test" } })]);
+    const rNone = await lastAudit(again);
+    const raw = await made("a row a raw writer restates");
+    const nR = (await lastAudit(raw)).n;
+    await db.transaction(async (tx) => {
+      await tx.exec(`SELECT set_config('ob1.event', '{"acquisition": "observed"}', true)`);
+      await tx.query(`UPDATE thoughts SET content = content WHERE id = $1::uuid`, [raw]);
+    });
+    const rr = await lastAudit(raw);
+    const diffs = (await one<{ d: string }>(`SELECT string_agg(COALESCE(diff::text, 'null'), ' | ' ORDER BY seq) AS d FROM thought_audit WHERE thought_id = ANY($1::uuid[]) AND acquisition IS NOT NULL AND action = 'update'`, [[again, raw]])).d;
+    assert(r3.n === nA + 1 && r3.acquisition === "copied" && r2.n === nA + 2 && r2.acquisition === "unknown" && rNone.n === nA + 2
+        && rr.n === nR + 1 && rr.acquisition === "observed" && diffs === "{} | {} | {}",
+      `a re-capture through upsert_thought's 3- and 2-argument forms declaring acquisition alone records it, one declaring nothing records nothing; a raw UPDATE changing nothing under ob1.event = {acquisition} records it; each an empty diff (${J_({ nA, r3, r2, rNone, nR, rr })} ${diffs})`);
+
+    // A re-apply is a no-op: the seven bodies, the column, its CHECK and comment, each read again after.
+    const SEVEN = ["validate_write_event(jsonb)", "ob1_write_event_grounded(jsonb, boolean)", "ob1_append_thought_event(uuid, text, text, jsonb, jsonb)",
+      "upsert_thought(text, jsonb)", "upsert_thought(text, jsonb, vector)", "update_thought(uuid, text, jsonb, vector, jsonb, timestamptz, jsonb, text, jsonb, jsonb, jsonb)", "thoughts_write_audit()"];
+    const shape = async () => J_([
+      await q(`SELECT p.oid::regprocedure::text AS f, p.prosrc, p.provolatile, p.proconfig, p.proacl::text AS acl, obj_description(p.oid, 'pg_proc') AS c FROM pg_proc p
+                WHERE p.oid = ANY($1::regprocedure[]) ORDER BY 1`, [SEVEN]),
+      (await one<{ d: string | null }>(`SELECT pg_get_constraintdef(oid) AS d FROM pg_constraint WHERE conname = 'thought_audit_acquisition_check'`))?.d ?? "",
+      (await one<{ c: string | null }>(`SELECT col_description('thought_audit'::regclass, a.attnum) AS c FROM pg_attribute a WHERE a.attrelid = 'thought_audit'::regclass AND a.attname = 'acquisition'`))?.c ?? null]);
+    const guards = await q<{ f: string; g: boolean; c: boolean }>(`SELECT p.oid::regprocedure::text AS f, p.prosrc LIKE '%''actor_kind'', ''acquisition''], false)%' AS g, obj_description(p.oid, 'pg_proc') LIKE '%188 (SMD-3895)%' AS c FROM pg_proc p WHERE p.oid = ANY($1::regprocedure[]) ORDER BY 1`, [SEVEN.slice(3)]);
+    const s0 = await shape();
+    let reapplied: string;
+    try { reapplied = await reapply(file); } catch (e) { reapplied = `threw: ${(e as Error).message}`; }
+    assert(reapplied === file && (await shape()) === s0 && JSON.parse(s0)[0].length === 7 && guards.length === 4 && guards.every((r) => r.g && r.c)
+        && (await functionsNamed("ob1_append_thought_event")) === 1 && (await functionsNamed("update_thought")) === 1 && (await functionsNamed("upsert_thought")) === 3,
+      `each carried writer counts acquisition a declared event and its comment names 188; a re-apply is a no-op: the seven bodies, their settings, grants and comments, the column's CHECK and comment, read again (${reapplied.slice(0, 80)}; ${J_(guards)})`);
+  } catch (e) {
+    assert(false, `the section ran to its end (it threw: ${(e as Error).message.slice(0, 300)})`);
+  } finally {
+    await db.exec(`DELETE FROM thoughts WHERE content LIKE '[170]%'`).catch(() => undefined);
+  }
+}
+
+console.log("\n[171] Migration 189: prefer_current and plan_context rank a fact that ended, and one not started yet, below current ones (SMD-5728 PR 2) — a passed end and a stated start still to come each demoted once with its reason, neither beside `superseded`; a fact ranked as superseded only once a superseder has started; an end still to come, a start that came and an open window left where they stood; the time's coming alone moves a fact, no row written; the default search moves nothing; the columns, the 7-argument form and the privileges kept; the window read by id, not over the table; refused by name without 077 or 179; a re-apply a no-op");
+{
+  // By name, not number: main may take the number.
+  const file = files.find((f) => f.endsWith("_ended_facts_rank_lower.sql")) ?? "no NNN_ended_facts_rank_lower.sql";
+  const J_ = (x: unknown) => JSON.stringify(x);
+  const SIG8 = "search_thoughts_current(vector, text, float, int, jsonb, float, float, text)", SIG7 = "search_thoughts_current(vector, text, float, int, jsonb, float, float)";
+  const v = (cos: number) => { const a = new Array(EMBEDDING_DIM).fill(0); a[0] = cos; a[1] = Math.sqrt(1 - cos * cos); return `[${a.join(",")}]`; };
+  const Q = v(1);
+  const put = async (content: string, cos: number) =>
+    (await one<{ id: string }>(`SELECT upsert_thought($1::text, $2::jsonb, $3::vector)->>'id' AS id`, [`[171] ${content}`, J_({ metadata: { kind: "s171" } }), v(cos)])).id;
+  type Row = { id: string; score: number; fused: number; demoted: string[] | null; window_demoted: number; window_known: number };
+  const current = (n = 25) => q<Row>(`SELECT id::text AS id, score, fused, demoted, window_demoted, window_known FROM search_thoughts_current($1::vector, 'pager', 0.0::float, $2::int, '{"kind": "s171"}'::jsonb, 0.0::float, 90.0::float)`, [Q, n]);
+  try {
+    // Each fact in a state of its own, the ones to be demoted nearest the query.
+    const ended = await put("ended in June", 0.99), notYet = await put("starts in a hundred years", 0.98), both = await put("starts and ends ahead", 0.97);
+    const replaced = await put("superseded and closed", 0.96), endsLater = await put("ends in a hundred years", 0.9), began = await put("began last year", 0.89), open = await put("an open window", 0.88);
+    const replacer = await put("the one that supersedes", 0.5);
+    const doneEnded = await put("a finished ticket's row, ended too", 0.95);
+    const set = (id: string, from: string | null, until: string | null) => db.query(`UPDATE thoughts SET valid_from = $2::timestamptz, valid_until = $3::timestamptz WHERE id = $1::uuid`, [id, from, until]);
+    await set(ended, null, "2026-06-01T00:00:00Z"); await set(notYet, "2126-01-01T00:00:00Z", null); await set(both, "2126-01-01T00:00:00Z", "2127-01-01T00:00:00Z");
+    await set(endsLater, null, "2126-01-01T00:00:00Z"); await set(began, "2025-01-01T00:00:00Z", null);
+    await db.query(`UPDATE thoughts SET supersedes = $2::uuid WHERE id = $1::uuid`, [replacer, replaced]);
+    await set(replaced, null, "2026-06-01T00:00:00Z");
+    await db.query(`UPDATE thoughts SET metadata = metadata || '{"source": "linear", "issue": "SMD-17101", "status": "Done", "status_type": "completed"}'::jsonb WHERE id = $1::uuid`, [doneEnded]);
+    await set(doneEnded, null, "2026-06-01T00:00:00Z");
+    const rows = await current(), why = new Map(rows.map((r) => [r.id, r.demoted === null ? "-" : r.demoted.join("+")]));
+    const all = [ended, notYet, both, replaced, doneEnded, endsLater, began, open, replacer];
+    assert(all.map((id) => why.get(id)).join() === "expired,not started yet,not started yet,superseded,completed+expired,-,-,-,-",
+      `who is demoted and why: an end that came, a stated start still to come (with an end behind it too), a superseded one by that word alone, a finished ticket's row for both; not an end still to come, a start that came, an open window (${all.map((id) => why.get(id)).join()})`);
+    const firstDown = rows.findIndex((r) => r.demoted !== null);
+    assert(rows.length === 9 && firstDown === 4 && rows.slice(4).every((r) => r.demoted !== null) && rows.every((r) => r.score === (r.demoted === null ? r.fused : r.fused * 0.25)) && rows[0].window_demoted === 5 && rows[0].window_known === 1,
+      `every current fact first though the demoted ones match better; the weight once whatever the reasons; window_demoted counts them and window_known, a lifecycle's count, does not (${firstDown}; ${rows[0]?.window_demoted}; ${rows[0]?.window_known})`);
+    // The default search: the same rows by meaning alone.
+    const plain = (await q<{ id: string }>(`SELECT id::text AS id FROM search_thoughts_hybrid($1::vector, 'pager', 0.0::float, 25, '{"kind": "s171"}'::jsonb, 0.0::float, 90.0::float)`, [Q])).map((r) => r.id);
+    assert(plain.slice(0, 5).join() === [ended, notYet, both, replaced, doneEnded].join(), `the default search ranks them by meaning, the ended first (${plain.length})`);
+
+    // The time's coming alone moves a fact: an end one instant ahead of the statement, then behind it; nothing written.
+    const audits = async () => (await one<{ n: number }>(`SELECT count(*)::int AS n FROM thought_audit`)).n;
+    const at = async (until: string) => { await db.query(`UPDATE thoughts SET valid_from = NULL, valid_until = ${until} WHERE id = $1::uuid`, [endsLater]); return (await current()).find((r) => r.id === endsLater)?.demoted?.join() ?? "-"; };
+    const edges = await db.transaction(async (tx) => {
+      const read = async (until: string, from = "NULL") => { await tx.query(`UPDATE thoughts SET valid_until = ${until}, valid_from = ${from} WHERE id = $1::uuid`, [endsLater]);
+        return ((await tx.query<Row>(`SELECT id::text AS id, demoted FROM search_thoughts_current($1::vector, 'pager', 0.0::float, 25, '{"kind": "s171"}'::jsonb, 0.0::float, 90.0::float)`, [Q])).rows.find((r) => r.id === endsLater)?.demoted ?? ["-"]).join(); };
+      return [await read("now()"), await read("now() + interval '1 microsecond'"), await read("'infinity'"), await read("'-infinity'"), await read("NULL", "now()"), await read("NULL", "now() + interval '1 microsecond'")];
+    });
+    assert(edges.join() === "expired,-,-,expired,-,not started yet", `an end at the transaction's instant has come, one a microsecond on has not; infinity never comes and -infinity has; a start at that instant has come, one a microsecond on has not (${edges.join()})`);
+    await at("clock_timestamp() + interval '300 milliseconds'");
+    const n0 = await audits(), soon = (await current()).find((r) => r.id === endsLater)?.demoted ?? null;
+    await new Promise((r) => setTimeout(r, 400));
+    const then = (await current()).find((r) => r.id === endsLater)?.demoted ?? null;
+    assert(soon === null && then?.join() === "expired" && (await audits()) === n0, `a fact moves on the first search after its end comes, with no row written (${J_([soon, then])})`);
+
+    // A planned successor (review pass 1): the fact it will replace holds until it starts, so it ranks as current and the
+    // successor below; both stay on a full page. Before sleep's pass and after it, and once one superseder has started.
+    const planned = await put("Ben leads the rota", 0.95), successor = await put("Dee leads the rota from 2126", 0.97);
+    await db.query(`UPDATE thoughts SET supersedes = $2::uuid, valid_from = '2126-01-01T00:00:00Z' WHERE id = $1::uuid`, [successor, planned]);
+    for (let i = 0; i < 10; i++) await put(`an unrelated current thought ${i}`, 0.85);
+    const pair = async () => { const page = await current(8); const at = (id: string) => { const i = page.findIndex((r) => r.id === id); return i < 0 ? "off" : `${i}:${page[i].demoted?.join("+") ?? "-"}`; }; return `${at(planned)} ${at(successor)}`; };
+    const label = async () => (await one<{ s: string | null }>(`SELECT superseded_by::text AS s FROM node_state(ARRAY[$1]::uuid[])`, [planned])).s;
+    const beforePass = await pair(), labelled = await label();
+    for (let i = 0; i < 20 && (await one<{ q: number }>(`SELECT (ob1_close_windows(10000)->>'queued')::int AS q`)).q > 0; i++);
+    const closesAhead = (await one<{ a: boolean }>(`SELECT valid_until = '2126-01-01T00:00:00Z' AS a FROM thoughts WHERE id = $1::uuid`, [planned])).a, afterPass = await pair();
+    const second = await put("Eve leads the rota now", 0.4);
+    await db.query(`UPDATE thoughts SET supersedes = $2::uuid WHERE id = $1::uuid`, [second, planned]);
+    const bothWhy = (await current()).find((r) => r.id === planned)?.demoted?.join() ?? "-";
+    await db.query(`UPDATE thoughts SET supersedes = NULL WHERE id = $1::uuid`, [second]);
+    await db.query(`UPDATE thoughts SET valid_from = now() - interval '1 second' WHERE id = $1::uuid`, [successor]);
+    const startedWhy = await (async () => { const rs = await current(); return [planned, successor].map((id) => rs.find((r) => r.id === id)?.demoted?.join() ?? "-").join(); })();
+    assert(/^0:- (off|\d+:not started yet)$/.test(beforePass) && labelled === successor && closesAhead && afterPass === beforePass && bothWhy === "superseded" && startedWhy === "superseded,-",
+      `a fact whose replacement starts later leads a full page as current, still labelled superseded, before sleep's pass and after it; a second superseder that has started, or the first one starting, ranks it down (${beforePass} | ${afterPass} | ${bothWhy} | ${startedWhy})`);
+
+    // The contract: one body with the sentinel, the 7-argument wrapper still calling it, the columns and settings kept.
+    const fn = await one<{ src: string; vol: string; cfg: string | null; res: string; args: string; lang: string; definer: boolean }>(
+      `SELECT p.prosrc AS src, p.provolatile::text AS vol, p.proconfig::text AS cfg, pg_get_function_result(p.oid) AS res, pg_get_function_arguments(p.oid) AS args, l.lanname AS lang, p.prosecdef AS definer
+         FROM pg_proc p JOIN pg_language l ON l.oid = p.prolang WHERE p.oid = '${SIG8}'::regprocedure`);
+    const seven = await one<{ res: string; src: string }>(`SELECT pg_get_function_result(oid) AS res, prosrc AS src FROM pg_proc WHERE oid = '${SIG7}'::regprocedure`);
+    const comment = (await one<{ c: string | null }>(FUNCTION_COMMENT_SQL, [SIG8])).c ?? "";
+    assert(/ob1:window-ranks-below-current/.test(fn.src) && fn.vol === "s" && fn.cfg === "{jit=off}" && fn.lang === "plpgsql" && !fn.definer && fn.res === seven.res && /ob1:seven-calls-eight/.test(seven.src) && (await functionsNamed("search_thoughts_current")) === 2
+        && /189 \/ SMD-5728/.test(comment) && /expired or not started yet/.test(comment),
+      `the 8-argument form holds the window's rule, STABLE, jit off, invoker, its columns the 7-argument form's, which still calls it; its comment names 189 (${fn.vol} ${fn.cfg} ${fn.lang})`);
+    // The window's read is a lookup by id: the lateral keeps its OFFSET, which keeps the planner from joining the table whole.
+    const body = fn.src.replace(/--[^\n]*/g, "");
+    assert(/LEFT JOIN LATERAL \(SELECT t\.valid_from, t\.valid_until FROM thoughts t WHERE t\.id = win\.hid OFFSET 0\) v ON true/.test(body) && /CASE WHEN s\.superseded_by IS NULL THEN false\s+ELSE NOT coalesce\(\(SELECT bool_and\([^\n]*\) FROM thoughts x WHERE x\.supersedes = win\.hid\), false\) END/.test(body) && (body.match(/\bthoughts\b/g) ?? []).length === 2,
+      "the window is read by a lateral lookup on the id behind OFFSET 0, and the superseders by their pointer for a superseded row alone: the body's two reads of thoughts");
+
+    // Refused by name without what it stands on, then a re-apply a no-op.
+    const refused = async (breakIt: string) => { try { await db.transaction(async (tx) => { await tx.exec(breakIt); await tx.exec(subst(readFileSync(join(MIGRATIONS, file), "utf8"))); }); return "applied"; } catch (e) { return (e as Error).message; } };
+    const no077 = await refused(`ALTER FUNCTION ticket_references_settled(text, jsonb) RENAME TO s171_gone`), no179 = await refused(`ALTER TABLE thoughts RENAME COLUMN valid_until TO s171_gone`);
+    assert(no077 === "migration 189 needs 077 (ticket_references_settled, search_thoughts_current); this schema lacks it" && no179 === "migration 189 needs 179 (thoughts.valid_from, thoughts.valid_until); this schema lacks it",
+      `refused by name without 077's function or 179's columns (${no077} | ${no179})`);
+    const shape = async () => J_(await q(`SELECT p.oid::regprocedure::text AS f, p.prosrc, p.provolatile, p.proconfig, p.proacl::text AS acl, obj_description(p.oid, 'pg_proc') AS c FROM pg_proc p WHERE p.proname = 'search_thoughts_current' ORDER BY 1`));
+    const s0 = await shape(), answers = J_(await current());
+    const reapplied = await reapply(file);
+    assert(reapplied === file && (await shape()) === s0 && J_(await current()) === answers, `a re-apply is a no-op: both forms' bodies, settings, grants and comments, and the answers (${reapplied})`);
+  } catch (e) {
+    assert(false, `the section ran to its end (it threw: ${(e as Error).message.slice(0, 300)})`);
+  } finally {
+    await db.exec(`UPDATE thoughts SET supersedes = NULL WHERE content LIKE '[171]%'; DELETE FROM thoughts WHERE content LIKE '[171]%'`).catch(() => undefined);
   }
 }
 
