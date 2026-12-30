@@ -1,5 +1,5 @@
 -- =============================================================================
--- Migration 189: a thought's upstream entries — where its content came from,
+-- Migration 190: a thought's upstream entries — where its content came from,
 --                each with a status the database sets (SMD-3895 PR 2)
 -- =============================================================================
 --
@@ -59,7 +59,7 @@
 --      entry closed `unavailable` reads `unavailable` and stays among the
 --      thought's upstreams.
 --   5. THE BACKFILL: a verified import entry for every thought_sources row
---      that never had one, its writer named `migration 189` (no agent, no
+--      that never had one, its writer named `migration 190` (no agent, no
 --      kind). The import path replaces it when the source next moves.
 --   6. THE FUNCTIONS (SECURITY INVOKER, PUBLIC's EXECUTE, as every core
 --      function):
@@ -113,7 +113,7 @@
 --   table changes. MINOR under MAINTAINING.md's versioning. Re-applied: the
 --   table and its rows kept, the grants carried again, the functions and
 --   triggers replaced as they were, the backfill finding nothing new.
---   test-schema [171].
+--   test-schema [172].
 --
 -- Prerequisites
 --   008 (ob1_current_actor), 053 (thought_sources), 117 (ob1_actor_maker),
@@ -125,31 +125,31 @@ DO $qc$
 BEGIN
   IF to_regprocedure('ob1_current_actor()') IS NULL THEN
     RAISE EXCEPTION USING
-      MESSAGE = 'migration 189 needs 008 (ob1_current_actor); this schema lacks it',
+      MESSAGE = 'migration 190 needs 008 (ob1_current_actor); this schema lacks it',
       HINT = 'The ledger records the migrations but the schema is older. Re-apply every migration in one transaction: cd db && bun migrate.ts --url <url> --reapply',
       ERRCODE = 'invalid_schema_definition';
   END IF;
   IF to_regclass('thought_sources') IS NULL THEN
     RAISE EXCEPTION USING
-      MESSAGE = 'migration 189 needs 053 (thought_sources); this schema lacks it',
+      MESSAGE = 'migration 190 needs 053 (thought_sources); this schema lacks it',
       HINT = 'The ledger records the migrations but the schema is older. Re-apply every migration in one transaction: cd db && bun migrate.ts --url <url> --reapply',
       ERRCODE = 'invalid_schema_definition';
   END IF;
   IF to_regprocedure('ob1_actor_maker(jsonb, text)') IS NULL THEN
     RAISE EXCEPTION USING
-      MESSAGE = 'migration 189 needs 117 (ob1_actor_maker); this schema lacks it',
+      MESSAGE = 'migration 190 needs 117 (ob1_actor_maker); this schema lacks it',
       HINT = 'The ledger records the migrations but the schema is older. Re-apply every migration in one transaction: cd db && bun migrate.ts --url <url> --reapply',
       ERRCODE = 'invalid_schema_definition';
   END IF;
   IF to_regclass('thought_forgotten') IS NULL THEN
     RAISE EXCEPTION USING
-      MESSAGE = 'migration 189 needs 139 (thought_forgotten); this schema lacks it',
+      MESSAGE = 'migration 190 needs 139 (thought_forgotten); this schema lacks it',
       HINT = 'The ledger records the migrations but the schema is older. Re-apply every migration in one transaction: cd db && bun migrate.ts --url <url> --reapply',
       ERRCODE = 'invalid_schema_definition';
   END IF;
   IF to_regclass('thought_support_entries') IS NULL THEN
     RAISE EXCEPTION USING
-      MESSAGE = 'migration 189 needs 173 (thought_support_entries); this schema lacks it',
+      MESSAGE = 'migration 190 needs 173 (thought_support_entries); this schema lacks it',
       HINT = 'The ledger records the migrations but the schema is older. Re-apply every migration in one transaction: cd db && bun migrate.ts --url <url> --reapply',
       ERRCODE = 'invalid_schema_definition';
   END IF;
@@ -192,11 +192,11 @@ CREATE TABLE IF NOT EXISTS thought_upstreams (
                                               AND (closed_by_agent_id IS NULL OR closed_by_name IS NOT NULL))
 );
 COMMENT ON TABLE thought_upstreams IS
-  'A thought''s upstream entries (SMD-3895): where its content came from — a kind (url, document, dataset, instrument, import, thought), a ref, an optional version and observed_at — with a status the database sets (verified: an import entry matching the thought''s own thought_sources row; unknown: written with no key named; asserted: any other key''s word), the status a caller asked for where it differs, the writer stamped from the key, and a window closed once (replaced by the same writer''s later set, withdrawn, or unavailable). Append-only; deleted with its thought. Written through record_thought_upstreams and withdraw_thought_upstream; read through thought_upstreams. Migration 189.';
+  'A thought''s upstream entries (SMD-3895): where its content came from — a kind (url, document, dataset, instrument, import, thought), a ref, an optional version and observed_at — with a status the database sets (verified: an import entry matching the thought''s own thought_sources row; unknown: written with no key named; asserted: any other key''s word), the status a caller asked for where it differs, the writer stamped from the key, and a window closed once (replaced by the same writer''s later set, withdrawn, or unavailable). Append-only; deleted with its thought. Written through record_thought_upstreams and withdraw_thought_upstream; read through thought_upstreams. Migration 190.';
 COMMENT ON COLUMN thought_upstreams.status IS
-  'Set by the database, never by the caller: verified where kind is import and the ref (<system>:<identity>) and version (the canonical''s sha256) are the thought''s own thought_sources row at the write; unknown where the write named no key; asserted otherwise. asked_status keeps a caller''s other word, as 073 files a raised trust under claimed. Migration 189.';
+  'Set by the database, never by the caller: verified where kind is import and the ref (<system>:<identity>) and version (the canonical''s sha256) are the thought''s own thought_sources row at the write; unknown where the write named no key; asserted otherwise. asked_status keeps a caller''s other word, as 073 files a raised trust under claimed. Migration 190.';
 COMMENT ON COLUMN thought_upstreams.writer_name IS
-  'The writing key''s name, from the call''s actor envelope (117''s ob1_actor_maker), never an argument; NULL for a write naming no key. `migration 189` for the backfill''s entries. A key''s entries on a thought are its set: record_thought_upstreams replaces that set alone. Migration 189.';
+  'The writing key''s name, from the call''s actor envelope (117''s ob1_actor_maker), never an argument; NULL for a write naming no key. `migration 190` for the backfill''s entries. A key''s entries on a thought are its set: record_thought_upstreams replaces that set alone. Migration 190.';
 
 -- ob1:upstreams-one-open — one open entry per thought, writer, kind, ref and
 -- version; the ref and version hashed, as a ref may be longer than a btree
@@ -205,10 +205,10 @@ CREATE UNIQUE INDEX IF NOT EXISTS thought_upstreams_one_open
   ON thought_upstreams (thought_id, (COALESCE(writer_agent_id::text, 'name:' || writer_name, '')), kind, md5(ref), md5(COALESCE(version, '')))
   WHERE closed_at IS NULL;
 COMMENT ON INDEX thought_upstreams_one_open IS
-  'One open entry per thought, writer (its agent id, else its name), kind, ref and version: what record_thought_upstreams''s set keeps, held for a write made without its lock. Migration 189.';
+  'One open entry per thought, writer (its agent id, else its name), kind, ref and version: what record_thought_upstreams''s set keeps, held for a write made without its lock. Migration 190.';
 CREATE INDEX IF NOT EXISTS thought_upstreams_thought_seq ON thought_upstreams (thought_id, seq);
 COMMENT ON INDEX thought_upstreams_thought_seq IS
-  'A thought''s entries in the order written: thought_upstreams''s read and the writer''s set. Migration 189.';
+  'A thought''s entries in the order written: thought_upstreams''s read and the writer''s set. Migration 190.';
 
 CREATE OR REPLACE FUNCTION ob1_upstreams_guard()
 RETURNS trigger
@@ -238,7 +238,7 @@ BEGIN
 END;
 $$;
 COMMENT ON FUNCTION ob1_upstreams_guard() IS
-  'Refuses, on thought_upstreams, an UPDATE other than an open row closing its window once, a DELETE but the cascade of its thought''s delete (the thought already gone), and TRUNCATE — for the owner too. Migration 189.';
+  'Refuses, on thought_upstreams, an UPDATE other than an open row closing its window once, a DELETE but the cascade of its thought''s delete (the thought already gone), and TRUNCATE — for the owner too. Migration 190.';
 
 CREATE OR REPLACE TRIGGER thought_upstreams_append_only
   BEFORE UPDATE OR DELETE ON thought_upstreams
@@ -315,7 +315,7 @@ AS $$
       END)
 $$;
 COMMENT ON FUNCTION ob1_upstream_json(thought_upstreams) IS
-  'One upstream entry as a reader sees it: id, kind, ref, version, observed_at, status, asked_status, writer {name, agent_id, kind, scope} (null where no key was named), recorded_at, closed_at, close_reason, closed_by {name, agent_id}, and mark, read now: unavailable (closed so), gone or forgotten (a thought entry whose thought is not there; forgotten by 139''s ledger), moved (a verified import whose thought_sources row no longer matches), else null. Migration 189.';
+  'One upstream entry as a reader sees it: id, kind, ref, version, observed_at, status, asked_status, writer {name, agent_id, kind, scope} (null where no key was named), recorded_at, closed_at, close_reason, closed_by {name, agent_id}, and mark, read now: unavailable (closed so), gone or forgotten (a thought entry whose thought is not there; forgotten by 139''s ledger), moved (a verified import whose thought_sources row no longer matches), else null. Migration 190.';
 
 -- The status the database sets: verified for an import entry that is the
 -- thought's own source row, unknown for a write naming no key, else asserted.
@@ -333,7 +333,7 @@ AS $$
     ELSE 'asserted' END
 $$;
 COMMENT ON FUNCTION ob1_upstream_status(uuid, text, text, text, boolean) IS
-  'The status record_thought_upstreams stores, never the caller''s: verified where p_kind is import and p_ref (<system>:<identity>) and p_version (the canonical''s sha256) are the thought''s own thought_sources row; unknown where the write named no key (p_named false); asserted otherwise. Migration 189.';
+  'The status record_thought_upstreams stores, never the caller''s: verified where p_kind is import and p_ref (<system>:<identity>) and p_version (the canonical''s sha256) are the thought''s own thought_sources row; unknown where the write named no key (p_named false); asserted otherwise. Migration 190.';
 
 -- ---------------------------------------------------------------------------
 -- Whose an entry is, and the brain's own
@@ -352,7 +352,7 @@ AS $$
               ELSE (p_agent IS NOT NULL AND u.writer_agent_id IS NOT DISTINCT FROM p_agent) OR u.writer_name IS NOT DISTINCT FROM p_name END
 $$;
 COMMENT ON FUNCTION ob1_upstream_mine(thought_upstreams, text, uuid) IS
-  'Whether an upstream entry is the writer''s: its agent id where the writer has one, or its name; with no name, an entry written with none. A key whose agent id resolves after it first wrote keeps one set. Migration 189.';
+  'Whether an upstream entry is the writer''s: its agent id where the writer has one, or its name; with no name, an entry written with none. A key whose agent id resolves after it first wrote keeps one set. Migration 190.';
 
 -- A verified import entry is the brain's own reading, not a key's word (the
 -- maintainer, 2026-12-30, review pass 1): one per source, kept by the import
@@ -365,7 +365,7 @@ AS $$
   SELECT u.kind = 'import' AND u.status = 'verified'
 $$;
 COMMENT ON FUNCTION ob1_upstream_brains(thought_upstreams) IS
-  'Whether an upstream entry is the brain''s own: a verified import, one per source, written and closed by the import path (record_import_upstream) whoever wrote it, and in no key''s set. Migration 189.';
+  'Whether an upstream entry is the brain''s own: a verified import, one per source, written and closed by the import path (record_import_upstream) whoever wrote it, and in no key''s set. Migration 190.';
 
 -- ---------------------------------------------------------------------------
 -- record_thought_upstreams — a key's set of entries on a thought
@@ -602,7 +602,7 @@ BEGIN
 END;
 $$;
 COMMENT ON FUNCTION record_thought_upstreams(uuid, jsonb) IS
-  'Writes the calling key''s set of upstream entries on a thought (SMD-3895 PR 2): p_entries, a JSON array of at most 20 {kind, ref, version?, observed_at? (a day, or a time with its zone), status?}. The writer is stamped from ob1.actor (117''s ob1_actor_maker), never an argument; with no key named, none. Its set is its entries by agent id or name (ob1_upstream_mine). The status is the database''s (ob1_upstream_status), a caller''s differing word kept as asked_status. A verified import is the brain''s own (ob1_upstream_brains): kept where an open one of that source stands, whoever wrote it, and never closed here. Otherwise an entry the key holds open, the same in every field, is kept; one it closed unavailable, of the same kind, ref and version, is kept as it is; any other is added; the key''s open entries not kept are closed `replaced`; another key''s are never touched; an empty array closes the key''s own. Takes an advisory lock per thought, then KEY SHARE on the thought and on each thought an entry names, in id order. {ok: true, thought_id, unchanged, added, closed, kept, entries (the key''s open and unavailable entries and the brain''s it named, ob1_upstream_json)}; refusals as values {ok: false, error, thought_id, ...}: THOUGHT_NOT_FOUND and FORGOTTEN (forgotten_at), asked first, then BAD_ENTRIES (reason), UPSTREAM_NOT_FOUND (upstreams: each ref with forgotten). Migration 189.';
+  'Writes the calling key''s set of upstream entries on a thought (SMD-3895 PR 2): p_entries, a JSON array of at most 20 {kind, ref, version?, observed_at? (a day, or a time with its zone), status?}. The writer is stamped from ob1.actor (117''s ob1_actor_maker), never an argument; with no key named, none. Its set is its entries by agent id or name (ob1_upstream_mine). The status is the database''s (ob1_upstream_status), a caller''s differing word kept as asked_status. A verified import is the brain''s own (ob1_upstream_brains): kept where an open one of that source stands, whoever wrote it, and never closed here. Otherwise an entry the key holds open, the same in every field, is kept; one it closed unavailable, of the same kind, ref and version, is kept as it is; any other is added; the key''s open entries not kept are closed `replaced`; another key''s are never touched; an empty array closes the key''s own. Takes an advisory lock per thought, then KEY SHARE on the thought and on each thought an entry names, in id order. {ok: true, thought_id, unchanged, added, closed, kept, entries (the key''s open and unavailable entries and the brain''s it named, ob1_upstream_json)}; refusals as values {ok: false, error, thought_id, ...}: THOUGHT_NOT_FOUND and FORGOTTEN (forgotten_at), asked first, then BAD_ENTRIES (reason), UPSTREAM_NOT_FOUND (upstreams: each ref with forgotten). Migration 190.';
 
 -- ---------------------------------------------------------------------------
 -- record_import_upstream — the brain's own import entry, one per source
@@ -661,7 +661,7 @@ BEGIN
 END;
 $$;
 COMMENT ON FUNCTION record_import_upstream(uuid) IS
-  'The brain''s own import entry on a thought (SMD-3895 PR 2; the maintainer, 2026-12-30): from its thought_sources row, ref <system>:<identity> and version the canonical''s sha256, status verified, the writer ob1.actor''s. Closes `replaced` every open verified import entry on the thought that is not that row now, whoever wrote it; writes one where none open matches it. A thought with no source row has its verified import entries closed and none written. The board sync and the importers call it after the source row (db/ingest-structure.ts). Answers as record_thought_upstreams does, its entries the thought''s open verified imports. Migration 189.';
+  'The brain''s own import entry on a thought (SMD-3895 PR 2; the maintainer, 2026-12-30): from its thought_sources row, ref <system>:<identity> and version the canonical''s sha256, status verified, the writer ob1.actor''s. Closes `replaced` every open verified import entry on the thought that is not that row now, whoever wrote it; writes one where none open matches it. A thought with no source row has its verified import entries closed and none written. The board sync and the importers call it after the source row (db/ingest-structure.ts). Answers as record_thought_upstreams does, its entries the thought''s open verified imports. Migration 190.';
 
 -- ---------------------------------------------------------------------------
 -- withdraw_thought_upstream — one entry closed, withdrawn or unavailable
@@ -700,7 +700,7 @@ BEGIN
 END;
 $$;
 COMMENT ON FUNCTION withdraw_thought_upstream(uuid, text, jsonb) IS
-  'Closes one upstream entry (SMD-3895 PR 2): p_reason withdrawn (the default) or unavailable (the source cannot be reached; the entry stays among the thought''s upstreams, marked), any other raising 22023. p_actor is the caller''s envelope (117''s ob1_actor_maker: one naming nobody raises 42501). An operator key closes any entry, any other key its own. {outcome: withdrawn | nothing_to_withdraw (closed already) | refused, code (NOT_FOUND, NOT_YOURS), entry (ob1_upstream_json)}. Migration 189.';
+  'Closes one upstream entry (SMD-3895 PR 2): p_reason withdrawn (the default) or unavailable (the source cannot be reached; the entry stays among the thought''s upstreams, marked), any other raising 22023. p_actor is the caller''s envelope (117''s ob1_actor_maker: one naming nobody raises 42501). An operator key closes any entry, any other key its own. {outcome: withdrawn | nothing_to_withdraw (closed already) | refused, code (NOT_FOUND, NOT_YOURS), entry (ob1_upstream_json)}. Migration 190.';
 
 -- ---------------------------------------------------------------------------
 -- thought_upstreams — a thought's entries, read
@@ -724,7 +724,7 @@ AS $$
                        WHERE u.thought_id = p_thought_id AND u.close_reason IN ('replaced', 'withdrawn')) - 100, 0))
 $$;
 COMMENT ON FUNCTION thought_upstreams(uuid) IS
-  'A thought''s upstream entries (SMD-3895 PR 2): {thought_id, found (the thought stands), forgotten_at (139''s ledger, else null), entries (the open ones and those closed unavailable, in the order written, each ob1_upstream_json with its mark), history (the newest 100 closed replaced or withdrawn, newest first), more (how many older are left out)}. A deleted thought''s entries went with it. Migration 189.';
+  'A thought''s upstream entries (SMD-3895 PR 2): {thought_id, found (the thought stands), forgotten_at (139''s ledger, else null), entries (the open ones and those closed unavailable, in the order written, each ob1_upstream_json with its mark), history (the newest 100 closed replaced or withdrawn, newest first), more (how many older are left out)}. A deleted thought''s entries went with it. Migration 190.';
 
 -- ---------------------------------------------------------------------------
 -- The backfill: a verified import entry for each source row without one
@@ -732,7 +732,7 @@ COMMENT ON FUNCTION thought_upstreams(uuid) IS
 -- ob1:upstreams-backfill — the maintainer's decision 3 (2026-12-29), stamped
 -- as the migration's: a name and no agent, kind or scope.
 INSERT INTO thought_upstreams (thought_id, kind, ref, version, status, writer_name)
-SELECT s.thought_id, 'import', s.system || ':' || s.identity, s.canonical_hash, 'verified', 'migration 189'
+SELECT s.thought_id, 'import', s.system || ':' || s.identity, s.canonical_hash, 'verified', 'migration 190'
   FROM thought_sources s
  -- Any verified entry of that source, open or closed: a re-apply re-creates
  -- none an operator withdrew or the import path replaced (review pass 1).

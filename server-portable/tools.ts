@@ -68,7 +68,7 @@ export const TOOLS = [
   // Support records (SMD-3896 PR 2, migration 173): a thought's support and its dependents, one level deep.
   { name: "thought_support", scope: "read" },
   { name: "thought_dependents", scope: "read" },
-  // Upstream entries (SMD-3895 PR 2, migration 189): the read is any key's; withdraw_upstream below a write key's.
+  // Upstream entries (SMD-3895 PR 2, migration 190): the read is any key's; withdraw_upstream below a write key's.
   { name: "thought_upstreams", scope: "read" },
   // What correcting a thought touches (SMD-3897 PR 2, migration 177): every recorded dependency, walked down and paged.
   { name: "thought_impact", scope: "read" },

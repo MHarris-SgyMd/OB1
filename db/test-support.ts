@@ -43,7 +43,7 @@ export async function hasKeptCorpus(sql: SQL): Promise<boolean> {
 const TABLES = [
   // 087's posted record (SMD-2681): no foreign key either way.
   "board_findings_posted",
-  // 189's upstream entries (SMD-3895 PR 2): a foreign key to thoughts.
+  // 190's upstream entries (SMD-3895 PR 2): a foreign key to thoughts.
   "thought_upstreams",
   "thought_sources",
   "thought_facets",
@@ -550,7 +550,7 @@ const FUNCTIONS = [
   // 187 (SMD-2011 PR 3): where a window closes, given its ends, and a capture's window keys.
   "ob1_window_close(uuid, timestamptz, timestamptz, timestamptz)",
   "ob1_capture_window(jsonb)",
-  // 189 (SMD-3895 PR 2): upstream entries — the three calls, the triggers' function and the helpers (the one taking
+  // 190 (SMD-3895 PR 2): upstream entries — the three calls, the triggers' function and the helpers (the one taking
   // thought_upstreams' row type goes with its CASCADE, and is named anyway).
   "record_thought_upstreams(uuid, jsonb)",
   "withdraw_thought_upstream(uuid, text, jsonb)",

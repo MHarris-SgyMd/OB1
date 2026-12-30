@@ -3128,7 +3128,7 @@ alike:
 
 ### Upstream entries (SMD-3895 PR 2)
 
-Where a thought's content came from (migration 189): its upstream entries, each a kind
+Where a thought's content came from (migration 190): its upstream entries, each a kind
 (`url`, `document`, `dataset`, `instrument`, `import` or `thought`), a ref, and where
 given a version and when it was observed. An argument writes them and two tools read
 and close them, over REST and MCP alike:
@@ -3180,14 +3180,14 @@ and close them, over REST and MCP alike:
   (a URL or a name is nulled there, as every caller's free text is); the reply's text
   and `thought_upstreams` carry every ref whole.
 - **Imports.** The board sync and the importers keep the thought's own import as a
-  verified entry after its source row (`ingest-structure.ts`, 189's
-  `record_import_upstream`), the run's key the writer of a new one; migration 189
-  backfilled one for every source row, its writer named `migration 189`, which the next
+  verified entry after its source row (`ingest-structure.ts`, 190's
+  `record_import_upstream`), the run's key the writer of a new one; migration 190
+  backfilled one for every source row, its writer named `migration 190`, which the next
   import of a moved source replaces.
 - A role without the support group's grants on `thought_upstreams` writes no entries
   (the reply's `upstreams` `UNAVAILABLE`, `no_upstreams_grant`), and `thought_upstreams`
   and `withdraw_upstream` fail. Preflight's `upstreams` row checks the functions, the
-  table and the grants: before 189 a skip, a piece missing where 189 stands a failure.
+  table and the grants: before 190 a skip, a piece missing where 190 stands a failure.
 
 ### A stated valid window (SMD-2011 PR 3)
 

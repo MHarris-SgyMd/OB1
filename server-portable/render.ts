@@ -2882,7 +2882,7 @@ function safeUpstreams(u: UpstreamsWrite | null | undefined): object | null {
 /** Each of the server's words for an upstream write that raised, said, and what comes next. */
 const UPSTREAMS_FAULT_WORDS: Record<UpstreamsFault, string> = {
   answer_unread: "the brain's answer was not one this server reads: the server and the brain are of different versions, and the entries may stand (thought_upstreams reads them)",
-  no_record_upstreams: "this brain has no record_thought_upstreams: migration 189 is not applied — an operator applies it, then send the entries again with update_thought's `upstreams`",
+  no_record_upstreams: "this brain has no record_thought_upstreams: migration 190 is not applied — an operator applies it, then send the entries again with update_thought's `upstreams`",
   no_upstreams_grant: "the server's role lacks the support grant group's grant on thought_upstreams — an operator grants it (migrate.ts --grant), then send the entries again",
   store_fault: "the write failed; the server's log says why — send the entries again with update_thought's `upstreams`",
 };
@@ -5919,7 +5919,7 @@ export const renderThoughtSupport = (o: Outcome<ThoughtSupportResult, ThoughtSup
   return [head, ...record, ...entries].join("\n");
 }, unknownRefusal, AS_JSON);
 
-// ── Upstream entries (SMD-3895 PR 2, migration 189) ──────────────────────────
+// ── Upstream entries (SMD-3895 PR 2, migration 190) ──────────────────────────
 // The value is the read's JSON (AS_JSON), as the support reads' are: entries are data a client reads. The text puts
 // each entry on a line, its ref and writer quoted on one line.
 

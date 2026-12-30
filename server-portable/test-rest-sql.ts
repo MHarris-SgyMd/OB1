@@ -9769,20 +9769,20 @@ console.log("\n[52] How a thought's content was obtained, through both doors (SM
   }
 }
 
-console.log("\n[53] Upstream entries through both doors (SMD-3895 PR 2, migration 189): capture_thought's and update_thought's `upstreams`, written after the thought, the reply saying what became of them; a key's word asserted, a caller's verified kept as asked; a key's set replaced by its next, alone or beside an edit, another key's left; a capture-only key's url asserted and its thought or import entry refused REFUSED_UPSTREAMS_SCOPE with nothing written; thought_upstreams reading the open entries and the history; withdraw_upstream closing a key's own, as unavailable kept listed, another key's refused REFUSED_UPSTREAM_NOT_YOURS, a read key refused; an edit of upstreams alone on no thought NOT_FOUND");
+console.log("\n[54] Upstream entries through both doors (SMD-3895 PR 2, migration 190): capture_thought's and update_thought's `upstreams`, written after the thought, the reply saying what became of them; a key's word asserted, a caller's verified kept as asked; a key's set replaced by its next, alone or beside an edit, another key's left; a capture-only key's url asserted and its thought or import entry refused REFUSED_UPSTREAMS_SCOPE with nothing written; thought_upstreams reading the open entries and the history; withdraw_upstream closing a key's own, as unavailable kept listed, another key's refused REFUSED_UPSTREAM_NOT_YOURS, a read key refused; an edit of upstreams alone on no thought NOT_FOUND");
 {
   type Up = { id: string; kind: string; ref: string; status: string; askedStatus: string | null; writer: { name: string; scope: string | null } | null; closeReason: string | null; mark: string | null };
   const made: string[] = [];
   const keep = (...ids: unknown[]) => { for (const id of ids) if (typeof id === "string") made.push(id); };
   try {
-    const src = await rest("POST", "/v1/thoughts", { content: "[53] upstreams: the report itself" });
+    const src = await rest("POST", "/v1/thoughts", { content: "[54] upstreams: the report itself" });
     keep(src.body.id);
     // A capture with three: a url, a thought of the brain's, a document whose caller asks verified.
-    const cap = await rest("POST", "/v1/thoughts", { content: "[53] upstreams: a note copied from the report", acquisition: "copied", upstreams: [
+    const cap = await rest("POST", "/v1/thoughts", { content: "[54] upstreams: a note copied from the report", acquisition: "copied", upstreams: [
       { kind: "url", ref: "https://example.com/report", observed_at: "2026-12-01T10:00:00Z" }, { kind: "thought", ref: src.body.id }, { kind: "document", ref: "report.pdf", version: "v3", status: "verified" }] });
     keep(cap.body.id);
     const ups = cap.body.upstreams as { ok: boolean; added: number; entries: Up[] } | null;
-    const capMcp = await mcp("capture_thought", { content: "[53] upstreams: a second note, over MCP", upstreams: [{ kind: "dataset", ref: "survey-2026" }] });
+    const capMcp = await mcp("capture_thought", { content: "[54] upstreams: a second note, over MCP", upstreams: [{ kind: "dataset", ref: "survey-2026" }] });
     keep(capMcp.sc?.id);
     assert(cap.status === 201 && ups?.ok === true && ups.added === 3 && ups.entries.every((e) => e.writer?.name === "writer" && e.writer.scope === "write")
         && ups.entries.filter((e) => e.status === "asserted").length === 3 && ups.entries.find((e) => e.kind === "document")?.askedStatus === "verified"
@@ -9794,7 +9794,7 @@ console.log("\n[53] Upstream entries through both doors (SMD-3895 PR 2, migratio
     const rival = await rest("PATCH", `/v1/thoughts/${id}`, { upstreams: [{ kind: "instrument", ref: "thermometer 4" }] }, KEYS.rival);
     const alone: { status: number; body: any } = await rest("PATCH", `/v1/thoughts/${id}`, { upstreams: [{ kind: "url", ref: "https://example.com/report", observed_at: "2026-12-01T10:00:00Z" }, { kind: "url", ref: "https://example.com/errata" }] });
     const aloneMcp = await mcp("update_thought", { id, upstreams: [{ kind: "url", ref: "https://example.com/report", observed_at: "2026-12-01T10:00:00Z" }, { kind: "url", ref: "https://example.com/errata" }] });
-    const withEdit: { status: number; body: any } = await rest("PATCH", `/v1/thoughts/${id}`, { content: "[53] upstreams: a note copied from the report, corrected", upstreams: [{ kind: "url", ref: "https://example.com/errata" }] });
+    const withEdit: { status: number; body: any } = await rest("PATCH", `/v1/thoughts/${id}`, { content: "[54] upstreams: a note copied from the report, corrected", upstreams: [{ kind: "url", ref: "https://example.com/errata" }] });
     const read = await rest("GET", `/v1/thoughts/${id}/upstreams`);
     const r = read.body as { found: boolean; entries: Up[]; history: Up[] };
     const readMcp = await mcp("thought_upstreams", { id });
@@ -9807,11 +9807,11 @@ console.log("\n[53] Upstream entries through both doors (SMD-3895 PR 2, migratio
       `a key's next set replaces its own, alone (the thought untouched) or beside an edit, the same set again unchanged, another key's entry left; thought_upstreams reads the open entries and the closed ones, through both doors (${JSON.stringify({ alone: alone.body.upstreams && [alone.body.upstreams.added, alone.body.upstreams.closed, alone.body.upstreams.kept], open: r.entries?.length, hist: r.history?.length })})`);
 
     // A capture-only key: a url, asserted; a thought or an import entry refused before anything is written.
-    const hook: { status: number; body: any } = await rest("POST", "/v1/thoughts", { content: "[53] upstreams: a hook's note from a page", upstreams: [{ kind: "url", ref: "https://example.com/page" }] }, KEYS.hook);
+    const hook: { status: number; body: any } = await rest("POST", "/v1/thoughts", { content: "[54] upstreams: a hook's note from a page", upstreams: [{ kind: "url", ref: "https://example.com/page" }] }, KEYS.hook);
     keep(hook.body.id);
-    const hookThought = await rest("POST", "/v1/thoughts", { content: "[53] upstreams: a hook's note from a thought", upstreams: [{ kind: "thought", ref: id }] }, KEYS.hook);
-    const hookImport = await mcp("capture_thought", { content: "[53] upstreams: a hook's import", upstreams: [{ kind: "import", ref: "linear:SMD-1" }] }, KEYS.hook);
-    const hookCount = Number((await sql`SELECT count(*)::int AS n FROM thoughts WHERE content IN ('[53] upstreams: a hook''s note from a thought', '[53] upstreams: a hook''s import')`)[0].n);
+    const hookThought = await rest("POST", "/v1/thoughts", { content: "[54] upstreams: a hook's note from a thought", upstreams: [{ kind: "thought", ref: id }] }, KEYS.hook);
+    const hookImport = await mcp("capture_thought", { content: "[54] upstreams: a hook's import", upstreams: [{ kind: "import", ref: "linear:SMD-1" }] }, KEYS.hook);
+    const hookCount = Number((await sql`SELECT count(*)::int AS n FROM thoughts WHERE content IN ('[54] upstreams: a hook''s note from a thought', '[54] upstreams: a hook''s import')`)[0].n);
     assert(hook.status === 201 && hook.body.upstreams?.ok === true && hook.body.upstreams.entries[0].status === "asserted" && hook.body.upstreams.entries[0].writer.scope === "capture"
         && hookThought.status === 403 && hookThought.body.code === "REFUSED_UPSTREAMS_SCOPE" && hookThought.body.kind === "thought"
         && hookImport.isError && hookImport.sc.code === "REFUSED_UPSTREAMS_SCOPE" && hookImport.text.startsWith("Refused: an `upstreams` entry of kind `import` needs a key that can read") && hookCount === 0,
@@ -9819,7 +9819,7 @@ console.log("\n[53] Upstream entries through both doors (SMD-3895 PR 2, migratio
 
     // Withdrawals: another key's refused (the rival, no operator, on the writer's), a read key's refused, the writer's
     // own as unavailable stays listed, marked, the rival's own over MCP. The writer is an operator key by here ([4]'s
-    // set_agent_kind), which withdraws any entry: test-schema [171] holds that.
+    // set_agent_kind), which withdraws any entry: test-schema [172] holds that.
     const errata = r.entries.find((e) => e.ref === "https://example.com/errata")!, inst = r.entries.find((e) => e.kind === "instrument")!;
     const notYours = await rest("POST", `/v1/upstreams/${errata.id}/withdraw`, {}, KEYS.rival);
     const byReader = await rest("POST", `/v1/upstreams/${errata.id}/withdraw`, {}, KEYS.reader);
@@ -9842,12 +9842,12 @@ console.log("\n[53] Upstream entries through both doors (SMD-3895 PR 2, migratio
 
     // Review pass 1. Inputs the database raised on are the schema's refusals, nothing written: a NUL in a ref, a zone out
     // of range, a zone-less time; a day is taken as its UTC midnight.
-    const nul = await rest("POST", "/v1/thoughts", { content: "[53] upstreams: a NUL ref", upstreams: [{ kind: "url", ref: "https://example.com/a\u0000b" }] });
+    const nul = await rest("POST", "/v1/thoughts", { content: "[54] upstreams: a NUL ref", upstreams: [{ kind: "url", ref: "https://example.com/a\u0000b" }] });
     const tz = await rest("PATCH", `/v1/thoughts/${id}`, { upstreams: [{ kind: "url", ref: "https://example.com/z", observed_at: "2026-12-29T00:00:00+99:00" }] });
     const noZone = await mcp("update_thought", { id, upstreams: [{ kind: "url", ref: "https://example.com/z", observed_at: "2026-12-29T10:00:00" }] });
     const day: { status: number; body: any } = await rest("PATCH", `/v1/thoughts/${id}`, { upstreams: [{ kind: "url", ref: "https://example.com/errata" }, { kind: "url", ref: "https://example.com/day", observed_at: "2026-12-01" }] });
     const dayEntry = (day.body.upstreams?.entries as Up[] | undefined)?.find((e) => e.ref === "https://example.com/day") as (Up & { observedAt: string | null }) | undefined;
-    assert(nul.status === 400 && nul.body.code === "REFUSED_INPUT" && Number((await sql`SELECT count(*)::int AS n FROM thoughts WHERE content = '[53] upstreams: a NUL ref'`)[0].n) === 0
+    assert(nul.status === 400 && nul.body.code === "REFUSED_INPUT" && Number((await sql`SELECT count(*)::int AS n FROM thoughts WHERE content = '[54] upstreams: a NUL ref'`)[0].n) === 0
         && tz.status === 400 && tz.body.code === "REFUSED_INPUT" && noZone.isError && !noZone.text.includes("Upstream entries")
         && day.status === 200 && dayEntry?.observedAt === "2026-12-01T00:00:00.000Z",
       `a NUL in a ref, a zone out of range and a zone-less time are refused REFUSED_INPUT, nothing written; a day is its UTC midnight (${nul.status} ${tz.status} ${noZone.text.slice(0, 80)} ${dayEntry?.observedAt})`);
@@ -9865,7 +9865,7 @@ console.log("\n[53] Upstream entries through both doors (SMD-3895 PR 2, migratio
       `if_unchanged_since refuses a stale edit of upstreams alone, nothing written; an unavailable entry sent again is said to stay so; a record refused beside entries written says the thought was not written (${stale.status} ${resent.text.split("\n")[0].slice(-90)} | ${beside.text.slice(0, 160)})`);
   } finally {
     for (const id of made) await sql`DELETE FROM thoughts WHERE id = ${id}::uuid`;
-    await sql`DELETE FROM thoughts WHERE content LIKE '[53] upstreams:%'`;
+    await sql`DELETE FROM thoughts WHERE content LIKE '[54] upstreams:%'`;
   }
 }
 

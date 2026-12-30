@@ -206,9 +206,9 @@ const ACQUISITION = ["observed", "reported", "copied", "inferred", "unknown"] as
 
 /** One line of text: no control character (NUL among them, which jsonb cannot hold) and no line or paragraph separator. */
 const ONE_LINE = /^[^\u0000-\u001f\u007f-\u009f\u2028\u2029]*$/;
-/** A day, or a time with its zone, as ISO 8601 writes them (189 reads the same two shapes): nothing a session's zone decides. */
+/** A day, or a time with its zone, as ISO 8601 writes them (190 reads the same two shapes): nothing a session's zone decides. */
 const OBSERVED_AT = /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?(?:Z|[+-]\d{2}(?::?\d{2})?))?$/;
-/** One upstream entry, as record_thought_upstreams takes it (SMD-3895 PR 2, migration 189). */
+/** One upstream entry, as record_thought_upstreams takes it (SMD-3895 PR 2, migration 190). */
 const UPSTREAM_ENTRY = z.object({
   kind: z.enum(UPSTREAM_KINDS).describe("What the upstream is: `url` (a page), `document`, `dataset`, `instrument` (a sensor, a meter, a tool that measured it), `import` (the brain's own import of it: ref `<system>:<identity>`, version the canonical's sha256, as thought_sources names them) or `thought` (another thought of this brain, by its id, that this content was taken from)"),
   ref: z.string().min(1).max(2000).refine((v) => !v.includes("\u0000"), "a ref holds no NUL character")
@@ -219,7 +219,7 @@ const UPSTREAM_ENTRY = z.object({
     .describe("When the upstream was read or the thing observed: a day (YYYY-MM-DD, its UTC midnight) or a time with its zone, as ISO 8601 writes them"),
   status: z.enum(UPSTREAM_STATUSES).optional().describe("A status you would give it. The brain sets the status itself (verified only for an import that is the thought's own source row; asserted for any key's word; unknown for a write naming no key) and keeps a word of yours that differs beside it, as `askedStatus`"),
 }).strict().superRefine((e, ctx) => {
-  // An import's identity is its source system's, as 053 keeps it; every other ref is one line (189 holds the same).
+  // An import's identity is its source system's, as 053 keeps it; every other ref is one line (190 holds the same).
   if (e.kind !== "import" && !ONE_LINE.test(e.ref)) ctx.addIssue({ code: "custom", path: ["ref"], message: "a ref is one line, with no control characters" });
 });
 const UPSTREAMS_INPUT = z.array(UPSTREAM_ENTRY).max(UPSTREAMS_MAX);
@@ -812,7 +812,7 @@ export const SPECS = {
       // SMD-3896 PR 2 (migration 173): the support record, written after the thought (the maintainer, 2026-12-18).
       support: SUPPORT_INPUT.optional()
         .describe(`${SUPPORT_TEXT_WHAT} Written on the thought this capture lands on, a new one or one holding this text already; not when a client_key matches a thought holding other text, which writes nothing.`),
-      // SMD-3895 PR 2 (migration 189): where the content came from, written after the thought.
+      // SMD-3895 PR 2 (migration 190): where the content came from, written after the thought.
       upstreams: UPSTREAMS_INPUT.optional()
         .describe(`${UPSTREAMS_TEXT} Written on the thought this capture lands on, a new one or one holding this text already; not when a client_key matches a thought holding other text, which writes nothing.`),
       // SMD-1733 (migration 184): the grounding rule's three arguments; SMD-3895 (migration 188): how it was obtained.
@@ -873,7 +873,7 @@ export const SPECS = {
       // the schema (the maintainer, 2026-12-18; SMD-5523).
       support: SUPPORT_INPUT.optional()
         .describe(`${SUPPORT_TEXT_WHAT} Written after the edit, or alone: then the thought is not written, if_unchanged_since is checked against its updated_at, an id that is no thought is refused NOT_FOUND, and a write with no answer this server reads fails the call, as nothing else was written. With a change of text, a \`fingerprint\` given must be the new text's. A record cannot be withdrawn here.`),
-      // SMD-3895 PR 2 (migration 189): where the content came from, after the edit, or alone.
+      // SMD-3895 PR 2 (migration 190): where the content came from, after the edit, or alone.
       upstreams: UPSTREAMS_INPUT.optional()
         .describe(`${UPSTREAMS_TEXT} Written after the edit, or alone: then the thought is not written, if_unchanged_since is checked against its updated_at, and an id that is no thought is refused NOT_FOUND.`),
     },
@@ -1686,7 +1686,7 @@ export const SPECS = {
       limit: z.number().int().min(1).max(DEPENDENTS_MAX).optional().default(DEPENDENTS_DEFAULT).describe(`Rows to give, 1 to ${DEPENDENTS_MAX} (default ${DEPENDENTS_DEFAULT})`),
     },
   },
-  // Upstream entries (SMD-3895 PR 2, migration 189): a thought's, read; one closed.
+  // Upstream entries (SMD-3895 PR 2, migration 190): a thought's, read; one closed.
   thought_upstreams: {
     title: "Thought Upstreams",
     description:

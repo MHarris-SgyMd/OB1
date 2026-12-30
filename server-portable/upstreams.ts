@@ -1,4 +1,4 @@
-// Upstream entries (SMD-3895 PR 2): migration 189's answers as the store's values. The database decides every rule —
+// Upstream entries (SMD-3895 PR 2): migration 190's answers as the store's values. The database decides every rule —
 // an entry's shape, its status (verified only for an import that is the thought's own source row, asserted for a key's
 // word, unknown for a write naming no key), which entries are the writing key's set, who may close one — and these
 // readers hold its jsonb to the shapes the server shows, an answer that is not one refused by name, as support.ts's
@@ -12,7 +12,7 @@ import { isoTimestamp } from "./store.ts";
 import { isRecord } from "./is-record.ts";
 import { missingFunction, sqlState } from "./sqlstate.ts";
 
-/** What an upstream is (189's CHECK): a page, a document, a dataset, an instrument, the brain's own import, or another thought. */
+/** What an upstream is (190's CHECK): a page, a document, a dataset, an instrument, the brain's own import, or another thought. */
 export const UPSTREAM_KINDS = ["url", "document", "dataset", "instrument", "import", "thought"] as const;
 /** The kinds a capture-only key may not name: a thought (whether one exists is a reader's to learn) and an import (the brain's own source row). */
 export const UPSTREAM_READER_KINDS: ReadonlySet<string> = new Set(["thought", "import"]);
@@ -24,7 +24,7 @@ export const UPSTREAM_CLOSE_REASONS = ["replaced", "withdrawn", "unavailable"] a
 export const UPSTREAM_WITHDRAW_REASONS = ["withdrawn", "unavailable"] as const;
 /** A mark read now: closed unavailable; a thought upstream gone or forgotten; a verified import whose source row moved. */
 const UPSTREAM_MARKS = ["unavailable", "gone", "forgotten", "moved"] as const;
-/** The most entries one write sends (189). */
+/** The most entries one write sends (190). */
 export const UPSTREAMS_MAX = 20;
 
 type UpstreamKind = (typeof UPSTREAM_KINDS)[number];
@@ -33,7 +33,7 @@ type UpstreamStatus = (typeof UPSTREAM_STATUSES)[number];
 /** One entry a caller sends, as record_thought_upstreams takes it: the `upstreams` argument's shape (core/schemas.ts holds it). */
 export type UpstreamInput = { kind: UpstreamKind; ref: string; version?: string; observed_at?: string; status?: UpstreamStatus };
 
-/** One entry as 189's ob1_upstream_json gives it. */
+/** One entry as 190's ob1_upstream_json gives it. */
 export type UpstreamEntry = {
   id: string; kind: UpstreamKind; ref: string; version: string | null; observedAt: string | null;
   status: UpstreamStatus; askedStatus: UpstreamStatus | null;
@@ -46,14 +46,14 @@ export type UpstreamEntry = {
 
 /**
  * Why an upstream write raised, as a word a value carries: an answer of a shape this server does not read, a brain with
- * no record_thought_upstreams (before 189), a role without the support group's grant on thought_upstreams, or any other
+ * no record_thought_upstreams (before 190), a role without the support group's grant on thought_upstreams, or any other
  * fault of the store's, its log saying which.
  */
 export type UpstreamsFault = "answer_unread" | "no_record_upstreams" | "no_upstreams_grant" | "store_fault";
 
 /**
  * record_thought_upstreams's answer. Written or unchanged: how many entries were added, closed (`replaced`) and kept,
- * and the writing key's open entries as they stand. Refused: 189's code and what it named, or the server's UNAVAILABLE
+ * and the writing key's open entries as they stand. Refused: 190's code and what it named, or the server's UNAVAILABLE
  * where the write gave no answer this server reads; the thought standing as it was.
  */
 export type UpstreamsWrite =
@@ -62,7 +62,7 @@ export type UpstreamsWrite =
   | { ok: false; error: "THOUGHT_NOT_FOUND" }
   | { ok: false; error: "FORGOTTEN"; forgottenAt: string | null }
   | { ok: false; error: "UPSTREAM_NOT_FOUND"; upstreams: { ref: string; forgotten: boolean }[] }
-  /** The server's, not 189's: the write gave no answer this server reads. Retryable for store_fault alone, as a support record's. */
+  /** The server's, not 190's: the write gave no answer this server reads. Retryable for store_fault alone, as a support record's. */
   | { ok: false; error: "UNAVAILABLE"; retryable: boolean; reason: UpstreamsFault };
 
 /** withdraw_thought_upstream's answer: closed, closed already, or refused (no such entry; another key's, to a key not of operator kind). */
@@ -92,7 +92,7 @@ const word = <T extends string>(words: readonly T[], v: unknown): T | undefined 
 const whole = (v: unknown): number | undefined => (typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v : undefined);
 const textOrNull = (v: unknown): string | null | undefined => (v === null ? null : typeof v === "string" ? v : undefined);
 
-/** One entry of 189's ob1_upstream_json; a shape or a word it does not name throws, naming the call. */
+/** One entry of 190's ob1_upstream_json; a shape or a word it does not name throws, naming the call. */
 export function normaliseUpstreamEntry(r: unknown, what: string): UpstreamEntry {
   const o = obj(r);
   const kind = word(UPSTREAM_KINDS, o?.kind), status = word(UPSTREAM_STATUSES, o?.status);
@@ -125,7 +125,7 @@ const entriesOf = (v: unknown, what: string): UpstreamEntry[] => {
   return v.map((e) => normaliseUpstreamEntry(e, what));
 };
 
-/** 189's record_thought_upstreams (or record_import_upstream) answer as an UpstreamsWrite; a shape or a word it does not name throws, naming the call. */
+/** 190's record_thought_upstreams (or record_import_upstream) answer as an UpstreamsWrite; a shape or a word it does not name throws, naming the call. */
 export function normaliseUpstreamsWrite(r: unknown, what: string): UpstreamsWrite {
   const o = obj(r);
   if (!o) throw new Error(`${what} answered no envelope this server reads`);
@@ -150,7 +150,7 @@ export function normaliseUpstreamsWrite(r: unknown, what: string): UpstreamsWrit
   throw new Error(`${what} answered a refusal this server does not read`);
 }
 
-/** 189's withdraw_thought_upstream answer; a shape or a word it does not name throws. */
+/** 190's withdraw_thought_upstream answer; a shape or a word it does not name throws. */
 export function normaliseWithdrawUpstream(r: unknown, what: string): WithdrawUpstreamAnswer {
   const o = obj(r);
   if (o?.outcome === "withdrawn" || o?.outcome === "nothing_to_withdraw") return { outcome: o.outcome, entry: normaliseUpstreamEntry(o.entry, what) };
@@ -159,7 +159,7 @@ export function normaliseWithdrawUpstream(r: unknown, what: string): WithdrawUps
   throw new Error(`${what} answered an outcome this server does not read`);
 }
 
-/** 189's thought_upstreams answer; a shape it does not name throws. */
+/** 190's thought_upstreams answer; a shape it does not name throws. */
 export function normaliseUpstreamsRead(r: unknown, what: string): UpstreamsRead {
   const o = obj(r);
   const more = whole(o?.more);

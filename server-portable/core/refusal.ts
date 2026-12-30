@@ -50,7 +50,7 @@ export type Refusal =
   // capture_thought's `support` (SMD-3896 PR 2, migration 173): a key that can read only, as client_key — a record's
   // answers (SOURCE_NOT_FOUND, SOURCE_MOVED…) would say whether a thought exists (the maintainer, 2026-12-18).
   | { code: "REFUSED_SUPPORT_SCOPE"; retryable: false }
-  // Upstream entries (189, SMD-3895 PR 2): a capture-only key naming a thought or an import entry, whose answers would
+  // Upstream entries (190, SMD-3895 PR 2): a capture-only key naming a thought or an import entry, whose answers would
   // say whether a thought exists or what it was imported from; and withdraw_upstream on another key's entry.
   | { code: "REFUSED_UPSTREAMS_SCOPE"; retryable: false; kind: "thought" | "import" }
   | { code: "REFUSED_UPSTREAM_NOT_YOURS"; retryable: false; id: string; writer: string | null } // an entry another key wrote, to a key not of operator kind

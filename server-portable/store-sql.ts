@@ -280,11 +280,11 @@ export async function recordSupportOn(sql: SQL, opts: SupportWriteOpts): Promise
 export type UpstreamsWriteOpts = { thought: string; entries: UpstreamInput[]; actor?: Actor; scope: "write" | "capture" | undefined };
 
 /**
- * 189's writer after the thought's write, in a short transaction of its own (SMD-3895 PR 2; the maintainer,
+ * 190's writer after the thought's write, in a short transaction of its own (SMD-3895 PR 2; the maintainer,
  * 2026-12-29), as recordSupportOn is: record_thought_upstreams stamps the writer from ob1.actor alone, and replaces that
  * writer's set, so the key's envelope, its scope stated, is set for the transaction first; without it the entries name
  * no writer and read unknown. The store's recordUpstreams, and the importers' through ingest-structure.ts (which call
- * 189 on their own transaction, the actor theirs).
+ * 190 on their own transaction, the actor theirs).
  */
 export async function recordUpstreamsOn(sql: SQL, opts: UpstreamsWriteOpts): Promise<UpstreamsWrite> {
   const envelope = itemEnvelope(opts.actor, opts.scope, undefined);
@@ -2253,7 +2253,7 @@ export class SqlStore implements ThoughtStore {
     return { at: r.at == null ? null : isoTimestamp(r.at), fingerprint: String(r.fingerprint) };
   }
 
-  // SMD-3895 PR 2: 189's writer after the thought's write (recordUpstreamsOn); the withdrawal with the write scope
+  // SMD-3895 PR 2: 190's writer after the thought's write (recordUpstreamsOn); the withdrawal with the write scope
   // stated, as 176's writers send it; the read, one statement.
   async recordUpstreams(opts: UpstreamsWriteOpts): Promise<UpstreamsWrite> {
     return recordUpstreamsOn(this.sql, opts);

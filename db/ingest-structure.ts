@@ -64,8 +64,8 @@ export function runName(tool: string, at: Date = new Date()): string {
 
 /**
  * The counts one structure write reports. `upstream`: what became of the thought's verified import entry (SMD-3895 PR
- * 2, migration 189), as upstreamsCounted words it (`written`, `unchanged`, `refused <code>`, `not written <reason>`);
- * absent on a brain before 189.
+ * 2, migration 190), as upstreamsCounted words it (`written`, `unchanged`, `refused <code>`, `not written <reason>`);
+ * absent on a brain before 190.
  */
 export type StructureResult = { canonical: string; links: { added: number; closed: number; kept: number; dropped: number }; mentions: number; upstream?: string };
 
@@ -144,13 +144,13 @@ export async function recordStructure(sql: SQL, thoughtId: string, s: Structure,
 }
 
 /**
- * The thought's own import as a verified upstream entry (SMD-3895 PR 2, migration 189; the maintainer, 2026-12-29 and
- * 2026-12-30): 189's record_import_upstream, from the thought_sources row just recorded — one per source, the brain's
+ * The thought's own import as a verified upstream entry (SMD-3895 PR 2, migration 190; the maintainer, 2026-12-29 and
+ * 2026-12-30): 190's record_import_upstream, from the thought_sources row just recorded — one per source, the brain's
  * own, kept whoever wrote it: a canonical that moved closes the entry for the old hash, the backfill's or another
  * importer's included, and an entry already matching is kept. The writer of a new one is the transaction's actor
  * (ob1.actor, as the caller set it). Under a savepoint on a transaction, so a write that raises (a role without the
  * grant) leaves the row, the canonical, the links and the mentions standing, and is said in the result instead.
- * Undefined on a brain before 189.
+ * Undefined on a brain before 190.
  */
 async function recordImportUpstream(sql: SQL, thoughtId: string): Promise<string | undefined> {
   const [has] = (await sql`SELECT to_regprocedure('record_import_upstream(uuid)') IS NOT NULL AS ok`) as { ok: boolean }[];

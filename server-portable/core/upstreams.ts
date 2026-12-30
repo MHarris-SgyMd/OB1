@@ -1,4 +1,4 @@
-// Upstream entries (SMD-3895 PR 2): migration 189's read and withdrawal as operations of the core, so the REST core and
+// Upstream entries (SMD-3895 PR 2): migration 190's read and withdrawal as operations of the core, so the REST core and
 // the MCP server answer them alike. The database decides every rule — an entry's status, which entries are a key's set,
 // who may close one — and this file turns its answers into values and refusals. The write is capture_thought's and
 // update_thought's `upstreams` argument (writes.ts's writeUpstreams), after the thought's own write.
@@ -27,7 +27,7 @@ export async function thoughtUpstreams(ctx: Ctx, _principal: Principal, input: I
 
 export async function withdrawUpstream(ctx: Ctx, principal: Principal, input: Input<"withdraw_upstream">): Promise<Outcome<WithdrawUpstreamResult, WithdrawUpstreamCode>> {
   if (principal.scope !== "write") return writeScopeRequired(principal);
-  // The id is a uuid and the reason one of two words by the operation's schema, so 189 raises on nothing a caller
+  // The id is a uuid and the reason one of two words by the operation's schema, so 190 raises on nothing a caller
   // sends: any raise is the store's fault.
   const id = input.id.trim().toLowerCase();
   const a = await (await ctx.store()).withdrawUpstream({ id, reason: input.reason ?? "withdrawn", actor: actorOf(ctx, principal) });

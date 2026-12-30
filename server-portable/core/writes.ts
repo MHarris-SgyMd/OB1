@@ -436,7 +436,7 @@ export type Captured = {
    */
   support: SupportWrite | null;
   /**
-   * The upstream entries' write (SMD-3895 PR 2, migration 189), made after the thought's in a write of its own, as the
+   * The upstream entries' write (SMD-3895 PR 2, migration 190), made after the thought's in a write of its own, as the
    * support record's: record_thought_upstreams's answer, or the server's UNAVAILABLE, the thought standing either way.
    * Null when the capture sent no `upstreams`, and when a client_key matched a thought holding other text.
    */
@@ -1157,7 +1157,7 @@ function upstreamsScope(upstreams: UpstreamInput[] | undefined, reader: boolean)
 }
 
 /**
- * A thought's upstream entries (SMD-3895 PR 2, migration 189), written after the thought's own write in a short write
+ * A thought's upstream entries (SMD-3895 PR 2, migration 190), written after the thought's own write in a short write
  * of its own (the maintainer, 2026-12-29), as a support record is: the key's envelope with its scope, so the entries'
  * writer is the key and its set the one replaced. Beside a write that landed, a raise is the value UNAVAILABLE
  * (upstreamsUnavailable: the server's word, retryable for a store's fault alone), the error itself in the server's log.
@@ -1588,7 +1588,7 @@ async function supportAlone(ctx: Ctx, principal: Principal, a: { id: string; byC
 /**
  * update_thought with `upstreams` alone (SMD-3895 PR 2): the entries are written and the thought is not, as supportAlone
  * writes a record alone. if_unchanged_since guards the thought as it stands, as there. A thought that is not there is
- * refused NOT_FOUND, whether 189 says it never was or was forgotten. Every other refusal of the entries' is a value. A
+ * refused NOT_FOUND, whether 190 says it never was or was forgotten. Every other refusal of the entries' is a value. A
  * raise is the call's fault: nothing else was written. Entries written or unchanged are an edit's open of the thought.
  */
 async function upstreamsAlone(ctx: Ctx, principal: Principal, a: { id: string; byClientKey?: string; upstreams: UpstreamInput[]; ifUnchangedSince?: string }): Promise<Outcome<Updated>> {

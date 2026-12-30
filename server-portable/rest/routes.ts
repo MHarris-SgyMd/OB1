@@ -254,7 +254,7 @@ export const ROUTES: { [K in ToolName]: Route<K> } = {
   // Support records (SMD-3896 PR 2, migration 173): a thought's support and its dependents, each by the thought's id in the path.
   thought_support: { method: "GET", path: "/v1/thoughts/{id}/support", ok: 200, call: CALLS.thought_support },
   thought_dependents: { method: "GET", path: "/v1/thoughts/{id}/dependents", ok: 200, call: CALLS.thought_dependents },
-  // Upstream entries (SMD-3895 PR 2, migration 189): a thought's, by its id; one closed by its own id, the reason in the
+  // Upstream entries (SMD-3895 PR 2, migration 190): a thought's, by its id; one closed by its own id, the reason in the
   // body, as a claim's release is.
   thought_upstreams: { method: "GET", path: "/v1/thoughts/{id}/upstreams", ok: 200, call: CALLS.thought_upstreams },
   withdraw_upstream: { method: "POST", path: "/v1/upstreams/{id}/withdraw", ok: 200, call: CALLS.withdraw_upstream },

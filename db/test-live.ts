@@ -24365,7 +24365,7 @@ if (want("19")) {
   assert(linkRow?.payload?.relation === "references" && linkRow.payload.target === "SMD-90002" && linkRow.payload.origin === "structured", `the link names its target by identity, origin structured (${JSON.stringify(linkRow?.payload)})`);
   const [mentionRow] = await sql`SELECT m.extraction_key AS k, en.name FROM thought_entities m JOIN ob1_entities en ON en.id = m.entity_id WHERE m.thought_id = ${structured.id}::uuid`;
   assert(mentionRow?.k === "source:linear" && mentionRow.name === "zqlabel", "the label is a mention under source:linear");
-  // The thought's own import as a verified upstream entry (SMD-3895 PR 2, migration 189), the importer's.
+  // The thought's own import as a verified upstream entry (SMD-3895 PR 2, migration 190), the importer's.
   const [upRow] = await sql`SELECT kind, ref, version, status, writer_name FROM thought_upstreams WHERE thought_id = ${structured.id}::uuid AND closed_at IS NULL`;
   const [srcHash] = await sql`SELECT canonical_hash AS h FROM thought_sources WHERE thought_id = ${structured.id}::uuid`;
   assert(s1.structure?.upstream === "written" && upRow?.kind === "import" && upRow.ref === "linear:SMD-90001" && upRow.version === srcHash?.h && upRow.status === "verified" && upRow.writer_name === INGEST_ACTOR.name,

@@ -4189,12 +4189,12 @@ export interface ThoughtStore {
   supportOf(thought: string): Promise<SupportRead>;
   supportDependents(source: string, limit: number): Promise<SupportDependent[]>;
   /**
-   * Upstream entries (SMD-3895 PR 2, migration 189). recordUpstreams: record_thought_upstreams in a short transaction
+   * Upstream entries (SMD-3895 PR 2, migration 190). recordUpstreams: record_thought_upstreams in a short transaction
    * of its own, after the thought's write, as recordSupport is: ob1.actor set to the key's envelope with its scope, so
    * the entries' writer is stamped from the key (and the key's set is the one replaced), then the call. Its refusals are
    * values; it raises on a fault, an answer it does not read among them (upstreams.ts's upstreamsFault names which).
    * withdrawUpstream: withdraw_thought_upstream, one statement, the actor as the envelope with the write scope stated.
-   * upstreamsOf: thought_upstreams, one statement. A brain before 189 throws.
+   * upstreamsOf: thought_upstreams, one statement. A brain before 190 throws.
    */
   recordUpstreams(opts: { thought: string; entries: UpstreamInput[]; actor?: Actor; scope: "write" | "capture" | undefined }): Promise<UpstreamsWrite>;
   withdrawUpstream(opts: { id: string; reason: "withdrawn" | "unavailable"; actor?: Actor }): Promise<WithdrawUpstreamAnswer>;
