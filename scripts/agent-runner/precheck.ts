@@ -241,8 +241,8 @@ export type PrecheckAnswer = { ok: true } | { ok: false; reason: string; closed?
  * the round worked, and neither the ticket nor its work, PR or reviews give another reason that is someone's act
  * (SMD-5327 PR 2b review pass 2, the maintainer's call, option a; review pass 3: the work is read for it too). The
  * maintainer's new add asks for a round on the newer feedback, so it is no hand-over and never `acted`. The caller
- * (PR 2c-3's function before the push, which PR 2d's `live-run --rework` calls) ends the round short before its push,
- * as a round that ends for an environment reason ends (docs/agent-runner.md, "What a round leaves"): it releases
+ * (round-push.ts `roundPush`, SMD-5327 PR 2c-3a, which PR 2d's `live-run --rework` calls) ends the round before its
+ * push, as a round that ends for an environment reason ends (docs/agent-runner.md, "What a round leaves"): it releases
  * nothing, moves nothing, keeps agent-rework and stamps nothing, the reason kept in the round's record, so a later tick
  * takes a fresh round, which reads the feedback again. A re-add beside any other reason that is someone's act (the pair's label moved, the ticket
  * assigned or edited; another branch, claim or PR on the work, the PR's head moved, the PR merged or closed, a review
@@ -415,8 +415,8 @@ export function withoutRoundWork(facts: Facts, own: RoundWork): Facts {
   };
 }
 
-/** The reason a round's step 8 gives for its PR merged or closed: someone's act, which `preRoundPushCheck` answers at once and `roundWorkReasons` lists. */
-const prEndedReason = (pr: number, state: "merged" | "closed"): string => `its PR #${pr} was ${state}`;
+/** The reason a round's step 8 gives for its PR merged or closed: someone's act, which `preRoundPushCheck` answers at once and `roundWorkReasons` lists, and round-push.ts `roundPush` says when its read of the feedback finds it so (SMD-5327 PR 2c-3b). */
+export const prEndedReason = (pr: number, state: "merged" | "closed"): string => `its PR #${pr} was ${state}`;
 
 /**
  * The reasons a round's work gives before its push (SMD-5327 PR 2b): a PR from the run's branch opened since the round
@@ -465,10 +465,11 @@ const changesRequestedReason = (pr: number, by: string[]): string => `a review r
  * the work, the PR's head moved, the PR merged or closed, a review requesting changes) is still handed over, `acted`
  * (SMD-5327 PR 2b review pass 3). A read that fails throws, as there: the rework label not found among them.
  *
- * The maintainer's feedback on the PR is not read again here (an item edited or withdrawn while the round worked):
- * the maintainer's default of 2026-12-22 has PR 2c-3's function before the push read it again, an item edited or
- * withdrawn since the add ending the round before the push, its label kept (SMD-5327 PR 2b review pass 1). Own work is
- * exact at the start head (`RoundWork`), so this runs once, before the push, never after it.
+ * The maintainer's feedback on the PR is not read again here (an item edited or withdrawn while the round worked), nor
+ * an approval, nor the PR closed and reopened: the maintainer's calls of 2026-12-22 and 2026-12-29 have round-push.ts
+ * `roundPush` read them, after this check and before the claim's renewal (SMD-5327 PR 2b review pass 1; PR 2c-3b).
+ * Own work is exact at the start head (`RoundWork`), so this runs once, before the push, never after it: `roundPush`
+ * tries it again only while it throws, so it never runs once the push may have landed.
  */
 export async function preRoundPushCheck(input: { briefed: Briefed; labels: RoundLabels; own: RoundWork }, deps: RoundPrecheckDeps): Promise<RoundPrecheckAnswer> {
   const id = input.briefed.identifier;

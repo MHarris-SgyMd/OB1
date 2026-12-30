@@ -9,6 +9,7 @@ import { THOUGHT_STATS_SHIPPED_RE } from "../../../db/plan-config.mjs";
 import type { Context } from "../context.ts";
 import type { Base } from "./state.ts";
 import type { Out as CaptureOut } from "./capture.ts";
+import { THEN_189 } from "./plan.ts";
 
 /** The rows this area adds, in the order it first adds each: its part of DIRECT_CHECKS (index.ts). */
 export const CHECKS = ["keyword search", "hybrid search", "stats summary", "provenance"];
@@ -56,7 +57,7 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "ledgerReme
   if (Number(hybrid[0].c) >= 1) add("hybrid search", "ok", "search_thoughts_hybrid present");
   else add("hybrid search", "fail",
            "search_thoughts_hybrid is missing, but search and search_thoughts call it — every semantic search would fail",
-           "Apply the migrations through db/migrations/027_search_thoughts_relative_floor.sql (017_search_thoughts_hybrid.sql defines it; 020_match_thoughts_recency.sql redefines it with the arguments the server sends; 027's body is the one that stands — stopping at 020 would leave 020's body over 027's). Then db/migrations/074_min_trust.sql, 075_min_trust_hybrid.sql and 077_references_settled.sql: 020's file re-creates match_thoughts' 6-argument form, which beside 074's 7-argument one makes every 6-argument call 'function is not unique', 075 last defines the hybrid, its 8-argument min_trust form beside the 7 (SMD-1724), and 077 search_thoughts_current's 8-argument body (SMD-2271).");
+           "Apply the migrations through db/migrations/027_search_thoughts_relative_floor.sql (017_search_thoughts_hybrid.sql defines it; 020_match_thoughts_recency.sql redefines it with the arguments the server sends; 027's body is the one that stands — stopping at 020 would leave 020's body over 027's). Then db/migrations/074_min_trust.sql, 075_min_trust_hybrid.sql and 077_references_settled.sql: 020's file re-creates match_thoughts' 6-argument form, which beside 074's 7-argument one makes every 6-argument call 'function is not unique', 075 last defines the hybrid, its 8-argument min_trust form beside the 7 (SMD-1724), and 077 search_thoughts_current's 8-argument body (SMD-2271)." + THEN_189);
 
   /**
    * Migration 024's function. On the SQL path thought_stats calls

@@ -719,7 +719,9 @@ export type EmbedConfig = {
   extractChunkOverlap: number;
   /**
    * The most windows one thought is extracted in (SMD-2240), and the text
-   * bound a run chunk.ts cannot split meets (entities.ts, boundedWindows): a longer
+   * bound a window of twice the size or more meets, which chunk.ts no longer
+   * makes since it cuts whitespace-free runs (SMD-1974; entities.ts,
+   * boundedWindows): a longer
    * thought is extracted over its first windows and its claim recorded
    * succeeded with a caveat naming the coverage. OB1_EXTRACT_MAX_WINDOWS,
    * else db/extract-config.mjs's EXTRACT_MAX_WINDOWS.

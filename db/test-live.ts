@@ -31,11 +31,11 @@
  *   DATABASE_URL=... bun test-live.ts          # against a LOCAL one you already have
  *   OB1_ALLOW_REMOTE_DB=1 DATABASE_URL=... bun test-live.ts   # anything else
  *
- * OB1_LIVE_SHARD=sleep|long|extract|sweep|claims|rest runs one shard of the
- * sections (SHARDS below). Brain Checks runs the six side by side, one matrix
- * cell each, every one on a database of its own (SMD-3048, SMD-3169), and so
- * does db/ci-parity.sh, from one checkout, each on a Postgres of its own
- * under a with-postgres.sh (SMD-3688): [2] edits a copy of the migrations,
+ * OB1_LIVE_SHARD=<shard> runs one shard of the sections: one SHARDS lists
+ * below, or rest. Brain Checks runs the twelve in six matrix cells, two a cell
+ * side by side, <cell> and <cell>b, every one on a Postgres of its own
+ * (SMD-3048, SMD-3169, SMD-5762), and db/ci-parity.sh runs them all side by
+ * side, from one checkout, each under a with-postgres.sh (SMD-3688): [2] edits a copy of the migrations,
  * not the tracked tree (SMD-3639). Never two in one Postgres: each drops the
  * schema, and roles and backends are the cluster's.
  */
@@ -71,7 +71,7 @@ import type { Admit, InHandAbort, PassStop } from "./lease.ts";
 import { CONSOLIDATE_PROMPT, CONSOLIDATE_PROMPT_VERSION, consolidateKey, DEFAULT_CANDIDATES, PASS_SETTLED_PREFIX, passSettledNote } from "../server-portable/consolidate.ts";
 import { decideKey, DECIDE_KEY_TAIL_SQL, DECIDE_PROMPT, DECIDE_VERSION, isDecideKey, LINK_ANSWER, PARTS_HEAD, PARTS_RULES, partsStandingSql, waitingPartsSql } from "../server-portable/consolidate-decide.ts";
 import { ENTITY_EXTRACTION_PROMPT, ENTITY_PROMPT_VERSION, extractionKey } from "../server-portable/entities.ts";
-import { CHUNK_ESTIMATOR, chunkRecipe, metadataRecipe, promptHash, subjectRecipe } from "../server-portable/lineage.ts";
+import { CHUNK_ESTIMATOR, CHUNK_SPLIT, chunkRecipe, metadataRecipe, promptHash, subjectRecipe } from "../server-portable/lineage.ts";
 import { METADATA_PROMPT, METADATA_PROMPT_VERSION, metadataRefused, tagsOverExisting } from "../server-portable/metadata.ts";
 import { run as runRetag, SHAPE_NOTE, type RetagOptions } from "./retag.ts";
 import { parseRetagKey, RETAG_RECIPE_KEY_SQL, retagKey } from "./pass-keys.mjs";
@@ -201,6 +201,13 @@ if (!URL_) {
  * and [48] (~25 s), in sweep. On those runs' section times sweep ~413 s, the
  * rest ~408, claims ~422, sleep ~420, long ~411 and extract ~390; on this
  * laptop at a load of 5 every shard ended in 405-434 s.
+ * SMD-5762: a cell's runner sat ~95% idle, so each cell runs two shards side
+ * by side, and each of the six above was cut in two where it stood: no section
+ * changed cells. By run 52767026110's section times (main, 2026-12-30): rest
+ * ~240 s and restb, [16], 204; sleep, [38], 249 and sleepb 176; long, [9f],
+ * 199 and longb 216; extract, [10h], 322 and extractb 76; sweep, [38p], 343
+ * and sweepb 49; claims, [10], 233 and claimsb 190. [38p] is the floor while
+ * it is one section, so extractb and sweepb have the most room.
  * A new section is listed here under the shard with the most room by main's
  * CI section times (each header's timestamp in a cell's log to the next
  * one's), the rest keeping more room than the others since it grows most
@@ -212,11 +219,17 @@ if (!URL_) {
  * shard; [doc] fails a run that makes one (trackSections).
  */
 const SHARDS: Readonly<Record<string, readonly string[]>> = {
-  sleep: ["5d", "10g", "26", "37b", "38", "38c"],
-  long: ["9", "9f", "10e", "17", "29", "38r", "39"],
-  extract: ["10f", "10h", "38t", "53"],
-  sweep: ["8", "37", "41", "48", "50", "51", "52", "38p"],
-  claims: ["10", "38b", "38y"],
+  restb: ["16"],
+  sleep: ["38"],
+  sleepb: ["5d", "10g", "26", "37b", "38c"],
+  long: ["9f"],
+  longb: ["9", "10e", "17", "29", "38r", "39"],
+  extract: ["10h"],
+  extractb: ["10f", "38t", "53"],
+  sweep: ["38p"],
+  sweepb: ["8", "37", "41", "48", "50", "51", "52"],
+  claims: ["10"],
+  claimsb: ["38b", "38y"],
 };
 /** Every shard's name: SHARDS' and the rest. */
 const SHARD_NAMES = [...Object.keys(SHARDS), "rest"];
@@ -3049,9 +3062,10 @@ if (want("8")) {
 if (want("9")) {
   console.log("\n[9] db/reembed.ts: a full re-embed through the claims, against a stub provider");
   await sql`DELETE FROM thoughts`;
-  // Prefixed as preflight attributes a pass to the tool — see reembed.ts's
-  // header. The configured model's key is reembed:stub-embed@<dim>; this one
-  // exercises preflight's "another key" wording.
+  // Prefixed as preflight attributes a pass to the tool, and as reembed.ts
+  // requires (SMD-1311) — see its header. The configured model's key is
+  // reembed:stub-embed@<dim>; this one exercises preflight's "another key"
+  // wording.
   const REEMBED_JOB = "reembed:test";
   const DIM = EMBEDDING_DIM;
   let poison = true;
@@ -3236,9 +3250,31 @@ if (want("9")) {
   const wrongKeyStatus = await reembed("--status", "--job", `reembed:other-model@${DIM}`);
   assert(wrongKeyStatus.code === 0 && /status: 38 thoughts — 0 succeeded, 0 failed, 0 in flight, 0 pending, 38 not yet in the pool/.test(wrongKeyStatus.out),
     `…while --status answers for the key from any shell, since it writes nothing — counting the pool against the KEY's model, as preflight does for it (exit ${wrongKeyStatus.code}: ${wrongKeyStatus.out.split("\n").find((l) => /status:/.test(l))?.trim()})`);
-  const bareKey = await reembed("--status", "--job", "test:bare");
-  assert(bareKey.code === 0 && /preflight will not report this pass unfinished — its key does not start with reembed:/.test(bareKey.out) && !/preflight will warn/.test(bareKey.out),
-    `a key without the prefix is accepted with a note, and is never said to be something preflight will warn about (exit ${bareKey.code})`);
+  // SMD-1311: a key without the reembed: prefix is another tool's, and every
+  // reader and writer here is scoped to the key alone — so it is refused in
+  // every mode, in --retire's shape, before anything is written. A row another
+  // tool released with a note is the one --retry-fallbacks would have cleared.
+  {
+    const OTHER_KEY = "other:key";
+    const [{ id: otherId }] = await sql`SELECT id::text AS id FROM thoughts ORDER BY created_at, id LIMIT 1`;
+    await sql`INSERT INTO thought_work_claims (thought_id, work_type, status, last_error, claimed_at, finished_at) VALUES (${otherId}::uuid, ${OTHER_KEY}, 'succeeded', 'another tool''s note', now() - interval '1 hour', now() - interval '1 hour')`;
+    // Every column of every row under the key, so a change to any of them is seen.
+    const otherRows = async () => ((await sql`SELECT to_jsonb(c)::text AS r FROM thought_work_claims c WHERE work_type = ${OTHER_KEY} ORDER BY thought_id`) as { r: string }[]).map((x) => x.r).join("\n");
+    const before = await otherRows();
+    const REFUSAL = `\n  Refusing --job ${OTHER_KEY}: its key does not start with reembed:, so it is another tool's pass, not this one's. Nothing was written.\n`;
+    for (const mode of [[], ["--retry-fallbacks"], ["--retry-failed"], ["--accept-failed", otherId], ["--accept-failed", "--all"], ["--switch-model"], ["--status"], ["--dry-run"]]) {
+      const r = await reembed("--job", OTHER_KEY, ...mode);
+      assert(r.code === 2 && r.stderr === REFUSAL && r.stdout === "",
+        `--job ${OTHER_KEY}${mode.length ? ` ${mode.join(" ")}` : " (a plain run)"} exits 2 with --retire's shape of refusal and nothing else (exit ${r.code}: ${JSON.stringify(r.stderr.trim().slice(0, 120))})`);
+    }
+    const after = await otherRows();
+    const [{ pooled, noted }] = await sql`SELECT count(*)::int AS pooled, count(*) FILTER (WHERE status = 'succeeded' AND last_error = 'another tool''s note')::int AS noted FROM thought_work_claims WHERE work_type = ${OTHER_KEY}`;
+    assert(after === before && Number(pooled) === 1 && Number(noted) === 1,
+      `…and the succeeded-with-note row under ${OTHER_KEY} is unchanged, nothing pooled beside it (${after})`);
+    const otherIn = await reembedInProcess({ job: OTHER_KEY, retryFallbacks: true });
+    assert(otherIn.code === 2 && otherIn.stderr === REFUSAL && otherIn.stdout === "", `…and run() in-process refuses it in the same words (exit ${otherIn.code}) (SMD-2304)`);
+    await sql`DELETE FROM thought_work_claims WHERE work_type = ${OTHER_KEY}`;
+  }
 
   const dry = await reembed("--dry-run");
   assert(dry.code === 0 && /Nothing was written/.test(dry.out), `--dry-run exits 0 and says it wrote nothing (exit ${dry.code})`);
@@ -7725,7 +7761,7 @@ if (want("10")) {
   const capped = await runScript(["bun", join(HERE, "extract-entities.ts"), "--url", URL_!], { env: { ...env, OB1_EXTRACT_MAX_WINDOWS: "2" } as Record<string, string>, cwd: HERE });
   assert(capped.code === 0 && /1 extracted \(1 over a prefix only — past the per-thought bound, OB1_EXTRACT_MAX_WINDOWS \(2\); each row's caveat says how much\), 0 failed/.test(capped.out),
          `under OB1_EXTRACT_MAX_WINDOWS=2 the long thought is extracted, counted as a prefix, and the run exits 0 (exit ${capped.code}: ${capped.out.split("\n").find((l) => /extracted/.test(l) && /failed/.test(l))?.trim()})`);
-  assert(/window: [^\n]*a thought over 2 windows \(from OB1_EXTRACT_MAX_WINDOWS\), or whose whitespace-free runs take it past 600 estimated tokens, is extracted over its opening/.test(capped.out), "…the banner stating the bound it ran under");
+  assert(/window: [^\n]*a thought over 2 windows \(from OB1_EXTRACT_MAX_WINDOWS\) is extracted over its opening/.test(capped.out), "…the banner stating the bound it ran under");
   const tomeClaim = await claimOf(tome);
   assert(tomeClaim.status === "succeeded" && /^partial: 2 of [3-9] windows extracted, the thought is over OB1_EXTRACT_MAX_WINDOWS \(2\); the rest of the thought is not in the graph$/.test(tomeClaim.last_error ?? ""),
          `…its claim succeeded with the coverage as its caveat (${tomeClaim.status}: ${tomeClaim.last_error})`);
@@ -27705,13 +27741,24 @@ if (want("27")) {
   for (let i = 0; i < 4; i++) { const id = await put(`needle ZQX_2255 far ${i}`, at(-0.5)); if (i % 2 === 0) await done(id, `SMD-82${i}`); }
   for (let i = 0; i < 2; i++) { const id = await put(`needle ZQX_2255 unembedded ${i}`, null); if (i === 0) await done(id, "SMD-830"); }
   for (let i = 0; i < 60; i++) { const id = await put(`tie2255 filler ${i}`, at(0.5 + 0.35 * rnd())); if (i % 3 === 0) await done(id, `SMD-85${String(i).padStart(2, "0")}`); }
+  // 189 (SMD-5728 PR 2): and a valid window on some of each group: ended, an end or a start still to come, a start that came,
+  // an end at either infinity, each spread over settled and unsettled rows; the oracle asks the row's own columns.
+  await sql`UPDATE thoughts t SET valid_until = CASE o.n % 7 WHEN 1 THEN now() - interval '1 day' WHEN 2 THEN now() + interval '1 day' WHEN 5 THEN '-infinity'::timestamptz WHEN 6 THEN 'infinity'::timestamptz END,
+                                  valid_from = CASE o.n % 7 WHEN 3 THEN now() + interval '1 day' WHEN 4 THEN now() - interval '1 day' END
+              FROM (SELECT id, row_number() OVER (ORDER BY created_at, id) AS n FROM thoughts WHERE metadata->>'kind' = 'tie2255') o WHERE t.id = o.id`;
+  // And superseders: every fifth row by one that starts tomorrow, half of those by a second that has started.
+  await sql`UPDATE thoughts s SET supersedes = o.old, valid_from = CASE WHEN o.second THEN NULL ELSE now() + interval '1 day' END, valid_until = NULL
+              FROM (WITH r AS (SELECT id, row_number() OVER (ORDER BY created_at, id) AS n FROM thoughts WHERE metadata->>'kind' = 'tie2255')
+                    SELECT a.id AS new, b.id AS old, false AS second FROM r a JOIN r b ON b.n = a.n - 1 WHERE a.n % 5 = 0
+                    UNION ALL SELECT a.id, b.id, true FROM r a JOIN r b ON b.n = a.n - 2 WHERE a.n % 10 = 1 AND a.n > 1) o WHERE s.id = o.new`;
   const filter = { kind: "tie2255" };
   const oracle = async (text: string, thr: number, n: number, rw: number) => {
     const W = Math.min(100, 4 * n);
     const h = await sql`SELECT h.id::text AS id, h.score, h.ord FROM search_thoughts_hybrid(${Q}::vector, ${text}, ${thr}::float, ${W}::int, ${filter}::jsonb, ${rw}::float, 90.0::float)
                           WITH ORDINALITY h(id, c, m, ca, s, mn, nd, nc, cn, lo, score, ord)`;
     const ids = h.map((r: { id: string }) => r.id);
-    const facts = new Map((ids.length ? await sql`SELECT thought_id::text AS id, (open = false OR superseded_by IS NOT NULL) AS d FROM node_state(${sql.array(ids, "TEXT")}::uuid[])` : [])
+    const facts = new Map((ids.length ? await sql`SELECT s.thought_id::text AS id, (COALESCE(s.open = false, false) OR (s.superseded_by IS NOT NULL AND EXISTS (SELECT 1 FROM thoughts x WHERE x.supersedes = t.id AND (x.valid_from IS NULL OR x.valid_from <= now()))) OR COALESCE(t.valid_until <= now(), false) OR COALESCE(t.valid_from > now(), false)) AS d
+                                                     FROM node_state(${sql.array(ids, "TEXT")}::uuid[]) s JOIN thoughts t ON t.id = s.thought_id` : [])
       .map((r: { id: string; d: boolean }) => [r.id, r.d]));
     return h.map((r: { id: string; score: number; ord: number }) => { const d = facts.get(r.id) === true; return { id: r.id, w: Number(r.score) * (d ? 0.25 : 1), d: d ? 1 : 0, ord: Number(r.ord) }; })
       .sort((a: { w: number; d: number; ord: number }, b: { w: number; d: number; ord: number }) => b.w - a.w || a.d - b.d || a.ord - b.ord).slice(0, n).map((r: { id: string }) => r.id);
@@ -27723,7 +27770,7 @@ if (want("27")) {
     calls++;
     if (JSON.stringify(got) !== JSON.stringify(want)) { mismatch++; first ||= `"${text}" thr ${thr} n ${n} rw ${rw}`; }
   }
-  assert(mismatch === 0, `search_thoughts_current is 059's rule written out — ties to the current row, then the hybrid's order — on ${calls - mismatch} of ${calls} calls over tied vectors, tied literal hits and unembedded rows${first ? ` (first miss: ${first})` : ""}`);
+  assert(mismatch === 0, `search_thoughts_current is 059's rule written out, with 189's window — ties to the current row, then the hybrid's order — on ${calls - mismatch} of ${calls} calls over tied vectors, tied literal hits, unembedded rows, facts ended, not started and still to end, and superseders started and still to start${first ? ` (first miss: ${first})` : ""}`);
   await sql`DELETE FROM thoughts WHERE metadata->>'kind' = 'tie2255'`;
   await sql.close();
 }
@@ -28778,8 +28825,8 @@ if (want("30")) {
   // spelling — from the configuration the windows were made under.
   const cfg = { chunkTokens: 300, chunkOverlap: 37, chunkThreshold: 300, chunkTokensFrom: "flag", chunkContext: true, metadataModel: "stub-meta" } as unknown as Parameters<typeof chunkRecipe>[0];
   const recipe = chunkRecipe(cfg, { model: MODEL, chunks: windows.map((w) => ({ content: w.content, embedding: [] as number[], ...(w.context ? { context: w.context } : {}) })) });
-  assert(recipe !== undefined && recipe.deterministic === false && recipe.blurbs === 1 && recipe.blurb_model === "stub-meta" && /^sha256:[0-9a-f]{64}$/.test(String(recipe.prompt_hash)) && params(recipe).tokens === 300 && params(recipe).overlap === 37 && params(recipe).estimator === CHUNK_ESTIMATOR && recipe.model === MODEL,
-    `lineage.ts builds the window set's recipe: non-deterministic while a blurb rides a window, the blurb model and its prompt's hash, the split's parameters and estimator, the model (${JSON.stringify(recipe)})`);
+  assert(recipe !== undefined && recipe.deterministic === false && recipe.blurbs === 1 && recipe.blurb_model === "stub-meta" && /^sha256:[0-9a-f]{64}$/.test(String(recipe.prompt_hash)) && params(recipe).tokens === 300 && params(recipe).overlap === 37 && params(recipe).estimator === CHUNK_ESTIMATOR && params(recipe).split === CHUNK_SPLIT && recipe.model === MODEL,
+    `lineage.ts builds the window set's recipe: non-deterministic while a blurb rides a window, the blurb model and its prompt's hash, the split's parameters, estimator and rule (SMD-1974), the model (${JSON.stringify(recipe)})`);
   const bare = chunkRecipe({ ...cfg, chunkContext: false }, { model: MODEL, chunks: [{ content: "w", embedding: [] as number[] }] });
   assert(bare !== undefined && bare.deterministic === true && !("blurb_model" in bare) && !("prompt_hash" in bare), "…deterministic, with no blurb model and no prompt hash, when the blurbs are off");
   assert(chunkRecipe(cfg, { model: MODEL, chunks: [] }) === undefined, "…and nothing for a capture that made no windows — no artifact, no recipe");

@@ -21,7 +21,10 @@
  * Mutants worth running: drop the gate from providerCall and [5] fails (the
  * stub sees the embedding request); make mayLeaveBox consult the second
  * opinion on a refused subject and [4] fails; read `local` off the hostname
- * and [2] fails.
+ * and [2] fails; let mayLeaveBox read the allow terms under a policy that did
+ * not parse and [3]'s SMD-4190 rows fail; read `topics` from an array of
+ * strings only, or drop the rule for metadata that is no object, and [3]'s
+ * SMD-4499 rows fail.
  *
  *   ../db/with-postgres.sh bun test-egress.ts
  */
@@ -35,6 +38,7 @@ import {
   type EgressSubject,
 } from "./egress.ts";
 import { createEmbedder, providerCall, providerCallPrepared, ProviderError, resolveEmbedConfig } from "./embed.ts";
+import { renderSearchThoughts } from "./render.ts";
 import { setModelCallHook } from "./model-call.ts";
 import { judgePair } from "./consolidate.ts";
 import { extractEntities } from "./entities.ts";
@@ -149,7 +153,79 @@ console.log("\n[3] The rules: every unit under deny and allow, with the reason n
   // so no source: term can match it — the dodge is closed at the call site.
   assert(termMatches({ unit: "source", value: "linear" }, { kind: "capture", actor: "mcp-key", content: "a thought" }) === false,
          "a capture subject with NO source is matched by no source: term — capture_thought omits the caller's claim (SMD-1941)");
-  assert(termMatches({ unit: "topic", value: "x" }, { kind: "capture", metadata: { topics: "x" } }) === false, "a topics value that is not an array matches no topic term");
+  // SMD-4499 — metadata not in the usual shape, which a raw writer or an old
+  // importer leaves. Mutants: read topics from an array of strings only and
+  // the string and nested rows fail; drop the unreadable-metadata rule and the
+  // JSON-string rows leave under a deny term and are released by an allow term.
+  {
+    const topicHealth = { unit: "topic", value: "health" } as const;
+    const withTopics = (topics: unknown): EgressSubject => ({ kind: "re-embed", metadata: { source: "import", topics }, content: "a note on sleep" });
+    assert(termMatches(topicHealth, withTopics("Health")) && termMatches(topicHealth, withTopics(" health ")), "a topics value given as a string is one topic, case-insensitive and trimmed");
+    assert(termMatches(topicHealth, withTopics([["health"]])) && termMatches(topicHealth, withTopics(["work", ["sleep", "HEALTH"]])), "…and an array holding arrays of strings is read one level down");
+    assert(!termMatches(topicHealth, withTopics([[["health"]]])) && !termMatches(topicHealth, withTopics({ health: true })) && !termMatches(topicHealth, withTopics([1, null, { t: "health" }])) && !termMatches(topicHealth, withTopics("healthy")),
+           "…but nothing deeper, no object, no non-string and no substring names the topic");
+    const denyHealth = resolveEgressPolicy({ OB1_EGRESS_POLICY: "allow", OB1_EGRESS_DENY: "topic:health" });
+    for (const [shape, topics] of [["a string", "health"], ["nested one level", [["health"]]], ["an array, as before", ["health"]]] as [string, unknown][]) {
+      const d = mayLeaveBox(withTopics(topics), remote, denyHealth);
+      assert(!d.allowed && d.rule === "deny-term" && d.reason.includes("OB1_EGRESS_DENY topic:health"), `allow + OB1_EGRESS_DENY=topic:health refuses a thought whose topics are ${shape} (${JSON.stringify(topics)}: ${d.rule})`);
+    }
+    const tooDeep = mayLeaveBox(withTopics([[["health"]]]), remote, denyHealth);
+    assert(tooDeep.allowed && tooDeep.rule === "no-deny-term", `…and topics two levels down are not read (${tooDeep.rule})`);
+    assert(mayLeaveBox(withTopics("health"), remote, resolveEgressPolicy({ OB1_EGRESS_ALLOW: "topic:health" })).allowed, "under deny, an allow topic: term releases a thought whose topics are a string too");
+
+    // Metadata that is no object: its units are unknown, so every deny term
+    // refuses it and no allow term releases it, whatever the term's unit.
+    const asMeta = (m: unknown) => m as Record<string, unknown>;
+    const encoded: EgressSubject = { kind: "re-embed", actor: "chatgpt", metadata: asMeta(JSON.stringify({ source: "import", topics: ["health"] })), content: "a note #public on sleep" };
+    for (const term of ["topic:health", "source:linear", "type:task", "actor:nobody", "marker:#phi", "plugin:x"]) {
+      const d = mayLeaveBox(encoded, remote, resolveEgressPolicy({ OB1_EGRESS_POLICY: "allow", OB1_EGRESS_DENY: term }));
+      assert(!d.allowed && d.rule === "unreadable-metadata" && /metadata could not be read \(it is a string, not a JSON object\)/.test(d.reason) && d.reason.includes(term) && /not sent to openrouter\.ai/.test(d.reason),
+             `allow + OB1_EGRESS_DENY=${term}: a thought whose metadata is a JSON string is refused, and the reason says the metadata could not be read (${d.reason})`);
+    }
+    for (const term of ["actor:chatgpt", "marker:#public", "topic:health", "source:import", "actor:chatgpt,marker:#public,topic:health,source:import"]) {
+      const d = mayLeaveBox(encoded, remote, resolveEgressPolicy({ OB1_EGRESS_ALLOW: term }));
+      assert(!d.allowed && d.rule === "unreadable-metadata" && /OB1_EGRESS_POLICY=deny \(the default\)/.test(d.reason) && /metadata could not be read/.test(d.reason) && /no OB1_EGRESS_ALLOW term releases it/.test(d.reason),
+             `deny + OB1_EGRESS_ALLOW=${term}: no allow term releases it, whatever its unit (${d.reason})`);
+    }
+    for (const [what, m] of [["a number", 7], ["a boolean", true], ["an array", [{ topics: ["health"] }]]] as [string, unknown][]) {
+      const s: EgressSubject = { ...encoded, metadata: asMeta(m) };
+      const held = mayLeaveBox(s, remote, resolveEgressPolicy({ OB1_EGRESS_POLICY: "allow", OB1_EGRESS_DENY: "type:task" }));
+      const kept = mayLeaveBox(s, remote, resolveEgressPolicy({ OB1_EGRESS_ALLOW: "actor:chatgpt" }));
+      assert(!held.allowed && held.rule === "unreadable-metadata" && held.reason.includes(`it is ${what}`) && !kept.allowed && kept.rule === "unreadable-metadata",
+             `metadata that is ${what} is unreadable too: refused by a deny term, not released by an allow term (${held.reason})`);
+    }
+    let askedUnreadable = 0;
+    assert(!mayLeaveBox(encoded, remote, resolveEgressPolicy({ OB1_EGRESS_ALLOW: "actor:chatgpt" }), () => { askedUnreadable++; return { sensitive: false }; }).allowed && askedUnreadable === 0,
+           "…and the refusal is not put to the second opinion");
+    const noTerms = mayLeaveBox(encoded, remote, resolveEgressPolicy({ OB1_EGRESS_POLICY: "allow" }));
+    const offEncoded = mayLeaveBox(encoded, remote, resolveEgressPolicy({ OB1_EGRESS_POLICY: "off" }));
+    const nearEncoded = mayLeaveBox(encoded, { ...remote, local: true }, resolveEgressPolicy({ OB1_EGRESS_POLICY: "allow", OB1_EGRESS_DENY: "topic:health" }));
+    const nearDeny = mayLeaveBox(encoded, { ...remote, local: true }, resolveEgressPolicy({}));
+    assert(noTerms.allowed && noTerms.rule === "no-deny-term" && offEncoded.allowed && offEncoded.rule === "off" && nearEncoded.allowed && nearEncoded.rule === "local" && nearDeny.allowed && nearDeny.rule === "local",
+           `allow with no deny term still sends it, off sends everything, and a local endpoint is never refused (${noTerms.rule}, ${offEncoded.rule}, ${nearEncoded.rule}, ${nearDeny.rule})`);
+    const nearAndFar = resolveEmbedConfig({ OB1_LLM_BASE_URL: "http://127.0.0.1:1/v1", OB1_LLM_LOCAL: "1", OB1_CHAT_BASE_URL: "https://openrouter.ai/api/v1" });
+    const recorded = decideCalls(encoded, nearAndFar, resolveEgressPolicy({ OB1_EGRESS_POLICY: "allow", OB1_EGRESS_DENY: "topic:health" }));
+    assert(recorded.embeddings.rule === "local" && recorded.chat.rule === "unreadable-metadata" && recorded.record?.chat?.rule === "unreadable-metadata" && recorded.record.chat.allowed === false,
+           `decideCalls records the rule for the endpoint it refused (${JSON.stringify(recorded.record)})`);
+
+    // The usual metadata, and none, are answered as before.
+    const usual: EgressSubject = { kind: "re-embed", actor: "chatgpt", metadata: { source: "import", type: "idea", topics: ["health"] }, content: "a note on sleep" };
+    const bare: EgressSubject = { kind: "re-embed", actor: "chatgpt", content: "a note on sleep" };
+    const nulled: EgressSubject = { ...bare, metadata: asMeta(null) };
+    const usualHeld = mayLeaveBox(usual, remote, denyHealth);
+    const usualOut = mayLeaveBox(usual, remote, resolveEgressPolicy({ OB1_EGRESS_POLICY: "allow", OB1_EGRESS_DENY: "topic:work" }));
+    const usualByActor = mayLeaveBox(usual, remote, resolveEgressPolicy({ OB1_EGRESS_ALLOW: "actor:chatgpt" }));
+    assert(!usualHeld.allowed && usualHeld.rule === "deny-term" && usualOut.allowed && usualOut.rule === "no-deny-term" && usualByActor.allowed && usualByActor.rule === "allow-term",
+           `the usual metadata: refused by the deny term naming its topic, sent under one that names none, released by an allow term (${usualHeld.rule}, ${usualOut.rule}, ${usualByActor.rule})`);
+    for (const [name, s] of [["no metadata", bare], ["null metadata", nulled]] as const) {
+      const out = mayLeaveBox(s, remote, denyHealth);
+      const byActor = mayLeaveBox(s, remote, resolveEgressPolicy({ OB1_EGRESS_ALLOW: "actor:chatgpt" }));
+      const held = mayLeaveBox(s, remote, resolveEgressPolicy({ OB1_EGRESS_ALLOW: "topic:health" }));
+      const byKey = mayLeaveBox(s, remote, resolveEgressPolicy({ OB1_EGRESS_POLICY: "allow", OB1_EGRESS_DENY: "actor:chatgpt" }));
+      assert(out.allowed && out.rule === "no-deny-term" && byActor.allowed && byActor.rule === "allow-term" && !held.allowed && held.rule === "no-allow-term" && !byKey.allowed && byKey.rule === "deny-term",
+             `${name}: a row-unit deny term does not match it, an actor: allow term releases it, a topic: allow term does not, an actor: deny term holds it — as before (${out.rule}, ${byActor.rule}, ${held.rule}, ${byKey.rule})`);
+    }
+  }
   assert(termMatches({ unit: "actor", value: "a" }, { kind: "query" }) === false && termMatches({ unit: "marker", value: "a" }, { kind: "query" }) === false, "an absent unit matches nothing");
   const off = mayLeaveBox(subject, remote, resolveEgressPolicy({ OB1_EGRESS_POLICY: "off" }));
   assert(off.allowed && off.rule === "off" && /the gate is off/.test(off.reason), "off allows and says so");
@@ -168,6 +244,60 @@ console.log("\n[3] The rules: every unit under deny and allow, with the reason n
   assert(decideCalls(subject, local, local.egress).record === undefined, "both declared local: nothing was judged, nothing is recorded");
   assert(/declared local \(OB1_LLM_LOCAL\)/.test(describeEgress(local.embeddings, local.egress, "OB1_LLM_LOCAL")) && /no terms: every call is refused/.test(describeEgress(cfg.chat, resolveEgressPolicy({}), "OB1_CHAT_LOCAL")),
          "describeEgress says what a banner needs");
+
+  // A policy that does not parse refuses everything to an endpoint not
+  // declared local, whatever terms did parse (SMD-4190): its mode is deny, and
+  // deny used to read the allow terms that parsed, so a typo in the mode let
+  // the allowed key's captures and the allowed plugin's calls leave while
+  // refusesEverything, preflight and .env.example said nothing did.
+  const chatgpt: EgressSubject = { kind: "capture", actor: "ChatGPT", content: "a note" };
+  const ingest: EgressSubject = { kind: "plugin", actor: "k", plugin: "smart-ingest", content: "a row it read" };
+  const typoActor = resolveEgressPolicy({ OB1_EGRESS_POLICY: "alow", OB1_EGRESS_ALLOW: "actor:chatgpt" });
+  const typoPlugin = resolveEgressPolicy({ OB1_EGRESS_POLICY: "alow", OB1_EGRESS_ALLOW: "plugin:smart-ingest" });
+  const badAllow = resolveEgressPolicy({ OB1_EGRESS_POLICY: "deny", OB1_EGRESS_ALLOW: "actor:chatgpt, colour:red" });
+  const badDeny = resolveEgressPolicy({ OB1_EGRESS_POLICY: "deny", OB1_EGRESS_ALLOW: "actor:chatgpt", OB1_EGRESS_DENY: "junk" });
+  assert(typoActor.allow.length === 1 && typoPlugin.allow.length === 1 && badAllow.allow.length === 1 && badDeny.allow.length === 1 && [typoActor, typoPlugin, badAllow, badDeny].every((p) => p.problems.length === 1 && p.mode === "deny"),
+         "each policy below has one problem, and the allow term beside it parsed");
+  const byActor = mayLeaveBox(chatgpt, remote, typoActor);
+  assert(!byActor.allowed && byActor.rule === "unparsed" && /did not parse \(OB1_EGRESS_POLICY: `alow` is not one of deny, allow, off\)/.test(byActor.reason) && /fails closed/.test(byActor.reason) && !/OB1_EGRESS_ALLOW|actor:chatgpt/.test(byActor.reason),
+         `a bad mode with a parsed actor: allow term refuses that actor's capture, naming the problem and no allow term (${byActor.reason})`);
+  const byPlugin = mayLeaveBox(ingest, remote, typoPlugin);
+  assert(!byPlugin.allowed && byPlugin.rule === "unparsed" && /`alow`/.test(byPlugin.reason) && !/OB1_EGRESS_ALLOW|plugin:smart-ingest/.test(byPlugin.reason),
+         `…and with a parsed plugin: allow term, that plugin's call (${byPlugin.reason})`);
+  const byGoodTerm = mayLeaveBox(chatgpt, remote, badAllow);
+  assert(!byGoodTerm.allowed && byGoodTerm.rule === "unparsed" && /OB1_EGRESS_ALLOW: `colour:red` is not unit:value/.test(byGoodTerm.reason) && !byGoodTerm.reason.includes("actor:chatgpt"),
+         `a good mode with one bad allow term beside a good one refuses what the good one names (${byGoodTerm.reason})`);
+  const byBadDeny = mayLeaveBox(chatgpt, remote, badDeny);
+  assert(!byBadDeny.allowed && byBadDeny.rule === "unparsed" && /OB1_EGRESS_DENY: `junk`/.test(byBadDeny.reason) && !/OB1_EGRESS_ALLOW|actor:chatgpt/.test(byBadDeny.reason),
+         `…and so does a bad deny term beside a good allow term, naming no allow term (${byBadDeny.reason})`);
+  const both2 = resolveEgressPolicy({ OB1_EGRESS_POLICY: "alow", OB1_EGRESS_ALLOW: "actor:chatgpt,plugin:smart-ingest" });
+  assert(!mayLeaveBox(chatgpt, remote, both2).allowed && !mayLeaveBox(ingest, remote, both2).allowed, "the ticket's own example: neither chatgpt's capture nor smart-ingest's call leaves");
+  let asked2 = 0;
+  assert(!mayLeaveBox(chatgpt, remote, typoActor, () => { asked2++; return { sensitive: false }; }).allowed && asked2 === 0, "…and the second opinion is not asked, so it has no way to say yes");
+  for (const [name, p] of [["a bad mode", both2], ["a bad allow term", badAllow], ["a bad deny term", badDeny]] as const) {
+    const near = mayLeaveBox(chatgpt, { ...remote, local: true }, p);
+    const nearCall = mayLeaveBox(ingest, { ...remote, local: true }, p);
+    assert(near.allowed && near.rule === "local" && nearCall.allowed && nearCall.rule === "local" && refusesEverything({ ...remote, local: true }, p) === null,
+           `under ${name}, an endpoint declared local is still never refused`);
+  }
+  const split2 = decideCalls(chatgpt, cfg, typoActor);
+  assert(split2.embeddings.allowed && split2.embeddings.rule === "local" && !split2.chat.allowed && split2.chat.rule === "unparsed" && split2.record?.chat?.rule === "unparsed" && split2.record.embeddings === undefined,
+         `decideCalls: the local endpoint is called, the remote one refused, and the record names the rule (${JSON.stringify(split2.record)})`);
+  const banner = describeEgress(cfg.chat, both2, "OB1_CHAT_LOCAL");
+  assert(/did not parse/.test(banner) && /every call to openrouter\.ai is refused/.test(banner) && !/actor:chatgpt|plugin:smart-ingest|only under OB1_EGRESS_ALLOW/.test(banner),
+         `describeEgress says every call is refused and names no parsed term as a way out (${banner})`);
+  const refusedSearch = renderSearchThoughts({ ok: false, refusal: { code: "REFUSED_EGRESS", retryable: false, rule: byActor.rule, reason: byActor.reason, actor: "chatgpt" } }, false);
+  const searchText = refusedSearch.content[0].text;
+  assert(/did not parse/.test(searchText) && /corrects the egress knobs the reason names/.test(searchText) && !/OB1_EGRESS_ALLOW=actor:/.test(searchText),
+         `a refused search under it offers no allow term as the way through (${searchText})`);
+  // The same terms under a mode that parses behave as before.
+  const parsed = resolveEgressPolicy({ OB1_EGRESS_POLICY: "deny", OB1_EGRESS_ALLOW: "actor:chatgpt,plugin:smart-ingest" });
+  const fine = mayLeaveBox(chatgpt, remote, parsed);
+  const fineCall = mayLeaveBox(ingest, remote, parsed);
+  assert(parsed.problems.length === 0 && fine.allowed && fine.rule === "allow-term" && fine.reason.includes("actor:chatgpt") && fineCall.allowed && fineCall.rule === "allow-term" && fineCall.reason.includes("plugin:smart-ingest"),
+         "a policy that parses, with the same terms, lets that actor's capture and that plugin's call out, as before");
+  assert(mayLeaveBox({ kind: "capture", actor: "other" }, remote, parsed).rule === "no-allow-term" && /only under OB1_EGRESS_ALLOW \(actor:chatgpt, plugin:smart-ingest\)/.test(describeEgress(cfg.chat, parsed, "OB1_CHAT_LOCAL")),
+         "…refuses what no term names, and its banner names the terms");
 
   // The refusal no row can escape, which a worker reads before claiming.
   const blanket = refusesEverything(remote, resolveEgressPolicy({}));

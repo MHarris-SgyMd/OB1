@@ -1,5 +1,5 @@
 import type { PageServerLoad } from './$types';
-import { firstLine } from '$lib/format';
+import { firstLine, windowWords } from '$lib/format';
 import { read } from '$lib/server/rest';
 import type { ListThoughtsResult, ThoughtStats } from '$lib/types';
 
@@ -18,6 +18,6 @@ export const load: PageServerLoad = async (event) => {
 	// stalled the server (review pass 4).
 	return {
 		stats,
-		recent: recent.thoughts.map((t) => ({ id: t.id, line: firstLine(t.content), created_at: t.created_at, superseded: t.supersededBy !== null })),
+		recent: recent.thoughts.map((t) => ({ id: t.id, line: firstLine(t.content), created_at: t.created_at, superseded: t.supersededBy !== null, valid: windowWords(t.window) })),
 	};
 };

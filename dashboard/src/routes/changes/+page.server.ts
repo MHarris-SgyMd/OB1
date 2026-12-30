@@ -1,7 +1,7 @@
 import type { PageServerLoad } from './$types';
 import { base } from '$app/paths';
 import { oneLine } from '$lib/format';
-import { addressOf, textIn, wholeIn, wordOf } from '$lib/params';
+import { addressOf, changeCursorIn, textIn, wholeIn, wordOf } from '$lib/params';
 import { read } from '$lib/server/rest';
 import type { ChangesResult } from '$lib/types';
 import { SAID_BY } from '../../../../server-portable/core/filter.ts';
@@ -14,8 +14,6 @@ const DEFAULT_LIMIT = 50;
 const KEYS_SHOWN = 20;
 /** A field the core records on a content edit that the tool never names: content's own hash. */
 const UNNAMED = new Set(['content_fingerprint']);
-/** A page cursor: the audit row a previous page ended with (the core's `since` takes one, parseSince). */
-const CURSOR = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // The change feed (SMD-2280 PR 2b): thought_changes, every capture, edit and
 // deletion, and each statement of a thought's entity mentions (SMD-3339),
@@ -28,12 +26,12 @@ const CURSOR = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 // render.ts's, which the GUI does not import.
 export const load: PageServerLoad = async (event) => {
 	const params = event.url.searchParams;
-	const after = params.get('after') ?? '';
 	const q = {
 		// A time with its zone or a date; the core refuses another (REFUSED_SINCE, rest.ts's words).
 		since: textIn(params, 'since', 100),
-		// The cursor of the page before, carried by Next alone; one of the wrong shape starts again.
-		after: CURSOR.test(after) ? after.toLowerCase() : undefined,
+		// The cursor of the page before, carried by Next alone: trimmed as the core trims it (params.ts's changeCursorIn,
+		// SMD-4836), and one of the wrong shape starts again.
+		after: changeCursorIn(params.get('after')),
 		others_only: params.get('others_only') === '1',
 		// A key's name: the core's actor bound.
 		agent: textIn(params, 'agent', 200),

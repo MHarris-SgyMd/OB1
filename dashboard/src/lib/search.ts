@@ -19,8 +19,10 @@ export type ListedHit = {
 	id: string;
 	line: string;
 	created_at: string | null;
-	/** True when a newer thought supersedes it; null where the read does not say (the exact-text search). */
-	superseded: boolean | null;
+	/** True when a newer thought supersedes it. */
+	superseded: boolean;
+	/** What its valid window says (format.ts windowWords), or null where it is open. */
+	valid: string | null;
 	trust: string | null;
 	/** By meaning: similarity to the query, 0–1, or null for a hit found without a vector (SMD-2891). */
 	score: number | null;

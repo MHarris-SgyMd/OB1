@@ -13,12 +13,14 @@
 // reads a closed window with no `closedBy`.
 //
 // Best-effort, as the other labels are: a read that fails (a brain before 183 among them) gives every result
-// `window: null`, and the log says why, once a reason until a read succeeds. It labels and never ranks.
+// `window: null`, and the log says why, once a reason until a read succeeds. This read labels and never
+// ranks: where the window ranks, under prefer_current and in plan_context, the database does it (189, SMD-5728 PR 2).
 
 import { labelReadAgain, labelUnreadOnce, type ThoughtStore, type ThoughtWindow } from "../store.ts";
 import { faultCode, faultMessage } from "../sqlstate.ts";
 import { isoTime, statedTime } from "./since.ts";
 import type { Refusal } from "./refusal.ts";
+import { windowMark } from "../window-words.ts";
 
 /** The log's key for a failed window read: once a reason (store.ts's labelUnreadOnce). */
 export const WINDOW_LABEL = "window";
@@ -36,6 +38,15 @@ export async function windowsOf(store: Pick<ThoughtStore, "windowsAmong">, rows:
     return null;
   }
 }
+
+/**
+ * A compat search result's `window` (SMD-5728): only where it says something (it ended, or a stated end or start is
+ * still to come), so every other result keeps ChatGPT's shape; null as windowLabel gives it.
+ */
+export const windowResult = (all: Record<string, ThoughtWindow> | null, id: string): { window?: ThoughtWindow | null } => {
+  const { window } = windowLabel(all, id);
+  return window !== null && windowMark(window) === null ? {} : { window };
+};
 
 /** A result's `window`: null where the read failed or the thought went between the two reads. */
 export const windowLabel = (all: Record<string, ThoughtWindow> | null, id: string): { window: ThoughtWindow | null } =>

@@ -15,6 +15,21 @@ export function textIn(params: URLSearchParams, name: string, max: number): stri
 	return t ? t.slice(0, max) : undefined;
 }
 
+/** An audit row's id: the change feed's cursor, the row a previous page ended with (the core's `since` takes one, parseSince). */
+const AUDIT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * The change feed's cursor as an address gives it: trimmed, as the core trims a `since` (parseSince), then asked for
+ * an audit row's id and lower-cased as the core reads one; undefined where it is none, so the page starts again.
+ * Asked untrimmed, white space at its edge, as a pasted or templated link carries it, opened the newest changes with
+ * the damaged address kept, where the core reads the same text to its page (SMD-4836). The thoughts and settled parts
+ * pages read theirs by browse.ts's cursorIn, which trims the same way before a shape of its own.
+ */
+export function changeCursorIn(v: string | null | undefined): string | undefined {
+	const t = (v ?? '').trim();
+	return AUDIT_ID.test(t) ? t.toLowerCase() : undefined;
+}
+
 /** `v` when it is one of `words`, else null: a word any write key writes, kept only when the tool would print it (render.ts's oneOf). */
 export function wordOf(words: readonly string[], v: string | null | undefined): string | null {
 	return v != null && words.includes(v) ? v : null;

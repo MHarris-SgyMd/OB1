@@ -4,9 +4,10 @@
  *
  *   - `roundStart` reads the published run's record before anything is written: the round's number, past every
  *     entry's (record.ts `readRounds` `lastN`, an `again` entry among them), and the facts the caller gave held to it.
- *   - `addRoundEntry`, `markRoundSessionStarted` and `endRoundEntry` write the round's entry in the published run's
- *     record: added once the round's own record is made, its session marked started before the worker session starts,
- *     and ended, in the runner's words, by any end before the push.
+ *   - `addRoundEntry`, `markRoundSessionStarted`, `writeRoundHead` and `endRoundEntry` write the round's entry in the
+ *     published run's record: added once the round's own record is made, its session marked started before the worker
+ *     session starts, its head written before the push (round-push.ts `roundPush`, SMD-5327 PR 2c-3a), and ended, in
+ *     the runner's words, by any end before the push, and by the push's end with what came of it.
  *   - `roundBase` makes the round's base before any session: the PR's head as GitHub has it, held to the head the
  *     runner last pushed; that commit fetched and held under the branch's ref, which the sweep keeps; `main` as GitHub
  *     has it, kept as its ref; `main` merged in (round.ts `mergeMain`); the bare branch set to the base; and the base
@@ -29,6 +30,7 @@
  * report.ts, and round.ts, record.ts and rework-reads.ts never import it.
  */
 
+import { createHash } from "node:crypto";
 import { lstatSync } from "node:fs";
 import { refOf } from "./bundle.ts";
 import { CLONE_MAIN } from "./clone.ts";
@@ -44,10 +46,16 @@ import { maskTokens, oneLine } from "./text.ts";
 /**
  * What a rework round is given (run.ts `RunInput.round`): the published run whose PR it works, by its record's id, with
  * the PR, the branch, the claim and the head the runner last pushed as the rework rule read them from that record; when
- * the round read its feedback; and the feedback the label vouches for. `roundStart` holds each to the record. The claim
- * goes into the worker's brief alone: the round's own record keeps none (record.ts `RoundOf`).
+ * the round read its feedback; the feedback the label vouches for; and where that feedback's window starts (`since`,
+ * rework.ts `reworkReasons`'s: the last landed round's read time, or the PR's opening; SMD-5327 PR 2c-3b), which
+ * run() doesn't read but round-push.ts `roundPush` compares the same window by, handed the same object (PR 2d). Its
+ * window ends at agent-rework's add, so 2d records the add's time as `readAt`, and the next round's window starts there
+ * ("Decided by the maintainer, 2026-12-30", item 4). `roundStart` holds each to the record, and `since` to parse, no
+ * later than `readAt`, and keeps the digest of `since` and `items` in the round's own record, to which the push holds
+ * what it is handed (`roundTakenDigest`; review pass 1). The claim goes into the worker's brief alone: the round's own
+ * record keeps none (record.ts `RoundOf`).
  */
-export type RoundInput = { published: string; pr: number; branch: string; claimId: string; startHead: string; readAt: string; items: FeedbackItem[] };
+export type RoundInput = { published: string; pr: number; branch: string; claimId: string; startHead: string; readAt: string; since: string; items: FeedbackItem[] };
 
 /** `main` as GitHub has it (github.ts `appClient` `fetchMain`): its commit, and whether it is kept as `refs/runner/github-main`. */
 export type MainRead = { ok: true; sha: string; kept?: boolean; detail?: string } | { ok: false; detail: string };
@@ -80,7 +88,10 @@ const trunc = (s: string, n = 200): string => oneLine(maskTokens(s ?? ""), n);
  * The round's number and the published run's directory, read before anything of the round is written. The published
  * run's record must be a directory under the runs, no round's own, of this ticket, still open, naming the PR, the
  * branch and the claim the caller gave, its rounds readable with none still open, and its head the runner last pushed
- * (record.ts `lastPushedHead`) the caller's `startHead`. The number is past every entry's, counted or not (`lastN`).
+ * (record.ts `lastPushedHead`) the caller's `startHead`, and the feedback's window starting at a time no later than the
+ * round's read (`since`, `readAt`; `windowStartOf`), the read's own time a time (review pass 2). The number is past
+ * every entry's, counted or not (`lastN`). The round it returns keeps the digest of the feedback and the window's start
+ * it was handed (`roundTakenDigest`).
  * Throws, naming what differs, where any of it fails: the rework rule read the same record to take the ticket, so a
  * difference is a caller's or the record's, and nothing is written for it.
  */
@@ -105,9 +116,45 @@ export function roundStart(state: string, ticket: string, ri: RoundInput): { n: 
   const last = lastPushedHead(pub);
   if (last !== ri.startHead) refuse(`the head the runner last pushed is ${last === null ? "unknown" : last.slice(0, 12)}, not ${shownText(ri.startHead, 12)}`);
   if (!OBJECT_ID.test(ri.startHead)) refuse("the head it starts from is no full commit id");
+  // The window's start, read as the rework rule read it: a time, no later than the round's read (SMD-5327 PR 2c-3b),
+  // whose own time must be one, or no start can be held to it (review pass 2).
+  const since = windowStartOf(ri.since);
+  const readAt = typeof ri.readAt === "string" ? Date.parse(ri.readAt) : Number.NaN;
+  if (since === null) refuse(`its feedback's window starts at ${shownText(ri.since, 40)}, which isn't a time`);
+  else if (!Number.isFinite(readAt)) refuse(`the round's read is at ${shownText(ri.readAt, 40)}, which isn't a time`);
+  else if (!(since <= readAt)) refuse(`its feedback's window starts at ${shownText(ri.since, 40)}, after the round's read at ${shownText(ri.readAt, 40)}`);
   const n = readRounds(pub).lastN + 1;
-  return { n, publishedDir: dir, round: { n, published: ri.published, pr: ri.pr, claimId: ri.claimId, startHead: ri.startHead, main: null, merged: null } };
+  return { n, publishedDir: dir, round: { n, published: ri.published, pr: ri.pr, claimId: ri.claimId, startHead: ri.startHead, main: null, merged: null, taken: roundTakenDigest(ri.since, ri.items) } };
 }
+
+/**
+ * A feedback window's start as a round is handed it (`RoundInput.since`), in ms; null where it is no string naming a
+ * time. `roundStart` and round-push.ts `roundPush` read it by this one rule (SMD-5327 PR 2c-3b review pass 1).
+ */
+export function windowStartOf(since: unknown): number | null {
+  if (typeof since !== "string") return null;
+  const t = Date.parse(since);
+  return Number.isFinite(t) ? t : null;
+}
+
+/** A value's JSON with every object's keys sorted, at any depth: equal values give one text, whatever their keys' order. */
+const canonicalJson = (v: unknown): string => {
+  if (Array.isArray(v)) return `[${v.map((x) => (x === undefined ? "null" : canonicalJson(x))).join(",")}]`;
+  if (v !== null && typeof v === "object") {
+    const o = v as Record<string, unknown>;
+    return `{${Object.keys(o).filter((k) => o[k] !== undefined).sort().map((k) => `${JSON.stringify(k)}:${canonicalJson(o[k])}`).join(",")}}`;
+  }
+  return JSON.stringify(v) ?? "null";
+};
+
+/**
+ * The digest of the feedback a round was handed and its window's start (`RoundInput.items`, `RoundInput.since`): a
+ * sha256 over their canonical JSON. `roundStart` keeps it in the round's own record (record.ts `RoundOf.taken`), and
+ * round-push.ts `roundPush` holds the `round` it is handed to it before comparing the window read again, so a caller
+ * handing the push other feedback, or another start, than run() was given ends the round there (SMD-5327 PR 2c-3b
+ * review pass 1).
+ */
+export const roundTakenDigest = (since: string, items: FeedbackItem[]): string => createHash("sha256").update(canonicalJson({ since, items }), "utf8").digest("hex");
 
 /** Add the round's entry to its published run's record, its number still past every entry's. Throws as updateRecord does, or when another entry took the number meanwhile. */
 export function addRoundEntry(publishedDir: string, entry: ReworkRound): void {
@@ -130,6 +177,21 @@ export function markRoundSessionStarted(publishedDir: string, n: number, run: st
 }
 
 /**
+ * Write the head the round would push into its entry, with no outcome of the push, before any git runs for it
+ * (record.ts `ReworkRound.pushedHead`; docs, "The push"; SMD-5327 PR 2c-3a): a round stopped after this write reads as a
+ * push that may have run (`roundPushOf`, a `maybe`) until step 0 reads the PR. Throws as updateRecord does, or when the
+ * entry is gone, already ended, or holds a head or a push's outcome already: a round writes its head once.
+ */
+export function writeRoundHead(publishedDir: string, n: number, run: string, head: string): void {
+  updateRecord(publishedDir, (r) => {
+    const x = entryOf(r.rounds, n, run);
+    if (x === undefined) throw new Error(`rework round ${n}'s entry is gone from its published run's record`);
+    if (x.endedAt !== undefined || x.pushed !== undefined || (typeof x.pushedHead === "string" && x.pushedHead !== "")) throw new Error(`rework round ${n}'s entry has ended or holds a push already, so its head isn't written again`);
+    x.pushedHead = head;
+  });
+}
+
+/**
  * End the round's entry, if still open, with the time, the runner's words and the outcome its record is about to get
  * (record.ts `ReworkRound.outcome`), so step 0 settles a round stopped between this write and its record's with that
  * outcome, not one guessed from its sessions (reconcile.ts `settleRound`; SMD-5327 PR 2c-1 review pass 2).
@@ -137,15 +199,34 @@ export function markRoundSessionStarted(publishedDir: string, n: number, run: st
  * which counts the round toward no cap (record.ts `roundWorkerBegan`). `step7End` marks a round step 7 ended because
  * `main` couldn't be read, was force-pushed off the round's, kept changing its workflows past STEP7_MERGES merges, or
  * kept moving past STEP7_READS reads, which counts toward no cap either (`ReworkRound.step7End`; the maintainer's calls,
- * 2026-12-23 and 2026-12-28, and the defaults of review pass 4 and SMD-5327 PR 2c-2's review pass 2). Throws as
- * updateRecord does.
+ * 2026-12-23 and 2026-12-28, and the defaults of review pass 4 and SMD-5327 PR 2c-2's review pass 2). From SMD-5327 PR
+ * 2c-3a (round-push.ts `roundPush`): `again` marks a round step 8 ended `again` (`ReworkRound.again`); `step8End` one
+ * step 8's reads or the claim's renewal ended, past their tries, or the claim's token unreadable, or the push's outages
+ * (not sent past its tries, not seen landed after its last, `maybe` with the branch unread; `ReworkRound.step8End`),
+ * or, from PR 2c-3b, the PR's feedback read again failing or changed since the label's add, each counted toward no cap; `acted` and `closed`, a hand-over that is someone's act and step 8's `closed` end
+ * (`ReworkRound.acted`, `ReworkRound.closed`; review pass 3);
+ * `pushed`, what came of the push, written in this same write, so the push's outcome and the round's end are one;
+ * `claimLost`, a claim the renewal before the push found no longer the runner's, written into the published run's
+ * record in this same write too (kept where one is already there, as step 0 keeps one), so no stop leaves the claim
+ * lost with the round's entry open, or the entry ended with the claim not said lost (SMD-5327 PR 2c-3a review pass 1).
+ * Throws as updateRecord does.
  */
-export function endRoundEntry(publishedDir: string, n: number, run: string, at: string, ended: string, o: { outcome: Outcome; unstarted?: boolean; step7End?: boolean }): void {
+export function endRoundEntry(publishedDir: string, n: number, run: string, at: string, ended: string, o: { outcome: Outcome; unstarted?: boolean; step7End?: boolean; again?: boolean; step8End?: boolean; acted?: boolean; closed?: boolean; pushed?: "yes" | "maybe" | "no"; claimLost?: { why: string; closed?: true; note: string } }): void {
   updateRecord(publishedDir, (r) => {
+    if (o.claimLost !== undefined) {
+      const lost = o.claimLost;
+      r.claimLost ??= { at, why: lost.why, ...(lost.closed ? { closed: true as const } : {}) };
+      r.notes.push(lost.note);
+    }
     const x = entryOf(r.rounds, n, run);
     if (x === undefined || x.endedAt !== undefined) return;
     if (o.unstarted === true) x.sessionStarted = false;
     if (o.step7End === true) x.step7End = true;
+    if (o.again === true) x.again = true;
+    if (o.step8End === true) x.step8End = true;
+    if (o.acted === true) x.acted = true;
+    if (o.closed === true) x.closed = true;
+    if (o.pushed !== undefined) x.pushed = o.pushed;
     x.endedAt = at;
     x.ended = oneLine(ended, 300);
     x.outcome = o.outcome;
@@ -289,10 +370,11 @@ export const STEP7_READS = 2 * STEP7_MERGES + 2;
  * into the round's entry so it counts toward no cap (record.ts `ReworkRound.step7End`; the maintainer's call,
  * 2026-12-23; the force-pushed `main` the runner's default, the maintainer's to overrule: this round pushed nothing,
  * and the next starts on the new `main`). A newer `main` not kept, or not compared, counts as any environment end
- * after the session does. The round's commits are never put on that `main` (run.ts `ontoMain`): a round's push is a
- * fast-forward of the PR's head.
+ * after the session does. round-push.ts `roundPush` calls it once more, just before the push (the maintainer's call,
+ * 2026-12-28, item 18), where anything but carried on ends the round before its push. The round's commits are never
+ * put on that `main` (run.ts `ontoMain`): a round's push is a fast-forward of the PR's head.
  */
-export async function mainAtStep7(a: { bareRepo: string; gated?: string; head: string; roundMain: string; merged?: string; git: GitRun; deps: RoundDeps }): Promise<{ end: null; note: string; merge?: string; back?: true } | { end: RoundEnd & { step7End?: true } }> {
+export async function mainAtStep7(a: { bareRepo: string; gated?: string; head: string; roundMain: string; merged?: string; git: GitRun; deps: RoundDeps | { github: Pick<RoundDeps["github"], "fetchMain"> } }): Promise<{ end: null; note: string; merge?: string; back?: true } | { end: RoundEnd & { step7End?: true } }> {
   const env = (note: string) => ({ end: { outcome: "env-failure" as const, note } });
   const last = a.merged ?? a.roundMain;
   const gated = a.gated ?? a.head;
