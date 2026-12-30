@@ -538,16 +538,28 @@ if (want("4")) {
   const indexSrc = readFileSync(join(SCHEMA_DIR, "index.ts"), "utf8");
   const runOrder = [...indexSrc.slice(indexSrc.indexOf("export async function run(")).matchAll(/await (\w+)\.check\(/g)].map((m) => m[1]);
   assert(JSON.stringify(runOrder) === JSON.stringify(AREAS), `run() calls every area once, in AREAS' order (${runOrder.join(", ")})`);
-  // Every add() call in a source, as the block's add (not a method, `seen.add(x)`, nor `add()`, a comment's
-  // spelling), with its first argument's name when that argument is one string literal and nothing more.
-  const addCalls = (src: string) => [...src.matchAll(/(?<![\w.$])add\((?!\))(?:\s*"([^"\\\n]*)"(?=\s*[,)]))?/g)]
-    .map((m) => ({ at: m.index ?? 0, name: m[1] as string | undefined }));
+  // Every add() call in a source that can add a row, between `from` and `to` (SMD-5610): a bare add(, or a method's,
+  // `ctx.add(…)` included, on anything but a Set the source makes or types as one (`seen.add(x)`); not `add()`, a
+  // comment's spelling. `at` is where its add( stands, and `name` its first argument when that is one string literal
+  // and nothing more.
+  const addCalls = (src: string, from = 0, to = src.length) => {
+    const sets = new Set([...src.matchAll(/\b([\w$]+)\s*(?::\s*(?:Weak)?Set<[^=]*)?=\s*new\s+(?:Weak)?Set\b|\b([\w$]+)\??\s*:\s*(?:Weak)?Set</g)].map((m) => m[1] ?? m[2]));
+    return [...src.matchAll(/(?<![\w$])add\((?!\))(?:\s*"([^"\\\n]*)"(?=\s*[,)]))?/g)]
+      .map((m) => ({ at: m.index ?? 0, name: m[1] as string | undefined }))
+      .filter(({ at }) => at >= from && at < to && !sets.has(/([\w$]+)\s*\??\.\s*$/.exec(src.slice(Math.max(0, at - 200), at))?.[1] ?? ""));
+  };
+  /** The line a call stands on, for a message. */
+  const lineAt = (src: string, at: number) => src.slice(src.lastIndexOf("\n", at) + 1, src.indexOf("\n", at)).trim();
   // A call whose name is computed says nothing in the source of what it adds, so each is listed here (SMD-5610):
-  // its area, the call as the source spells it, and every name it can add, which the area's CHECKS must list where
-  // the call stands. A computed call listed nowhere fails, since a throw before it would leave its row unreported.
-  // memoryRows' names are read from memoryRows itself, over sizings that reach each of its branches.
-  const memoryNames = [...new Set([0, 1, 2 ** 40].flatMap((hnswBytes) => [0, 2 ** 40].flatMap((heapBytes) => [[], ["thoughts"]].flatMap((stagedTables) =>
-    memoryRows(memorySizing({ hnswBytes, stagedBytes: stagedTables.length, stagedTables, sharedBuffersBytes: 1048576, heapBytes, blockSize: 8192, workMemBytes: 1048576 })).map((r) => r.name)))))];
+  // its area, the call as the source spells it from its add(, and every name it can add, which the area's CHECKS
+  // must list where the call stands. A computed call listed nowhere fails, since a throw before it would leave its
+  // row unreported. memoryRows' names are read from memoryRows itself, over inputs that reach each of its own
+  // branches: no index, indexes that fit shared_buffers and ones that don't; none, one or two staging indexes left
+  // out; an empty heap, one of one page, one of ten, and one past the GIN-route gate, each against a work_mem its
+  // bitmaps pass (0) and one they fit; and a ledger 039 can be applied under, and a locked one.
+  const memoryNames = [...new Set([0, 1, 2 ** 40].flatMap((hnswBytes) => [0, 8192, 81920, 2 ** 40].flatMap((heapBytes) => [[], ["thoughts"], ["thoughts", "thought_chunks"]].flatMap((stagedTables) =>
+    [0, 2 ** 50].flatMap((workMemBytes) => (["pending", "locked"] as const).flatMap((state) =>
+      memoryRows(memorySizing({ hnswBytes, stagedBytes: stagedTables.length, stagedTables, sharedBuffersBytes: 1048576, heapBytes, blockSize: 8192, workMemBytes }), { ledger: { state } }).map((r) => r.name)))))))];
   const COMPUTED: { area: string; call: string; names: string[] }[] = [
     { area: "plan", call: "add(row.name, row.status, row.detail, row.fix)", names: memoryNames },
   ];
@@ -564,7 +576,7 @@ if (want("4")) {
       if (name !== undefined) return [name];
       const entry = COMPUTED.find((c) => c.area === a && src.startsWith(c.call, at));
       if (entry) found.add(entry);
-      else unlisted.push(`${a}: ${src.slice(at, src.indexOf("\n", at)).trim()}`);
+      else unlisted.push(`${a}: ${lineAt(src, at)}`);
       return entry?.names ?? [];
     });
     return { a, added: [...new Set(added)], CHECKS };
@@ -590,7 +602,7 @@ if (want("4")) {
   const tryFrom = pfSrc.indexOf("try {", pfSrc.lastIndexOf("if (conn) {", runAt)), tryTo = pfSrc.indexOf("} catch", runAt);
   assert(runAt > 0 && tryFrom > 0 && tryFrom < runAt && tryTo > runAt, "…the try around run() is found in preflight.ts");
   const elsewhere = [
-    ...((src) => addCalls(src).map(({ at, name }) => `preflight.ts's ${name ?? src.slice(at, src.indexOf("\n", at)).trim()}`))(pfSrc.slice(tryFrom, tryTo)),
+    ...addCalls(pfSrc, tryFrom, tryTo).map(({ at, name }) => `preflight.ts's ${name ?? lineAt(pfSrc, at)}`),
     ...readdirSync(SCHEMA_DIR, { recursive: true }).map(String).filter((f) => f.endsWith(".ts") && !AREAS.includes(f.slice(0, -3)) && addCalls(readFileSync(join(SCHEMA_DIR, f), "utf8")).length > 0),
   ];
   assert(elsewhere.length === 0, `…and no add() sits elsewhere in the block's try: not in preflight.ts around run(), nor in a file under preflight/schema/ AREAS does not name (${elsewhere.join(", ") || "none"})`);

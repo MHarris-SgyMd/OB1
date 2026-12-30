@@ -11,7 +11,8 @@
  * AREAS, called in run() in that order and spread into DIRECT_CHECKS. test-preflight [4] fails until AREAS, run(),
  * each CHECKS and the add() calls agree.
  *
- * [4] reads a check's name from its add() call, so it names it as one string literal. A name computed from data (an
+ * [4] reads a check's name from its add() call, bare or a method's such as ctx's (but not one on a Set the file makes
+ * or types as one), so the call names it as one string literal. A name computed from data (an
  * add() whose first argument is anything else, as plan.ts's loop over db/plan-config.mjs's memoryRows) is listed in
  * [4]'s COMPUTED instead: the area, the call as the area spells it, and every name it can add, each in that area's
  * CHECKS where the call stands. [4] fails a computed call COMPUTED does not list, and an entry whose call has gone
