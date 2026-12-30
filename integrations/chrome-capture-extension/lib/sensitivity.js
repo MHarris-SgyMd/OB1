@@ -19,6 +19,15 @@
 
   let compiledPatternsPromise = null;
 
+  // The extension's one logger (OBConfig, lib/config.js), which the service
+  // worker loads before this file. Check 58 runs this file alone, with a
+  // silent console and no OBConfig, so the bare console stands in there.
+  function log() {
+    return global.OBConfig
+      ? global.OBConfig.logger()
+      : { WARN: (...args) => console.warn(...args), ERR: (...args) => console.error(...args) };
+  }
+
   function getPatternsUrl() {
     if (global.chrome && global.chrome.runtime && typeof global.chrome.runtime.getURL === 'function') {
       return global.chrome.runtime.getURL('data/sensitivity-patterns.json');
@@ -33,7 +42,7 @@
     try {
       return new RegExp(entry.pattern, entry.flags || '');
     } catch (error) {
-      console.warn('[Daemonic Brain Capture] Invalid sensitivity pattern skipped', entry, error);
+      log().WARN('Invalid sensitivity pattern skipped', entry, error);
       return null;
     }
   }
@@ -81,7 +90,7 @@
           // otherwise disable the sensitivity gate (fail-open) for the whole
           // service-worker lifetime. Returning EMPTY_PATTERNS covers only
           // this call; the next call retries the load.
-          console.error('[Daemonic Brain Capture] Sensitivity patterns failed to load — gate degraded for this call only, will retry', error);
+          log().ERR('Sensitivity patterns failed to load — gate degraded for this call only, will retry', error);
           compiledPatternsPromise = null;
           return EMPTY_PATTERNS;
         });

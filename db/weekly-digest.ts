@@ -73,7 +73,7 @@
 
 import { commandLine } from "./cli.ts";
 import { heldByPatterns, heldTiers, sensitivityColumn, tierExcluded } from "./sensitivity.ts";
-import { databaseUrl, openSql, closeThenExit } from "./connect.ts";
+import { databaseUrl, openSql, closeThenExit, reachedDatabaseRefusal } from "./connect.ts";
 import { providerCall, providerEndpoint, refuseRedirect, resolveEmbedConfig, baseUrlOr, type EmbedConfig, type EmbedEnv, type ProviderEndpoint } from "../server-portable/embed.ts";
 import { installBackgroundSlots } from "../server-portable/slots.ts";
 import { mayLeaveBox, flagOn, type EgressSubject, type EgressUnit } from "../server-portable/egress.ts";
@@ -535,7 +535,7 @@ function deliverFile(text: string, startDate: Date, endDate: Date, model: string
 
 // ── Run ─────────────────────────────────────────────────────────────────────
 
-type RunArgs = {
+export type RunArgs = {
   windowDays: number;
   model: string | undefined;
   output: "telegram" | "stdout" | "file";
@@ -544,11 +544,29 @@ type RunArgs = {
   dryRun: boolean;
 };
 
-async function run(sql: SQL, url: string, args: RunArgs): Promise<number> {
+/** What run() calls that a suite stands in for: the worker key's lookup (worker-bootstrap.ts's workerIdentity). */
+export type RunDeps = { identity?: typeof workerIdentity };
+
+/**
+ * The digest, on `sql` opened on `url`. Exit code: 0 done (or nothing in the window); 1 the synthesis or the Telegram
+ * send failed; 2 the connection reached another database than `url` names (PGDATABASE), the worker key refused, or
+ * Telegram's credentials missing.
+ */
+export async function run(sql: SQL, url: string, args: RunArgs, deps: RunDeps = {}): Promise<number> {
+  // The database reached, first: Bun lets an exported PGDATABASE beat the URL's database, and the key's lookup below
+  // writes the agent's registry row (resolve_agent) on a connection of its own, through the same client. So nothing is
+  // resolved and nothing read until the connection is the URL's (SMD-4505, as lint-sweep.ts does). The refusal names the
+  // two databases and nothing else of the URL.
+  const reached = await reachedDatabaseRefusal(sql, url);
+  if (reached !== null) {
+    console.error(`weekly-digest refused — ${reached}.`);
+    return 2;
+  }
+
   const cfg = resolveEmbedConfig(process.env as unknown as EmbedEnv);
   const model = (args.model ?? process.env.OB1_DIGEST_MODEL ?? "").trim() || cfg.metadataModel;
 
-  const id = await workerIdentity(url, process.env, {
+  const id = await (deps.identity ?? workerIdentity)(url, process.env, {
     noKeyWarning: "  note: OB1_WORKER_KEY is not set — the digest runs without an actor; grant it by type:digest or source:weekly-digest, not actor:<key>.",
   });
   if (!id.ok) {

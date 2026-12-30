@@ -32,9 +32,9 @@
  *   OB1_ALLOW_REMOTE_DB=1 DATABASE_URL=... bun test-live.ts   # anything else
  *
  * OB1_LIVE_SHARD=<shard> runs one shard of the sections: one SHARDS lists
- * below, or rest. Brain Checks runs the twelve in six matrix cells, two a cell
- * side by side, <cell> and <cell>b, every one on a Postgres of its own
- * (SMD-3048, SMD-3169, SMD-5762), and db/ci-parity.sh runs them all side by
+ * below, or rest. Brain Checks runs the twelve in three matrix cells, four a
+ * cell side by side, every one on a Postgres of its own (SMD-3048, SMD-3169,
+ * SMD-5762, SMD-5765), and db/ci-parity.sh runs them all side by
  * side, from one checkout, each under a with-postgres.sh (SMD-3688): [2] edits a copy of the migrations,
  * not the tracked tree (SMD-3639). Never two in one Postgres: each drops the
  * schema, and roles and backends are the cluster's.
@@ -210,6 +210,10 @@ if (!URL_) {
  * SMD-5764: [38p] and [10h], the floor, were each cut near the middle, the
  * later cases [38q] and [10i] on their pair's other shard: by that run's times
  * sweep ~168 s and sweepb ~224, extract ~175 and extractb ~224.
+ * SMD-5765: the cells are three, of four shards each (rest and long, sleep and
+ * extract, claims and sweep, each with its b). A cell ends with its longest
+ * shard, whatever the other three take, so a new section goes to a shard with
+ * room under the longest, not to the cell with the most.
  * A new section is listed here under the shard with the most room by main's
  * CI section times (each header's timestamp in a cell's log to the next
  * one's), the rest keeping more room than the others since it grows most
@@ -24447,8 +24451,26 @@ if (want("19")) {
   assert(linkRow?.payload?.relation === "references" && linkRow.payload.target === "SMD-90002" && linkRow.payload.origin === "structured", `the link names its target by identity, origin structured (${JSON.stringify(linkRow?.payload)})`);
   const [mentionRow] = await sql`SELECT m.extraction_key AS k, en.name FROM thought_entities m JOIN ob1_entities en ON en.id = m.entity_id WHERE m.thought_id = ${structured.id}::uuid`;
   assert(mentionRow?.k === "source:linear" && mentionRow.name === "zqlabel", "the label is a mention under source:linear");
+  // The thought's own import as a verified upstream entry (SMD-3895 PR 2, migration 190), the importer's.
+  const [upRow] = await sql`SELECT kind, ref, version, status, writer_name FROM thought_upstreams WHERE thought_id = ${structured.id}::uuid AND closed_at IS NULL`;
+  const [srcHash] = await sql`SELECT canonical_hash AS h FROM thought_sources WHERE thought_id = ${structured.id}::uuid`;
+  assert(s1.structure?.upstream === "written" && upRow?.kind === "import" && upRow.ref === "linear:SMD-90001" && upRow.version === srcHash?.h && upRow.status === "verified" && upRow.writer_name === INGEST_ACTOR.name,
+    `the import is a verified upstream entry, ref <system>:<identity> at the canonical's hash, written by the importer (${JSON.stringify({ upstream: s1.structure?.upstream, upRow })})`);
+  // The import entry's write raising (a role short of the grant, say) is held to its savepoint (SMD-3895 PR 2 review
+  // pass 2): the record and its canonical land; the result says the entry was not written.
+  await sql.unsafe(`ALTER FUNCTION record_import_upstream(uuid) RENAME TO record_import_upstream_live19`);
+  await sql.unsafe(`CREATE FUNCTION record_import_upstream(p uuid) RETURNS jsonb LANGUAGE plpgsql AS $f$ BEGIN RAISE EXCEPTION 'live19: the entry write fails'; END $f$`);
+  const raising = docOf(corpusIngested(dumpOf({ ...SAMPLE_ISSUE, identifier: "SMD-90097", title: "A synthetic ticket whose entry fails", description: "Nothing linked.", project: null, labels: { nodes: [] }, createdAt: "2026-09-01T00:00:00.000Z" })));
+  ids.push(raising.id);
+  let sr: Awaited<ReturnType<typeof upsertRecord>> | null = null;
+  try { sr = await upsertRecord(sql, raising, "test-live@1"); } finally {
+    await sql.unsafe(`DROP FUNCTION record_import_upstream(uuid); ALTER FUNCTION record_import_upstream_live19(uuid) RENAME TO record_import_upstream`);
+  }
+  const [srcRaised] = await sql`SELECT count(*)::int AS n FROM thought_sources WHERE thought_id = ${raising.id}::uuid`;
+  assert(sr?.outcome === "inserted" && sr.structure?.canonical === "inserted" && sr.structure.upstream === "not written store_fault" && srcRaised.n === 1,
+    `an import entry's write that raises is held to its savepoint: the record and its canonical land, the result saying the entry was not written (${JSON.stringify(sr?.structure)})`);
   const s2 = await upsertRecord(sql, structured, "test-live@2");
-  assert(s2.outcome === "unchanged" && s2.structure?.canonical === "unchanged" && s2.structure.links.added === 0 && s2.structure.links.kept === 1 && s2.structure.links.closed === 0 && s2.structure.mentions === 0, `the same record again writes nothing at any of the four — the mention count is 0 written, not 1 re-inserted (${JSON.stringify(s2)})`);
+  assert(s2.outcome === "unchanged" && s2.structure?.canonical === "unchanged" && s2.structure.links.added === 0 && s2.structure.links.kept === 1 && s2.structure.links.closed === 0 && s2.structure.mentions === 0 && s2.structure.upstream === "unchanged", `the same record again writes nothing at any of the four — the mention count is 0 written, not 1 re-inserted (${JSON.stringify(s2)})`);
   // A shrinking array facet is a change the merge must write: containment would have called ["a"] contained in ["a","b"] and kept the stale list (first review pass).
   await sql`UPDATE thoughts SET metadata = metadata || '{"labels": ["a", "b"]}'::jsonb WHERE id = ${structured.id}::uuid`;
   const shrunk = await upsertRecord(sql, { ...structured, meta: { ...structured.meta, labels: ["a"] } }, "test-live@3");
@@ -30374,6 +30396,9 @@ if (want("36")) {
     TELEGRAM_CHAT_ID: "test-chat",
   };
   const tgArgs = ["--url", URL_!, "--output", "telegram", "--no-sensitivity-filter"];
+  // SMD-4505's worker key, a name no other section registers; its agent is removed in the finally.
+  const DIGEST_KEY = "live-4505-digest-raw";
+  const DIGEST_KEY_HASH = hashKey(DIGEST_KEY);
   try {
     tgReqs = 0; chatReqs = 0;
     const denied = await weeklyCli(tgArgs, base);
@@ -30424,8 +30449,32 @@ if (want("36")) {
     const filtered = await weeklyCli(["--url", URL_!, "--output", "telegram"], { ...base, OB1_EGRESS_ALLOW: "type:digest" });
     assert(filtered.code === 0 && tgReqs >= 1 && !/sensitivity_tier column/.test(filtered.err),
       `the default filtered run proceeds and posts, ${has ? "with" : "without"} a sensitivity_tier column (exit ${filtered.code}; ${tgReqs} send(s))`);
+
+    // SMD-4505: PGDATABASE naming another database (Bun lets it beat the URL's) is refused, exit 2, before the worker
+    // key is resolved, so its registry row is written in neither database: no lookup is tried (no agent line, no
+    // failed lookup's warning, which a lookup in template1, holding no registry, would print), and none lands in the
+    // URL's. Nor is anything read or synthesized; the refusal names the two databases and nothing else of the URL.
+    const digestKeyed = { OB1_WORKER_KEY: DIGEST_KEY, MCP_ACCESS_KEYS: `live-4505-digest:write:${DIGEST_KEY_HASH}` };
+    const registered = async () => Number(((await wsql`SELECT (SELECT count(*) FROM ob1_agents WHERE label = 'live-4505-digest') + (SELECT count(*) FROM ob1_agent_keys WHERE key_hash = ${DIGEST_KEY_HASH}) AS n`)[0] as { n: number | string }).n);
+    const before = await registered();
+    tgReqs = 0; chatReqs = 0;
+    const elsewhere = await weeklyCli(["--url", URL_!, "--output", "stdout"], { ...base, ...digestKeyed, PGDATABASE: "template1" });
+    const after = await registered();
+    const urlDb = decodeURIComponent(new URL(URL_!).pathname.slice(1));
+    assert(elsewhere.code === 2 && before === 0 && after === 0 && chatReqs === 0
+      && elsewhere.err.includes(`weekly-digest refused — the connection reached database "template1", not ${JSON.stringify(urlDb)}, the one the URL names — PGDATABASE is exported`)
+      && !/agent:|could not resolve the worker/.test(elsewhere.out + elsewhere.err) && !/read \d+ thought/.test(elsewhere.out)
+      && !(elsewhere.out + elsewhere.err).includes(new URL(URL_!).host),
+      `with PGDATABASE naming another database the digest is refused, exit 2, before the worker key is resolved: no ob1_agents row written in either database, nothing read or synthesized (exit ${elsewhere.code}; registry rows ${before} then ${after}; ${chatReqs} synthesis; ${elsewhere.err.trim().split("\n")[0]})`);
+    // The control: the same key, PGDATABASE as the section's other runs have it, resolves and registers the agent in the
+    // URL's database.
+    const control = await weeklyCli(["--url", URL_!, "--output", "stdout", "--dry-run"], { ...base, ...digestKeyed });
+    assert(control.code === 0 && /agent: {2}live-4505-digest \(write, /.test(control.out) && (await registered()) >= 1,
+      `the control: without PGDATABASE=template1 the same key resolves and its agent is registered in the URL's database, so the refusal's zero is the check holding (exit ${control.code}; ${control.err.trim().split("\n")[0] ?? ""})`);
   } finally {
     stub.stop(true);
+    await wsql`DELETE FROM ob1_agent_keys WHERE key_hash = ${DIGEST_KEY_HASH}`.catch(() => {});
+    await wsql`DELETE FROM ob1_agents WHERE label = 'live-4505-digest'`.catch(() => {});
     // The statements cleared before their thoughts go, so no later section reads them open (review pass 1).
     await wsql`SELECT clear_priority('ticket', 'SMD-90361', ${op}::jsonb)`;
     for (const id of [prio.overdue.id, prio.low1.id, prio.low2.id, ...burstIds]) await wsql`SELECT clear_priority('thought', ${id}, ${op}::jsonb)`;

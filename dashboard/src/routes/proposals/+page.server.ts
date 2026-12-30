@@ -6,7 +6,7 @@ import { addressOf, wholeIn, wordIn, wordOf } from '$lib/params';
 import { decidedBy, verdictSaid } from '$lib/parts';
 import { codeOf, may, read, write } from '$lib/server/rest';
 import { cookieOptions } from '$lib/server/session';
-import { FLASH_MAX_AGE, notAnswered, notYours, proposalsCookie, THOUGHT_ID } from '$lib/server/writes';
+import { FLASH_MAX_AGE, flashAs, flashOf, notAnswered, notYours, proposalsCookie, THOUGHT_ID } from '$lib/server/writes';
 import type { ProposalsResult } from '$lib/types';
 import { SAID_BY, TRUST } from '../../../../server-portable/core/filter.ts';
 
@@ -72,6 +72,8 @@ export const load: PageServerLoad = async (event) => {
 	const flash = proposalsCookie(event.locals.sessionCookie);
 	const said = event.cookies.get(flash);
 	if (said !== undefined) event.cookies.delete(flash, cookieOptions(event.url, event.locals.breakglass));
+	// Said only to the session that decided (SMD-5420): one another session set, or one with no tag, is cleared and not said.
+	const mine = said ? flashOf(session.id, said) : null;
 	const q = filtersOf(event.url.searchParams);
 	const v = (await read(event, session, 'list_supersession_proposals', {
 		status: q.status,
@@ -92,7 +94,7 @@ export const load: PageServerLoad = async (event) => {
 		// The filters as the address carries them, defaults left out: a decision's action takes them after `?/<action>`.
 		filters: addressOf('', q, DEFAULTS).slice(1),
 		canReview: may(session, 'review_supersession_proposal'),
-		done: said ? doneFrom(said) : null,
+		done: mine ? doneFrom(mine) : null,
 		// SMD-3338: false when a decided row was listed on a brain short of 114, which records no reviewer; absent from a core before it.
 		reviewersRead: v.reviewersRead !== false,
 		proposals: v.proposals.map((p) => ({
@@ -191,7 +193,7 @@ async function decide(event: RequestEvent, decision: 'accept' | 'reject') {
 		const facts = decision === 'accept'
 			? `${v.written === false ? 0 : 1}.${Array.isArray(v.lapsed) ? v.lapsed.length : 0}`
 			: v.previousStatus === 'accepted' ? (v.cleared ? 'cleared' : v.previousPointerWritten === false ? 'held' : 'moved') : v.previousStatus === 'rejected' ? 'again' : 'plain';
-		event.cookies.set(proposalsCookie(event.locals.sessionCookie), `${decision}.${id}.${facts}`, { ...cookieOptions(event.url, event.locals.breakglass), maxAge: FLASH_MAX_AGE });
+		event.cookies.set(proposalsCookie(event.locals.sessionCookie), flashAs(session.id, `${decision}.${id}.${facts}`), { ...cookieOptions(event.url, event.locals.breakglass), maxAge: FLASH_MAX_AGE });
 		redirect(303, addressOf(`${base}/proposals`, back, DEFAULTS));
 	}
 	const code = codeOf(answer.body);

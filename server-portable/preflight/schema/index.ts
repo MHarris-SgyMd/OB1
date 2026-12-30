@@ -44,15 +44,16 @@ import * as embedding from "./embedding.ts";
 import * as passes from "./passes.ts";
 import * as ledger from "./ledger.ts";
 import * as workers from "./workers.ts";
+import * as runs from "./runs.ts";
 
 /** The areas by their files' names, in the order run() runs them. */
-export const AREAS = ["capture", "audit", "search", "claims", "forget", "plan", "embedding", "passes", "ledger", "workers"];
+export const AREAS = ["capture", "audit", "search", "claims", "forget", "plan", "embedding", "passes", "ledger", "workers", "runs"];
 
 // Every check the direct-connection block owns, in the order they report.
 // A throw anywhere in that block lands in one catch, and a check that prints
 // nothing looks like one that passed — so the catch reports each of these
 // that has not reported yet, rather than one name for whatever went wrong.
-export const DIRECT_CHECKS = [...capture.CHECKS, ...audit.CHECKS, ...search.CHECKS, ...claims.CHECKS, ...forget.CHECKS, ...plan.CHECKS, ...embedding.CHECKS, ...passes.CHECKS, ...ledger.CHECKS, ...workers.CHECKS];
+export const DIRECT_CHECKS = [...capture.CHECKS, ...audit.CHECKS, ...search.CHECKS, ...claims.CHECKS, ...forget.CHECKS, ...plan.CHECKS, ...embedding.CHECKS, ...passes.CHECKS, ...ledger.CHECKS, ...workers.CHECKS, ...runs.CHECKS];
 
 /**
  * The areas over one connection, in AREAS' order, each handed what the ones before it found. An area's return is
@@ -69,4 +70,5 @@ export async function run(ctx: Context, s0: Base): Promise<void> {
   await passes.check(ctx, afterEmbedding);
   await ledger.check(ctx, afterEmbedding);
   await workers.check(ctx, afterEmbedding);
+  await runs.check(ctx, afterEmbedding);
 }

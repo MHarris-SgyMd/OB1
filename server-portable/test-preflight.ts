@@ -241,6 +241,15 @@ if (want("1k")) {
   const embLocal = knobs({ ...hosted, OB1_LLM_LOCAL: "1", OB1_CHAT_BASE_URL: "https://chat.example.invalid/v1", OB1_CHAT_API_KEY: "c" });
   assert(chatLocal[0]?.status === "warn" && /chat takes every one/.test(chatLocal[0].detail) && embLocal[0]?.status === "ok" && !/takes every one/.test(embLocal[0].detail),
          `…only where the chat endpoint is the local one: declared local alone it warns, beside a local embeddings endpoint it does not (${chatLocal[0]?.status}, ${embLocal[0]?.status})`);
+  // The runs' retention (SMD-5501 PR 2): a row only when set; a value the REST core cannot read warns that no closed run's row is deleted until it reads.
+  const kept = knobs({ OB1_RUN_RETENTION_DAYS: "30" });
+  const keptOne = knobs({ OB1_RUN_RETENTION_DAYS: " 1 " });
+  const unread = knobs({ OB1_RUN_RETENTION_DAYS: "a week" });
+  assert(kept.map((r) => `${r.name}: ${r.status}`).join(", ") === "run retention: ok, background slots: ok" && /^30 days \(OB1_RUN_RETENTION_DAYS\) — the REST core's run sweep deletes a run's row that long after the run closed/.test(kept[0].detail)
+         && /^1 day \(OB1_RUN_RETENTION_DAYS\)/.test(keptOne[0].detail)
+         && unread[0].name === "run retention" && unread[0].status === "warn" && /^OB1_RUN_RETENTION_DAYS="a week" is not a whole number of days from 1 to 3650; no closed run's row is deleted until it is \(unset, they are kept 7 days\)$/.test(unread[0].detail) && /whole days from 1 to 3650, or unset it for 7\. Until then the REST core closes runs as before and deletes no closed run's row\.$/.test(unread[0].fix ?? "")
+         && knobs({ OB1_RUN_RETENTION_DAYS: "5000" })[0]?.status === "warn",
+         `the runs' retention: its row only when set, the days it reads, and a warning for a value it cannot read or past its range, under which nothing is deleted (${JSON.stringify([kept[0]?.detail.slice(0, 40), keptOne[0]?.detail.slice(0, 30), unread[0]?.detail])})`);
   // The context trims the environment as the server does, and a shared endpoint is one object in it, which rows
   // compare by identity (review pass 2). The mender's row echoes the value it cannot read, so it shows the trim; the
   // grace's and the slots' parsers trim on their own, so they would not (review pass 3).
@@ -4733,6 +4742,11 @@ else {
       assert(/!  support\s+the server's role holds no thought_facets INSERT, thought_facets UPDATE: update_thought with support alone fails naming the table, and a capture's or an edit's support record is not written \(its reply says UNAVAILABLE, the thought standing\); every delete of a thought fails, as 042's citation guard and 084's close of relations read and write thought_facets as the caller \(the capture group's grants too: the write privileges row\)$/m.test(missingBoth.out)
              && /Grant the support group \(SMD-3896\): cd db && bun migrate\.ts --url <the owner's connection string> --grant <role> --groups support/.test(fix(missingBoth.out, "support")),
              `…and the support group it lacks is a warning naming each write, the support write alone failing for it, a capture's or an edit's record not written and every delete failing (${missingBoth.out.split("\n").find((l) => /!  support\s/.test(l))?.trim().slice(0, 260)})`);
+      // 190's upstream entries (SMD-3895 PR 2): the support group's writes on thought_upstreams, each named, the entries
+      // not written and the two tools failing, the support group the fix.
+      assert(/!  upstreams\s+the server's role holds no thought_upstreams INSERT, thought_upstreams UPDATE: thought_upstreams and withdraw_upstream fail naming the table, and a capture's or an edit's upstream entries are not written \(its reply says UNAVAILABLE, no_upstreams_grant, the thought standing\); nothing else fails$/m.test(missingBoth.out)
+             && /Grant the support group \(SMD-3895\): cd db && bun migrate\.ts --url <the owner's connection string> --grant <role> --groups support/.test(fix(missingBoth.out, "upstreams")),
+             `…and the upstream writes it lacks are a warning naming each, with the support group the fix (${missingBoth.out.split("\n").find((l) => /!  upstreams\s/.test(l))?.trim().slice(0, 200)})`);
       // …and one short of a table the reads need too (review pass 1): thought_forgotten's SELECT taken away, the
       // warning names thought_support failing as well, then the grant is put back.
       const runWithout = async (table: string) => {
@@ -5276,6 +5290,73 @@ else {
                `…review_list gone while the ledger records its migration is a failure whose remedy is the re-run, and to a role that cannot read the ledger a warning that names the one file (${reviewLine(gone.out).slice(0, 130)} | ${reviewLine(goneUnread.out).slice(0, 110)})`);
         assert(reviewLine(goneBefore.out) === "(no review list row)", `…and on a brain before the file, its ledger not recording it, preflight says nothing of the review list (${reviewLine(goneBefore.out)})`);
 
+        // 180's runs (SMD-5501 PR 2): the tables, the retention function and the role's grant, which is given by name
+        // alone. Ok for the owner; for a role without the grant, ok where no run or coordinate key is listed and a
+        // warning naming the keys and the grant where one is; a table or the function gone, as the review list's function above.
+        const runsLine = (out: string) => out.split("\n").find((l) => /^\s*\S+\s+runs\s/.test(l))?.trim() ?? "(no runs row)";
+        const RUNS_FILE = readdirSync(join(HERE, "..", "db", "migrations")).find((n) => n.endsWith("_coordinator_runs.sql")) ?? "no _coordinator_runs.sql";
+        const RUNS_NUM = RUNS_FILE.slice(0, 3);
+        const SERVICE_KEYS = { MCP_ACCESS_KEYS: `n8n-example:run:${"a".repeat(64)},coordinator:coordinate:${"b".repeat(64)},reader:read:${"c".repeat(64)}` };
+        const runsOwner = await run({ ...SQL_ENV, DATABASE_URL: LIVE, OB1_RUN_RETENTION_DAYS: "30" });
+        const runsOwnerUnread = await run({ ...SQL_ENV, DATABASE_URL: LIVE, OB1_RUN_RETENTION_DAYS: "5000" });
+        // The suite's role reads every table (its setup's grant), so it lacks the three writes on each here.
+        const runsReadOnly = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL });
+        let runsUngrantedKeyed: { out: string }, runsPartKeyed: { out: string }, runsGrantedKeyed: { out: string };
+        await claims.unsafe("REVOKE SELECT ON coordinator_runs, coordinator_run_inputs FROM ob1_pf_capture");
+        try {
+          runsUngrantedKeyed = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL, ...SERVICE_KEYS });
+          await claims.unsafe("GRANT SELECT, INSERT, UPDATE ON coordinator_runs TO ob1_pf_capture");
+          runsPartKeyed = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL, ...SERVICE_KEYS });
+          await claims.unsafe("GRANT DELETE ON coordinator_runs TO ob1_pf_capture; GRANT SELECT, INSERT, UPDATE, DELETE ON coordinator_run_inputs TO ob1_pf_capture");
+          runsGrantedKeyed = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL, ...SERVICE_KEYS });
+        } finally {
+          // As the setup left it: the read alone.
+          await claims.unsafe("REVOKE ALL ON coordinator_runs, coordinator_run_inputs FROM ob1_pf_capture; GRANT SELECT ON coordinator_runs, coordinator_run_inputs TO ob1_pf_capture");
+        }
+        assert(/^✓  runs\s+coordinator_runs and its inputs present; the server's role opens, closes and sweeps runs, each closed at its deadline if nothing else closed it, and a closed run's row kept 30 days$/.test(runsLine(runsOwner.out))
+               && /^✓  runs\s+the server's role lacks coordinator_runs \(INSERT\), coordinator_runs \(UPDATE\), coordinator_runs \(DELETE\), coordinator_run_inputs \(INSERT\), coordinator_run_inputs \(UPDATE\), coordinator_run_inputs \(DELETE\), and the key list holds no run or coordinate key: no run is served here \(the runs group is granted by name alone/.test(runsLine(runsReadOnly.out))
+               && /^✓  runs\s+coordinator_runs and its inputs present; .* kept 7 days$/.test(runsLine(runsGrantedKeyed.out))
+               && /^✓  runs\s+coordinator_runs and its inputs present; .* and a closed run's row kept until OB1_RUN_RETENTION_DAYS reads \(the run retention row\)$/.test(runsLine(runsOwnerUnread.out)) && /^\s*!\s+run retention\s+OB1_RUN_RETENTION_DAYS="5000" is not a whole number of days/m.test(runsOwnerUnread.out),
+               `the runs row: ok where the role holds the tables, saying the days kept, or that they are kept until the setting reads; and ok where it lacks the writes and no run or coordinate key is listed, naming each (${runsLine(runsOwner.out).slice(0, 90)} | ${runsLine(runsReadOnly.out).slice(0, 90)} | ${runsLine(runsGrantedKeyed.out).slice(0, 60)})`);
+        assert(/^!  runs\s+the server's role lacks coordinator_runs \(SELECT\), coordinator_runs \(INSERT\), coordinator_runs \(UPDATE\), coordinator_runs \(DELETE\), coordinator_run_inputs \(SELECT\), coordinator_run_inputs \(INSERT\), coordinator_run_inputs \(UPDATE\), coordinator_run_inputs \(DELETE\), and the key list holds n8n-example, coordinator: the REST core opens, serves, closes and deletes runs with all four privileges on both tables, so what needs a missing one answers STORE_UNAVAILABLE; the run sweep is idle without what a close needs, and deletes nothing without DELETE on coordinator_runs; a run opened that cannot then be closed stays open, its input with it$/.test(runsLine(runsUngrantedKeyed.out))
+               && runsUngrantedKeyed.out.includes("--grant <role> --groups runs")
+               && /^!  runs\s+the server's role lacks coordinator_runs \(DELETE\), coordinator_run_inputs \(SELECT\), coordinator_run_inputs \(INSERT\), coordinator_run_inputs \(UPDATE\), coordinator_run_inputs \(DELETE\), and the key list holds n8n-example, coordinator:/.test(runsLine(runsPartKeyed.out)),
+               `…and a warning where a run or a coordinate key is listed and the role lacks a privilege, naming each one it lacks, the keys and the grant (${runsLine(runsUngrantedKeyed.out).slice(0, 110)} | ${runsLine(runsPartKeyed.out).slice(0, 110)})`);
+        {
+          const planted = (await claims`SELECT to_regclass('schema_migrations') IS NULL AS absent`)[0].absent as boolean;
+          if (planted) await claims.unsafe(`CREATE TABLE schema_migrations (name text PRIMARY KEY, sha256 text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())`);
+          const held = (await claims.unsafe(`SELECT 1 FROM schema_migrations WHERE name = '${RUNS_FILE}'`)).length > 0;
+          const roleReads = !planted && Boolean((await claims`SELECT has_table_privilege('ob1_pf_capture', 'schema_migrations', 'SELECT') AS r`)[0].r);
+          let gone: { out: string }, goneUnread: { out: string }, goneBefore: { out: string }, noPrune: { out: string }, noPruneUnread: { out: string };
+          await claims.unsafe("ALTER TABLE coordinator_run_inputs RENAME TO coordinator_run_inputs_away_pf");
+          try {
+            // A brain before the file: its ledger does not record it.
+            if (held) await claims.unsafe(`DELETE FROM schema_migrations WHERE name = '${RUNS_FILE}'`);
+            goneBefore = await run({ ...SQL_ENV, DATABASE_URL: LIVE, ...SERVICE_KEYS });
+            await claims.unsafe(`INSERT INTO schema_migrations (name, sha256) VALUES ('${RUNS_FILE}', 'test') ON CONFLICT DO NOTHING`);
+            gone = await run({ ...SQL_ENV, DATABASE_URL: LIVE });
+            if (roleReads) await claims.unsafe("REVOKE SELECT ON schema_migrations FROM ob1_pf_capture");
+            goneUnread = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL });
+            await claims.unsafe("ALTER TABLE coordinator_run_inputs_away_pf RENAME TO coordinator_run_inputs");
+            await claims.unsafe("ALTER FUNCTION prune_coordinator_runs(integer) RENAME TO prune_coordinator_runs_away_pf");
+            noPrune = await run({ ...SQL_ENV, DATABASE_URL: LIVE });
+            noPruneUnread = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL });
+          } finally {
+            await claims.unsafe("DO $$ BEGIN IF to_regclass('public.coordinator_run_inputs_away_pf') IS NOT NULL THEN ALTER TABLE coordinator_run_inputs_away_pf RENAME TO coordinator_run_inputs; END IF; IF to_regprocedure('public.prune_coordinator_runs_away_pf(integer)') IS NOT NULL THEN ALTER FUNCTION prune_coordinator_runs_away_pf(integer) RENAME TO prune_coordinator_runs; END IF; END $$");
+            if (roleReads) await claims.unsafe("GRANT SELECT ON schema_migrations TO ob1_pf_capture");
+            if (planted) await claims.unsafe(`DROP TABLE schema_migrations`);
+            else if (!held) await claims.unsafe(`DELETE FROM schema_migrations WHERE name = '${RUNS_FILE}' AND sha256 = 'test'`);
+          }
+          assert(new RegExp(`^✗  runs\\s+migration ${RUNS_NUM}'s coordinator_run_inputs missing though the ledger records ${RUNS_NUM}; no run can be opened, served or closed, and the REST core's run sweep idles$`).test(runsLine(gone.out))
+                 && new RegExp(`^!  runs\\s+coordinator_run_inputs missing, and .*so whether migration ${RUNS_NUM} is recorded is unknown; no run can be opened until it is there$`).test(runsLine(goneUnread.out))
+                 && goneUnread.out.includes(`Apply db/migrations/${RUNS_FILE}.`) && !gone.out.includes(`Apply db/migrations/${RUNS_FILE}.`)
+                 && new RegExp(`^✗  runs\\s+migration ${RUNS_NUM}'s prune_coordinator_runs\\(integer\\) missing though the ledger records ${RUNS_NUM}; the REST core's run sweep cannot delete closed runs past retention, though runs open and close$`).test(runsLine(noPrune.out)),
+                 `…a runs table or the retention function gone while the ledger records the migration is a failure whose remedy is the re-run, each saying what then fails, and to a role that cannot read the ledger a warning naming the one file (${runsLine(gone.out).slice(0, 110)} | ${runsLine(goneUnread.out).slice(0, 90)} | ${runsLine(noPrune.out).slice(0, 90)})`);
+          assert(new RegExp(`^!  runs\\s+prune_coordinator_runs\\(integer\\) missing, and .*so whether migration ${RUNS_NUM} is recorded is unknown; closed runs are not deleted past retention until it is there$`).test(runsLine(noPruneUnread.out)),
+                 `…and the retention function alone gone, to a role that cannot read the ledger, a warning that says what stops (${runsLine(noPruneUnread.out).slice(0, 140)})`);
+          assert(runsLine(goneBefore.out) === "(no runs row)" && !/runs\s+.*not reached/.test(goneBefore.out), `…and on a brain before the file, its ledger not recording it, preflight says nothing of runs, a listed run key notwithstanding (${runsLine(goneBefore.out)})`);
+        }
+
         // 167's claim place (SMD-5193): a row of its own (review pass 3: as a branch of the ticket claims row any warning
         // before it hid it). Ok with the fill, the columns and ob1_work_claim_json's place; the fill gone, a warning that
         // names it, saying so where the ledger records 167; 152 applied again over 167, its ob1_work_claim_json without the
@@ -5718,6 +5799,35 @@ else {
              && /The ledger records that migration but the schema installed is older/.test(fix(allAwayRecorded.out, "support"))
              && /^✓\s+support\s/.test(supportLine(supportBack.out)),
              `granted, the support row is ok; a function of 173's gone fails naming it and 173's file; all gone with no ledger is a skip; all gone where the ledger records 173 fails, the remedy the re-run; put back, ok again (${[okRun, oneAway, allAway, allAwayRecorded, supportBack].map((r) => supportLine(r.out).slice(0, 90)).join(" | ")})`);
+      // 190's upstreams row (SMD-3895 PR 2), granted: ok. Then 190's functions and table, each renamed away and put back:
+      // one gone is a failure naming it and 190's file; all gone with no ledger a skip; all gone where the ledger records
+      // 190 a failure whose remedy is the re-run.
+      const upstreamsLine = (out: string) => out.split("\n").find((l) => /^\s*\S+\s+upstreams\s{2,}\S/.test(l))?.trim() ?? "(no upstreams row)";
+      const UPSTREAMS_OBJECTS = [["FUNCTION", "record_thought_upstreams", "(uuid, jsonb)"], ["FUNCTION", "withdraw_thought_upstream", "(uuid, text, jsonb)"], ["FUNCTION", "thought_upstreams", "(uuid)"], ["FUNCTION", "record_import_upstream", "(uuid)"], ["TABLE", "thought_upstreams", ""]] as const;
+      const away190 = async (which: readonly (typeof UPSTREAMS_OBJECTS)[number][], recorded: boolean) => {
+        const s = new SQL({ url: LIVE, max: 1 });
+        for (const [kind, name, args] of which) await s.unsafe(`ALTER ${kind} ${name}${args} RENAME TO ${name}_away190`);
+        if (recorded) await s.unsafe(`CREATE TABLE schema_migrations (name text PRIMARY KEY, sha256 text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now()); INSERT INTO schema_migrations (name, sha256) VALUES ('190_thought_upstreams.sql', 'test')`);
+        try { return await run(SQL_ENV); } finally {
+          if (recorded) await s.unsafe("DROP TABLE schema_migrations");
+          for (const [kind, name, args] of which) await s.unsafe(`ALTER ${kind} ${name}_away190${args} RENAME TO ${name}`);
+          await s.close();
+        }
+      };
+      const upOneAway = await away190([UPSTREAMS_OBJECTS[1]], false);
+      const upAllAway = await away190(UPSTREAMS_OBJECTS, false);
+      const upAllAwayRecorded = await away190(UPSTREAMS_OBJECTS, true);
+      const upBack = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL });
+      assert(/^✓\s+upstreams\s+record_thought_upstreams, record_import_upstream, withdraw_thought_upstream, thought_upstreams and their table present; the server's role holds the grants on them$/.test(upstreamsLine(okRun.out))
+             && /^✗\s+upstreams\s+migration 190's withdraw_thought_upstream\(uuid,text,jsonb\) missing under 190's signature/.test(upstreamsLine(upOneAway.out))
+             && /Apply db\/migrations\/190_thought_upstreams\.sql\./.test(fix(upOneAway.out, "upstreams"))
+             && /^·\s+upstreams\s+not checked — thought_upstreams does not exist \(migration 190 not applied\)/.test(upstreamsLine(upAllAway.out))
+             && /^✗\s+upstreams\s+migration 190's record_thought_upstreams\(uuid,jsonb\), record_import_upstream\(uuid\), withdraw_thought_upstream\(uuid,text,jsonb\), thought_upstreams\(uuid\), the table thought_upstreams missing/.test(upstreamsLine(upAllAwayRecorded.out))
+             && /The ledger records that migration but the schema installed is older/.test(fix(upAllAwayRecorded.out, "upstreams"))
+             && /^✓\s+upstreams\s/.test(upstreamsLine(upBack.out))
+             // Before 190 the support row reads as it did: 190's objects are the upstreams row's alone.
+             && /^✓\s+support\s/.test(supportLine(upAllAway.out)),
+             `granted, the upstreams row is ok; a function of 190's gone fails naming it and 190's file; all gone with no ledger is a skip, the support row still ok; all gone where the ledger records 190 fails, the remedy the re-run; put back, ok again (${[okRun, upOneAway, upAllAway, upAllAwayRecorded, upBack].map((r) => upstreamsLine(r.out).slice(0, 90)).join(" | ")})`);
       // 181 (SMD-5472) last defines support_of, support_dependents and the view: 173's remedy names 181 after it, and
       // 173 applied by hand where 181 stands is a warning naming 181, gone once 181 and then 182 are applied again.
       await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => /^173_/.test(f) });

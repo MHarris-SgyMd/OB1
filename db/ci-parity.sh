@@ -690,8 +690,8 @@ ran_row() {
 }
 
 # The live lanes (SMD-3688): test-live.ts's twelve shards side by side, each on
-# a Postgres of its own, as CI's db-live matrix runs them, two a cell (SMD-3048,
-# SMD-3169, SMD-5762).
+# a Postgres of its own, as CI's db-live matrix runs them, four a cell (SMD-3048,
+# SMD-3169, SMD-5762, SMD-5765).
 # The script runs itself again under a with-postgres.sh per shard with --live,
 # and that run does only its shard's row. One Postgres per shard, not one with
 # twelve databases: roles and backends are the cluster's, and the suite makes
