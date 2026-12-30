@@ -517,6 +517,7 @@ free_rows() {
   nodb .                 scripts/agent-runner/round-check.ts --self-check
   nodb .                 scripts/agent-runner/feedback-html-check.ts --self-check
   nodb .                 scripts/agent-runner/round-run-check.ts --self-check
+  nodb .                 scripts/agent-runner/round-push-check.ts --self-check
   nodb .                 scripts/agent-runner/approve.ts --self-check
   nodb .                 .github/ci/test-counts-page.ts --self-check
   nodb .                 deploy/test-forwarding-sh.ts

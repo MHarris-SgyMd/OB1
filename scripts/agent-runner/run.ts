@@ -419,20 +419,21 @@ export type RunResult = {
  * (`pushable`, else null, the round having ended with its outcome); and the worker's report once its worker session
  * finished, for the round's comment (SMD-5328), else null: the resumed worker's where its resume was taken, as the gated
  * work's (`RoundPushable.workerReport`; SMD-5327 PR 2c-1 review pass 3). A worker that changed nothing (`no-op`) keeps
- * its report so. A `pushable` round must be pushed (2c-3's function) before the runner's lock is released: step 0 of
- * the next tick settles a round left at its gate with no outcome as one that died there, counted, its work lost.
+ * its report so. A `pushable` round must be pushed (round-push.ts `roundPush`, SMD-5327 PR 2c-3a) before the runner's
+ * lock is released: step 0 of the next tick settles a round left at its gate with no outcome as one that died there,
+ * counted, its work lost.
  */
 export type RoundResult = { n: number; pushable: RoundPushable | null; workerReport: string | null };
 
 /**
- * What a round that passed its gate hands to the push (SMD-5327 PR 2c-3's function): as a first run's publish takes,
- * `base` being the round's base the gate read the worker's commits over, and `head` a fast-forward of `startHead`, the
- * head the round started from, which the push's lease names; `head` is the gated head, or step 7's merge of a newer
- * `main` into it, whose own parents are the gated head and that `main` (`step7Merge`, its commit and that `main`, null
- * when the head pushed holds none, as where step 7 made none or started again from the gated head; SMD-5327 PR 2c-2);
- * `ciBase`, the `main` the head holds last (the round's, or step 7's), which the gate read the change record and the
- * CI-check set against and the suites installed at; `diffStat`, the worker's change over the base alone, never what
- * step 7's merge brings in, which is `main`'s; each feedback item as the review answered
+ * What a round that passed its gate hands to the push (round-push.ts `roundPush`, SMD-5327 PR 2c-3a): as a first run's
+ * publish takes, `base` being the round's base the gate read the worker's commits over, and `head` a fast-forward of
+ * `startHead`, the head the round started from, which the push's lease names; `head` is the gated head, or step 7's
+ * merge of a newer `main` into it, whose own parents are the gated head and that `main` (`step7Merge`, its commit and
+ * that `main`, null when the head pushed holds none, as where step 7 made none or started again from the gated head;
+ * SMD-5327 PR 2c-2); `ciBase`, the `main` the head holds last (the round's, or step 7's), which the gate read the
+ * change record and the CI-check set against and the suites installed at; `diffStat`, the worker's change over the base
+ * alone, never what step 7's merge brings in, which is `main`'s; each feedback item as the review answered
  * it (`items`, R1 first), its answers past the last item apart (`stray`, never a finding that resumed the worker,
  * kept too from a report read as unparsed). The review's new problems are among `openFindings`, and so are either
  * read's coded lines in neither form and a report read as unparsed. Model text all of it but the ids and `diffStat`,
@@ -1136,10 +1137,10 @@ export function prepareReviewCheckout(git: GitRun, bareRepo: string, base: strin
  * `main` read again, at most STEP7_MERGES times; a `main` off the one step 7 merged starts step 7 again from the gated
  * head (review pass 1).
  * Every end writes the entry's end, then the record's outcome. One that passes returns `round.pushable`, its entry
- * open, for PR 2c-3's push. It writes no label, comment or stamp (SMD-5328). The caller (PR 2d) calls 2c-3's push in
- * the same tick, under the same hold of the runner's lock: a pushable round left unpushed when the lock is released
- * reads to the next tick's step 0 as a round that died at its gate, settled a work failure and counted, its work lost
- * (reconcile.ts `settleRound`; SMD-5327 PR 2c-1 review pass 3).
+ * open, for its push (round-push.ts `roundPush`). It writes no label, comment or stamp (SMD-5328). The caller (PR 2d)
+ * calls that push in the same tick, under the same hold of the runner's lock: a pushable round left unpushed when the
+ * lock is released reads to the next tick's step 0 as a round that died at its gate, settled a work failure and
+ * counted, its work lost (reconcile.ts `settleRound`; SMD-5327 PR 2c-1 review pass 3).
  */
 export async function run(input: RunInput): Promise<RunResult> {
   const { state, ticket, bareRepo, bot, sizeCapBytes, limits, deps } = input;
@@ -1666,7 +1667,7 @@ export async function run(input: RunInput): Promise<RunResult> {
     reviewUnread,
     suites,
   };
-  // A round's result is for its push (PR 2c-3), its entry left open: never a first run's publish.
+  // A round's result is for its push (round-push.ts `roundPush`), its entry left open: never a first run's publish.
   if (begun !== null && ri !== undefined && roundRead !== null) {
     // Each item the first read left open or unanswered is a finding, in item order, before the new problems
     // (`roundResumeFindings`): its finding's number is how many such items come before it. The second read's word on
