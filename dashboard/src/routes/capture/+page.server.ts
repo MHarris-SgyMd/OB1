@@ -3,7 +3,7 @@ import type { Actions, PageServerLoad } from './$types';
 import { base } from '$app/paths';
 import { codeOf, may, write } from '$lib/server/rest';
 import { cookieOptions } from '$lib/server/session';
-import { CAPTURE_SOURCE, capturedCookie, FLASH_MAX_AGE, notAnswered, notYours, postedBytes, TEXT_MAX_BYTES, THOUGHT_ID, tooLarge, typed } from '$lib/server/writes';
+import { CAPTURE_SOURCE, capturedCookie, FLASH_MAX_AGE, flashAs, notAnswered, notYours, postedBytes, TEXT_MAX_BYTES, THOUGHT_ID, tooLarge, typed } from '$lib/server/writes';
 
 // A thought captured from the GUI (SMD-3322): capture_thought under the
 // visitor's credential, naming the GUI's own source, `dashboard`, so its
@@ -40,7 +40,8 @@ export const actions: Actions = {
 		const body = answer.body as { id?: unknown; existed?: unknown; embeddingAttached?: unknown } | null;
 		if (answer.ok && typeof body?.id === 'string' && THOUGHT_ID.test(body.id)) {
 			const said = `${body.id}.${body.existed === true ? 'existed' : 'new'}${body.embeddingAttached === false ? '.novector' : ''}`;
-			event.cookies.set(capturedCookie(event.locals.sessionCookie), said, { ...cookieOptions(event.url, event.locals.breakglass), maxAge: FLASH_MAX_AGE });
+			// Bound to the thought's id, which its page alone reads, and tagged with this session (SMD-5420).
+			event.cookies.set(capturedCookie(event.locals.sessionCookie), flashAs(session.id, said), { ...cookieOptions(event.url, event.locals.breakglass), maxAge: FLASH_MAX_AGE });
 			redirect(303, `${base}/thoughts/${body.id}`);
 		}
 		const code = codeOf(answer.body);
