@@ -64,9 +64,11 @@
  *   a `run` key in two places alone (SMD-5501, rest/app.ts): beside an open
  *   run's id in `x-brain-run`, where the pair is that run's bounded caller, and
  *   at the fetch of a run's input. The plugin a `run` key serves is its agent's
- *   in the registry (`ob1_agents.metadata.plugin`). Nothing reads `coordinate`
- *   yet. The registry records each with no scope (recordedScope), as a
- *   forwarder's. SERVICE_SCOPES names the three.
+ *   in the registry (`ob1_agents.metadata.plugin`). It reads a `coordinate`
+ *   key at one route, the coordinator's report of a run's end (SMD-5501,
+ *   rest/app.ts RUN_END_PATH); opening a task's run and asking for a retry's
+ *   handle with it are SMD-5504's. The registry records each with no scope
+ *   (recordedScope), as a forwarder's. SERVICE_SCOPES names the three.
  *
  *   Named keys, revocable independently. One per client, so retiring the key you
  *   pasted into a laptop does not break the rest.
@@ -125,9 +127,10 @@ export const SCOPES: readonly Scope[] = Object.freeze(["read", "write", "capture
  */
 export const CLIENT_SCOPES: readonly ClientScope[] = Object.freeze(["read", "write", "capture"]);
 /**
- * The scopes no caller holds: `forward`, read in the REST core's forwarder
- * slot alone (SMD-2284), and `run` and `coordinate`, which nothing reads yet
- * (SMD-5499). The registry records each it is asked of with no scope (agents.ts, recordedScope).
+ * The scopes no caller holds (SMD-5499), each read by the REST core alone:
+ * `forward` in its forwarder slot (SMD-2284), `run` beside a run's id and at
+ * the fetch of a run's input, and `coordinate` at the report of a run's end
+ * (SMD-5501). The registry records each it is asked of with no scope (agents.ts, recordedScope).
  */
 export const SERVICE_SCOPES: readonly ServiceScope[] = Object.freeze(["forward", "run", "coordinate"]);
 /** True for a scope a caller may hold, false for a service's. */

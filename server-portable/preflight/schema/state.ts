@@ -9,8 +9,8 @@ import type { parseKeyRecords } from "../../auth.ts";
 import type { WorkerHeartbeat } from "../../brain-info.ts";
 import type { Check } from "../context.ts";
 
-/** Checks that ran and added no row (claims.ts sets both), so preflight.ts's catch must not call them unreached. */
-export type Quiet = { reviewList: boolean; claimPlace: boolean };
+/** Checks that ran and added no row (claims.ts sets the first two, runs.ts the third), so preflight.ts's catch must not call them unreached. */
+export type Quiet = { reviewList: boolean; claimPlace: boolean; runs: boolean };
 
 /** The base every area is handed beside the context; preflight.ts builds it where it calls run(). */
 export type Base = {
