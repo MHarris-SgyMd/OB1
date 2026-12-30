@@ -122,7 +122,7 @@ export type ThoughtHybridMatch = {
   score: number;
   /** The hybrid's fused score before any weight; equal to `score` when nothing demoted the row. */
   fused: number;
-  /** Why prefer_current weighted the row: its ticket's status_type (completed, canceled, duplicate) and/or "superseded". Empty when it did not (and always without the flag). */
+  /** Why prefer_current weighted the row: its ticket's status_type (completed, canceled, duplicate), "superseded", "expired" or "not started yet" (189), "references settled work (…)" (077). Empty when it did not (and always without the flag). */
   demoted: string[];
   /**
    * Under prefer_current only (059, SMD-2255): the window the function re-ranked
@@ -3589,8 +3589,8 @@ export interface ThoughtStore {
     filter: Record<string, unknown>;
     /**
      * search_thoughts' opt-in prefer_current (SMD-2255): call 059's
-     * search_thoughts_current, which ranks settled and superseded thoughts
-     * below current ones, instead of search_thoughts_hybrid. Off (absent or
+     * search_thoughts_current, which ranks settled and superseded thoughts,
+     * and facts that ended or haven't started yet (189), below current ones, instead of search_thoughts_hybrid. Off (absent or
      * false) is today's function, and today's order.
      */
     preferCurrent?: boolean;

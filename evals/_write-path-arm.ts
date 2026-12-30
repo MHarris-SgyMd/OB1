@@ -126,8 +126,11 @@ for (const k of ["MCP_ACCESS_KEY", "OPENROUTER_API_KEY", "SUPABASE_SERVICE_ROLE_
 
 const worker = await mcpUnderTest();
 if (!servedByMcpServer()) throw new Error("the server under test is not the MCP server (mcp-server/stack.ts)");
-const server = Bun.serve({ port: 0, fetch: worker.fetch });
-const BASE = `http://localhost:${server.port ?? 0}`;
+// On 127.0.0.1 and dialled there, as the provider above is: on macOS a bind on every address can be handed a port
+// another app holds on 127.0.0.1 alone, which then answers in its place, and `localhost` is dialled at [::1] first
+// (check 42, SMD-3405).
+const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: worker.fetch });
+const BASE = `http://127.0.0.1:${server.port ?? 0}`;
 const asOp = mcpClient(BASE, OP_RAW);
 const asBot = mcpClient(BASE, BOT_RAW);
 
