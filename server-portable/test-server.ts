@@ -76,7 +76,8 @@ let embedHold: ((input: string) => Promise<void>) | undefined;
 const provider = stubProvider({
   dim: DEFAULT_EMBEDDING_DIM,
   metadata: { topics: [], type: "idea", people: [] },
-  // A server's re-probe (SMD-2890) asks GET /models: the stub's answer, held by nothing here.
+  // A server's re-probe (SMD-2890) asks GET /models: the stub's answer, an empty list, which [13c]'s child REST core
+  // reads as its provider answering (SMD-5362).
   answer: async ({ path, body, request }) => {
     if (request.method === "GET") return undefined;
     if (embedHold && path.endsWith("/embeddings")) await embedHold(String(body.input ?? ""));
@@ -2282,6 +2283,15 @@ console.log("\n[13c] A keyed /health answers within its deadline from a database
     assert(refused.status === 200 && refused.took < HEALTH_DEADLINE_MS && typeof info.database?.error === "string" && info.ledgerStatus === null,
       `keyed GET /health, the database refusing → the record with the database's error in ${Math.round(refused.took)} ms (${info.database?.error})`);
     assert(info.version === BRAIN_VERSION && info.commit === "c0ffee1", `…carrying the server's own facts — the commit OB1_GIT_SHA names (${info.commit})`);
+    // The child's provider is this suite's stub, declared local, so its re-probe (SMD-2890) asks GET /models at start
+    // and the stub answers it: once that lands the provider reads answering by the probe, not unreachable (SMD-5362).
+    // Read until it leaves `unknown`, within the probe's own bound and some.
+    let probed = info.provider as { status?: string; by?: string } | undefined;
+    for (let i = 0; i < 50 && (probed === undefined || probed.status === "unknown"); i++) {
+      await Bun.sleep(100);
+      try { probed = JSON.parse((await keyed(refusedPort, "GET")).body).provider; } catch { probed = undefined; }
+    }
+    assert(probed?.status === "answering" && probed.by === "probe", `…and its provider reads answering by the probe, the stub having answered its re-probe's GET /models (${JSON.stringify(probed)})`);
   } finally {
     quiet.proc.kill();
     refusing.proc.kill();
