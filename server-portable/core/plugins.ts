@@ -467,9 +467,10 @@ export function hookPrincipal(plugin: string): Principal {
 
 /**
  * One delivery to an enabled webhook: the handler's answer, held to a status a
- * sender reads and a JSON object body. A handler that answers otherwise is
- * the plugin's fault, thrown. Work it defers (SMD-2767) starts once that
- * answer has been held — its body serialised, so nothing after this fails it
+ * sender reads, a JSON object body and a boolean `verified` if it says one
+ * (SMD-4083). A handler that answers otherwise is the plugin's fault, thrown.
+ * Work it defers (SMD-2767) starts once that answer has been held — its body
+ * serialised, so nothing after this fails it
  * — on the event loop's next turn, under `track` so the stop waits for it,
  * its failure handed to `deferredFault` as one bounded message. A handler
  * that throws, or answers what is refused, starts none of it, so its
@@ -531,14 +532,17 @@ export async function runHook(hook: LoadedHook, deps: { core: Core; secret: stri
     // Each read once: what is checked is what is written (review pass 3).
     const status = answer?.status;
     const body = answer?.body;
+    const verified = answer?.verified;
     if (!answer || !HOOK_STATUSES.has(status)) throw new Error(`${hook.path} answered status ${status}: a webhook answers 200, 202, 204, 400, 401, 403, 404, 409, 413, 422 or 503`);
     if (body !== undefined && !isRecord(body)) throw new Error(`${hook.path} answered a body that is not a JSON object`);
+    // Whether the handler verified its sender, apart from the status (SMD-4083): true or false, or left out for false.
+    if (verified !== undefined && typeof verified !== "boolean") throw new Error(`${hook.path} answered verified ${typeof verified}: a webhook's verified is true, false or left out`);
     // Serialised here, so a body JSON cannot write (a BigInt, a cycle) is this
     // hook's fault before its work starts, not the route's after (review pass 2).
     const text = status === 204 ? null : (body === undefined ? undefined : JSON.stringify(body)) ?? "{}";
     // The text, not the object: a toJSON that answers a string or null passes the object's check (review pass 4).
     if (text !== null && !text.startsWith("{")) throw new Error(`${hook.path} answered a body that is not a JSON object`);
-    reply = { status, body, text };
+    reply = { status, body, text, verified: verified === true };
   } catch (err) {
     outcome = "failed";
     const undo = pending.splice(0).flatMap(({ discarded }) => (discarded ? [start(discarded, "discard")] : []));
@@ -558,5 +562,5 @@ export async function runHook(hook: LoadedHook, deps: { core: Core; secret: stri
 /** How long a failed handler's 500 waits for its deferrals' discards: a claim's release is one short transaction. */
 export const DISCARD_WAIT_MS = 5_000;
 
-/** A webhook's answer as runHook held it: the status, the body, and the body as the JSON text the route writes (null for a 204). */
-export type HookReply = { status: HookAnswer["status"]; body?: Record<string, unknown>; text: string | null };
+/** A webhook's answer as runHook held it: the status, the body, the body as the JSON text the route writes (null for a 204), and whether the handler said it verified the sender (SMD-4083). */
+export type HookReply = { status: HookAnswer["status"]; body?: Record<string, unknown>; text: string | null; verified: boolean };

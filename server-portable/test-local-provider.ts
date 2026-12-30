@@ -496,6 +496,8 @@ console.log("\n[10] A long thought is extracted in windows of the metadata model
   let prose = false;
   /** Set, a window whose text it matches is answered in prose, and the others as usual (SMD-2260). */
   let proseIf: RegExp | null = null;
+  /** Set, every window is answered with empty arrays: a model that found nothing to extract (SMD-1974's blob). */
+  let answerEmpty = false;
   /** Set, every answer is held this long after the request is counted (the hard stop, SMD-1794). */
   let holdMs = 0;
   const providerD = Bun.serve({
@@ -511,6 +513,7 @@ console.log("\n[10] A long thought is extracted in windows of the metadata model
       if (holdMs) await Bun.sleep(holdMs);
       if (estimateTokens(text) > CEILING) return new Response(JSON.stringify({ error: { message: `input too long: ${estimateTokens(text)} tokens` } }), { status: 400 });
       if (prose || proseIf?.test(text)) return Response.json({ choices: [{ message: { content: "I cannot help with that." } }] });
+      if (answerEmpty) return Response.json({ choices: [{ message: { content: JSON.stringify({ entities: [], relationships: [] }) } }] });
       // The subject "Daemonic Brain" is in every window; each window also names
       // one person of its own — Anita in the first, Dev in the second, and so on.
       const person = /(Anita|Dev|Priya|Sam)/.exec(text)?.[1];
@@ -658,27 +661,40 @@ console.log("\n[10] A long thought is extracted in windows of the metadata model
   const wide = await extractEntities(enormous, cfgCap("40"), undefined, { kind: "extraction" });
   assert(reqs.length === enormousWindows && wide.coverage === undefined, `…and widened to 40 the ${enormousWindows}-window thought is extracted whole (${reqs.length} calls)`);
 
-  // A thought that is one whitespace-free blob (SMD-1974) is one window
-  // chunk.ts cannot split, however long — until SMD-2240 it went to the model
-  // whole. The text bound (the bound's windows × the window) holds it: one
-  // call, cut to the bound.
+  // A thought that is one whitespace-free blob (SMD-1974) was one window
+  // chunk.ts could not split, however long: until SMD-2240 it went to the
+  // model whole, and since then the text bound cut it to one call of the
+  // bound's text. chunk.ts cuts such a run by characters now, so the blob is
+  // windows that each fit, sent as any windowed thought is, and a model that
+  // finds nothing in it answers empty arrays: an empty extraction of the
+  // whole thought, not a malformed or a refused one.
   reqs.length = 0;
-  const blobCfg = cfgCap("1");
-  const blob = "x".repeat(4 * 600 * 5); // ~3,000 estimated tokens, one "word"
-  assert(chunkContent(blob, { maxTokens: 600, overlapTokens: 75 }).length === 1, "the blob is one window to chunk.ts — the SMD-1974 shape");
+  const blob = "x".repeat(40_000); // ~10,000 estimated tokens, one "word"
+  const blobWindows = chunkContent(blob, { maxTokens: 600, overlapTokens: 75 });
+  assert(blobWindows.length === Math.ceil(blob.length / (600 * 4)) && blobWindows.every((c) => estimateTokens(c.content) <= 600),
+         `the 40,000-character blob is ${blobWindows.length} windows to chunk.ts, each within the 600-token window — no longer one`);
   let blobEx: Awaited<ReturnType<typeof extractEntities>> | undefined;
   let blobErr = "";
-  try { blobEx = await extractEntities(blob, blobCfg, undefined, { kind: "extraction" }); } catch (e) { blobErr = (e as Error).message; }
-  assert(reqs.length === 1 && estimateTokens(reqs[0].text) <= 600 && reqs[0].text === blob.slice(0, reqs[0].text.length) && reqs[0].text.length > 2000,
-         `…is one call of at most the bound's text, its opening (${reqs[0]?.text.length} characters sent of ${blob.length}${blobErr ? `; ${blobErr.slice(0, 80)}` : ""})`);
-  assert(blobEx?.coverage?.windows === 1 && blobEx.coverage.of === 1 && blobEx.coverage.cut === true && reqs[0].part === undefined,
-         `…and its answer says it was cut (${JSON.stringify(blobEx?.coverage)})`);
-  assert(/^partial: 1 of 1 window sent, the last cut short at the text bound, 600 estimated tokens \(1 windows' worth under OB1_EXTRACT_MAX_WINDOWS \(1\)\), which runs chunk\.ts cannot split \(SMD-1974\) used up; the rest/.test(partialCaveat(blobEx!.coverage!, windowingFor(blobCfg))),
-         `…with a caveat saying the window was sent cut short at the text bound, which the run used up (${partialCaveat(blobEx!.coverage!, windowingFor(blobCfg)).slice(0, 80)})`);
-  // Review pass 2's cases. Unspaced prose chunk.ts cannot split at a
-  // sentence (CJK: 。 is no sentence end to it) sits one token a paragraph,
-  // just over the window: under twice the size it counts no more than the
-  // size, and a thought of the bound's windows so is whole.
+  answerEmpty = true;
+  try { blobEx = await extractEntities(blob, cfgD, undefined, { kind: "extraction" }); } catch (e) { blobErr = (e as Error).message; }
+  answerEmpty = false;
+  assert(reqs.length === blobWindows.length && reqs.every((r) => estimateTokens(r.text) <= 600 && r.part !== undefined),
+         `…is ${reqs.length} calls, one a window, each of at most the window's text and none refused at the stub's ${CEILING}-token ceiling${blobErr ? ` (${blobErr.slice(0, 80)})` : ""}`);
+  assert(reqs.reduce((a, r) => a + r.text.length, 0) === blob.length, "…which between them send the whole blob once: no character left out, none twice");
+  assert(blobEx !== undefined && !blobEx.malformed && blobEx.coverage === undefined && blobEx.windows === blobWindows.length && blobEx.entities.length === 0 && blobEx.relations.length === 0,
+         `…and its answer is an empty extraction of the whole thought: not malformed, no coverage, nothing extracted (${JSON.stringify(blobEx ? { malformed: blobEx.malformed, windows: blobEx.windows, coverage: blobEx.coverage, entities: blobEx.entities.length } : blobErr)})`);
+  // The text bound stays, for windows given that chunk.ts no longer makes: a
+  // window of twice the size or more counts its whole length, and one past
+  // the bound is sent cut to it, with a caveat saying so.
+  const large = boundedWindows("", [{ index: 0, content: "y".repeat(4 * 600 * 5) }], { windowTokens: 600, maxWindows: 1 });
+  assert(large.windows.length === 1 && estimateTokens(large.windows[0].content) <= 600 && large.windows[0].content.length > 2000 && large.coverage?.cut === true && large.coverage.of === 1,
+         `a given window five times the size, under a bound of one, is sent cut to the bound (${large.windows[0].content.length} characters, ${JSON.stringify(large.coverage)})`);
+  assert(/^partial: 1 of 1 window sent, the last cut short at the text bound, 600 estimated tokens \(1 windows' worth under OB1_EXTRACT_MAX_WINDOWS \(1\)\), which windows of twice the size or more used up; the rest/.test(partialCaveat(large.coverage!, { windowTokens: 600, maxWindows: 1 })),
+         `…with a caveat saying the window was sent cut short at the text bound, which large windows used up (${partialCaveat(large.coverage!, { windowTokens: 600, maxWindows: 1 }).slice(0, 80)})`);
+  // Review pass 2's cases. Unspaced prose given as paragraphs each just over
+  // the window — a window chunk.ts made before SMD-1974, when it could not
+  // cut CJK, whose 。 is no sentence end to it — under twice the size counts
+  // no more than the size, and a thought of the bound's windows so is whole.
   const unspaced = Array.from({ length: 3 }, (_, i) => ({ index: i, content: "字".repeat(1236) })); // 309 estimated tokens, one "word"
   assert(boundedWindows("", unspaced, { windowTokens: 300, maxWindows: 3 }).coverage === undefined,
          "three unspaced paragraphs each just over the window, under a bound of three, are whole — not charged as runs");
@@ -693,13 +709,18 @@ console.log("\n[10] A long thought is extracted in windows of the metadata model
          `a run of exactly the bound is sent whole and the next window not at all — no empty call (${exact.windows.length} window(s), ${JSON.stringify(exact.coverage)})`);
   assert(/^partial: 1 of 2 windows extracted, stopped at the text bound, 900 estimated tokens/.test(partialCaveat(exact.coverage!, { windowTokens: 300, maxWindows: 3 })),
          "…its caveat: extracted, stopped at the text bound — not \"over OB1_EXTRACT_MAX_WINDOWS\", which it was not");
-  // A cut never ends between the halves of a surrogate pair.
+  // The text bound's cut never ends between the halves of a surrogate pair. The
+  // window is given whole, as chunk.ts no longer makes one (it cuts the run
+  // itself, SMD-1974, held in test-thoughts.ts [7]), so the cut here is
+  // boundedWindows' own.
   const emoji = `a${"😀".repeat(5000)}`;
-  const emojiCut = boundedWindows(emoji, chunkContent(emoji, { maxTokens: 600, overlapTokens: 75 }), { windowTokens: 600, maxWindows: 1 }).windows[0].content;
-  assert(emojiCut.length > 2000 && !/[\uD800-\uDBFF]$/.test(emojiCut), `a cut at 2,400 units lands mid-pair and drops the lone half (${emojiCut.length} units, last ${emojiCut.charCodeAt(emojiCut.length - 1).toString(16)})`);
-  // A window chunk.ts packed from words may pass the size by the word that
-  // filled it; a thought of exactly the bound's windows, each so, is whole —
-  // the text bound is not a cut of what the count admits (review pass 1).
+  const emojiB = boundedWindows(emoji, [{ index: 0, content: emoji }], { windowTokens: 600, maxWindows: 1 });
+  const emojiCut = emojiB.windows[0].content;
+  assert(emojiB.coverage?.cut === true && emojiCut.length > 2000 && emojiCut.length < 2400 && !/[\uD800-\uDBFF]$/.test(emojiCut), `a cut at 2,400 units lands mid-pair and drops the lone half (${emojiCut.length} units, last ${emojiCut.charCodeAt(emojiCut.length - 1).toString(16)})`);
+  // A window given that passes the size by the word that filled it — as
+  // chunk.ts's could until SMD-1974, when its packer began closing before
+  // that word — in a thought of exactly the bound's windows, each so, is
+  // whole: the text bound is not a cut of what the count admits (review pass 1).
   const overshot = Array.from({ length: 3 }, (_, i) => ({ index: i, content: "word ".repeat(236).trim() })); // 236 words: 307 estimated tokens, 7 over a 300 window
   assert(overshot.every((c) => estimateTokens(c.content) > 300) && boundedWindows("", overshot, { windowTokens: 300, maxWindows: 3 }).coverage === undefined,
          "three windows each a word past the size, under a bound of three, are extracted whole — no coverage");
