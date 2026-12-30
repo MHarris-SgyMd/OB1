@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Daemonic Brain Capture",
-  "version": "0.7.6",
+  "version": "0.7.7",
   "description": "Capture AI conversations from Claude, ChatGPT, and Gemini into your brain through its REST core.",
   "icons": {
     "16": "icons/icon16.png",
@@ -33,7 +33,6 @@
     "service_worker": "background/service-worker.js"
   },
   "action": {
-    "default_title": "Daemonic Brain Capture",
     "default_popup": "popup/popup.html",
     "default_icon": {
       "16": "icons/icon16.png",
@@ -45,17 +44,17 @@
   "content_scripts": [
     {
       "matches": ["https://claude.ai/*"],
-      "js": ["content-scripts/bridge.js", "content-scripts/extractor-claude.js"],
+      "js": ["lib/config.js", "content-scripts/bridge.js", "content-scripts/extractor-claude.js"],
       "run_at": "document_idle"
     },
     {
       "matches": ["https://chatgpt.com/*", "https://chat.openai.com/*"],
-      "js": ["content-scripts/bridge.js", "content-scripts/extractor-chatgpt.js"],
+      "js": ["lib/config.js", "content-scripts/bridge.js", "content-scripts/extractor-chatgpt.js"],
       "run_at": "document_idle"
     },
     {
       "matches": ["https://gemini.google.com/*"],
-      "js": ["content-scripts/bridge.js", "content-scripts/extractor-gemini.js"],
+      "js": ["lib/config.js", "content-scripts/bridge.js", "content-scripts/extractor-gemini.js"],
       "run_at": "document_idle"
     }
   ],
