@@ -9,10 +9,11 @@
 //
 // Each signal goes over OTLP/HTTP as JSON to its URL: spans and log records in
 // batches, metrics every OTEL_METRIC_EXPORT_INTERVAL (60 s). The exporters read
-// the standard OTEL_EXPORTER_OTLP_* variables (headers, a timeout) and the tracer
-// provider the sampler's (OTEL_TRACES_SAMPLER); the span batch's (OTEL_BSP_*),
+// the standard OTEL_EXPORTER_OTLP_* variables (headers) and the tracer provider
+// the sampler's (OTEL_TRACES_SAMPLER); the exporters' timeout
+// (OTEL_EXPORTER_OTLP_TIMEOUT, or a signal's own), the span batch's (OTEL_BSP_*),
 // the log batch's (OTEL_BLRP_*) and the metric reader's are read here and held
-// to their bounds (batchOptions, metricTimes). The resource is the SDK's own
+// to their bounds (exportTimeout, batchOptions, metricTimes). The resource is the SDK's own
 // (telemetry.sdk.*), the service's name — OTEL_SERVICE_NAME, else the server's
 // own — its version, an instance id fresh at each start, whatever
 // OTEL_RESOURCE_ATTRIBUTES adds or overrides, and a pipeline tier's
@@ -107,9 +108,21 @@ interface Reporting {
 /** What a watched export's deadline adds to twice the exporter's own timeout (exportDeadlineFrom). */
 export const EXPORT_DEADLINE_MARGIN_MS = 2_000;
 
+/** A timer's longest: past it a runtime fires at once (Bun's TimeoutOverflowWarning sets 1 ms), so the reader or the batch would export back to back (review pass 1). */
+const MAX_TIMER = 2_147_483_647;
+
 /**
- * The OTLP exporter's timeout for a signal as the SDK reads it (otlp-exporter-base's shared env configuration):
- * OTEL_EXPORTER_OTLP_<SIGNAL>_TIMEOUT, else OTEL_EXPORTER_OTLP_TIMEOUT, each a finite number above 0, else 10 s.
+ * The longest timeout an OTLP exporter is given (SMD-3277), about 12.4 days: twice it plus EXPORT_DEADLINE_MARGIN_MS
+ * is a timer's longest, so the exporter's own timer always fits one — past a timer's longest Bun's
+ * TimeoutOverflowWarning says the whole value on stderr, and sets a plain timer to 1 ms or cuts a request's to a timer's
+ * longest — and its watched export's deadline (exportDeadlineFrom) is still at least twice the timeout plus the margin.
+ */
+export const MAX_EXPORT_TIMEOUT_MS = Math.floor((MAX_TIMER - EXPORT_DEADLINE_MARGIN_MS) / 2);
+
+/**
+ * The OTLP exporter's timeout for a signal as the SDK would read it (otlp-exporter-base's shared env configuration):
+ * OTEL_EXPORTER_OTLP_<SIGNAL>_TIMEOUT, else OTEL_EXPORTER_OTLP_TIMEOUT, each a finite number above 0, else 10 s. The
+ * value asked, unbounded: the exporter is given it held to MAX_EXPORT_TIMEOUT_MS (exportTimeout).
  */
 export function exportTimeoutFrom(env: Record<string, string | undefined>, signal: "TRACES" | "METRICS" | "LOGS"): number {
   const read = (name: string) => {
@@ -122,12 +135,44 @@ export function exportTimeoutFrom(env: Record<string, string | undefined>, signa
 }
 
 /**
+ * The timeout each OTLP exporter is given (SMD-3277), so the SDK never reads its variables itself — it passes any
+ * finite value above 0 to its transport's timer unbounded: exportTimeoutFrom held to MAX_EXPORT_TIMEOUT_MS. A
+ * variable held to that bound, or set and not read (no finite number above 0, which the SDK passes over too), is a
+ * note by its name and never its value, as the batch settings' are (SMD-3235): it may be a secret pasted into the
+ * wrong variable, and one of digits alone parses as a number. Where the signal's own variable is not read and the
+ * shared one's value is used, the note names the shared one.
+ */
+export function exportTimeout(env: Record<string, string | undefined>, signal: "TRACES" | "METRICS" | "LOGS"): { timeout: number; notes: string[] } {
+  const own = `OTEL_EXPORTER_OTLP_${signal}_TIMEOUT`;
+  const shared = "OTEL_EXPORTER_OTLP_TIMEOUT";
+  const state = (name: string): "unset" | "read" | "unread" => {
+    const raw = env[name];
+    if (raw == null || raw.trim() === "") return "unset";
+    const n = Number(raw);
+    return Number.isFinite(n) && n > 0 ? "read" : "unread";
+  };
+  const ownState = state(own);
+  // The shared variable is consulted only where the signal's own gives no value, as the SDK reads them.
+  const sharedState = ownState === "read" ? "unset" : state(shared);
+  const from = ownState === "read" ? own : sharedState === "read" ? shared : undefined;
+  const asked = exportTimeoutFrom(env, signal);
+  const timeout = Math.min(MAX_EXPORT_TIMEOUT_MS, asked);
+  const notes: string[] = [];
+  const unread = (name: string, used: string) => notes.push(`telemetry: ${name} (a value not shown) is not a finite number above 0: ${used} is used (SMD-1849)`);
+  if (ownState === "unread") unread(own, from === shared && asked <= MAX_EXPORT_TIMEOUT_MS ? `the value of ${shared}` : String(timeout));
+  if (sharedState === "unread") unread(shared, String(timeout));
+  if (from && asked > MAX_EXPORT_TIMEOUT_MS) notes.push(`telemetry: ${from} (a value not shown) is held to ${MAX_EXPORT_TIMEOUT_MS} (SMD-1849)`);
+  return { timeout, notes };
+}
+
+/**
  * A watched export's deadline (SMD-2902 PR 2): twice the exporter's timeout, plus EXPORT_DEADLINE_MARGIN_MS, at most a
  * timer's longest. The SDK's retrying transport schedules a retry only when its wait (a backoff, or a Retry-After
  * header) fits in what is left of the timeout, and gives that attempt what is left as its own idle timer — so an
  * export that is answered at all ends by twice the timeout, and one past this deadline is a collector that never
  * finishes answering (review pass 1: a deadline of the timeout plus 2 s counted a Retry-After export that was then
- * answered as not sent).
+ * answered as not sent). Read from the value asked: where that is past MAX_EXPORT_TIMEOUT_MS the exporter is given
+ * the bound (exportTimeout), and the deadline, a timer's longest, is still at least twice it plus the margin (SMD-3277).
  */
 export function exportDeadlineFrom(env: Record<string, string | undefined>, signal: "TRACES" | "METRICS" | "LOGS"): number {
   return Math.min(MAX_TIMER, 2 * exportTimeoutFrom(env, signal) + EXPORT_DEADLINE_MARGIN_MS);
@@ -512,9 +557,6 @@ export function logDrops(dropped: (count: number) => void): MeterProvider {
  */
 const MAX_QUEUE = 65_536;
 
-/** A timer's longest: past it a runtime fires at once (Bun's TimeoutOverflowWarning sets 1 ms), so the reader or the batch would export back to back (review pass 1). */
-const MAX_TIMER = 2_147_483_647;
-
 /**
  * A whole number from an operator's variable: `fallback` where it is unset or
  * blank, or is no whole number of at least `min` (a note says so); held to
@@ -651,6 +693,12 @@ export function setUpTelemetry(serviceName: string, mode: InMemory | Collector):
   // The span batch's drops, read from the diag line where spans are sent.
   let spanDropsFromDiag: ((count: number) => void) | undefined;
   const notes: string[] = [];
+  // Each OTLP exporter's timeout, held to its bound (SMD-3277); a note on the shared variable said once, not once a signal.
+  const timeoutFor = (signal: Signal): number => {
+    const { timeout, notes: said } = exportTimeout(process.env, SDK_SIGNAL[signal]);
+    for (const line of said) if (!notes.includes(line)) notes.push(line);
+    return timeout;
+  };
   /** Each signal's flush, with where its watcher stands for a mark (none for a suite's exporter, which no watcher counts). */
   const flushes: { mark?: () => ExportMark; flush: (since?: ExportMark) => Promise<FlushResult> }[] = [];
   /** Each watched signal's word when the stop cuts its flush short (SMD-2902). */
@@ -672,7 +720,7 @@ export function setUpTelemetry(serviceName: string, mode: InMemory | Collector):
         return "sent";
       } });
     } else if (collector?.urls.traces) {
-      const watched = watchExporter(new OTLPTraceExporter({ url: collector.urls.traces }), reportFor(collector.urls.traces, ["span", "spans"], "traces"));
+      const watched = watchExporter(new OTLPTraceExporter({ url: collector.urls.traces, timeoutMillis: timeoutFor("traces") }), reportFor(collector.urls.traces, ["span", "spans"], "traces"));
       const options = batchOptions(process.env, "OTEL_BSP");
       notes.push(...options.notes);
       const counted = countingProcessor(new BatchSpanProcessor(watched, {
@@ -698,7 +746,7 @@ export function setUpTelemetry(serviceName: string, mode: InMemory | Collector):
     }
 
     // Metrics: read at the interval, or at a flush; a suite's reader only at a flush.
-    const metricExporter = collector?.urls.metrics ? new OTLPMetricExporter({ url: collector.urls.metrics }) : memory?.metrics;
+    const metricExporter = collector?.urls.metrics ? new OTLPMetricExporter({ url: collector.urls.metrics, timeoutMillis: timeoutFor("metrics") }) : memory?.metrics;
     if (metricExporter) {
       // Counted by export, not by point: a cumulative reading is sent whole each time, so the next export carries what a failed one held (review pass 1).
       const watched = collector?.urls.metrics ? watchExporter(metricExporter, reportFor(collector.urls.metrics, ["metric export", "metric exports"], "metrics"), () => 1) : undefined;
@@ -732,7 +780,7 @@ export function setUpTelemetry(serviceName: string, mode: InMemory | Collector):
     // Log records: one per request, emitted by telemetry.ts through `emit`, under its span's context.
     let loggerProvider: LoggerProvider | undefined;
     if (collector?.urls.logs) {
-      const watched = watchExporter(new OTLPLogExporter({ url: collector.urls.logs }), reportFor(collector.urls.logs, ["log record", "log records"], "logs"));
+      const watched = watchExporter(new OTLPLogExporter({ url: collector.urls.logs, timeoutMillis: timeoutFor("logs") }), reportFor(collector.urls.logs, ["log record", "log records"], "logs"));
       const options = batchOptions(process.env, "OTEL_BLRP");
       notes.push(...options.notes);
       let logsDropped = 0;
