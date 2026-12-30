@@ -411,7 +411,8 @@ cleanup() {
   # operator's or the scheduler's, and a warned failure has said itself.
   if [ "$rc" != 0 ] && [ -z "$SIGNALLED" ] && [ "$WARNED" = 0 ]; then warn "the backup stopped unexpectedly (exit $rc): its log says where"; fi
   if [ -n "$CHILD" ]; then kill -TERM "$CHILD" 2>/dev/null; fi
-  if [ -n "$WATCH" ]; then kill -TERM "$WATCH" 2>/dev/null; fi
+  # KILL, as in run_bg; the wait takes bash's notice of it, which would go to the log.
+  if [ -n "$WATCH" ]; then kill -KILL "$WATCH" 2>/dev/null; wait "$WATCH" 2>/dev/null; fi
   [ -z "$TMP_DUMP" ] || rm -f "$TMP_DUMP"
   [ -z "$TMP_ENC" ] || rm -f "$TMP_ENC"
   [ -z "$STATUS_TMP" ] || rm -f "$STATUS_TMP"
@@ -455,7 +456,11 @@ run_bg() {
     kill -KILL "$CHILD" 2>/dev/null ) </dev/null >/dev/null 2>&1 9>&- &
   WATCH=$!
   wait "$CHILD" || rc=$?
-  kill -TERM "$WATCH" 2>/dev/null || true
+  # KILL, not TERM (SMD-5748): the watchdog is a copy of this shell, and a quick CMD ends before the copy has put this
+  # shell's traps aside. A TERM then ran them in it: `cleanup` took WORK from under the run, which failed on its next
+  # step. Seen on bash 5.2, in up to 1 kill in 10 on a busy machine; not on macOS's 3.2. Not an `if` on the shell's
+  # pid in the trap: in that state bash took its wrong branch.
+  kill -KILL "$WATCH" 2>/dev/null || true
   wait "$WATCH" 2>/dev/null || true
   CHILD=""; WATCH=""
   # The container's own `timeout` fires at the limit itself, before the watchdog, and exits 124.
