@@ -659,7 +659,10 @@ console.log("\n[62] Migration 068: node_state reads a stored projection kept cur
   // statement.
   const [pre] = await q<{ heads: number }>(`SELECT count(*)::int AS heads FROM ob1_ticket_head`);
   await db.exec(`ALTER TABLE page_section_revisions DISABLE TRIGGER page_section_revisions_immutable_truncate`);
+  // 190's upstream entries refuse a TRUNCATE too (SMD-3895 PR 2): set aside the same way.
+  await db.exec(`ALTER TABLE thought_upstreams DISABLE TRIGGER thought_upstreams_no_truncate`);
   await db.exec(`TRUNCATE thoughts CASCADE`);
+  await db.exec(`ALTER TABLE thought_upstreams ENABLE TRIGGER thought_upstreams_no_truncate`);
   await db.exec(`ALTER TABLE page_section_revisions ENABLE TRIGGER page_section_revisions_immutable_truncate`);
   const [cut] = await q<{ heads: number; sup: number; drift: number }>(
     `SELECT (SELECT count(*)::int FROM ob1_ticket_head) AS heads, (SELECT count(*)::int FROM ob1_superseded_by) AS sup, (SELECT count(*)::int FROM ob1_node_projection_drift()) AS drift`);
@@ -1350,7 +1353,10 @@ console.log("\n[65] Migration 071: node_state's dependency columns read the ids 
   const [cut] = await q<{ n: number; drift: number }>(`SELECT (SELECT count(*)::int FROM ob1_source_gate) AS n, (SELECT count(*)::int FROM ob1_node_projection_drift()) AS drift`);
   await q(`SELECT record_thought_source($1::uuid, 'github', 'G-truncated', 'x', 'text/plain')`, [plain.id]);
   await db.exec(`ALTER TABLE page_section_revisions DISABLE TRIGGER page_section_revisions_immutable_truncate`);
+  // 190's upstream entries refuse a TRUNCATE too (SMD-3895 PR 2): set aside the same way.
+  await db.exec(`ALTER TABLE thought_upstreams DISABLE TRIGGER thought_upstreams_no_truncate`);
   await db.exec(`TRUNCATE thoughts CASCADE`);
+  await db.exec(`ALTER TABLE thought_upstreams ENABLE TRIGGER thought_upstreams_no_truncate`);
   await db.exec(`ALTER TABLE page_section_revisions ENABLE TRIGGER page_section_revisions_immutable_truncate`);
   const [cascaded] = await q<{ n: number; drift: number }>(`SELECT (SELECT count(*)::int FROM ob1_source_gate) AS n, (SELECT count(*)::int FROM ob1_node_projection_drift()) AS drift`);
   assert(pre.n > 0 && cut.n === 0 && cut.drift === 0 && cascaded.n === 0 && cascaded.drift === 0,

@@ -549,10 +549,19 @@ echo "stub $rt: $*" >&2; exit 1
 `;
   for (const rt of ["docker", "podman"]) { writeFileSync(join(stubBin, rt), stubScript); chmodSync(join(stubBin, rt), 0o755); }
   writeFileSync(join(elsewhereDir, "stub.env"), "X=1\n");
-  const free = net.createServer().listen(0, "127.0.0.1");
-  await new Promise((r) => free.once("listening", r));
-  const freePort = (free.address() as net.AddressInfo).port;
-  await new Promise((r) => free.close(r));
+  // A port nothing holds, for the rows that read "— free": below the kernels' default ranges for port 0 (Linux
+  // 32768–60999, macOS 49152–65535), so `held` below, bound at port 0, can't be given it (SMD-5359: it was read from a
+  // listener at port 0 and closed). Free on 127.0.0.1 and on 0.0.0.0, as the suites' quietPort checks it
+  // (server-portable/test-support.ts, SMD-3296); written here, as this file stands alone.
+  const binds = (port: number, host: string) => new Promise<boolean>((done) => {
+    const s = net.createServer().once("error", () => done(false)).listen(port, host, () => s.close(() => done(true)));
+  });
+  let freePort = 0;
+  for (let tries = 0; tries < 100 && freePort === 0; tries++) {
+    const port = 20_000 + Math.floor(Math.random() * 10_000);
+    if ((await binds(port, "127.0.0.1")) && (await binds(port, "0.0.0.0"))) freePort = port;
+  }
+  if (freePort === 0) throw new Error("no free port between 20000 and 30000 in 100 tries");
   const render = (port: number | null) => JSON.stringify({ name: "stub", services: { forwarder: { ports: port ? [{ target: 8000, published: String(port), host_ip: "127.0.0.1" }] : [] } } });
   // A port this brain's forwarder holds, answering, as a running one's does.
   const held = net.createServer().listen(0, "127.0.0.1");

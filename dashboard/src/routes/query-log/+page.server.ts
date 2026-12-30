@@ -1,6 +1,6 @@
 import type { PageServerLoad } from './$types';
 import { oneLine } from '$lib/format';
-import { textIn, wholeIn } from '$lib/params';
+import { readQueryLog } from '$lib/query-log';
 import { read } from '$lib/server/rest';
 import type { LoggedSearchPage } from '$lib/types';
 
@@ -11,9 +11,8 @@ import type { LoggedSearchPage } from '$lib/types';
 // searched, every key's to a key the operator classified operator, and only its
 // own to any other (SMD-5056), as the page's `keys` says.
 export const load: PageServerLoad = async (event) => {
-	const params = event.url.searchParams;
-	// A time with its zone or a date; the core refuses another (REFUSED_SINCE, rest.ts's words).
-	const q = { since: textIn(params, 'since', 100), limit: wholeIn(params, 'limit', 1, 1000, 50) };
+	// The start and the size, as $lib/query-log reads them (the error page's way back reads them too, SMD-4650).
+	const q = readQueryLog(event.url.searchParams);
 	const v = (await read(event, event.locals.session!, 'list_logged_searches', { limit: q.limit, ...(q.since ? { since: q.since } : {}) })) as LoggedSearchPage;
 	return {
 		q,

@@ -11,7 +11,9 @@
  * itself: a digest carries no row's source/type/topic, so it declares its own
  * (type:digest, source:weekly-digest) and the worker key is the actor. Under the
  * default deny the send is refused; a matching OB1_EGRESS_ALLOW term lets it
- * through; a local endpoint (the drop-the-gate mutant) always would. The
+ * through; a local endpoint (the drop-the-gate mutant) always would. run()'s
+ * first step over a stub connection: another database than the URL's refused
+ * before the worker key is resolved or anything read (SMD-4505). The
  * DB-backed behavior (the sensitivity filter, the stub that records zero requests)
  * lives in test-live.ts [36] and [51].
  */
@@ -29,8 +31,11 @@ import {
   priorityReason,
   readPriorities,
   readThoughts,
+  run,
   type DigestPriority,
   type DigestThought,
+  type RunArgs,
+  type RunDeps,
 } from "./weekly-digest.ts";
 import type { PriorityTerm } from "../server-portable/store.ts";
 import type { SQL } from "bun";
@@ -418,6 +423,73 @@ const thought = (o: Partial<DigestThought>): DigestThought => ({
   const fronted = telegramEndpoint({ OB1_TELEGRAM_API_BASE: "https://bot:s3cret@tg.internal/" });
   ok(fronted.base === "https://tg.internal" && fronted.headers.Authorization === `Basic ${btoa("bot:s3cret")}`,
     "a user and password in OB1_TELEGRAM_API_BASE leave the base and are sent as Basic, as for every endpoint (SMD-2885)");
+}
+
+// ---------------------------------------------------------------------------
+// run() — the database reached is asked first (SMD-4505). Bun lets an exported
+// PGDATABASE beat the URL's database, and the worker key's lookup writes the
+// agent's registry row: with the connection elsewhere, the run is refused, exit
+// 2, before the key is resolved and before any read. A stub stands for the
+// connection and records each statement; another for the key's lookup.
+// ---------------------------------------------------------------------------
+{
+  const URL_NAMED = "postgres://digest@db.example.test:5432/canary";
+  const args: RunArgs = { windowDays: 7, model: "stub-model", output: "stdout", includePersonal: false, noSensitivityFilter: false, dryRun: true };
+  const connection = (reached: string) => {
+    const seen: string[] = [];
+    // A tagged-template call (a read) is recorded too, and answers nothing.
+    const tagged = (strings: TemplateStringsArray) => {
+      seen.push(strings.join("?"));
+      return Promise.resolve([]);
+    };
+    const sql = Object.assign(tagged, {
+      unsafe: (q: string) => {
+        seen.push(q);
+        return Promise.resolve(/current_database\(\)/.test(q) ? [{ db: reached }] : []);
+      },
+    }) as unknown as SQL;
+    return { sql, seen };
+  };
+  const lookups: string[] = [];
+  const identity: NonNullable<RunDeps["identity"]> = async (url) => {
+    lookups.push(url);
+    return { ok: false, message: "the stub lookup ends the run" };
+  };
+  const captured = async (body: () => Promise<number>) => {
+    const lines: string[] = [];
+    const [log, error] = [console.log, console.error];
+    console.log = (...a: unknown[]) => { lines.push(a.join(" ")); };
+    console.error = (...a: unknown[]) => { lines.push(a.join(" ")); };
+    try {
+      return { code: await body(), text: lines.join("\n") };
+    } finally {
+      [console.log, console.error] = [log, error];
+    }
+  };
+  const savedPgDatabase = process.env.PGDATABASE;
+  try {
+    process.env.PGDATABASE = "stable";
+    const elsewhere = connection("stable");
+    const refused = await captured(() => run(elsewhere.sql, URL_NAMED, args, { identity }));
+    ok(refused.code === 2 && lookups.length === 0,
+      `with PGDATABASE naming another database, the run is refused, exit 2, before the worker key is resolved: no registry row is written in either database (exit ${refused.code}; ${lookups.length} lookup(s))`);
+    ok(elsewhere.seen.length === 1 && /pg_catalog\.current_database\(\)/.test(elsewhere.seen[0]),
+      `…and before any read: the one statement sent asks where the connection went (${JSON.stringify(elsewhere.seen)})`);
+    ok(refused.text.includes(`weekly-digest refused — the connection reached database "stable", not "canary", the one the URL names — PGDATABASE is exported`),
+      `…the refusal names both databases and the variable (${refused.text})`);
+    ok(!refused.text.includes("db.example.test") && !refused.text.includes("digest@") && !refused.text.includes("5432"),
+      "…and nothing else of the URL: not its host, its user or its port");
+
+    // The control: a connection that reached the URL's database goes on to the key's lookup, which the stub ends.
+    const here = connection("canary");
+    const passed = await captured(() => run(here.sql, URL_NAMED, args, { identity }));
+    ok(passed.code === 2 && lookups.length === 1 && lookups[0] === URL_NAMED && !passed.text.includes("weekly-digest refused") && passed.text.includes("the stub lookup ends the run"),
+      `the control: the URL's own database is no refusal, and the key's lookup comes after the check (exit ${passed.code}; ${lookups.length} lookup(s))`);
+    ok(here.seen.length === 1, `…the check the one statement before the lookup (${JSON.stringify(here.seen)})`);
+  } finally {
+    if (savedPgDatabase === undefined) delete process.env.PGDATABASE;
+    else process.env.PGDATABASE = savedPgDatabase;
+  }
 }
 
 report();

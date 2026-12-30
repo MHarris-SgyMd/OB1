@@ -50,6 +50,10 @@ export type Refusal =
   // capture_thought's `support` (SMD-3896 PR 2, migration 173): a key that can read only, as client_key — a record's
   // answers (SOURCE_NOT_FOUND, SOURCE_MOVED…) would say whether a thought exists (the maintainer, 2026-12-18).
   | { code: "REFUSED_SUPPORT_SCOPE"; retryable: false }
+  // Upstream entries (190, SMD-3895 PR 2): a capture-only key naming a thought entry, whose answer would say whether a
+  // thought exists, or an import entry (the brain's own source row); and withdraw_upstream on an entry not the key's.
+  | { code: "REFUSED_UPSTREAMS_SCOPE"; retryable: false; kind: "thought" | "import" }
+  | { code: "REFUSED_UPSTREAM_NOT_YOURS"; retryable: false; id: string; writer: string | null; brains: boolean } // another key's entry, or the brain's own verified import (brains), to a key not of operator kind
   // capture_thought's derived_from_versions (SMD-5645 PR 1): beside `support`, naming a source `derived_from` does not
   // (`value` that name), or two versions of one source (`value` it: two cases of one name, or for a reader two names of
   // one thought). Nothing of the brain is said to a capture-only key: its names are ids, compared as sent, case aside.
@@ -328,6 +332,8 @@ const FACTS: Facts = {
   REFUSED_CLIENT_KEY_SHAPE: none,
   REFUSED_CLIENT_KEY_SCOPE: none,
   REFUSED_SUPPORT_SCOPE: none,
+  REFUSED_UPSTREAMS_SCOPE: (r) => ({ kind: r.kind }),
+  REFUSED_UPSTREAM_NOT_YOURS: (r) => ({ id: r.id, writer: r.writer, brains: r.brains }),
   REFUSED_DERIVED_VERSIONS: (r) => ({ reason: r.reason, ...(r.value !== undefined ? { value: r.value } : {}) }),
   // The paths and messages are the server's words, never the caller's text: the schema's issues are told so too.
   REFUSED_INPUT: (r) => ({ issues: r.issues }),
@@ -468,7 +474,7 @@ export const refuse = <T = never, C extends RefusalCode = RefusalCode>(refusal: 
  * How long a caller told to retry is asked to wait, in seconds. The REST core
  * (rest/app.ts) sends it as `Retry-After` with each 503 it marks retryable: a
  * busy registry, an unavailable store, an operation's or a plugin's retryable
- * refusal. The exception is the 503 for an unreachable authorization server,
+ * refusal, a run's reported end whose wait its calls in flight outlasted (RUN_HELD). The exception is the 503 for an unreachable authorization server,
  * which asks for UNREACHABLE_RETRY_AFTER_SECONDS (oauth-edge.ts) instead. The
  * MCP server sends it with its busy refusal (mcp-server/app.ts). Advisory, as
  * `Retry-After` is: the "few seconds" that mcp-edge.ts's BUSY_MESSAGE names.
