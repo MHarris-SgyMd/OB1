@@ -76,8 +76,8 @@ import { heldByPatterns, heldTiers, sensitivityColumn, tierExcluded } from "./se
 import { databaseUrl, openSql, closeThenExit, reachedDatabaseRefusal } from "./connect.ts";
 import { providerCall, providerEndpoint, refuseRedirect, resolveEmbedConfig, baseUrlOr, type EmbedConfig, type EmbedEnv, type ProviderEndpoint } from "../server-portable/embed.ts";
 import { installBackgroundSlots } from "../server-portable/slots.ts";
-import { mayLeaveBox, flagOn, type EgressSubject, type EgressUnit } from "../server-portable/egress.ts";
-import { egressDescription, egressRefusal, workerIdentity, classifyError, TRANSIENT_PAUSES_MS } from "./worker-bootstrap.ts";
+import { mayLeaveBox, flagOn, type EgressPolicy, type EgressSubject, type EgressUnit } from "../server-portable/egress.ts";
+import { egressDescription, egressRefusal, unparsedRemedy, workerIdentity, classifyError, TRANSIENT_PAUSES_MS } from "./worker-bootstrap.ts";
 import { normaliseEffectivePriority, type EffectivePriority } from "../server-portable/store.ts";
 // The scale's own module, not render.ts: the import runner's image copies server-portable/*.ts alone, not core/,
 // which render.ts imports (SMD-4112, the first push's CI).
@@ -272,6 +272,18 @@ export function digestSubject(content: string, keyName: string | undefined): Egr
     metadata: { type: "digest", source: "weekly-digest" },
     content,
   };
+}
+
+/**
+ * What a refused Telegram post advises, after its reason: at the blanket gate up front (`start`), where the digest
+ * goes to stdout below instead, or at the per-send gate (`send`), where it is printed above. The terms that name the
+ * digest; under a policy that did not parse, which no term passes until it does, unparsedRemedy's text (SMD-5749).
+ */
+export function telegramAdvice(policy: Pick<EgressPolicy, "problems">, keyName: string | undefined, at: "start" | "send"): string {
+  const unparsed = unparsedRemedy(policy, { opens: at === "start" });
+  const terms = `OB1_EGRESS_ALLOW (type:digest, source:weekly-digest${keyName ? `, or actor:${keyName}` : ""}), or set OB1_EGRESS_POLICY`;
+  if (at === "start") return `${unparsed ?? `Name it in ${terms}`} — it is printed to stdout below instead.`;
+  return `${unparsed ?? `name the digest in ${terms}`}. The digest is printed above.`;
 }
 
 // ── The synthesis prompt (pure) ─────────────────────────────────────────────
@@ -592,7 +604,7 @@ export async function run(sql: SQL, url: string, args: RunArgs, deps: RunDeps = 
     console.log(`  Telegram egress: ${egressDescription(telegram, cfg.egress, OB1_TELEGRAM_LOCAL)}`);
     telegramBlanket = egressRefusal(telegram, cfg.egress, digestUnits(keyName));
     if (telegramBlanket) {
-      console.error(`  the digest will not be posted to Telegram: ${telegramBlanket}. Name it in OB1_EGRESS_ALLOW (type:digest, source:weekly-digest${keyName ? `, or actor:${keyName}` : ""}), or set OB1_EGRESS_POLICY — it is printed to stdout below instead.`);
+      console.error(`  the digest will not be posted to Telegram: ${telegramBlanket}. ${telegramAdvice(cfg.egress, keyName, "start")}`);
     } else if (!process.env.TELEGRAM_BOT_TOKEN || !process.env.TELEGRAM_CHAT_ID) {
       console.error("  --output telegram needs TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID (or use --output stdout|file, or --dry-run).");
       return 2;
@@ -670,9 +682,7 @@ export async function run(sql: SQL, url: string, args: RunArgs, deps: RunDeps = 
   const gate = mayLeaveBox(digestSubject(digest, keyName), telegram, cfg.egress);
   if (!gate.allowed) {
     console.error(`  not posted to Telegram: ${gate.reason}`);
-    console.error(
-      `  name the digest in OB1_EGRESS_ALLOW (type:digest, source:weekly-digest${keyName ? `, or actor:${keyName}` : ""}), or set OB1_EGRESS_POLICY. The digest is printed above.`,
-    );
+    console.error(`  ${telegramAdvice(cfg.egress, keyName, "send")}`);
     return 0;
   }
   // Credentials were required up front when the send was not blanket-refused.

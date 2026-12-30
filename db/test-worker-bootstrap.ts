@@ -14,7 +14,9 @@
  * run through it, and a worker key's lookup that meets the database down — a
  * closed loopback port, the one URL dialled, refused at once (SMD-2752). And
  * db/sleep.ts's re-embed numbers and back-off on an outage that made a thought
- * a suspect (SMD-4254), pure: the module's import runs nothing.
+ * a suspect (SMD-4254), pure: the module's import runs nothing. And the advice
+ * under a policy that does not parse (SMD-5749): the blanket gate's, the
+ * profile's, board-sync's and metadata-norm's, none suggesting an allow term.
  */
 
 import { providerEndpoint, ProviderError } from "../server-portable/embed.ts";
@@ -23,7 +25,10 @@ import { partWriteError } from "../server-portable/consolidate-decide.ts";
 import { resolveEgressPolicy, ROW_UNITS } from "../server-portable/egress.ts";
 import { hashKey } from "../server-portable/auth.ts";
 import { REEMBED_THOUGHT_BACKOFF_MAX_MS, REEMBED_THOUGHT_BACKOFF_MS, REEMBED_THOUGHT_PERIOD_MS, REEMBED_THOUGHT_PROBE_MS, REEMBED_THOUGHT_WAIT_MS, ThoughtWaitBackoff } from "./sleep.ts";
-import { blanketGate, classifyError, databasePermanent, databaseUnavailable, egressDescription, egressRefusal, fault, followClassify, followedPass, isOut, lookupOutage, modelMissing, PERMANENT_REFUSALS, probeRefusal, outageWait, PROBE_PROMPT, missingModelIs, modelListed, probeAtStart, probeChat, probedFault, probeUntil, ProbeRefused, ProviderDown, ProviderOutage, EXTRACT_REQUEST_FIELDS, JUDGE_REQUEST_FIELDS, sameModel, regateMessage, requestShapeRefused, SUSPECT_WINDOW_MS, throughOutage, timedOut, TRANSIENT_PAUSES_MS, Unreturned, waitAtStart, waitForDatabase, waitOut, waitOutProvider, workerIdentity, type Probe } from "./worker-bootstrap.ts";
+import { blanketGate, classifyError, databasePermanent, databaseUnavailable, egressDescription, egressRefusal, fault, followClassify, followedPass, isOut, lookupOutage, modelMissing, PERMANENT_REFUSALS, probeRefusal, outageWait, PROBE_PROMPT, missingModelIs, modelListed, probeAtStart, probeChat, probedFault, probeUntil, ProbeRefused, ProviderDown, ProviderOutage, EXTRACT_REQUEST_FIELDS, JUDGE_REQUEST_FIELDS, sameModel, regateMessage, requestShapeRefused, SUSPECT_WINDOW_MS, throughOutage, timedOut, TRANSIENT_PAUSES_MS, Unreturned, unparsedRemedy, waitAtStart, waitForDatabase, waitOut, waitOutProvider, workerIdentity, type Probe } from "./worker-bootstrap.ts";
+import { ALLOW_ADVICE, allowAdvice } from "./bio-profile.ts";
+import { wholesaleAdvice } from "./sync-linear.ts";
+import { nothingLeavesLine, refusalAdvice } from "./metadata-norm.ts";
 import { createAssert, type BooleanAssert } from "./test-support.ts";
 
 const { assert, report } = createAssert();
@@ -81,6 +86,90 @@ const deny = resolveEgressPolicy({});
   // A pass that may run gets no refusal (drop-the-gate: a local endpoint proceeds).
   ok(blanketGate({ endpoint: local, policy: deny, units: ROW_UNITS, verb: "re-embedded", localKnobKey: "OB1_LLM_LOCAL" }) === null,
     "a local endpoint returns null — the pass proceeds");
+}
+
+// ---------------------------------------------------------------------------
+// A policy that does not parse (SMD-5749): the gate refuses every call to an
+// endpoint not declared local whatever terms did parse (SMD-4190), so no allow
+// term is a way out and none is suggested. unparsedRemedy is the one text; the
+// blanket gate, the digest, the profile, board-sync, the findings and
+// metadata-norm each say it, and under a policy that parses their own words,
+// unchanged.
+// ---------------------------------------------------------------------------
+const UNPARSED: readonly { what: string; env: Record<string, string>; knob: string }[] = [
+  { what: "a bad mode", env: { OB1_EGRESS_POLICY: "alow" }, knob: "OB1_EGRESS_POLICY" },
+  { what: "a bad allow term", env: { OB1_EGRESS_ALLOW: "type:capture, actor" }, knob: "OB1_EGRESS_ALLOW" },
+  { what: "a bad deny term", env: { OB1_EGRESS_POLICY: "allow", OB1_EGRESS_DENY: "phi" }, knob: "OB1_EGRESS_DENY" },
+];
+const ALLOW_SUGGESTIONS = [/name what may leave in OB1_EGRESS_ALLOW/, /allow this writer/, /OB1_EGRESS_ALLOW=/, /allow actor:/i, /actor: term wants/, /type:digest/, /type:board-finding/];
+const suggestsTerm = (s: string): boolean => ALLOW_SUGGESTIONS.some((re) => re.test(s));
+{
+  ok(unparsedRemedy(deny) === null && unparsedRemedy(resolveEgressPolicy({ OB1_EGRESS_ALLOW: "actor:w" })) === null && unparsedRemedy(resolveEgressPolicy({ OB1_EGRESS_POLICY: "off" })) === null,
+    "unparsedRemedy: null under a policy that parses, so the worker's own advice stands");
+  const two = resolveEgressPolicy({ OB1_EGRESS_POLICY: "alow", OB1_EGRESS_ALLOW: "bogus,also-bogus" });
+  const both = unparsedRemedy(two);
+  ok(both === "correct OB1_EGRESS_POLICY and OB1_EGRESS_ALLOW, which did not parse (no term lets anything out until the egress policy does)",
+    `unparsedRemedy names each knob that did not parse, once, and suggests no term (${both})`);
+  ok(unparsedRemedy(two, { local: "declare the endpoint local (OB1_LLM_LOCAL=1) if it is", opens: true })?.startsWith("Correct OB1_EGRESS_POLICY") === true
+    && unparsedRemedy(two, { local: "declare the endpoint local (OB1_LLM_LOCAL=1) if it is" })?.endsWith(", or declare the endpoint local (OB1_LLM_LOCAL=1) if it is") === true,
+    "unparsedRemedy: `opens` begins a sentence, and the caller's local clause stays a way out");
+  ok(unparsedRemedy({ problems: ["something else"] }) === "correct the egress settings the reason names, which did not parse (no term lets anything out until the egress policy does)",
+    "unparsedRemedy: a problem naming no knob is the egress settings the reason names");
+
+  for (const { what, env, knob } of UNPARSED) {
+    const policy = resolveEgressPolicy(env);
+    ok(policy.problems.length === 1, `${what}: the policy has the one problem (${JSON.stringify(policy.problems)})`);
+    const s = blanketGate({ endpoint: remote, policy, units: ROW_UNITS, verb: "extracted", localKnobKey: "OB1_CHAT_LOCAL" }) ?? "";
+    ok(s.startsWith("Nothing would be extracted: the egress policy did not parse") && s.includes(policy.problems[0]),
+      `${what}: blanketGate's sentence names the problem (${s})`);
+    ok(!s.includes("name what may leave in OB1_EGRESS_ALLOW") && !suggestsTerm(s),
+      `${what}: blanketGate's sentence has no "name what may leave in OB1_EGRESS_ALLOW", nor any other term to add`);
+    ok(s.includes(`Correct ${knob}, which did not parse`) && s.includes("declare the endpoint local (OB1_CHAT_LOCAL=1) if it is"),
+      `${what}: it says to correct ${knob}, and keeps declaring the endpoint local, which works under any policy`);
+    ok(blanketGate({ endpoint: local, policy, units: ROW_UNITS, verb: "extracted", localKnobKey: "OB1_LLM_LOCAL" }) === null,
+      `${what}: a local endpoint still proceeds`);
+  }
+}
+
+// The profile (db/bio-profile.ts): ALLOW_ADVICE, printed after each refusal.
+{
+  ok(allowAdvice(deny) === ALLOW_ADVICE && allowAdvice(resolveEgressPolicy({ OB1_EGRESS_ALLOW: "type:capture" })) === ALLOW_ADVICE,
+    "bio-profile: under a policy that parses, the advice is ALLOW_ADVICE, word for word");
+  for (const { what, env, knob } of UNPARSED) {
+    const s = allowAdvice(resolveEgressPolicy(env));
+    ok(s.startsWith(`correct ${knob}, which did not parse`) && s.endsWith("or declare the chat endpoint local (OB1_LLM_LOCAL=1) if it is.") && !suggestsTerm(s),
+      `bio-profile, ${what}: the advice says to correct ${knob}, keeps the local knob, and suggests no allow term (${s})`);
+  }
+}
+
+// board-sync (db/sync-linear.ts): the up-front refusal of an endpoint refused wholesale.
+{
+  ok(wholesaleAdvice(deny) === "Declare the endpoint local (OB1_LLM_LOCAL=1 / OB1_CHAT_LOCAL=1) when it is, allow this writer (OB1_EGRESS_ALLOW=actor:board-sync), or pass --allow-refused to land every ticket without the refused call's result on purpose.",
+    "board-sync: under a policy that parses, the advice is as it was, word for word");
+  for (const { what, env, knob } of UNPARSED) {
+    const s = wholesaleAdvice(resolveEgressPolicy(env));
+    ok(s.startsWith(`Correct ${knob}, which did not parse`) && s.includes("declare the endpoint local (OB1_LLM_LOCAL=1 / OB1_CHAT_LOCAL=1) when it is") && s.includes("--allow-refused") && !suggestsTerm(s),
+      `board-sync, ${what}: the advice says to correct ${knob}, keeps the local knobs and --allow-refused, and suggests no allow term (${s})`);
+  }
+}
+
+// metadata-norm (db/metadata-norm.ts): the advice when every candidate was refused, and the refusal before any read.
+{
+  const chat = providerEndpoint("https://api.openai.com", "k", false);
+  const at = (egress: ReturnType<typeof resolveEgressPolicy>) => ({ egress, chat });
+  ok(refusalAdvice(at(deny), undefined) === "the egress policy (deny) lets no candidate out: nothing was sent. Allow actor:<the worker key's name> (set OB1_WORKER_KEY) in OB1_EGRESS_ALLOW, or, only if the chat endpoint runs on this box, declare it local (OB1_LLM_LOCAL=1).",
+    "metadata-norm: under the default deny, the advice is as it was, word for word");
+  ok(nothingLeavesLine("the reason", resolveEgressPolicy({ OB1_EGRESS_ALLOW: "actor:w" }), undefined) === "  the reason. An actor: term wants OB1_WORKER_KEY set. Nothing was read or sent.",
+    "metadata-norm: under a policy that parses, the refusal before any read is as it was, word for word");
+  for (const { what, env, knob } of UNPARSED) {
+    const policy = resolveEgressPolicy(env);
+    const s = refusalAdvice(at(policy), undefined);
+    ok(s.startsWith("the egress policy did not parse") && s.includes(`Correct ${knob}, which did not parse`) && s.includes("declare the chat endpoint local (OB1_LLM_LOCAL=1) only if it runs on this box") && !suggestsTerm(s),
+      `metadata-norm, ${what}: refusalAdvice says to correct ${knob}, keeps the local knob, and suggests no allow term (${s})`);
+    const line = nothingLeavesLine(egressRefusal(chat, policy, ROW_UNITS) ?? "", policy, undefined);
+    ok(line.includes(policy.problems[0]) && line.includes(`Correct ${knob}, which did not parse`) && !suggestsTerm(line),
+      `metadata-norm, ${what}: the refusal before any read names the problem and suggests no actor: term (${line})`);
+  }
 }
 
 // ---------------------------------------------------------------------------

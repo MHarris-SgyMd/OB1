@@ -115,8 +115,8 @@ import { fileURLToPath } from "node:url";
 import { SQL } from "bun";
 import { SqlStore } from "../server-portable/store-sql.ts";
 import { createEmbedder, resolveEmbedConfig, type EmbedConfig, type EmbedEnv, type EmbeddedCapture } from "../server-portable/embed.ts";
-import { decideCalls, type EgressSubject } from "../server-portable/egress.ts";
-import { egressRefusal, type StartRefusal } from "./worker-bootstrap.ts";
+import { decideCalls, type EgressPolicy, type EgressSubject } from "../server-portable/egress.ts";
+import { egressRefusal, unparsedRemedy, type StartRefusal } from "./worker-bootstrap.ts";
 import { extractMetadata, metadataRefused, tagsOverExisting } from "../server-portable/metadata.ts";
 import { captureLineage } from "../server-portable/lineage.ts";
 import { actorPayload, type Actor } from "../server-portable/store.ts";
@@ -1237,6 +1237,18 @@ export async function runPass(opts: { gql: Gql; readRows: ReadRows; readForgotte
   return report;
 }
 
+/**
+ * What the refusal of an endpoint refused wholesale advises, after its reason: the local knobs, this writer's allow
+ * term, or --allow-refused; under a policy that did not parse, which no term passes until it does, unparsedRemedy's
+ * text in place of the allow term (SMD-5749).
+ */
+export function wholesaleAdvice(policy: Pick<EgressPolicy, "problems">): string {
+  const allowRefused = "pass --allow-refused to land every ticket without the refused call's result on purpose.";
+  const unparsed = unparsedRemedy(policy, { local: "declare the endpoint local (OB1_LLM_LOCAL=1 / OB1_CHAT_LOCAL=1) when it is", opens: true });
+  if (unparsed) return `${unparsed}; or ${allowRefused}`;
+  return `Declare the endpoint local (OB1_LLM_LOCAL=1 / OB1_CHAT_LOCAL=1) when it is, allow this writer (OB1_EGRESS_ALLOW=actor:${ACTOR_NAME}), or ${allowRefused}`;
+}
+
 export function formatReport(r: PassReport, dryRun: boolean): string {
   const p = r.plan;
   const lines = [
@@ -2346,7 +2358,7 @@ async function main(): Promise<void> {
   if (wholesale && !cli.has("allow-refused") && !cli.has("audit")) {
     await store.close();
     await sql.close();
-    return await refuse("egress", `  Refusing to run: ${wholesale}. Declare the endpoint local (OB1_LLM_LOCAL=1 / OB1_CHAT_LOCAL=1) when it is, allow this writer (OB1_EGRESS_ALLOW=actor:${ACTOR_NAME}), or pass --allow-refused to land every ticket without the refused call's result on purpose.\n  Read: ${describeEnv(envSources)}`);
+    return await refuse("egress", `  Refusing to run: ${wholesale}. ${wholesaleAdvice(ticketPolicy)}\n  Read: ${describeEnv(envSources)}`);
   }
   const embedder = createEmbedder(() => cfg, { rememberRefusal: false });
   const session = `${hostname()}:${process.pid}:${randomUUID().slice(0, 8)}`;

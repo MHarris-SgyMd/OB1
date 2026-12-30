@@ -27,6 +27,7 @@ import {
   chunkForTelegram,
   digestUnits,
   digestSubject,
+  telegramAdvice,
   telegramEndpoint,
   priorityReason,
   readPriorities,
@@ -408,6 +409,34 @@ const thought = (o: Partial<DigestThought>): DigestThought => ({
 
   const wrong = resolveEgressPolicy({ OB1_EGRESS_ALLOW: "type:capture" });
   ok(!mayLeaveBox(subject, telegram, wrong).allowed, "a term for another type does not let the digest post");
+}
+
+// ---------------------------------------------------------------------------
+// telegramAdvice — what a refused post advises (SMD-5749). Under a policy that
+// parses, the terms that name the digest, word for word as before; under one
+// that does not, which no term passes until it does, to correct the knob that
+// did not parse, and no term.
+// ---------------------------------------------------------------------------
+{
+  const deny = resolveEgressPolicy({});
+  ok(telegramAdvice(deny, "dig", "start") === "Name it in OB1_EGRESS_ALLOW (type:digest, source:weekly-digest, or actor:dig), or set OB1_EGRESS_POLICY — it is printed to stdout below instead.",
+    "under a policy that parses, the up-front refusal's advice is as it was, word for word");
+  ok(telegramAdvice(deny, undefined, "send") === "name the digest in OB1_EGRESS_ALLOW (type:digest, source:weekly-digest), or set OB1_EGRESS_POLICY. The digest is printed above.",
+    "under a policy that parses, the per-send refusal's advice is as it was, word for word (keyless: no actor:)");
+  const unparsed: [string, Record<string, string>, string][] = [
+    ["a bad mode", { OB1_EGRESS_POLICY: "alow" }, "OB1_EGRESS_POLICY"],
+    ["a bad allow term", { OB1_EGRESS_ALLOW: "type:digest, actor" }, "OB1_EGRESS_ALLOW"],
+    ["a bad deny term", { OB1_EGRESS_POLICY: "allow", OB1_EGRESS_DENY: "phi" }, "OB1_EGRESS_DENY"],
+  ];
+  for (const [what, env, knob] of unparsed) {
+    const policy = resolveEgressPolicy(env);
+    const start = telegramAdvice(policy, "dig", "start");
+    const send = telegramAdvice(policy, "dig", "send");
+    ok(start.startsWith(`Correct ${knob}, which did not parse`) && start.endsWith(" — it is printed to stdout below instead.") && !/type:digest|actor:dig|OB1_EGRESS_ALLOW \(/.test(start),
+      `${what}: the up-front refusal says to correct ${knob} and names no term to add (${start})`);
+    ok(send.startsWith(`correct ${knob}, which did not parse`) && send.endsWith(". The digest is printed above.") && !/type:digest|actor:dig|OB1_EGRESS_ALLOW \(/.test(send),
+      `${what}: the per-send refusal says to correct ${knob} and names no term to add (${send})`);
+  }
 }
 
 // ---------------------------------------------------------------------------
