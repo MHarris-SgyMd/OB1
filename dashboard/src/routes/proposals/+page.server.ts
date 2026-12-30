@@ -3,6 +3,7 @@ import type { Actions, PageServerLoad } from './$types';
 import { base } from '$app/paths';
 import { firstLine, oneLine } from '$lib/format';
 import { addressOf, wholeIn, wordIn, wordOf } from '$lib/params';
+import { decidedBy, verdictSaid } from '$lib/parts';
 import { codeOf, may, read, write } from '$lib/server/rest';
 import { cookieOptions } from '$lib/server/session';
 import { FLASH_MAX_AGE, notAnswered, notYours, proposalsCookie, THOUGHT_ID } from '$lib/server/writes';
@@ -14,13 +15,6 @@ const STATUSES = ['pending', 'accepted', 'rejected', 'stale', 'all'] as const;
 const LINEAGE = ['any', 'only', 'none'] as const;
 /** The page's filters' defaults, which its address leaves out. */
 const DEFAULTS = { status: 'pending', lineage: 'any', limit: 25 } as const;
-
-/** The verdict in the tool's words (render.ts's renderSupersessionProposals). */
-const VERDICT = {
-	newer_supersedes_older: 'the newer thought supersedes the older',
-	older_supersedes_newer: 'the older thought supersedes the newer',
-	conflict_undirected: 'one is out of date, which not stated',
-} as const;
 
 /**
  * The page's filters, read from its address — a decision's too: its form posts to `?/<action>&<filters>`, so the load
@@ -104,7 +98,9 @@ export const load: PageServerLoad = async (event) => {
 		proposals: v.proposals.map((p) => ({
 			id: p.id,
 			status: p.status,
-			verdict: VERDICT[p.verdict] ?? p.verdict,
+			// The verdict in the tool's words (render.ts's renderSupersessionProposals), asked as the table's own key alone,
+			// and one the page does not know said so (SMD-4649: any member of the table answered, `constructor` a function).
+			verdict: verdictSaid(p.verdict),
 			// An accept of an undirected verdict names the side that stands: a button for each.
 			undirected: p.verdict === 'conflict_undirected',
 			confidence: p.confidence,
@@ -114,8 +110,10 @@ export const load: PageServerLoad = async (event) => {
 			judgedAt: p.judgedAt,
 			reviewedAt: p.reviewedAt,
 			reviewNote: p.reviewNote === null ? null : oneLine(p.reviewNote, 300),
-			// SMD-3338: who decided an accepted or rejected row — a key's name on one line, its kinds held to the words.
-			reviewer: p.reviewer ? { name: p.reviewer.name ? oneLine(p.reviewer.name, 80) : null, agentRecorded: p.reviewer.agentRecorded, kind: wordOf(SAID_BY, p.reviewer.kind), kindNow: wordOf(SAID_BY, p.reviewer.kindNow) } : null,
+			// SMD-3338: who decided an accepted or rejected row, said as the Settled parts page says it (SMD-4649): the key's
+			// name on one line and cut, and a kind, then or now, only where it is one of the registry's words, any other
+			// said to be unknown to the page (it read "kind not classified").
+			decidedBy: decidedBy(p.reviewer, 'proposal'),
 			// While accepted: the side whose supersedes column the acceptance wrote.
 			stands: p.status === 'accepted' && p.supersedingId ? (p.supersedingId === p.newer.id ? 'newer' : p.supersedingId === p.older.id ? 'older' : null) : null,
 			lineage: p.lineage,

@@ -15083,6 +15083,42 @@ console.log("\n[40b] The GUI's lists clean a text as the listing does (SMD-4614)
     `a longer line is cut at the length asked with an ellipsis its last character, a line of that length is whole, the cut never parts a character of two UTF-16 units, and the Settled parts page's line is the shared one (${[...longLine].length}, ${[...atEmoji].length})`);
 }
 
+console.log("\n[40c] The GUI's proposals page says a verdict and who decided as the Settled parts page does (SMD-4649): dashboard/src/lib/parts.ts's verdictSaid asks a verdict as its table's own key alone and says one it does not know in fixed words, and its decidedBy says a kind only where it is one of the registry's words, then and now, the name on one line and cut; the proposals page's load prints both through them");
+{
+  const gui = await import("../dashboard/src/lib/parts.ts");
+  const { SAID_BY } = await import("./core/filter.ts");
+  const { readFileSync } = await import("node:fs");
+  const ch = (...points: number[]) => String.fromCodePoint(...points);
+  const source = (file: string) => readFileSync(new URL(`../dashboard/src/routes/proposals/${file}`, import.meta.url), "utf8");
+  const load = source("+page.server.ts"), page = source("+page.svelte");
+  // The verdict: the three words, and fixed words for anything else, a member every object has among them (the
+  // page's own table answered `constructor` with a function's source and `__proto__` with `[object Object]`).
+  const NOT_WORDS: unknown[] = ["constructor", "toString", "__proto__", "hasOwnProperty", "valueOf", "something new\nfrom a later core", "", null, undefined, 7, ["older_supersedes_newer"], {}];
+  assert(gui.verdictSaid("newer_supersedes_older") === "the newer thought supersedes the older" && gui.verdictSaid("older_supersedes_newer") === "the older thought supersedes the newer"
+      && gui.verdictSaid("conflict_undirected") === "one is out of date, which not stated"
+      && gui.VERDICT_UNKNOWN === "a verdict this page does not know" && NOT_WORDS.every((v) => gui.verdictSaid(v) === "a verdict this page does not know")
+      && /verdict: verdictSaid\(p\.verdict\),/.test(load) && !/VERDICT\[/.test(load) && /import \{ decidedBy, verdictSaid \} from '\$lib\/parts';/.test(load),
+    `a proposal's verdict is one of the three in the tool's words, and any other, constructor, __proto__ and a text the table lacks among them, is "a verdict this page does not know", the proposals page's load printing it so (${JSON.stringify(gui.verdictSaid("constructor"))})`);
+  // Who decided, as the proposals page says it: a kind then, else now, only where it is one of the registry's words.
+  const by = (r: Record<string, unknown> | null) => gui.decidedBy(r as never, "proposal");
+  const R = { name: "op-key", agentRecorded: true, kind: "operator", kindNow: "operator" };
+  const longName = `op\nkey ${"k".repeat(200)}`;
+  assert(by({ ...R, kind: "wizard", kindNow: "wizard" }) === "op-key (a kind this page does not know)"
+      && by({ ...R, kind: null, kindNow: "wizard" }) === "op-key (a kind this page does not know — classified after it decided)"
+      && by({ ...R, kind: "constructor", kindNow: null }) === "op-key (a kind this page does not know)" && gui.KIND_UNKNOWN === "a kind this page does not know"
+      && SAID_BY.every((k) => by({ ...R, kind: k }) === `op-key (${k})`)
+      && by({ ...R, kind: null, kindNow: "agent" }) === "op-key (agent — classified after it decided)" && by({ ...R, kind: null, kindNow: null }) === "op-key (kind not classified)"
+      && by({ name: null, agentRecorded: true, kind: "wizard", kindNow: null }) === "an agent with no name (a kind this page does not know)"
+      && by({ ...R, agentRecorded: false }) === "op-key, no agent id recorded"
+      // Nobody: no reviewer, and (from a core before the store said none of it) a name that shows nothing with no agent.
+      && by(null) === "not recorded" && by({ name: "  \n ", agentRecorded: false, kind: null, kindNow: null }) === "not recorded" && by({ name: ch(0x200b), agentRecorded: false, kind: null, kindNow: null }) === "not recorded"
+      // The name one line, cleaned and cut at 80 as the Settled parts page cuts it; its own guillemets kept, which that page alone shows single.
+      && by({ ...R, name: longName }) === `${`op key ${"k".repeat(200)}`.slice(0, 79)}… (operator)` && by({ ...R, name: `${ch(0x202e)}op${ch(0x1b)}-key` }) === "op-key (operator)"
+      && by({ ...R, name: `${ch(0xab)}op${ch(0xbb)}` }) === `${ch(0xab)}op${ch(0xbb)} (operator)` && gui.decidedBy({ ...R, name: `${ch(0xab)}op${ch(0xbb)}` } as never, "part") === `${ch(0x2039)}op${ch(0x203a)} (operator)`
+      && /decidedBy: decidedBy\(p\.reviewer, 'proposal'\),/.test(load) && /Decided by \{p\.decidedBy\}/.test(page) && !/r\.kindNow|p\.reviewer\b|Proposal\['reviewer'\]|decidedBy\(/.test(page),
+    `who decided a proposal: its key's kind then, else now, said so, only where it is one of the registry's words, and wizard or constructor "a kind this page does not know", then and now; a name with no agent, an agent with no name, and nobody; the name on one line and cut; the proposals page's load prints it through the shared function and the page prints that (${by({ ...R, kind: "wizard", kindNow: "wizard" })}; ${by({ ...R, kind: null, kindNow: "wizard" })})`);
+}
+
 console.log("\n[41] review_settled_part, a settled part's decision over the contract (SMD-4446 PR 3b-2, migration 171): the core's argument rules, each refused by name before the store is asked; what it passes the store, the key's envelope and the read as given; each of the function's refusals as the core names it; the reply branch by branch, with the read a later decision passes back and who decided; the value's keys; the fault's hints; the tool's place in the manifest, the routes and the listing's words");
 {
   const { createCore } = await import("./core/index.ts");
