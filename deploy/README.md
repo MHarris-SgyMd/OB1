@@ -6652,7 +6652,8 @@ on macOS, `security`.
   removed. Upgrade dumps, the canary's dumps and env copies stay where they
   are.
 - **The copy off the machine.** The dump is encrypted with `age` to a public
-  key, so this machine can't read the copy back. It is uploaded to
+  key, so this machine can't read the copy back, unless the restore test is
+  set up with the private key (step 7). It is uploaded to
   `<PREFIX>/<project>/daily/` in the bucket with a CRC32 checksum, which a
   bucket under Object Lock requires, and its stored size is checked. The
   month's first copy also goes to `<PREFIX>/<project>/monthly/`.
@@ -6799,14 +6800,24 @@ on macOS, `security`.
      30 3 * * * bash /path/to/deploy/backup.sh --env-file /path/to/deploy/.env --runtime podman --if-due run
      ```
 7. **The restore test.** It needs the age private key on this machine, so
-   setting it up is a choice: a copy whose key is here can be read here.
+   setting it up is a choice. Without it, this machine holds only the public
+   key and can't read a copy. With it:
+   - **Any process running as you can read the key.** `security` makes an item
+     that trusts `security` itself, so no dialog guards it.
+   - **The key and the upload key together read every copy the bucket keeps:**
+     35 days of daily copies and 400 days of monthly ones, thoughts deleted or
+     forgotten since included.
+   - **A stolen Mac:** whoever gets into your session has all of that, not only
+     the live brain.
+
+   To set it up:
    - **On macOS,** in the Keychain, with `security` alone, as the upload key's
      secret:
      `security add-generic-password -s open-brain-backup-age -a age -w`
-     prompts for it: paste the `AGE-SECRET-KEY-…` line from your password
-     manager. Then add `AGE_IDENTITY_KEYCHAIN=open-brain-backup-age` to the
-     settings.
-   - **Elsewhere,** the key's file, mode 0600, named with
+     prompts for it twice: paste the `AGE-SECRET-KEY-…` line from your password
+     manager. To replace it, add `-U`. Then add
+     `AGE_IDENTITY_KEYCHAIN=open-brain-backup-age` to the settings.
+   - **Elsewhere,** the key's file, mode 0600 and no access list, named with
      `AGE_IDENTITY_FILE=`.
    - **Then run it once by hand** (`restore-test`). Its last line says
      `restore test passed:`, and `status` names the copy it restored. From
@@ -6837,34 +6848,57 @@ the machine some other way.
 
 **The restore test** (`restore-test`, and once a month in the nightly run
 where step 7 is done). It shows that the newest copy off the machine can be
-read, decrypted and restored, and holds what the dump did. It takes the
-brain's lock, so it never runs beside a backup.
+read, decrypted and restored, and holds what the dump did.
+- **The lock.** It takes the brain's lock, so it never runs beside a backup.
+  Where a backup holds it, `restore-test` takes no test and exits 1: run it
+  again. A test by hand that is still running at 03:30 holds that night's
+  backup back until the next login or night.
 - **The copy.** It downloads the newest copy under
-  `<PREFIX>/<project>/daily/`, by its name, with the stored checksum checked,
-  into a directory of the run's own, and checks its size.
-- **The counts it must hold:** the status file's, where the copy is of the
-  dump it names, else the copy's own metadata. A copy with neither is refused.
-- **The key.** The private key goes from the Keychain into a file of mode
-  0600 in that directory, and is removed as soon as `age` has read it. It is
-  never an argument, an environment variable or printed.
-- **The scratch postgres:** a container named
-  `<project>-restore-test-<UTC time>`, from the image the brain's own postgres
-  runs, on no network, its data on a volume of its own. It is never the live
-  brain. The dump goes in with `pg_restore --no-owner --no-privileges
-  --exit-on-error`, so any error fails the test.
-- **What it checks:** the thoughts and audit events lie within the counts the
-  dump recorded; the vector search (`match_thoughts`) finds a thought as its
-  own nearest; and the keyword search (`search_thoughts_keyword`) finds a word
-  of that thought's.
+  `<PREFIX>/<project>/daily/`, by its name, into a directory of the run's own,
+  and checks its size. The stored checksum is checked where the provider gives
+  one for the whole object. `age` authenticates what it decrypts, so a copy cut
+  short or changed fails the test either way.
+- **The counts it must hold:** the copy's own metadata, which must agree with
+  the status file where that names the same dump. A copy uploaded before
+  uploads carried counts uses the status file's. A copy with neither is
+  refused.
+- **The key.** It is read from the Keychain only once the copy is down,
+  into a file of mode 0600 in that directory, and removed as soon as `age` is
+  done with it. It is never an argument, an environment variable or printed.
+- **The scratch postgres:**
+  - a container named `<project>-restore-test-<UTC time>`;
+  - the image the brain's running postgres runs, or, with the brain down, the
+    one its compose file names;
+  - on no network, with the stack's 1 GiB of `/dev/shm`;
+  - its data on a volume of its own.
+
+  It is never the live brain. The dump goes in with `pg_restore --no-owner
+  --no-privileges --exit-on-error`, so any error fails the test.
+- **What it checks:**
+  - the audit events lie within the counts the dump recorded;
+  - the thoughts differ from those counts by no more than the audit events
+    written between each count and the dump, since every change to a thought
+    appends one;
+  - the vector search (`match_thoughts`) finds a thought as its own nearest;
+  - the keyword search (`search_thoughts_keyword`) finds a word of that
+    thought's.
 - **What it leaves:** nothing. The container and its volume are removed by
-  name, and a test that was killed leaves them for the next one, which
-  removes them.
-- **Disk:** room for the copy and its decrypted dump at once, plus the
-  reserve, on this machine's disk; the restored database takes about the live
-  one's size in the runtime's own storage while the test runs.
-- **Its record:** `status` says when the last test ran, which copy it
-  restored and what it counted. A failed test warns and is tried again a day
-  later. It never marks the backup itself as failed.
+  name. A test that was killed leaves them for the next one, which removes
+  them. The upload key's credentials file and the decrypted dump go first,
+  however the run ends.
+- **Disk:**
+  - **On this machine's disk:** room for the copy and its decrypted dump at
+    once, plus the reserve.
+  - **In the runtime's own storage,** which the live brain's data shares:
+    four times the copy, plus the reserve. That is the podman machine's disk
+    on a Mac, and `/var/lib/docker` under Docker Engine. Below that, the test
+    refuses rather than fill the disk the live brain writes to.
+- **Its record:** `status` says when the last test ran, which copy it tested,
+  what it counted and which searches ran. A failed test warns and is tried
+  again a day later, and never marks the backup itself as failed.
+- **`status`'s exit:** it exits 1 for a restore test only when none has passed
+  in 35 days. A monitor that reads only the exit code sees a failed test only
+  that late; the nightly run warns at once.
 
 **Reading a copy back by hand**, on a machine without the test:
 1. Download the copy with the provider's web console, or its CLI under a key
