@@ -9878,8 +9878,8 @@ console.log("\n[54] Upstream entries through both doors (SMD-3895 PR 2, migratio
       `a capture-only key's url is written asserted, its scope capture; a thought or an import entry is refused 403 REFUSED_UPSTREAMS_SCOPE through both doors, nothing written (${hookThought.status} ${String(hookThought.body.kind)} ${hookImport.text.slice(0, 60)})`);
 
     // Withdrawals: another key's refused (the rival, no operator, on the writer's), a read key's refused, the writer's
-    // own as unavailable stays listed, marked, the rival's own over MCP. The writer is an operator key by here ([4]'s
-    // set_agent_kind), which withdraws any entry: test-schema [172] holds that.
+    // own as unavailable stays listed, marked, the rival's own over MCP. The writer is an operator key by here (an
+    // earlier section's set_agent_kind), which withdraws any entry: test-schema [172] holds that.
     const errata = r.entries.find((e) => e.ref === "https://example.com/errata")!, inst = r.entries.find((e) => e.kind === "instrument")!;
     const notYours = await rest("POST", `/v1/upstreams/${errata.id}/withdraw`, {}, KEYS.rival);
     const byReader = await rest("POST", `/v1/upstreams/${errata.id}/withdraw`, {}, KEYS.reader);

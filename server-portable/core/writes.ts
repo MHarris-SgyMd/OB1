@@ -514,9 +514,8 @@ export async function capture(ctx: Ctx, principal: Principal, { content, derived
     // (SOURCE_NOT_FOUND, SOURCE_MOVED…) would tell a capture-only key whether a thought exists (the maintainer,
     // 2026-12-18). Refused before any model call, so nothing is written. Its derived_from stays open to it, trimmed.
     if (support !== undefined && !reader) return refuse({ code: "REFUSED_SUPPORT_SCOPE", retryable: false });
-    // Upstream entries (SMD-3895 PR 2): open to a capture-only key, its entries asserted, but for a thought entry
-    // (UPSTREAM_NOT_FOUND would say whether a thought exists) and an import entry (its status would say what the
-    // thought was imported from). Refused before any model call, so nothing is written.
+    // Upstream entries (SMD-3895 PR 2): open to a capture-only key, its entries asserted, but for the kinds
+    // upstreamsScope names. Refused before any model call, so nothing is written.
     const upstreamsBad = upstreamsScope(upstreams, reader);
     if (upstreamsBad) return refuse(upstreamsBad);
     // The grounding arguments' shapes and scope (SMD-1733), before any name is read or model call paid for.
@@ -1147,8 +1146,7 @@ type UpstreamsWriter = "capture_thought" | "update_thought";
 
 /**
  * The kinds a capture-only key may not name (SMD-3895 PR 2): a thought entry, whose UPSTREAM_NOT_FOUND would say whether
- * a thought exists, and an import entry, whose status would say what the thought was imported from. Null when the key
- * can read or names neither.
+ * a thought exists, and an import entry (the brain's own source row). Null when the key can read or names neither.
  */
 function upstreamsScope(upstreams: UpstreamInput[] | undefined, reader: boolean): Extract<Refusal, { code: "REFUSED_UPSTREAMS_SCOPE" }> | null {
   if (reader || !upstreams) return null;
@@ -1364,7 +1362,8 @@ export async function updateThought(ctx: Ctx, principal: Principal, { id: name, 
   if (twice) return refuse(twice);
   if ((support !== undefined || upstreams !== undefined) && content === undefined && metadata_patch === undefined && supersedes === undefined && !declares) {
     // A record, entries, or both, and nothing of the thought (SMD-3895 PR 2): the record first, as alone; the entries
-    // after it, beside a record that stands, or alone, their thought checked as the record's is.
+    // after it, whatever the record answered, unless the call was refused (NOT_FOUND, a stale read); or entries alone,
+    // their thought checked as the record's is.
     if (support === undefined) return upstreamsAlone(ctx, principal, { id, byClientKey, upstreams: upstreams!, ifUnchangedSince: if_unchanged_since });
     const alone = await supportAlone(ctx, principal, { id, byClientKey, support, ifUnchangedSince: if_unchanged_since });
     if (!alone.ok || upstreams === undefined) return alone;

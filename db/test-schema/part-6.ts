@@ -8384,7 +8384,7 @@ console.log("\n[171] Migration 189: prefer_current and plan_context rank a fact 
   }
 }
 
-console.log("\n[172] Migration 190: a thought's upstream entries (SMD-3895 PR 2) — thought_upstreams commented naming 190, its two refusing triggers and its nine functions; an entry's status the database's (verified for the brain's own import, written by the import path alone; asserted for a key's word, its import entries too; unknown for a write naming no key), a caller's differing word kept as asked_status; each key's set its own (sent again kept, no longer sent closed replaced, another key's untouched, an empty list closing its own); the refusals (a shape, a self-reference, a thought entry naming no thought, a thought not there); a withdrawal of one's own, as unavailable kept listed and marked, another key's refused, an operator's of any, one closed already nothing to withdraw, a bad reason raised; the marks read now (gone, moved); the entries going with their thought; append-only but for a window's close and the cascade; the backfill of a source row without one, and a re-apply keeping every row and backfilling nothing new");
+console.log("\n[172] Migration 190: a thought's upstream entries (SMD-3895 PR 2) — thought_upstreams commented naming 190, its two refusing triggers and its nine functions; an entry's status the database's (verified for the brain's own import, written by the import path and the backfill alone; asserted for a key's word, its import entries too; unknown for a write naming no key), a caller's differing word kept as asked_status; each key's set its own (sent again kept, no longer sent closed replaced, another key's untouched, an empty list closing its own); the refusals (a shape, a self-reference, a thought entry naming no thought, a thought not there); a withdrawal of one's own, as unavailable kept listed and marked, another key's refused, an operator's of any, one closed already nothing to withdraw, a bad reason raised; the marks read now (gone, moved); the entries going with their thought; append-only but for a window's close and the cascade; the backfill of a source row without one, and a re-apply keeping every row and backfilling nothing new");
 {
   const file = files.find((f) => f.endsWith("_thought_upstreams.sql")) ?? "no NNN_thought_upstreams.sql";
   const J_ = (x: unknown) => JSON.stringify(x);
@@ -8417,7 +8417,7 @@ console.log("\n[172] Migration 190: a thought's upstream entries (SMD-3895 PR 2)
   try {
     await db.exec(`INSERT INTO ob1_agents (label, kind) VALUES ('[172] op', 'operator'), ('[172] a', 'agent'), ('[172] b', 'agent')`);
 
-    // The shape: the table, its comment, its triggers, the five functions, each naming 190.
+    // The shape: the table, its comment, its triggers, the nine functions, each naming 190.
     const tc = (await one<{ c: string | null }>(`SELECT obj_description('thought_upstreams'::regclass, 'pg_class') AS c`)).c ?? "";
     const trig = (await one<{ t: string }>(`SELECT string_agg(tgname, ',' ORDER BY tgname) AS t FROM pg_trigger WHERE tgrelid = 'thought_upstreams'::regclass AND NOT tgisinternal`)).t;
     const fns = await q<{ c: string | null }>(`SELECT obj_description(p.oid, 'pg_proc') AS c FROM pg_proc p WHERE p.oid IN ('record_thought_upstreams(uuid, jsonb)'::regprocedure, 'record_import_upstream(uuid)'::regprocedure, 'withdraw_thought_upstream(uuid, text, jsonb)'::regprocedure, 'thought_upstreams(uuid)'::regprocedure, 'ob1_upstreams_guard()'::regprocedure, 'ob1_upstream_status(boolean)'::regprocedure, 'ob1_upstream_json(thought_upstreams)'::regprocedure, 'ob1_upstream_mine(thought_upstreams, text, uuid)'::regprocedure, 'ob1_upstream_brains(thought_upstreams)'::regprocedure)`);
@@ -8449,7 +8449,7 @@ console.log("\n[172] Migration 190: a thought's upstream entries (SMD-3895 PR 2)
     await q(`SELECT record_thought_source($1::uuid, 'markdown', 'notes/b.md', 'canon B moved', 'text/markdown')`, [b]);
     const bRead = (await read(b)).entries;
     const moved = bRead.find((e) => e.status === "verified");
-    // The key's own matching import, now asserted, sent again after the move: kept, no raise (review pass 2: 23505).
+    // The key's own matching import, asserted, sent again after the move: kept, no raise (review pass 2: 23505).
     const ivAgain = await wrote("[172] a", b, [{ kind: "import", ref: "markdown:notes/b.md", version: h, status: "verified" }]);
     assert(ib.added === 1 && ib.entries![0].status === "verified" && ib.entries![0].writer?.name === "[172] importer"
         && iv.entries![0].status === "asserted" && iv.entries![0].asked_status === "verified" && ia.entries![0].status === "asserted"
@@ -8502,7 +8502,8 @@ console.log("\n[172] Migration 190: a thought's upstream entries (SMD-3895 PR 2)
     assert(gone.mark === "gone" && left === 0 && guard.every((g) => /append-only/.test(g)),
       `a thought entry whose thought was deleted reads gone; the deleted thought's own entries went with it; a direct delete, an edit, a reopening and a truncate are refused (${J_(guard.map((g) => g.slice(0, 40)))})`);
 
-    // Review pass 1. A key's set by agent id or name: a key that wrote before its registry row stood keeps one set.
+    // Review pass 1. A key's set by agent id, or by name where an entry recorded none: a key that wrote before its
+    // registry row stood keeps one set.
     const late = await made("a note by a key registered later");
     await wrote("[172] late", late, [{ kind: "url", ref: "https://example.com/before" }]);
     await db.exec(`INSERT INTO ob1_agents (label, kind) VALUES ('[172] late', 'agent')`);
@@ -8534,9 +8535,9 @@ console.log("\n[172] Migration 190: a thought's upstream entries (SMD-3895 PR 2)
       `a key's set holds what it wrote before its registry row stood; its unavailable entry sent again is kept, still unavailable, one row; another key's identical entry is its own; a changed observed_at replaces; a ref on two lines, a zone out of range, a BC date and a zone-less time are refused BAD_ENTRIES; a thought not there is said before the entries (${J_({ late: [lateNext.closed, lateNext.added], un: [unAgain.kept, unAgain.added, unRows], b: [bSame.added, obs1.closed], bad: badInputs.map((r) => r.error), goneFirst: goneFirst.error })})`);
 
     // The brain's own import, one per source (the maintainer, 2026-12-30): a backfilled entry kept by the import path,
-    // replaced whoever wrote it once the canonical moves; a key's matching import its own asserted entry, which its empty
-    // set closes and the brain's never; only an operator closes the brain's, and neither the import path nor a re-apply
-    // re-creates it; a take closes the old holder's; no source row closes it.
+    // replaced whoever wrote it once the canonical moves; a key's matching import its own asserted entry, which the
+    // key's empty set closes, the brain's left open; of the keys only an operator closes the brain's, and neither the
+    // import path nor a re-apply re-creates one an operator closed.
     const im = await made("a ticket imported before 190");
     await q(`SELECT record_thought_source($1::uuid, 'linear', 'SMD-1710', 'canon v1', 'application/json')`, [im]);
     try { await reapply(file); } catch { /* the rows below say it */ }
@@ -8564,8 +8565,9 @@ console.log("\n[172] Migration 190: a thought's upstream entries (SMD-3895 PR 2)
       `the import path keeps the backfilled entry; a key's matching import is its own asserted entry, which its empty set closes and the brain's not; the canonical moved, the import path replaces the backfill's; its writer, no operator, may not close it; an operator's unavailable mark stays, listed once, the import path and a re-apply re-creating nothing (${J_({ i1: [i1.unchanged, i1.kept], v1, keySends: [keySends.added, keySends.entries?.[0]?.status], keyEmpties: keyEmpties.closed, i2: [i2.closed, i2.added], v2, notOp: notOp.code, i3: [i3.added, i3.kept], listed: listed.map((e) => e.mark), v3 })})`);
 
     // A take moves the identity to another thought: the import path there closes the old holder's entry; a thought whose
-    // source row is gone has its entry closed. Keys' and the brain's entries never collide on the index (review pass 2):
-    // an import a write naming no key asserted before the source arrived, then the import path naming no key either.
+    // source row is gone has its entry closed. Keys' and the brain's entries do not collide on the unique indexes
+    // (review pass 2): an import entry a write naming no key made (unknown) before the source arrived, then the import
+    // path naming no key either.
     const t1 = await made("a ticket's first head"), t2 = await made("a ticket's next head");
     await q(`SELECT record_thought_source($1::uuid, 'linear', 'SMD-1711', 'canon t', 'application/json')`, [t1]);
     await importAs(t1);
@@ -8588,8 +8590,8 @@ console.log("\n[172] Migration 190: a thought's upstream entries (SMD-3895 PR 2)
       `a take: the new holder's import closes the old holder's verified entry; no source row: the entry closed; a write naming no key and the import path naming none hold an entry each, no collision (${J_({ took: [took.added, took.closed], oldHolder, newHolder, loneGone: loneGone.ok ? loneGone.closed : loneGone.error, early: early.ok, late: lateImport.ok ? lateImport.added : lateImport.error })})`);
 
     // Review pass 3. A source back at an earlier hash is written again: a revert (A, B, A), a take and a take back, a
-    // source row gone and back. Only an operator's close holds, and for that source at that hash. kept is the open entry
-    // that stood before the call: 0 on a first write.
+    // source row gone and back. Only an operator's close holds, for that source at that hash on that thought. kept is
+    // the open entry that stood before the call: 0 on a first write.
     const rv = await made("a markdown file edited and reverted");
     const canon = async (id: string, c: string, take = false) => q(`SELECT record_thought_source($1::uuid, 'markdown', 'notes/rv.md', $2, 'text/markdown', NULL, $3)`, [id, c, take]);
     await canon(rv, "canon A");

@@ -283,8 +283,8 @@ export type UpstreamsWriteOpts = { thought: string; entries: UpstreamInput[]; ac
  * 190's writer after the thought's write, in a short transaction of its own (SMD-3895 PR 2; the maintainer,
  * 2026-12-29), as recordSupportOn is: record_thought_upstreams stamps the writer from ob1.actor alone, and replaces that
  * writer's set, so the key's envelope, its scope stated, is set for the transaction first; without it the entries name
- * no writer and read unknown. The store's recordUpstreams, and the importers' through ingest-structure.ts (which call
- * 190 on their own transaction, the actor theirs).
+ * no writer and read unknown. The store's recordUpstreams; the importers call 190's record_import_upstream instead, on
+ * their own transaction, the actor theirs (ingest-structure.ts).
  */
 export async function recordUpstreamsOn(sql: SQL, opts: UpstreamsWriteOpts): Promise<UpstreamsWrite> {
   const envelope = itemEnvelope(opts.actor, opts.scope, undefined);

@@ -40,11 +40,13 @@
 --      entries) replaces the entries of the key that writes, read by its
 --      agent id, or by its name where none was recorded (ob1_upstream_mine:
 --      a key whose agent id resolves later keeps one set, and a new key
---      given an old key's name takes none of its entries): an entry it sends again the same in
---      every field is kept, one it no longer sends is closed `replaced`, a
---      new one added. An entry it closed `unavailable` stays in its set: sent
---      again (kind, ref and version), it is kept as it is, still unavailable,
---      and cannot be reopened (2026-12-30). Another key's entries are never
+--      given an old key's name takes none of the entries the old key's agent id
+--      wrote): an entry the key
+--      sends again the same in every field is kept, one it no longer sends is
+--      closed `replaced`, a new one added. One of its entries closed
+--      `unavailable` (by it or an operator) stays in its set: sent again
+--      (kind, ref and version), it is kept as it is, still unavailable, and
+--      cannot be reopened (2026-12-30). Another key's entries are never
 --      touched. An empty list closes the key's open ones.
 --      withdraw_thought_upstream closes one entry by id, `withdrawn`, or
 --      `unavailable` (the source cannot be reached): an operator key any
@@ -56,12 +58,14 @@
 --      (ingest-structure.ts), closes `replaced` every open verified import on
 --      the thought that is not its source row now, and on any other thought
 --      that no longer holds that source (a take), whoever wrote it; and writes
---      one unless one of that source and hash stands open or an operator
---      closed one. Only an operator closes one otherwise, and it stays closed
---      for that source at that hash: the import path re-creates none an
---      operator withdrew or marked unavailable, while one it replaced itself
---      is written again when the source comes back to that hash (a revert, a
---      take back; review pass 3). A new hash is a new entry.
+--      one unless one of that source and hash stands open on the thought or an
+--      operator closed one there. Only an operator closes one otherwise, and
+--      it stays closed for that source at that hash on that thought: the
+--      import path re-creates none an operator withdrew or marked unavailable,
+--      while one it replaced itself is written again when the source comes
+--      back to that hash (a revert, a take back; review pass 3). A new hash is
+--      a new entry, and so is a take of the source to another thought
+--      (2026-12-30, review pass 4).
 --   4. MARKS, read, never stored: an entry naming a thought that is not there
 --      reads `gone`, or `forgotten` (139's ledger); a verified import that is
 --      no longer its thought's source row (the canonical changed, the
@@ -69,8 +73,10 @@
 --      entry closed `unavailable` reads `unavailable` and stays among the
 --      thought's upstreams.
 --   5. THE BACKFILL: a verified import entry for every thought_sources row
---      that never had one, its writer named `migration 190` (no agent, no
---      kind). The import path replaces it when the source next moves.
+--      with none of its source and hash open, or closed by an operator, on
+--      its thought (as the import path writes), its writer named
+--      `migration 190` (no agent, no kind). The import path replaces it when
+--      the source next moves.
 --   6. THE FUNCTIONS (SECURITY INVOKER, PUBLIC's EXECUTE, as every core
 --      function):
 --      * record_thought_upstreams(p_thought_id, p_entries): jsonb. p_entries
@@ -84,9 +90,9 @@
 --        with forgotten; one the key holds already is kept, its thought gone
 --        or not). The writer is read from ob1.actor, as record_support
 --        reads it, so a caller sets it for the transaction first.
---      * record_import_upstream(p_thought_id): jsonb, as above, its entries
---        the thought's verified imports open or marked unavailable; the
---        writer ob1.actor's.
+--      * record_import_upstream(p_thought_id): jsonb, as above but refused
+--        THOUGHT_NOT_FOUND or FORGOTTEN alone, its entries the thought's
+--        verified imports open or marked unavailable; the writer ob1.actor's.
 --      * withdraw_thought_upstream(p_id, p_reason, p_actor): jsonb {outcome:
 --        withdrawn | nothing_to_withdraw | refused, code, entry}. Refused
 --        NOT_FOUND or NOT_YOURS; a reason other than withdrawn or unavailable
@@ -119,12 +125,12 @@
 --   functions: the guard; four helpers (ob1_upstream_json,
 --   ob1_upstream_status, ob1_upstream_mine, ob1_upstream_brains); three
 --   writers (record_thought_upstreams, record_import_upstream,
---   withdraw_thought_upstream); and the read (thought_upstreams). Rows written: the
---   backfill's, one per thought_sources row that never had a verified entry,
---   in the new table alone. No other
+--   withdraw_thought_upstream); and the read (thought_upstreams). Rows
+--   written: the backfill's (WHAT 5), in the new table alone. No other
 --   table changes. MINOR under MAINTAINING.md's versioning. Re-applied: the
 --   table and its rows kept, the grants carried again, the functions and
---   triggers replaced as they were, the backfill finding nothing new.
+--   triggers replaced as they were, the backfill writing only for a source
+--   row the import path left without one.
 --   test-schema [172].
 --
 -- Prerequisites
@@ -212,9 +218,9 @@ COMMENT ON COLUMN thought_upstreams.writer_name IS
 
 -- ob1:upstreams-one-open — a key's entries: one open per thought, writer,
 -- kind, ref and version; the brain's own (verified imports): one open per
--- thought and source (review pass 2: one index for both refused writes the
--- rules allow). The ref and version hashed, as a ref may be longer than a
--- btree entry holds.
+-- thought and source (two indexes since review pass 2: a single one over both
+-- refused writes the rules allow). The ref and version hashed, as a ref may
+-- be longer than a btree entry holds.
 CREATE UNIQUE INDEX IF NOT EXISTS thought_upstreams_one_open_key
   ON thought_upstreams (thought_id, (COALESCE(writer_agent_id::text, 'name:' || writer_name, '')), kind, md5(ref), md5(COALESCE(version, '')))
   WHERE closed_at IS NULL AND NOT (kind = 'import' AND status = 'verified');
@@ -369,7 +375,7 @@ AS $$
               ELSE (p_agent IS NOT NULL AND u.writer_agent_id = p_agent) OR (u.writer_agent_id IS NULL AND u.writer_name = p_name) END
 $$;
 COMMENT ON FUNCTION ob1_upstream_mine(thought_upstreams, text, uuid) IS
-  'Whether an upstream entry is the writer''s: one its agent id wrote, or one written under its name with no agent id recorded; with no name, an entry written with none. A key whose agent id resolves after it first wrote keeps one set; a new key given an old key''s name takes none of the old key''s. Migration 190.';
+  'Whether an upstream entry is the writer''s: one its agent id wrote, or one written under its name with no agent id recorded; with no name, an entry written with none. A key whose agent id resolves after it first wrote keeps one set; a new key given an old key''s name takes none of those the old key''s agent id wrote. Migration 190.';
 
 -- A verified import entry is the brain's own reading, not a key's word (the
 -- maintainer, 2026-12-30, review passes 1 and 2): written by the import path
@@ -425,7 +431,8 @@ BEGIN
     RETURN jsonb_build_object('ok', false, 'error', 'THOUGHT_NOT_FOUND', 'thought_id', p_thought_id);
   END IF;
   -- The shape, before any lock: an array of at most 20 objects, each a kind
-  -- of the six, a ref, and where given a version, an observed_at and a status.
+  -- of the six, a ref, and where given a version, an observed_at and a status;
+  -- no upstream named twice at one version.
   IF p_entries IS NULL OR jsonb_typeof(p_entries) <> 'array' THEN
     RETURN jsonb_build_object('ok', false, 'error', 'BAD_ENTRIES', 'thought_id', p_thought_id, 'reason', 'entries must be a JSON array');
   END IF;
@@ -657,11 +664,11 @@ BEGIN
      WHERE u.thought_id <> p_thought_id AND u.closed_at IS NULL AND ob1_upstream_brains(u) AND u.ref = v_ref
        AND NOT EXISTS (SELECT 1 FROM thought_sources s WHERE s.thought_id = u.thought_id AND s.system || ':' || s.identity = u.ref);
     GET DIAGNOSTICS v_away = ROW_COUNT;
-    -- Written unless one of this source and hash stands open, or an operator
-    -- closed one (withdrawn, or marked unavailable): that stays so (the
-    -- maintainer, 2026-12-30), as the backfill's re-apply leaves it. One this
-    -- path replaced is no bar: a source back at an earlier hash (a revert, a
-    -- take back) is written again (review pass 3).
+    -- Written unless one of this source and hash stands open on this thought,
+    -- or an operator closed one here (withdrawn, or marked unavailable): that
+    -- stays so (the maintainer, 2026-12-30), as the backfill's re-apply leaves
+    -- it. One this path replaced is no bar: a source back at an earlier hash
+    -- (a revert, a take back) is written again (review pass 3).
     IF NOT EXISTS (SELECT 1 FROM thought_upstreams u
                     WHERE u.thought_id = p_thought_id AND ob1_upstream_brains(u) AND u.ref = v_ref AND u.version = v_hash
                       AND (u.closed_at IS NULL OR u.close_reason IN ('withdrawn', 'unavailable'))) THEN
@@ -683,7 +690,7 @@ BEGIN
 END;
 $$;
 COMMENT ON FUNCTION record_import_upstream(uuid) IS
-  'The brain''s own import entry on a thought (SMD-3895 PR 2; the maintainer, 2026-12-29 and 2026-12-30), the one writer of verified but the backfill: from its thought_sources row, ref <system>:<identity> and version the canonical''s sha256, the writer ob1.actor''s. Closes `replaced` every open verified import on the thought that is not that row now, and on every other thought that no longer holds that source (a take), whoever wrote it; writes one unless one of that source and hash stands open or an operator closed one (withdrawn, or marked unavailable), which stays so; one this path replaced is no bar, so a source back at an earlier hash (a revert, a take back) is written again. An operator''s close holds for that source at that hash: a new hash is a new entry. A thought with no source row has its own verified imports closed and none written (another thought''s of the same source close at that source''s next import on the thought holding it: the import path is always called where a source row was just recorded). An operator''s close holds on the thought where it was made: a take of the source to another thought writes a fresh entry there (the maintainer, 2026-12-30). The board sync and the importers call it after the source row (db/ingest-structure.ts). Answers as record_thought_upstreams does: kept is 1 where an open entry of that source and hash stood already, entries the thought''s verified imports open or unavailable. Migration 190.';
+  'The brain''s own import entry on a thought (SMD-3895 PR 2; the maintainer, 2026-12-29 and 2026-12-30), the one writer of verified but the backfill: from its thought_sources row, ref <system>:<identity> and version the canonical''s sha256, the writer ob1.actor''s. Closes `replaced` every open verified import on the thought that is not that row now, and on every other thought that no longer holds that source (a take), whoever wrote it; writes one unless one of that source and hash stands open on the thought or an operator closed one there (withdrawn, or marked unavailable), which stays so for that source at that hash on that thought: a new hash is a new entry, and so is a take of the source to another thought (the maintainer, 2026-12-30); one this path replaced is no bar, so a source back at an earlier hash (a revert, a take back) is written again. A thought with no source row has its own verified imports closed and none written (another thought''s of the same source close at that source''s next import on the thought holding it: the import path is always called where a source row was just recorded). The board sync and the importers call it after the source row (db/ingest-structure.ts). Answers in record_thought_upstreams'' shape, its refusals THOUGHT_NOT_FOUND and FORGOTTEN alone: kept is 1 where an open entry of that source and hash stood already, entries the thought''s verified imports open or unavailable. Migration 190.';
 
 -- ---------------------------------------------------------------------------
 -- withdraw_thought_upstream — one entry closed, withdrawn or unavailable
@@ -723,7 +730,7 @@ BEGIN
 END;
 $$;
 COMMENT ON FUNCTION withdraw_thought_upstream(uuid, text, jsonb) IS
-  'Closes one upstream entry (SMD-3895 PR 2): p_reason withdrawn (the default) or unavailable (the source cannot be reached; the entry stays among the thought''s upstreams, marked), any other raising 22023. p_actor is the caller''s envelope (117''s ob1_actor_maker: one naming nobody raises 42501). An operator key closes any entry, any other key its own. {outcome: withdrawn | nothing_to_withdraw (closed already) | refused, code (NOT_FOUND, NOT_YOURS), entry (ob1_upstream_json)}. Migration 190.';
+  'Closes one upstream entry (SMD-3895 PR 2): p_reason withdrawn (the default) or unavailable (the source cannot be reached; the entry stays among the thought''s upstreams, marked), any other raising 22023. p_actor is the caller''s envelope (117''s ob1_actor_maker: one naming nobody raises 42501). An operator key closes any entry, any other key its own but never the brain''s own verified imports (refused NOT_YOURS). {outcome: withdrawn | nothing_to_withdraw (closed already) | refused, code (NOT_FOUND, NOT_YOURS), entry (ob1_upstream_json)}. Migration 190.';
 
 -- ---------------------------------------------------------------------------
 -- thought_upstreams — a thought's entries, read
@@ -752,15 +759,15 @@ COMMENT ON FUNCTION thought_upstreams(uuid) IS
 -- ---------------------------------------------------------------------------
 -- The backfill: a verified import entry for each source row without one
 -- ---------------------------------------------------------------------------
--- ob1:upstreams-backfill — the maintainer's decision 3 (2026-12-29), stamped
+-- ob1:upstreams-backfill — WHAT 5 above (the maintainer, 2026-12-29), stamped
 -- as the migration's: a name and no agent, kind or scope.
 INSERT INTO thought_upstreams (thought_id, kind, ref, version, status, writer_name)
 SELECT s.thought_id, 'import', s.system || ':' || s.identity, s.canonical_hash, 'verified', 'migration 190'
   FROM thought_sources s
  -- A verified entry of that source and hash standing open, or one an
- -- operator closed: a re-apply re-creates none an operator withdrew (review
- -- pass 1), and writes one the import path replaced, its source back at that
- -- hash (review pass 3), as record_import_upstream does.
+ -- operator closed: a re-apply re-creates none an operator withdrew or marked
+ -- unavailable (review pass 1), and writes one the import path replaced, its
+ -- source back at that hash (review pass 3), as record_import_upstream does.
  WHERE NOT EXISTS (SELECT 1 FROM thought_upstreams u
                     WHERE u.thought_id = s.thought_id AND u.kind = 'import' AND u.status = 'verified'
                       AND u.ref = s.system || ':' || s.identity AND u.version = s.canonical_hash

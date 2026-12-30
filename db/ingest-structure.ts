@@ -147,7 +147,8 @@ export async function recordStructure(sql: SQL, thoughtId: string, s: Structure,
  * The thought's own import as a verified upstream entry (SMD-3895 PR 2, migration 190; the maintainer, 2026-12-29 and
  * 2026-12-30): 190's record_import_upstream, from the thought_sources row just recorded — one per source, the brain's
  * own, kept whoever wrote it: a canonical that moved closes the entry for the old hash, the backfill's or another
- * importer's included, and an entry already matching is kept. The writer of a new one is the transaction's actor
+ * importer's included, and an entry already matching is kept; none is written again where an operator closed one of
+ * that source and hash on the thought. The writer of a new one is the transaction's actor
  * (ob1.actor, as the caller set it). Under a savepoint on a transaction, so a write that raises (a role without the
  * grant) leaves the row, the canonical, the links and the mentions standing, and is said in the result instead.
  * Undefined on a brain before 190.

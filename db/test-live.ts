@@ -24371,7 +24371,7 @@ if (want("19")) {
   assert(s1.structure?.upstream === "written" && upRow?.kind === "import" && upRow.ref === "linear:SMD-90001" && upRow.version === srcHash?.h && upRow.status === "verified" && upRow.writer_name === INGEST_ACTOR.name,
     `the import is a verified upstream entry, ref <system>:<identity> at the canonical's hash, written by the importer (${JSON.stringify({ upstream: s1.structure?.upstream, upRow })})`);
   // The import entry's write raising (a role short of the grant, say) is held to its savepoint (SMD-3895 PR 2 review
-  // pass 2): the record, its canonical and its links land; the result says the entry was not written.
+  // pass 2): the record and its canonical land; the result says the entry was not written.
   await sql.unsafe(`ALTER FUNCTION record_import_upstream(uuid) RENAME TO record_import_upstream_live19`);
   await sql.unsafe(`CREATE FUNCTION record_import_upstream(p uuid) RETURNS jsonb LANGUAGE plpgsql AS $f$ BEGIN RAISE EXCEPTION 'live19: the entry write fails'; END $f$`);
   const raising = docOf(corpusIngested(dumpOf({ ...SAMPLE_ISSUE, identifier: "SMD-90097", title: "A synthetic ticket whose entry fails", description: "Nothing linked.", project: null, labels: { nodes: [] }, createdAt: "2026-09-01T00:00:00.000Z" })));

@@ -2855,7 +2855,7 @@ files a raised trust. The writer is stamped from `ob1.actor` (117's
 `ob1_actor_maker`). Each key owns its set (176's rule), read by its agent id,
 or by its name where none was recorded (`ob1_upstream_mine`: a key whose
 agent id resolves later keeps one set, and a new key given an old key's name
-takes none of its entries): `record_thought_upstreams(thought, entries)` keeps the key's
+takes none of the entries the old key's agent id wrote): `record_thought_upstreams(thought, entries)` keeps the key's
 entries sent again the same in every field, closes `replaced` those it no
 longer sends and adds the new ones, never touching another key's; an entry
 the key closed `unavailable` stays in its set, kept as it is when sent again,
@@ -2882,17 +2882,17 @@ canonical changed, the identity taken by another thought, or the row gone),
 any DELETE but its thought's cascade, and TRUNCATE, for the owner too; a role
 holding INSERT on the table can still write a row directly, as with 173's
 and 176's records. The migration backfills a verified import entry for every
-`thought_sources` row that never had one, its writer named `migration 190`,
+`thought_sources` row without one open, its writer named `migration 190`,
 which the import path replaces when the source next moves. An
 `observed_at` is a day (its UTC midnight) or a time with its zone.
-`capture_thought` and `update_thought` send `upstreams` (at most 20),
+`capture_thought` and `update_thought` take `upstreams` (at most 20),
 written after the thought in a write of their own as a support record is; a capture-only key may not name a `thought` or an `import` entry
 (`REFUSED_UPSTREAMS_SCOPE`). The derivation read and the backup are SMD-3895's
 PR 3. The support group gains SELECT, INSERT and UPDATE on the table and
 SELECT on `thought_sources`, the structure group the table's three, carried
-to the roles holding each; preflight's `upstreams` row checks the functions
-and the grants. Needs 008, 053, 117, 139 and 173, refusing by name without
-them; a re-apply keeps the rows and re-creates no entry closed since. test-schema [172],
+to the roles holding each; preflight's `upstreams` row checks the functions,
+the table and the grants. Needs 008, 053, 117, 139 and 173, refusing by name without
+them; a re-apply keeps the rows and re-creates none an operator closed. test-schema [172],
 test-rest-sql [54].
 
 Migration 180 records runs (SMD-5500, the first build step of SMD-3477's

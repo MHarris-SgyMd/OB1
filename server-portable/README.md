@@ -3149,7 +3149,7 @@ and close them, over REST and MCP alike:
 
 | Tool | REST | Group | Answers |
 | --- | --- | --- | --- |
-| `capture_thought`'s `upstreams` | `POST /v1/thoughts`, in the body | capture (a capture-only key: no `thought` or `import` entry) | the capture's value with `upstreams`: record_thought_upstreams's answer, or null when none was sent |
+| `capture_thought`'s `upstreams` | `POST /v1/thoughts`, in the body | capture (a capture-only key: no `thought` or `import` entry) | the capture's value with `upstreams`: record_thought_upstreams's answer or the server's UNAVAILABLE, or null when none was sent or a client_key matched a thought holding other text |
 | `update_thought`'s `upstreams` | `PATCH /v1/thoughts/{id}`, in the body | write | the edit's value with `upstreams`; `upstreamsOnly` when it came alone (or beside `support` alone) |
 | `thought_upstreams` | `GET /v1/thoughts/{id}/upstreams` | read | `{thoughtId, found, forgottenAt, entries, history, more}` |
 | `withdraw_upstream` | `POST /v1/upstreams/{id}/withdraw`, `reason` in the body | write | `{outcome: withdrawn \| nothing_to_withdraw, entry}` |
@@ -3159,7 +3159,7 @@ and close them, over REST and MCP alike:
   `verified` only for the brain's own import entry, which its importers write. A status
   the caller sends that differs is kept beside it (`askedStatus`).
 - **Each key owns its set**, read by its agent id, or by its name where none was
-  recorded (a new key given an old key's name takes none of its entries). Sent again the same in
+  recorded (a new key given an old key's name takes none of the entries the old key's agent id wrote). Sent again the same in
   every field (kind, ref, version, `observed_at`, the status asked), an entry is kept;
   one the key no longer sends is closed `replaced`; another key's entries are never
   touched; an empty list closes the key's open ones. `withdraw_upstream` closes one
@@ -3167,7 +3167,7 @@ and close them, over REST and MCP alike:
   upstreams, marked, and in the key's set: sent again, it stays so; it cannot be
   reopened): an operator key any, any other key its own and never the brain's own
   (`REFUSED_UPSTREAM_NOT_YOURS`,
-  403, naming the writer, the reply saying how to record the source in one's own set).
+  403, naming the writer and whether the entry is the brain's own, the reply saying how to record the source in one's own set).
 - **A verified import is the brain's own**, one per source and in no key's set: the
   import path (the board sync and the importers) writes it from the thought's source
   row, closes one that no longer matches, on this thought or on one a take left, and
@@ -3177,7 +3177,7 @@ and close them, over REST and MCP alike:
   to that hash (a revert, a take back).
 - **Refused before anything is written.** `observed_at` is a day (its UTC midnight) or
   a time with its zone, and a time there is. Anything else, a NUL in a ref, a ref on two
-  lines, a `thought` ref that is no id, an `import` ref that is no `<system>:<identity>`,
+  lines (an import's identity excepted), a `thought` ref that is no id, an `import` ref that is no `<system>:<identity>`,
   and two entries of one kind, ref and version in one list are refused by the schema
   (`REFUSED_INPUT`), nothing written.
 - **History keeps a ref whole.** A withdrawn or replaced entry stays readable in
@@ -3187,7 +3187,7 @@ and close them, over REST and MCP alike:
   refusals (`BAD_ENTRIES`, `THOUGHT_NOT_FOUND`, `FORGOTTEN`, `UPSTREAM_NOT_FOUND`) and the
   server's `UNAVAILABLE` (a raise, its reason one of the server's words) are values beside
   a write that stands. Alone, an edit of `upstreams` is refused `NOT_FOUND` for no
-  thought, whatever its entries, and checks `if_unchanged_since` as `support` alone
+  thought, whatever the brain would say of its entries, and checks `if_unchanged_since` as `support` alone
   does; such an edit whose entries the brain refuses answers 200 with the refusal in
   its `upstreams`, as `support` alone does.
 - **A capture-only key's re-capture** of a text already held writes its entries on that
@@ -3202,9 +3202,9 @@ and close them, over REST and MCP alike:
   thought is not there, `moved` for a verified import that is no longer its thought's
   source row (the canonical changed, the identity taken by another thought, or the row
   gone), `unavailable`. A thought's entries go with it when it is deleted or forgotten.
-  MCP's structured value gives each entry's id and words, its `ref` where it is an id
-  (a URL or a name is nulled there, as every caller's free text is); the reply's text
-  and `thought_upstreams` carry every ref whole.
+  MCP's structured value for a capture or an edit gives each entry's id and words, its `ref` where it is an id
+  (a URL or a name is nulled there, as every caller's free text is); the reply's text,
+  and the structured value of `thought_upstreams` and of a withdrawal, carry every ref whole.
 - **Imports.** The board sync and the importers keep the thought's own import as a
   verified entry after its source row (`ingest-structure.ts`, 190's
   `record_import_upstream`), the run's key the writer of a new one; migration 190
@@ -3214,7 +3214,7 @@ and close them, over REST and MCP alike:
   beside a capture or an edit (the reply's `upstreams` `UNAVAILABLE`,
   `no_upstreams_grant`), and an edit of `upstreams` alone, `thought_upstreams` and
   `withdraw_upstream` fail. Preflight's `upstreams` row checks the functions, the
-  table and the grants: before 190 a skip, a piece missing where 190 stands a failure.
+  table and the grants: before 190 a skip, a function or the table missing where 190 stands a failure, a grant missing a warning.
 
 ### A stated valid window (SMD-2011 PR 3)
 

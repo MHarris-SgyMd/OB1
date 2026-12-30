@@ -2874,8 +2874,8 @@ function safeSupport(s: SupportWrite | null | undefined): object | null {
 }
 
 /**
- * The `upstreams` write in a capture's or an edit's value (SMD-3895 PR 2): the counts and the key's open entries as
- * they stand, or the refusal and what it names; the server's own word for UNAVAILABLE, never the database's text.
+ * The `upstreams` write in a capture's or an edit's value (SMD-3895 PR 2): the counts and the key's entries as they
+ * stand, open or marked unavailable, or the refusal and what it names; the server's own word for UNAVAILABLE, never the database's text.
  */
 function safeUpstreams(u: UpstreamsWrite | null | undefined): object | null {
   if (!u) return null;
@@ -2896,7 +2896,7 @@ const UPSTREAMS_FAULT_WORDS: Record<UpstreamsFault, string> = {
   store_fault: "the write failed; the server's log says why — send the entries again with update_thought's `upstreams`",
 };
 
-/** One upstream entry on a line: kind, ref, version, when observed, status (and the word asked for), writer, mark. */
+/** One upstream entry on a line: kind, ref, version, when observed, status (and the word asked for), writer, its close, mark. */
 function upstreamEntryLine(e: UpstreamEntry): string {
   return `- ${e.id}: ${e.kind} ${quoted(e.ref, 200)}${e.version !== null ? ` at version ${quoted(e.version, 80)}` : ""}${e.observedAt ? `, observed ${e.observedAt}` : ""} — ${e.status}`
     + `${e.askedStatus ? ` (${e.askedStatus} asked for; the brain sets the status)` : ""}, by ${e.writer ? `${quoted(e.writer.name, 80)}${e.writer.kind || e.writer.scope ? ` (${[e.writer.kind ? `${oneOf(["operator", "agent", "ingested"] as const, e.writer.kind) ?? "unclassified"} key` : null, e.writer.scope ? `${oneOf(["write", "capture"] as const, e.writer.scope) ?? "other"} scope` : null].filter(Boolean).join(", ")})` : ""}` : "no key named"} at ${e.recordedAt}`
@@ -2908,8 +2908,9 @@ function upstreamEntryLine(e: UpstreamEntry): string {
 const unavailableIn = (u: Extract<UpstreamsWrite, { ok: true }>) => u.entries.some((e) => e.closeReason === "unavailable");
 
 /**
- * What the `upstreams` argument did, as lines after a capture's or an edit's words: the counts and the key's open
- * entries, or why they were not written and that what else the call wrote stands. Empty when the call sent none.
+ * What the `upstreams` argument did, as lines after a capture's or an edit's words: the counts and the key's entries,
+ * open or marked unavailable, or why they were not written and that what else the call wrote stands. Empty when the
+ * call sent none.
  */
 function upstreamsLine(u: UpstreamsWrite | null | undefined, after: "capture" | "edit" | "alone" | "beside"): string {
   if (!u) return "";

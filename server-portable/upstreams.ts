@@ -1,9 +1,8 @@
 // Upstream entries (SMD-3895 PR 2): migration 190's answers as the store's values. The database decides every rule —
 // an entry's shape, its status (asserted for a key's word, unknown for a write naming no key, verified only for the
-// brain's own import entries, which its import path writes), which entries are the writing key's set, who may close
-// one — and these
-// readers hold its jsonb to the shapes the server shows, an answer that is not one refused by name, as support.ts's
-// are: the server never passes on a word it was not told of.
+// brain's own import entries, which its import path and 190's backfill write), which entries are the writing key's
+// set, who may close one — and these readers hold its jsonb to the shapes the server shows, an answer that is not one
+// refused by name, as support.ts's are: the server never passes on a word it was not told of.
 //
 // Four answers: record_thought_upstreams's (the `upstreams` argument of capture_thought and update_thought, a write in
 // its own transaction after the thought's, as a support record's is), record_import_upstream's (the import path's, the
@@ -55,8 +54,9 @@ export type UpstreamsFault = "answer_unread" | "no_record_upstreams" | "no_upstr
 
 /**
  * record_thought_upstreams's answer. Written or unchanged: how many entries were added, closed (`replaced`) and kept,
- * and the writing key's open entries as they stand. Refused: 190's code and what it named, or the server's UNAVAILABLE
- * where the write gave no answer this server reads; the thought standing as it was.
+ * and the writing key's entries as they stand, open or marked unavailable (record_import_upstream's: the thought's
+ * verified imports). Refused: 190's code and what it named, or the server's UNAVAILABLE where the write gave no answer
+ * this server reads; the thought standing as it was.
  */
 export type UpstreamsWrite =
   | { ok: true; unchanged: boolean; added: number; closed: number; kept: number; entries: UpstreamEntry[] }
@@ -67,7 +67,7 @@ export type UpstreamsWrite =
   /** The server's, not 190's: the write gave no answer this server reads. Retryable for store_fault alone, as a support record's. */
   | { ok: false; error: "UNAVAILABLE"; retryable: boolean; reason: UpstreamsFault };
 
-/** withdraw_thought_upstream's answer: closed, closed already, or refused (no such entry; another key's, to a key not of operator kind). */
+/** withdraw_thought_upstream's answer: closed, closed already, or refused (no such entry; another key's, or the brain's own verified import, to a key not of operator kind). */
 export type WithdrawUpstreamAnswer =
   | { outcome: "withdrawn" | "nothing_to_withdraw"; entry: UpstreamEntry }
   | { outcome: "refused"; code: "NOT_FOUND"; entry: null }
