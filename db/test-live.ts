@@ -27705,13 +27705,24 @@ if (want("27")) {
   for (let i = 0; i < 4; i++) { const id = await put(`needle ZQX_2255 far ${i}`, at(-0.5)); if (i % 2 === 0) await done(id, `SMD-82${i}`); }
   for (let i = 0; i < 2; i++) { const id = await put(`needle ZQX_2255 unembedded ${i}`, null); if (i === 0) await done(id, "SMD-830"); }
   for (let i = 0; i < 60; i++) { const id = await put(`tie2255 filler ${i}`, at(0.5 + 0.35 * rnd())); if (i % 3 === 0) await done(id, `SMD-85${String(i).padStart(2, "0")}`); }
+  // 189 (SMD-5728 PR 2): and a valid window on some of each group: ended, an end or a start still to come, a start that came,
+  // an end at either infinity, each spread over settled and unsettled rows; the oracle asks the row's own columns.
+  await sql`UPDATE thoughts t SET valid_until = CASE o.n % 7 WHEN 1 THEN now() - interval '1 day' WHEN 2 THEN now() + interval '1 day' WHEN 5 THEN '-infinity'::timestamptz WHEN 6 THEN 'infinity'::timestamptz END,
+                                  valid_from = CASE o.n % 7 WHEN 3 THEN now() + interval '1 day' WHEN 4 THEN now() - interval '1 day' END
+              FROM (SELECT id, row_number() OVER (ORDER BY created_at, id) AS n FROM thoughts WHERE metadata->>'kind' = 'tie2255') o WHERE t.id = o.id`;
+  // And superseders: every fifth row by one that starts tomorrow, half of those by a second that has started.
+  await sql`UPDATE thoughts s SET supersedes = o.old, valid_from = CASE WHEN o.second THEN NULL ELSE now() + interval '1 day' END, valid_until = NULL
+              FROM (WITH r AS (SELECT id, row_number() OVER (ORDER BY created_at, id) AS n FROM thoughts WHERE metadata->>'kind' = 'tie2255')
+                    SELECT a.id AS new, b.id AS old, false AS second FROM r a JOIN r b ON b.n = a.n - 1 WHERE a.n % 5 = 0
+                    UNION ALL SELECT a.id, b.id, true FROM r a JOIN r b ON b.n = a.n - 2 WHERE a.n % 10 = 1 AND a.n > 1) o WHERE s.id = o.new`;
   const filter = { kind: "tie2255" };
   const oracle = async (text: string, thr: number, n: number, rw: number) => {
     const W = Math.min(100, 4 * n);
     const h = await sql`SELECT h.id::text AS id, h.score, h.ord FROM search_thoughts_hybrid(${Q}::vector, ${text}, ${thr}::float, ${W}::int, ${filter}::jsonb, ${rw}::float, 90.0::float)
                           WITH ORDINALITY h(id, c, m, ca, s, mn, nd, nc, cn, lo, score, ord)`;
     const ids = h.map((r: { id: string }) => r.id);
-    const facts = new Map((ids.length ? await sql`SELECT thought_id::text AS id, (open = false OR superseded_by IS NOT NULL) AS d FROM node_state(${sql.array(ids, "TEXT")}::uuid[])` : [])
+    const facts = new Map((ids.length ? await sql`SELECT s.thought_id::text AS id, (COALESCE(s.open = false, false) OR (s.superseded_by IS NOT NULL AND EXISTS (SELECT 1 FROM thoughts x WHERE x.supersedes = t.id AND (x.valid_from IS NULL OR x.valid_from <= now()))) OR COALESCE(t.valid_until <= now(), false) OR COALESCE(t.valid_from > now(), false)) AS d
+                                                     FROM node_state(${sql.array(ids, "TEXT")}::uuid[]) s JOIN thoughts t ON t.id = s.thought_id` : [])
       .map((r: { id: string; d: boolean }) => [r.id, r.d]));
     return h.map((r: { id: string; score: number; ord: number }) => { const d = facts.get(r.id) === true; return { id: r.id, w: Number(r.score) * (d ? 0.25 : 1), d: d ? 1 : 0, ord: Number(r.ord) }; })
       .sort((a: { w: number; d: number; ord: number }, b: { w: number; d: number; ord: number }) => b.w - a.w || a.d - b.d || a.ord - b.ord).slice(0, n).map((r: { id: string }) => r.id);
@@ -27723,7 +27734,7 @@ if (want("27")) {
     calls++;
     if (JSON.stringify(got) !== JSON.stringify(want)) { mismatch++; first ||= `"${text}" thr ${thr} n ${n} rw ${rw}`; }
   }
-  assert(mismatch === 0, `search_thoughts_current is 059's rule written out — ties to the current row, then the hybrid's order — on ${calls - mismatch} of ${calls} calls over tied vectors, tied literal hits and unembedded rows${first ? ` (first miss: ${first})` : ""}`);
+  assert(mismatch === 0, `search_thoughts_current is 059's rule written out, with 189's window — ties to the current row, then the hybrid's order — on ${calls - mismatch} of ${calls} calls over tied vectors, tied literal hits, unembedded rows, facts ended, not started and still to end, and superseders started and still to start${first ? ` (first miss: ${first})` : ""}`);
   await sql`DELETE FROM thoughts WHERE metadata->>'kind' = 'tie2255'`;
   await sql.close();
 }

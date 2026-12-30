@@ -284,8 +284,9 @@ const oneOf = <W extends string>(words: readonly W[], v: unknown): W | null => (
  * the deciding keys, `references settled work (SMD-1, SMD-2)`; the structured
  * field says `references_settled` and leaves the words and keys to the text.
  */
-const DEMOTIONS = ["completed", "canceled", "duplicate", "superseded", "references_settled"] as const;
-const demotionOf = (d: unknown) => oneOf(DEMOTIONS, typeof d === "string" && /^references settled work \(/.test(d) ? "references_settled" : d);
+const DEMOTIONS = ["completed", "canceled", "duplicate", "superseded", "expired", "not_started", "references_settled"] as const;
+/** 189's `not started yet` is words in the text and a token in the value, as 077's reason is (SMD-5728 PR 2). */
+const demotionOf = (d: unknown) => oneOf(DEMOTIONS, d === "not started yet" ? "not_started" : typeof d === "string" && /^references settled work \(/.test(d) ? "references_settled" : d);
 
 /** A row's trust (073, SMD-1724): one of the ladder's words, else null — no trust recorded, or a word the stamp never writes. */
 const trustOf = (m: Record<string, unknown> | null | undefined): (typeof TRUST)[number] | null => oneOf(TRUST, m?.trust);
@@ -1234,7 +1235,7 @@ export function currentNote(rows: Pick<ThoughtHybridMatch, "window" | "demoted">
   // The latest sync is a thought's own metadata (068: max over linear_updated_at),
   // which any capture key can set, so it is quoted as untrusted text is (review pass 6).
   const lifecycle = `${w.known} carr${w.known === 1 ? "ies" : "y"} a lifecycle${w.syncedAt ? ` (latest sync ${snipText(w.syncedAt, 40)})` : ""}`;
-  if (reranked) return `Current first (prefer_current): ${w.demoted} of the top ${w.rows} match${w.rows === 1 ? "" : "es"} ${w.demoted === 1 ? "is" : "are"} settled, superseded or about finished tickets, ${w.demoted === 1 ? "its" : "their"} score ×0.25 before the priority ranking below orders them; ${lifecycle}.`;
+  if (reranked) return `Current first (prefer_current): ${w.demoted} of the top ${w.rows} match${w.rows === 1 ? "" : "es"} ${w.demoted === 1 ? "is" : "are"} settled, superseded, ended, not started yet or about finished tickets, ${w.demoted === 1 ? "its" : "their"} score ×0.25 before the priority ranking below orders them; ${lifecycle}.`;
   // A demoted exact hit keeps a quarter of its literal bonus (1/61 per literal
   // it holds), so one can still rank above current rows — on a query of
   // literals only, or holding several literals. Rather than state when (the
@@ -1244,7 +1245,7 @@ export function currentNote(rows: Pick<ThoughtHybridMatch, "window" | "demoted">
   const above = rows.filter((r, i) => isDemoted(r) && rows.slice(i + 1).some((x) => !isDemoted(x))).length;
   const exception = above === 0 ? ""
     : ` — ${above} of the demoted, holding the query's literal, still rank${above === 1 ? "s" : ""} above a current one here`;
-  const note = `Current first (prefer_current): ${w.demoted} of the top ${w.rows} match${w.rows === 1 ? "" : "es"} ${w.demoted === 1 ? "is" : "are"} settled, superseded or about finished tickets and ranked below the current ones${exception}; ${lifecycle}.`;
+  const note = `Current first (prefer_current): ${w.demoted} of the top ${w.rows} match${w.rows === 1 ? "" : "es"} ${w.demoted === 1 ? "is" : "are"} settled, superseded, ended, not started yet or about finished tickets and ranked below the current ones${exception}; ${lifecycle}.`;
   if (w.exact) return note;
   const current = w.rows - w.demoted;
   const held = current === 0 ? `No current match was in the top ${w.rows}, so every row here is a demoted one`
@@ -1439,7 +1440,7 @@ function hitBlocks(data: readonly (SearchHit & { version?: unknown; window?: unk
       // 025: mark a hit a newer thought replaces, and name the replacement,
       // so the reader is not left ranking a superseded version as current.
       if (t.supersededBy) parts.push(`⚠ Superseded by a newer thought — ID ${t.supersededBy}`);
-      // SMD-2011 PR 2a: when its valid window closed, and by which thought; a label, so the rank above is unchanged.
+      // SMD-2011 PR 2a: when its valid window closed, and by which thought: a label, which prefer_current ranks by too (189).
       const expired = expiredLine(t);
       if (expired) parts.push(expired);
       // SMD-2011 PR 2b: under valid_now or valid_at, what its window says at the instant.

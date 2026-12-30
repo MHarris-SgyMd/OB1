@@ -3316,9 +3316,19 @@ console.log("\n[16c] prefer_current's row line, header note and error hint rende
   assert(demotedLine({ demoted: ["superseded"], score: 0, fused: 0 }) === "↓ Ranked below current thoughts — superseded", "a zero fused score says 'below' rather than dividing by it");
   assert(demotedLine({ demoted: ["superseded", "references settled work (SMD-1, SMD-2)"], score: 0.004, fused: 0.016 }) === "↓ Ranked ×0.25 — superseded, references settled work (SMD-1, SMD-2)",
     "077's reason names the finished tickets that decided it (SMD-2271)");
+  // 189's two reasons (SMD-5728 PR 2): words on the line, tokens in the value.
+  {
+    const { renderSearchThoughts } = await import("./render.ts");
+    const hitOf = (demoted: string[]) => ({ id: "57280000-0000-4000-8000-000000000001", content: "x", metadata: {}, created_at: null, similarity: 0.5, matchedNeedles: [], score: 0.004, fused: 0.016, demoted, supersededBy: null, moved: [], movedNotRead: 0, claimed: [], claimedMore: 0, claimedNotRead: 0, relations: [], relationsMore: 0, priority: [], priorityMore: 0, priorityNotRead: 0, settled: [], settledMore: 0 });
+    const r = renderSearchThoughts({ ok: true, value: { query: "q", preferCurrent: true, hits: [["expired"], ["not started yet"], ["completed", "expired"]].map(hitOf), facts: { needles: [], needleCounts: [], commonNeedles: [], literalOnly: false }, window: null, priority: null } } as never, true);
+    const lines = r.content[0].text.split("\n").filter((l) => l.startsWith("↓"));
+    const values = (r.structuredContent as { hits: { demoted: string[] }[] }).hits.map((h) => h.demoted.join("+"));
+    assert(lines.join("|") === "↓ Ranked ×0.25 — expired|↓ Ranked ×0.25 — not started yet|↓ Ranked ×0.25 — completed, expired" && values.join("|") === "expired|not_started|completed+expired",
+      `a fact that ended, or hasn't started, says so on its Ranked line, and the value carries a token (${lines.join(" | ")}; ${values.join(" | ")})`);
+  }
   const win = { rows: 40, known: 12, demoted: 7, syncedAt: "2026-09-25T00:00:00.000Z", exact: true };
   assert(currentNote([{}]) === null && currentNote([]) === null, "no window on the rows (no flag, or no rows): no note");
-  assert(currentNote([{ window: win }]) === "Current first (prefer_current): 7 of the top 40 matches are settled, superseded or about finished tickets and ranked below the current ones; 12 carry a lifecycle (latest sync 2026-09-25T00:00:00.000Z).",
+  assert(currentNote([{ window: win }]) === "Current first (prefer_current): 7 of the top 40 matches are settled, superseded, ended, not started yet or about finished tickets and ranked below the current ones; 12 carry a lifecycle (latest sync 2026-09-25T00:00:00.000Z).",
     `the note gives the window's demoted count, its lifecycle coverage and freshness (${currentNote([{ window: win }])})`);
   // The exception counts what happened: a returned demoted row above a
   // current one (a literal hit keeps a quarter of its bonus) — said when there
@@ -3333,7 +3343,7 @@ console.log("\n[16c] prefer_current's row line, header note and error hint rende
       && !belowAll.includes("still rank") && belowAll.includes("ranked below the current ones;"),
     "the note names how many returned demoted rows sit above a current one, and says nothing when none does");
   const thin = currentNote([{ window: { rows: 40, known: 40, demoted: 36, syncedAt: null, exact: false } }]) ?? "";
-  assert(thin.includes("36 of the top 40 matches are settled, superseded or about finished tickets") && thin.includes("40 carry a lifecycle.") && thin.endsWith("Only 4 current matches were in the top 40, so the rows after them are demoted ones, and a current match past the window may have been missed — raise limit to read further."),
+  assert(thin.includes("36 of the top 40 matches are settled, superseded, ended, not started yet or about finished tickets") && thin.includes("40 carry a lifecycle.") && thin.endsWith("Only 4 current matches were in the top 40, so the rows after them are demoted ones, and a current match past the window may have been missed — raise limit to read further."),
     `a window with fewer current rows than the limit says what that means and what to do (${thin})`);
   const capped = currentNote([{ window: { rows: 100, known: 90, demoted: 30, syncedAt: null, exact: false } }]) ?? "";
   const none = currentNote([{ window: { rows: 40, known: 40, demoted: 40, syncedAt: null, exact: false } }]) ?? "";
@@ -9650,7 +9660,7 @@ console.log("\n[36] priority_weight and min_priority in the core and the words (
   const { currentNote } = await import("./render.ts");
   const win = { rows: 40, known: 12, demoted: 7, syncedAt: null, exact: false };
   const re = currentNote([{ window: win, demoted: ["completed"] }, { window: win, demoted: [] }], true);
-  assert(re === "Current first (prefer_current): 7 of the top 40 matches are settled, superseded or about finished tickets, their score ×0.25 before the priority ranking below orders them; 12 carry a lifecycle." && !/holding the query's literal|are demoted ones/.test(re ?? ""),
+  assert(re === "Current first (prefer_current): 7 of the top 40 matches are settled, superseded, ended, not started yet or about finished tickets, their score ×0.25 before the priority ranking below orders them; 12 carry a lifecycle." && !/holding the query's literal|are demoted ones/.test(re ?? ""),
     `re-ranked, the current-first note says what the demotion did and not where the rows sit (${re})`);
   // The header note.
   const ranked = priorityNote({ weight: 0.5, min: null, window: 40, read: 23, kept: 10, known: 6, weights: null, span: 5.8 });

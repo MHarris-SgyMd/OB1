@@ -230,7 +230,7 @@ console.log("\n[3] search_thoughts ranks over real pgvector");
   const demotedBlock = preferred.split("--- Result ").find((b) => /alpha thought about migrations/.test(b)) ?? "";
   const plainAgain = await call("search_thoughts", { query: "alpha", limit: 5, threshold: -1 });
   assert(!/alpha thought about migrations/.test(preferredFirst) && /\n↓ Ranked ×0\.25 — completed\n/.test(demotedBlock) && /^\d+ \(100\.0% match\) ---/.test(demotedBlock)
-      && /Current first \(prefer_current\): 1 of the top \d+ matches is settled, superseded or about finished tickets and ranked below the current ones; 1 carries a lifecycle \(latest sync 2026-09-25T00:00:00\.000Z\)\./.test(preferred)
+      && /Current first \(prefer_current\): 1 of the top \d+ matches is settled, superseded, ended, not started yet or about finished tickets and ranked below the current ones; 1 carries a lifecycle \(latest sync 2026-09-25T00:00:00\.000Z\)\./.test(preferred)
       && /^1 \(100\.0% match\) ---/.test(plainAgain.split("--- Result ")[1] ?? "") && !/↓ Ranked|Current first/.test(plainAgain),
     `prefer_current demotes the completed alpha ticket below the current rows, says ×0.25 — completed on its block (its similarity still the cosine) and the window in the header; without it the ticket is first and unmarked (${demotedBlock.split("\n").slice(0, 3).join(" / ")})`);
   // 077 over MCP (SMD-2271): a session summary about the now-Done SMD-9902,
@@ -240,7 +240,7 @@ console.log("\n[3] search_thoughts ranks over real pgvector");
   const viaRefs = await result("search_thoughts", { query: "alpha", limit: 5, threshold: -1, prefer_current: true });
   const refBlock = viaRefs.text.split("--- Result ").find((b) => /alpha follow-up recommends/.test(b)) ?? "";
   const refHit = (viaRefs.sc?.hits as { demoted: string[] }[] | undefined)?.find((h) => h.demoted.includes("references_settled"));
-  assert(/\n↓ Ranked ×0\.25 — references settled work \(SMD-9902\)\n/.test(refBlock) && refHit !== undefined && /2 of the top \d+ matches are settled, superseded or about finished tickets/.test(viaRefs.text),
+  assert(/\n↓ Ranked ×0\.25 — references settled work \(SMD-9902\)\n/.test(refBlock) && refHit !== undefined && /2 of the top \d+ matches are settled, superseded, ended, not started yet or about finished tickets/.test(viaRefs.text),
     `prefer_current also demotes a summary whose ticket is Done, naming it on its block, the header counting it, the structured reason the closed word (${refBlock.split("\n").slice(0, 3).join(" / ")})`);
   await sql`DELETE FROM thoughts WHERE content LIKE 'Session summary — SMD-9902%'`;
   // The tool's description states the weight 059 applies, and they agree.
