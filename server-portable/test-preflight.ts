@@ -3280,7 +3280,7 @@ else {
   // The parts are gone again by this run, which no part is written before (review pass 2: a preflight run of its own
   // was spent on this line).
   assert(/^\s*✓\s+settled parts\s+none pending\s*$/m.test(consBoth.out), `…and with no part pending or stale the settled parts row says none (${row(consBoth.out, "settled parts").trim()})`);
-  assert(/^\s*✓\s+proposals\s+1 pending review, the oldest judged \d+ s ago; 1 stale \(a text moved under the verdict, or a rejudge was asked[^)]*\) — review with cd db && bun consolidate\.ts --url \$DATABASE_URL --list \(--list stale for the stale ones\), or the list_supersession_proposals tool/m.test(consBoth.out),
+  assert(/^\s*✓\s+proposals\s+1 pending review, the oldest judged \d+ s ago; 1 stale \(a text moved under the verdict, or a rejudge was asked[^)]*\) — review with cd db && bun consolidate\.ts --url \$DATABASE_URL --list, --list stale for the stale ones, or the list_supersession_proposals tool/m.test(consBoth.out),
          `…and pending beside stale reads as two clauses, the listing naming both (${row(consBoth.out, "proposals").slice(0, 240)})`);
   // The queue's age (SMD-2680): the oldest pending row past
   // OB1_PROPOSALS_WARN_DAYS (7 unset) warns — a backlog, never a failure —
@@ -3292,7 +3292,7 @@ else {
   const qOld = await run(SQL_ENV);
   const qOldJson = JSON.parse((await run(SQL_ENV, "--json")).out) as { ok: boolean; checks: { name: string; status: string }[] };
   assert(qOld.code === 0 && /^\s*!\s+proposals\s+1 pending review, the oldest judged 8 d ago; 1 stale \([^)]*\) — unreviewed past 7 day\(s\)\s*$/m.test(qOld.out)
-      && /^\s*→ A backlog, not a fault: review them — cd db && bun consolidate\.ts --url \$DATABASE_URL --list \(--list stale for the stale ones\), or the list_supersession_proposals tool, then --accept or --reject each\. OB1_PROPOSALS_WARN_DAYS \(7\) sets how long after its verdict a proposal may wait before this row warns; a pass that re-judges a stale proposal restarts its clock\.\s*$/.test(fix(qOld.out, "proposals"))
+      && /^\s*→ A backlog, not a fault: review them — cd db && bun consolidate\.ts --url \$DATABASE_URL --list, --list stale for the stale ones, or the list_supersession_proposals tool, then --accept or --reject each\. OB1_PROPOSALS_WARN_DAYS \(7\) sets how long after its verdict a proposal may wait before this row warns; a pass that re-judges a stale proposal restarts its clock\.\s*$/.test(fix(qOld.out, "proposals"))
       && qOldJson.ok === true && qOldJson.checks.some((c) => c.name === "proposals" && c.status === "warn"),
          `a pending proposal past 7 days warns, ok:true, naming the listing, the tool and the knob (exit ${qOld.code}: ${row(qOld.out, "proposals").slice(0, 200)} / ${fix(qOld.out, "proposals").trim().slice(0, 200)})`);
   const qKnob = await run({ ...SQL_ENV, OB1_PROPOSALS_WARN_DAYS: "10" });
@@ -5971,7 +5971,7 @@ else {
     await claims.unsafe(`DELETE FROM schema_migrations WHERE name LIKE '${last}%'`);
     const behind = await run(SQL_ENV);
     assert(behind.code === 0 && new RegExp(`!\\s+migration ledger\\s+the ledger reaches ${prev} but this server's tree ends at ${last} — the brain is behind`).test(behind.out)
-             && /bun migrate\.ts --url \$DATABASE_URL \(--dry-run lists them\)/.test(behind.out)
+             && /bun migrate\.ts --url \$DATABASE_URL\. Its --dry-run lists them\./.test(behind.out)
              // As in the current case: past the release range the version row
              // warns in its own words, and a merge of main moves the range's
              // top under this test (review pass 5: 052 behind 053 is past 051).
