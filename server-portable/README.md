@@ -3171,7 +3171,9 @@ and close them, over REST and MCP alike:
 - **A verified import is the brain's own**, one per source and in no key's set: the
   import path (the board sync and the importers) writes it from the thought's source
   row, closes one that no longer matches, on this thought or on one a take left, and
-  never re-creates one an operator withdrew or marked unavailable. `observed_at` is a day (its UTC midnight) or a time with its zone: anything else,
+  never re-creates one an operator withdrew or marked unavailable, of that source at that
+  hash (a new hash is a new entry); one it replaced itself is written again when the
+  source comes back to that hash (a revert, a take back). `observed_at` is a day (its UTC midnight) or a time with its zone: anything else,
   a NUL in a ref and a ref on two lines are refused by the schema (`REFUSED_INPUT`).
 - **Written after the thought**, in a transaction of its own, as a support record is:
   refusals (`BAD_ENTRIES`, `THOUGHT_NOT_FOUND`, `FORGOTTEN`, `UPSTREAM_NOT_FOUND`) and the
@@ -3201,8 +3203,9 @@ and close them, over REST and MCP alike:
   backfilled one for every source row, its writer named `migration 190`, which the next
   import of a moved source replaces.
 - A role without the support group's grants on `thought_upstreams` writes no entries
-  (the reply's `upstreams` `UNAVAILABLE`, `no_upstreams_grant`), and `thought_upstreams`
-  and `withdraw_upstream` fail. Preflight's `upstreams` row checks the functions, the
+  beside a capture or an edit (the reply's `upstreams` `UNAVAILABLE`,
+  `no_upstreams_grant`), and an edit of `upstreams` alone, `thought_upstreams` and
+  `withdraw_upstream` fail. Preflight's `upstreams` row checks the functions, the
   table and the grants: before 190 a skip, a piece missing where 190 stands a failure.
 
 ### A stated valid window (SMD-2011 PR 3)

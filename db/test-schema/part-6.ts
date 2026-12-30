@@ -8384,7 +8384,7 @@ console.log("\n[171] Migration 189: prefer_current and plan_context rank a fact 
   }
 }
 
-console.log("\n[172] Migration 190: a thought's upstream entries (SMD-3895 PR 2) — thought_upstreams commented naming 190, its two refusing triggers and its five functions; an entry's status the database's (verified for an import that is the thought's own source row, asserted for a key's word, unknown for a write naming no key), a caller's differing word kept as asked_status; each key's set its own (sent again kept, no longer sent closed replaced, another key's untouched, an empty list closing its own); the refusals (a shape, a self-reference, a thought entry naming no thought, a thought not there); a withdrawal of one's own, as unavailable kept listed and marked, another key's refused, an operator's of any, one closed already nothing to withdraw, a bad reason raised; the marks read now (gone, moved); the entries going with their thought; append-only but for a window's close and the cascade; the backfill of a source row without one, and a re-apply keeping every row and backfilling nothing new");
+console.log("\n[172] Migration 190: a thought's upstream entries (SMD-3895 PR 2) — thought_upstreams commented naming 190, its two refusing triggers and its nine functions; an entry's status the database's (verified for the brain's own import, written by the import path alone; asserted for a key's word, its import entries too; unknown for a write naming no key), a caller's differing word kept as asked_status; each key's set its own (sent again kept, no longer sent closed replaced, another key's untouched, an empty list closing its own); the refusals (a shape, a self-reference, a thought entry naming no thought, a thought not there); a withdrawal of one's own, as unavailable kept listed and marked, another key's refused, an operator's of any, one closed already nothing to withdraw, a bad reason raised; the marks read now (gone, moved); the entries going with their thought; append-only but for a window's close and the cascade; the backfill of a source row without one, and a re-apply keeping every row and backfilling nothing new");
 {
   const file = files.find((f) => f.endsWith("_thought_upstreams.sql")) ?? "no NNN_thought_upstreams.sql";
   const J_ = (x: unknown) => JSON.stringify(x);
@@ -8559,7 +8559,7 @@ console.log("\n[172] Migration 190: a thought's upstream entries (SMD-3895 PR 2)
     assert(i1.ok && i1.unchanged === true && i1.kept === 1 && J_(v1) === J_(["migration 190"])
         && keySends.added === 1 && keySends.entries![0].status === "asserted" && keyEmpties.closed === 1 && J_(vKey) === J_(["migration 190"])
         && i2.closed === 1 && i2.added === 1 && J_(v2) === J_(["[172] importer"])
-        && notOp.outcome === "refused" && notOp.code === "NOT_YOURS" && i3.added === 0 && i3.kept === 1
+        && notOp.outcome === "refused" && notOp.code === "NOT_YOURS" && i3.added === 0 && i3.kept === 0 && i3.unchanged === true
         && listed.length === 1 && listed[0].mark === "unavailable" && v3.length === 0,
       `the import path keeps the backfilled entry; a key's matching import is its own asserted entry, which its empty set closes and the brain's not; the canonical moved, the import path replaces the backfill's; its writer, no operator, may not close it; an operator's unavailable mark stays, listed once, the import path and a re-apply re-creating nothing (${J_({ i1: [i1.unchanged, i1.kept], v1, keySends: [keySends.added, keySends.entries?.[0]?.status], keyEmpties: keyEmpties.closed, i2: [i2.closed, i2.added], v2, notOp: notOp.code, i3: [i3.added, i3.kept], listed: listed.map((e) => e.mark), v3 })})`);
 
@@ -8586,6 +8586,39 @@ console.log("\n[172] Migration 190: a thought's upstream entries (SMD-3895 PR 2)
         && loneGone.ok && loneGone.closed === 1 && (await openVerified(lone)).length === 0
         && early.ok && early.entries![0].status === "unknown" && lateImport.ok && lateImport.added === 1,
       `a take: the new holder's import closes the old holder's verified entry; no source row: the entry closed; a write naming no key and the import path naming none hold an entry each, no collision (${J_({ took: [took.added, took.closed], oldHolder, newHolder, loneGone: loneGone.ok ? loneGone.closed : loneGone.error, early: early.ok, late: lateImport.ok ? lateImport.added : lateImport.error })})`);
+
+    // Review pass 3. A source back at an earlier hash is written again: a revert (A, B, A), a take and a take back, a
+    // source row gone and back. Only an operator's close holds, and for that source at that hash. kept is the open entry
+    // that stood before the call: 0 on a first write.
+    const rv = await made("a markdown file edited and reverted");
+    const canon = async (id: string, c: string, take = false) => q(`SELECT record_thought_source($1::uuid, 'markdown', 'notes/rv.md', $2, 'text/markdown', NULL, $3)`, [id, c, take]);
+    await canon(rv, "canon A");
+    const rvA = await importAs(rv);
+    await canon(rv, "canon B");
+    await importAs(rv);
+    await canon(rv, "canon A");
+    const rvBack = await importAs(rv);
+    const rvOpen = await openVerified(rv);
+    const tb1 = await made("a head taken and taken back"), tb2 = await made("a head that took it for a while");
+    await q(`SELECT record_thought_source($1::uuid, 'linear', 'SMD-1712', 'canon tb', 'application/json')`, [tb1]);
+    await importAs(tb1);
+    await q(`SELECT record_thought_source($1::uuid, 'linear', 'SMD-1712', 'canon tb', 'application/json', NULL, true)`, [tb2]);
+    await importAs(tb2);
+    await q(`SELECT record_thought_source($1::uuid, 'linear', 'SMD-1712', 'canon tb', 'application/json', NULL, true)`, [tb1]);
+    const takenBack = await importAs(tb1);
+    const tbOpen = [...(await openVerified(tb1)), ...(await openVerified(tb2))];
+    const rs = await made("a record whose source row went and came back");
+    await q(`SELECT record_thought_source($1::uuid, 'markdown', 'notes/rs.md', 'canon R', 'text/markdown')`, [rs]);
+    await importAs(rs);
+    await db.query(`DELETE FROM thought_sources WHERE thought_id = $1::uuid`, [rs]);
+    await importAs(rs);
+    await q(`SELECT record_thought_source($1::uuid, 'markdown', 'notes/rs.md', 'canon R', 'text/markdown')`, [rs]);
+    const rsBack = await importAs(rs);
+    try { await reapply(file); } catch { /* the rows below say it */ }
+    const afterReapply = [(await openVerified(rv)).length, (await openVerified(rs)).length];
+    assert(rvA.added === 1 && rvA.kept === 0 && rvBack.added === 1 && rvBack.kept === 0 && rvOpen.length === 1
+        && takenBack.added === 1 && tbOpen.length === 1 && rsBack.added === 1 && (await openVerified(rs)).length === 1 && J_(afterReapply) === J_([1, 1]),
+      `a source back at an earlier hash is written again: a revert, a take back, a source row gone and back, each one open verified entry, a re-apply adding none; kept 0 on a first write (${J_({ rvA: [rvA.added, rvA.kept], rvBack: rvBack.ok ? [rvBack.added, rvBack.closed] : rvBack.error, rvOpen, takenBack: takenBack.ok ? takenBack.added : takenBack.error, tbOpen, rsBack: rsBack.ok ? rsBack.added : rsBack.error, afterReapply })})`);
 
     // A key's set by agent id, or by name where none was recorded: two names of one agent share it; a new key given an
     // old key's name takes none of its entries (review pass 2). A kept thought entry whose thought is gone is no

@@ -719,7 +719,7 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "SIG_SQL" |
   /**
    * Migration 190's upstream entries (SMD-3895 PR 2): the functions capture_thought's and update_thought's `upstreams`,
    * thought_upstreams and withdraw_upstream call, under 190's signatures, the table, and the server role's grants on it
-   * and on thought_sources (the status rule) — the support group's since 190, soft as the support record: a role
+   * and on thought_sources (the `moved` mark every read reads) — the support group's since 190, soft as the support record: a role
    * without them writes no entries (the reply's upstreams UNAVAILABLE, the thought standing), and thought_upstreams
    * and withdraw_upstream fail. Before 190 (none of them, and a ledger that does not record it) a skip.
    */
@@ -739,7 +739,7 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "SIG_SQL" |
     if (!up) {
       add("upstreams", "warn", `could not verify: ${(uRows as Error).message}`, "The check reads 190's functions and thought_upstreams in public; the message says why it failed.");
     } else if (missing.length === UPSTREAMS_FNS.length + 1 && !ledger.has("190")) {
-      add("upstreams", "skip", "not checked — thought_upstreams does not exist (migration 190 not applied); until it is, thought_upstreams and withdraw_upstream fail, and a capture's or an edit's upstream entries are not written (its reply says UNAVAILABLE, no_record_upstreams, the thought standing)");
+      add("upstreams", "skip", "not checked — thought_upstreams does not exist (migration 190 not applied); until it is, an edit of upstreams alone, thought_upstreams and withdraw_upstream fail, and the upstream entries beside a capture or another edit are not written (its reply says UNAVAILABLE, no_record_upstreams, the thought standing)");
     } else if (missing.length) {
       add("upstreams", "fail", `migration 190's ${missing.join(", ")} missing under 190's signature; capture_thought's and update_thought's upstreams, thought_upstreams and withdraw_upstream call them`,
           ledgerRemedy("190", "Apply db/migrations/190_thought_upstreams.sql."));

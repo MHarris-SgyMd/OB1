@@ -56,9 +56,12 @@
 --      (ingest-structure.ts), closes `replaced` every open verified import on
 --      the thought that is not its source row now, and on any other thought
 --      that no longer holds that source (a take), whoever wrote it; and writes
---      one where the thought never had one of that source and hash. Only an
---      operator closes one otherwise, and it stays closed: the import path
---      re-creates none an operator withdrew or marked unavailable.
+--      one unless one of that source and hash stands open or an operator
+--      closed one. Only an operator closes one otherwise, and it stays closed
+--      for that source at that hash: the import path re-creates none an
+--      operator withdrew or marked unavailable, while one it replaced itself
+--      is written again when the source comes back to that hash (a revert, a
+--      take back; review pass 3). A new hash is a new entry.
 --   4. MARKS, read, never stored: an entry naming a thought that is not there
 --      reads `gone`, or `forgotten` (139's ledger); a verified import that is
 --      no longer its thought's source row (the canonical changed, the
@@ -82,7 +85,8 @@
 --        or not). The writer is read from ob1.actor, as record_support
 --        reads it, so a caller sets it for the transaction first.
 --      * record_import_upstream(p_thought_id): jsonb, as above, its entries
---        the thought's open verified imports; the writer ob1.actor's.
+--        the thought's verified imports open or marked unavailable; the
+--        writer ob1.actor's.
 --      * withdraw_thought_upstream(p_id, p_reason, p_actor): jsonb {outcome:
 --        withdrawn | nothing_to_withdraw | refused, code, entry}. Refused
 --        NOT_FOUND or NOT_YOURS; a reason other than withdrawn or unavailable
@@ -100,7 +104,7 @@
 -- PRIVILEGES
 --   The `support` group (db/grants.mjs ROLE_GRANTS) gains SELECT, INSERT and
 --   UPDATE on thought_upstreams (written, and closed) and SELECT on
---   thought_sources (the status rule); the `structure` group, whose roles
+--   thought_sources (the `moved` mark every read reads); the `structure` group, whose roles
 --   record imports, SELECT, INSERT and UPDATE on thought_upstreams. Carried
 --   here to every role holding SELECT on thought_support_entries (support)
 --   or INSERT on thought_sources (structure). A delete of a thought removes
@@ -653,11 +657,14 @@ BEGIN
      WHERE u.thought_id <> p_thought_id AND u.closed_at IS NULL AND ob1_upstream_brains(u) AND u.ref = v_ref
        AND NOT EXISTS (SELECT 1 FROM thought_sources s WHERE s.thought_id = u.thought_id AND s.system || ':' || s.identity = u.ref);
     GET DIAGNOSTICS v_away = ROW_COUNT;
-    -- Written only where the thought never had a verified entry of this source
-    -- and hash: one an operator withdrew or marked unavailable stays so (the
-    -- maintainer, 2026-12-30), as the backfill's re-apply leaves it.
+    -- Written unless one of this source and hash stands open, or an operator
+    -- closed one (withdrawn, or marked unavailable): that stays so (the
+    -- maintainer, 2026-12-30), as the backfill's re-apply leaves it. One this
+    -- path replaced is no bar: a source back at an earlier hash (a revert, a
+    -- take back) is written again (review pass 3).
     IF NOT EXISTS (SELECT 1 FROM thought_upstreams u
-                    WHERE u.thought_id = p_thought_id AND ob1_upstream_brains(u) AND u.ref = v_ref AND u.version = v_hash) THEN
+                    WHERE u.thought_id = p_thought_id AND ob1_upstream_brains(u) AND u.ref = v_ref AND u.version = v_hash
+                      AND (u.closed_at IS NULL OR u.close_reason IN ('withdrawn', 'unavailable'))) THEN
       INSERT INTO thought_upstreams (thought_id, kind, ref, version, status, writer_name, writer_agent_id, writer_kind, writer_scope)
       VALUES (p_thought_id, 'import', v_ref, v_hash, 'verified', v_name, v_agent, v_wkind, v_scope);
       v_added := 1;
@@ -666,16 +673,17 @@ BEGIN
   RETURN jsonb_build_object(
     'ok', true, 'thought_id', p_thought_id, 'unchanged', v_added = 0 AND v_closed = 0 AND v_away = 0,
     'added', v_added, 'closed', v_closed + v_away,
-    'kept', (SELECT count(*)::int FROM thought_upstreams u
-              WHERE u.thought_id = p_thought_id AND ob1_upstream_brains(u) AND u.ref = v_ref AND u.version = v_hash
-                AND (u.closed_at IS NULL OR u.close_reason IN ('withdrawn', 'unavailable'))) - v_added,
+    -- kept: the open entry of this source and hash that stood before this call.
+    'kept', CASE WHEN v_added = 0 AND EXISTS (SELECT 1 FROM thought_upstreams u
+                                               WHERE u.thought_id = p_thought_id AND ob1_upstream_brains(u) AND u.closed_at IS NULL
+                                                 AND u.ref = v_ref AND u.version = v_hash) THEN 1 ELSE 0 END,
     'entries', COALESCE((SELECT jsonb_agg(ob1_upstream_json(u) ORDER BY u.seq) FROM thought_upstreams u
                           WHERE u.thought_id = p_thought_id AND ob1_upstream_brains(u)
                             AND (u.closed_at IS NULL OR u.close_reason = 'unavailable')), '[]'::jsonb));
 END;
 $$;
 COMMENT ON FUNCTION record_import_upstream(uuid) IS
-  'The brain''s own import entry on a thought (SMD-3895 PR 2; the maintainer, 2026-12-29 and 2026-12-30), the one writer of verified but the backfill: from its thought_sources row, ref <system>:<identity> and version the canonical''s sha256, the writer ob1.actor''s. Closes `replaced` every open verified import on the thought that is not that row now, and on every other thought that no longer holds that source (a take), whoever wrote it; writes one where the thought never had a verified entry of that source and hash, so one an operator withdrew or marked unavailable stays so. A thought with no source row has its verified imports closed and none written. The board sync and the importers call it after the source row (db/ingest-structure.ts). Answers as record_thought_upstreams does: kept counts the entry of that source and hash that stands (open, or closed by an operator), entries the thought''s verified imports open or unavailable. Migration 190.';
+  'The brain''s own import entry on a thought (SMD-3895 PR 2; the maintainer, 2026-12-29 and 2026-12-30), the one writer of verified but the backfill: from its thought_sources row, ref <system>:<identity> and version the canonical''s sha256, the writer ob1.actor''s. Closes `replaced` every open verified import on the thought that is not that row now, and on every other thought that no longer holds that source (a take), whoever wrote it; writes one unless one of that source and hash stands open or an operator closed one (withdrawn, or marked unavailable), which stays so; one this path replaced is no bar, so a source back at an earlier hash (a revert, a take back) is written again. An operator''s close holds for that source at that hash: a new hash is a new entry. A thought with no source row has its verified imports closed and none written. The board sync and the importers call it after the source row (db/ingest-structure.ts). Answers as record_thought_upstreams does: kept is 1 where an open entry of that source and hash stood already, entries the thought''s verified imports open or unavailable. Migration 190.';
 
 -- ---------------------------------------------------------------------------
 -- withdraw_thought_upstream — one entry closed, withdrawn or unavailable
@@ -749,9 +757,12 @@ COMMENT ON FUNCTION thought_upstreams(uuid) IS
 INSERT INTO thought_upstreams (thought_id, kind, ref, version, status, writer_name)
 SELECT s.thought_id, 'import', s.system || ':' || s.identity, s.canonical_hash, 'verified', 'migration 190'
   FROM thought_sources s
- -- Any verified entry of that source, open or closed: a re-apply re-creates
- -- none an operator withdrew or the import path replaced (review pass 1).
+ -- A verified entry of that source and hash standing open, or one an
+ -- operator closed: a re-apply re-creates none an operator withdrew (review
+ -- pass 1), and writes one the import path replaced, its source back at that
+ -- hash (review pass 3), as record_import_upstream does.
  WHERE NOT EXISTS (SELECT 1 FROM thought_upstreams u
                     WHERE u.thought_id = s.thought_id AND u.kind = 'import' AND u.status = 'verified'
-                      AND u.ref = s.system || ':' || s.identity AND u.version = s.canonical_hash)
+                      AND u.ref = s.system || ':' || s.identity AND u.version = s.canonical_hash
+                      AND (u.closed_at IS NULL OR u.close_reason IN ('withdrawn', 'unavailable')))
  ORDER BY s.thought_id;

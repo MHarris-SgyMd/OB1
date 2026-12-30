@@ -2869,8 +2869,11 @@ the board sync and the importers after the source row (under a savepoint, so
 a role short of the grant keeps its structure), closes `replaced` every open
 one on the thought that is not its source row now, and on any other thought
 that no longer holds that source (a take), whoever wrote it, and writes one
-where the thought never had one of that source and hash: one an operator
-withdrew or marked unavailable stays so. Each entry's mark is read, never stored:
+unless one of that source and hash stands open or an operator closed one:
+one an operator withdrew or marked unavailable stays so for that source at
+that hash (a new hash is a new entry), while one the import path replaced
+itself is written again when the source comes back to that hash (a revert, a
+take back). Each entry's mark is read, never stored:
 `gone` or `forgotten` for a thought entry whose thought is not there, `moved`
 for a verified import that is no longer its thought's source row (the
 canonical changed, the identity taken by another thought, or the row gone),
@@ -4224,7 +4227,7 @@ rows, as it does for every worker; narrowing it would take row-level policy.
 | | `thought_forgotten` (139; whether a source or the thought was forgotten — the **capture** group holds it too) | `SELECT` |
 | | view `thought_support_entries` (173; every record's entries, and `derived_from` listed in no set where a thought has none — a view needs its own `SELECT`) | `SELECT` |
 | | `thought_upstreams` (190, SMD-3895; a thought's upstream entries, written through `record_thought_upstreams` and `withdraw_thought_upstream` and read through `thought_upstreams` — append-only but for closing a window: any other UPDATE, a DELETE but its thought's cascade, and TRUNCATE refused by trigger, for the owner too; the identity `seq` needs no sequence grant) | `SELECT, INSERT, UPDATE` — capture_thought's and update_thought's `upstreams`, `withdraw_upstream` and `thought_upstreams` (SMD-3895 PR 2). Soft as the record: without it the entries are not written, the thought standing, its reply's `upstreams` saying `UNAVAILABLE`, `no_upstreams_grant` |
-| | `thought_sources` (053) | `SELECT` — 190's status rule reads the thought's own source row (`verified`), and a verified import's `moved` mark reads it again |
+| | `thought_sources` (053) | `SELECT` — every read of 190's entries reads it for a verified import's `moved` mark (the thought's own source row) |
 | **runs** — coordinator runs (180, SMD-5500): the REST core's alone. It opens and closes each run of a plugin operation, hook or task as an n8n workflow, keeps an open run's input and its one-time handle, and deletes closed runs past retention through `prune_coordinator_runs` (SECURITY INVOKER; PUBLIC's EXECUTE). No other group grants either table, so no other role reads a run's input, and a plain `--grant` leaves the group out (`NAMED_ONLY_GRANT_GROUPS`): only a role granted with `--groups` naming it holds it. Nothing is carried to a role granted before 180, since no server calls the tables yet; SMD-5501's preflight row will name the group. Both tables' triggers hold their rules for the owner too, short of DDL that drops or disables a trigger: a run closes once, an open run past its deadline can only be closed, closing a run deletes its input row, a close and an input's write are refused above READ COMMITTED, and only a closed run is deleted (TRUNCATE refused). The identity `seq` needs no sequence grant | `coordinator_runs` (180; a row per run: the run id's digest, the caller, the declaration, the bound, the class, the deadline, the parent, the state, the timings, and on failure a code and a node's name; no brain content) | `SELECT, INSERT, UPDATE, DELETE` |
 | | `coordinator_run_inputs` (180; an open run's input, its id in the clear and its current handle's digest, deleted as the run closes) | `SELECT, INSERT, UPDATE, DELETE` |
 | **community** — the schemas under `schemas/`, applied by hand beside the migrations (SMD-1796). Upstream's files granted these to Supabase's `service_role` and enabled RLS with a policy for it; neither exists off Supabase, so the files grant nothing now and this group does — the privileges upstream gave its service role, plus what Supabase's default privileges hid: `USAGE` on a `BIGSERIAL` column's sequence, and `EXECUTE` on a function `REVOKE`d `FROM PUBLIC`. Issued for whichever files you have applied; the rest are skipped and named | `thought_audit` (schemas/thought-audit — 008's table; upstream's `SELECT, INSERT`, kept) | `SELECT, INSERT` |

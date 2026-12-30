@@ -33,5 +33,7 @@ export async function withdrawUpstream(ctx: Ctx, principal: Principal, input: In
   const a = await (await ctx.store()).withdrawUpstream({ id, reason: input.reason ?? "withdrawn", actor: actorOf(ctx, principal) });
   if (a.outcome !== "refused") return ok({ outcome: a.outcome, entry: a.entry });
   if (a.code === "NOT_FOUND") return refuse({ code: "NOT_FOUND", retryable: false, id });
-  return refuse({ code: "REFUSED_UPSTREAM_NOT_YOURS", retryable: false, id, writer: a.entry.writer?.name ?? null });
+  // The brain's own verified import (190's ob1_upstream_brains) is refused to every key but an operator's, its writer's
+  // too: said apart, so its writer is not told the entry is its own (review pass 3).
+  return refuse({ code: "REFUSED_UPSTREAM_NOT_YOURS", retryable: false, id, writer: a.entry.writer?.name ?? null, brains: a.entry.kind === "import" && a.entry.status === "verified" });
 }

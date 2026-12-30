@@ -502,8 +502,8 @@ export const ROLE_GRANTS = Object.freeze({
     Object.freeze({ view: "thought_support_entries", privileges: Object.freeze(["SELECT"]), since: "173" }),
     // Upstream entries (190, SMD-3895 PR 2): written by capture_thought's and
     // update_thought's `upstreams` after the thought, closed by the next set or
-    // withdraw_upstream, read by thought_upstreams; the status rule reads the
-    // thought's own source row. Soft as the record: without it the entries are
+    // withdraw_upstream, read by thought_upstreams; every read's `moved` mark
+    // reads the thought's own source row. Soft as the record: without it the entries are
     // not written (the reply's upstreams UNAVAILABLE), the thought standing.
     Object.freeze({ table: "thought_upstreams", privileges: Object.freeze(["SELECT", "INSERT", "UPDATE"]), since: "190" }),
     Object.freeze({ table: "thought_sources",   privileges: Object.freeze(["SELECT"]), since: "053" }),

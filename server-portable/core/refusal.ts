@@ -53,7 +53,7 @@ export type Refusal =
   // Upstream entries (190, SMD-3895 PR 2): a capture-only key naming a thought or an import entry, whose answers would
   // say whether a thought exists or what it was imported from; and withdraw_upstream on another key's entry.
   | { code: "REFUSED_UPSTREAMS_SCOPE"; retryable: false; kind: "thought" | "import" }
-  | { code: "REFUSED_UPSTREAM_NOT_YOURS"; retryable: false; id: string; writer: string | null } // an entry another key wrote, to a key not of operator kind
+  | { code: "REFUSED_UPSTREAM_NOT_YOURS"; retryable: false; id: string; writer: string | null; brains: boolean } // an entry another key wrote, to a key not of operator kind
   // capture_thought's derived_from_versions (SMD-5645 PR 1): beside `support`, naming a source `derived_from` does not
   // (`value` that name), or two versions of one source (`value` it: two cases of one name, or for a reader two names of
   // one thought). Nothing of the brain is said to a capture-only key: its names are ids, compared as sent, case aside.
@@ -333,7 +333,7 @@ const FACTS: Facts = {
   REFUSED_CLIENT_KEY_SCOPE: none,
   REFUSED_SUPPORT_SCOPE: none,
   REFUSED_UPSTREAMS_SCOPE: (r) => ({ kind: r.kind }),
-  REFUSED_UPSTREAM_NOT_YOURS: (r) => ({ id: r.id, writer: r.writer }),
+  REFUSED_UPSTREAM_NOT_YOURS: (r) => ({ id: r.id, writer: r.writer, brains: r.brains }),
   REFUSED_DERIVED_VERSIONS: (r) => ({ reason: r.reason, ...(r.value !== undefined ? { value: r.value } : {}) }),
   // The paths and messages are the server's words, never the caller's text: the schema's issues are told so too.
   REFUSED_INPUT: (r) => ({ issues: r.issues }),

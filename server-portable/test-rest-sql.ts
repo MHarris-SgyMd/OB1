@@ -9923,6 +9923,25 @@ console.log("\n[54] Upstream entries through both doors (SMD-3895 PR 2, migratio
         && onForgotten.status === 404 && onForgotten.body.code === "NOT_FOUND",
       `a ref on two lines is refused REFUSED_INPUT, nothing written; an edit of upstreams alone on a forgotten thought is NOT_FOUND (${twoLines.status} ${onForgotten.status} ${String(onForgotten.body.code)})`);
 
+    // Review pass 3. The brain's own verified import, refused to its importer key as the brain's, not as another key's;
+    // an empty set from a key holding none says so, not "0 entries stand as sent".
+    const imported = await rest("POST", "/v1/thoughts", { content: "[54] upstreams: an imported ticket" });
+    const impId = String(imported.body.id);
+    await sql`SELECT record_thought_source(${impId}::uuid, 'linear', 'SMD-1754', 'canon i', 'application/json')`;
+    const brainsId = await sql.begin(async (tx) => {
+      await tx`SELECT set_config('ob1.actor', ${JSON.stringify({ name: "rival" })}, true)`;
+      const [r] = await tx`SELECT record_import_upstream(${impId}::uuid) AS r`;
+      return String((r.r as { entries: { id: string }[] }).entries[0].id);
+    });
+    const brainsRefused = await mcp("withdraw_upstream", { id: brainsId }, KEYS.rival);
+    const brainsRest = await rest("POST", `/v1/upstreams/${brainsId}/withdraw`, {}, KEYS.rival);
+    const emptySet = await mcp("update_thought", { id: impId, upstreams: [] }, KEYS.rival);
+    assert(brainsRefused.isError && brainsRefused.text.includes("is the brain's own verified import") && !brainsRefused.text.includes("a key withdraws its own entries")
+        && brainsRest.status === 403 && brainsRest.body.code === "REFUSED_UPSTREAM_NOT_YOURS" && brainsRest.body.brains === true
+        && !emptySet.isError && emptySet.text.includes("Upstream entries unchanged. Your key holds no entries on this thought now.") && !emptySet.text.includes("as sent"),
+      `the brain's verified import is refused to its own importer key as the brain's (brains true), not as another key's; an empty set from a key holding none says it holds none (${brainsRefused.text.slice(0, 120)} | ${String(brainsRest.body.brains)} | ${emptySet.text.split("\n").slice(-1)[0].slice(0, 120)})`);
+    await sql`DELETE FROM thoughts WHERE id = ${impId}::uuid`;
+
     // if_unchanged_since on upstreams alone: a stale read refused, the entries not written.
     const stale = await rest("PATCH", `/v1/thoughts/${id}`, { upstreams: [{ kind: "url", ref: "https://example.com/stale" }], if_unchanged_since: "2020-01-01T00:00:00Z" });
     const staleRows = Number((await sql`SELECT count(*)::int AS n FROM thought_upstreams WHERE thought_id = ${id}::uuid AND ref = 'https://example.com/stale'`)[0].n);
@@ -9931,7 +9950,7 @@ console.log("\n[54] Upstream entries through both doors (SMD-3895 PR 2, migratio
     // A support record alone refused beside upstreams written: the reply says the thought was not written, not "nothing".
     const beside = await mcp("update_thought", { id, support: { entries: [{ source_id: "00000000-0000-4000-8000-000000000055", relation: "supports", set: 1 }], coverage: "unknown" }, upstreams: [{ kind: "url", ref: "https://example.com/errata" }] });
     assert(stale.status === 409 && stale.body.code === "REFUSED_STALE_READ" && staleRows === 0
-        && !resent.isError && resent.text.includes("1 entry marked unavailable stays so; it cannot be reopened.")
+        && !resent.isError && resent.text.includes("1 entry marked unavailable stays so; it cannot be reopened, and an observed_at or status sent for it is not recorded") && !resent.text.includes("as sent")
         && !beside.isError && beside.text.includes("The thought itself was not written; the upstream entries' line says what became of them.") && !beside.text.includes("Nothing was written."),
       `if_unchanged_since refuses a stale edit of upstreams alone, nothing written; an unavailable entry sent again is said to stay so; a record refused beside entries written says the thought was not written (${stale.status} ${resent.text.split("\n")[0].slice(-90)} | ${beside.text.slice(0, 160)})`);
   } finally {

@@ -1,12 +1,14 @@
 // Upstream entries (SMD-3895 PR 2): migration 190's answers as the store's values. The database decides every rule —
-// an entry's shape, its status (verified only for an import that is the thought's own source row, asserted for a key's
-// word, unknown for a write naming no key), which entries are the writing key's set, who may close one — and these
+// an entry's shape, its status (asserted for a key's word, unknown for a write naming no key, verified only for the
+// brain's own import entries, which its import path writes), which entries are the writing key's set, who may close
+// one — and these
 // readers hold its jsonb to the shapes the server shows, an answer that is not one refused by name, as support.ts's
 // are: the server never passes on a word it was not told of.
 //
-// Three answers: record_thought_upstreams's (the `upstreams` argument of capture_thought and update_thought, a write in
-// its own transaction after the thought's, as a support record's is), withdraw_thought_upstream's (withdraw_upstream),
-// and thought_upstreams's (the thought_upstreams read). Each is put in the API's names, camelCase.
+// Four answers: record_thought_upstreams's (the `upstreams` argument of capture_thought and update_thought, a write in
+// its own transaction after the thought's, as a support record's is), record_import_upstream's (the import path's, the
+// same shape, db/ingest-structure.ts), withdraw_thought_upstream's (withdraw_upstream), and thought_upstreams's (the
+// thought_upstreams read). Each is put in the API's names, camelCase.
 
 import { isoTimestamp } from "./store.ts";
 import { isRecord } from "./is-record.ts";
@@ -18,7 +20,7 @@ export const UPSTREAM_KINDS = ["url", "document", "dataset", "instrument", "impo
 export const UPSTREAM_READER_KINDS: ReadonlySet<string> = new Set(["thought", "import"]);
 /** The status the database sets, and the words a caller may ask for (kept beside it where they differ). */
 export const UPSTREAM_STATUSES = ["verified", "asserted", "unknown"] as const;
-/** How an entry was closed: by its writer's later set, withdrawn, or found unavailable (which keeps it listed). */
+/** How an entry was closed: replaced (by its writer's later set, or for the brain's own by the import path), withdrawn, or found unavailable (which keeps it listed). */
 export const UPSTREAM_CLOSE_REASONS = ["replaced", "withdrawn", "unavailable"] as const;
 /** What withdraw_upstream may close an entry as. */
 export const UPSTREAM_WITHDRAW_REASONS = ["withdrawn", "unavailable"] as const;
@@ -46,8 +48,8 @@ export type UpstreamEntry = {
 
 /**
  * Why an upstream write raised, as a word a value carries: an answer of a shape this server does not read, a brain with
- * no record_thought_upstreams (before 190), a role without the support group's grant on thought_upstreams, or any other
- * fault of the store's, its log saying which.
+ * no record_thought_upstreams (before 190), a role without the grant on thought_upstreams (the support group's for the
+ * server, the structure group's for the import path), or any other fault of the store's, its log saying which.
  */
 export type UpstreamsFault = "answer_unread" | "no_record_upstreams" | "no_upstreams_grant" | "store_fault";
 

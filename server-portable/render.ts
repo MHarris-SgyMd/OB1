@@ -2904,6 +2904,9 @@ function upstreamEntryLine(e: UpstreamEntry): string {
     + `${e.mark && e.mark !== "unavailable" ? `; ${e.mark === "moved" ? "its source row has moved since (moved)" : `its thought is ${e.mark}`}` : e.mark === "unavailable" ? "; unavailable" : ""}`;
 }
 
+/** Whether a write's answer holds an entry of the key's marked unavailable, kept by kind, ref and version alone. */
+const unavailableIn = (u: Extract<UpstreamsWrite, { ok: true }>) => u.entries.some((e) => e.closeReason === "unavailable");
+
 /**
  * What the `upstreams` argument did, as lines after a capture's or an edit's words: the counts and the key's open
  * entries, or why they were not written and that what else the call wrote stands. Empty when the call sent none.
@@ -2920,16 +2923,17 @@ function upstreamsLine(u: UpstreamsWrite | null | undefined, after: "capture" | 
     const why = u.error === "BAD_ENTRIES" ? `the brain refused them (BAD_ENTRIES): ${quoted(u.reason)}`
       : u.error === "THOUGHT_NOT_FOUND" ? "the thought was not there when they were written (THOUGHT_NOT_FOUND)"
       : u.error === "FORGOTTEN" ? `the thought was forgotten${u.forgottenAt ? ` on ${u.forgottenAt}` : ""} (FORGOTTEN)`
-      : u.error === "UPSTREAM_NOT_FOUND" ? `no thought has ${u.upstreams.map((x) => `${x.ref}${x.forgotten ? " (forgotten)" : ""}`).join(", ")} (UPSTREAM_NOT_FOUND): drop ${u.upstreams.length === 1 ? "that entry" : "those entries"}, or name thoughts that stand`
+      : u.error === "UPSTREAM_NOT_FOUND" ? `no thought has ${u.upstreams.map((x) => `${x.ref}${x.forgotten ? " (forgotten)" : ""}`).join(", ")} (UPSTREAM_NOT_FOUND): drop ${u.upstreams.length === 1 ? "that entry" : "those entries"}, or name thoughts that stand; an entry your key holds already, sent again the same in every field, is kept, its thought gone or not`
       : `${UPSTREAMS_FAULT_WORDS[u.reason]} (UNAVAILABLE)`;
     return `Upstream entries ${u.error === "UNAVAILABLE" && u.reason === "answer_unread" ? "unconfirmed" : "not written"} — ${why}. ${stands}`;
   }
-  const head = u.unchanged ? `Upstream entries unchanged: your key's ${counted(u.kept, "entry stands", "entries stand")} as sent`
+  const head = u.unchanged ? `Upstream entries unchanged: your key's ${counted(u.kept, "entry stands", "entries stand")}${unavailableIn(u) ? "" : " as sent"}`
     : `Upstream entries: ${u.added} added, ${u.closed} closed (replaced), ${u.kept} kept`;
   // An entry of the key's marked unavailable (by it or an operator) stays so, sent again (the maintainer, 2026-12-30):
   // said, so a resend is not read as reopening it.
   const unavailable = u.entries.filter((e) => e.closeReason === "unavailable").length;
-  const still = unavailable ? ` ${counted(unavailable, "entry marked unavailable stays", "entries marked unavailable stay")} so; it cannot be reopened.` : "";
+  // Matched by kind, ref and version alone (review pass 3): what else was sent for it is not recorded, and is said.
+  const still = unavailable ? ` ${counted(unavailable, "entry marked unavailable stays", "entries marked unavailable stay")} so; it cannot be reopened, and an observed_at or status sent for it is not recorded (a source that is back is a new entry, at a new version).` : "";
   if (u.entries.length === 0) return `${u.unchanged ? "Upstream entries unchanged" : head}. Your key holds no entries on this thought now.${still}`;
   return [`${head}.${still} Your key's entries on this thought (${u.entries.length}):`, ...u.entries.map(upstreamEntryLine)].join("\n");
 }
@@ -5948,7 +5952,9 @@ export const renderWithdrawUpstream = (o: Outcome<WithdrawUpstreamResult, Withdr
   v.outcome === "nothing_to_withdraw" ? `Nothing to withdraw: that entry was closed already (${v.entry.closeReason}).\n${upstreamEntryLine(v.entry)}`
   : v.entry.closeReason === "unavailable" ? `Marked unavailable: the entry stays among the thought's upstreams, marked.\n${upstreamEntryLine(v.entry)}`
   : `Withdrew the entry: it moves to the thought's history.\n${upstreamEntryLine(v.entry)}`,
-  (r) => r.code === "REFUSED_UPSTREAM_NOT_YOURS" ? `Refused: entry ${r.id} is ${r.writer ? `${quoted(r.writer, 80)}'s` : "a write naming no key's"}; a key withdraws its own entries, and an operator key any. To say the source is gone, record it in your own key's set (update_thought's \`upstreams\`) and mark that entry unavailable, or ask an operator.`
+  (r) => r.code === "REFUSED_UPSTREAM_NOT_YOURS" ? (r.brains
+      ? `Refused: entry ${r.id} is the brain's own verified import (its importer ${r.writer ? quoted(r.writer, 80) : "named no key"}): only an operator key closes one. To say the source is gone, ask an operator; or record the source in your own key's set (update_thought's \`upstreams\`) and mark that entry unavailable.`
+      : `Refused: entry ${r.id} is ${r.writer ? `${quoted(r.writer, 80)}'s` : "a write naming no key's"}; a key withdraws its own entries, and an operator key any. To say the source is gone, record it in your own key's set (update_thought's \`upstreams\`) and mark that entry unavailable, or ask an operator.`)
     : r.code === "NOT_FOUND" ? `No upstream entry has the id ${r.id}.`
     : r.code === "WRITE_SCOPE_REQUIRED" ? `Refused: withdraw_upstream needs a key with write scope; ${quoted(r.key, 80)} has none.`
     : unknownRefusal(r), AS_JSON);
