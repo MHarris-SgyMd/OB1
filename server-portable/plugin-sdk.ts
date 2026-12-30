@@ -197,8 +197,17 @@ export interface PluginManifest {
  */
 export type HookRequest = { headers: Readonly<Record<string, string>>; query: Readonly<Record<string, string>>; body: Uint8Array; text: string };
 
-/** A webhook's answer to its sender: a status, and a JSON body if it has one. */
-export type HookAnswer = { status: 200 | 202 | 204 | 400 | 401 | 403 | 404 | 409 | 413 | 422 | 503; body?: Record<string, unknown> };
+/**
+ * A webhook's answer to its sender: a status, a JSON body if it has one, and
+ * whether the handler verified the sender (SMD-4083). The status says what the
+ * hook answered, not who sent it — Readwise's Test Endpoint is answered 200
+ * with nothing checked — so `verified: true` is how a handler says it checked
+ * the delivery against its secret (a signature, an echoed secret) and it
+ * held, whatever the status. Only a verified delivery is kept off the
+ * anonymous telemetry budget (60 a minute); left out, or false, the delivery
+ * is anonymous, a 2xx included. Any other value is the plugin's fault, thrown.
+ */
+export type HookAnswer = { status: 200 | 202 | 204 | 400 | 401 | 403 | 404 | 409 | 413 | 422 | 503; body?: Record<string, unknown>; verified?: boolean };
 
 /** What a webhook's handler runs against: the core as the hook's own capture-only caller, the plugin's tables, its secret, how long a capture may run, and a way to answer before work ends. */
 export interface HookContext {

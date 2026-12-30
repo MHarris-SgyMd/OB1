@@ -797,7 +797,7 @@ console.log("\n[11] Webhooks: served only for a plugin OB1_HOOKS names, POST alo
       && JSON.stringify(events[0].attributes) === JSON.stringify({ "exception.type": "TypeError", "ob1.fault.code": "ECONNRESET" }) && !JSON.stringify(spans.map((sp) => [sp.attributes, sp.events])).includes("secret-host"),
       `a webhook's fault on its request's span: the throw's kind and code, FAILED, nothing of the message (${JSON.stringify(spans.map((sp) => [sp.name, sp.events]))})`);
   }
-  // Past the anonymous budget, a delivery the plugin accepted still sends its span; one it refused does not (SMD-1849 PR 3a review pass 3).
+  // Past the anonymous budget, a delivery whose signature the plugin verified still sends its span; one it refused does not (SMD-1849 PR 3a review pass 3, SMD-4083).
   {
     const { InMemorySpanExporter } = await import("@opentelemetry/sdk-trace-base");
     const { setUpTelemetry } = await import("./otel-setup.ts");
@@ -822,6 +822,92 @@ console.log("\n[11] Webhooks: served only for a plugin OB1_HOOKS names, POST alo
     }
     assert(statuses.length === ANONYMOUS_PER_MINUTE + 1 && statuses.slice(0, -1).every((st) => typeof st === "number" && st >= 400) && statuses.at(-1) === 202,
       `past the minute's ${ANONYMOUS_PER_MINUTE}, the unsigned delivery the plugin refused sends no span, the signed one it accepted does (${JSON.stringify([statuses.length, statuses.at(-1)])})`);
+  }
+  // The answer's `verified`, not its status, keeps a delivery off the anonymous budget (SMD-4083): readwise's 200 to an
+  // empty body (Readwise's Test Endpoint, which anyone can post) is held to it, a delivery carrying its secret is not;
+  // a probe's 2xx that says nothing of its sender is held, its verified 400 is not.
+  {
+    const { InMemorySpanExporter } = await import("@opentelemetry/sdk-trace-base");
+    const { InMemoryLogRecordExporter } = await import("@opentelemetry/sdk-logs");
+    const { setUpTelemetry } = await import("./otel-setup.ts");
+    const { ANONYMOUS_PER_MINUTE, flushTelemetry, startTelemetry, stopTelemetry, useBudgetClock } = await import("./telemetry.ts");
+    const READWISE = "readwise-hook-secret-4083";
+    const probe = definePlugin({ name: "probe-verified", title: "P", description: "D",
+      operations: { x: operation({ title: "t", description: "d", scope: "read", method: "GET", path: "/x", input: {}, output: {}, handler: async () => ok({}) }) },
+      hooks: {
+        silent: { description: "Answers 202, saying nothing of its sender.", handler: async () => ({ status: 202, body: { accepted: true } }) },
+        unverified: { description: "Answers 200, its sender not verified.", handler: async () => ({ status: 200, verified: false }) },
+        vouched: { description: "Answers 400, its sender verified.", handler: async () => ({ status: 400, body: { code: "BAD_FIELD", retryable: false }, verified: true }) },
+        odd: { description: "Answers a verified that is no boolean.", handler: async () => ({ status: 202, verified: "yes" as never }) },
+      } });
+    const registry = [...PLUGINS, probe];
+    const names = "readwise,probe-verified";
+    const verifiedFaults: string[] = [];
+    const verifiedApp = createRestApp({ core, init: () => {}, keys: () => ({}), resolve: async () => identity, track: (run) => run(), log: () => {}, faultLog: (l) => verifiedFaults.push(l),
+      plugins: () => loadPlugins(names, registry),
+      hooks: () => ({ hooks: enabledHooks(loadPlugins(names, registry), names), secrets: new Map([["readwise", READWISE], ["probe-verified", "s"]]) }) });
+    const post = async (path: string, text: string) => {
+      const res = await verifiedApp.fetch(new Request(`http://api${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: text }));
+      return { status: res.status, body: (res.status === 204 ? {} : await res.json()) as Record<string, unknown> };
+    };
+    // runHook hands the flag on as a boolean: left out or false is false, and a value of another type is the plugin's fault.
+    const hooks = enabledHooks(loadPlugins(names, registry), names);
+    const delivery = (text: string): HookRequest => ({ headers: {}, query: {}, body: new TextEncoder().encode(text), text });
+    const run = (path: string, text = "{}") => runHook(hooks.find((h) => h.path === path)!, { core, secret: path.startsWith("/hooks/readwise/") ? READWISE : "s" }, delivery(text));
+    const replies = [await run("/hooks/readwise/highlight", ""), await run("/hooks/readwise/highlight", JSON.stringify({ secret: READWISE, event_type: "readwise.highlight.updated" })),
+      await run("/hooks/readwise/highlight", JSON.stringify({ secret: "another", event_type: "readwise.highlight.updated" })),
+      await run("/hooks/probe-verified/silent"), await run("/hooks/probe-verified/unverified"), await run("/hooks/probe-verified/vouched")];
+    assert(JSON.stringify(replies.map((r) => [r.status, r.verified])) === "[[200,false],[200,true],[401,false],[202,false],[200,false],[400,true]]",
+      `runHook's reply carries the handler's verified, apart from its status: readwise's empty body 200 unverified, its secret-carrying ignored event 200 verified, a wrong secret 401 unverified; a probe's flagless 202 unverified, its verified 400 verified (${JSON.stringify(replies.map((r) => [r.status, r.verified]))})`);
+    let oddThrown = "";
+    try { await run("/hooks/probe-verified/odd"); } catch (e) { oddThrown = (e as Error).message; }
+    assert(oddThrown === "/hooks/probe-verified/odd answered verified string: a webhook's verified is true, false or left out", `a verified that is no boolean is the plugin's fault, thrown (${oddThrown})`);
+    const exporter = new InMemorySpanExporter();
+    const logs = new InMemoryLogRecordExporter();
+    const savedEndpoint = process.env.OTEL_EXPORTER_OTLP_ENDPOINT;
+    const realClock = useBudgetClock(() => 60_000 * 1_000);
+    process.env.OTEL_EXPORTER_OTLP_ENDPOINT = "http://collector.invalid:4318";
+    const sent = (path: string) => exporter.getFinishedSpans().filter((sp) => sp.name === `POST ${path}`).map((sp) => sp.attributes["http.response.status_code"]);
+    const tests: number[] = [];
+    const ignored: number[] = [];
+    let wrongSecret = 0;
+    let probes: number[] = [];
+    let odd = 0;
+    let readwiseSpans: unknown[] = [];
+    let probeSpans: unknown[] = [];
+    let records = 0;
+    try {
+      await startTelemetry("probe", () => {}, async () => ({ setUpTelemetry: () => setUpTelemetry("open-brain-api-test", { exporter, logs }) }));
+      // More than a minute's budget of empty bodies, each answered 200 as Readwise's Test Endpoint needs.
+      for (let i = 0; i < ANONYMOUS_PER_MINUTE + 5; i++) {
+        const r = await post("/hooks/readwise/highlight", "");
+        if (r.status === 200 && r.body.test === true) tests.push(r.status);
+      }
+      // Past the budget: deliveries carrying the secret, an event type it ignores, answered 200 and verified.
+      for (let i = 0; i < 3; i++) {
+        const r = await post("/hooks/readwise/highlight", JSON.stringify({ secret: READWISE, event_type: "readwise.highlight.updated" }));
+        if (r.status === 200 && r.body.ignored === true) ignored.push(r.status);
+      }
+      wrongSecret = (await post("/hooks/readwise/highlight", JSON.stringify({ secret: "another", event_type: "readwise.highlight.updated" }))).status;
+      probes = [(await post("/hooks/probe-verified/silent", "{}")).status, (await post("/hooks/probe-verified/unverified", "{}")).status, (await post("/hooks/probe-verified/vouched", "{}")).status];
+      odd = (await post("/hooks/probe-verified/odd", "{}")).status;
+      await flushTelemetry();
+      readwiseSpans = sent("/hooks/readwise/highlight");
+      probeSpans = [...sent("/hooks/probe-verified/silent"), ...sent("/hooks/probe-verified/unverified"), ...sent("/hooks/probe-verified/vouched"), ...sent("/hooks/probe-verified/odd")];
+      records = logs.getFinishedLogRecords().length;
+    } finally {
+      await stopTelemetry();
+      useBudgetClock(realClock);
+      if (savedEndpoint === undefined) delete process.env.OTEL_EXPORTER_OTLP_ENDPOINT;
+      else process.env.OTEL_EXPORTER_OTLP_ENDPOINT = savedEndpoint;
+    }
+    assert(tests.length === ANONYMOUS_PER_MINUTE + 5 && ignored.length === 3 && wrongSecret === 401 && JSON.stringify(probes) === "[202,200,400]" && odd === 500
+      && JSON.stringify(verifiedFaults) === JSON.stringify(["api hook /hooks/probe-verified/odd fault: /hooks/probe-verified/odd answered verified string: a webhook's verified is true, false or left out"]),
+      `the answers as before: ${ANONYMOUS_PER_MINUTE + 5} empty bodies 200 {test: true}, the secret's ignored events 200, a wrong secret 401; the probes 202, 200 and 400, and a verified that is no boolean FAILED, its fault line naming it (${JSON.stringify([tests.length, ignored.length, wrongSecret, probes, odd, verifiedFaults])})`);
+    assert(readwiseSpans.length === ANONYMOUS_PER_MINUTE + 3 && readwiseSpans.every((st) => st === 200),
+      `${ANONYMOUS_PER_MINUTE + 5} empty bodies to /hooks/readwise/highlight in a minute: held to the anonymous budget, ${ANONYMOUS_PER_MINUTE} sent; the 3 deliveries carrying the secret after it are not held, and the wrong secret's 401 is (${JSON.stringify([readwiseSpans.length, [...new Set(readwiseSpans)]])})`);
+    assert(JSON.stringify(probeSpans) === "[400]" && records === ANONYMOUS_PER_MINUTE + 4,
+      `past the budget, the flag decides, not the status: a 2xx that says nothing of its sender, or says unverified, sends no span; a verified 400 does; a log record for each sent span alone (${JSON.stringify([probeSpans, records])})`);
   }
   // A chunked body with no length, past the limit: cut as it arrives, never read whole.
   let pulled = 0;
