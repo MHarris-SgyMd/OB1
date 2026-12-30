@@ -176,9 +176,12 @@ export const SESSION_UNENDED = "unknown";
  *     claim's renewal, kept failing past their tries, or the claim's token couldn't be read (SMD-5327 PR 2c-3a; the
  *     maintainer's calls, 2026-12-29, "Uncounted" and "3 tries, 30 s then 90 s"), and at its push for an outage: a push
  *     not sent past its tries, one not seen landed by the read after its last try, one left `maybe` with where the
- *     branch is unread (item 12 of 2026-12-29), as it writes `endedAt`; PR 2c-3b adds the feedback changed since the
- *     label's add. Read as `step7End` is: counted toward no cap, still counted against the day's runs and spend, save a
- *     head whose push isn't `no` (`readRounds`). Only `true` marks it;
+ *     branch is unread (item 12 of 2026-12-29), as it writes `endedAt`; and, from PR 2c-3b, before the renewal when the
+ *     PR's feedback read again kept failing past its tries, answered incomplete, with a time it can't place or with no
+ *     maintainer login, or found the feedback the round took edited or withdrawn since the label's add, or an item in
+ *     its window the round didn't take ("Decided by the maintainer, 2026-12-29", items 3 and 5, and 2026-12-30). Read as
+ *     `step7End` is: counted toward no cap, still counted against the day's runs and spend, save a head whose push isn't
+ *     `no` (`readRounds`). Only `true` marks it;
  *   - `acted` and `closed`, set by `roundPush` as it ends the round handed over (SMD-5327 PR 2c-3a review pass 3):
  *     `acted`, someone acted on the ticket or its work (step 8's acts, the push's, a claim lost), absent on step 8's
  *     read limits alone, nobody's act; `closed`, step 8 found the ticket closed, deleted or archived, which is to be left

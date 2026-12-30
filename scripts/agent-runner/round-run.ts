@@ -45,10 +45,15 @@ import { maskTokens, oneLine } from "./text.ts";
 /**
  * What a rework round is given (run.ts `RunInput.round`): the published run whose PR it works, by its record's id, with
  * the PR, the branch, the claim and the head the runner last pushed as the rework rule read them from that record; when
- * the round read its feedback; and the feedback the label vouches for. `roundStart` holds each to the record. The claim
- * goes into the worker's brief alone: the round's own record keeps none (record.ts `RoundOf`).
+ * the round read its feedback; the feedback the label vouches for; and where that feedback's window starts (`since`,
+ * rework.ts `reworkReasons`'s: the last landed round's read time, or the PR's opening; SMD-5327 PR 2c-3b), which
+ * run() doesn't read but round-push.ts `roundPush` compares the same window by, handed the same object (PR 2d). Its
+ * window ends at agent-rework's add, so 2d records the add's time as `readAt`, and the next round's window starts there
+ * ("Decided by the maintainer, 2026-12-30", item 4). `roundStart` holds each to the record, and `since` to parse, no
+ * later than `readAt`. The claim goes into the worker's brief alone: the round's own record keeps none (record.ts
+ * `RoundOf`).
  */
-export type RoundInput = { published: string; pr: number; branch: string; claimId: string; startHead: string; readAt: string; items: FeedbackItem[] };
+export type RoundInput = { published: string; pr: number; branch: string; claimId: string; startHead: string; readAt: string; since: string; items: FeedbackItem[] };
 
 /** `main` as GitHub has it (github.ts `appClient` `fetchMain`): its commit, and whether it is kept as `refs/runner/github-main`. */
 export type MainRead = { ok: true; sha: string; kept?: boolean; detail?: string } | { ok: false; detail: string };
@@ -81,7 +86,8 @@ const trunc = (s: string, n = 200): string => oneLine(maskTokens(s ?? ""), n);
  * The round's number and the published run's directory, read before anything of the round is written. The published
  * run's record must be a directory under the runs, no round's own, of this ticket, still open, naming the PR, the
  * branch and the claim the caller gave, its rounds readable with none still open, and its head the runner last pushed
- * (record.ts `lastPushedHead`) the caller's `startHead`. The number is past every entry's, counted or not (`lastN`).
+ * (record.ts `lastPushedHead`) the caller's `startHead`, and the feedback's window starting at a time no later than the
+ * round's read (`since`, `readAt`). The number is past every entry's, counted or not (`lastN`).
  * Throws, naming what differs, where any of it fails: the rework rule read the same record to take the ticket, so a
  * difference is a caller's or the record's, and nothing is written for it.
  */
@@ -106,6 +112,9 @@ export function roundStart(state: string, ticket: string, ri: RoundInput): { n: 
   const last = lastPushedHead(pub);
   if (last !== ri.startHead) refuse(`the head the runner last pushed is ${last === null ? "unknown" : last.slice(0, 12)}, not ${shownText(ri.startHead, 12)}`);
   if (!OBJECT_ID.test(ri.startHead)) refuse("the head it starts from is no full commit id");
+  // The window's start, read as the rework rule read it: a time, no later than the round's read (SMD-5327 PR 2c-3b).
+  if (typeof ri.since !== "string" || !Number.isFinite(Date.parse(ri.since))) refuse(`its feedback's window starts at ${shownText(ri.since, 40)}, which isn't a time`);
+  if (!(Date.parse(ri.since) <= Date.parse(ri.readAt))) refuse(`its feedback's window starts at ${shownText(ri.since, 40)}, after the round's read at ${shownText(ri.readAt, 40)}`);
   const n = readRounds(pub).lastN + 1;
   return { n, publishedDir: dir, round: { n, published: ri.published, pr: ri.pr, claimId: ri.claimId, startHead: ri.startHead, main: null, merged: null } };
 }
@@ -157,7 +166,7 @@ export function writeRoundHead(publishedDir: string, n: number, run: string, hea
  * 2c-3a (round-push.ts `roundPush`): `again` marks a round step 8 ended `again` (`ReworkRound.again`); `step8End` one
  * step 8's reads or the claim's renewal ended, past their tries, or the claim's token unreadable, or the push's outages
  * (not sent past its tries, not seen landed after its last, `maybe` with the branch unread; `ReworkRound.step8End`),
- * each counted toward no cap; `acted` and `closed`, a hand-over that is someone's act and step 8's `closed` end
+ * or, from PR 2c-3b, the PR's feedback read again failing or changed since the label's add, each counted toward no cap; `acted` and `closed`, a hand-over that is someone's act and step 8's `closed` end
  * (`ReworkRound.acted`, `ReworkRound.closed`; review pass 3);
  * `pushed`, what came of the push, written in this same write, so the push's outcome and the round's end are one;
  * `claimLost`, a claim the renewal before the push found no longer the runner's, written into the published run's

@@ -7,8 +7,13 @@
  *
  *   1. step 8 (precheck.ts `preRoundPushCheck`), tried again while it throws: ROUND_TRIES tries, ROUND_WAITS_MS apart
  *      (the maintainer's call, 2026-12-29, "3 tries, 30 s then 90 s"), then an environment end marked `step8End`;
- *   2. the new reads PR 2c-3b adds (an approval after the label's add, the PR closed and reopened, the feedback read
- *      again): a seam, no code yet;
+ *   2. the PR's feedback read again (rework-reads.ts `readFeedback`, one GraphQL read, tried again while unread as step 8
+ *      is; SMD-5327 PR 2c-3b), and on that one answer, in turn: the PR no longer open hands the round over, as step 8's
+ *      PR merged or closed does; the PR closed or reopened since agent-rework's add, or approved by the maintainer's
+ *      login since it (rework.ts `actsSinceAdd`), ends it short; the feedback the round took no longer the window's
+ *      (rework.ts `takenFeedbackChanged`: an item edited or withdrawn, or one in the window it didn't take) ends it
+ *      before its push, marked `step8End`, and so do a read past its tries, a read incomplete, a time it can't place or
+ *      no maintainer login ("Decided by the maintainer", 2026-12-22, 2026-12-29 and 2026-12-30);
  *   3. the claim's renewal with the published run's token (claims.ts `renewClaim`, read by `renewalOf`), tried again as
  *      step 8 is; past the lease's end as the published run's record knows it, the ticket's claims listed too and read
  *      as step 0 reads them (claims.ts `listClaims`, `othersSinceLapse`); a claim the renewal or that list finds no
@@ -33,29 +38,32 @@
 import { basename } from "node:path";
 import { claimsDir, lapseBound, LAPSED_OTHERS, listClaims, mayHaveLapsed, othersSinceLapse, readToken, renewalOf, renewClaim, tokenState, type StoredToken } from "./claims.ts";
 import type { GitRun } from "./gate.ts";
-import { PUSH_BRANCH, type RoundGitHub } from "./github.ts";
 import { shownText } from "./guard.ts";
-import { preRoundPushCheck, type Briefed, type RoundLabels, type RoundPrecheckAnswer, type RoundPrecheckDeps, type RoundWork } from "./precheck.ts";
+import { botLogin, PUSH_BRANCH, type RoundGitHub } from "./github.ts";
+import { prEndedReason, preRoundPushCheck, type Briefed, type RoundLabels, type RoundPrecheckAnswer, type RoundPrecheckDeps, type RoundWork } from "./precheck.ts";
 import { OBJECT_ID } from "./rebase.ts";
 import { isRound, readRecord, updateRecord, type Outcome, type ReworkRound } from "./record.ts";
-import { endRoundEntry, mainAtStep7, writeRoundHead, type MainRead } from "./round-run.ts";
+import { readFeedback } from "./rework-reads.ts";
+import { actsSinceAdd, takenFeedbackChanged, type PrFeedback } from "./rework.ts";
+import { endRoundEntry, mainAtStep7, writeRoundHead, type MainRead, type RoundInput } from "./round-run.ts";
 import type { RoundPushable } from "./run.ts";
 import { maskTokens, oneLine } from "./text.ts";
 
-/** How many times step 8, the claim's renewal and the push are each tried before the round ends (the maintainer's call, 2026-12-29). */
+/** How many times step 8, the feedback's read, the claim's renewal and the push are each tried before the round ends (the maintainer's call, 2026-12-29). */
 export const ROUND_TRIES = 3;
 /** The waits between those tries, in turn: 30 seconds, then 90 (the maintainer's call, 2026-12-29: "about 2 minutes in all"). */
 export const ROUND_WAITS_MS: readonly number[] = [30_000, 90_000];
 /**
- * How many of `roundPush`'s steps are tried again so: step 8, the claim's renewal and the push. PR 2c-3b's reads, each
- * tried as step 8 is, add one each here (SMD-5327 PR 2c-3a review pass 3), and ROUND_PUSH_WAITS_MIN with it.
+ * How many of `roundPush`'s steps are tried again so: step 8, the feedback's read (PR 2c-3b: one GraphQL read for its
+ * three checks), the claim's renewal and the push. A read added later, tried so, adds one here (SMD-5327 PR 2c-3a
+ * review pass 3), and ROUND_PUSH_WAITS_MIN with it.
  */
-export const ROUND_RETRIED_STEPS = 3;
+export const ROUND_RETRIED_STEPS = 4;
 /** The wait before try `k` (from 0; none before the first): ROUND_WAITS_MS in turn, its last again past its end. */
 const waitBefore = (k: number): number => ROUND_WAITS_MS[k - 1] ?? ROUND_WAITS_MS[ROUND_WAITS_MS.length - 1];
 /**
  * The longest the waits of `roundPush` last, in minutes: each retried step's (ROUND_RETRIED_STEPS) waits before its
- * ROUND_TRIES tries but the first, two minutes today, six in all. report.ts RUN_MAX_MIN counts it, beside the read of
+ * ROUND_TRIES tries but the first, two minutes today, eight in all. report.ts RUN_MAX_MIN counts it, beside the read of
  * `main` just before the push (one more of step 7's, STEP7_READ_MIN there); each try's own time is within the minutes
  * RUN_MAX_MIN allows over, as a first run's publish is.
  */
@@ -66,8 +74,10 @@ export const ROUND_PUSH_WAITS_MIN = (ROUND_RETRIED_STEPS * Array.from({ length: 
  * from `RoundResult.pushable`, the head to push, the head the round started from (the lease), the `main` the head
  * holds last and step 7's merge; the published run, its record's directory, its PR, branch and claim; the ticket as the
  * round's brief carried it and the labels it was taken with (precheck.ts `roundLabelsOf`, read from the same board row,
- * kept in memory: docs, "Before the push"); the App's login, which owns the PR; the runner's bare repository; and the
- * runner's directory, where the claim's token is (claims.ts `claimsDir`).
+ * kept in memory: docs, "Before the push"); the feedback the round took and where its window starts (`round`, the
+ * very `RoundInput` run() was given: SMD-5327 PR 2c-3b), which the read before the push compares; the App's login,
+ * which owns the PR; the runner's bare repository; and the runner's directory, where the claim's token is (claims.ts
+ * `claimsDir`).
  */
 export type RoundPushInput = {
   dir: string;
@@ -76,13 +86,15 @@ export type RoundPushInput = {
   published: { dir: string; pr: number; branch: string; claimId: string };
   briefed: Briefed;
   labels: RoundLabels;
+  round: Pick<RoundInput, "since" | "items">;
   bot: string | null;
   bareRepo: string;
   runnerDir: string;
 };
 
 /**
- * What `roundPush` reads and writes with: step 8's readers (`precheck`, whose fetch and brain key renew the claim too),
+ * What `roundPush` reads and writes with: step 8's readers (`precheck`, whose fetch and brain key renew the claim too,
+ * and whose fetch, config and read token read the PR's feedback again),
  * and step 8's check itself (`step8`, precheck.ts `preRoundPushCheck` where not given: a self-check stands one in);
  * GitHub through the App (`github`: the push, where the branch is, and `main` read again, the very client run() was
  * given, under the same hold of the bare repository's lock); the runner's git, for `mainAtStep7`'s reads; the brain's
@@ -103,9 +115,12 @@ export type RoundPushDeps = {
  *   - `pushed`: the push landed; `published`, `agent-rework` to come off;
  *   - `again`: step 8 answered `again` (`agent-rework` added again, nothing else found); an environment end, the label
  *     kept, its entry marked `again`, counted toward no cap;
- *   - `step8End`: step 8's reads, or the claim's renewal (the ticket's claims listed after it among them), kept failing
- *     past their tries (or the claim's token couldn't be read); an environment end, the label kept, its entry marked
- *     `step8End`, counted toward no cap (the push's outages are `env`, marked so too);
+ *   - `step8End`: step 8's reads, the feedback's read, or the claim's renewal (the ticket's claims listed after it among
+ *     them), kept failing past their tries (or the claim's token couldn't be read); or the feedback's read answered
+ *     incomplete, with a time it can't place, or with no maintainer login to read it by, untried again; or the feedback
+ *     the round took was edited or withdrawn since, or the window holds an item the round didn't take (SMD-5327 PR
+ *     2c-3b); an environment end, the label kept, its entry marked `step8End`, counted toward no cap (the push's outages
+ *     are `env`, marked so too);
  *   - `step7End`: `main` read again just before the push answered anything but carried on, or GitHub refused the push for
  *     a workflow; an environment end, the label kept, its entry marked `step7End`, counted toward no cap;
  *   - `env`: the push couldn't be sent past its tries, or was sent and not seen landed by the read after its last try
@@ -113,8 +128,12 @@ export type RoundPushDeps = {
  *     too); step 0 settles a `maybe` from the PR; an environment end, the label kept, its entry marked `step8End`, so
  *     counted toward no cap unless its push landed (the maintainer's call, 2026-12-29, review pass 1: "Uncounted");
  *   - `short`: the push refused before it was sent, for good (the head doesn't descend from the one the round started
- *     from, or the bare repository's config was tampered with); a work failure, the label off, counted;
- *   - `handed-over`: someone acted (step 8's reasons; the push's lease found the branch moved, GitHub refused it, or it
+ *     from, or the bare repository's config was tampered with); or, before the renewal, the PR closed or reopened since
+ *     agent-rework's add, or approved by the maintainer since it (SMD-5327 PR 2c-3b; the maintainer's call, 2026-12-30,
+ *     "Ends short, counted"); a work failure, the label off, the claim held and stamped waiting on the maintainer,
+ *     counted;
+ *   - `handed-over`: someone acted (step 8's reasons; the PR found merged or closed by the feedback's read after it, as
+ *     step 8 hands that over; the push's lease found the branch moved, GitHub refused it, or it
  *     overwrote the branch; the branch at another commit, or gone, after a push not known to have landed, or the lease
  *     found it moved after such a push, each `pushed` `maybe`, as the round's own push may be under the other's), or
  *     step 8 couldn't confirm the ticket as the round left it (a limit or a read of the runner's, nobody's act:
@@ -166,7 +185,7 @@ async function tried<T>(sleep: (ms: number) => Promise<void>, f: () => Promise<{
 const failedWords = (why: string[]): string => `${why.length} tries, the last: ${trunc(why.at(-1) ?? "no words", 240)}`;
 
 /**
- * The round's step 8, its renewal, its read of `main` and its push (the module's header says each in turn), returning how
+ * The round's step 8, its feedback's read, its renewal, its read of `main` and its push (the module's header says each in turn), returning how
  * it ended. Throws, writing nothing, where the records aren't those of a round left pushable by run(): the round's own
  * record a round's of this number, of the published run given, at its gate with no outcome and a gate that passed, its
  * head and start head the pushable's; the published run's record naming the PR, branch and claim given, and holding the
@@ -252,10 +271,38 @@ export async function roundPush(input: RoundPushInput, deps: RoundPushDeps): Pro
   }
   said("step 8 found nothing to stop the push");
 
-  // 2. SMD-5327 PR 2c-3b: the new reads go here, after step 8 and before the renewal: an approval by the maintainer's
-  //    GitHub login made after the label's add, the PR closed and reopened since that add (each ending the round short,
-  //    no push), and the feedback read again, an item edited or withdrawn since the add ending the round as `step8End`
-  //    ("Decided by the maintainer, 2026-12-29", items 2 and 3, and the defaults there). Nothing is read here yet.
+  // 2. The PR's feedback read again, once, after step 8 and before the renewal (SMD-5327 PR 2c-3b; "Decided by the
+  //    maintainer", 2026-12-22, items 3 and 7; 2026-12-29, items 2, 5 and 6; 2026-12-30), tried again while unread as
+  //    step 8 is, then its checks in turn on that one answer.
+  const cfg = deps.precheck.cfg;
+  const fbRead = await tried<PrFeedback>(deps.sleep, async () => {
+    const r = await readFeedback(deps.precheck.fetch, cfg, deps.precheck.githubToken, published.pr).catch((e: unknown) => ({ unread: errOf(e) }));
+    return "unread" in r ? { again: r.unread } : { done: r };
+  });
+  if ("failed" in fbRead) return end("step8End", "env-failure", `the PR's feedback couldn't be read again (${failedWords(fbRead.failed)}): ${uncounted}`, { labelKept: true, step8End: true });
+  const fb = fbRead.done;
+  // An answer of another PR, or one whose window can't be placed, is no read to act on, and a try again reads the same.
+  const unread = (why: string): RoundPushEnd => end("step8End", "env-failure", `the PR's feedback read again: ${why}: ${uncounted}`, { labelKept: true, step8End: true });
+  if (fb.number !== published.pr) return unread(`the read answered PR ${shownText(fb.number, 20)} for PR ${published.pr}`);
+  // (a) Merged or closed since step 8 read it: someone's act, handed over as step 8 hands it.
+  if (!fb.open) return end("handed-over", "handed-over", `the PR's feedback read again: ${prEndedReason(published.pr, fb.state === "MERGED" ? "merged" : "closed")}: the round ends before its push, handed over`, { labelKept: false });
+  // (b), (c) Closed or reopened since the add, or approved by the maintainer since it: the round ends short, no push
+  // (2026-12-30, item 1, "Ends short, counted").
+  const login = cfg.maintainerGithubLogin;
+  const bots = [...new Set([...(input.bot !== null ? [input.bot] : []), ...(cfg.githubAppSlug ? [botLogin(cfg.githubAppSlug)] : [])])];
+  const acts = actsSinceAdd(fb, login, bots, input.labels.reworkAt);
+  if (acts.unplaceable !== null) return unread(acts.unplaceable);
+  if (acts.reasons.length) return end("short", "work-failure", `the PR's feedback read again: ${trunc(acts.reasons.join("; "), 400)}: the round ends short, nothing pushed`, { labelKept: false });
+  // (d) The feedback the round took, compared with the window read again; feedback made after the add is outside the
+  // window, no round's yet (2026-12-30, item 2, "Ignore it").
+  if (login === null) return unread("the config names no maintainerGithubLogin, so no feedback can be told the maintainer's");
+  if (!fb.complete) return unread("its PR holds more feedback than the read takes, so the feedback the round took can't be compared whole");
+  const since = Date.parse(input.round.since);
+  if (!Number.isFinite(since)) return unread(`the window's start ${shownText(input.round.since, 40)} isn't a time`);
+  const diff = takenFeedbackChanged(fb, input.round.items, login, bots, since, input.labels.reworkAt);
+  if ("unplaceable" in diff) return unread(diff.unplaceable);
+  if (diff.changed > 0 || diff.untaken > 0) return end("step8End", "env-failure", `the PR's feedback read again: ${diff.changed > 0 ? `${diff.changed} of the ${input.round.items.length} piece(s) the round took edited or withdrawn` : ""}${diff.changed > 0 && diff.untaken > 0 ? ", and " : ""}${diff.untaken > 0 ? `${diff.untaken} piece(s) in its window the round didn't take (restored)` : ""} since agent-rework's add, so the label no longer vouches for what the round answered: ${uncounted}`, { labelKept: true, step8End: true });
+  said("the PR's feedback read again: still open, neither approved by the maintainer nor closed or reopened, and nothing changed since agent-rework's add");
 
   // 3. The claim's renewal, with the published run's token and its stored lease (a week while the PR is open).
   let stored: StoredToken;

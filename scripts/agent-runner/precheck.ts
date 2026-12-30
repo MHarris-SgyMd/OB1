@@ -415,8 +415,8 @@ export function withoutRoundWork(facts: Facts, own: RoundWork): Facts {
   };
 }
 
-/** The reason a round's step 8 gives for its PR merged or closed: someone's act, which `preRoundPushCheck` answers at once and `roundWorkReasons` lists. */
-const prEndedReason = (pr: number, state: "merged" | "closed"): string => `its PR #${pr} was ${state}`;
+/** The reason a round's step 8 gives for its PR merged or closed: someone's act, which `preRoundPushCheck` answers at once and `roundWorkReasons` lists, and round-push.ts `roundPush` says when its read of the feedback finds it so (SMD-5327 PR 2c-3b). */
+export const prEndedReason = (pr: number, state: "merged" | "closed"): string => `its PR #${pr} was ${state}`;
 
 /**
  * The reasons a round's work gives before its push (SMD-5327 PR 2b): a PR from the run's branch opened since the round
@@ -466,8 +466,8 @@ const changesRequestedReason = (pr: number, by: string[]): string => `a review r
  * (SMD-5327 PR 2b review pass 3). A read that fails throws, as there: the rework label not found among them.
  *
  * The maintainer's feedback on the PR is not read again here (an item edited or withdrawn while the round worked), nor
- * an approval, nor the PR closed and reopened: the maintainer's calls of 2026-12-22 and 2026-12-29 have PR 2c-3b read
- * them in round-push.ts `roundPush`, after this check and before the claim's renewal (SMD-5327 PR 2b review pass 1).
+ * an approval, nor the PR closed and reopened: the maintainer's calls of 2026-12-22 and 2026-12-29 have round-push.ts
+ * `roundPush` read them, after this check and before the claim's renewal (SMD-5327 PR 2b review pass 1; PR 2c-3b).
  * Own work is exact at the start head (`RoundWork`), so this runs once, before the push, never after it: `roundPush`
  * tries it again only while it throws, so it never runs once the push may have landed.
  */

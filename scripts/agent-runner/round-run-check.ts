@@ -220,6 +220,8 @@ export async function selfCheck(): Promise<number> {
       /** The run's own `RunInput.claimId`, which a round's record must never keep. */
       claimId?: string | null;
       startHead?: string;
+      /** The round's feedback window's start (`RoundInput.since`), where it differs from the PR's opening. */
+      since?: string;
       noRound?: boolean;
       /** Called as each suites run starts, with its number from 1 and the commit it runs on. */
       onSuites?: (n: number, head: string) => void;
@@ -334,7 +336,7 @@ export async function selfCheck(): Promise<number> {
         sizeCapBytes: 1_000_000,
         limits: LIMITS,
         deps,
-        ...(o.noRound ? {} : { round: { published: PUBLISHED, pr: 12, branch: BRANCH, claimId: CLAIM, startHead: o.startHead ?? w.startHead, readAt: "2026-12-22T10:00:00.000Z", items } }),
+        ...(o.noRound ? {} : { round: { published: PUBLISHED, pr: 12, branch: BRANCH, claimId: CLAIM, startHead: o.startHead ?? w.startHead, readAt: "2026-12-22T10:00:00.000Z", since: o.since ?? "2026-12-20T10:00:00.000Z", items } }),
       });
       const pub = readRecord(w.pubDir);
       const entry = (pub.rounds ?? []).at(-1);
@@ -410,6 +412,20 @@ export async function selfCheck(): Promise<number> {
         held = String((e as Error)?.message ?? e);
       }
       ok(held.includes("its round 1 hasn't ended") && readdirSync(runsDir(u.state)).join() === PUBLISHED && readRecord(u.pubDir).rounds?.length === 1, "an earlier round's entry still open (one step 0 hasn't settled) throws before any write");
+      // SMD-5327 PR 2c-3b: the feedback's window's start, which roundPush compares the same window by.
+      for (const [what, since, says] of [["a window's start that isn't a time", "not a time", "which isn't a time"], ["a window's start after the round's read", "2026-12-22T10:00:00.001Z", "after the round's read"]] as const) {
+        const x = world();
+        let threw = "";
+        try {
+          await scenario({ w: x, since });
+        } catch (e) {
+          threw = String((e as Error)?.message ?? e);
+        }
+        ok(threw.includes(says) && readdirSync(runsDir(x.state)).join() === PUBLISHED && readRecord(x.pubDir).rounds === undefined, `${what}: refused before any write, no record of the round, no entry (${threw.slice(0, 120)})`);
+      }
+      let atReadThrew = "";
+      const atRead = await scenario({ since: "2026-12-22T10:00:00.000Z" }).catch((e: unknown) => { atReadThrew = String((e as Error)?.message ?? e); return undefined; });
+      ok(atRead?.record.round?.n === 1, `a window starting at the round's read itself is taken (the boundary; ${atRead?.record.round?.n ?? atReadThrew.slice(0, 120)})`);
     });
 
     await section("a published record the round wasn't taken on throws before any write, naming what differs (review pass 1)", async () => {
