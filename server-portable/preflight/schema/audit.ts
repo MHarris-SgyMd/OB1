@@ -896,8 +896,9 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "gateBehind
     // resolve_agent — a failure when such a key is configured, a warning
     // when none is (thirteenth review pass: a read-only mirror carrying
     // CHECK (scope IN ('read')) on purpose failed over keys it has none of).
-    // One expression, with no Set.add call: test-preflight [4] reads every
-    // add call with a quoted first argument in this area as a check's name.
+    // A Set made here: test-preflight [4] reads every add call in this area
+    // as a row's but a method's on a Set the file makes or types as one
+    // (SMD-5610), so this one could take add calls without being misread.
     const configured = new Set<string>([...accessKeys.keys.map((k) => k.scope), ...(env.MCP_ACCESS_KEY ? ["write"] : [])]);
     const missing = ["read", "write"].filter((v) => valueLists.some((c) => !admits(c, v)));
     const lacking = valueLists.filter((c) => missing.some((v) => !admits(c, v)));
