@@ -33934,11 +33934,13 @@ if (want("38r")) {
     // and every reader of the row read no re-embed. The row — a follower's, as only --follow stamps — carries no key,
     // the backlog is left for a hand run, and extraction runs on. The brain records that name, so it is no model
     // switch: re-embed would run but for the name (review pass 2: a switch set it aside under main's rule too).
-    // A hand follower under it is refused, writing no row: neither the scheduler nor preflight would read one.
+    // A hand follower under it is refused, writing no row: neither the scheduler nor preflight would read one. Its
+    // onStart hears the refusal once, as usage, and run() ends no row under the key on it (SMD-4626, as retag.ts's).
     const unfitEnv = { ...env, OB1_EMBEDDING_MODEL: "stub embed" };
     const unfitOld = await reCapture("An old-model note, under a model name no row carries.", 43);
     let unfitCode = -9, unfitSaid = -1, unfitLeft = false, unfitJob: unknown = "unread", unfitBeat = false, unfitDry = "", unfitRan = true;
     let handCode = -9, handSaid = false, handRows = -1;
+    const handStarts: StartResult[] = [];
     await sql`UPDATE ob1_config SET value = 'stub embed' WHERE key = 'embedding_model'`;
     try {
       lines.length = 0;
@@ -33956,7 +33958,7 @@ if (want("38r")) {
       }
       const handErrs: string[] = [];
       const handAc = new AbortController();
-      handCode = await bounded(runReembed({ url: URL_!, env: unfitEnv, follow: 1, signal: handAc.signal, writer: { out: () => {}, err: (l) => handErrs.push(l) } }), handAc);
+      handCode = await bounded(runReembed({ url: URL_!, env: unfitEnv, follow: 1, signal: handAc.signal, onStart: (r) => handStarts.push(r), writer: { out: () => {}, err: (l) => handErrs.push(l) } }), handAc);
       handSaid = handErrs.some((l) => /Refusing to follow: this follower's heartbeat row would be one the sleep scheduler and preflight do not read/.test(l));
       handRows = Number((await sql`SELECT count(*)::int AS c FROM ob1_config WHERE key LIKE 'heartbeat:reembed:stub embed%'`)[0].c);
       unfitSaid = lines.filter((l) => /re-embed: OB1_EMBEDDING_MODEL is no model name this scheduler's row can carry \(ASCII letters, digits and \. _ : @ \/ \+ -, the name and its width at most 120 characters as <name>@<width>\) — re-embed does not run in sleep/.test(l)).length;
@@ -33965,7 +33967,8 @@ if (want("38r")) {
       await sql`DELETE FROM thoughts WHERE id = ${unfitOld}::uuid`;
       await sql`UPDATE ob1_config SET value = 'stub-embed' WHERE key = 'embedding_model'`;
     }
-    assert(handCode === 2 && handSaid && handRows === 0, `a hand re-embed follower under that name is refused, writing no row (exit ${handCode}; said ${handSaid}; ${handRows} row(s))`);
+    assert(handCode === 2 && handSaid && handRows === 0 && JSON.stringify(handStarts) === '[{"ok":false,"refused":"usage"}]',
+      `a hand re-embed follower under that name is refused as usage, onStart hearing it once, writing no row (exit ${handCode}; said ${handSaid}; onStart ${JSON.stringify(handStarts)}; ${handRows} row(s))`);
     // A one-shot run under it, the brain recording another model: the switch it asks for pastes as one word (review pass 3).
     const shotErrs: string[] = [];
     const shotAc = new AbortController();

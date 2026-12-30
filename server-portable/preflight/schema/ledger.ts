@@ -194,8 +194,9 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "facts" | "
     else add("migration ledger", "ok", `schema_migrations present, recording none — this server's tree ends at ${tree}`);
   }
   else if (status === "behind")
+    // The flag in a sentence of its own: in parentheses after the command, bash refused it pasted with it (SMD-4584).
     add("migration ledger", "warn", `the ledger reaches ${pad3(hi)} but this server's tree ends at ${tree} — the brain is behind the server it serves, and a tool that needs a later migration fails`,
-        "Apply the pending migrations: cd db && bun migrate.ts --url $DATABASE_URL (--dry-run lists them).");
+        "Apply the pending migrations: cd db && bun migrate.ts --url $DATABASE_URL. Its --dry-run lists them.");
   else if (status === "ahead")
     add("migration ledger", "warn", `the ledger reaches ${pad3(hi)}, past this server's tree (${tree}) — a newer tree migrated this brain`,
         "Deploy the server built from the tree that migrated it, or confirm this older one is intended.");
