@@ -346,6 +346,12 @@ esac
 // The dump's name from the row's fixed time where it sets one; every other call to the system's date.
 const DATE_STUB = `#!/bin/bash
 if [ -f "$STUB_DIR/stamp" ] && [ "$*" = "-u +%Y%m%dT%H%M%SZ" ]; then cat "$STUB_DIR/stamp"; exit 0; fi
+# A clock that runs on by clockstep seconds at each read of the epoch, where a row sets one: a wait by the clock ends
+# in a few reads, whatever the machine's speed.
+if [ -f "$STUB_DIR/clockstep" ] && [ "$*" = "-u +%s" ]; then
+  c="$(cat "$STUB_DIR/clockcount" 2>/dev/null || echo 0)"; echo $((c + 1)) > "$STUB_DIR/clockcount"
+  echo $(( $(/bin/date -u +%s) + c * $(cat "$STUB_DIR/clockstep") )); exit 0
+fi
 exec /bin/date "$@"
 `;
 
@@ -1605,15 +1611,17 @@ for (const [counts, words, why] of [
   ok(!removed(r).some((c) => ["someone-elses", "open-brain-restore-test-x", "open-brain-restore-test-20261201T000000Z-2"].includes(c)), `left by a killed test: nothing of another name removed (${removed(r)})`);
 }
 {
-  // Waiting for the scratch postgres: until postgres itself is PID 1 and takes connections; two minutes at most.
+  // Waiting for the scratch postgres: until it takes connections over TCP; two minutes at most, by the clock.
   const b = seeded({ rtnotready: "3" });
   const r = again(b, ["restore-test"]);
   ok(r.code === 0 && read(join(b.stub, "rtreadycount")).trim() === "4", `a scratch postgres ready on the fourth ask: waited for (${r.code}, ${read(join(b.stub, "rtreadycount")).trim()})`);
-  const s = seeded({ rtnotready: "500" });
+  // A clock that runs on 10 s at each read: two minutes pass in about a dozen asks, on any machine.
+  const s = seeded({ rtnotready: "500", clockstep: "10" });
   writeFileSync(join(s.bin, "sleep"), "#!/bin/sh\nexit 0\n");
   chmodSync(join(s.bin, "sleep"), 0o755);
   const t = again(s, ["restore-test"]);
-  ok(t.code === 1 && t.err.includes("the scratch postgres took no connections in two minutes (120 asks") && read(join(s.stub, "rtreadycount")).trim() === "120", `a scratch postgres never ready: refused after 120 asks (${t.code}, ${read(join(s.stub, "rtreadycount")).trim()})`);
+  const asks = Number(read(join(s.stub, "rtreadycount")).trim());
+  ok(t.code === 1 && t.err.includes(`the scratch postgres took no connections in two minutes (${asks} asks`) && asks >= 5 && asks <= 20, `a scratch postgres never ready: refused once two minutes have passed by the clock (${t.code}, ${asks} asks: ${t.err.trim().slice(0, 160)})`);
   ok(started(t).every((c) => removed(t).includes(c)), "a scratch postgres never ready: removed");
 }
 {

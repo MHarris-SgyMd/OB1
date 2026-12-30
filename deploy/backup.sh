@@ -915,12 +915,12 @@ restore_test() {
     -e POSTGRES_HOST_AUTH_METHOD=trust -e POSTGRES_DB=restore "$IMG" > "$WORK/out" \
     || fail "a scratch postgres could not be started from $IMG ($(why))"
   # Ready is postgres taking connections over TCP, as the stack's own healthcheck asks: while the image sets the
-  # database up, it runs a temporary server on the socket alone. Two minutes by the clock, and 120 asks a second apart
-  # at most, each held to 10 seconds.
+  # database up, it runs a temporary server on the socket alone. Asks a second apart, each held to 10 seconds, for two
+  # minutes by the clock.
   i=0; t0="$(date -u +%s)"; st="$STEP_TIMEOUT"; STEP_TIMEOUT=10
   until run_bg "$RUNTIME" exec "$RT_CONTAINER" pg_isready -q -h 127.0.0.1 -U postgres -d restore; do
     i=$((i + 1))
-    if [ "$i" -ge 120 ] || [ $(( $(date -u +%s) - t0 )) -ge 120 ]; then
+    if [ $(( $(date -u +%s) - t0 )) -ge 120 ]; then
       STEP_TIMEOUT="$st"; fail "the scratch postgres took no connections in two minutes ($i asks; $(why))"
     fi
     sleep 1 9>&- &
