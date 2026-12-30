@@ -2898,8 +2898,13 @@ the REST core's role and no other group grants them; a plain `--grant` leaves
 it out, and nothing is carried to a role granted before 180. The REST core
 opens a run, serves its input once per handle, and resolves a run's pair to its
 caller, holding the run's row through each of the pair's calls (SMD-5501 PR 1,
-`server-portable/core/runs.ts`); closing a run, the sweep and preflight's row
-are SMD-5501's PR 2.
+`server-portable/core/runs.ts`). It closes a run, taking the input's row first
+and stamping the close after its wait for the run's calls in flight; makes a
+retry's handle; records the coordinator's report of an end; and its run sweep
+(`server-portable/core/run-sweep.ts`) closes each run past its deadline that
+nothing else closed and calls `prune_coordinator_runs` with
+`OB1_RUN_RETENTION_DAYS` (SMD-5501 PR 2). Preflight's `runs` row reads the
+tables and the role's grant.
 Needs nothing beyond Postgres's `sha256()`; a re-apply keeps every row.
 test-schema [163], test-upgrade [20dh].
 
@@ -4171,7 +4176,7 @@ rows, as it does for every worker; narrowing it would take row-level policy.
 | | `ob1_superseded_by` (068; whether a source is superseded, which `support_of` reads — the **capture** group holds it too) | `SELECT` |
 | | `thought_forgotten` (139; whether a source or the thought was forgotten — the **capture** group holds it too) | `SELECT` |
 | | view `thought_support_entries` (173; every record's entries, and `derived_from` listed in no set where a thought has none — a view needs its own `SELECT`) | `SELECT` |
-| **runs** — coordinator runs (180, SMD-5500): the REST core's alone. It opens and closes each run of a plugin operation, hook or task as an n8n workflow, keeps an open run's input and its one-time handle, and deletes closed runs past retention through `prune_coordinator_runs` (SECURITY INVOKER; PUBLIC's EXECUTE). No other group grants either table, so no other role reads a run's input, and a plain `--grant` leaves the group out (`NAMED_ONLY_GRANT_GROUPS`): only a role granted with `--groups` naming it holds it. Nothing is carried to a role granted before 180, since no server calls the tables yet; SMD-5501's preflight row will name the group. Both tables' triggers hold their rules for the owner too, short of DDL that drops or disables a trigger: a run closes once, an open run past its deadline can only be closed, closing a run deletes its input row, a close and an input's write are refused above READ COMMITTED, and only a closed run is deleted (TRUNCATE refused). The identity `seq` needs no sequence grant | `coordinator_runs` (180; a row per run: the run id's digest, the caller, the declaration, the bound, the class, the deadline, the parent, the state, the timings, and on failure a code and a node's name; no brain content) | `SELECT, INSERT, UPDATE, DELETE` |
+| **runs** — coordinator runs (180, SMD-5500): the REST core's alone. It opens and closes each run of a plugin operation, hook or task as an n8n workflow, keeps an open run's input and its one-time handle, and deletes closed runs past retention through `prune_coordinator_runs` (SECURITY INVOKER; PUBLIC's EXECUTE). No other group grants either table, so no other role reads a run's input, and a plain `--grant` leaves the group out (`NAMED_ONLY_GRANT_GROUPS`): only a role granted with `--groups` naming it holds it. Nothing is carried to a role granted before 180: a REST core whose role lacks what closing a run needs on the two tables sweeps none, saying so once, and preflight's `runs` row names the group where a `run` or `coordinate` key is listed and the role lacks it (SMD-5501). Both tables' triggers hold their rules for the owner too, short of DDL that drops or disables a trigger: a run closes once, an open run past its deadline can only be closed, closing a run deletes its input row, a close and an input's write are refused above READ COMMITTED, and only a closed run is deleted (TRUNCATE refused). The identity `seq` needs no sequence grant | `coordinator_runs` (180; a row per run: the run id's digest, the caller, the declaration, the bound, the class, the deadline, the parent, the state, the timings, and on failure a code and a node's name; no brain content) | `SELECT, INSERT, UPDATE, DELETE` |
 | | `coordinator_run_inputs` (180; an open run's input, its id in the clear and its current handle's digest, deleted as the run closes) | `SELECT, INSERT, UPDATE, DELETE` |
 | **community** — the schemas under `schemas/`, applied by hand beside the migrations (SMD-1796). Upstream's files granted these to Supabase's `service_role` and enabled RLS with a policy for it; neither exists off Supabase, so the files grant nothing now and this group does — the privileges upstream gave its service role, plus what Supabase's default privileges hid: `USAGE` on a `BIGSERIAL` column's sequence, and `EXECUTE` on a function `REVOKE`d `FROM PUBLIC`. Issued for whichever files you have applied; the rest are skipped and named | `thought_audit` (schemas/thought-audit — 008's table; upstream's `SELECT, INSERT`, kept) | `SELECT, INSERT` |
 | | view `thought_provenance` (schemas/thought-audit, `author-session-id.sql` — a view over `thoughts`, which needs its own `SELECT`) | `SELECT` |
@@ -11278,13 +11283,19 @@ first, and each says why it matters: its level and where it came from, its due
 time or overdue. A brain before migration 122, or a priority read that fails (a
 role without the priority group's grants, a refused operator's setting), leaves
 the share by recency, and the run says why; `importance`, which any key could
-set on its own rows, is retired (SMD-2653). `test-weekly-digest.ts` holds the pick, the
+set on its own rows, is retired (SMD-2653). Before the worker key is resolved
+(its registry write) or anything read, the run asks the connection which
+database it reached, and one that is not the URL's (an exported `PGDATABASE`
+beats it in Bun's client) is refused, exit 2, the refusal naming the two
+databases and nothing else of the URL (SMD-4505, as `lint-sweep.ts` does).
+`test-weekly-digest.ts` holds the pick, the
 priority read's fallbacks, each pick's reason, the
-chunking and the gate over a digest subject (the drop-the-gate mutant and each
-allow term); `test-live.ts` [36] the sink end to end — a stub that records zero
+chunking, the gate over a digest subject (the drop-the-gate mutant and each
+allow term) and that refusal over a stub connection, the key's lookup never
+called; `test-live.ts` [36] the sink end to end — a stub that records zero
 Telegram sends under deny and one when allowed, an Urgent ticket's row and an
-overdue item leading the prompt before newer rows, and a burst stated Urgent kept
-to its share.
+overdue item leading the prompt before newer rows, a burst stated Urgent kept
+to its share, and `PGDATABASE=template1` refused with no agent registered.
 
 ```bash
 bun weekly-digest.ts --url … --output stdout                 # synthesize + print; no send hop

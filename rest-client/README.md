@@ -105,7 +105,8 @@ else console.log(answer.status, answer.body); // { code, retryable, …facts }, 
   with no key and no token, asks the REST core whether callers still stand
   (SMD-4493), and a call of it with a caller's key is a 403. Another, `run_input`,
   is a workflow's alone (SMD-5501): it takes a plugin's `run` key, which none of this
-  package's clients holds, and none of them calls it.
+  package's clients holds, and none of them calls it. A third, `run_end`, is the
+  coordinator's alone (SMD-5501): its report of a run's end, with its `coordinate` key.
 - **`headers()`** adds headers to each request as it is sent, such as the calling
   span's `traceparent`. It may not set a key's header (`x-brain-key`, `x-access-key`,
   `authorization`) or the forwarder slot; any it names are left out.

@@ -10,6 +10,7 @@ import * as writes from "./writes.ts";
 import * as mentions from "./mentions.ts";
 import * as workers from "./workers.ts";
 import * as mend from "./mend.ts";
+import * as runSweep from "./run-sweep.ts";
 import * as claims from "./claims.ts";
 import * as neighbours from "./neighbours.ts";
 import * as listen from "./listen.ts";
@@ -34,7 +35,7 @@ import { pluginChat, type ModelAnswer, type ModelCaller, type ModelRequest } fro
 import { PROBE_WORD, startProviderReprobe } from "../provider-health.ts";
 import { mayLeaveBox } from "../egress.ts";
 import { resolveJevConfig } from "../jev.ts";
-import type { LatestListenOrder, PluginSql, RunCaller, RunFetch, RunStanding } from "../store.ts";
+import type { LatestListenOrder, PluginSql, RunCaller, RunClosed, RunEndRecorded, RunFetch, RunStanding } from "../store.ts";
 import * as runs from "./runs.ts";
 import { PLUGINS } from "../../plugins/registry.ts";
 
@@ -45,7 +46,7 @@ export { SPECS, type Input, type ToolSpec } from "./schemas.ts";
 export { CALLS, pathFields, type Call, type CallOptions, type CoreAnswer } from "./calls.ts";
 export { enabledHooks, hookSecrets, loadPlugins, runHook, runOperation, type LoadedHook, type LoadedOp, type LoadedPlugin } from "./plugins.ts";
 /** A run's pair as the REST core reads it (SMD-5501): its value's form, why it may not act now, its declaration, bound and principal. */
-export { parseRunHeader, runBound, runDeclaration, runHeaderValue, runPrincipal, runRefusalOf, RUN_SECRET_RE, type RunRefusalCode } from "./runs.ts";
+export { isRunFailureNode, parseRunHeader, runBound, runDeclaration, runDigestOf, runHeaderValue, runPrincipal, runRefusalOf, RUN_CLOSE_WAIT_MS, RUN_DIGEST_RE, RUN_FAILURE_CODE_RE, RUN_FAILURE_NODE_MAX, RUN_SECRET_RE, RUN_SWEPT_CODE, type RunOutcome, type RunRefusalCode } from "./runs.ts";
 export { boundAllows, type Bound } from "./bound.ts";
 /** How long a keyed /health takes at most, the registry's word on its key included: either server's (SMD-2287). */
 export { HEALTH_DEADLINE_MS } from "./reads.ts";
@@ -54,6 +55,7 @@ export { asLive } from "../model-call.ts";
 /** Background calls held to OB1_BACKGROUND_SLOTS' share, the api's hook among the brain's processes' (SMD-3379 PR 2b-1, slots.ts). */
 export { installBackgroundSlots } from "../slots.ts";
 export { mendIntervalFrom, newMendState, type MendState } from "./mend.ts";
+export { DEFAULT_RUN_RETENTION_DAYS, MAX_RUN_RETENTION_DAYS, RUN_SWEEP_INTERVAL_S, runRetentionFrom, type RunSweepTick } from "./run-sweep.ts";
 export { reprobeIntervalFrom } from "../provider-health.ts";
 
 /**
@@ -190,9 +192,11 @@ export function createCore(deps: CoreDeps) {
      */
     latestListenOrders: async (names: readonly string[]): Promise<LatestListenOrder[]> => (await ctx.store()).latestListenOrders(names),
     /**
-     * Runs (SMD-5501, core/runs.ts): open one, fetch its input by a handle, read what it is now, and make a call with
-     * its row held. No operation: no caller's key reaches them. The REST core alone serves the fetch and resolves a
-     * run's pair, and the operation kind that opens a run is SMD-5503's; a suite opens one itself.
+     * Runs (SMD-5501, core/runs.ts): open one, fetch its input by a handle, read what it is now, make a call with
+     * its row held, close it, make a retry's handle, and record the coordinator's report of an end. No operation: no
+     * caller's key reaches them. The REST core alone serves the fetch and the report and resolves a run's pair; the
+     * operation kind that opens and closes a run is SMD-5503's, and the route a retry's handle is asked through,
+     * SMD-5504's; a suite calls them itself.
      */
     runs: {
       open: async (o: runs.RunOpening): Promise<runs.OpenedRun> => runs.openRun(await ctx.store(), o),
@@ -211,7 +215,14 @@ export function createCore(deps: CoreDeps) {
         if (!store.withRunHeld) throw runs.noRunStore(store);
         return store.withRunHeld(runId, runKeyHash, fn);
       },
+      close: async (runDigest: string, outcome: runs.RunOutcome, opts?: { waitMs?: number }): Promise<RunClosed> => runs.closeRun(await ctx.store(), runDigest, outcome, opts),
+      newHandle: async (runDigest: string, opts: { whenSpent: "replace" | "refuse"; waitMs?: number }): Promise<runs.NewRunHandle> => runs.newRunHandle(await ctx.store(), runDigest, opts),
+      recordEnd: async (runDigest: string, opts?: { node?: string; waitMs?: number }): Promise<RunEndRecorded> => runs.recordRunEnd(await ctx.store(), runDigest, opts),
     },
+    /** The run sweep's loop (SMD-5501 PR 2, core/run-sweep.ts): the REST core starts one at boot, which closes the runs past their deadline that nothing else closed and deletes closed runs past OB1_RUN_RETENTION_DAYS. */
+    startRunSweep: bind(ctx, runSweep.startRunSweep),
+    /** One tick of it, for a suite. */
+    sweepRunsOnce: bind(ctx, runSweep.sweepRunsOnce),
     /** The longest one capture's model calls may run under this brain's settings, in seconds: what a webhook's id lease is sized from (SMD-2768). */
     captureSeconds: (): number => writes.captureCallSeconds(ctx.embedConfig(), resolveJevConfig(ctx.env())),
     /** The vector mender's loop (SMD-2889): both servers start one at boot, under OB1_VECTOR_MEND_INTERVAL. */

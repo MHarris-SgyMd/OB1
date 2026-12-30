@@ -30378,6 +30378,9 @@ if (want("36")) {
     TELEGRAM_CHAT_ID: "test-chat",
   };
   const tgArgs = ["--url", URL_!, "--output", "telegram", "--no-sensitivity-filter"];
+  // SMD-4505's worker key, a name no other section registers; its agent is removed in the finally.
+  const DIGEST_KEY = "live-4505-digest-raw";
+  const DIGEST_KEY_HASH = hashKey(DIGEST_KEY);
   try {
     tgReqs = 0; chatReqs = 0;
     const denied = await weeklyCli(tgArgs, base);
@@ -30428,8 +30431,32 @@ if (want("36")) {
     const filtered = await weeklyCli(["--url", URL_!, "--output", "telegram"], { ...base, OB1_EGRESS_ALLOW: "type:digest" });
     assert(filtered.code === 0 && tgReqs >= 1 && !/sensitivity_tier column/.test(filtered.err),
       `the default filtered run proceeds and posts, ${has ? "with" : "without"} a sensitivity_tier column (exit ${filtered.code}; ${tgReqs} send(s))`);
+
+    // SMD-4505: PGDATABASE naming another database (Bun lets it beat the URL's) is refused, exit 2, before the worker
+    // key is resolved, so its registry row is written in neither database: no lookup is tried (no agent line, no
+    // failed lookup's warning, which a lookup in template1, holding no registry, would print), and none lands in the
+    // URL's. Nor is anything read or synthesized; the refusal names the two databases and nothing else of the URL.
+    const digestKeyed = { OB1_WORKER_KEY: DIGEST_KEY, MCP_ACCESS_KEYS: `live-4505-digest:write:${DIGEST_KEY_HASH}` };
+    const registered = async () => Number(((await wsql`SELECT (SELECT count(*) FROM ob1_agents WHERE label = 'live-4505-digest') + (SELECT count(*) FROM ob1_agent_keys WHERE key_hash = ${DIGEST_KEY_HASH}) AS n`)[0] as { n: number | string }).n);
+    const before = await registered();
+    tgReqs = 0; chatReqs = 0;
+    const elsewhere = await weeklyCli(["--url", URL_!, "--output", "stdout"], { ...base, ...digestKeyed, PGDATABASE: "template1" });
+    const after = await registered();
+    const urlDb = decodeURIComponent(new URL(URL_!).pathname.slice(1));
+    assert(elsewhere.code === 2 && before === 0 && after === 0 && chatReqs === 0
+      && elsewhere.err.includes(`weekly-digest refused — the connection reached database "template1", not ${JSON.stringify(urlDb)}, the one the URL names — PGDATABASE is exported`)
+      && !/agent:|could not resolve the worker/.test(elsewhere.out + elsewhere.err) && !/read \d+ thought/.test(elsewhere.out)
+      && !(elsewhere.out + elsewhere.err).includes(new URL(URL_!).host),
+      `with PGDATABASE naming another database the digest is refused, exit 2, before the worker key is resolved: no ob1_agents row written in either database, nothing read or synthesized (exit ${elsewhere.code}; registry rows ${before} then ${after}; ${chatReqs} synthesis; ${elsewhere.err.trim().split("\n")[0]})`);
+    // The control: the same key, PGDATABASE as the section's other runs have it, resolves and registers the agent in the
+    // URL's database.
+    const control = await weeklyCli(["--url", URL_!, "--output", "stdout", "--dry-run"], { ...base, ...digestKeyed });
+    assert(control.code === 0 && /agent: {2}live-4505-digest \(write, /.test(control.out) && (await registered()) >= 1,
+      `the control: without PGDATABASE=template1 the same key resolves and its agent is registered in the URL's database, so the refusal's zero is the check holding (exit ${control.code}; ${control.err.trim().split("\n")[0] ?? ""})`);
   } finally {
     stub.stop(true);
+    await wsql`DELETE FROM ob1_agent_keys WHERE key_hash = ${DIGEST_KEY_HASH}`.catch(() => {});
+    await wsql`DELETE FROM ob1_agents WHERE label = 'live-4505-digest'`.catch(() => {});
     // The statements cleared before their thoughts go, so no later section reads them open (review pass 1).
     await wsql`SELECT clear_priority('ticket', 'SMD-90361', ${op}::jsonb)`;
     for (const id of [prio.overdue.id, prio.low1.id, prio.low2.id, ...burstIds]) await wsql`SELECT clear_priority('thought', ${id}, ${op}::jsonb)`;
