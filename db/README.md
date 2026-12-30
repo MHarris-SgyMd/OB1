@@ -4817,9 +4817,11 @@ each window's own answer in `parts` beside the merged one. Why, measured:
 **A thought over the bound is extracted over its prefix (SMD-2240).** One
 thought is extracted in at most `OB1_EXTRACT_MAX_WINDOWS` windows (24 unset,
 `db/extract-config.mjs`'s `EXTRACT_MAX_WINDOWS`; a window's runaway retry is a
-second call) — ~29,000 estimated tokens of text at the default window, and
-under twice that at most for a thought of more than one window, since `chunk.ts`
-fills a window with whole words and the last may run past the size. The bound
+second call) — ~29,000 estimated tokens of text at the default window, since
+`chunk.ts` closes a window before the word that would pass the size and cuts a
+run with no whitespace by characters (SMD-1974); before SMD-1974 a window could
+run past the size by the word that filled it, and a thought of more than one
+window could send under twice that. The bound
 was sized at four times the longest thought on the maintainer's brain; ingested
 documents broke that, and on one pass 8 of 53 thoughts (PDFs and pages of 26
 to 74 windows) were failed before any call with nothing in the graph. A
@@ -4833,19 +4835,18 @@ prefix only), 0 failed`) and list each with its caveat; `--dump`'s line carries
 `coverage`. Raise `OB1_EXTRACT_MAX_WINDOWS` and run `--retry-partial`: the rows
 go back to the pool and `record_thought_entities` replaces the prefix's rows
 with the longer reading's. A row failed by the old rule (`over
-EXTRACT_MAX_WINDOWS (24); not extracted`) comes back with `--retry-failed`. A
-run `chunk.ts` cannot split (SMD-1974) — a whitespace-free blob — is sent
-whole however long, in one window or, carried by the overlap, in two, and
-nothing bounded it until this; the windows now meet a text bound,
+EXTRACT_MAX_WINDOWS (24); not extracted`) comes back with `--retry-failed`.
+Until SMD-1974 a whitespace-free run — a pasted blob — was one window to
+`chunk.ts` however long, sent whole in one window or, carried by the overlap,
+in two, and nothing bounded it until this; the windows meet a text bound,
 `OB1_EXTRACT_MAX_WINDOWS` windows' worth, in which a window of twice the size
-or more (only such a run makes one) counts its whole length and any other its
-length up to the size (a filling word past it, or unspaced CJK prose just over
-it, is not a run), and the window that passes it is cut there, with a caveat
-saying so. A single call's size over a window stays SMD-1974's. The prompt
+or more counts its whole length and any other its length up to the size, and
+the window that passes it is cut there, with a caveat saying so. Since
+SMD-1974 `chunk.ts` cuts such a run by characters, so every window it makes
+is within the size, a blob is extracted in windows like any long thought, and
+the text bound is a backstop no window of its making reaches. The prompt
 version is unchanged: a whole extraction is what it was. What changes is a
-thought over the count, which stored nothing and now stores its opening, and a
-thought whose runs pass the text bound, which was sent whole and is now cut at
-it.
+thought over the count, which stored nothing and now stores its opening.
 
 **A malformed window is left out, not the thought (SMD-2260).** A windowed
 thought some of whose windows the model answers with something other than JSON
