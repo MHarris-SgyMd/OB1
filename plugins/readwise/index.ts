@@ -145,7 +145,8 @@ export default definePlugin({
       description: "Captures a readwise.highlight.created event's passage (and its note) as a thought of trust ingested, when the body carries the secret OB1_HOOK_SECRETS gives readwise; a highlight whose id it has captured is answered with that thought and runs nothing. An empty body (Readwise's Test Endpoint), and any other event carrying the secret, are answered 200 and change nothing.",
       async handler(ctx, request) {
         // Readwise's Test Endpoint posts nothing; webhook creation waits on its 2xx. Nothing is read or written.
-        if (request.text.trim() === "") return { status: 200, body: { test: true } };
+        // Anyone may send it, so its sender is not verified: it stays on the anonymous telemetry budget (SMD-4083).
+        if (request.text.trim() === "") return { status: 200, body: { test: true }, verified: false };
         // Before JSON.parse, which would otherwise spend the event loop on a stranger's body of up to 1 MiB (the REST core's bound).
         if (request.body.length > BODY_MAX) return { status: 413, body: { code: "TOO_LARGE", retryable: false, limit: BODY_MAX } };
         let body: unknown;
@@ -157,10 +158,11 @@ export default definePlugin({
         if (body === null || typeof body !== "object" || Array.isArray(body)) return { status: 400, body: { code: "NOT_JSON", retryable: false } };
         const { secret, event_type } = body as { secret?: unknown; event_type?: unknown };
         if (typeof secret !== "string" || !safeEqual(digest(secret), digest(ctx.secret))) return { status: 401, body: { code: "BAD_SECRET", retryable: false } };
-        if (event_type !== HIGHLIGHT_CREATED) return { status: 200, body: { ignored: true } };
+        // Every answer from here is to a body that carried the secret: its sender verified, whatever the status (SMD-4083).
+        if (event_type !== HIGHLIGHT_CREATED) return { status: 200, body: { ignored: true }, verified: true };
         const parsed = HighlightEvent.safeParse(body);
         if (!parsed.success) {
-          return { status: 400, body: { code: "BAD_HIGHLIGHT", retryable: false, fields: [...new Set(parsed.error.issues.map((i) => i.path.join(".") || "(body)"))] } };
+          return { status: 400, body: { code: "BAD_HIGHLIGHT", retryable: false, fields: [...new Set(parsed.error.issues.map((i) => i.path.join(".") || "(body)"))] }, verified: true };
         }
         const e = parsed.data;
         const once = await onceById(ctx, String(e.id), async () => {
@@ -186,16 +188,16 @@ export default definePlugin({
               updated_at = excluded.updated_at, captured_at = now()`);
           return { value: captured, thoughtId };
         }, { keepSeconds: Infinity, leaseSeconds: LEASE_S });
-        if ("duplicate" in once) return { status: 200, body: { id: once.duplicate, duplicate: true } };
-        if ("inFlight" in once) return { status: 409, body: { code: "IN_FLIGHT", retryable: true } };
+        if ("duplicate" in once) return { status: 200, body: { id: once.duplicate, duplicate: true }, verified: true };
+        if ("inFlight" in once) return { status: 409, body: { code: "IN_FLIGHT", retryable: true }, verified: true };
         const captured = once.ran;
         // The brain's embedding provider refusing the call, any status (SMD-2892; the maintainer's call, 2026-11-12: a 400
         // may be a setting it will not take, for every call): an operator's to mend, so a 503 the sender sends again once
         // it is, rather than a final 422 that loses the delivery.
-        if (!captured.ok && captured.refusal.code === "EMBEDDING_PROVIDER_ERROR") return { status: 503, body: { code: "EMBEDDING_PROVIDER_REFUSED", retryable: true, refused: captured.refusal.code } };
+        if (!captured.ok && captured.refusal.code === "EMBEDDING_PROVIDER_ERROR") return { status: 503, body: { code: "EMBEDDING_PROVIDER_REFUSED", retryable: true, refused: captured.refusal.code }, verified: true };
         // The core's refusal: one it says is worth retrying is a 503 Readwise may send again.
-        if (!captured.ok) return { status: captured.refusal.retryable ? 503 : 422, body: { code: "CORE_REFUSED", retryable: captured.refusal.retryable, refused: captured.refusal.code } };
-        return { status: 200, body: { id: captured.value.id } };
+        if (!captured.ok) return { status: captured.refusal.retryable ? 503 : 422, body: { code: "CORE_REFUSED", retryable: captured.refusal.retryable, refused: captured.refusal.code }, verified: true };
+        return { status: 200, body: { id: captured.value.id }, verified: true };
       },
     },
   },
