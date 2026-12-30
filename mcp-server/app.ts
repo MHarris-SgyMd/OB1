@@ -28,7 +28,7 @@ import type { CallCount } from "../server-portable/shutdown.ts";
 import { atOriginHost, authReachability, edgeSettings, edgeView, forPublicDocument, forPublicResource, JWT_SHAPE, PRM_PATH, presentedKind, protectedResourceDocument, refusalAt, type EdgeSettings } from "../server-portable/oauth-edge.ts";
 import { codeWord, ExchangeMisconfigured, type Exchanger } from "./exchange.ts";
 import {
-  BUSY_MESSAGE, challengeResponse, corsHeaders, cutByStopLine, edgeRefusal, HEALTH_METHOD_NOT_ALLOWED_HEADERS, HEALTH_PATH, JSON_RPC_BUSY_CODE, JSON_RPC_UNAUTHORIZED_CODE, MCP_METHODS,
+  asTheSdkReads, BUSY_MESSAGE, challengeResponse, corsHeaders, cutByStopLine, edgeRefusal, HEALTH_METHOD_NOT_ALLOWED_HEADERS, HEALTH_PATH, JSON_RPC_BUSY_CODE, JSON_RPC_UNAUTHORIZED_CODE, MCP_METHODS,
   METHOD_NOT_ALLOWED_HEADERS, MIRROR_INPUT, MIRROR_WORDS, nameRoute, notCleared, notificationRefusedResponse, parsedBody,
   partsOf, rawPath, readBodyText, recordCall, REFUSAL_BODY_LIMIT, refusalTarget, REVOKED_MESSAGE, revisionOf, shownNothing,
   unauthorizedResponse, unavailableResponse, worseOutcome, type CallRecord, type MirrorTool, type RefusalTarget, type RequestParts,
@@ -303,8 +303,9 @@ export type RawArguments = ReadonlyMap<string, Record<string, unknown> | typeof 
 export function argumentsById(body: string | null): RawArguments {
   const out = new Map<string, Record<string, unknown> | typeof AMBIGUOUS>();
   let parsed: unknown;
-  // Leading byte-order marks dropped, as the SDK's decoder drops them (review pass 4: two made this parse fail where the SDK's did not).
-  try { parsed = body ? JSON.parse(body.replace(/^\uFEFF+/, "")) : null; } catch { return out; }
+  // Read as the SDK reads it, a leading byte-order mark dropped (review pass 4: a body sent behind two made this parse
+  // fail where the SDK's did not); one alone, as the line's parse drops it (SMD-4460: behind more, the SDK reads none).
+  try { parsed = body ? JSON.parse(asTheSdkReads(body)) : null; } catch { return out; }
   for (const m of Array.isArray(parsed) ? parsed : [parsed]) {
     const msg = m as { id?: unknown; method?: unknown; params?: { arguments?: unknown } } | null;
     if (msg?.method !== "tools/call" || msg.id === undefined) continue;
@@ -473,12 +474,12 @@ const closingFrame = (id: string | number | null): Uint8Array =>
   new TextEncoder().encode(`event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", id, result: { resultType: "complete", _meta: { [SUBSCRIPTION_ID_META_KEY]: id, [SERVER_INFO_META_KEY]: SERVER_INFO } } })}\n\n`);
 
 /**
- * What a listen request is owed, as the SDK's handler reads its body: leading byte-order marks dropped first, as
- * argumentsById drops them. Read plainly, a body under two marks, which the handler reads and holds a stream for,
- * would give its closing frame no id (SMD-4493); and its refusal no id either, or a body where it was a
- * notification and owed none.
+ * What a listen request is owed, as the SDK's handler reads its body: a leading byte-order mark dropped first, as
+ * argumentsById and the line's parse drop it (asTheSdkReads). Read plainly, a body sent under two marks, which the
+ * handler reads and holds a stream for, would give its closing frame no id (SMD-4493); and its refusal no id
+ * either, or a body where it was a notification and owed none.
  */
-const listenTargetOf = (body: string | null): RefusalTarget => refusalTarget(body ? body.replace(/^\uFEFF+/, "") : body);
+const listenTargetOf = (body: string | null): RefusalTarget => refusalTarget(body ? asTheSdkReads(body) : body);
 
 /**
  * The MCP server for one request: the tools the caller's operations name,
@@ -1101,7 +1102,8 @@ export function createMcpApp(deps: McpDeps): Hono {
       noteUntooled(standing.operations);
       // The body read once and handed to the transport rebuilt: v2's transport reads the raw stream (SMD-2278).
       const rawBody = await c.req.text().catch(() => null);
-      label = requestLabel(rawBody);
+      // The log's label read as the line's parts are, as the SDK reads the body (SMD-4460: behind two marks it was `?`).
+      label = requestLabel(rawBody === null ? null : asTheSdkReads(rawBody));
       read(rawBody);
       const track = deps.toolCalls ? <T>(run: () => Promise<T>) => deps.toolCalls!.track(run) : <T>(run: () => Promise<T>) => run();
       const build = (era: Era) => buildServer(deps.rest, standing, rawPath(c.req.raw).replace(/\/{2,}/g, "/").replace(/\/+$/, ""), opsHere(), argumentsById(rawBody), call, track, (err) => sayOnce(err), era, listen !== null);
