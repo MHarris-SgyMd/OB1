@@ -4431,7 +4431,7 @@ another writer moved and embeds it again, vector or not.
 OB1_EMBEDDING_MODEL=bge-m3 bun reembed.ts --url postgres://… --switch-model
 bun reembed.ts --url … --status              # where the pass stands
 bun reembed.ts --url … --dry-run             # what a run would do; writes nothing
-bun reembed.ts --url … --job reembed:x@1024:ctx   # a backfill under the same model (keep the reembed: prefix — preflight reports by it)
+bun reembed.ts --url … --job reembed:x@1024:ctx   # a backfill under the same model (the reembed: prefix is required — preflight reports by it)
 bun reembed.ts --url … --retry-failed        # failed rows back into the pool first
 bun reembed.ts --url … --retry-fallbacks     # …and the rows stored with a head window (below)
 bun reembed.ts --url … --follow [SECONDS]    # then poll every SECONDS (15 bare), pooling again at each, until a signal (SMD-2679); refused, exit 2, under a model name or --job its heartbeat row cannot carry — run it once instead (SMD-3486)
@@ -4539,9 +4539,15 @@ the server sends, and 009 or 036 re-applied by hand puts the two-argument form
 back beside it) — and `updated_at
 trigger` that 001's trigger is still enabled after 021's backfill held it off. `--status` and the end of a run print `preflight will
 warn until this finishes:` with the same counts, so the two never disagree. A
-`--job` key without the prefix is accepted and noted: preflight will not report
-it. A key whose model is no longer the recorded one — a switch abandoned or
-reverted — is reported as such, with its two remedies: finish that switch in
+`--job` key without the prefix is refused in every mode — a run,
+`--retry-failed`, `--retry-fallbacks`, `--accept-failed`, `--retire`,
+`--status` and `--dry-run` alike — with `--retire`'s words (`Refusing --job
+<key>: its key does not start with reembed:, so it is another tool's pass, not
+this one's. Nothing was written.`), exit 2, before anything is written: every
+reader and writer is scoped to the key alone, so another tool's key would put
+the requeues and the pool over that tool's rows (SMD-1311). A key whose model
+is no longer the recorded one — a switch abandoned or reverted — is reported as
+such, with its two remedies: finish that switch in
 its own environment, or retire its record with `--retire <key>`, which refuses
 the recorded model's keys, another tool's, an empty one and one with a live
 lease. A row the provider refuses permanently — a content filter, say — is the
@@ -9170,7 +9176,9 @@ needs `--key-from` beside it, as another brain refuses the canary's key, or
 `--key-file`, a file holding that brain's key alone (a scratch brain no
 connector names; SMD-3379 PR 3b-3b). A
 stack's own endpoint is `/mcp` on its `SERVER_PORT` (8000 by default). Stable's `/canary/mcp` is no canary's: it is the proxy's
-404 from v2.0.0 (SMD-3101).
+404 from v2.0.0 (SMD-3101). A redirect from the endpoint is not followed, so the
+key goes to no other origin: a 3xx at `initialize` is said as `refused initialize
+(HTTP 3xx)` and no probe is written (SMD-4380).
 
 Captures are real writes:
 - **Which brain:** it runs only against a brain whose `brain_info` says tier
@@ -10937,11 +10945,12 @@ page, which Brain Checks writes on every push to main (SMD-3614).
 ```bash
 ./with-postgres.sh bun test-schema.ts       # the migrations section by section, on a throwaway PostgreSQL 16 (on PGlite until SMD-5549)
 ./with-postgres.sh bun test-live.ts         # real server, throwaway container (fewer assertions when a group is skipped — PostgreSQL 18, JIT off)
-OB1_LIVE_SHARD=rest ./with-postgres.sh bun test-live.ts     # one shard, as its Brain Checks cell runs it — [1] and every section SHARDS does not list (SMD-3048)
-OB1_LIVE_SHARD=sleep ./with-postgres.sh bun test-live.ts    # the shards SHARDS lists in test-live.ts, each its own cell
+OB1_LIVE_SHARD=rest ./with-postgres.sh bun test-live.ts     # one shard — [1] and every section SHARDS does not list (SMD-3048)
+OB1_LIVE_SHARD=restb ./with-postgres.sh bun test-live.ts    # each Brain Checks cell runs two shards side by side, rest and restb, and so on (SMD-5762)
+OB1_LIVE_SHARD=sleep ./with-postgres.sh bun test-live.ts    # the shards SHARDS lists in test-live.ts
 OB1_LIVE_SHARD=long ./with-postgres.sh bun test-live.ts
-OB1_LIVE_SHARD=sweep ./with-postgres.sh bun test-live.ts    # [38s], the subject sweep under sleep, alone at first (SMD-3306 PR 6b-2); since SMD-4882 [38p], [50]-[52] and four short sections, with [38s] back in the rest
-OB1_LIVE_SHARD=claims ./with-postgres.sh bun test-live.ts   # [10] from the rest, which was the longest cell by ~110 s, and [38b] from long (SMD-4366); [38y] from sleep (SMD-4538)
+OB1_LIVE_SHARD=sweep ./with-postgres.sh bun test-live.ts    # [38p]; sweepb has [50]-[52] and four short sections
+OB1_LIVE_SHARD=claims ./with-postgres.sh bun test-live.ts   # [10]; claimsb has [38b] and [38y]
 OB1_LIVE_SHARD=extract ./with-postgres.sh bun test-live.ts  # an assertion outside every section would count in each shard, which [doc] fails on; from one checkout they run side by side, each on a Postgres of its own, as db/ci-parity.sh runs them (SMD-3688): never two in one Postgres, since each drops the schema and roles are the cluster's
 ./with-postgres.sh bun test-search-path.ts  # pgvector installed OFF the search_path (managed-Postgres shape)
 bun test-cli.ts                             # every script's flags through cli.ts — no database

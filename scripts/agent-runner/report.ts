@@ -431,9 +431,10 @@ const STEP7_READ_MIN = 2;
  * round-run.ts, run.ts `run`; SMD-5327 PR 2c-2 review pass 1), STEP7_READ_MIN for each of the STEP7_READS reads of
  * `main` step 7 may make (review pass 3), and 20 minutes over for the gates (step 7's merges' among them: local git
  * reads and commitlint, seconds each), the cleanup and a publish. A round's push (round-push.ts `roundPush`, SMD-5327
- * PR 2c-3a) adds its waits between tries (ROUND_PUSH_WAITS_MIN: step 8's, the renewal's and the push's, two minutes
- * each, six) and its read of `main` just before the push (one more STEP7_READ_MIN): 121 minutes to 129, each try's own
- * time within the 20 over, as a first run's publish is. An `endedAt` further from the start than this was written by
+ * PR 2c-3a) adds its waits between tries (ROUND_PUSH_WAITS_MIN: step 8's, the feedback's read's since PR 2c-3b, the
+ * renewal's and the push's, two minutes each, eight) and its read of `main` just before the push (one more
+ * STEP7_READ_MIN): 121 minutes to 129 at 2c-3a, 131 since 2c-3b, each try's own time within the 20 over, as a first
+ * run's publish is. An `endedAt` further from the start than this was written by
  * step 0, settling the record later; and a run with no outcome that started longer ago than this is not at work.
  */
 export const RUN_MAX_MIN = (RUN_LIMITS.prepareMs + RUN_LIMITS.workerMs + RUN_LIMITS.reviewMs + RUN_LIMITS.resumeMs + RUN_LIMITS.suitesMs * (STEP7_MERGES + 1)) / 60_000 + (STEP7_READS + 1) * STEP7_READ_MIN + ROUND_PUSH_WAITS_MIN + 20;
