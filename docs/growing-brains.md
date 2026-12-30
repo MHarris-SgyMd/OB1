@@ -1,6 +1,6 @@
 # One config per brain, brains that grow brains, and Kubernetes beside compose (SMD-5753)
 
-An architecture decision record. **Proposed; not yet accepted.** The direction was set by the maintainer on 2026-12-29 and 2026-12-30, in four steps:
+An architecture decision record. **Accepted by the maintainer on 2026-12-30,** as proposed. The direction was set by the maintainer on 2026-12-29 and 2026-12-30, in four steps:
 
 - **One configuration file per brain**, for its whole self-contained stack, the agent runner and the coordinator included.
 - **A primary brain grows internal brains.** It grows one for a new domain or challenge, automatically or on request. The new brain starts seeded from the primary's memory. When it is pruned, what it learned folds back into the primary and the whole brain is archived. It is restored when the primary's context calls for it again. The primary determines runtime control.
@@ -9,7 +9,7 @@ An architecture decision record. **Proposed; not yet accepted.** The direction w
 
 The model comes from songbirds. In a male canary, the region of the brain that controls song grows each breeding season and shrinks after it, and the next season it grows again for new song. Chickadees do the same with the hippocampus in the autumn, when they cache food. Neither grows a second brain. Each grows capacity for a demanding season, wired into one animal, and prunes it after. The primary brain is the animal and an internal brain is the region. Unlike the bird, the primary keeps what a pruned region held: an archive it can restore.
 
-The decision table marks which rows are the maintainer's direction and which are this record's proposals. Every proposal stands until the maintainer accepts the record, changed or not. Nothing here is built. Until the record is accepted, CLAUDE.md's guard rail and check 22c hold as written (row 12).
+The decision table marks which rows are the maintainer's direction and which were this record's proposals, accepted with it. Nothing here is built yet: "Order" names the ticket for each step. CLAUDE.md's guard rail and check 22c hold as written until step 6 (row 12). The open questions stay open, and each is settled at the step named beside it.
 
 ## Terms
 
@@ -41,21 +41,21 @@ The decision table marks which rows are the maintainer's direction and which are
 | # | Decided | Status | Chosen over |
 |---|---|---|---|
 | 1 | **One config document per brain** describes its whole stack: identity and port, profiles, the coordinator, n8n, the agent runner, the backup and the model endpoints. | the maintainer's direction | settings spread over five files (above) |
-| 2 | **The config is one YAML document,** read with one parser and refused on an unknown key. During the move, the files each part reads today (`deploy/.env`, `backup.conf`, the runner's config) are **rendered** from it, so no reader changes until it is ready to read the document itself. | proposed here | shell `KEY=VALUE` lines, which no cluster resource can take; moving every reader at once |
-| 3 | **The config names secrets and never holds them.** A name resolves to a Keychain entry or a file of mode 600 on a Mac, and to a Kubernetes Secret on a cluster. | proposed here | secrets in the document; `deploy/.env` holds the Postgres password today and is mode 600 for that reason |
-| 4 | **Machine facts live in a machine layer under every brain's config:** the runtime, the host alias and the shared model servers. Its home is the federated coordinator's registry ([`deploy/federated/federation.example.yaml`](../deploy/federated/federation.example.yaml)), which already holds the model servers the brains share. SMD-5752, filed as a per-machine `ops.conf`, becomes this layer. | proposed here | each brain repeating them; a new per-machine file beside the registry |
+| 2 | **The config is one YAML document,** read with one parser and refused on an unknown key. During the move, the files each part reads today (`deploy/.env`, `backup.conf`, the runner's config) are **rendered** from it, so no reader changes until it is ready to read the document itself. | this record's proposal, accepted with it | shell `KEY=VALUE` lines, which no cluster resource can take; moving every reader at once |
+| 3 | **The config names secrets and never holds them.** A name resolves to a Keychain entry or a file of mode 600 on a Mac, and to a Kubernetes Secret on a cluster. | this record's proposal, accepted with it | secrets in the document; `deploy/.env` holds the Postgres password today and is mode 600 for that reason |
+| 4 | **Machine facts live in a machine layer under every brain's config:** the runtime, the host alias and the shared model servers. Its home is the federated coordinator's registry ([`deploy/federated/federation.example.yaml`](../deploy/federated/federation.example.yaml)), which already holds the model servers the brains share. SMD-5752, filed as a per-machine `ops.conf`, becomes this layer. | this record's proposal, accepted with it | each brain repeating them; a new per-machine file beside the registry |
 | 5 | **A primary brain grows, prunes, archives and restores internal brains.** It grows one for a new domain or challenge, automatically or on request, seeded from its own memory. A pruned brain's lessons fold back, and the whole brain is archived and restored when the primary's context calls for it. | the maintainer's direction | one brain holding every domain; domains as federated peers (SMD-3268) |
-| 6 | **The primary decides; a supervisor acts.** The supervisor has four verbs (grow from a template, prune, archive, restore) and nothing more. On a Mac it is the federated coordinator, which already runs on the host and belongs to no brain ([`brain-coordinator.md`](brain-coordinator.md), row 2). On a cluster it is an operator with a `Brain` resource. The primary's coordinator asks it, with a key it issued to that primary, as a brain's coordinator reaches the slot broker today. **No container holds the container runtime's socket.** | proposed here; "the primary determines runtime control" is the maintainer's | the primary's own containers holding the runtime's socket, which is root on the host for every plugin, n8n workflow and agent session inside it |
-| 7 | **An internal brain is its primary's own organ, not a peer.** SMD-3268's peer rules hold at the primary's boundary and not between the primary and its internal brains. An internal brain answers its primary with a key it issued to the primary (row 10 of `one-brain-per-stack.md`), and has no other operator. | proposed here | internal brains as federated peers with ceilings; internal brains open to clients other than the primary |
-| 8 | **The primary keeps a record of every internal brain:** its domain, what it learned, its state (awake or dormant), its archive and the schema version it was archived at. A thought of the primary's sums up each one, so a search finds a dormant brain the way it finds anything else. | proposed here | the primary remembering by convention; an index outside the brain |
-| 9 | **Seeds keep their origin.** Each seeded thought carries the primary's id for it as `client_key`, the mechanism SMD-3314 built for the canary's copied writes (migration 112). Fold-back can then tell a thought the primary gave out from one the internal brain made, and nothing returns as a duplicate. | proposed here | a map kept outside both brains |
-| 10 | **Lessons fold back as proposals the primary decides.** A new thought from an internal brain arrives at `ingested` trust, naming its brain and its id there. One that would outdate a thought of the primary's arrives as a supersession proposal, never as an edit. | proposed here | fold-back at full trust, because the organ is the primary's own; nothing folding back, the bird's way |
-| 11 | **An archive is kept until the operator deletes it.** It is the nightly backup's dump of that brain, encrypted to the same key, under an `archive/` prefix of its own that no lifecycle rule matches. The bucket's rules expire daily copies after 35 days and monthly ones after 400; neither touches it. Restoring migrates it forward to the primary's version. | proposed here | archives in the daily or monthly rotation, which would delete a dormant brain within a year; deleting a pruned brain |
-| 12 | **Kubernetes is added beside compose. Compose stays the simple case:** one machine, one command. SMD-2282's decision 8 and CLAUDE.md's guard rail are amended **when the Kubernetes path is built, not before**. Check 22c keeps refusing a doc that teaches a deployment the tree does not ship. | the maintainer's direction (added, not replacing); the timing is proposed here | Kubernetes in place of compose; amending the guard rail now, which would let docs teach a target nothing ships |
-| 13 | **The first cluster is local:** kind, with its podman provider, on this Mac. | the maintainer's direction (local first); kind is proposed here | a managed cloud cluster first; k3s or minikube, which run podman less directly |
-| 14 | **Postgres in the cluster first, and managed later.** A managed Postgres must offer pgvector and accept the brain's roles and grants. | the maintainer's direction (both, in time); the order is proposed here | one of the two only |
+| 6 | **The primary decides; a supervisor acts.** The supervisor has four verbs (grow from a template, prune, archive, restore) and nothing more. On a Mac it is the federated coordinator, which already runs on the host and belongs to no brain ([`brain-coordinator.md`](brain-coordinator.md), row 2). On a cluster it is an operator with a `Brain` resource. The primary's coordinator asks it, with a key it issued to that primary, as a brain's coordinator reaches the slot broker today. **No container holds the container runtime's socket.** | this record's proposal, accepted with it; "the primary determines runtime control" is the maintainer's | the primary's own containers holding the runtime's socket, which is root on the host for every plugin, n8n workflow and agent session inside it |
+| 7 | **An internal brain is its primary's own organ, not a peer.** SMD-3268's peer rules hold at the primary's boundary and not between the primary and its internal brains. An internal brain answers its primary with a key it issued to the primary (row 10 of `one-brain-per-stack.md`), and has no other operator. | this record's proposal, accepted with it | internal brains as federated peers with ceilings; internal brains open to clients other than the primary |
+| 8 | **The primary keeps a record of every internal brain:** its domain, what it learned, its state (awake or dormant), its archive and the schema version it was archived at. A thought of the primary's sums up each one, so a search finds a dormant brain the way it finds anything else. | this record's proposal, accepted with it | the primary remembering by convention; an index outside the brain |
+| 9 | **Seeds keep their origin.** Each seeded thought carries the primary's id for it as `client_key`, the mechanism SMD-3314 built for the canary's copied writes (migration 112). Fold-back can then tell a thought the primary gave out from one the internal brain made, and nothing returns as a duplicate. | this record's proposal, accepted with it | a map kept outside both brains |
+| 10 | **Lessons fold back as proposals the primary decides.** A new thought from an internal brain arrives at `ingested` trust, naming its brain and its id there. One that would outdate a thought of the primary's arrives as a supersession proposal, never as an edit. | this record's proposal, accepted with it | fold-back at full trust, because the organ is the primary's own; nothing folding back, the bird's way |
+| 11 | **An archive is kept until the operator deletes it.** It is the nightly backup's dump of that brain, encrypted to the same key, under an `archive/` prefix of its own that no lifecycle rule matches. The bucket's rules expire daily copies after 35 days and monthly ones after 400; neither touches it. Restoring migrates it forward to the primary's version. | this record's proposal, accepted with it | archives in the daily or monthly rotation, which would delete a dormant brain within a year; deleting a pruned brain |
+| 12 | **Kubernetes is added beside compose. Compose stays the simple case:** one machine, one command. SMD-2282's decision 8 and CLAUDE.md's guard rail are amended **when the Kubernetes path is built, not before**. Check 22c keeps refusing a doc that teaches a deployment the tree does not ship. | the maintainer's direction (added, not replacing); the timing was this record's proposal, accepted with it | Kubernetes in place of compose; amending the guard rail now, which would let docs teach a target nothing ships |
+| 13 | **The first cluster is local:** kind, with its podman provider, on this Mac. | the maintainer's direction (local first); kind was this record's proposal, accepted with it | a managed cloud cluster first; k3s or minikube, which run podman less directly |
+| 14 | **Postgres in the cluster first, and managed later.** A managed Postgres must offer pgvector and accept the brain's roles and grants. | the maintainer's direction (both, in time); the order was this record's proposal, accepted with it | one of the two only |
 | 15 | **Only our own brains, for now.** One operator; no tenants. | the maintainer's direction | hosting brains for others, which the FSL-1.1-MIT licence and the isolation work would both have to answer first |
-| 16 | **Limits on growth.** A primary runs at most a set number of internal brains at once, two on this Mac to start. Until the maintainer lifts it, an automatic growth is a proposal the maintainer approves, as the canary's supersession and settled-part proposals were. A growth on request runs at once. | proposed here | unlimited automatic growth |
+| 16 | **Limits on growth.** A primary runs at most a set number of internal brains at once, two on this Mac to start. Until the maintainer lifts it, an automatic growth is a proposal the maintainer approves, as the canary's supersession and settled-part proposals were. A growth on request runs at once. | this record's proposal, accepted with it | unlimited automatic growth |
 
 ### Measured, for row 16 (2026-12-30)
 
@@ -123,7 +123,7 @@ The brain then wakes as it was, and the record says awake. SMD-5685 PR 2, the re
 
 ## What this reverses or amends
 
-When accepted, and then **only at the step that builds each one** ("Order"):
+Each **at the step that builds it** ("Order"), not at this record's acceptance:
 
 - **[`one-brain-per-stack.md`](one-brain-per-stack.md):**
   - **Row 3** gains a sentence: a primary brain is the front of its internal brains, and reaches them over HTTP through their published ports. The edge proxy stays the way a client reaches a brain on a host.
@@ -137,28 +137,31 @@ When accepted, and then **only at the step that builds each one** ("Order"):
 
 ## Order
 
-Each step is a ticket filed once this record is accepted:
+Each step is a ticket, filed when this record was accepted (2026-12-30). Each waits on the steps before it, as the tickets' blocking links say:
 
-1. **The brain config** (row 2): the YAML document, its parser and a renderer for `deploy/.env`, `backup.conf` and the runner's config. The machine layer goes in the federated registry (row 4). SMD-5752 is reshaped into this step.
-2. **Archives and restore** (row 11): SMD-5685 PR 2's restore test, then the `archive/` prefix and restoring a brain into a new stack, migrated forward.
-3. **The supervisor's verbs** on the federated coordinator, with the podman backend (row 6).
-4. **The primary's side** (rows 8–10): the record of internal brains, seeding with `client_key`, fold-back as proposals.
-5. **Growth** (row 16): on request first, then automatic growth as proposals.
-6. **Kubernetes, local** (rows 12–14): kind with the podman provider, the stack's resources rendered from the brain config, and the supervisor's operator. The guard rail, decision 8 and check 22c are amended here.
-7. **Managed Postgres** (row 14).
+1. **The brain config**, SMD-5752 (row 2): the YAML document, its parser and a renderer for `deploy/.env`, `backup.conf` and the runner's config. The machine layer goes in the federated registry (row 4). SMD-5752 is reshaped into this step.
+2. **Archives and restore**, SMD-5755 (row 11): SMD-5685 PR 2's restore test, then the `archive/` prefix and restoring a brain into a new stack, migrated forward.
+3. **The supervisor's verbs**, SMD-5756 (row 6): on the federated coordinator, with the podman backend.
+4. **The primary's side**, SMD-5757 (rows 8–10): the record of internal brains, seeding with `client_key`, fold-back as proposals.
+5. **Growth**, SMD-5758 (row 16): on request first, then automatic growth as proposals.
+6. **Kubernetes, local**, SMD-5759 (rows 12–14): kind with the podman provider, the stack's resources rendered from the brain config, and the supervisor's operator. The guard rail, decision 8 and check 22c are amended here.
+7. **Managed Postgres**, SMD-5760 (row 14).
 
 ## Open questions
 
-1. **Row 3 or row 7?** Is the primary the front of its internal brains only (this record's reading, row 7 unchanged)? Or should the primary also replace the edge proxy for clients reaching other brains on the host?
-2. **What routes to an internal brain?** Three options:
+Each is open still, and is settled in the ticket named.
+
+1. **Row 3 or row 7? (SMD-5757)** Is the primary the front of its internal brains only (this record's reading, row 7 unchanged)? Or should the primary also replace the edge proxy for clients reaching other brains on the host?
+2. **What routes to an internal brain? (SMD-5757)** Three options:
    - only calls that name it;
    - searches fanned out to every awake internal brain, merged and labelled;
    - captures sent by their domain.
+
    This record proposes the first two, and leaves capture routing to a later decision.
-3. **How many internal brains,** and what disk budget? Row 16 proposes two awake at once on this Mac.
-4. **Fold-back trust** (row 10): `ingested`, or a level of its own for a primary's organs?
-5. **The canary of a primary:** does it grow internal brains of its own to test growth? This record proposes yes, but only on request.
-6. **The agent runner's place in the config:** in stable's config (row 1), or in a config of its own? It works on this repository's board and reads approvals from stable.
+3. **How many internal brains, and what disk budget? (SMD-5758)** Row 16 proposes two awake at once on this Mac.
+4. **Fold-back trust (row 10; SMD-5757):** `ingested`, or a level of its own for a primary's organs?
+5. **The canary of a primary (SMD-5758):** does it grow internal brains of its own to test growth? This record proposes yes, but only on request.
+6. **The agent runner's place in the config (SMD-5752):** in stable's config (row 1), or in a config of its own? It works on this repository's board and reads approvals from stable.
 
 ## Not decided here
 
@@ -172,7 +175,7 @@ Each step is a ticket filed once this record is accepted:
 - [`one-brain-per-stack.md`](one-brain-per-stack.md) (SMD-2872): each brain a self-contained stack.
 - [`brain-coordinator.md`](brain-coordinator.md) (SMD-3215): the coordinator per brain and the federated coordinator.
 - [`operator-surface-tiers.md`](operator-surface-tiers.md) (SMD-2282): decision 8, compose-only.
-- SMD-5752: the per-machine settings, reshaped by row 4.
+- SMD-5752: first filed as per-machine settings, reshaped into step 1.
 - SMD-5685: the nightly backup, whose PR 2 (restore) and PR 3 (the brain's open item) come first here.
 - SMD-3268: brain-to-brain channels and the rules at a brain's boundary.
 - SMD-3314, migration 112: `client_key` on copied writes.
