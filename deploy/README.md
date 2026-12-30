@@ -1598,6 +1598,14 @@ streams ended, so the forwarder's key is guarded as the stack's env file is.
 The proxy also deletes `x-brain-run`, a run's id, and does not route
 `/api/v1/run-input`, the fetch of a run's input: both stay inside the stack,
 where n8n presents the one and makes the other (SMD-5497).
+`POST /v1/run-end`, where the coordinator reports a run's end with its
+`coordinate` key (SMD-5501), stays inside the stack too: the proxy routes
+`/api/v1/run-end` to the REST core as any path under `/api`, and the REST core
+answers a request that came that way `NO_ROUTE`, as it does a webhook's.
+The REST core also sweeps: every 5 s it closes each run of a plugin workflow
+past its deadline that nothing else closed, and it deletes closed runs' rows
+after `OB1_RUN_RETENTION_DAYS` (`server-portable/README.md`, "The run sweep",
+has what it logs and what to do about each line).
 The REST core's writes record their door as `open-brain-api`
 (`thought_audit.origin`), the MCP server's at `/mcp` among them, carried by it,
 and the jobs it
@@ -4324,8 +4332,8 @@ A decision, accept or reject, is recorded under the agent of the key in
 `OB1_WORKER_KEY` — on the proposal's row since migration 114, and in
 `thought_audit` too when it writes or clears a pointer — which in this
 container is the workers' key. To have it recorded as yours, give your
-own key, one `MCP_ACCESS_KEYS` holds, to that one command: set before it on
-the same line, it reaches neither your shell nor the next command, and the
+own key, a `capture` or `write` one `MCP_ACCESS_KEYS` holds (a `read` key is
+refused, exit 2), to that one command: set before it on the same line, it reaches neither your shell nor the next command, and the
 bare `-e` passes it into the container without putting it on the command
 line:
 

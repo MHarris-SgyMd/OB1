@@ -1401,6 +1401,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/run-end": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * A run's end, as the coordinator reports it
+         * @description The coordinator reports that n8n ended an execution of a run, with its `coordinate` key (SMD-5501): the run by the SHA-256 of its id, never the id, and the failing node's name where n8n's answer gave one. The REST core records when the end was reported and, on a run closed `failed` or `outcome_unknown`, the node's name, once; a report on a closed run changes nothing else. A run it finds open past its deadline it closes as its sweep would (`unavailable` where no handle was spent, else `outcome_unknown`, code DEADLINE_PASSED), the end in the close. Inside the stack only: a request that came through the public /api is answered NO_ROUTE, and the run listener does not serve it (RUN_CALLS_ONLY).
+         */
+        post: operations["run_end"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/plugins": {
         parameters: {
             query?: never;
@@ -10471,6 +10491,114 @@ export interface operations {
                 };
             };
             /** @description Retry, after Retry-After: the agent registry is busy (BUSY, naming the caller's key as `name` to a forwarder; with `credential: "forwarder"` on the forwarder's lookup), capture's store fault (STORE_UNAVAILABLE), a bearer token while the authorization server's keys cannot be read (BUSY with `credential: "token"`, Retry-After 30), or EMBEDDING_PROVIDER_UNAVAILABLE, EMBEDDING_PROVIDER_ERROR, SUPERSEDES_UNJUDGED, REPLAYING, THOUGHT_EVIDENCE_BUSY, THOUGHT_MENTIONS_BUSY, CLAIM_UNATTRIBUTED, CLAIM_CAP_UNATTRIBUTED, SUBJECT_REPO_UNATTRIBUTED, RELEASE_HOLDER_UNATTRIBUTED, LISTEN_ORDER_UNATTRIBUTED, LOGGED_SEARCHES_UNATTRIBUTED, PRIORITY_UNATTRIBUTED, ITEM_UNATTRIBUTED, APPROVAL_UNATTRIBUTED, PROVENANCE_UNATTRIBUTED, CLAIMS_UNREADABLE, ORDER_UNAVAILABLE — CLAIM_UNATTRIBUTED, PRIORITY_UNATTRIBUTED, ITEM_UNATTRIBUTED, CLAIM_CAP_UNATTRIBUTED, RELEASE_HOLDER_UNATTRIBUTED, SUBJECT_REPO_UNATTRIBUTED, LISTEN_ORDER_UNATTRIBUTED, LOGGED_SEARCHES_UNATTRIBUTED, APPROVAL_UNATTRIBUTED and PROVENANCE_UNATTRIBUTED with Retry-After for `registry_away` alone, and EMBEDDING_PROVIDER_ERROR while the embedding provider does not answer; their other causes, EMBEDDING_PROVIDER_ERROR's provider answering an error (its key, its model, its address, a gateway's body, or a setting it will not take), and CLAIMS_UNREADABLE (the database role lacks the claims group) and ORDER_UNAVAILABLE (order due on a brain before migration 129), wait on an operator and carry none. */
+            503: {
+                headers: {
+                    /** @description Seconds to wait before retrying. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+        };
+    };
+    run_end: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @description The SHA-256 of the run's id, in hex: of the id's 16 bytes (the id is 32 hex digits, decoded first), as the brain keys the run. A digest of the hex text names no run (RUN_NOT_FOUND). */
+                    run: string;
+                    /** @description The failing node's name: trimmed, well-formed text, no control character. A name out of shape refuses the whole report (400), so its sender cuts and trims it first. */
+                    node?: string;
+                };
+            };
+        };
+        responses: {
+            /** @description The run's state after the report, whether the report closed the run, and whether the node's name was kept (an open run's row holds none, and a closed one's keeps its first). */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        state: "open" | "succeeded" | "refused" | "failed" | "unavailable" | "outcome_unknown";
+                        closed: boolean;
+                        nodeRecorded: boolean;
+                    };
+                };
+            };
+            /** @description The body is not JSON, or not a run's digest with at most a node's name (REFUSED_INPUT). */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description No `coordinate` key (UNAUTHORIZED, `credential: "coordinate"`), a revoked one (REVOKED, `credential: "coordinate"`), or a forwarder slot beside it (UNAUTHORIZED, `credential: "forwarder"`). */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A run's id in x-brain-run beside it: a run call, which the main listener refuses (RUN_LISTENER_ONLY). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The digest names no run (RUN_NOT_FOUND); or the request came through /api (NO_ROUTE). */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A method this path does not take (METHOD_NOT_ALLOWED); `Allow` names those it does. */
+            405: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The body is larger than 4 KiB (REFUSED_INPUT). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A fault (FAILED, with its message; no retryable until SMD-2461). */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description Retry, after Retry-After: calls the REST core accepted for the run are still in flight past the report's wait, so nothing was recorded (RUN_HELD); the registry busy on the key (BUSY, `credential: "coordinate"`); or the store did not answer (STORE_UNAVAILABLE). */
             503: {
                 headers: {
                     /** @description Seconds to wait before retrying. */

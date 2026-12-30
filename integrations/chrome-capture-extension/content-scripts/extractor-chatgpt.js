@@ -145,6 +145,6 @@
   if (self.__OBBridge) {
     self.__OBBridge.registerExtractor('chatgpt', extractVisibleResponse);
   } else {
-    console.error('[Daemonic Brain Capture] Bridge not loaded before extractor-chatgpt.js');
+    OBConfig.logger().ERR('Bridge not loaded before extractor-chatgpt.js');
   }
 })();

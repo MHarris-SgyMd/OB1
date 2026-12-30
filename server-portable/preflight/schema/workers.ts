@@ -89,11 +89,19 @@ const retagDownRemedy = (kind: string): string =>
   // A re-tag follower's remedy otherwise (review pass 1: a remedy of its own had left the model's key words out).
   : startRefusalRemedy(kind, "retag");
 
-/** The coordinator started again, as restartCommand words a pass's restart (db/pass-remedies.mjs's coordinatorUp): recreated, with no deps. */
-const COORDINATOR_UP = "podman compose -f deploy/compose.yaml up -d --no-deps --force-recreate coordinator, with the -f files and -p the stack was started with (docker compose alike)";
+/** The coordinator started again, as restartCommand words a pass's restart (db/pass-remedies.mjs's coordinatorUp): recreated, with no deps. Exported for test-preflight's [1m] (SMD-4584), as RUNNER_UP is. */
+export const COORDINATOR_UP = "podman compose -f deploy/compose.yaml up -d --no-deps --force-recreate coordinator, with the -f files and -p the stack was started with (docker compose alike)";
+
+/**
+ * The start the workers row names for a re-tag follower it does not retire (SMD-2298 PR 4a-2 review pass 5), in place of
+ * restartCommand's: under the model of K, the key a follower here runs, named as a shell word where this configuration's
+ * OB1_METADATA_MODEL is another. test-preflight's [1m] runs it through bash -n beside restartCommand's (SMD-4584).
+ */
+export const retagFollowerStart = (keyModel: string | null, metaModel: string): string =>
+  `cd db && ${keyModel !== null && keyModel !== metaModel ? `OB1_METADATA_MODEL=${shellWord(keyModel)} ` : ""}bun retag.ts --url $DATABASE_URL --follow`;
 
 /** The import runner started again: its profile's services, as deploy/README.md starts them (SMD-3476 PR 3b). */
-const RUNNER_UP = "podman compose -f deploy/compose.yaml --profile orchestration up -d orchestration-runner, with the -f files and -p the stack was started with (docker compose alike)";
+export const RUNNER_UP = "podman compose -f deploy/compose.yaml --profile orchestration up -d orchestration-runner, with the -f files and -p the stack was started with (docker compose alike)";
 
 export async function check(ctx: Context, s: Base & Pick<CaptureOut, "facts"> & Pick<EmbeddingOut, "recorded">): Promise<void> {
   const { add, embDim, embModel, env, metaModel } = ctx;
@@ -153,9 +161,10 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "facts"> & 
             const ownPass = h.job?.startsWith(REEMBED_KEY_PREFIX) && h.job !== reembedKey(embModel, embDim) ? h.job : null;
             const target = ownPass === null ? null : parseReembedKey(ownPass);
             const elsewhere = target !== null && !(target.model === embModel && target.dim === embDim);
+            // The note ahead of the command: after it, in parentheses, it was pasted with it, and bash refused it (SMD-4584).
             const oneShot = ownPass !== null && !elsewhere
               ? `, its own pass finished under its key — cd db && bun reembed.ts --url $DATABASE_URL --job ${shellWord(ownPass)}`
-              : `, cd db && bun reembed.ts --url $DATABASE_URL (the vector models row says when)${elsewhere ? `; its pass under ${ownPass}, to another model or width, is the re-embed pass row's to end, if it has not` : ""}`;
+              : ` (the vector models row says when), cd db && bun reembed.ts --url $DATABASE_URL${elsewhere ? `; its pass under ${ownPass}, to another model or width, is the re-embed pass row's to end, if it has not` : ""}`;
             return `${name} ${h.ended ? (h.outcome === "failed" ? "ended on a failure" : "stopped") : "stale"}, and ${why}: it was a reembed.ts --follow run by hand — retire the row — DELETE FROM ob1_config WHERE key = '${key}' — and re-embed with a one-shot run when there is work${oneShot}.`;
           }
           if ((h.stale || h.ended) && sleepHere && h.worker === "reembed") {
@@ -196,7 +205,7 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "facts"> & 
             const S = retagKey(metaModel, retagPromptVersion);
             const K = recorded.retag_key || S;
             const kParsed = parseRetagKey(K);
-            const start = `cd db && ${kParsed !== null && kParsed.model !== metaModel ? `OB1_METADATA_MODEL=${shellWord(kParsed.model)} ` : ""}bun retag.ts --url $DATABASE_URL --follow`;
+            const start = retagFollowerStart(kParsed?.model ?? null, metaModel);
             // K a key this tree's follower cannot run (another prompt version, hand-set): the retag pass row's words.
             // Nor one whose model name no row carries, which a follower is refused under (PR 4b-2; review pass 1 of PR 4b-4).
             const kRuns = kParsed !== null && kParsed.promptVersion === retagPromptVersion && retagKeyUnfit(kParsed.model, kParsed.promptVersion) === null;
@@ -357,8 +366,9 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "facts"> & 
           ? `Re-embed is set aside for a model switch: the scheduler's log names both models and the two ways out — --switch-model, or the recorded model back in deploy/.env with api and sleep recreated.${down ? "" : " The other passes run on meanwhile."}${otherPass}`
         : set.kind === "model-switch" && sw?.made
           ? `The brain records ${!recorded.embedding_model ? "no embedding model now, which is no switch" : `${set.unprintable ? "this stack's model" : cfgModel} now, as this stack is configured`}: the set-aside clears at the scheduler's ${down ? "next sleep once it is started again" : h.running ? "next poll" : "next sleep"}.`
+        // The note after a comma, not in parentheses after the command, which bash refused pasted with it (SMD-4584).
         : set.kind === "model-switch"
-          ? `Re-embed is set aside while the brain records ${holds} and this stack is configured for ${cfgModel}: to keep ${cfgModel}, cd db && OB1_EMBEDDING_MODEL=${shellWord(cfgModel)} bun reembed.ts --url $DATABASE_URL --switch-model (a sleep reads the record again each poll); to keep ${holds}, set OB1_EMBEDDING_MODEL=${shellWord(holds)} (and OB1_EMBEDDING_DIM to its width) in deploy/.env and recreate api and sleep, which read it once.${down ? "" : " The other passes run on meanwhile."}${otherPass}`
+          ? `Re-embed is set aside while the brain records ${holds} and this stack is configured for ${cfgModel}: to keep ${cfgModel}, cd db && OB1_EMBEDDING_MODEL=${shellWord(cfgModel)} bun reembed.ts --url $DATABASE_URL --switch-model, whose record a sleep reads again each poll; to keep ${holds}, set OB1_EMBEDDING_MODEL=${shellWord(holds)} (and OB1_EMBEDDING_DIM to its width) in deploy/.env and recreate api and sleep, which read it once.${down ? "" : " The other passes run on meanwhile."}${otherPass}`
           : down ? (set.kind === "outage" ? null : `Its last period ${set.kind === "statement" ? "held re-embed" : "set re-embed down"} (${set.kind}) — ${reembedDownRemedy(set.kind, true, b?.statementTimeoutS === 0)}; mend that before it starts again, or its first period ${set.kind === "statement" ? "holds it again" : "sets re-embed down again"}.`)
           : set.kind === "statement"
             ? `Re-embed is held until a restart — ${reembedDownRemedy(set.kind, false, b?.statementTimeoutS === 0)}; the other passes run on meanwhile.${otherPass}`

@@ -2898,8 +2898,13 @@ the REST core's role and no other group grants them; a plain `--grant` leaves
 it out, and nothing is carried to a role granted before 180. The REST core
 opens a run, serves its input once per handle, and resolves a run's pair to its
 caller, holding the run's row through each of the pair's calls (SMD-5501 PR 1,
-`server-portable/core/runs.ts`); closing a run, the sweep and preflight's row
-are SMD-5501's PR 2.
+`server-portable/core/runs.ts`). It closes a run, taking the input's row first
+and stamping the close after its wait for the run's calls in flight; makes a
+retry's handle; records the coordinator's report of an end; and its run sweep
+(`server-portable/core/run-sweep.ts`) closes each run past its deadline that
+nothing else closed and calls `prune_coordinator_runs` with
+`OB1_RUN_RETENTION_DAYS` (SMD-5501 PR 2). Preflight's `runs` row reads the
+tables and the role's grant.
 Needs nothing beyond Postgres's `sha256()`; a re-apply keeps every row.
 test-schema [163], test-upgrade [20dh].
 
@@ -4171,7 +4176,7 @@ rows, as it does for every worker; narrowing it would take row-level policy.
 | | `ob1_superseded_by` (068; whether a source is superseded, which `support_of` reads — the **capture** group holds it too) | `SELECT` |
 | | `thought_forgotten` (139; whether a source or the thought was forgotten — the **capture** group holds it too) | `SELECT` |
 | | view `thought_support_entries` (173; every record's entries, and `derived_from` listed in no set where a thought has none — a view needs its own `SELECT`) | `SELECT` |
-| **runs** — coordinator runs (180, SMD-5500): the REST core's alone. It opens and closes each run of a plugin operation, hook or task as an n8n workflow, keeps an open run's input and its one-time handle, and deletes closed runs past retention through `prune_coordinator_runs` (SECURITY INVOKER; PUBLIC's EXECUTE). No other group grants either table, so no other role reads a run's input, and a plain `--grant` leaves the group out (`NAMED_ONLY_GRANT_GROUPS`): only a role granted with `--groups` naming it holds it. Nothing is carried to a role granted before 180, since no server calls the tables yet; SMD-5501's preflight row will name the group. Both tables' triggers hold their rules for the owner too, short of DDL that drops or disables a trigger: a run closes once, an open run past its deadline can only be closed, closing a run deletes its input row, a close and an input's write are refused above READ COMMITTED, and only a closed run is deleted (TRUNCATE refused). The identity `seq` needs no sequence grant | `coordinator_runs` (180; a row per run: the run id's digest, the caller, the declaration, the bound, the class, the deadline, the parent, the state, the timings, and on failure a code and a node's name; no brain content) | `SELECT, INSERT, UPDATE, DELETE` |
+| **runs** — coordinator runs (180, SMD-5500): the REST core's alone. It opens and closes each run of a plugin operation, hook or task as an n8n workflow, keeps an open run's input and its one-time handle, and deletes closed runs past retention through `prune_coordinator_runs` (SECURITY INVOKER; PUBLIC's EXECUTE). No other group grants either table, so no other role reads a run's input, and a plain `--grant` leaves the group out (`NAMED_ONLY_GRANT_GROUPS`): only a role granted with `--groups` naming it holds it. Nothing is carried to a role granted before 180: a REST core whose role lacks what closing a run needs on the two tables sweeps none, saying so once, and preflight's `runs` row names the group where a `run` or `coordinate` key is listed and the role lacks it (SMD-5501). Both tables' triggers hold their rules for the owner too, short of DDL that drops or disables a trigger: a run closes once, an open run past its deadline can only be closed, closing a run deletes its input row, a close and an input's write are refused above READ COMMITTED, and only a closed run is deleted (TRUNCATE refused). The identity `seq` needs no sequence grant | `coordinator_runs` (180; a row per run: the run id's digest, the caller, the declaration, the bound, the class, the deadline, the parent, the state, the timings, and on failure a code and a node's name; no brain content) | `SELECT, INSERT, UPDATE, DELETE` |
 | | `coordinator_run_inputs` (180; an open run's input, its id in the clear and its current handle's digest, deleted as the run closes) | `SELECT, INSERT, UPDATE, DELETE` |
 | **community** — the schemas under `schemas/`, applied by hand beside the migrations (SMD-1796). Upstream's files granted these to Supabase's `service_role` and enabled RLS with a policy for it; neither exists off Supabase, so the files grant nothing now and this group does — the privileges upstream gave its service role, plus what Supabase's default privileges hid: `USAGE` on a `BIGSERIAL` column's sequence, and `EXECUTE` on a function `REVOKE`d `FROM PUBLIC`. Issued for whichever files you have applied; the rest are skipped and named | `thought_audit` (schemas/thought-audit — 008's table; upstream's `SELECT, INSERT`, kept) | `SELECT, INSERT` |
 | | view `thought_provenance` (schemas/thought-audit, `author-session-id.sql` — a view over `thoughts`, which needs its own `SELECT`) | `SELECT` |
@@ -5456,7 +5461,9 @@ covers preflight's probes and the evals' own diallers, which still run under it.
 **Identity.** The worker authenticates like any client: `OB1_WORKER_KEY` is a
 raw access key whose hash is in `MCP_ACCESS_KEYS`, resolved through
 `resolve_agent` to a stable agent id that every mention and edge it writes
-carries. A revoked key refuses to run. Without a key the rows carry NULL and the
+carries. It must be a `capture` or `write` key: a `read` key, which the server
+lets write nothing, exits 2 before anything is claimed, its message naming the
+key and its scope (SMD-2667). A revoked key refuses to run. Without a key the rows carry NULL and the
 run says so once. It writes no `thought_audit` rows, because it never mutates
 `thoughts`; the edit and delete that feed it are audited as the tools that made
 them.
@@ -7607,8 +7614,11 @@ other pairs asked again at every run, and the pair was left once more.
   pair and so a decide-mode pass's. A status line that reads a failed claim
   under a decide-mode key says its retry is in decide mode.
 
-**Identity** as `extract-entities.ts`: `OB1_WORKER_KEY` a key whose hash is in
-`MCP_ACCESS_KEYS`; proposals carry the resolved agent id, and a decision is
+**Identity** as `extract-entities.ts`: `OB1_WORKER_KEY` a `capture` or `write`
+key whose hash is in `MCP_ACCESS_KEYS` — a `read` key exits 2 before anything
+is claimed, and before a decision (`--accept`, `--reject`, `--accept-part`,
+`--reject-part`) is recorded, so a person's own key given for a decision must be one of those
+two scopes too (SMD-2667); proposals carry the resolved agent id, and a decision is
 recorded on the proposal's row under the key's name, agent and kind (114,
 SMD-2608) — an accept, and a reject that clears a pointer, are audited under the
 key's name with the pass key as session too. Without it the run says so and
@@ -8865,7 +8875,7 @@ bun bio-profile.ts --url postgres://… --name "Sarah Chen" --dry-run   # the pr
 bun bio-profile.ts --url postgres://… --name "Sarah Chen"             # written: the subject's profile, rewritten in place
 bun bio-profile.ts --url postgres://…                                 # subject "self": every person's notes are sources
 #   --name TEXT (matched in each source's text, and the profile's subject, in any case; else the subject is "self")   --model ID (OB1_BIO_MODEL's, else OB1_METADATA_MODEL's)   --dry-run
-#   exits 0 written, printed (--dry-run), nothing to write from, or the profile tiered restricted and left as it is · 1 nothing written: the egress gate refused every source, the previous profile or one of its sources, a profile is left with no source to rewrite it from, the model failed, the profile changed while the model ran (run again), the text is another thought's, or the write was refused; also 1 when the profile was written but the run failed after it, or the database errors · 2 usage, the URL, the worker key (OB1_WORKER_KEY, which must be in MCP_ACCESS_KEYS), or a sensitivity_tier column the role may not read
+#   exits 0 written, printed (--dry-run), nothing to write from, or the profile tiered restricted and left as it is · 1 nothing written: the egress gate refused every source, the previous profile or one of its sources, a profile is left with no source to rewrite it from, the model failed, the profile changed while the model ran (run again), the text is another thought's, or the write was refused; also 1 when the profile was written but the run failed after it, or the database errors · 2 usage, the URL, the worker key (OB1_WORKER_KEY, which must be a capture or write key in MCP_ACCESS_KEYS: a read key is refused, a dry run's too), or a sensitivity_tier column the role may not read
 ```
 
 `integrations/consolidation-workers/bio`'s stopgap port (SMD-3319, decided
@@ -8944,8 +8954,8 @@ step 4) is still the plan. One run writes one subject's profile:
   `backfill_thought_types()` and its `source_type` column unset, as every core
   write leaves them; the vendored worker set them, and `importance`, by a raw
   write. The database URL is the authority, as for every `db/` script: the
-  worker key names the writer, and a read-scoped one writes too, where the
-  vendored worker took only a dry run from it.
+  worker key names the writer, and a read-scoped one is refused, exit 2, a dry
+  run included (SMD-2667), where the vendored worker took a dry run from it.
 - **Its support record** (SMD-3896 PR 3, `docs/support-records.md`), written
   once the profile's write has committed, in a write of its own as the worker
   key: relation `summarises` for each source the model was given this run, all
@@ -8980,7 +8990,7 @@ bun metadata-norm.ts --url postgres://…                    # a batch of 20 re-
 bun metadata-norm.ts --url … --limit 100 --max-calls 0     # a larger batch, no cap on rows asked
 bun metadata-norm.ts --url … --retry failed,unread         # ask again the rows those marks set aside
 #   --limit N (1–100, 20)   --max-calls N (rows asked a run, each with its retries, 100; 0 for no cap)   --model ID (OB1_METADATA_MODEL's)   --retry MARKS (failed, unread, unsure, held: those marks cleared first, so their rows are asked again; a dry run clears none)   --dry-run
-#   exits 0 a batch done, nothing to classify, or every candidate refused by a policy that has terms set · 1 a row refused by the model (its length, a content filter: marked failed), an answer with no JSON object or no confidence in it (marked unread), a fault every row would meet (a timeout, a body that is no JSON, a 4xx, an empty answer or one the token budget cut off: the run stops there, nothing marked but the row's count of stops), update_thought refusing a write for a reason other than a stale stamp or a deleted row (the run stops there), an empty batch with refused rows stopping the read short of older candidates, or, under deny with no allow term at all, the gate refusing every candidate · 2 usage (an unknown --retry mark among it), the URL or a database that does not answer, a worker key OB1_WORKER_KEY that MCP_ACCESS_KEYS does not list (or that is revoked, or set with MCP_ACCESS_KEYS unset), allow terms no call of this run carries (actor: with no worker key, plugin:) under deny with an endpoint not on this box, or a sensitivity_tier column the role may not read
+#   exits 0 a batch done, nothing to classify, or every candidate refused by a policy that has terms set · 1 a row refused by the model (its length, a content filter: marked failed), an answer with no JSON object or no confidence in it (marked unread), a fault every row would meet (a timeout, a body that is no JSON, a 4xx, an empty answer or one the token budget cut off: the run stops there, nothing marked but the row's count of stops), update_thought refusing a write for a reason other than a stale stamp or a deleted row (the run stops there), an empty batch with refused rows stopping the read short of older candidates, or, under deny with no allow term at all, the gate refusing every candidate · 2 usage (an unknown --retry mark among it), the URL or a database that does not answer, a worker key OB1_WORKER_KEY that MCP_ACCESS_KEYS does not list (or that is revoked, of read scope or a service's, a dry run's too, or set with MCP_ACCESS_KEYS unset), allow terms no call of this run carries (actor: with no worker key, plugin:) under deny with an endpoint not on this box, or a sensitivity_tier column the role may not read
 ```
 
 `integrations/consolidation-workers/metadata-norm`'s stopgap port (SMD-3319,
@@ -9072,8 +9082,9 @@ plan. One run re-types a batch:
   and the row's count of stops, through `update_thought`, before the run reads,
   so their rows are asked again. The worker key (or `metadata-norm`) is the
   actor and this script the door; as for every `db/` script, the database URL
-  is the authority, and a read-scoped worker key writes too, where the vendored
-  worker took only a dry run from it. On a brain that has
+  is the authority, and a read-scoped worker key is refused, exit 2, a dry run
+  included (SMD-2667), where the vendored worker took a dry run from it. On a
+  brain that has
   `schemas/entity-extraction`'s `consolidation_log`, each change also writes a
   row there, as the recipe's did: the change's shape (the old and new type,
   `type_raw`, the count of topics added, the confidence), none of the row's
@@ -10949,9 +10960,9 @@ OB1_LIVE_SHARD=rest ./with-postgres.sh bun test-live.ts     # one shard — [1] 
 OB1_LIVE_SHARD=restb ./with-postgres.sh bun test-live.ts    # each Brain Checks cell runs two shards side by side, rest and restb, and so on (SMD-5762)
 OB1_LIVE_SHARD=sleep ./with-postgres.sh bun test-live.ts    # the shards SHARDS lists in test-live.ts
 OB1_LIVE_SHARD=long ./with-postgres.sh bun test-live.ts
-OB1_LIVE_SHARD=sweep ./with-postgres.sh bun test-live.ts    # [38p]; sweepb has [50]-[52] and four short sections
+OB1_LIVE_SHARD=sweep ./with-postgres.sh bun test-live.ts    # [38p]; sweepb has [38q], its later cases (SMD-5764), [50]-[52] and four short sections
 OB1_LIVE_SHARD=claims ./with-postgres.sh bun test-live.ts   # [10]; claimsb has [38b] and [38y]
-OB1_LIVE_SHARD=extract ./with-postgres.sh bun test-live.ts  # an assertion outside every section would count in each shard, which [doc] fails on; from one checkout they run side by side, each on a Postgres of its own, as db/ci-parity.sh runs them (SMD-3688): never two in one Postgres, since each drops the schema and roles are the cluster's
+OB1_LIVE_SHARD=extract ./with-postgres.sh bun test-live.ts  # [10h]; extractb has [10i], its later cases (SMD-5764); an assertion outside every section would count in each shard, which [doc] fails on; from one checkout they run side by side, each on a Postgres of its own, as db/ci-parity.sh runs them (SMD-3688): never two in one Postgres, since each drops the schema and roles are the cluster's
 ./with-postgres.sh bun test-search-path.ts  # pgvector installed OFF the search_path (managed-Postgres shape)
 bun test-cli.ts                             # every script's flags through cli.ts — no database
 bun test-connect.ts                         # every script's connection through connect.ts — no database
@@ -11173,7 +11184,16 @@ sentence. **Identity** (`extract-entities.ts` and `consolidate.ts`):
 `workerIdentity` checks `OB1_WORKER_KEY` against `MCP_ACCESS_KEYS` and resolves
 it through the store's capped path (`SqlStore.resolveAgent`, which bounds
 `lock_timeout` — the raw call the workers ran did not), refusing a revoked key
-and warning when none is set. **Errors and actors:** one `classifyError`
+and warning when none is set. `OB1_WORKER_KEY` must be a `capture` or `write`
+key: a worker writes under its key's agent, and a `read` key, which the server
+registers no write tool for, is refused before the registry is asked, in every
+mode that resolves a key (`bio-profile.ts`'s and `metadata-norm.ts`'s
+`--dry-run` included; a claim pass's `--dry-run` and `--list` resolve none, as
+before), its message naming the key and its scope and that a `capture` or
+`write` key works; every worker that resolves a key exits 2 on it,
+as on a service's key (`forward`, `run`, `coordinate`). Where `MCP_ACCESS_KEYS`
+lists the key's hash twice, the first record of a `capture` or `write` scope is
+taken (SMD-2667). **Errors and actors:** one `classifyError`
 classifies a provider error into thought / transient / fatal for both workers
 (extract adds the `max_tokens`→fatal rule as an option; a `--follow` worker
 reads a provider error through `fault` instead, on `followClassify`, SMD-2636 PR 3a), and `consolidate.ts`,
@@ -11263,13 +11283,19 @@ first, and each says why it matters: its level and where it came from, its due
 time or overdue. A brain before migration 122, or a priority read that fails (a
 role without the priority group's grants, a refused operator's setting), leaves
 the share by recency, and the run says why; `importance`, which any key could
-set on its own rows, is retired (SMD-2653). `test-weekly-digest.ts` holds the pick, the
+set on its own rows, is retired (SMD-2653). Before the worker key is resolved
+(its registry write) or anything read, the run asks the connection which
+database it reached, and one that is not the URL's (an exported `PGDATABASE`
+beats it in Bun's client) is refused, exit 2, the refusal naming the two
+databases and nothing else of the URL (SMD-4505, as `lint-sweep.ts` does).
+`test-weekly-digest.ts` holds the pick, the
 priority read's fallbacks, each pick's reason, the
-chunking and the gate over a digest subject (the drop-the-gate mutant and each
-allow term); `test-live.ts` [36] the sink end to end — a stub that records zero
+chunking, the gate over a digest subject (the drop-the-gate mutant and each
+allow term) and that refusal over a stub connection, the key's lookup never
+called; `test-live.ts` [36] the sink end to end — a stub that records zero
 Telegram sends under deny and one when allowed, an Urgent ticket's row and an
-overdue item leading the prompt before newer rows, and a burst stated Urgent kept
-to its share.
+overdue item leading the prompt before newer rows, a burst stated Urgent kept
+to its share, and `PGDATABASE=template1` refused with no agent registered.
 
 ```bash
 bun weekly-digest.ts --url … --output stdout                 # synthesize + print; no send hop
