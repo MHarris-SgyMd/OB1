@@ -71,8 +71,7 @@
   let geminiEnabled = true;
   let initialized = false;
 
-  const LOG = (msg, ...rest) => console.log(`[Daemonic Brain Gemini] ${msg}`, ...rest);
-  const ERR = (msg, ...rest) => console.error(`[Daemonic Brain Gemini] ${msg}`, ...rest);
+  const { LOG, ERR } = OBConfig.logger('Gemini');
 
   function isHistoryUrl(url) {
     return typeof url === 'string'

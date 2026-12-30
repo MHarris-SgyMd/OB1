@@ -8,7 +8,31 @@
   // URL in this extension — the user supplies their own brain's REST core URL
   // on the first-run config screen. Until configured, the service
   // worker refuses to make outbound requests and the popup surfaces a
-  // "Configure Daemonic Brain" call to action.
+  // "Configure" call to action under the manifest's name.
+
+  // The extension's one console prefix and one not-configured message, for
+  // every script that loads this one: the service worker, both pages and the
+  // content scripts (SMD-4093). Literals, never read from the manifest:
+  // test-rest [10] runs this file in a sandbox holding chrome.storage alone.
+  // The display name the pages show is the manifest's.
+  const LOG_PREFIX = '[Daemonic Brain Capture]';
+  const NOT_CONFIGURED_MESSAGE =
+    "Daemonic Brain Capture is not configured. Open the Configure screen from the extension's popup and save your brain's REST core URL and API key.";
+
+  // The one logger shape: LOG, WARN and ERR each take a message and then
+  // anything console takes after it, and write the prefix first, then the
+  // scope where one is given ('Gemini', 'Bridge'), so one DevTools filter on
+  // the prefix finds every line the extension writes.
+  function logger(scope) {
+    const head = scope ? `${LOG_PREFIX} ${scope}:` : LOG_PREFIX;
+    return {
+      LOG: (msg, ...rest) => console.log(`${head} ${msg}`, ...rest),
+      WARN: (msg, ...rest) => console.warn(`${head} ${msg}`, ...rest),
+      ERR: (msg, ...rest) => console.error(`${head} ${msg}`, ...rest)
+    };
+  }
+
+  const { WARN } = logger();
 
   const STORAGE_KEYS = {
     settings: 'ob_capture_settings',
@@ -135,9 +159,7 @@
   function buildRestBase(endpoint) {
     const trimmed = String(endpoint || '').replace(/\/+$/, '');
     if (!trimmed) {
-      throw new Error(
-        'Daemonic Brain API URL is not configured. Click the extension icon and complete the Configure Daemonic Brain screen.'
-      );
+      throw new Error(NOT_CONFIGURED_MESSAGE);
     }
     // The REST core's routes (`/v1/...`) sit under the URL as given.
     return trimmed;
@@ -218,7 +240,7 @@
           })
         ]);
       } catch (err) {
-        console.warn('[Daemonic Brain Capture] Legacy key migration hit storage error', err);
+        WARN('Legacy key migration hit storage error', err);
       }
     }
 
@@ -231,7 +253,7 @@
       try {
         await chrome.storage.local.remove(STORAGE_KEYS.legacyApiEndpoint);
       } catch (err) {
-        console.warn('[Daemonic Brain Capture] Legacy endpoint removal hit storage error', err);
+        WARN('Legacy endpoint removal hit storage error', err);
       }
     }
     if (syncSettings.apiEndpoint && !localFallbackActive) {
@@ -244,7 +266,7 @@
           }
         });
       } catch (err) {
-        console.warn('[Daemonic Brain Capture] Legacy endpoint cleanup hit storage error', err);
+        WARN('Legacy endpoint cleanup hit storage error', err);
       }
     }
 
@@ -262,9 +284,7 @@
     //     diagnose persistence issues.
     let baseSettings;
     if (localFallbackActive && localFallbackSettings) {
-      console.warn(
-        '[Daemonic Brain Capture] Local fallback active — reading settings from chrome.storage.local (last sync write failed).'
-      );
+      WARN('Local fallback active — reading settings from chrome.storage.local (last sync write failed).');
       baseSettings = mergeSettings(localFallbackSettings);
     } else {
       baseSettings = syncSettings;
@@ -318,10 +338,7 @@
       // pass. Without the flag the fallback blob would be written but never
       // read back (sync reads return an empty/stale value, so settings
       // silently snap to defaults).
-      console.warn(
-        '[Daemonic Brain Capture] chrome.storage.sync.set failed, falling back to local-only',
-        err
-      );
+      WARN('chrome.storage.sync.set failed, falling back to local-only', err);
       await chrome.storage.local.set({
         [STORAGE_KEYS.settings]: nonSecretSettings,
         [STORAGE_KEYS.localFallbackActive]: true
@@ -341,6 +358,9 @@
   }
 
   global.OBConfig = {
+    LOG_PREFIX,
+    NOT_CONFIGURED_MESSAGE,
+    logger,
     DEFAULT_SETTINGS,
     PLATFORM_DEFINITIONS,
     STORAGE_KEYS,

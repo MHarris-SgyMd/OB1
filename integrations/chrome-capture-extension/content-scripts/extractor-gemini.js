@@ -151,6 +151,6 @@
   if (self.__OBBridge) {
     self.__OBBridge.registerExtractor('gemini', extractVisibleResponse);
   } else {
-    console.error('[Daemonic Brain Capture] Bridge not loaded before extractor-gemini.js');
+    OBConfig.logger().ERR('Bridge not loaded before extractor-gemini.js');
   }
 })();
