@@ -53,11 +53,12 @@
  * model's vectors over the new pass's, which the new model's data rule
  * returns to its pool. A follower of its own (no caller's stamper) whose
  * heartbeat key no reader takes — a model name or --job outside a model
- * name's alphabet, or too long for the key — is refused, exit 2, writing no
- * row: neither the scheduler nor preflight would see it, and the scheduler
- * would run beside it; a one-shot run writes no row (SMD-3486). A poll costs
- * a scan of thoughts (the rows not at the target) and of the job's succeeded
- * rows (the data rule), as consolidate.ts's poll costs its pool's scan.
+ * name's alphabet, or too long for the key — is refused as usage, exit 2,
+ * writing no row (SMD-4626): neither the scheduler nor preflight would see
+ * it, and the scheduler would run beside it; a one-shot run writes no row
+ * (SMD-3486). A poll costs a scan of thoughts (the rows not at the target)
+ * and of the job's succeeded rows (the data rule), as consolidate.ts's poll
+ * costs its pool's scan.
  * Outages are waited out as the claim workers' are (worker-bootstrap.ts,
  * SMD-2679 PR 4a-2b). The database gone at the start's reads, the first pool
  * or a poll is checked after 5 s and then twice as long each time, up to
@@ -799,9 +800,13 @@ async function runPass(opts: ReembedOptions): Promise<number> {
     // Re-embed resolves no worker key: a client alone is enough.
     workerKey: false,
     stopped: () => (opts.retire != null ? stoppedBefore("--retire") : opts.acceptFailed != null ? stoppedBefore("--accept-failed") : STOPPED_EARLY),
+    // null where no reader takes the job's key, as after the refusal of a model
+    // name outside the alphabet, or of a --job outside it: a row ended under
+    // that key would be one nothing reads (SMD-4626, as retag.ts's).
     refusedJob: () => {
       const { model, dim } = embeddingContract(opts.env ?? process.env);
-      return opts.job ?? reembedKey(model, dim);
+      const job = opts.job ?? reembedKey(model, dim);
+      return heartbeatKeyCarried(stampKey("reembed", job)) ? job : null;
     },
     body: (sql, heard, settled, out, err, signal) => reembedWith(sql, heard, settled, out, err, signal),
   });
@@ -897,14 +902,13 @@ async function reembedWith(sql: SQL, opts: ReembedOptions, settled: { workers: n
   // sleep scheduler, which would run beside it, nor preflight: refused, as the
   // scheduler keeps such a name out of sleep. A one-shot run writes no row
   // (SMD-3486 review pass 2). This refusal does not print the key: what makes
-  // it unfit may be a character a log should not carry either. Not through
-  // refused(): its onStart would end a row under that key, which no reader
-  // takes either.
+  // it unfit may be a character a log should not carry either. Refused as
+  // usage, so onStart hears it as every start refusal; run() ends no row
+  // under that key, which no reader takes either (SMD-4626, as retag.ts's).
   if (FOLLOW && opts.stamper === undefined && !STATUS_ONLY && !DRY_RUN && !heartbeatKeyCarried(stampKey("reembed", JOB))) {
-    err(
+    return refused("usage",
       `\n  Refusing to follow: this follower's heartbeat row would be one the sleep scheduler and preflight do not read — the model name or --job holds a character outside ASCII letters, digits and . _ : @ / + -, or is too long for the key (at most 120 characters after heartbeat:reembed:).\n` +
         `  Neither would see it, and the scheduler would run beside it. Run it without --follow: a one-shot run writes no row, and re-embeds what there is.`);
-    return 2;
   }
 
   /**
