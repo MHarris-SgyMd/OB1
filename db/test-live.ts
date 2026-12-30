@@ -32,9 +32,9 @@
  *   OB1_ALLOW_REMOTE_DB=1 DATABASE_URL=... bun test-live.ts   # anything else
  *
  * OB1_LIVE_SHARD=<shard> runs one shard of the sections: one SHARDS lists
- * below, or rest. Brain Checks runs the twelve in six matrix cells, two a cell
- * side by side, <cell> and <cell>b, every one on a Postgres of its own
- * (SMD-3048, SMD-3169, SMD-5762), and db/ci-parity.sh runs them all side by
+ * below, or rest. Brain Checks runs the twelve in three matrix cells, four a
+ * cell side by side, every one on a Postgres of its own (SMD-3048, SMD-3169,
+ * SMD-5762, SMD-5765), and db/ci-parity.sh runs them all side by
  * side, from one checkout, each under a with-postgres.sh (SMD-3688): [2] edits a copy of the migrations,
  * not the tracked tree (SMD-3639). Never two in one Postgres: each drops the
  * schema, and roles and backends are the cluster's.
@@ -210,6 +210,10 @@ if (!URL_) {
  * SMD-5764: [38p] and [10h], the floor, were each cut near the middle, the
  * later cases [38q] and [10i] on their pair's other shard: by that run's times
  * sweep ~168 s and sweepb ~224, extract ~175 and extractb ~224.
+ * SMD-5765: the cells are three, of four shards each (rest and long, sleep and
+ * extract, claims and sweep, each with its b). A cell ends with its longest
+ * shard, whatever the other three take, so a new section goes to a shard with
+ * room under the longest, not to the cell with the most.
  * A new section is listed here under the shard with the most room by main's
  * CI section times (each header's timestamp in a cell's log to the next
  * one's), the rest keeping more room than the others since it grows most
