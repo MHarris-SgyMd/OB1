@@ -1,15 +1,12 @@
 import type { PageServerLoad } from './$types';
 import { base } from '$app/paths';
+import { CHANGES_DEFAULT_LIMIT, changesKept, newestOf, readChanges } from '$lib/change-feed';
 import { oneLine } from '$lib/format';
-import { addressOf, changeCursorIn, textIn, wholeIn, wordOf } from '$lib/params';
+import { addressOf, wordOf } from '$lib/params';
 import { read } from '$lib/server/rest';
 import type { ChangesResult } from '$lib/types';
 import { SAID_BY } from '../../../../server-portable/core/filter.ts';
 
-/** The kinds of change thought_changes takes. */
-const ACTIONS = ['capture', 'update', 'delete', 'mentions'] as const;
-type Action = (typeof ACTIONS)[number];
-const DEFAULT_LIMIT = 50;
 /** How many of one edit's metadata keys the page names: any write key writes metadata, and one edit can move thousands. */
 const KEYS_SHOWN = 20;
 /** A field the core records on a content edit that the tool never names: content's own hash. */
@@ -19,25 +16,12 @@ const UNNAMED = new Set(['content_fingerprint']);
 // deletion, and each statement of a thought's entity mentions (SMD-3339),
 // oldest first, with who made it. With no start it is the most recent
 // changes; from a time or a date it pages forward with no repeats. The address
-// holds the filters, the start (`since`, a time the visitor typed) and the
-// place (`after`, the cursor Next carries, kept out of the form so a new filter
-// starts again: review pass 1). The fields are the core's own (AuditChange):
+// holds the filters, the start and the place, as $lib/change-feed reads them (the
+// error page's way back reads them too, SMD-4650). The fields are the core's own (AuditChange):
 // the tool's words for an edit's kind (marked, re-captured, reset) are
 // render.ts's, which the GUI does not import.
 export const load: PageServerLoad = async (event) => {
-	const params = event.url.searchParams;
-	const q = {
-		// A time with its zone or a date; the core refuses another (REFUSED_SINCE, rest.ts's words).
-		since: textIn(params, 'since', 100),
-		// The cursor of the page before, carried by Next alone: trimmed as the core trims it (params.ts's changeCursorIn,
-		// SMD-4836), and one of the wrong shape starts again.
-		after: changeCursorIn(params.get('after')),
-		others_only: params.get('others_only') === '1',
-		// A key's name: the core's actor bound.
-		agent: textIn(params, 'agent', 200),
-		actions: [...new Set(params.getAll('action'))].filter((a): a is Action => (ACTIONS as readonly string[]).includes(a)),
-		limit: wholeIn(params, 'limit', 1, 200, DEFAULT_LIMIT),
-	};
+	const q = readChanges(event.url.searchParams);
 	const start = q.after ?? q.since;
 	const v = (await read(event, event.locals.session!, 'thought_changes', {
 		limit: q.limit,
@@ -47,7 +31,7 @@ export const load: PageServerLoad = async (event) => {
 		...(q.actions.length ? { actions: q.actions } : {}),
 	})) as ChangesResult;
 	const path = `${base}/changes`;
-	const kept = { others_only: q.others_only, agent: q.agent, action: q.actions, limit: q.limit };
+	const kept = changesKept(q);
 	// Next keeps the typed start beside the cursor (the cursor wins, `start` above), so the form still shows it and a
 	// new filter after Next starts from it, not from the newest (review pass 2).
 	return {
@@ -83,7 +67,7 @@ export const load: PageServerLoad = async (event) => {
 		more: v.more,
 		bounded: v.bounded,
 		// Forward from the page's last change, with the same filters; the newest again, with none.
-		next: v.more && v.bounded && v.cursor ? addressOf(path, { since: q.since, after: v.cursor, ...kept }, { limit: DEFAULT_LIMIT }) : null,
-		newest: start ? addressOf(path, kept, { limit: DEFAULT_LIMIT }) : null,
+		next: v.more && v.bounded && v.cursor ? addressOf(path, { since: q.since, after: v.cursor, ...kept }, { limit: CHANGES_DEFAULT_LIMIT }) : null,
+		newest: start ? newestOf(path, q) : null,
 	};
 };
