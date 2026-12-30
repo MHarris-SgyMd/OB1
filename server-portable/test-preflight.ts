@@ -306,9 +306,16 @@ if (want("1m")) {
     const r = Bun.spawnSync(["bash", "-n", "-c", command], { stdout: "ignore", stderr: "pipe" });
     return { code: r.exitCode, said: r.stderr.toString().trim() };
   };
-  // The probe can fail: the re-tag restart as it was printed before this change is refused.
-  const before = parses(commandsIn("cd db && bun retag.ts --url $DATABASE_URL --follow (its job, retag:stub-meta@p1, follows OB1_METADATA_MODEL and the prompt version)")[0]);
-  assert(before.code !== 0 && /syntax error/.test(before.said), `the re-tag restart as it was printed is refused by bash -n (exit ${before.code}: ${before.said})`);
+  // The probe can fail: each restart of that shape, as it was printed before this change, is refused.
+  for (const before of [
+    "cd db && bun retag.ts --url $DATABASE_URL --follow (its job, retag:stub-meta@p1, follows OB1_METADATA_MODEL and the prompt version)",
+    "from a checkout, cd db && bun consolidate.ts --url $DATABASE_URL --follow (its job, consolidate:qwen2.5:7b@p3, follows OB1_JUDGE_MODEL, else OB1_METADATA_MODEL)",
+    "from a checkout, cd db && bun extract-entities.ts --url $DATABASE_URL --follow --job my-job (drop --job when OB1_METADATA_MODEL or the prompt version has changed since)",
+    "(docker compose alike; from a checkout, cd db && OB1_PASSES=board-sync bun coordinator.ts, or one pass: bun sync-linear.ts --url $DATABASE_URL)",
+  ]) {
+    const refused = commandsIn(before).map(parses).filter((p) => p.code !== 0);
+    assert(refused.length === 1 && /syntax error/.test(refused[0].said), `a restart as it was printed is refused by bash -n (${before.slice(0, 70)}…: ${refused.map((p) => p.said).join(" | ")})`);
+  }
   // Every branch, with each kind of job it takes, and the number of commands it prints.
   const cases: [Parameters<typeof restartCommand>[0], string | null, number][] = [
     ["sleep", null, 2], ["board-sync", null, 3],
