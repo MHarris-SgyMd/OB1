@@ -19,6 +19,7 @@
 import { storeKind } from "../store.ts";
 import { resolveEmbedConfig } from "../embed.ts";
 import { mendIntervalFrom } from "../core/mend.ts";
+import { runRetentionFrom } from "../core/run-sweep.ts";
 import { reprobeIntervalFrom } from "../provider-health.ts";
 import { isLocalHostname, LOCAL_PROVIDER_SERVICES, trimmedEnv } from "../../db/config.mjs";
 
@@ -114,5 +115,7 @@ export function resolveSettings(raw: Env) {
   const reprobe = reprobeIntervalFrom(env.OB1_PROVIDER_REPROBE_INTERVAL);
   // What the servers do with a capture the egress gate refuses depends on the mender's knob (SMD-2889).
   const mend = mendIntervalFrom(env.OB1_VECTOR_MEND_INTERVAL);
-  return { env, store, embModel, embDim, resolvedEmbed, metaModel, judgeModel, egress, embEndpoint, chatEndpoint, chatIsOwn, localEmbeddings, localChat, reprobe, mend };
+  // How long the REST core's run sweep keeps a closed run's row (SMD-5501 PR 2).
+  const runRetention = runRetentionFrom(env.OB1_RUN_RETENTION_DAYS);
+  return { env, store, embModel, embDim, resolvedEmbed, metaModel, judgeModel, egress, embEndpoint, chatEndpoint, chatIsOwn, localEmbeddings, localChat, reprobe, mend, runRetention };
 }

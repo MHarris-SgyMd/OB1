@@ -63,6 +63,8 @@ import type { RevalidateCode, RevalidateResult, RevalidatedThought } from "./cor
 import { reasonWords } from "./core/eligible.ts";
 import type { ThoughtDependentsCode, ThoughtDependentsResult, ThoughtSupportCode, ThoughtSupportResult } from "./core/support.ts";
 import { DEPENDENTS_MAX, type SupportFault, type SupportWrite } from "./support.ts";
+import type { UpstreamEntry, UpstreamsFault, UpstreamsWrite } from "./upstreams.ts";
+import type { ThoughtUpstreamsCode, ThoughtUpstreamsResult, WithdrawUpstreamCode, WithdrawUpstreamResult } from "./core/upstreams.ts";
 import type { ThoughtImpactCode, ThoughtImpactResult } from "./core/impact.ts";
 import { IMPACT_DEPTH_MAX, IMPACT_WORK_MAX, type ImpactEntry } from "./impact.ts";
 import { MARK_READ_FAILED, type MarkUnread, type ValidityFound, type ValidityPart, type ValidityRecord, type ValidityThought } from "./validity.ts";
@@ -2840,6 +2842,7 @@ function captureRefusal(r: Refusal): string {
       : r.reason === "two_versions" ? `Refused: \`derived_from_versions\` gives ${JSON.stringify(oneLine(snipText(r.value ?? "", 100)))} two versions — send the one you read. Nothing was written.`
       : `Refused: \`derived_from_versions\` names ${JSON.stringify(oneLine(snipText(r.value ?? "", 100)))}, which \`derived_from\` does not — each version is of a source the capture names. Nothing was written.`;
     case "REFUSED_SUPPORT_SCOPE": return "Refused: `support` needs a key that can read — a capture-only key cannot send a support record. Nothing was written. Capture without it; `derived_from` stays open to this key.";
+    case "REFUSED_UPSTREAMS_SCOPE": return `Refused: an \`upstreams\` entry of kind \`${r.kind}\` needs a key that can read — a capture-only key may name a url, a document, a dataset or an instrument, not ${r.kind === "thought" ? "a thought (whether one exists is a reader's to learn)" : "an import (the brain's own source row)"}. Nothing was written. Send it without that entry.`;
     case "REFUSED_SOURCE_RESERVED": return r.plugin !== undefined
       ? `Refused: \`source: "${r.source}"\` is the ${r.plugin} plugin's own label, which only that plugin writes. Capture under another source, or none.`
       : `Refused: \`source: "${r.source}"\` is the board's own label, which only its importers write. Capture under another source, or none.`;
@@ -2891,6 +2894,72 @@ function safeSupport(s: SupportWrite | null | undefined): object | null {
     // The server's own (review pass 1): a word of the server's, never the database's text; retryable for store_fault alone (review pass 2).
     ...(s.error === "UNAVAILABLE" ? { retryable: s.retryable, reason: s.reason } : {}),
   };
+}
+
+/**
+ * The `upstreams` write in a capture's or an edit's value (SMD-3895 PR 2): the counts and the key's entries as they
+ * stand, open or marked unavailable, or the refusal and what it names; the server's own word for UNAVAILABLE, never the database's text.
+ */
+function safeUpstreams(u: UpstreamsWrite | null | undefined): object | null {
+  if (!u) return null;
+  if (u.ok) return { ok: true, unchanged: u.unchanged, added: u.added, closed: u.closed, kept: u.kept, entries: u.entries };
+  return {
+    ok: false, error: u.error,
+    ...(u.error === "UPSTREAM_NOT_FOUND" ? { upstreams: u.upstreams } : {}),
+    ...(u.error === "FORGOTTEN" && u.forgottenAt ? { forgottenAt: u.forgottenAt } : {}),
+    ...(u.error === "UNAVAILABLE" ? { retryable: u.retryable, reason: u.reason } : {}),
+  };
+}
+
+/** Each of the server's words for an upstream write that raised, said, and what comes next. */
+const UPSTREAMS_FAULT_WORDS: Record<UpstreamsFault, string> = {
+  answer_unread: "the brain's answer was not one this server reads: the server and the brain are of different versions, and the entries may stand (thought_upstreams reads them)",
+  no_record_upstreams: "this brain has no record_thought_upstreams: migration 190 is not applied — an operator applies it, then send the entries again with update_thought's `upstreams`",
+  no_upstreams_grant: "the server's role lacks the support grant group's grant on thought_upstreams — an operator grants it (migrate.ts --grant), then send the entries again",
+  store_fault: "the write failed; the server's log says why — send the entries again with update_thought's `upstreams`",
+};
+
+/** One upstream entry on a line: kind, ref, version, when observed, status (and the word asked for), writer, its close, mark. */
+function upstreamEntryLine(e: UpstreamEntry): string {
+  return `- ${e.id}: ${e.kind} ${quoted(e.ref, 200)}${e.version !== null ? ` at version ${quoted(e.version, 80)}` : ""}${e.observedAt ? `, observed ${e.observedAt}` : ""} — ${e.status}`
+    + `${e.askedStatus ? ` (${e.askedStatus} asked for; the brain sets the status)` : ""}, by ${e.writer ? `${quoted(e.writer.name, 80)}${e.writer.kind || e.writer.scope ? ` (${[e.writer.kind ? `${oneOf(["operator", "agent", "ingested"] as const, e.writer.kind) ?? "unclassified"} key` : null, e.writer.scope ? `${oneOf(["write", "capture"] as const, e.writer.scope) ?? "other"} scope` : null].filter(Boolean).join(", ")})` : ""}` : "no key named"} at ${e.recordedAt}`
+    + `${e.closedAt ? `; closed ${e.closeReason} at ${e.closedAt}${e.closedBy ? ` by ${quoted(e.closedBy.name, 80)}` : ""}` : ""}`
+    + `${e.mark && e.mark !== "unavailable" ? `; ${e.mark === "moved" ? "its source row has moved since (moved)" : `its thought is ${e.mark}`}` : e.mark === "unavailable" ? "; unavailable" : ""}`;
+}
+
+/** Whether a write's answer holds an entry of the key's marked unavailable, kept by kind, ref and version alone. */
+const unavailableIn = (u: Extract<UpstreamsWrite, { ok: true }>) => u.entries.some((e) => e.closeReason === "unavailable");
+
+/**
+ * What the `upstreams` argument did, as lines after a capture's or an edit's words: the counts and the key's entries,
+ * open or marked unavailable, or why they were not written and that what else the call wrote stands. Empty when the
+ * call sent none.
+ */
+function upstreamsLine(u: UpstreamsWrite | null | undefined, after: "capture" | "edit" | "alone" | "beside"): string {
+  if (!u) return "";
+  if (!u.ok) {
+    // What stands, and the way to send them again (review pass 1): an edit's `upstreams` (a capture-only key, which has
+    // no update_thought, the same capture again). Beside a support record sent alone, the thought itself was not
+    // written, and the record's own line says what became of it.
+    const again = after === "alone" || after === "beside" ? "" : " Send them again, mended, with update_thought's `upstreams` on this thought (a capture-only key: the same capture again).";
+    const stands = after === "capture" ? `The thought stands, captured.${again}` : after === "edit" ? `The edit stands.${again}`
+      : after === "beside" ? "The thought itself was not written; the support record's line says what became of it." : "Nothing was written.";
+    const why = u.error === "BAD_ENTRIES" ? `the brain refused them (BAD_ENTRIES): ${quoted(u.reason)}`
+      : u.error === "THOUGHT_NOT_FOUND" ? "the thought was not there when they were written (THOUGHT_NOT_FOUND)"
+      : u.error === "FORGOTTEN" ? `the thought was forgotten${u.forgottenAt ? ` on ${u.forgottenAt}` : ""} (FORGOTTEN)`
+      : u.error === "UPSTREAM_NOT_FOUND" ? `no thought has ${u.upstreams.map((x) => `${x.ref}${x.forgotten ? " (forgotten)" : ""}`).join(", ")} (UPSTREAM_NOT_FOUND): drop ${u.upstreams.length === 1 ? "that entry" : "those entries"}, or name thoughts that stand; an entry your key holds already, sent again the same in every field, is kept, its thought gone or not`
+      : `${UPSTREAMS_FAULT_WORDS[u.reason]} (UNAVAILABLE)`;
+    return `Upstream entries ${u.error === "UNAVAILABLE" && u.reason === "answer_unread" ? "unconfirmed" : "not written"} — ${why}. ${stands}`;
+  }
+  const head = u.unchanged ? `Upstream entries unchanged: your key's ${counted(u.kept, "entry stands", "entries stand")}${unavailableIn(u) ? "" : " as sent"}`
+    : `Upstream entries: ${u.added} added, ${u.closed} closed (replaced), ${u.kept} kept`;
+  // An entry of the key's marked unavailable (by it or an operator) stays so, sent again (the maintainer, 2026-12-30):
+  // said, so a resend is not read as reopening it.
+  const unavailable = u.entries.filter((e) => e.closeReason === "unavailable").length;
+  // Matched by kind, ref and version alone (review pass 3): what else was sent for it is not recorded, and is said.
+  const still = unavailable ? ` ${counted(unavailable, "entry marked unavailable stays", "entries marked unavailable stay")} so; it cannot be reopened, and an observed_at or status sent for it is not recorded (a source that is back is a new entry, at a new version).` : "";
+  if (u.entries.length === 0) return `${u.unchanged ? "Upstream entries unchanged" : head}. Your key holds no entries on this thought now.${still}`;
+  return [`${head}.${still} Your key's entries on this thought (${u.entries.length}):`, ...u.entries.map(upstreamEntryLine)].join("\n");
 }
 
 /** Each of the server's words for a support write that raised (review pass 1), said. */
@@ -2957,10 +3026,12 @@ function supportRefusedWhy(s: Extract<SupportWrite, { ok: false }>): string {
  * send the record again without the thought (for a deliverable, the same call again), or what an operator must do
  * first. Empty when the call sent no record.
  */
-function supportLine(s: SupportWrite | null | undefined, after: "capture" | "edit" | "alone" | "deliverable"): string {
+function supportLine(s: SupportWrite | null | undefined, after: "capture" | "edit" | "alone" | "beside" | "deliverable"): string {
   if (!s) return "";
   if (!s.ok) {
-    const stands = after === "capture" ? "The thought stands, captured." : after === "edit" ? "The edit stands." : after === "deliverable" ? "The deliverable stands, recorded." : "Nothing was written.";
+    // `beside`: sent alone but for upstream entries (SMD-3895 PR 2), whose own line says what became of them.
+    const stands = after === "capture" ? "The thought stands, captured." : after === "edit" ? "The edit stands." : after === "deliverable" ? "The deliverable stands, recorded."
+      : after === "beside" ? "The thought itself was not written; the upstream entries' line says what became of them." : "Nothing was written.";
     // A deliverable's record is sent again by the same call (SMD-3896 PR 3 review pass 2): it writes one only where
     // none stands, where update_thought's `support` would replace a fuller record standing with the spec alone.
     const again = s.error !== "UNAVAILABLE" ? "" : after === "deliverable" && s.reason === "store_fault" ? ` ${DELIVERABLE_FAULT_NEXT}`
@@ -3011,6 +3082,8 @@ const safeCapture: Safe<Captured> = (v) => ({
   ...(v.keyed ? { keyed: v.keyed, ...(v.heldKey ? { heldKey: v.heldKey } : {}) } : {}),
   // The support record's write (SMD-3896 PR 2): a reader's alone, as only a reader may send one.
   support: safeSupport(v.support),
+  // The upstream entries' write (SMD-3895 PR 2).
+  upstreams: safeUpstreams(v.upstreams),
   // The grounding (SMD-1733): the stance declared, how many thoughts it cites, and whether the override let it through.
   ...(v.grounding ? { grounding: v.grounding } : {}),
   // What became of the window it stated (SMD-2011 PR 3).
@@ -3175,7 +3248,8 @@ export function renderCapture(o: Outcome<Captured>): Reply {
     // The grounding (SMD-1733), its own line: the override's is loud on purpose.
     if (v.grounding) confirmation += `\n${v.grounding.ungrounded ? "Note: " : ""}${groundingClause(v.grounding).replace(/^d/, "D")}.`;
     if (v.window) confirmation += `\n${capturedWindowLine(v.window)}`;
-    return supported ? `${confirmation}\n\n${supported}` : confirmation;
+    const upstreamed = upstreamsLine(v.upstreams, "capture");
+    return [confirmation, supported, upstreamed].filter((x) => x !== "").join("\n\n");
   }, captureRefusal, safeCapture);
 }
 
@@ -3191,7 +3265,8 @@ function mutationRefusalText(r: Refusal): string {
   if (window !== null) return window;
   switch (r.code) {
     case "REFUSED_INPUT": return inputRefusal(r);
-    case "REFUSED_NOTHING_TO_UPDATE": return "Provide `content`, `metadata_patch`, `supersedes`, `support`, `stance`, `acquisition`, `cites`, `valid_from` or `valid_until`, or any of them — an update with none would do nothing.";
+    case "REFUSED_UPSTREAMS_SCOPE": return `Refused: an \`upstreams\` entry of kind \`${r.kind}\` needs a key that can read — a capture-only key may name a url, a document, a dataset or an instrument, not ${r.kind === "thought" ? "a thought (whether one exists is a reader's to learn)" : "an import (the brain's own source row)"}. Nothing was written. Send it without that entry.`;
+    case "REFUSED_NOTHING_TO_UPDATE": return "Provide `content`, `metadata_patch`, `supersedes`, `support`, `upstreams`, `stance`, `acquisition`, `cites`, `valid_from` or `valid_until`, or any of them — an update with none would do nothing.";
     // The patch's text and plugin-key refusals name its own argument (SMD-2534, SMD-5384); the others keep the words their rows hold.
     case "REFUSED_METADATA_SHAPE": return metadataShape(r, r.problem === "bad_text" || r.problem === "plugin_key" ? "metadata_patch" : "metadata");
     case "REFUSED_SOURCE_RESERVED": return r.plugin !== undefined
@@ -3272,6 +3347,8 @@ const safeUpdate: Safe<Updated> = (v) => ({
   ...(v.fingerprintHeldBy ? { fingerprintHeldBy: v.fingerprintHeldBy } : {}),
   support: safeSupport(v.support),
   ...(v.supportOnly ? { supportOnly: true } : {}),
+  upstreams: safeUpstreams(v.upstreams),
+  ...(v.upstreamsOnly ? { upstreamsOnly: true } : {}),
   ...(v.grounding ? { grounding: v.grounding } : {}),
   ...(v.window !== undefined ? { window: v.window } : {}),
 });
@@ -3319,7 +3396,11 @@ function droppedText(v: Updated): string {
 export function renderUpdate(o: Outcome<Updated>): Reply {
   return render(o, (v) => {
     // A support record alone (SMD-3896 PR 2): the thought was not written, so no updated_at is said.
-    if (v.supportOnly) return `Thought ${v.id}${v.byClientKey ? `, named by its client_key ${v.byClientKey}` : ""}: its text and metadata untouched. ${supportLine(v.support, "alone")}`;
+    // Upstream entries alone, or beside a record alone (SMD-3895 PR 2): the thought was not written either.
+    if (v.supportOnly || v.upstreamsOnly) {
+      return [`Thought ${v.id}${v.byClientKey ? `, named by its client_key ${v.byClientKey}` : ""}: its text and metadata untouched.${v.supportOnly ? ` ${supportLine(v.support, v.upstreams ? "beside" : "alone")}` : ""}`,
+        upstreamsLine(v.upstreams, v.supportOnly ? "beside" : "alone")].filter((x) => x !== "").join("\n\n");
+    }
     const supported = supportLine(v.support, "edit");
     const what = [
       v.contentChange === "reembedded" ? "content re-embedded" : v.contentChange === "no_vector" ? "content saved without a vector" : null,
@@ -3344,7 +3425,7 @@ export function renderUpdate(o: Outcome<Updated>): Reply {
     return `Updated ${v.id}${v.byClientKey ? `, named by its client_key ${v.byClientKey}` : ""} (${what}).\nupdated_at: ${v.updatedAt}\nPass that value as if_unchanged_since on your next edit.${explainPair(v)}${explainHeadWindow(v.headWindow)}${explainKept(v)}${
       v.noVectorReason !== undefined
         ? `\n\nNote: saved WITHOUT a vector — ${v.noVectorReason}. It is findable by exact text, and joins semantic search once the egress policy allows the call (a changed policy takes effect when the server restarts): the server then embeds it by itself (SMD-2889).`
-        : ""}${supported ? `\n\n${supported}` : ""}`;
+        : ""}${supported ? `\n\n${supported}` : ""}${v.upstreams ? `\n\n${upstreamsLine(v.upstreams, "edit")}` : ""}`;
   }, mutationRefusalText, safeUpdate);
 }
 
@@ -5874,6 +5955,34 @@ export const renderThoughtSupport = (o: Outcome<ThoughtSupportResult, ThoughtSup
   const entries = v.entries.length ? [`Entries (${v.entries.length}):`, ...v.entries.map((e) => `- ${e.sourceId}: ${e.relation}${e.set === null ? ", in no set" : `, set ${e.set}`} — ${e.sourceState}`)] : [];
   return [head, ...record, ...entries].join("\n");
 }, unknownRefusal, AS_JSON);
+
+// ── Upstream entries (SMD-3895 PR 2, migration 190) ──────────────────────────
+// The value is the read's JSON (AS_JSON), as the support reads' are: entries are data a client reads. The text puts
+// each entry on a line, its ref and writer quoted on one line.
+
+/** thought_upstreams' reply. `id` is the one asked for. */
+export const renderThoughtUpstreams = (o: Outcome<ThoughtUpstreamsResult, ThoughtUpstreamsCode>, id: string): Reply => render(o, (v) => {
+  if (!v.found) {
+    return v.forgottenAt ? `Thought ${id} was forgotten (forget_thought) at ${v.forgottenAt}: its upstream entries went with it.` : `No thought has the id ${id}: a deleted thought's upstream entries go with it.`;
+  }
+  const head = v.entries.length
+    ? `Upstreams of ${v.thoughtId} (${v.entries.length}): where its content came from, each entry's status the brain's (verified: an import it read itself; asserted: a key's word; unknown: no key named).`
+    : `Upstreams of ${v.thoughtId}: none recorded.`;
+  const history = v.history.length ? [`Closed (${v.history.length}${v.more ? `; ${v.more} older ones not shown` : ""}), newest first:`, ...v.history.map(upstreamEntryLine)] : [];
+  return [head, ...v.entries.map(upstreamEntryLine), ...history].join("\n");
+}, unknownRefusal, AS_JSON);
+
+/** withdraw_upstream's reply. */
+export const renderWithdrawUpstream = (o: Outcome<WithdrawUpstreamResult, WithdrawUpstreamCode>): Reply => render(o, (v) =>
+  v.outcome === "nothing_to_withdraw" ? `Nothing to withdraw: that entry was closed already (${v.entry.closeReason}).\n${upstreamEntryLine(v.entry)}`
+  : v.entry.closeReason === "unavailable" ? `Marked unavailable: the entry stays among the thought's upstreams, marked.\n${upstreamEntryLine(v.entry)}`
+  : `Withdrew the entry: it moves to the thought's history.\n${upstreamEntryLine(v.entry)}`,
+  (r) => r.code === "REFUSED_UPSTREAM_NOT_YOURS" ? (r.brains
+      ? `Refused: entry ${r.id} is the brain's own verified import (its importer ${r.writer ? quoted(r.writer, 80) : "named no key"}): only an operator key closes one. To say the source is gone, ask an operator; or record the source in your own key's set (update_thought's \`upstreams\`) and mark that entry unavailable.`
+      : `Refused: entry ${r.id} is ${r.writer ? `${quoted(r.writer, 80)}'s` : "a write naming no key's"}; a key withdraws its own entries, and an operator key any. To say the source is gone, record it in your own key's set (update_thought's \`upstreams\`) and mark that entry unavailable, or ask an operator.`)
+    : r.code === "NOT_FOUND" ? `No upstream entry has the id ${r.id}.`
+    : r.code === "WRITE_SCOPE_REQUIRED" ? `Refused: withdraw_upstream needs a key with write scope; ${quoted(r.key, 80)} has none.`
+    : unknownRefusal(r), AS_JSON);
 
 /** thought_dependents' reply: each thought resting on the one asked for, by its record's entry or its derived_from. */
 export const renderThoughtDependents = (o: Outcome<ThoughtDependentsResult, ThoughtDependentsCode>, id: string): Reply => render(o, (v) =>

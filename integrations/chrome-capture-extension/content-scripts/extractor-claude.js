@@ -257,6 +257,6 @@
   if (self.__OBBridge) {
     self.__OBBridge.registerExtractor('claude', extractVisibleResponse);
   } else {
-    console.error('[Daemonic Brain Capture] Bridge not loaded before extractor-claude.js');
+    OBConfig.logger().ERR('Bridge not loaded before extractor-claude.js');
   }
 })();

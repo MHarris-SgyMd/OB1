@@ -1,6 +1,13 @@
 (function () {
   'use strict';
 
+  const { ERR } = OBConfig.logger();
+
+  // The display name is the manifest's alone (SMD-4093).
+  const displayName = chrome.runtime.getManifest().name;
+  document.title = `Configure ${displayName}`;
+  document.getElementById('cfg-heading').textContent = `Configure ${displayName}`;
+
   const endpointInput = document.getElementById('cfg-api-endpoint');
   const keyInput = document.getElementById('cfg-api-key');
   const saveBtn = document.getElementById('cfg-save-btn');
@@ -59,7 +66,7 @@
 
     const granted = await chrome.permissions.request({ origins: [origin] });
     if (!granted) {
-      throw new Error('Permission denied. Daemonic Brain Capture needs access to this origin to send captures.');
+      throw new Error(`Permission denied. ${displayName} needs access to this origin to send captures.`);
     }
     return true;
   }
@@ -139,7 +146,7 @@
   testBtn.addEventListener('click', testConnection);
 
   loadExistingConfig().catch((err) => {
-    console.error('[Daemonic Brain Capture] Config page init failed', err);
+    ERR('Config page init failed', err);
     showResult(err.message, 'error');
   });
 })();

@@ -76,7 +76,8 @@ let embedHold: ((input: string) => Promise<void>) | undefined;
 const provider = stubProvider({
   dim: DEFAULT_EMBEDDING_DIM,
   metadata: { topics: [], type: "idea", people: [] },
-  // A server's re-probe (SMD-2890) asks GET /models: the stub's answer, held by nothing here.
+  // A server's re-probe (SMD-2890) asks GET /models: the stub's answer, an empty list, which [13c]'s child REST core
+  // reads as its provider answering (SMD-5362).
   answer: async ({ path, body, request }) => {
     if (request.method === "GET") return undefined;
     if (embedHold && path.endsWith("/embeddings")) await embedHold(String(body.input ?? ""));
@@ -2282,6 +2283,15 @@ console.log("\n[13c] A keyed /health answers within its deadline from a database
     assert(refused.status === 200 && refused.took < HEALTH_DEADLINE_MS && typeof info.database?.error === "string" && info.ledgerStatus === null,
       `keyed GET /health, the database refusing → the record with the database's error in ${Math.round(refused.took)} ms (${info.database?.error})`);
     assert(info.version === BRAIN_VERSION && info.commit === "c0ffee1", `…carrying the server's own facts — the commit OB1_GIT_SHA names (${info.commit})`);
+    // The child's provider is this suite's stub, declared local, so its re-probe (SMD-2890) asks GET /models at start
+    // and the stub answers it: once that lands the provider reads answering by the probe, not unreachable (SMD-5362).
+    // Read until it leaves `unknown`, within the probe's own bound and some.
+    let probed = info.provider as { status?: string; by?: string } | undefined;
+    for (let i = 0; i < 50 && (probed === undefined || probed.status === "unknown"); i++) {
+      await Bun.sleep(100);
+      try { probed = JSON.parse((await keyed(refusedPort, "GET")).body).provider; } catch { probed = undefined; }
+    }
+    assert(probed?.status === "answering" && probed.by === "probe", `…and its provider reads answering by the probe, the stub having answered its re-probe's GET /models (${JSON.stringify(probed)})`);
   } finally {
     quiet.proc.kill();
     refusing.proc.kill();
@@ -15145,18 +15155,25 @@ console.log("\n[40] The GUI's settled parts page reads the listing's row (SMD-44
     `both lists read a cursor off the address through one reader, trimmed as the core's reader trims one: white space at its edge is no part of it, in \`after\` and in each entry of the thoughts page's trail, and a text of another shape is no cursor (${JSON.stringify(readThoughts(`after=${cursor}&back=c0.c1%20`).trail)})`);
   // The change feed's cursor, an audit row's id, read off the address as the core reads the same text (SMD-4836). The
   // page asked its pattern of `after` untrimmed: white space at its edge opened the newest changes with the damaged
-  // address kept, where the core trims the text and reads the cursor (parseSince). Its load reads `after` by the reader.
+  // address kept, where the core trims the text and reads the cursor (parseSince). The feed's address reader reads
+  // `after` by it, and the page's load reads its address by that reader. SMD-4650 moved the reader out of the load
+  // into dashboard/src/lib/change-feed.ts, which the error page's way back reads the refused address by too.
   const feed = await import("../dashboard/src/lib/params.ts");
+  const feedAddress = await import("../dashboard/src/lib/change-feed.ts");
   const { parseSince } = await import("./core/since.ts");
   const AUDIT = "48360000-0000-4000-a000-00000000abcd";
   const coreAfter = (v: string) => { const r = parseSince(v); return "after" in r ? r.after ?? undefined : undefined; };
   const feedSamples = [AUDIT, ` ${AUDIT}`, `${AUDIT}\n`, `\t${AUDIT.toUpperCase()} `, `${NBSP}${AUDIT}${NBSP}`, "", " ", "2026-12-01", `${AUDIT}0`, `${AUDIT} x`, "not a cursor"];
+  const feedReader = readFileSync(new URL("../dashboard/src/lib/change-feed.ts", import.meta.url), "utf8");
   const feedLoad = readFileSync(new URL("../dashboard/src/routes/changes/+page.server.ts", import.meta.url), "utf8");
   assert(feedSamples.every((v) => feed.changeCursorIn(v) === coreAfter(v)) && feedSamples.slice(0, 5).every((v) => feed.changeCursorIn(v) === AUDIT)
       && feed.changeCursorIn(new URLSearchParams(`after=%20${AUDIT}`).get("after")) === AUDIT && feed.changeCursorIn(new URLSearchParams(`after=+${AUDIT}%0A`).get("after")) === AUDIT
       && feed.changeCursorIn(null) === undefined && feed.changeCursorIn(undefined) === undefined
-      && /after: changeCursorIn\(params\.get\('after'\)\)/.test(feedLoad) && !/CURSOR\.test/.test(feedLoad),
-    `the change feed reads its cursor through a reader of its own, as the core reads the same text: trimmed, then an audit row's id, lower-cased; white space at its edge is no part of it, a time or a text of another shape is no cursor, and the page's load reads \`after\` by it (${JSON.stringify(feedSamples.map((v) => feed.changeCursorIn(v) === undefined ? "none" : "cursor"))})`);
+      && feedAddress.readChanges(new URLSearchParams(`after=%20${AUDIT}`)).after === AUDIT && feedAddress.readChanges(new URLSearchParams(`after=+${AUDIT.toUpperCase()}%09`)).after === AUDIT
+      && feedAddress.readChanges(new URLSearchParams("after=not%20a%20cursor")).after === undefined
+      && /after: changeCursorIn\(params\.get\('after'\)\)/.test(feedReader) && !/CURSOR\.test/.test(feedReader)
+      && /readChanges\(event\.url\.searchParams\)/.test(feedLoad) && !/CURSOR\.test|changeCursorIn/.test(feedLoad),
+    `the change feed reads its cursor through a reader of its own, as the core reads the same text: trimmed, then an audit row's id, lower-cased; white space at its edge is no part of it, a time or a text of another shape is no cursor, and the feed's address reader, which the page's load reads its address by, reads \`after\` by it (${JSON.stringify(feedSamples.map((v) => feed.changeCursorIn(v) === undefined ? "none" : "cursor"))})`);
 
   // SMD-4446 PR 3d-2: the page decides a part, by dashboard/src/lib/part-decision.ts. Its words and bounds against
   // the core's own, and the core's answers read through it. The page's module is pure and typed by nothing of the

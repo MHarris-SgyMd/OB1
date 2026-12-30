@@ -269,6 +269,12 @@ const linkOf = (html: string, testid: string) => {
   const m = new RegExp(`<a href="([^"]+)"[^>]*data-testid="${testid}"`).exec(html);
   return m ? m[1].replaceAll("&amp;", "&").replace(/^\/dashboard/, "") : "";
 };
+/**
+ * The error page's way back, read whole: its address with the GUI's base, by the address and then its mark (the link's
+ * class stands before its href, so linkOf does not read it), attributes unescaped; "" when there is none. SMD-4650:
+ * test-parts-page.ts reads the rendered page the same way, offline.
+ */
+const wayBack = (html: string) => /href="([^"]*)" data-testid="restart"/.exec(html)?.[1].replaceAll("&amp;", "&") ?? "";
 /** Whether `key` is in any of `pages` — its text or a header — or in any script module they load, followed import by import. */
 async function keyIn(pages: { html: string; headers: Headers }[], key: string) {
   const queue = pages.flatMap((p) => [...p.html.matchAll(/["'](\/dashboard\/_app\/[^"']+\.js)["']/g)].map((m) => m[1]));
@@ -614,6 +620,11 @@ let searchWord = "";
   // A cursor the core refuses is a 400 in the GUI's words, with the way back to the first page — never a fault.
   const refused = await get("/thoughts?after=AAAAAAAAAAAA");
   assert(refused.status === 400 && refused.html.includes("not one the brain reads") && refused.html.includes('data-testid="restart"'), `a browse cursor the core refuses is a 400 in words, offering the first page (${refused.status})`);
+  // …and the way back keeps the list's filters and size, the cursor dropped (SMD-4650: it was the bare path, so a
+  // filtered list came back unfiltered at the default size).
+  const refusedFiltered = await get("/thoughts?topic=x&limit=50&after=AAAAAAAAAAAA");
+  assert(refusedFiltered.status === 400 && wayBack(refusedFiltered.html) === "/dashboard/thoughts?topic=x&limit=50",
+    `…from a filtered list, the first page of the same filters and size (${refusedFiltered.status}, ${wayBack(refusedFiltered.html) || "no link"})`);
   // NUL, which no Postgres text holds, never reaches the core from a filter or a query: dropped, not a 500 (review pass 1).
   const [nulFilter, nulQuery] = [await get("/thoughts?type=%00"), await get("/search?q=a%00b&mode=text")];
   assert(nulFilter.status === 200 && nulQuery.status === 200, `a NUL in a browse filter or a search query is dropped, not the core's 500 (${nulFilter.status}, ${nulQuery.status})`);
@@ -669,6 +680,10 @@ let searchWord = "";
   }
   const badSince = await get("/changes?since=not-a-time");
   assert(badSince.status === 400 && badSince.html.includes("not a time the brain reads") && badSince.html.includes('data-testid="restart"'), `a start the change feed cannot read is a 400 in words, the newest changes a link away (${badSince.status})`);
+  // …and the way back keeps the feed's filters and size, the start dropped (SMD-4650).
+  const badSinceFiltered = await get("/changes?since=not-a-time&agent=k&action=delete&limit=10");
+  assert(badSinceFiltered.status === 400 && wayBack(badSinceFiltered.html) === "/dashboard/changes?agent=k&action=delete&limit=10",
+    `…from a filtered feed, the newest changes of the same filters and size (${badSinceFiltered.status}, ${wayBack(badSinceFiltered.html) || "no link"})`);
   // Next carries the page's cursor as `after`, never in `since`, which the form shows: a new filter starts again (review pass 1).
   const firstNext = linkOf((await get("/changes?since=2000-01-01&limit=1")).html, "next");
   // …and keeps the typed start beside it, so the form still shows it and a new filter after Next starts from it (review pass 2).
@@ -679,6 +694,10 @@ let searchWord = "";
   // A query-log start the core once took and Postgres did not is now the core's refusal, in words: not a 500 (review pass 1).
   const looseSince = await get("/query-log?since=1");
   assert(looseSince.status === 400 && looseSince.html.includes("not a time the brain reads"), `a query-log start of "1" is a 400 in words, not the store's 500 (${looseSince.status})`);
+  // …with the most recent searches a link away, at the size asked for, the start dropped (SMD-4650).
+  const looseSinceSized = await get("/query-log?since=1&limit=7");
+  assert(looseSinceSized.status === 400 && wayBack(looseSinceSized.html) === "/dashboard/query-log?limit=7",
+    `…from a page of another size, the most recent searches at that size (${looseSinceSized.status}, ${wayBack(looseSinceSized.html) || "no link"})`);
   const deletes = await get("/changes?action=delete");
   assert(deletes.status === 200 && !/captured by/.test(deletes.html), `…and the kinds filter keeps its kind: deletions alone list no capture (${deletes.status})`);
 
