@@ -801,7 +801,8 @@ async function runPass(opts: ReembedOptions): Promise<number> {
     workerKey: false,
     stopped: () => (opts.retire != null ? stoppedBefore("--retire") : opts.acceptFailed != null ? stoppedBefore("--accept-failed") : STOPPED_EARLY),
     // null where no reader takes the job's key, as after the refusal of a model
-    // name outside the alphabet, or of a --job outside it: a row ended under
+    // name outside the alphabet, or of a --job outside it, or the embedding
+    // configuration's refusal before it under such a key: a row ended under
     // that key would be one nothing reads (SMD-4626, as retag.ts's).
     refusedJob: () => {
       const { model, dim } = embeddingContract(opts.env ?? process.env);
