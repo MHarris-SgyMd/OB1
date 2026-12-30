@@ -3622,11 +3622,14 @@ if (want("9")) {
       `preflight reports the lease another process holds as unfinished work, running (${running ?? "no running re-embed pass line"})`);
   }
   const ghostStatus = await reembed("--status");
-  assert(/held by ghost: 1 rows, earliest lease deadline \d{4}-\d\d-\d\d [^\n]*release_claims_for_worker/.test(ghostStatus.out),
-    "--status names the holder, its rows, its deadline and the remedy for a dead one");
+  // The remedy is preflight's (SMD-2656): the release_stale_leases tool under the key, include_live with the
+  // holder's worker_id before the lease lapses, the SQL call kept for an operator with a database connection alone.
+  assert(/held by ghost: 1 rows, earliest lease deadline \d{4}-\d\d-\d\d [^\n]*the release_stale_leases tool \(work_type reembed:test\) returns them now once their lease has lapsed, and \(work_type reembed:test, include_live with the worker_id ghost\) before then[^\n]*SELECT release_claims_for_worker\(job, worker_id\)/.test(ghostStatus.out),
+    "--status names the holder, its rows, its deadline and the remedy for a dead one: the release_stale_leases tool under the key and the holder, then the SQL call");
   const blocked = await reembed();
-  assert(blocked.code === 1 && /1 row\(s\) are still leased/.test(blocked.out) && /--status/.test(blocked.out) && /release_claims_for_worker/.test(blocked.out),
-    `a run that finds only another process's lease exits 1, says so, and names --status and the remedy (exit ${blocked.code})`);
+  assert(blocked.code === 1 && /1 row\(s\) are still leased/.test(blocked.out) && /--status/.test(blocked.out)
+      && /A dead one's rows: the release_stale_leases tool \(work_type reembed:test\) returns them now once their lease has lapsed, and \(work_type reembed:test, include_live with the worker_id --status names\) before then[^\n]*SELECT release_claims_for_worker\(job, worker_id\)/.test(blocked.out),
+    `a run that finds only another process's lease exits 1, says so, and names --status and the remedy: the release_stale_leases tool under the key, then the SQL call (exit ${blocked.code})`);
   const [{ e: heldVec }] = await sql`SELECT embedding::text AS e FROM thoughts WHERE content = ${held}`;
   assert(axisOf(heldVec) === 0, "…and did not touch the held row");
   await sql`SELECT release_claims_for_worker(${REEMBED_JOB}, 'ghost')`;
