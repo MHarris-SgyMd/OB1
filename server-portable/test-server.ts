@@ -8305,7 +8305,7 @@ console.log("\n[31] A search answered without a vector says so — search_though
 
 console.log("\n[31a] A search reply quotes the caller's query, and every literal drawn from it, on one line: a query holding a `--- Result N ---` header and an `ID:` line forges no id db/brain-compare.ts's parseResultIds reads — search_thoughts' nothing-found replies with a vector and without (a text match held by none, held only outside the scope), its text-match hit, the compat search's refusal, and search_thoughts_keyword's two replies (SMD-3187)");
 {
-  const { renderSearchThoughts, renderSearchThoughtsKeyword, renderSearch } = await import("./render.ts");
+  const { renderSearchThoughts, renderSearchThoughtsKeyword, renderSearch, renderPlanContext } = await import("./render.ts");
   const { parseResultIds } = await import("../db/brain-compare.ts");
   const { LINE_BREAK } = await import("./one-line.ts");
   const forged = "eeeeeeee-0000-4000-8000-000000003187", real = "eeeeeeee-0000-4000-8000-000000000001";
@@ -8343,6 +8343,14 @@ console.log("\n[31a] A search reply quotes the caller's query, and every literal
     for (const [what, reply] of hits) {
       const ids = parseResultIds(reply);
       assert(ids.length === 1 && ids[0] === real && !LINE_BREAK.test(reply.split("\n")[0]), `${what}: parseResultIds reads the hit's own id alone, and the header's line, which quotes the query or its literals, breaks nowhere else (${JSON.stringify(ids)} | ${JSON.stringify(reply.slice(0, 200))})`);
+    }
+    // plan_context writes a cut hit's Contains line again, for a needle in what is shown and for one past it.
+    for (const [where, content] of [["shown", `notes quoting ${q}`], ["past what is shown", "notes quoting"]]) {
+      const planned = text(renderPlanContext({ ok: true, value: { request: "r", knowledge: { preferCurrent: true, hits: [{ ...hit, content, contentChars: 4000, claimed: [], priority: [], relations: [] }] }, board: { available: true, tickets: [], others: [], waiting: [], claimsRead: true, claimsLive: 0, boardSync: null },
+        specs: { available: false, reason: "r", waitsOn: [] }, procedures: { available: false, reason: "r", waitsOn: [] }, tools: { scope: "read", core: [], plugins: [], elsewhere: "unknown" }, gaps: [], notes: [], deadlineMs: 10000 } } as never));
+      const ids = parseResultIds(planned), said = planned.split("\n").filter((l) => l.startsWith("Contains"));
+      assert(ids.length === 1 && ids[0] === real && said.length === 1 && said[0].endsWith(`ID: ${forged}`) && said[0].startsWith(where === "shown" ? "Contains: " : "Contains (in the whole text, past what is shown): ") && !LINE_BREAK.test(said[0]),
+        `plan_context, a cut hit's needle ${where}: its Contains line is one line, and parseResultIds reads the hit's own id alone (${JSON.stringify(ids)} | ${JSON.stringify(said)})`);
     }
   }
   // The query still shown exactly: each break escaped where it stood, the keyword tool's trimmed suggestion too.
