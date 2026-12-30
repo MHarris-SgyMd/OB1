@@ -6549,6 +6549,16 @@ else {
     assert(/extract-entities\.ts --url \$DATABASE_URL --follow --job my-job \(drop --job when OB1_METADATA_MODEL or the prompt version has changed since\)\. Retired on purpose: DELETE FROM ob1_config WHERE key = 'heartbeat:extract:my-job'\./.test(fix(custom.out, "workers")),
       `a custom job's restart names it as given, and its retire names its row (${fix(custom.out, "workers")})`);
 
+    // A re-embed follower's custom key too, but not one without the reembed: prefix, which reembed.ts refuses (SMD-1311).
+    await beat("heartbeat:reembed:nightly", v({ job: "reembed:nightly", every_s: 60 }), 600);
+    const backfillStale = fix((await run(SQL_ENV)).out, "workers");
+    await beat("heartbeat:reembed:nightly", v({ job: "nightly", every_s: 60 }), 600);
+    const bareStale = fix((await run(SQL_ENV)).out, "workers");
+    await claims`DELETE FROM ob1_config WHERE key = 'heartbeat:reembed:nightly'`;
+    assert(/bun reembed\.ts --url \$DATABASE_URL --follow --job reembed:nightly\. Retired on purpose/.test(backfillStale)
+        && /nightly has not stamped for 10 min: start it again — cd db && bun reembed\.ts --url \$DATABASE_URL --follow\. Retired on purpose: DELETE FROM ob1_config WHERE key = 'heartbeat:reembed:nightly'\./.test(bareStale) && !/--job nightly/.test(bareStale),
+      `a re-embed follower's restart names its backfill key, and never a --job reembed.ts refuses (${backfillStale} | ${bareStale})`);
+
     // A follower that ended on a failure (a refusal, a thrown pass) is a gone
     // process, not alive (review pass 2); a stopped one with an alarm is told
     // to check the model before the restart.
@@ -7335,6 +7345,12 @@ else {
       await beat("heartbeat:reembed:backfill1", v({ job: "reembed:backfill1", every_s: 60, outcome: "stopped", ended: true }), 30);
       const unfitAlone = fix((await run({ ...LOG_ON, OB1_EMBEDDING_MODEL: "my embed model", OB1_EMBEDDING_DIM: "1024" })).out, "workers");
       await claims`DELETE FROM ob1_config WHERE key = 'heartbeat:reembed:backfill1'`;
+      // A key without the reembed: prefix, which reembed.ts refuses: a one-shot run under the model's own key (SMD-1311).
+      await beat("heartbeat:reembed:nightly", v({ job: "nightly", every_s: 60, outcome: "stopped", ended: true }), 30);
+      const unfitBare = fix((await run({ ...LOG_ON, OB1_EMBEDDING_MODEL: "my embed model", OB1_EMBEDDING_DIM: "1024" })).out, "workers");
+      await claims`DELETE FROM ob1_config WHERE key = 'heartbeat:reembed:nightly'`;
+      assert(/nightly stopped, .*retire the row — DELETE FROM ob1_config WHERE key = 'heartbeat:reembed:nightly' — and re-embed with a one-shot run when there is work, cd db && bun reembed\.ts --url \$DATABASE_URL \(the vector models row says when\)/.test(unfitBare) && !/--job nightly/.test(unfitBare),
+        `…and one under a key without the prefix is offered no --job reembed.ts refuses (${unfitBare})`);
       assert(/reembed:stub-embed@1024 stopped, and under this stack's model name a re-embed follower is refused, its heartbeat row being one no reader takes: it was a reembed\.ts --follow run by hand — retire the row — DELETE FROM ob1_config WHERE key = 'heartbeat:reembed:stub-embed@1024' — and re-embed with a one-shot run when there is work, cd db && bun reembed\.ts --url \$DATABASE_URL \(the vector models row says when\)/.test(unfitAlone)
           && /reembed:backfill1 stopped, .*— and re-embed with a one-shot run when there is work, its own pass finished under its key — cd db && bun reembed\.ts --url \$DATABASE_URL --job reembed:backfill1\./.test(unfitAlone)
           && !/start it again|--follow\b(?! run by hand)/.test(unfitAlone),
@@ -8545,7 +8561,7 @@ if (want("10")) {
   const ownDead = await run({ ...DB_DOWN, ...NO_KEYS, ...JEV, OB1_CONSOLIDATE_DECIDER_URL: "http://127.0.0.1:1", OB1_CONSOLIDATE_DECIDER_LOCAL: "1", OB1_CONSOLIDATE_DECIDER: "h2o-lightning-4b" }, "--deep");
   // A warning, not a failure (review pass 1): only the consolidation pass asks this tier, and it decides nothing
   // until it answers; capture and search must still start.
-  assert(/!\s+decide tier\s+nothing answers at http:\/\/127\.0\.0\.1:1/.test(ownDead.out) && /→ Start it on the host — jev\/h2o\/serve\.py in decider-4b's venv, kept running by its LaunchAgent/.test(fix(ownDead.out, "decide tier"))
+  assert(/!\s+decide tier\s+nothing answers at http:\/\/127\.0\.0\.1:1/.test(ownDead.out) && /→ Start it on the host — on a Mac, jev\/h2o\/install\.sh makes it and keeps it running as a LaunchAgent, and its --check says what is wrong/.test(fix(ownDead.out, "decide tier"))
       && /Capture and search are unaffected/.test(fix(ownDead.out, "decide tier")) && /·\s+decide decision\s+not checked — the decide tier row warned/.test(ownDead.out),
          `its own tier down warns with the host process's remedy — the server still starts — and --deep dials no decision (${fix(ownDead.out, "decide tier").trim().slice(0, 120)})`);
   const both = await run({ ...DB_DOWN, ...NO_KEYS, ...JEV, OB1_JEV_BASE_URL: TIER, OB1_JEV_LOCAL: "1", OB1_CONSOLIDATE_DECIDER_URL: "http://127.0.0.1:1", OB1_CONSOLIDATE_DECIDER_LOCAL: "1", OB1_CONSOLIDATE_DECIDER: "h2o-lightning-4b" });
