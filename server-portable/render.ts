@@ -1385,10 +1385,30 @@ export const renderSearch = (o: Outcome<SearchResult>): Reply =>
  */
 function providerUnavailable(r: Extract<Refusal, { code: "EMBEDDING_PROVIDER_UNAVAILABLE" }>): string {
   const words = [`Found nothing. ${literalOnlyNote(r, "search")}`];
-  if (r.needles.length) words.push(`No thought contains: ${r.needles.join(", ")}.`);
-  if (r.commonNeedles.length) words.push(`Too common to match exactly (more thoughts contain it than one keyword page returns): ${r.commonNeedles.join(", ")} — the brain's search_thoughts_keyword tool pages through them.`);
+  if (r.needles.length) words.push(`No thought contains: ${needleList(r.needles)}.`);
+  if (r.commonNeedles.length) words.push(`Too common to match exactly (more thoughts contain it than one keyword page returns): ${needleList(r.commonNeedles)} — the brain's search_thoughts_keyword tool pages through them.`);
   return words.join(" ");
 }
+
+/**
+ * A caller's query as a search reply quotes it (SMD-3187): a string literal on one line. JSON escapes the C0 controls,
+ * and every other character one-line.ts's LINE_BREAK or UNSHOWN names (NEL, the C1 controls, the line and paragraph
+ * separators, the bidirectional controls), which JSON leaves raw, takes the same four-digit escape, so no line of it
+ * reads as a `--- Result N ---` header or an `ID:` field of the reply's own. db/brain-compare.ts's parseResultIds
+ * reads a reply's ids by those, and a tier replay re-sends stable's logged queries; before this a query holding a
+ * header and an `ID:` line forged a hit no search returned. Escaped, not folded as oneLine folds:
+ * search_thoughts_keyword matches its query exactly, whitespace and all, so its reply shows the query exactly.
+ */
+// One character a match: JSON has escaped every CR and LF, so LINE_BREAK's CRLF never matches here.
+const hexEscape = (c: string): string => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`;
+const LINE_BREAKS = new RegExp(LINE_BREAK.source, "g");
+const queryQuoted = (q: string): string => JSON.stringify(q).replace(UNSHOWN, hexEscape).replace(LINE_BREAKS, hexEscape);
+
+/**
+ * The literals drawn from a query, a text match's being the whole query, each on one line (SMD-3187): oneLine's
+ * rule, as a reply's other caller strings, so no needle's lines read as the reply's own either.
+ */
+const needleList = (needles: readonly string[]): string => needles.map(oneLine).join(", ");
 
 /** A count of thoughts in words; a text match's bounded count past its page is "more than" it (SMD-2891, review pass 8). */
 const thoughtCount = (n: number) => n > TEXT_PAGE ? `more than ${TEXT_PAGE} thoughts` : `${n} thought${n === 1 ? "" : "s"}`;
@@ -1486,7 +1506,8 @@ function hitBlocks(data: readonly (SearchHit & { version?: unknown; window?: unk
       // it stood above both, so an outside text's words came before the notice that they are outside text).
       const settled = settledWords(t, onPage);
       if (settled) parts.push(`⚠ Settled in part: ${settled}`);
-      if (t.matchedNeedles.length) parts.push(`Contains: ${t.matchedNeedles.join(", ")}`);
+      // SMD-3187: a text match's needle is the whole query, so each on one line, as the header's.
+      if (t.matchedNeedles.length) parts.push(`Contains: ${needleList(t.matchedNeedles)}`);
       // SMD-2510: each metadata value on its one line, as the text is fenced.
       const topics = metaList(m.topics, TAG_MAX), people = metaList(m.people, TAG_MAX), actions = metaList(m.action_items, ACTION_MAX);
       if (topics.length) parts.push(`Topics: ${topics.join(", ")}`);
@@ -1513,15 +1534,15 @@ export function renderSearchThoughts(o: Outcome<SearchThoughtsResult>, askedPref
       const why: string[] = literal ? [literal] : [];
       if (facts) {
         const absent = facts.needles.filter((_, i) => facts.needleCounts[i] === 0);
-        if (absent.length) why.push(`No thought contains: ${absent.join(", ")}.`);
+        if (absent.length) why.push(`No thought contains: ${needleList(absent)}.`);
         // A literal some thought holds that matched nothing here: the probe is
         // unfiltered and an exact hit clears any threshold, so its thoughts are
         // outside the search's filter, said_by, actor or min_trust. Said only
         // without a vector: with one, a scoped count is SMD-3185's to word, and
         // the provider up changes nothing here (review pass 10).
         const outside = literal ? facts.needles.map((n, i) => [n, facts.needleCounts[i]] as const).filter(([, c]) => c > 0) : [];
-        if (outside.length) why.push(`Held only by thoughts outside this search's filter, said_by, actor or min_trust: ${outside.map(([n, c]) => `${n} (in ${thoughtCount(c)})`).join(", ")}.`);
-        if (facts.commonNeedles.length) why.push(`Too common to match exactly (more thoughts contain it than one keyword page returns): ${facts.commonNeedles.join(", ")} — use search_thoughts_keyword to page through them.`);
+        if (outside.length) why.push(`Held only by thoughts outside this search's filter, said_by, actor or min_trust: ${outside.map(([n, c]) => `${oneLine(n)} (in ${thoughtCount(c)})`).join(", ")}.`);
+        if (facts.commonNeedles.length) why.push(`Too common to match exactly (more thoughts contain it than one keyword page returns): ${needleList(facts.commonNeedles)} — use search_thoughts_keyword to page through them.`);
       }
       // SMD-3668: a floor that kept none of the window's matches.
       const prio = priorityNote(v.priority);
@@ -1532,7 +1553,8 @@ export function renderSearchThoughts(o: Outcome<SearchThoughtsResult>, askedPref
       // SMD-3900 PR 3: under the eligible mode, what it read and left out.
       const left = leftOutNote(v);
       if (left) why.push(left);
-      return `No thoughts found matching "${query}".${why.length ? ` ${why.join(" ")}` : ""}`;
+      // SMD-3187: the query quoted on one line, and every literal of it above, so none of its lines reads as a hit's.
+      return `No thoughts found matching ${queryQuoted(query)}.${why.length ? ` ${why.join(" ")}` : ""}`;
     }
 
     const results = hitBlocks(data, literal, validAtRead(v));
@@ -1556,15 +1578,15 @@ export function renderSearchThoughts(o: Outcome<SearchThoughtsResult>, askedPref
     // SMD-3668 (review pass 2): a priority_weight above 0 ordered what follows, so a note saying what the order is by
     // says so — the rows it names are still the window's, the order theirs no more.
     const reranked = (v.priority?.weight ?? 0) > 0;
-    if (head.needles.length) notes.push(`Searched exactly for: ${head.needles.join(", ")}.`);
+    if (head.needles.length) notes.push(`Searched exactly for: ${needleList(head.needles)}.`);
     // Past the page the shown are the newest of the first rows the scan met, not of every holder (review pass 9).
     if (asText && head.needleCounts[0] > data.length) notes.push(head.needleCounts[0] > TEXT_PAGE
       ? `It is in ${thoughtCount(head.needleCounts[0])}; these ${data.length} are ${reranked ? `drawn from the newest the scan found and ordered by priority_weight` : `the newest of the first ${TEXT_PAGE + 1} the scan found`}, not of all — page with search_thoughts_keyword.`
       : `It is in ${thoughtCount(head.needleCounts[0])}; these are ${reranked ? `${data.length} of the newest, ordered by priority_weight` : `the newest ${data.length}`} — raise limit or page with search_thoughts_keyword.`);
     if (asText && v.preferCurrent) notes.push(reranked ? "prefer_current does not rank a text match, and priority_weight orders these: a superseded one labelled." : "prefer_current does not rank a text match: these are in its order, a superseded one labelled.");
-    if (absent.length) notes.push(`No thought contains: ${absent.join(", ")}.`);
-    if (truncated.length) notes.push(`Outside the top ${data.length}${v.preferCurrent ? " (or demoted past it)" : ""}${v.priority?.min != null ? " (or below min_priority)" : ""}${reranked ? " (or ranked past it by priority)" : ""}: ${truncated.map((n, ) => `${n} (in ${head.needleCounts[head.needles.indexOf(n)]} thought${head.needleCounts[head.needles.indexOf(n)] === 1 ? "" : "s"})`).join(", ")}${v.priority?.min != null ? " — lower min_priority, raise limit" : " — raise limit"} or use search_thoughts_keyword.`);
-    if (head.commonNeedles.length) notes.push(`Too common to match exactly (more thoughts contain it than one keyword page returns): ${head.commonNeedles.join(", ")}.`);
+    if (absent.length) notes.push(`No thought contains: ${needleList(absent)}.`);
+    if (truncated.length) notes.push(`Outside the top ${data.length}${v.preferCurrent ? " (or demoted past it)" : ""}${v.priority?.min != null ? " (or below min_priority)" : ""}${reranked ? " (or ranked past it by priority)" : ""}: ${truncated.map((n, ) => `${oneLine(n)} (in ${head.needleCounts[head.needles.indexOf(n)]} thought${head.needleCounts[head.needles.indexOf(n)] === 1 ? "" : "s"})`).join(", ")}${v.priority?.min != null ? " — lower min_priority, raise limit" : " — raise limit"} or use search_thoughts_keyword.`);
+    if (head.commonNeedles.length) notes.push(`Too common to match exactly (more thoughts contain it than one keyword page returns): ${needleList(head.commonNeedles)}.`);
     // SMD-3599: claims not read are said, not left to read as none held (review pass 1).
     if (data.some((t) => t.claimed === null)) notes.push(CLAIMS_UNREAD);
     if (data.some((t) => t.priority === null)) notes.push(PRIORITY_UNREAD);
@@ -1615,9 +1637,10 @@ export function renderSearchThoughtsKeyword(o: Outcome<KeywordResult>): Reply {
       // the right trade, but it makes a pasted string with a stray space
       // fail for a reason the caller cannot see — so say it.
       const padded = query !== query.trim();
-      return `No thoughts contain "${query}". This is an exact substring match — ` +
+      // SMD-3187: quoted on one line, escaped, so its lines read as none of a hit's; the replay's keyword arm reads this reply too.
+      return `No thoughts contain ${queryQuoted(query)}. This is an exact substring match — ` +
         (padded
-          ? `note the leading or trailing whitespace in your query, which is matched literally. Try "${query.trim()}", or `
+          ? `note the leading or trailing whitespace in your query, which is matched literally. Try ${queryQuoted(query.trim())}, or `
           : `try `) +
         `search_thoughts for a match by meaning, or a shorter fragment of the same string.`;
     }
@@ -1670,7 +1693,7 @@ export function renderSearchThoughtsKeyword(o: Outcome<KeywordResult>): Reply {
         ? ` Call again with offset=${offset + data.length} for the next page.`
         : "";
 
-    return `Showing ${shown} thought(s) containing "${query}".${more}${data.some((t) => t.claimed === null) ? `\n${CLAIMS_UNREAD}` : ""}${data.some((t) => t.priority === null) ? `\n${PRIORITY_UNREAD}` : ""}${unreviewedNotes(marks).map((n) => `\n${n}`).join("")}${data.some((t) => t.relations === null) ? `\n${RELATIONS_UNREAD}` : ""}${windowsUnreadNote(data)}${settledNotes(data).map((n) => `\n${n}`).join("")}${anyStale(data) ? `\n${STALE_KEY}` : ""}${data.some((t) => (t.claimed?.length ?? 0) > 0) ? `\n${CLAIMED_KEY}` : ""}\n\n${results.join("\n\n")}`;
+    return `Showing ${shown} thought(s) containing ${queryQuoted(query)}.${more}${data.some((t) => t.claimed === null) ? `\n${CLAIMS_UNREAD}` : ""}${data.some((t) => t.priority === null) ? `\n${PRIORITY_UNREAD}` : ""}${unreviewedNotes(marks).map((n) => `\n${n}`).join("")}${data.some((t) => t.relations === null) ? `\n${RELATIONS_UNREAD}` : ""}${windowsUnreadNote(data)}${settledNotes(data).map((n) => `\n${n}`).join("")}${anyStale(data) ? `\n${STALE_KEY}` : ""}${data.some((t) => (t.claimed?.length ?? 0) > 0) ? `\n${CLAIMED_KEY}` : ""}\n\n${results.join("\n\n")}`;
   }, (r) => searchRefusal(r), safeKeyword(marks));
 }
 
@@ -5169,7 +5192,8 @@ export const renderPlanContext = (o: Outcome<PlanContextResult>): Reply => rende
       // as shown (review pass 2). Lower-cased as the search's ILIKE folds ASCII, which keys and quoted spans are.
       const shown = h.content.toLowerCase();
       const inHead = h.matchedNeedles.filter((n) => shown.includes(n.toLowerCase())), past = h.matchedNeedles.filter((n) => !shown.includes(n.toLowerCase()));
-      const contains = [inHead.length ? `Contains: ${inHead.join(", ")}` : null, past.length ? `Contains (in the whole text, past what is shown): ${past.join(", ")}` : null].filter(Boolean).join("\n");
+      // SMD-3187: each needle on one line, as hitBlocks' own Contains line has it.
+      const contains = [inHead.length ? `Contains: ${needleList(inHead)}` : null, past.length ? `Contains (in the whole text, past what is shown): ${needleList(past)}` : null].filter(Boolean).join("\n");
       // A function, not a string: a quoted span holding `$'` or `$$` is a needle, never a replacement pattern (review pass 3).
       return `${past.length ? b.replace(/^Contains: .*$/m, () => contains) : b}\n… cut at ${h.content.length} of ${h.contentChars} characters: fetch ${h.id} for the whole text.`;
     });
