@@ -420,12 +420,12 @@ if (want("3c")) {
   // beside it must not move, since the two models are two tables.
   const base = { ...BASE_OK, ...NO_DB, OB1_STORE: "sql", DATABASE_URL: "postgres://u:p@127.0.0.1:1/x", OB1_EXTRACT_CHUNK_TOKENS: undefined, OB1_EXTRACT_MAX_WINDOWS: undefined };
   const qwen = await run({ ...base, OB1_METADATA_MODEL: "qwen2.5:7b" });
-  // The per-thought bound closes the row (SMD-2240): the count, where it came from, and the text it allows.
-  assert(/extraction window\s+[^\n]*, read whole; a thought over 24 windows \(the default; OB1_EXTRACT_MAX_WINDOWS widens it\), or whose whitespace-free runs take it past 28800 estimated tokens, is extracted over its opening and recorded succeeded with a caveat naming the coverage$/m.test(qwen.out),
-         "the row ends with the per-thought bound: 24 windows by default, the runs' text bound at 24 × 1200 tokens, and what a thought over it gets");
+  // The per-thought bound closes the row (SMD-2240): the count and where it came from.
+  assert(/extraction window\s+[^\n]*, read whole; a thought over 24 windows \(the default; OB1_EXTRACT_MAX_WINDOWS widens it\) is extracted over its opening and recorded succeeded with a caveat naming the coverage$/m.test(qwen.out),
+         "the row ends with the per-thought bound: 24 windows by default, and what a thought over it gets");
   const widened = await run({ ...base, OB1_METADATA_MODEL: "qwen2.5:7b", OB1_EXTRACT_MAX_WINDOWS: "80" });
-  assert(/extraction window\s+[^\n]*; a thought over 80 windows \(from OB1_EXTRACT_MAX_WINDOWS\), or whose whitespace-free runs take it past 96000 estimated tokens, is extracted over its opening/.test(widened.out),
-         "…and OB1_EXTRACT_MAX_WINDOWS moves both numbers, the row naming the variable");
+  assert(/extraction window\s+[^\n]*; a thought over 80 windows \(from OB1_EXTRACT_MAX_WINDOWS\) is extracted over its opening/.test(widened.out),
+         "…and OB1_EXTRACT_MAX_WINDOWS moves the number, the row naming the variable");
   assert(/extraction window\s+thoughts over 1200 estimated tokens are extracted in 1200-token windows \(overlap 150\), derived from qwen2\.5:7b's 32768-token served context — held at 1200, the size the default model was measured to finish reliably \(evals\/README\.md, SMD-1879\); the answer is streamed and a call is aborted once it holds 3 copies of one item or ends in 24 copies of one short word, number or phrase, and a call aborted so or run to its answer budget is made once more with a 0\.5 frequency penalty, read whole/.test(qwen.out),
          "the default model derives the measured size from its 32,768-token context, the row says the context would have allowed more, and names the stream abort and the runaway retry");
   const unknown = await run({ ...base, OB1_METADATA_MODEL: "some-chat-model" });
@@ -7833,6 +7833,12 @@ if (want("8")) {
   assert(bad.code === 1 && /✗\s+egress policy\s+OB1_EGRESS_DENY: `nonsense` is not unit:value \(units: actor, source, type, topic, marker, plugin\) — the gate fails closed \(deny\) until this is fixed/.test(bad.out),
          "a term that does not parse fails by name");
   assert(/!\s+embeddings egress\s+every embeddings and chat call to openrouter\.ai is refused while the policy does not parse/.test(bad.out), "…and the endpoint row says every call is refused meanwhile");
+  // A plugin: term beside the bad one releases nothing either (SMD-4190): the
+  // chat consequence says so, and does not offer the term as a way out.
+  const badPlugin = await run({ ...DB_DOWN, ...NO_KEYS, ...GATE, OB1_LLM_BASE_URL: HOSTED, OPENROUTER_API_KEY: "k", OB1_EGRESS_POLICY: "alow", OB1_EGRESS_ALLOW: "plugin:smart-ingest" });
+  assert(/!\s+embeddings egress\s+every embeddings and chat call to openrouter\.ai is refused while the policy does not parse — .*an enabled plugin's model call \(ctx\.model\) is refused, whatever OB1_EGRESS_ALLOW plugin: term is set, until the policy parses/.test(badPlugin.out)
+         && !/unless an OB1_EGRESS_ALLOW plugin: term names it/.test(badPlugin.out),
+         "…and its chat consequence says a plugin: term releases no plugin's call until the policy parses");
   // Terms in the knob the mode does not read: a warning naming both knobs.
   const unread = await run({ ...DB_DOWN, ...NO_KEYS, ...GATE, OB1_LLM_BASE_URL: LOCAL, OB1_LLM_LOCAL: "1", OB1_EGRESS_DENY: "marker:#phi" });
   assert(/!\s+egress policy\s+OB1_EGRESS_DENY has 1 term\(s\) but the mode is deny, which reads OB1_EGRESS_ALLOW — they decide nothing/.test(unread.out) && /→ Move them to OB1_EGRESS_ALLOW, or change OB1_EGRESS_POLICY\./.test(unread.out),

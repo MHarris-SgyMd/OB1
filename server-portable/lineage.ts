@@ -63,6 +63,15 @@ export function promptHash(text: string): string {
 export const CHUNK_ESTIMATOR = "max(chars/4, words*1.3)";
 
 /**
+ * How chunk.ts splits what no natural boundary fits, named on the recipe so a
+ * window set cut under one rule can be told from one cut under another. Until
+ * SMD-1974 a run with no whitespace was one window however long; since, it is
+ * cut by characters at the estimate's ratio, and a piece closes before the word
+ * that would pass the size. A recipe without the key was written before.
+ */
+export const CHUNK_SPLIT = "paragraphs, sentences, words, then characters for a run over the size";
+
+/**
  * The window set's recipe: the split's parameters as the embedder resolved
  * them, the model the windows were embedded at, and — when 013's blurbs ran —
  * the blurb model and its prompt's hash. Deterministic while no window
@@ -75,7 +84,7 @@ export function chunkRecipe(cfg: Pick<EmbedConfig, "chunkTokens" | "chunkOverlap
   return {
     deterministic: blurbs === 0,
     model: embedded.model,
-    params: { tokens: cfg.chunkTokens, overlap: cfg.chunkOverlap, threshold: cfg.chunkThreshold, tokens_from: cfg.chunkTokensFrom, estimator: CHUNK_ESTIMATOR },
+    params: { tokens: cfg.chunkTokens, overlap: cfg.chunkOverlap, threshold: cfg.chunkThreshold, tokens_from: cfg.chunkTokensFrom, estimator: CHUNK_ESTIMATOR, split: CHUNK_SPLIT },
     ...(cfg.chunkContext ? { blurb_model: cfg.metadataModel, prompt_hash: promptHash(CHUNK_CONTEXT_PROMPTS.chunk), blurbs } : {}),
   };
 }

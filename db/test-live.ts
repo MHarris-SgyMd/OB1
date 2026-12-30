@@ -71,7 +71,7 @@ import type { Admit, InHandAbort, PassStop } from "./lease.ts";
 import { CONSOLIDATE_PROMPT, CONSOLIDATE_PROMPT_VERSION, consolidateKey, DEFAULT_CANDIDATES, PASS_SETTLED_PREFIX, passSettledNote } from "../server-portable/consolidate.ts";
 import { decideKey, DECIDE_KEY_TAIL_SQL, DECIDE_PROMPT, DECIDE_VERSION, isDecideKey, LINK_ANSWER, PARTS_HEAD, PARTS_RULES, partsStandingSql, waitingPartsSql } from "../server-portable/consolidate-decide.ts";
 import { ENTITY_EXTRACTION_PROMPT, ENTITY_PROMPT_VERSION, extractionKey } from "../server-portable/entities.ts";
-import { CHUNK_ESTIMATOR, chunkRecipe, metadataRecipe, promptHash, subjectRecipe } from "../server-portable/lineage.ts";
+import { CHUNK_ESTIMATOR, CHUNK_SPLIT, chunkRecipe, metadataRecipe, promptHash, subjectRecipe } from "../server-portable/lineage.ts";
 import { METADATA_PROMPT, METADATA_PROMPT_VERSION, metadataRefused, tagsOverExisting } from "../server-portable/metadata.ts";
 import { run as runRetag, SHAPE_NOTE, type RetagOptions } from "./retag.ts";
 import { parseRetagKey, RETAG_RECIPE_KEY_SQL, retagKey } from "./pass-keys.mjs";
@@ -7725,7 +7725,7 @@ if (want("10")) {
   const capped = await runScript(["bun", join(HERE, "extract-entities.ts"), "--url", URL_!], { env: { ...env, OB1_EXTRACT_MAX_WINDOWS: "2" } as Record<string, string>, cwd: HERE });
   assert(capped.code === 0 && /1 extracted \(1 over a prefix only — past the per-thought bound, OB1_EXTRACT_MAX_WINDOWS \(2\); each row's caveat says how much\), 0 failed/.test(capped.out),
          `under OB1_EXTRACT_MAX_WINDOWS=2 the long thought is extracted, counted as a prefix, and the run exits 0 (exit ${capped.code}: ${capped.out.split("\n").find((l) => /extracted/.test(l) && /failed/.test(l))?.trim()})`);
-  assert(/window: [^\n]*a thought over 2 windows \(from OB1_EXTRACT_MAX_WINDOWS\), or whose whitespace-free runs take it past 600 estimated tokens, is extracted over its opening/.test(capped.out), "…the banner stating the bound it ran under");
+  assert(/window: [^\n]*a thought over 2 windows \(from OB1_EXTRACT_MAX_WINDOWS\) is extracted over its opening/.test(capped.out), "…the banner stating the bound it ran under");
   const tomeClaim = await claimOf(tome);
   assert(tomeClaim.status === "succeeded" && /^partial: 2 of [3-9] windows extracted, the thought is over OB1_EXTRACT_MAX_WINDOWS \(2\); the rest of the thought is not in the graph$/.test(tomeClaim.last_error ?? ""),
          `…its claim succeeded with the coverage as its caveat (${tomeClaim.status}: ${tomeClaim.last_error})`);
@@ -28778,8 +28778,8 @@ if (want("30")) {
   // spelling — from the configuration the windows were made under.
   const cfg = { chunkTokens: 300, chunkOverlap: 37, chunkThreshold: 300, chunkTokensFrom: "flag", chunkContext: true, metadataModel: "stub-meta" } as unknown as Parameters<typeof chunkRecipe>[0];
   const recipe = chunkRecipe(cfg, { model: MODEL, chunks: windows.map((w) => ({ content: w.content, embedding: [] as number[], ...(w.context ? { context: w.context } : {}) })) });
-  assert(recipe !== undefined && recipe.deterministic === false && recipe.blurbs === 1 && recipe.blurb_model === "stub-meta" && /^sha256:[0-9a-f]{64}$/.test(String(recipe.prompt_hash)) && params(recipe).tokens === 300 && params(recipe).overlap === 37 && params(recipe).estimator === CHUNK_ESTIMATOR && recipe.model === MODEL,
-    `lineage.ts builds the window set's recipe: non-deterministic while a blurb rides a window, the blurb model and its prompt's hash, the split's parameters and estimator, the model (${JSON.stringify(recipe)})`);
+  assert(recipe !== undefined && recipe.deterministic === false && recipe.blurbs === 1 && recipe.blurb_model === "stub-meta" && /^sha256:[0-9a-f]{64}$/.test(String(recipe.prompt_hash)) && params(recipe).tokens === 300 && params(recipe).overlap === 37 && params(recipe).estimator === CHUNK_ESTIMATOR && params(recipe).split === CHUNK_SPLIT && recipe.model === MODEL,
+    `lineage.ts builds the window set's recipe: non-deterministic while a blurb rides a window, the blurb model and its prompt's hash, the split's parameters, estimator and rule (SMD-1974), the model (${JSON.stringify(recipe)})`);
   const bare = chunkRecipe({ ...cfg, chunkContext: false }, { model: MODEL, chunks: [{ content: "w", embedding: [] as number[] }] });
   assert(bare !== undefined && bare.deterministic === true && !("blurb_model" in bare) && !("prompt_hash" in bare), "…deterministic, with no blurb model and no prompt hash, when the blurbs are off");
   assert(chunkRecipe(cfg, { model: MODEL, chunks: [] }) === undefined, "…and nothing for a capture that made no windows — no artifact, no recipe");
