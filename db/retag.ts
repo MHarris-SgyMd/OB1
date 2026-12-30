@@ -501,7 +501,7 @@ async function retagWith(sql: SQL, opts: RetagOptions, settled: Numbers, detach:
     const b = asJob ?? await backlog();
     printCounts(c, STATUS_ONLY ? "status" : "before");
     printBacklog(b, asJob ? JOB : null);
-    if (c.claimed > 0) for (const h of await leaseHolders(sql, JOB)) out(describeHolder(h));
+    if (c.claimed > 0) for (const h of await leaseHolders(sql, JOB)) out(describeHolder(h, JOB));
     if (c.failed > 0) {
       err(`  failed rows (${Math.min(c.failed, 10)} of ${c.failed}) — --retry-failed returns them to the pool:`);
       await printFailures(sql, JOB, err);
@@ -1010,7 +1010,7 @@ async function retagWith(sql: SQL, opts: RetagOptions, settled: Numbers, detach:
   if (after === null) return stoppedForDatabase({ err, summary: SUMMARY, configError, hardStopped: stops.hardStopped });
   if (SUMMARY) printCounts(after, "after");
   if (after.failed > 0 && SUMMARY) await failedRows({ sql, job: JOB, err }, after.failed);
-  leftInPool(after, { err: tellErr, ttl: TTL, stopping: stops.stopping, limitReached, holders: false });
+  leftInPool(after, { err: tellErr, job: JOB, ttl: TTL, stopping: stops.stopping, limitReached, holders: false });
   if (configError) {
     if (!SUMMARY && after.failed > before0.failed) {
       err(`\n  failed rows (${Math.min(after.failed, 10)} of ${after.failed}):`);
