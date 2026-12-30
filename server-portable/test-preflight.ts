@@ -8,7 +8,8 @@
  * MCP handshake, and failed only on the first real tool call.
  *
  * Runs preflight as a subprocess so real exit codes are observed; [1k] and [1l]
- * run check modules and the report in-process instead (SMD-4720). The
+ * run check modules and the report in-process instead (SMD-4720), and [1m]
+ * reads the restart commands the workers rows print (SMD-4584). The
  * connectivity cases need DATABASE_URL; without one they are skipped, not
  * silently passed.
  *
@@ -36,9 +37,11 @@ import { METADATA_PROMPT_VERSION } from "./metadata.ts";
 import { pathFix, searchPathSchemas, withPublic, withPublicInOptions } from "./search-path.ts";
 import { apply039, bytesText, MATCH_THOUGHTS_SIGNATURE, MATCH_THOUGHTS_SIGNATURE_6, SEARCH_THOUGHTS_HYBRID_SIGNATURE, SEARCH_THOUGHTS_HYBRID_SIGNATURE_7, SEARCH_THOUGHTS_KEYWORD_SIGNATURE, UPDATE_THOUGHT_SIGNATURE } from "../db/plan-config.mjs";
 import { ACCEPTED_CAVEAT_PREFIX, retagKey } from "../db/pass-keys.mjs";
+import { restartCommand } from "../db/pass-remedies.mjs";
 import { newReport, resolveSettings, type Check } from "./preflight/context.ts";
 import { check as checkKnobs } from "./preflight/knobs.ts";
 import { AREAS, DIRECT_CHECKS } from "./preflight/schema/index.ts";
+import { COORDINATOR_UP, RUNNER_UP, retagFollowerStart } from "./preflight/schema/workers.ts";
 import { check as checkDeep } from "./preflight/deep.ts";
 import { check as checkTier } from "./preflight/tier.ts";
 import { report as preflightReport } from "./preflight/report.ts";
@@ -293,12 +296,77 @@ if (want("1l")) {
          `…and decide mode's URL with no decider warns that nothing asks it, before the jev tier's row (${JSON.stringify(urlAlone)})`);
 }
 
+if (want("1m")) {
+  console.log("\n[1m] Each restart command the workers and sleep rows print pastes as it is: bash -n reads every one (SMD-4584)");
+  // restartCommand (db/pass-remedies.mjs) gives the restart those rows print, for each worker and job. Its commands are
+  // read as a reader reads them: from each head (podman compose, cd db, bun) to the first comma, semicolon or full stop
+  // that a space or the text's end follows. A note in parentheses inside one, a consolidate or re-tag follower's job,
+  // made bash refuse the paste ("syntax error near unexpected token '('"), so each runs through bash -n, syntax only.
+  const commandsIn = (text: string) => [...text.matchAll(/(?:podman compose |cd db && |bun )[^]*?(?=[,.;] |[,.;]?$)/g)].map((m) => m[0]);
+  const parses = (command: string) => {
+    const r = Bun.spawnSync(["bash", "-n", "-c", command], { stdout: "ignore", stderr: "pipe" });
+    return { code: r.exitCode, said: r.stderr.toString().trim() };
+  };
+  // The probe can fail: each restart of that shape, as it was printed before this change, is refused.
+  for (const before of [
+    "cd db && bun retag.ts --url $DATABASE_URL --follow (its job, retag:stub-meta@p1, follows OB1_METADATA_MODEL and the prompt version)",
+    "from a checkout, cd db && bun consolidate.ts --url $DATABASE_URL --follow (its job, consolidate:qwen2.5:7b@p3, follows OB1_JUDGE_MODEL, else OB1_METADATA_MODEL)",
+    "from a checkout, cd db && bun extract-entities.ts --url $DATABASE_URL --follow --job my-job (drop --job when OB1_METADATA_MODEL or the prompt version has changed since)",
+    "(docker compose alike; from a checkout, cd db && OB1_PASSES=board-sync bun coordinator.ts, or one pass: bun sync-linear.ts --url $DATABASE_URL)",
+  ]) {
+    const refused = commandsIn(before).map(parses).filter((p) => p.code !== 0);
+    assert(refused.length === 1 && /syntax error/.test(refused[0].said), `a restart as it was printed is refused by bash -n (${before.slice(0, 70)}…: ${refused.map((p) => p.said).join(" | ")})`);
+  }
+  // Every branch, with each kind of job it takes, and the number of commands it prints.
+  const cases: [Parameters<typeof restartCommand>[0], string | null, number][] = [
+    ["sleep", null, 2], ["board-sync", null, 3],
+    ["extract", null, 2], ["extract", "extract:qwen2.5:7b@p2", 2], ["extract", "my-job", 2],
+    ["consolidate", null, 2], ["consolidate", "consolidate:qwen2.5:7b@p3", 2], ["consolidate", "consolidate:h2o+qwen2.5:7b@p4d6", 2],
+    ["retag", null, 1], ["retag", "retag:stub-meta@p1", 1],
+    ["reembed", null, 1], ["reembed", "reembed:nightly", 1], ["reembed", "nightly", 1], ["reembed", "reembed:stub-embed@1024", 1],
+  ];
+  for (const [worker, job, count] of cases) {
+    const text = restartCommand(worker, job);
+    const commands = commandsIn(text);
+    const refused = commands.map((c) => ({ c, ...parses(c) })).filter((p) => p.code !== 0);
+    // Inside a row's words, as workers.ts prints it, the same commands: its words after the restart do not run on into one.
+    const inRow = commandsIn(`has not stamped for 10 min: start it again — ${text}. Retired on purpose: DELETE FROM ob1_config WHERE key = 'heartbeat:x'.`);
+    // A consolidate or re-tag follower's job is named in a sentence after the command, an extraction follower's is its --job.
+    const jobAt = job === null || worker === "reembed" ? true
+      : worker === "extract" ? commands.at(-1)?.endsWith(` --job ${job}`) === true
+      : text.includes(`. Its job, ${job}, follows `) && !commands.some((c) => c.includes(job));
+    assert(commands.length === count && refused.length === 0 && JSON.stringify(inRow) === JSON.stringify(commands) && jobAt,
+           `${worker}${job === null ? "" : ` (${job})`}: its ${count} command(s) each pass bash -n, read the same inside a row's words${job === null || worker === "reembed" ? "" : worker === "extract" ? ", the job its --job" : ", the job named after them"} (${JSON.stringify(commands)}${refused.length ? `; refused: ${refused.map((p) => `${p.c} — ${p.said}`).join(" | ")}` : ""})`);
+  }
+  // The workers rows' other restarts. A re-tag follower they do not retire is started by retagFollowerStart, not
+  // restartCommand (review pass 1): its whole text is the command, under this configuration's model or the model of the
+  // key a follower here runs, named as one shell word — a space, a quote and a semicolon in it included. A name with a
+  // punctuation mark and a space in it is no command a reader can tell from the prose, so only bash -n reads that one.
+  for (const [keyModel, metaModel] of [[null, "stub-meta"], ["stub-meta", "stub-meta"], ["tag-model", "stub-meta"], ["tag model", "stub-meta"], ["it's; a model", "stub-meta"]] as const) {
+    const start = retagFollowerStart(keyModel, metaModel);
+    const p = parses(start);
+    const named = keyModel !== null && keyModel !== metaModel;
+    const inRow = commandsIn(`has not stamped for 10 min: start it again — ${start}. Retired on purpose: DELETE FROM ob1_config WHERE key = 'heartbeat:x'.`);
+    assert(p.code === 0 && start.endsWith(" bun retag.ts --url $DATABASE_URL --follow") && start.includes("OB1_METADATA_MODEL=") === named
+             && (/[,.;] /.test(start) || JSON.stringify(inRow) === JSON.stringify([start])),
+           `a re-tag follower's start${named ? ` under ${keyModel}` : ""} passes bash -n, whole, and reads the same inside a row's words (${start}${p.code ? `; refused: ${p.said}` : ""})`);
+  }
+  // The coordinator's and the import runner's, which the tasks and slot relay rows print: the command before ", with".
+  for (const [what, up] of [["the coordinator's", COORDINATOR_UP], ["the import runner's", RUNNER_UP]] as const) {
+    const commands = commandsIn(up);
+    const refused = commands.map(parses).filter((r) => r.code !== 0);
+    assert(commands.length === 1 && refused.length === 0 && up.startsWith(`${commands[0]}, with `),
+           `${what} restart is one command, which passes bash -n (${JSON.stringify(commands)}${refused.length ? `; refused: ${refused.map((r) => r.said).join(" | ")}` : ""})`);
+  }
+}
+
 if (want("2")) {
   console.log("\n[2] A short raw access key is refused (SMD-2309)");
   const base = { ...NO_DB, OB1_STORE: "sql", DATABASE_URL: "postgres://u:p@127.0.0.1:1/x", OPENROUTER_API_KEY: "k", MCP_ACCESS_KEYS: undefined };
   const r = await run({ ...base, MCP_ACCESS_KEY: "short" });
   assert(/✗\s+access key strength\s/.test(row(r.out, "access key strength")) && /alone opens the endpoint/.test(r.out), `a short access key fails its row: ${row(r.out, "access key strength")}`);
-  assert(/openssl rand -hex 32/.test(fix(r.out, "access key strength")), "…with the command to generate a real one");
+  assert(/Generate 32 bytes: openssl rand -hex 32\. Or move to MCP_ACCESS_KEYS with bun keygen\.ts --name laptop --scope write, and unset MCP_ACCESS_KEY\./.test(fix(r.out, "access key strength")),
+         "…with the command to generate a real one, the other way in a sentence of its own, not in parentheses after it, which bash refused pasted with it (SMD-4584)");
   const ok = await run({ ...base, MCP_ACCESS_KEY: "x".repeat(32) });
   assert(/!\s+access keys\s/.test(row(ok.out, "access keys")) && row(ok.out, "access key strength") === "", `a 32-character raw key alone is the legacy warning and no strength row: ${row(ok.out, "access keys")}`);
   // Beside a hashed list the raw key still authenticates (auth.ts), so it is judged there too.
@@ -3241,7 +3309,7 @@ else {
   // The parts are gone again by this run, which no part is written before (review pass 2: a preflight run of its own
   // was spent on this line).
   assert(/^\s*✓\s+settled parts\s+none pending\s*$/m.test(consBoth.out), `…and with no part pending or stale the settled parts row says none (${row(consBoth.out, "settled parts").trim()})`);
-  assert(/^\s*✓\s+proposals\s+1 pending review, the oldest judged \d+ s ago; 1 stale \(a text moved under the verdict, or a rejudge was asked[^)]*\) — review with cd db && bun consolidate\.ts --url \$DATABASE_URL --list \(--list stale for the stale ones\), or the list_supersession_proposals tool/m.test(consBoth.out),
+  assert(/^\s*✓\s+proposals\s+1 pending review, the oldest judged \d+ s ago; 1 stale \(a text moved under the verdict, or a rejudge was asked[^)]*\) — review with cd db && bun consolidate\.ts --url \$DATABASE_URL --list, --list stale for the stale ones, or the list_supersession_proposals tool/m.test(consBoth.out),
          `…and pending beside stale reads as two clauses, the listing naming both (${row(consBoth.out, "proposals").slice(0, 240)})`);
   // The queue's age (SMD-2680): the oldest pending row past
   // OB1_PROPOSALS_WARN_DAYS (7 unset) warns — a backlog, never a failure —
@@ -3253,7 +3321,7 @@ else {
   const qOld = await run(SQL_ENV);
   const qOldJson = JSON.parse((await run(SQL_ENV, "--json")).out) as { ok: boolean; checks: { name: string; status: string }[] };
   assert(qOld.code === 0 && /^\s*!\s+proposals\s+1 pending review, the oldest judged 8 d ago; 1 stale \([^)]*\) — unreviewed past 7 day\(s\)\s*$/m.test(qOld.out)
-      && /^\s*→ A backlog, not a fault: review them — cd db && bun consolidate\.ts --url \$DATABASE_URL --list \(--list stale for the stale ones\), or the list_supersession_proposals tool, then --accept or --reject each\. OB1_PROPOSALS_WARN_DAYS \(7\) sets how long after its verdict a proposal may wait before this row warns; a pass that re-judges a stale proposal restarts its clock\.\s*$/.test(fix(qOld.out, "proposals"))
+      && /^\s*→ A backlog, not a fault: review them — cd db && bun consolidate\.ts --url \$DATABASE_URL --list, --list stale for the stale ones, or the list_supersession_proposals tool, then --accept or --reject each\. OB1_PROPOSALS_WARN_DAYS \(7\) sets how long after its verdict a proposal may wait before this row warns; a pass that re-judges a stale proposal restarts its clock\.\s*$/.test(fix(qOld.out, "proposals"))
       && qOldJson.ok === true && qOldJson.checks.some((c) => c.name === "proposals" && c.status === "warn"),
          `a pending proposal past 7 days warns, ok:true, naming the listing, the tool and the knob (exit ${qOld.code}: ${row(qOld.out, "proposals").slice(0, 200)} / ${fix(qOld.out, "proposals").trim().slice(0, 200)})`);
   const qKnob = await run({ ...SQL_ENV, OB1_PROPOSALS_WARN_DAYS: "10" });
@@ -5932,7 +6000,7 @@ else {
     await claims.unsafe(`DELETE FROM schema_migrations WHERE name LIKE '${last}%'`);
     const behind = await run(SQL_ENV);
     assert(behind.code === 0 && new RegExp(`!\\s+migration ledger\\s+the ledger reaches ${prev} but this server's tree ends at ${last} — the brain is behind`).test(behind.out)
-             && /bun migrate\.ts --url \$DATABASE_URL \(--dry-run lists them\)/.test(behind.out)
+             && /bun migrate\.ts --url \$DATABASE_URL\. Its --dry-run lists them\./.test(behind.out)
              // As in the current case: past the release range the version row
              // warns in its own words, and a merge of main moves the range's
              // top under this test (review pass 5: 052 behind 053 is past 051).
@@ -6502,7 +6570,8 @@ else {
     assert(/!\s+workers\s+board-sync stale \(last stamped 16 min ago, every 300 s\); extract/m.test(stale.out), `a heartbeat past three intervals is stale, a warning (${row(stale.out, "workers")})`);
     assert(/board-sync has not stamped for 16 min: start it again — podman compose -f deploy\/compose\.yaml up -d --no-deps --force-recreate coordinator, with board-sync in deploy\/\.env's OB1_PASSES and the -f files and -p the stack was started with.*Retired on purpose: DELETE FROM ob1_config WHERE key = 'heartbeat:board-sync'\./.test(fix(stale.out, "workers")),
       `…whose fix names the restart command and how to retire it (${fix(stale.out, "workers")})`);
-    assert(/up -d --no-deps --force-recreate coordinator, with board-sync in deploy\/\.env's OB1_PASSES and the -f files and -p the stack was started with \(docker compose alike; from a checkout, cd db && OB1_PASSES=board-sync bun coordinator\.ts, or one pass: bun sync-linear\.ts --url \$DATABASE_URL\)\./.test(fix(stale.out, "workers")), "…the checkout's form beside it");
+    assert(/up -d --no-deps --force-recreate coordinator, with board-sync in deploy\/\.env's OB1_PASSES and the -f files and -p the stack was started with \(docker compose alike\); from a checkout, cd db && OB1_PASSES=board-sync bun coordinator\.ts, or one pass: bun sync-linear\.ts --url \$DATABASE_URL\./.test(fix(stale.out, "workers")),
+      "…the checkout's form beside it, after the parenthesis closes: closed after it, it ended the command, which bash refused (SMD-4584)");
     // A worker that said it ended is stopped at once, not alive for three intervals (review pass 1).
     await beat("heartbeat:board-sync", v({ outcome: "stopped" }), 60);
     const stopped = await run(SQL_ENV);
@@ -6546,8 +6615,8 @@ else {
     // A custom --job: the restart names the job the follower works, not its key (review pass 1).
     await beat("heartbeat:extract:my-job", v({ job: "my-job", every_s: 60 }), 600);
     const custom = await run(SQL_ENV);
-    assert(/extract-entities\.ts --url \$DATABASE_URL --follow --job my-job \(drop --job when OB1_METADATA_MODEL or the prompt version has changed since\)\. Retired on purpose: DELETE FROM ob1_config WHERE key = 'heartbeat:extract:my-job'\./.test(fix(custom.out, "workers")),
-      `a custom job's restart names it as given, and its retire names its row (${fix(custom.out, "workers")})`);
+    assert(/extract-entities\.ts --url \$DATABASE_URL --follow --job my-job\. Drop --job when OB1_METADATA_MODEL or the prompt version has changed since\. Retired on purpose: DELETE FROM ob1_config WHERE key = 'heartbeat:extract:my-job'\./.test(fix(custom.out, "workers")),
+      `a custom job's restart names it as given, the note on dropping it in a sentence after the command (SMD-4584), and its retire names its row (${fix(custom.out, "workers")})`);
 
     // A re-embed follower's custom key too, but not one without the reembed: prefix, which reembed.ts refuses (SMD-1311).
     await beat("heartbeat:reembed:nightly", v({ job: "reembed:nightly", every_s: 60 }), 600);
@@ -7116,7 +7185,7 @@ else {
       assert(/Re-embed is set aside while the brain records .* recreate api and sleep, which read it once\./.test(stoppedSwitchFix) && !/run on meanwhile/.test(stoppedSwitchFix),
         `a stopped scheduler's switch is not said to let the others run on (review pass 4: ${stoppedSwitchFix})`);
       assert(/!\s+sleep\s+.*; re-embed set aside — the brain records old-embed, this stack is configured for new-embed$/.test(row(switched.out, "sleep"))
-          && /Re-embed is set aside while the brain records old-embed and this stack is configured for new-embed: to keep new-embed, cd db && OB1_EMBEDDING_MODEL=new-embed bun reembed\.ts --url \$DATABASE_URL --switch-model .*; to keep old-embed, set OB1_EMBEDDING_MODEL=old-embed \(and OB1_EMBEDDING_DIM to its width\) in deploy\/\.env and recreate api and sleep, which read it once\. The other passes run on meanwhile\./.test(fix(switched.out, "sleep"))
+          && /Re-embed is set aside while the brain records old-embed and this stack is configured for new-embed: to keep new-embed, cd db && OB1_EMBEDDING_MODEL=new-embed bun reembed\.ts --url \$DATABASE_URL --switch-model, whose record a sleep reads again each poll; to keep old-embed, set OB1_EMBEDDING_MODEL=old-embed \(and OB1_EMBEDDING_DIM to its width\) in deploy\/\.env and recreate api and sleep, which read it once\. The other passes run on meanwhile\./.test(fix(switched.out, "sleep"))
           && !/Its last pass failed/.test(fix(switched.out, "sleep")),
         `a model switch set aside is said, with both ways out and not the generic failure (${row(switched.out, "sleep")} | ${fix(switched.out, "sleep")})`);
       await beat("heartbeat:sleep", v({ every_s: 60, running: true, outcome: "failed", aside: { reembed: { kind: "model" } }, slept: { from: await at(130), to: null } }), 10);
@@ -7332,7 +7401,7 @@ else {
       // follower: the row retired, a one-shot run for the backlog (SMD-3486 review passes 1 and 2). Its sleep row says so too.
       const unfitStopped = await run({ ...LOG_ON, OB1_EMBEDDING_MODEL: "my embed model", OB1_EMBEDDING_DIM: "1024" });
       const unfitStoppedFix = fix(unfitStopped.out, "workers");
-      const retiredUnfit = /reembed:stub-embed@1024 stopped, and the sleep scheduler here will not run beside a re-embed follower, nor runs re-embed under this stack's model name \(the sleep row\): it was a reembed\.ts --follow run by hand — retire the row — DELETE FROM ob1_config WHERE key = 'heartbeat:reembed:stub-embed@1024' — and re-embed with a one-shot run when there is work, cd db && bun reembed\.ts --url \$DATABASE_URL \(the vector models row says when\); its pass under reembed:stub-embed@1024, to another model or width, is the re-embed pass row's to end, if it has not\./;
+      const retiredUnfit = /reembed:stub-embed@1024 stopped, and the sleep scheduler here will not run beside a re-embed follower, nor runs re-embed under this stack's model name \(the sleep row\): it was a reembed\.ts --follow run by hand — retire the row — DELETE FROM ob1_config WHERE key = 'heartbeat:reembed:stub-embed@1024' — and re-embed with a one-shot run when there is work \(the vector models row says when\), cd db && bun reembed\.ts --url \$DATABASE_URL; its pass under reembed:stub-embed@1024, to another model or width, is the re-embed pass row's to end, if it has not\./;
       assert(retiredUnfit.test(unfitStoppedFix) && !/runs re-embed here instead|start it again/.test(unfitStoppedFix) && /; started again, re-embed does not run in sleep — this stack's OB1_EMBEDDING_MODEL is no model name its row can carry/.test(row(unfitStopped.out, "sleep")),
         `beside a stopped scheduler configured with a model name no row carries, a stopped hand follower is retired for a one-shot run, and the sleep row says re-embed will not run (${unfitStoppedFix} | ${row(unfitStopped.out, "sleep")})`);
       // The same beside this version's running scheduler under such a name, its row with no key (review pass 2).
@@ -7349,9 +7418,9 @@ else {
       await beat("heartbeat:reembed:nightly", v({ job: "nightly", every_s: 60, outcome: "stopped", ended: true }), 30);
       const unfitBare = fix((await run({ ...LOG_ON, OB1_EMBEDDING_MODEL: "my embed model", OB1_EMBEDDING_DIM: "1024" })).out, "workers");
       await claims`DELETE FROM ob1_config WHERE key = 'heartbeat:reembed:nightly'`;
-      assert(/nightly stopped, .*retire the row — DELETE FROM ob1_config WHERE key = 'heartbeat:reembed:nightly' — and re-embed with a one-shot run when there is work, cd db && bun reembed\.ts --url \$DATABASE_URL \(the vector models row says when\)/.test(unfitBare) && !/--job nightly/.test(unfitBare),
+      assert(/nightly stopped, .*retire the row — DELETE FROM ob1_config WHERE key = 'heartbeat:reembed:nightly' — and re-embed with a one-shot run when there is work \(the vector models row says when\), cd db && bun reembed\.ts --url \$DATABASE_URL\./.test(unfitBare) && !/--job nightly/.test(unfitBare),
         `…and one under a key without the prefix is offered no --job reembed.ts refuses (${unfitBare})`);
-      assert(/reembed:stub-embed@1024 stopped, and under this stack's model name a re-embed follower is refused, its heartbeat row being one no reader takes: it was a reembed\.ts --follow run by hand — retire the row — DELETE FROM ob1_config WHERE key = 'heartbeat:reembed:stub-embed@1024' — and re-embed with a one-shot run when there is work, cd db && bun reembed\.ts --url \$DATABASE_URL \(the vector models row says when\)/.test(unfitAlone)
+      assert(/reembed:stub-embed@1024 stopped, and under this stack's model name a re-embed follower is refused, its heartbeat row being one no reader takes: it was a reembed\.ts --follow run by hand — retire the row — DELETE FROM ob1_config WHERE key = 'heartbeat:reembed:stub-embed@1024' — and re-embed with a one-shot run when there is work \(the vector models row says when\), cd db && bun reembed\.ts --url \$DATABASE_URL[;.]/.test(unfitAlone)
           && /reembed:backfill1 stopped, .*— and re-embed with a one-shot run when there is work, its own pass finished under its key — cd db && bun reembed\.ts --url \$DATABASE_URL --job reembed:backfill1\./.test(unfitAlone)
           && !/start it again|--follow\b(?! run by hand)/.test(unfitAlone),
         `with no scheduler, under a model name no row carries, stopped hand followers are retired for a one-shot run, a backfill by its own key — never "start it again" (${unfitAlone})`);
@@ -7600,12 +7669,12 @@ else {
     // another key.)
     await beat("heartbeat:consolidate:h2o+qwen2.5:7b@p4d6", v({ job: "consolidate:h2o+qwen2.5:7b@p4d6", every_s: 60 }), 600);
     const claimFix = fix((await run(SQL_ENV)).out, "workers");
-    assert(claimFix.includes("--follow (its job, consolidate:h2o+qwen2.5:7b@p4d6, follows OB1_CONSOLIDATE_DECIDER and its writer, OB1_JUDGE_MODEL, else OB1_METADATA_MODEL: without the decider's knob it runs judge mode, under another key). Retired on purpose: DELETE FROM ob1_config WHERE key = 'heartbeat:consolidate:h2o+qwen2.5:7b@p4d6'.")
+    assert(claimFix.includes("--follow. Its job, consolidate:h2o+qwen2.5:7b@p4d6, follows OB1_CONSOLIDATE_DECIDER and its writer, OB1_JUDGE_MODEL, else OB1_METADATA_MODEL: without the decider's knob it runs judge mode, under another key. Retired on purpose: DELETE FROM ob1_config WHERE key = 'heartbeat:consolidate:h2o+qwen2.5:7b@p4d6'.")
         && claimFix.split("without the decider's knob").length === 2,
       `a decide-mode follower's stale row names the decider's knob beside the writer's, and a judge-mode follower's does not (${claimFix.slice(-520)})`);
-    assert(/extract:qwen2\.5:7b@p2 has not stamped for 10 min: start it again, once OB1_METADATA_MODEL, the endpoint and the prompt are checked \(its last block passed the malformed alarm\) — podman compose -f deploy\/compose\.yaml up -d --no-deps --force-recreate coordinator, with workers and not sleep in deploy\/\.env's OB1_PASSES and the -f files and -p the stack was started with \(docker compose alike\); from a checkout, cd db && bun extract-entities\.ts --url \$DATABASE_URL --follow --job extract:qwen2\.5:7b@p2 .*DELETE FROM ob1_config WHERE key = 'heartbeat:extract:qwen2\.5:7b@p2'\./.test(claimFix)
-        && /consolidate:qwen2\.5:7b@p3 has not stamped for 10 min: start it again — podman compose -f deploy\/compose\.yaml up -d --no-deps --force-recreate coordinator, with workers and not sleep in deploy\/\.env's OB1_PASSES and the -f files and -p the stack was started with \(docker compose alike\); from a checkout, cd db && bun consolidate\.ts --url \$DATABASE_URL --follow \(its job, consolidate:qwen2\.5:7b@p3, follows OB1_JUDGE_MODEL, else OB1_METADATA_MODEL\)\. Retired on purpose: DELETE FROM ob1_config WHERE key = 'heartbeat:consolidate:qwen2\.5:7b@p3'\./.test(claimFix),
-      `each claim worker's stale row names its own restart and row, a stale alarm its restart first (${claimFix})`);
+    assert(/extract:qwen2\.5:7b@p2 has not stamped for 10 min: start it again, once OB1_METADATA_MODEL, the endpoint and the prompt are checked \(its last block passed the malformed alarm\) — podman compose -f deploy\/compose\.yaml up -d --no-deps --force-recreate coordinator, with workers and not sleep in deploy\/\.env's OB1_PASSES and the -f files and -p the stack was started with \(docker compose alike\); from a checkout, cd db && bun extract-entities\.ts --url \$DATABASE_URL --follow --job extract:qwen2\.5:7b@p2\. .*DELETE FROM ob1_config WHERE key = 'heartbeat:extract:qwen2\.5:7b@p2'\./.test(claimFix)
+        && /consolidate:qwen2\.5:7b@p3 has not stamped for 10 min: start it again — podman compose -f deploy\/compose\.yaml up -d --no-deps --force-recreate coordinator, with workers and not sleep in deploy\/\.env's OB1_PASSES and the -f files and -p the stack was started with \(docker compose alike\); from a checkout, cd db && bun consolidate\.ts --url \$DATABASE_URL --follow\. Its job, consolidate:qwen2\.5:7b@p3, follows OB1_JUDGE_MODEL, else OB1_METADATA_MODEL\. Retired on purpose: DELETE FROM ob1_config WHERE key = 'heartbeat:consolidate:qwen2\.5:7b@p3'\./.test(claimFix),
+      `each claim worker's stale row names its own restart and row, a stale alarm its restart first, a consolidation follower's job in a sentence after its command (SMD-4584) (${claimFix})`);
     // ob1_config refused to this role: the row warns it could not verify.
     await claims.unsafe("CREATE ROLE pf_hb_noread LOGIN PASSWORD 'pf'");
     try {
@@ -8561,7 +8630,7 @@ if (want("10")) {
   const ownDead = await run({ ...DB_DOWN, ...NO_KEYS, ...JEV, OB1_CONSOLIDATE_DECIDER_URL: "http://127.0.0.1:1", OB1_CONSOLIDATE_DECIDER_LOCAL: "1", OB1_CONSOLIDATE_DECIDER: "h2o-lightning-4b" }, "--deep");
   // A warning, not a failure (review pass 1): only the consolidation pass asks this tier, and it decides nothing
   // until it answers; capture and search must still start.
-  assert(/!\s+decide tier\s+nothing answers at http:\/\/127\.0\.0\.1:1/.test(ownDead.out) && /→ Start it on the host — jev\/h2o\/serve\.py in decider-4b's venv, kept running by its LaunchAgent/.test(fix(ownDead.out, "decide tier"))
+  assert(/!\s+decide tier\s+nothing answers at http:\/\/127\.0\.0\.1:1/.test(ownDead.out) && /→ Start it on the host — on a Mac, jev\/h2o\/install\.sh makes it and keeps it running as a LaunchAgent, and its --check says what is wrong/.test(fix(ownDead.out, "decide tier"))
       && /Capture and search are unaffected/.test(fix(ownDead.out, "decide tier")) && /·\s+decide decision\s+not checked — the decide tier row warned/.test(ownDead.out),
          `its own tier down warns with the host process's remedy — the server still starts — and --deep dials no decision (${fix(ownDead.out, "decide tier").trim().slice(0, 120)})`);
   const both = await run({ ...DB_DOWN, ...NO_KEYS, ...JEV, OB1_JEV_BASE_URL: TIER, OB1_JEV_LOCAL: "1", OB1_CONSOLIDATE_DECIDER_URL: "http://127.0.0.1:1", OB1_CONSOLIDATE_DECIDER_LOCAL: "1", OB1_CONSOLIDATE_DECIDER: "h2o-lightning-4b" });
