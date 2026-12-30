@@ -31,14 +31,14 @@
 # reports a suite that its step sends to the background any other way, and
 # it does not see a suite passed to a function that backgrounds it.
 #
-# collect waits on each of GROUP's legs up to its limit, the kill after it
-# and 20 s for its subshell to write the code; prints each leg's log, folded
-# when it passed and open when it failed; then one summary line a leg, read
-# from the line db/test-support.ts's report() prints (`N assertions: …`,
-# behind a stamp or not). It fails when GROUP has no leg; when a leg failed,
-# wrote no code, or wrote a code and no log; and when a test-*.log in
-# $RUNNER_TEMP is no leg's: a background suite started outside this script,
-# whose code nobody reads.
+# collect waits on each of GROUP's legs up to its limit, the kill after it and
+# 20 s for its subshell to write the code; prints each leg's log, folded when
+# it passed and open when it failed; then one summary line a leg, read from
+# the line db/test-support.ts's report() prints (`N assertions: …`, behind a
+# stamp or not), or else from its last `N passed, M failed`. It fails when
+# GROUP has no leg; when a leg failed, wrote no code, or wrote a code and no
+# log; and when a test-*.log in $RUNNER_TEMP is no leg's: a background suite
+# started outside this script, whose code nobody reads.
 # TITLE names the job in its ::error lines.
 set -euo pipefail
 
@@ -120,7 +120,7 @@ collect() {
   if [ -f "$RUNNER_TEMP/$group.legs" ]; then
     while read -r n s l; do names+=("$n"); starts+=("$s"); limits+=("$l"); done < "$RUNNER_TEMP/$group.legs"
   fi
-  [ "${#names[@]}" -gt 0 ] || refuse "$title" "no leg of $group was started: its start step did not run, or failed before its first leg"
+  [ "${#names[@]}" -gt 0 ] || refuse "$title" "no leg of $group was started: its start step did not run (an earlier step failed: read that one), or failed before its first leg"
   # Wait until each leg has written its code or is past its deadline: its
   # limit, the 10 s kill after it and 20 s for its subshell to write the code.
   local i
@@ -162,19 +162,25 @@ collect() {
       cat "$log" 2> /dev/null || true
     fi
     summary=$(grep -aE '^(\+[0-9.]+s )?[0-9]+ assertions: ' "$log" 2> /dev/null | tail -n 1 || true)
+    # A suite that has no such line may end on `N passed, M failed`, its name
+    # before it or not (SMD-5748); and one that passed with neither is not said
+    # to have stopped.
+    [ -n "$summary" ] || summary=$(grep -aE '^(\+[0-9.]+s )?([A-Za-z0-9._-]+: )?[0-9]+ passed, [0-9]+ failed$' "$log" 2> /dev/null | tail -n 1 || true)
+    if [ -z "$summary" ] && [ "$rc" = 0 ]; then summary="passed, with no count of its rows"; fi
     summaries+="  $n: ${summary:-no summary line — the run stopped before its report} (exit $rc)"$'\n'
   done
   printf '\n%s' "$summaries"
   [ "$failed" = 0 ]
 }
 
-# The cases, in scratch $RUNNER_TEMPs: a leg that passes, a stamped one, one
-# that fails, stamped or not, one over its limit and one killed 10 s after
-# it, and an assignment reaching its command. Then each refusal: a name used
-# twice (in another group too), a name or a group shaped as a path, a limit
-# that is no number, a start with no `--`, a name whose log is already there,
-# a suite's log no leg wrote, a code with no log, a leg that wrote no code by
-# its deadline, and a collect with no legs. A refused start records no leg.
+# The cases, in scratch $RUNNER_TEMPs: a leg that passes, four that count
+# their rows another way or not at all, a stamped one, one that fails, stamped
+# or not, one over its limit and one killed 10 s after it, and an assignment
+# reaching its command. Then each refusal: a name used twice (in another group
+# too), a name or a group shaped as a path, a limit that is no number, a start
+# with no `--`, a name whose log is already there, a suite's log no leg wrote,
+# a code with no log, a leg that wrote no code by its deadline, and a collect
+# with no legs. A refused start records no leg.
 self_check() {
   local self=$0 fails=0 out code
   # A global, as the EXIT trap runs after this function has returned.
@@ -216,6 +222,14 @@ self_check() {
   run_in "$t" start g 20 test-a -- bash -c "$report"
   run_in "$t" collect g T
   verdict "a leg that passes is folded, its summary last" 0 $'::group::test-a — passed\na line\n3 assertions: 3 passed, 0 failed\n::endgroup::\n\n  test-a: 3 assertions: 3 passed, 0 failed (exit 0)' "$code" "$out"
+
+  fresh uncounted
+  run_in "$t" start g 20 test-a -- bash -c 'echo "x-y: 3 passed, 2 failed"; exit 1'
+  run_in "$t" start g 20 test-b -- bash -c 'echo "4 passed, 0 failed"'
+  run_in "$t" start g 20 test-c -- echo ended
+  run_in "$t" start g 20 test-d -- bash -c 'echo "row 1 of 4 passed, 0 failed so far"; exit 1'
+  run_in "$t" collect g T
+  verdict "a leg's \"N passed, M failed\" is its summary, failed or not, and one that stops with no count is said to" 1 $'  test-a: x-y: 3 passed, 2 failed (exit 1)\n  test-b: 4 passed, 0 failed (exit 0)\n  test-c: passed, with no count of its rows (exit 0)\n  test-d: no summary line — the run stopped before its report (exit 1)' "$code" "$out"
 
   fresh stamp
   run_in "$t" start --stamp g 20 test-a -- bash -c "$report"
@@ -301,7 +315,7 @@ self_check() {
 
   fresh none
   run_in "$t" collect g T
-  verdict "a collect with no legs" 1 "::error title=T::no leg of g was started" "$code" "$out"
+  verdict "a collect with no legs" 1 "::error title=T::no leg of g was started: its start step did not run (an earlier step failed: read that one)" "$code" "$out"
 
   [ "$fails" = 0 ] || { echo "$fails case(s) failed"; exit 1; }
   echo "every case held"
