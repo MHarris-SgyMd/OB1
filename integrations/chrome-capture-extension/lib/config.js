@@ -8,7 +8,7 @@
   // URL in this extension — the user supplies their own brain's REST core URL
   // on the first-run config screen. Until configured, the service
   // worker refuses to make outbound requests and the popup surfaces a
-  // "Configure Daemonic Brain" call to action.
+  // "Configure" call to action under the manifest's name.
 
   // The extension's one console prefix and one not-configured message, for
   // every script that loads this one: the service worker, both pages and the
