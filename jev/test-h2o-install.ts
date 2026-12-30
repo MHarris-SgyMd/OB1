@@ -289,7 +289,8 @@ const wellFormed = (text: string): boolean => {
 };
 /** plutil's reading where there is one (macOS); everywhere, the XML's own shape. */
 const lint = (file: string): boolean => wellFormed(read(file)) && (!existsSync("/usr/bin/plutil") || Bun.spawnSync(["/usr/bin/plutil", "-lint", file]).exitCode === 0);
-const HAND = "a plist made by hand\n";
+// A plist made by hand, naming its port as the live one does: a job that names none serves serve.py's default, 8022.
+const HAND = `a plist made by hand\n<key>JEV_PORT</key>\n<string>${PORT}</string>\n`;
 /** Wait until the stubs' log holds the text. A row whose script never gets there fails, and its script is stopped. */
 const seen = async (b: Box, text: string, p: { kill: (sig?: number | NodeJS.Signals) => void }): Promise<boolean> => {
   const deadline = Date.now() + 20_000;
@@ -342,6 +343,8 @@ for (const [args, words, prep] of [
   [["--dir"], "--dir takes a value", null],
   [["--dir", "/"], "not the root directory", null],
   [["--agents", "/etc/hosts"], "--agents can't be resolved", null],
+  [["--agents", "/etc/hosts/sub/agents"], "--agents can't be resolved", null],
+  [["--agents", "/"], "not the root directory", null],
   [["--dir", "/etc/hosts/"], "--dir can't be resolved", null],
   [["--agents", "/nowhere-at-all/../x"], "--agents can't be resolved", null],
   [["--dir", "/nowhere-at-all/./x"], "--dir can't be resolved", null],
@@ -410,7 +413,7 @@ for (const [args, words, prep] of [
   const b = sandbox();
   const c0 = run(b, ["--check"]);
   ok(c0.code === 1 && (c0.out.match(/DIFFERS/g) ?? []).length === 8 && c0.out.includes("not as pinned"), `check, nothing installed: exit 1, all eight rows differ (${c0.code}: ${c0.out})`);
-  ok(!existsSync(b.dir) && !existsSync(b.agents), "check, nothing installed: nothing made");
+  ok(!existsSync(b.dir) && !existsSync(b.agents) && !c0.out.includes("not used by"), "check, nothing installed: nothing made, and nothing said to be unused");
 
   // The first install is asked with a leading zero on both numbers: read as decimal, 08 is 8 and no arithmetic error.
   const r = run(b, ["--wait", "08", "--port", `0${PORT}`]);
@@ -434,7 +437,7 @@ for (const [args, words, prep] of [
   ok(loadedText(b) === read(b.plist) && read(join(b.state, "loaded-path")).trim() === b.plist, "install: the plist is what launchd was given");
   const order = r.calls.filter((c) => /^launchctl (bootout|bootstrap)/.test(c) || c.includes("pip install") || c.startsWith("fetch offline=0"));
   ok(order.length === 4 && order[0].includes("pip install") && order[1].startsWith("fetch") && order[2].startsWith("launchctl bootout gui/") && order[3] === `launchctl bootstrap gui/${process.getuid?.()} ${b.plist}`, `install: the environment, the weights, then the switch (${order.map((c) => c.slice(0, 40))})`);
-  ok(backups(b).length === 0, "install with no plist before: nothing to back up");
+  ok(backups(b).length === 0 && !r.out.includes("not used by"), "install with no plist before: nothing to back up, and nothing said to be unused");
   ok(r.out.includes(`revision ${MODEL_REVISION}`) && r.out.includes(`weights ${WEIGHTS_SHA256}`), "install: says the revision and weights the tier answered");
   ok(existsSync(dirname(b.log)), "install: the log's directory is there for launchd");
   ok(!there(lockOf(b)), "install: its lock is gone when it ends");
@@ -484,6 +487,28 @@ for (const [args, words, prep] of [
 
   ok(new RegExp(`agent +DIFFERS +${b.label.replaceAll(".", "\\.")} serves port ${PORT}, not 8930`).test(run(b, ["--check", "--port", "8930"]).out), "a loaded label asked about on another port, check: the agent row says which port it serves");
 
+  {
+    // The port is read as a number: a job whose plist says 08922 serves 8922, and is this install's own.
+    const held = read(join(b.state, "loaded"));
+    set(b, "loaded", held.replace(`<string>${PORT}</string>`, `<string>0${PORT}</string>`));
+    ok(run(b, ["--check"]).out.includes("agent        ok"), "a loaded job whose port has a leading zero: the same port");
+    // A job that names no port serves serve.py's default, 8022: asked for on 8922 it would be moved, and is not.
+    set(b, "loaded", held.replace(/\s*<key>JEV_PORT<\/key>\s*<string>\d+<\/string>/, ""));
+    const none = run(b);
+    ok(none.code === 2 && none.err.includes(`serves port 8022, and this install would move it to port ${PORT}`), `a loaded job that names no port, asked for on another: refused as serving 8022 (${none.code}: ${none.err.trim()})`);
+    set(b, "loaded", held);
+  }
+
+  {
+    // A plist that only lacks a line of the template's is counted by that line, not as differing by none.
+    const whole2 = read(b.plist);
+    writeFileSync(b.plist, whole2.replace(/^.*<integer>30<\/integer>\n/m, ""));
+    ok(/plist +DIFFERS .* 1 line\(s\) differ/.test(run(b, ["--check"]).out), "a plist that lacks one line of the template's, check: one line differs");
+    writeFileSync(b.plist, whole2.replace("<key>RunAtLoad</key>", "<key>Nice</key>\n  <integer>5</integer>\n  <key>RunAtLoad</key>"));
+    ok(/plist +DIFFERS .* 2 line\(s\) differ/.test(run(b, ["--check"]).out), "a plist with two lines more than the template's, check: two lines differ");
+    writeFileSync(b.plist, whole2);
+  }
+
   // The file edited under an agent that runs the pinned plist: launchd is as pinned, the file is not.
   writeFileSync(b.plist, read(b.plist).replace("<integer>30</integer>", "<integer>31</integer>"));
   const edited = run(b);
@@ -505,7 +530,7 @@ for (const [args, words, prep] of [
   ok(reload.code === 0 && !reload.out.includes("Nothing to do") && boots(reload) === "bootout,bootstrap" && loadedText(b) === pinnedPlist, `launchd holding an older job, install: loaded again (${reload.code}: ${boots(reload)})`);
   // The same program on another copy of serve.py is another job too.
   set(b, "loaded", pinnedPlist.replace(serveOf(b, app), "/old/h2o/serve.py"));
-  ok(/agent +DIFFERS +under .* launchd runs .*, not .* on /.test(run(b, ["--check"]).out) && !run(b).out.includes("Nothing to do") && loadedText(b) === pinnedPlist, "launchd holding the pinned Python on another serve.py: the agent differs, and an install loads it again");
+  ok(/agent +DIFFERS +under .* launchd runs .* on another serve\.py than /.test(run(b, ["--check"]).out) && !run(b).out.includes("Nothing to do") && loadedText(b) === pinnedPlist, "launchd holding the pinned Python on another serve.py: the agent differs, and an install loads it again");
   set(b, "agent-state", "spawn scheduled\n");
   const idle = run(b, ["--check"]);
   ok(idle.code === 1 && /agent +DIFFERS +.* is loaded and not running \(state: spawn scheduled\)/.test(idle.out), `an agent loaded and not running, check: said (${idle.out})`);
@@ -526,6 +551,7 @@ for (const [args, words, prep] of [
   rmSync(join(b.dir, env, "python"), { recursive: true });
   const gone = run(b, ["--check"]);
   ok(gone.code === 1 && gone.out.includes(`python       DIFFERS  ${pyOf(b, env)} is not there`) && gone.out.includes("packages     DIFFERS  not read"), `Python removed, check: exit 1, names the missing path (${gone.out})`);
+  ok(!gone.out.includes("not used by"), "Python removed, check: the damaged directory is the one the live plist and launchd run, and is not said to be unused");
   ok(/serve\.py +ok/.test(gone.out) && /tier +ok/.test(gone.out) && !gone.out.includes("more of this id"), "Python removed, check: what still matches still reads ok (the process outlives its files), and one damaged directory is not counted as more");
   const nb0 = backups(b).length;
   const fix = run(b);
@@ -534,12 +560,13 @@ for (const [args, words, prep] of [
   ok(!existsSync(join(b.dir, env, "python")) && existsSync(join(b.dir, env, ".complete")) && existsSync(join(b.dir, env, "installed")), "Python removed, install: the damaged directory is left exactly as it was");
   ok(called(fix, "python -I -m pip install").length === 1 && boots(fix) === "bootout,bootstrap" && read(b.plist) === filled(b, env2, app), "Python removed, install: the plist names the new environment, and the tier is started from it");
   ok(backups(b).length === nb0 + 1 && read(join(b.dir, "backups", backups(b).at(-1) ?? "")) === pinnedPlist, "Python removed, install: the plist in place was copied first");
-  ok(fix.out.includes(`no longer used by this plist: ${join(b.dir, env)} (a plist in ${join(b.dir, "backups")} still names it`), "Python removed, install: says which directory the plist no longer uses, and that a copied plist still names it");
+  ok(fix.out.includes(`not used by ${b.label}: ${join(b.dir, env)} (a plist in ${join(b.dir, "backups")} still names it`), "Python removed, install: says which directory the label no longer uses, and that a copied plist still names it");
   const listed = run(b, ["--check"]);
   rmSync(join(b.dir, "backups"), { recursive: true });
   const again2 = run(b);
-  ok(listed.out.includes(`no longer used by this plist: ${join(b.dir, env)} (a plist in`) && again2.out.includes("Nothing to do") && again2.out.includes(`no longer used by this plist: ${join(b.dir, env)} (no plist in ${join(b.dir, "backups")} names it: it can go)`),
+  ok(listed.out.includes(`not used by ${b.label}: ${join(b.dir, env)} (a plist in`) && again2.out.includes("Nothing to do") && again2.out.includes(`not used by ${b.label}: ${join(b.dir, env)} (no plist in ${b.agents} or in ${join(b.dir, "backups")} names it: it can go`),
     "check and a run with nothing to do list it too; with the copied plists gone, it can go");
+  ok(!listed.out.includes(`not used by ${b.label}: ${join(b.dir, env2)}`) && !again2.out.includes(`not used by ${b.label}: ${join(b.dir, env2)}`), "the environment the plist runs is never listed");
   ok(run(b, ["--check"]).code === 0, "Python removed, install: check reads as pinned again");
 
   // The directory the script called unused is removed, as it said it could be: the one the plist runs is past the gap.
@@ -550,6 +577,13 @@ for (const [args, words, prep] of [
     const r9 = run(b);
     ok(c9.code === 0 && r9.code === 0 && r9.out.includes("Nothing to do") && boots(r9) === "" && called(r9, "python -I -m pip").length === 0 && dirs(b, "env-").join() === env2,
       `the unused first environment removed: the plist's own is still found, as pinned, nothing to do (${c9.code}, ${r9.code}: ${dirs(b, "env-")} ${c9.out})`);
+    // Two as pinned: the first name made whole again beside the one the plist runs. The tier stays where it is.
+    Bun.spawnSync(["cp", "-R", join(b.dir, env2), join(b.dir, env)]);
+    const c10 = run(b, ["--check"]);
+    const r10 = run(b);
+    ok(c10.code === 0 && r10.out.includes("Nothing to do") && boots(r10) === "" && read(b.plist) === filled(b, env2, app) && c10.out.includes(`not used by ${b.label}: ${join(b.dir, env)} `) && !c10.out.includes(`not used by ${b.label}: ${join(b.dir, env2)}`),
+      `two environments as pinned: the one the plist names is kept, the tier is not moved, and the other is the one listed as unused (${c10.code}: ${boots(r10)})`);
+    rmSync(join(b.dir, env), { recursive: true });
     Bun.spawnSync(["mv", keep, join(b.dir, env)]);
   }
 
@@ -620,7 +654,23 @@ for (const [args, words, prep] of [
   ok(read(serveOf(b, appNow)) === REAL.serve && read(serveOf(b, app2)).endsWith("# a later serve.py\n"), "serve.py moved, install: the earlier copy is untouched, so the plist it replaced still runs what it ran");
   ok(called(up, "python -I -m pip install").length === 0 && !up.calls.some((x) => x.includes("python-build-standalone")), "serve.py moved, install: the environment is not made again");
   ok(read(b.plist) === filled(b, env3, app2) && backups(b).length === nb + 1 && read(join(b.dir, "backups", backups(b).at(-1) ?? "")) === oldPlist, "serve.py moved, install: the new plist in place, the old one copied byte for byte");
-  ok(up.out.includes(`no longer used by this plist: ${join(b.dir, appNow)} `), "serve.py moved, install: says which directory the plist no longer uses");
+  ok(up.out.includes(`not used by ${b.label}: ${join(b.dir, appNow)} `), "serve.py moved, install: says which directory the label no longer uses");
+  ok(!moved.out.includes(`not used by ${b.label}: ${join(b.dir, appNow)}`), "serve.py moved, check: the copy the live plist runs is not said to be unused, though this checkout pins another");
+  // Another label's plist in the same --agents names a directory here: a second tier sharing --dir. Not unused.
+  {
+    const theirs = join(b.agents, "test.ob1.another-tier.plist");
+    writeFileSync(theirs, oldPlist.replace(b.label, "test.ob1.another-tier"));
+    const c2 = run(b, ["--check"]);
+    ok(!c2.out.includes(`not used by ${b.label}: ${join(b.dir, appNow)}`), "a copy another label's plist names, beside this one: not said to be unused");
+    rmSync(theirs);
+  }
+  // launchd still running a copy the plist file no longer names: not unused either.
+  {
+    const held = read(join(b.state, "loaded"));
+    set(b, "loaded", oldPlist);
+    ok(!run(b, ["--check"]).out.includes(`not used by ${b.label}: ${join(b.dir, appNow)}`), "a copy launchd's job still runs, the plist file having moved on: not said to be unused");
+    set(b, "loaded", held);
+  }
   ok(up.out.indexOf("Nothing serves") > 0 && up.out.indexOf("Nothing serves") < up.out.indexOf("agent: loaded"), "serve.py moved, install: says the tier is down from the unload, before it unloads");
 
   // ── what each id names: the copies' covers contract.py, the environment's the Python's pins ─────────────────────
@@ -747,6 +797,7 @@ for (const [args, words, prep] of [
   const r = run(b);
   ok(r.code === 1 && r.err.includes("there was no plist before this run, so none is left") && !existsSync(b.plist) && loadedText(b) === null, `a first install whose tier can't start: exit 1, no plist left, nothing loaded (${r.code}: ${r.err.trim()})`);
   ok(dirs(b, "env-").length === 1 && existsSync(join(b.dir, dirs(b, "env-")[0], ".complete")), "and the environment it made is kept for the next run");
+  ok(!run(b, ["--check"]).out.includes("not used by"), "and that environment, which no plist names yet, is the one this checkout pins: not said to be unused");
 }
 
 {
@@ -756,6 +807,20 @@ for (const [args, words, prep] of [
   set(b, "stuck");
   const r = run(b);
   ok(r.code === 1 && !existsSync(b.plist) && r.err.includes("launchd still holds the job this run loaded") && r.err.includes("launchctl bootout gui/"), `a first install that fails and will not unload: no plist left, the job launchd still holds named with the command that removes it (${r.code}: ${r.err.trim()})`);
+}
+
+{
+  // An unloaded tier moved to another port, and the move fails: the old plist comes back, and its own port is the one read.
+  const b = sandbox();
+  const first = run(b);
+  const was = read(b.plist);
+  unset(b, "loaded"); unset(b, "loaded-path");
+  writeFileSync(join(b.repo, "jev", "h2o", "serve.py"), `${REAL.serve}\n# a serve.py for another port\n`);
+  const next = /(app-[0-9a-f]{12})\/h2o\/serve\.py is not there/.exec(run(b, ["--check", "--port", "8930"]).out)?.[1] ?? "none";
+  set(b, "cannot-start", `${next}/\n`);
+  const r = run(b, ["--port", "8930"]);
+  ok(first.code === 0 && r.code === 1 && read(b.plist) === was && loadedText(b) === was && r.err.includes(`and loaded, and ${URL_} answers.`) && !r.err.includes("http://127.0.0.1:8930 answers"),
+    `a move to another port that fails: the old plist back and loaded, and it is the old port that is read (${r.code}: ${r.err.trim()})`);
 }
 
 // ── the port answers as pinned while the agent just loaded is not running: that answer is another process's ───────
@@ -861,6 +926,10 @@ for (const [why, flag, words, envLeft] of [
     rmSync(lockOf(b), { recursive: true });
   }
   ok(run(b).code === 0 && !there(lockOf(b)), "with the lock removed, the install goes through and leaves none");
+  chmodSync(b.dir, 0o500);
+  const ro = run(b);
+  chmodSync(b.dir, 0o755);
+  if (process.getuid?.() !== 0) ok(ro.code === 1 && ro.err.includes("install.lock could not be made") && !ro.err.includes("is there ("), `a directory that can't be written: the lock could not be made, said as that (${ro.code}: ${ro.err.trim()})`);
 }
 {
   // Two at once: the second is refused while the first is in its download, and the first ends well.
@@ -868,7 +937,8 @@ for (const [why, flag, words, envLeft] of [
   set(b, "download-hold");
   const a = Bun.spawn(["/bin/bash", b.script, "--wait", "2", "--label", b.label, "--port", PORT], { env: b.env, cwd: b.sb, stdout: "pipe", stderr: "pipe" });
   if (!(await seen(b, "python-build-standalone", a))) unset(b, "download-hold");
-  const second = Bun.spawnSync(["/bin/bash", b.script, "--wait", "2", "--label", b.label, "--port", PORT], { env: b.env, cwd: b.sb, stdout: "pipe", stderr: "pipe" });
+  // A limit on the second run: without the lock it would enter the held download too, and the suite would wait for ever.
+  const second = Bun.spawnSync(["/bin/bash", b.script, "--wait", "2", "--label", b.label, "--port", PORT], { env: b.env, cwd: b.sb, stdout: "pipe", stderr: "pipe", timeout: 30_000, killSignal: "SIGKILL" });
   const envs = dirs(b, "env-");
   unset(b, "download-hold");
   const code = await a.exited;
@@ -902,6 +972,25 @@ for (const [why, flag, words, envLeft] of [
   const now = named(read(b.plist));
   ok(first.code === 0 && r.code === 0 && now.env === `${env}-3` && now.app === `${app}-2` && read(b.plist).includes(`${other}/`) && lstatSync(join(other, env)).isSymbolicLink() && read(join(other, `${env}-2`)).startsWith("a file") && read(join(other, app)).startsWith("a file"),
     `the environment's name a link to nowhere, its next a file, the copies' a file: the names after them are made, those three left (${r.code}: ${r.err.trim()} ${now.env} ${now.app})`);
+  // The other way about for the copies: their name a link to nowhere.
+  const third = join(b.sb, "a-third-dir");
+  mkdirSync(third);
+  symlinkSync("/nowhere/at/all", join(third, app));
+  const r3 = run(b, ["--dir", third]);
+  ok(r3.code === 0 && named(read(b.plist)).app === `${app}-2` && lstatSync(join(third, app)).isSymbolicLink(), `the copies' name a link to nowhere: the next name is made, the link left (${r3.code}: ${r3.err.trim()})`);
+}
+{
+  // Two installs that copy a plist in the same second: the second copy takes a name of its own. The clock is a stub.
+  const b = sandbox();
+  writeFileSync(join(b.sb, "bin", "date"), "#!/bin/bash\necho 20270101T000000Z\n");
+  chmodSync(join(b.sb, "bin", "date"), 0o755);
+  preload(b, HAND);
+  const r1 = run(b);
+  const firstNew = read(b.plist);
+  writeFileSync(join(b.repo, "jev", "h2o", "serve.py"), `${REAL.serve}\n# a later serve.py\n`);
+  const r2 = run(b);
+  ok(r1.code === 0 && r2.code === 0 && backups(b).join() === `${b.label}.plist.20270101T000000Z,${b.label}.plist.20270101T000000Z-2` && read(join(b.dir, "backups", backups(b)[0])) === HAND && read(join(b.dir, "backups", backups(b)[1])) === firstNew,
+    `two plists copied in one second: two copies, the first not written over (${r1.code}, ${r2.code}: ${backups(b)})`);
 }
 {
   // Ninety-nine names all taken by something not as pinned: refused, with nothing made.
@@ -926,30 +1015,18 @@ for (const [why, flag, words, envLeft] of [
   const r = run(b, ["--wait", "10"]);
   ok(r.code === 0 && loadedText(b) === read(b.plist), `a job still held for two seconds after the unload returns: waited on, then loaded (${r.code}: ${r.err.trim()})`);
 }
-{
+for (const before of [true, false]) {
   // A signal that lands as the plist is replaced: the replacing is already marked, so it is put back.
   const b = sandbox();
-  preload(b, HAND);
+  if (before) preload(b, HAND);
   const mv = join(b.sb, "bin", "mv");
   writeFileSync(mv, `#!/bin/bash\n"${join(TOOLS, "mv")}" "$@"; rc=$?\ncase "\${!#}" in *.plist) kill -TERM $PPID ;; esac\nexit $rc\n`);
   chmodSync(mv, 0o755);
   const r = run(b);
-  ok(r.code === 143 && read(b.plist) === HAND && loadedText(b) === HAND && r.err.includes("stopped before the new tier had answered") && boots(r) === "" && r.err.includes("launchd was not asked to unload anything") && readdirSync(b.agents).join() === `${b.label}.plist`,
+  if (before) ok(r.code === 143 && read(b.plist) === HAND && loadedText(b) === HAND && r.err.includes("stopped before the new tier had answered") && boots(r) === "" && r.err.includes("launchd was not asked to unload anything") && readdirSync(b.agents).join() === `${b.label}.plist`,
     `SIGTERM as the plist is replaced: exit 143, the old plist back by one move, and the running agent never unloaded (${r.code}: ${boots(r)}: ${r.err.trim()})`);
-}
-
-{
-  // Two installs that copy a plist in the same second: the second copy takes a name of its own. The clock is a stub.
-  const b = sandbox();
-  writeFileSync(join(b.sb, "bin", "date"), "#!/bin/bash\necho 20270101T000000Z\n");
-  chmodSync(join(b.sb, "bin", "date"), 0o755);
-  preload(b, HAND);
-  const r1 = run(b);
-  const firstNew = read(b.plist);
-  writeFileSync(join(b.repo, "jev", "h2o", "serve.py"), `${REAL.serve}\n# a later serve.py\n`);
-  const r2 = run(b);
-  ok(r1.code === 0 && r2.code === 0 && backups(b).join() === `${b.label}.plist.20270101T000000Z,${b.label}.plist.20270101T000000Z-2` && read(join(b.dir, "backups", backups(b)[0])) === HAND && read(join(b.dir, "backups", backups(b)[1])) === firstNew,
-    `two plists copied in one second: two copies, the first not written over (${r1.code}, ${r2.code}: ${backups(b)})`);
+  else ok(r.code === 143 && !there(b.plist) && loadedText(b) === null && boots(r) === "" && r.err.includes("this run started nothing") && readdirSync(b.agents).length === 0,
+    `SIGTERM as a first plist is put in place: exit 143, no plist left, nothing loaded (${r.code}: ${r.err.trim()})`);
 }
 
 // ── a caller's umask does not reach the plist ─────────────────────────────────────────────────────────────────────

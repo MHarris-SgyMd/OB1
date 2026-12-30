@@ -554,14 +554,18 @@ SMD-5704's second pull request.
 The first install leaves them where they are and copies the hand-made plist to
 `backups/`, so that plist can be put back. Remove them once you no longer mean
 to go back to it. The install's last lines name the directories of its own
-making that the plist no longer uses; these hand-made files are not among
+making that the label no longer uses; these hand-made files are not among
 them. To go back: the hand-made plist is the oldest file in `backups/`.
 
 ```bash
-launchctl bootout gui/$(id -u)/com.openbrain.h2o-tier
 cp ~/.local/share/open-brain/h2o-tier/backups/<the oldest> ~/Library/LaunchAgents/com.openbrain.h2o-tier.plist
-launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.openbrain.h2o-tier.plist
+launchctl bootout gui/$(id -u)/com.openbrain.h2o-tier
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.openbrain.h2o-tier.plist    # again, if launchd refuses it at once
 ```
+
+The copy comes first: launchd does not read the file again until it is
+loaded, so the tier is down only from the second line to the end of the old
+tier's own load.
 
 **Another tier, for a trial,** needs a label of its own: `--label`, with
 `--port`, and `--dir`, `--agents` and `--log` to keep its files apart.
@@ -582,10 +586,13 @@ with a doubled slash, is the same directory: the script writes each as its
 real path, which is how `launchd` reports the plist it loaded.
 
 To move the tier to another `serve.py` or another pin, run the install from
-the checkout that holds it. Directories the plist no longer uses are left, and
-named by every install and every `--check`, each with whether a plist in
-`backups/` still names it. One that none names can go; one that a copied plist
-names can go with that copy, once you no longer mean to put it back.
+the checkout that holds it. Directories nothing of this label uses any more
+are left, and named by every install and every `--check`: never one the plist
+in place names or `launchd` is running, whatever checkout the check is run
+from. Each is said with whether a plist in `backups/` still names it. One that
+none names can go (unless a second tier of yours shares the directory); one
+that a copied plist names can go with that copy, once you no longer mean to
+put it back.
 
 To remove the tier: unset `OB1_CONSOLIDATE_DECIDER` and its `_URL` and `_LOCAL`
 in each brain's env file first (left set, the pass decides nothing while the

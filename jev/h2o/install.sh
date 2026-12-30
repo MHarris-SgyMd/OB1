@@ -50,7 +50,7 @@ set -euo pipefail
 # A CDPATH of the caller's would make `cd` print where it went, into the paths read from it below.
 unset CDPATH
 unset ENV APP PY BUILDING SWITCHING BACKUP NEWPLIST ENV_OK ENV_WHY APP_OK APP_WHY 2>/dev/null || true
-unset A_LOADED A_PATH A_PROGRAM A_STATE A_EXIT A_SERVE EXITED ENV_BAD APP_BAD WHY_PY WHY_APP STUCK ASKED A_PORT LOCK 2>/dev/null || true
+unset A_LOADED A_PATH A_PROGRAM A_STATE A_EXIT A_SERVE EXITED ENV_BAD APP_BAD WHY_PY WHY_APP STUCK ASKED A_PORT A_OUT LOCK MINE 2>/dev/null || true
 
 # ── what is pinned ────────────────────────────────────────────────────────────────────────────────────────────────
 # The Python: python-build-standalone's install_only build for Apple silicon. Its version is the one the tier was
@@ -133,9 +133,11 @@ real_dir() {
   local d="$1" rest=""
   # A slash at the end would hide a file of that name from the test below.
   while [ "$d" != / ] && [ "${d%/}" != "$d" ]; do d="${d%/}"; done
-  # Something of that name that is no directory, a file or a link to nowhere, can't become one.
-  [ -d "$d" ] || { [ ! -e "$d" ] && [ ! -L "$d" ]; } || return 1
-  while [ ! -d "$d" ]; do rest="/$(basename "$d")$rest"; d="$(dirname "$d")"; done
+  # Each part that is not a directory must be a name nothing has: a file, or a link to nowhere, can't become one.
+  while [ ! -d "$d" ]; do
+    { [ ! -e "$d" ] && [ ! -L "$d" ]; } || return 1
+    rest="/$(basename "$d")$rest"; d="$(dirname "$d")"
+  done
   # A `.` or `..` in the part that is not there yet can't be resolved, and launchd would resolve it once it is.
   case "$rest/" in */./*|*/../*) return 1 ;; esac
   # /bin/pwd, not the shell's: it gives the names as the disk spells them, where the shell keeps the caller's case.
@@ -208,13 +210,15 @@ app_problem() {
   [ ! -e "$APP/h2o/contract.py" ] || { echo "contract|$APP/h2o/contract.py is a second contract.py"; return 0; }
 }
 
-# Which directory of each kind: of env-<id>, env-<id>-2, … env-<id>-99, the first that is as pinned; with none,
-# the first name nothing has. Every name is looked at before a free one is taken: an earlier directory that was
-# removed leaves a gap, and the one the plist runs is past it. A directory that is there and is not as pinned is
-# never changed: a plist may run it. ENV_OK says which it was; ENV_WHY is what was wrong with the last one that is
-# there, WHY_PY that one's Python, and ENV_BAD how many are there and not as pinned. The same for the copies.
+# Which directory of each kind, of env-<id>, env-<id>-2, … env-<id>-99: one that is as pinned, the one the plist in
+# place names when there are several (a healthy tier is not moved from one good directory to another), else the
+# first; with none as pinned, the first name nothing has. Every name is looked at before a free one is taken: an
+# earlier directory that was removed leaves a gap, and the one the plist runs is past it. A directory that is there
+# and is not as pinned is never changed: a plist may run it. ENV_OK says which it was; ENV_WHY is what was wrong
+# with the last one that is there, WHY_PY that one's Python, and ENV_BAD how many are there and not as pinned. The
+# same for the copies.
 choose_env() {
-  local n=1 why free=""
+  local n=1 why free="" good="" named=""
   ENV_OK=0; ENV_WHY=""; ENV_BAD=0; WHY_PY=""
   while [ "$n" -le 99 ]; do
     if [ "$n" = 1 ]; then ENV="$DIR/env-$ENV_ID"; else ENV="$DIR/env-$ENV_ID-$n"; fi
@@ -222,25 +226,28 @@ choose_env() {
     n=$((n + 1))
     if [ ! -e "$ENV" ] && [ ! -L "$ENV" ]; then [ -n "$free" ] || free="$ENV"; continue; fi
     why="$(env_problem)"
-    [ -n "$why" ] || { ENV_OK=1; return 0; }
-    ENV_WHY="$why"; WHY_PY="$PY"; ENV_BAD=$((ENV_BAD + 1))
+    if [ -n "$why" ]; then ENV_WHY="$why"; WHY_PY="$PY"; ENV_BAD=$((ENV_BAD + 1)); continue; fi
+    [ -n "$good" ] || good="$ENV"
+    [ -n "$named" ] || ! grep -q -s -F "$(xml "$ENV")/" "$PLIST" || named="$ENV"
   done
-  [ -n "$free" ] || refuse "$DIR holds 99 environments for these pins and none is as pinned: remove the ones no plist runs."
-  ENV="$free"; PY="$ENV/python/bin/python${PYTHON_VERSION%.*}"
+  if [ -n "$good" ]; then ENV_OK=1; ENV="${named:-$good}"
+  else [ -n "$free" ] || refuse "$DIR holds 99 environments for these pins and none is as pinned: remove the ones no plist runs."; ENV="$free"; fi
+  PY="$ENV/python/bin/python${PYTHON_VERSION%.*}"
 }
 choose_app() {
-  local n=1 why free=""
+  local n=1 why free="" good="" named=""
   APP_OK=0; APP_WHY=""; APP_BAD=0; WHY_APP=""
   while [ "$n" -le 99 ]; do
     if [ "$n" = 1 ]; then APP="$DIR/app-$APP_ID"; else APP="$DIR/app-$APP_ID-$n"; fi
     n=$((n + 1))
     if [ ! -e "$APP" ] && [ ! -L "$APP" ]; then [ -n "$free" ] || free="$APP"; continue; fi
     why="$(app_problem)"
-    [ -n "$why" ] || { APP_OK=1; return 0; }
-    APP_WHY="$why"; WHY_APP="$APP"; APP_BAD=$((APP_BAD + 1))
+    if [ -n "$why" ]; then APP_WHY="$why"; WHY_APP="$APP"; APP_BAD=$((APP_BAD + 1)); continue; fi
+    [ -n "$good" ] || good="$APP"
+    [ -n "$named" ] || ! grep -q -s -F "$(xml "$APP")/" "$PLIST" || named="$APP"
   done
-  [ -n "$free" ] || refuse "$DIR holds 99 copies of this serve.py and none is whole: remove the ones no plist runs."
-  APP="$free"
+  if [ -n "$good" ]; then APP_OK=1; APP="${named:-$good}"
+  else [ -n "$free" ] || refuse "$DIR holds 99 copies of this serve.py and none is whole: remove the ones no plist runs."; APP="$free"; fi
 }
 
 # ── the weights ───────────────────────────────────────────────────────────────────────────────────────────────────
@@ -278,12 +285,12 @@ rendered_plist() {
 # What launchd holds under the label, read from `launchctl print`: the plist it was loaded from, the program and
 # whether serve.py's copy is among its arguments, its state, and how its program last ended, when it has ended
 # since it was loaded (a code, or the signal that killed it). The file at $PLIST says what launchd would load next;
-# this says what it runs now. A_PORT is the port its environment gives the tier, when it gives one.
+# this says what it runs now. A_PORT is the port its environment gives the tier.
 agent_read() {
   local out line
-  A_LOADED=0; A_PATH=""; A_PROGRAM=""; A_STATE=""; A_EXIT=""; A_SERVE=0; A_PORT=""
+  A_LOADED=0; A_PATH=""; A_PROGRAM=""; A_STATE=""; A_EXIT=""; A_SERVE=0; A_PORT=""; A_OUT=""
   out="$(launchctl print "$DOMAIN/$LABEL" 2>/dev/null)" || return 0
-  A_LOADED=1
+  A_LOADED=1; A_OUT="$out"
   while IFS= read -r line; do
     case "$line" in
       "${TAB}path = "*) A_PATH="${line#"${TAB}path = "}" ;;
@@ -297,6 +304,9 @@ agent_read() {
   done <<EOF
 $out
 EOF
+  # As a number, so that 08022 is 8022; a job that names no port serves serve.py's own default.
+  A_PORT="${A_PORT%% *}"
+  case "$A_PORT" in '') A_PORT=8022 ;; *[!0-9]*) ;; *) [ "${#A_PORT}" -gt 6 ] || A_PORT=$((10#$A_PORT)) ;; esac
 }
 loaded() { agent_read; [ "$A_LOADED" = 1 ]; }
 # What is wrong with the agent; nothing when launchd runs this plist's program on this copy of serve.py.
@@ -305,7 +315,8 @@ agent_problem() {
   [ "$A_LOADED" = 1 ] || { echo "$LABEL is not loaded in $DOMAIN"; return 0; }
   [ "$A_PATH" = "$PLIST" ] || { echo "$LABEL is loaded from $A_PATH, not $PLIST"; return 0; }
   [ -z "$A_PORT" ] || [ "$A_PORT" = "$PORT" ] || { echo "$LABEL serves port $A_PORT, not $PORT"; return 0; }
-  [ "$A_PROGRAM" = "$PY" ] && [ "$A_SERVE" = 1 ] || { echo "under $LABEL launchd runs ${A_PROGRAM:-a program it does not name}, not $PY on $APP/h2o/serve.py"; return 0; }
+  [ "$A_PROGRAM" = "$PY" ] || { echo "under $LABEL launchd runs ${A_PROGRAM:-a program it does not name}, not $PY"; return 0; }
+  [ "$A_SERVE" = 1 ] || { echo "under $LABEL launchd runs $PY on another serve.py than $APP/h2o/serve.py: the job was loaded before the plist named this one"; return 0; }
   [ "$A_STATE" = running ] || { echo "$LABEL is loaded and not running (state: ${A_STATE:-none}${A_EXIT:+, its program last ended with $A_EXIT})"; return 0; }
 }
 # -q and --noproxy: the tier is on this machine, whatever proxy or settings file the caller's curl has.
@@ -323,14 +334,20 @@ info_problem() {
 choose_env
 choose_app
 
-# The directories of this script's making that this plist does not use, and whether a copied plist still names each.
+# The directories under $DIR of these names that nothing uses: not the two this checkout pins, not one a plist in
+# $AGENTS names (this label's in place, or another label's beside it), not one launchd's job runs. Those differ
+# when the check is not as pinned, and a directory a live tier runs is never one that "can go". Each is said with
+# whether a copied plist names it.
 list_unused() {
   local old
+  agent_read
   for old in "$DIR"/env-* "$DIR"/app-*; do
     [ -e "$old" ] || [ -L "$old" ] || continue
     case "$old" in "$ENV"|"$APP") continue ;; esac
-    if grep -q -s -F "$(xml "$old")/" "$DIR"/backups/*; then say "no longer used by this plist: $old (a plist in $DIR/backups still names it: it can go when that copy is of no more use)."
-    else say "no longer used by this plist: $old (no plist in $DIR/backups names it: it can go)."; fi
+    case "$A_OUT" in *"$old/"*) continue ;; esac
+    ! grep -q -s -F "$(xml "$old")/" "$AGENTS"/*.plist || continue
+    if grep -q -s -F "$(xml "$old")/" "$DIR"/backups/*; then say "not used by $LABEL: $old (a plist in $DIR/backups still names it: it can go when that copy is of no more use)."
+    else say "not used by $LABEL: $old (no plist in $AGENTS or in $DIR/backups names it: it can go, unless a tier whose plist is elsewhere shares this directory)."; fi
   done
 }
 
@@ -362,12 +379,12 @@ if [ "$CHECK" = 1 ]; then
   if [ ! -f "$PLIST" ]; then row plist "$PLIST is not there" ""
   elif [ ! -r "$PLIST" ]; then row plist "$PLIST can't be read" ""
   elif [ "$(cat "$PLIST")" = "$(rendered_plist)" ]; then row plist "" "$PLIST"
-  else row plist "$PLIST is not the template filled for this checkout's pins: $(rendered_plist | diff - "$PLIST" | grep -c '^>' || true) line(s) differ" ""; fi
+  else row plist "$PLIST is not the template filled for this checkout's pins: $(rendered_plist | diff - "$PLIST" | awk '/^</ { a++ } /^>/ { b++ } END { print (a > b ? a : b) + 0 }') line(s) differ" ""; fi
   row agent "$(agent_problem)" "$LABEL is loaded from this plist and running"
   if healthy; then row tier "$(info_problem)" "$URL answers, at the pinned revision and weights"; else row tier "$URL/health does not answer" ""; fi
   list_unused
   if [ "$bad" = 0 ]; then say "as pinned."; exit 0; fi
-  say "not as pinned. jev/h2o/install.sh, with these options and no --check, makes it as this checkout pins, and starts the tier again to do it. If the machine has just started, the tier may still be loading its model: check again in a minute or two first."
+  say "not as pinned. jev/h2o/install.sh, with these options and no --check, makes it as this checkout pins and starts the tier again to do it, or says why it will not. If the machine has just started, the tier may still be loading its model: check again in a minute or two first."
   exit 1
 fi
 
@@ -390,6 +407,7 @@ agent_read
 [ ! -L "$PLIST" ] || refuse "$PLIST is a symbolic link: this install replaces a file. Put the plist itself there, or name another --agents."
 
 BUILDING=""   # a directory this run made and is filling, removed if the run stops before it is whole
+MINE=0        # 1 once this run has made the lock
 ASKED=0       # 1 once this run has asked launchd to unload the agent
 STUCK=0       # 1 when launchd would not unload the job on the way back
 LOCK="$DIR/install.lock"
@@ -438,14 +456,22 @@ wait_healthy() {
 # Put back what the run replaced, and start it. finish calls it, once, with signals held off: half of it done is
 # the one state worse than either plist. The plist comes back as it went, by a copy beside it and one move.
 restore() {
+  local port
   warn "putting back what this run replaced (it can take as long as an unload and a start; a signal does not stop it)."
   if [ -n "$BACKUP" ]; then
     if cp -p "$BACKUP" "$PLIST.back.$$" && mv -f "$PLIST.back.$$" "$PLIST"; then :
     else
       rm -f "$PLIST.back.$$"
       # Not put back, and no need when the plist in place is the copy's bytes: it was never replaced.
-      cmp -s "$BACKUP" "$PLIST" || { warn "the plist it replaced could NOT be put back: it is at $BACKUP."; return 0; }
+      if ! cmp -s "$BACKUP" "$PLIST"; then
+        [ "$ASKED" = 0 ] || stop_agent || true
+        warn "the plist it replaced could NOT be put back: it is at $BACKUP, and what this run loaded is unloaded."
+        return 0
+      fi
     fi
+    # The tier that comes back answers where its own plist says, which is another port when the run was moving it.
+    port="$(awk '/<key>JEV_PORT<\/key>/ { f = 1; next } f { sub(/^[^<]*<string>/, ""); sub(/<\/string>.*$/, ""); print; exit }' "$BACKUP" 2>/dev/null)" || port=""
+    case "$port" in ''|*[!0-9]*) ;; *) URL="http://127.0.0.1:$port" ;; esac
   fi
   if [ "$ASKED" = 0 ]; then
     # launchd was never asked to unload: what ran before still runs, and is left running.
@@ -487,7 +513,7 @@ finish() {
     [ "$code" != 0 ] || code=1
   fi
   # The lock is removed only while it is this run's.
-  [ "$(readlink "$LOCK" 2>/dev/null)" != "$$" ] || rm -f "$LOCK"
+  [ "$MINE" = 0 ] || [ "$(readlink "$LOCK" 2>/dev/null)" != "$$" ] || rm -f "$LOCK"
   exit "$code"
 }
 trap 'finish $?' EXIT
@@ -502,11 +528,16 @@ mkdir -p "$DIR"
 # One install at a time in a directory: two would each take the other's unfinished build for a name nothing has.
 # The lock is a symbolic link whose text is the run's pid, made in one step. One that is there is never taken
 # over: a run that was killed leaves it, and the operator who knows no install is running removes it.
-if [ -e "$LOCK" ] || [ -L "$LOCK" ] || ! ln -s "$$" "$LOCK" 2>/dev/null || [ "$(readlink "$LOCK" 2>/dev/null)" != "$$" ]; then
+if [ -e "$LOCK" ] || [ -L "$LOCK" ]; then
   other="$(readlink "$LOCK" 2>/dev/null || true)"
-  case "$other" in ''|*[!0-9]*|0|1) other="it names no run" ;; *) if kill -0 "$other" 2>/dev/null; then other="pid $other, which is running"; else other="pid $other, which is gone"; fi ;; esac
+  case "$other" in ''|*[!0-9]*|0|1) other="it names no run" ;; "$$") other="pid $$, this run's own number, left by an earlier run" ;; *) if kill -0 "$other" 2>/dev/null; then other="pid $other, which is running"; else other="pid $other, which is gone or is another user's"; fi ;; esac
   fail "$LOCK is there ($other): one install runs in a directory at a time. If none is running, remove it and run this again."
 fi
+ln -s "$$" "$LOCK" 2>/dev/null && [ "$(readlink "$LOCK" 2>/dev/null)" = "$$" ] || fail "$LOCK could not be made: another install took the name first, or $DIR can't be written."
+MINE=1
+# The names are chosen again now that no other install can be making one.
+choose_env
+choose_app
 # With the lock held no other run is making copies, so a `.new.` directory is one a killed run left.
 for d in "$DIR"/app-*.new.*; do
   [ ! -d "$d" ] || [ -L "$d" ] || { rm -rf "$d"; say "removed $d, which a run that was killed left unfinished."; }
