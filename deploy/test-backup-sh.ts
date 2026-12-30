@@ -215,6 +215,29 @@ if [ -f "$STUB_DIR/rmfails" ]; then for a in "$@"; do case "$a" in *.work.??????
 exec /bin/rm "$@"
 `;
 
+// launchctl, for install and uninstall: one agent's label, loaded or not, its run at load's exit as the row says.
+const LAUNCHCTL_STUB = `#!/bin/bash
+S="$STUB_DIR"
+line="launchctl"; for a in "$@"; do line="$line $a"; done
+printf '%s\\n' "$line" >> "$S/calls"
+state() { [ ! -f "$S/$1" ] || printf '%s\\n' "$(<"$S/$1")"; }
+u="gui/$(id -u)"; me="$u/org.openbrain.backup.open-brain"
+case "$1" in
+  print)
+    [ "$2" = "$me" ] && [ -f "$S/agentloaded" ] || { echo "Could not find service" >&2; exit 113; }
+    e="$(state agentexit)"; e="\${e:-0}"; [ "$e" != never ] || e="(never exited)"
+    printf '\\tstate = not running\\n\\truns = 1\\n\\tlast exit code = %s\\n' "$e" ;;
+  bootout)
+    [ "$2" = "$me" ] || { echo "launchctl stub: bad bootout $line" >&2; exit 97; }
+    [ -f "$S/bootoutstuck" ] || rm -f "$S/agentloaded" ;;
+  bootstrap)
+    [ "$2" = "$u" ] && [ $# -eq 3 ] || { echo "launchctl stub: bad bootstrap $line" >&2; exit 97; }
+    [ ! -f "$S/bootstrapfails" ] || { echo "Bootstrap failed: 5: Input/output error" >&2; exit 5; }
+    cp "$3" "$S/agent.loaded.plist"; : > "$S/agentloaded" ;;
+  *) echo "launchctl stub: unexpected $line" >&2; exit 97 ;;
+esac
+`;
+
 // The dump's name from the row's fixed time where it sets one; every other call to the system's date.
 const DATE_STUB = `#!/bin/bash
 if [ -f "$STUB_DIR/stamp" ] && [ "$*" = "-u +%Y%m%dT%H%M%SZ" ]; then cat "$STUB_DIR/stamp"; exit 0; fi
@@ -227,6 +250,7 @@ type Opts = {
   config?: string | null; // null: no settings file
   noAge?: boolean;
   noOsascript?: boolean;
+  noLaunchctl?: boolean;
   seed?: (dir: string) => void;
   status?: string;
   envFile?: string;
@@ -262,6 +286,7 @@ function sandbox(o: Opts): Box {
   put("df", DF_STUB);
   put("date", DATE_STUB);
   put("rm", RM_STUB);
+  if (!o.noLaunchctl) put("launchctl", LAUNCHCTL_STUB);
   writeFileSync(join(stub, "secret"), SECRET + "\n");
   for (const [k, v] of Object.entries(o.state ?? {})) writeFileSync(join(stub, k), v);
   const envFile = join(sb, "stack.env");
@@ -274,16 +299,18 @@ function sandbox(o: Opts): Box {
   if (o.status !== undefined) writeFileSync(join(dir, "open-brain.status"), o.status);
   o.seed?.(dir);
   // With no osascript stub, osascript must be absent, not the system's: /usr/bin/osascript would post a real
-  // notification on the machine running the suite. The system's tool directories are linked into one of the
-  // sandbox's own, osascript left out, and that stands in for them on PATH.
+  // notification on the machine running the suite. With no launchctl stub, the same for /bin/launchctl, which would
+  // load a real agent. The system's tool directories are linked into one of the sandbox's own, those left out, and that
+  // stands in for them on PATH.
   let sys = "/usr/bin:/bin:/usr/sbin:/sbin";
-  if (o.noOsascript) {
+  const hidden = [...(o.noOsascript ? ["osascript"] : []), ...(o.noLaunchctl ? ["launchctl", "osascript"] : [])];
+  if (hidden.length > 0) {
     const own = join(sb, "sys");
     mkdirSync(own);
     for (const d of ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]) {
       let names: string[] = [];
       try { names = readdirSync(d); } catch { continue; }
-      for (const nm of names) if (nm !== "osascript" && !existsSync(join(own, nm))) symlinkSync(join(d, nm), join(own, nm));
+      for (const nm of names) if (!hidden.includes(nm) && !existsSync(join(own, nm))) symlinkSync(join(d, nm), join(own, nm));
     }
     sys = own;
   }
@@ -1123,6 +1150,86 @@ for (const [dump, want] of [["multierr", "(second line)"], ["blankend", "(real e
   ok(n.code === 0 && lines(join(n.stub, "checksums")).every((c) => c === "none"), `UPLOAD_CHECKSUM=none: no checksum sent (${n.code})`);
   const x = run({ args: ["run"], config: goodConfig("UPLOAD_CHECKSUM=MD5\n") });
   ok(x.code === 1 && x.err.includes("UPLOAD_CHECKSUM is CRC32"), `UPLOAD_CHECKSUM=MD5: refused (${x.err.trim()})`);
+}
+
+// ── install and uninstall: the LaunchAgent, through a stub launchctl, under the sandbox's HOME ─────────────────────
+const agentOf = (b: Box): string => join(b.sb, "home", "Library", "LaunchAgents", "org.openbrain.backup.open-brain.plist");
+const agentDirOf = (b: Box): string => dirname(agentOf(b));
+const lcCalls = (b: Box): string[] => lines(join(b.stub, "calls")).filter((c) => c.startsWith("launchctl "));
+{
+  // A first install: the agent written, loaded, its run at load read back.
+  const b = sandbox({ args: [] });
+  const r = again(b, ["install"]);
+  const printed = again(b, ["plist"]).out;
+  ok(r.code === 0 && r.out.includes("installed ") && r.out.includes("its run at load exited 0"), `install: loaded, its run at load exited 0 (${r.code}: ${r.out.trim()} / ${r.err.trim()})`);
+  ok(read(agentOf(b)) === printed && printed.includes("<key>Label</key>"), "install: the agent in place is the one plist prints");
+  ok((statSync(agentOf(b)).mode & 0o777) === 0o644, "install: the agent is mode 0644, as launchd reads it");
+  ok(read(join(b.stub, "agent.loaded.plist")) === printed, "install: the agent loaded is the one in place");
+  const lc = lcCalls(b).map((c) => c.split(" ")[1]);
+  ok(lc[0] === "print" && lc.includes("bootstrap") && !lc.includes("bootout"), `install over nothing: no bootout, then bootstrap (${lc.join(",")})`);
+  ok(readdirSync(agentDirOf(b)).length === 1, `install: nothing else left in LaunchAgents (${readdirSync(agentDirOf(b)).join(",")})`);
+  // Again, with another time: the agent loaded before is unloaded first, then replaced.
+  const r2 = again(b, ["--at", "04:05", "install"]);
+  const lc2 = lcCalls(b).slice(lc.length).map((c) => c.split(" ")[1]);
+  ok(r2.code === 0 && r2.out.includes("unloaded the agent installed before"), `install again: the old agent unloaded (${r2.code}: ${r2.out.trim()})`);
+  ok(lc2.indexOf("bootout") >= 0 && lc2.indexOf("bootout") < lc2.indexOf("bootstrap"), `install again: bootout before bootstrap (${lc2.join(",")})`);
+  ok(read(agentOf(b)).includes("<key>Hour</key><integer>4</integer><key>Minute</key><integer>5</integer>"), "install again: the agent replaced with the new time");
+  // uninstall: unloaded and removed; again, nothing to do.
+  const u = again(b, ["uninstall"]);
+  ok(u.code === 0 && u.out.includes("unloaded ") && u.out.includes("removed ") && !existsSync(agentOf(b)) && !existsSync(join(b.stub, "agentloaded")), `uninstall: unloaded and removed (${u.code}: ${u.out.trim()})`);
+  const u2 = again(b, ["uninstall"]);
+  ok(u2.code === 0 && u2.out.includes("nothing done"), `uninstall with nothing installed: nothing done, exit 0 (${u2.code}: ${u2.out.trim()})`);
+}
+{
+  // A refused agent (no postgres found) leaves the agent installed before as it was, loaded.
+  const b = sandbox({ args: [], state: { pgs: "none" } });
+  mkdirSync(agentDirOf(b), { recursive: true });
+  writeFileSync(agentOf(b), "THE AGENT BEFORE");
+  writeFileSync(join(b.stub, "agentloaded"), "");
+  const r = again(b, ["install"]);
+  ok(r.code === 2 && r.err.includes("finds no running postgres"), `install refused: exit 2, said (${r.code}: ${r.err.trim()})`);
+  ok(read(agentOf(b)) === "THE AGENT BEFORE" && existsSync(join(b.stub, "agentloaded")), "install refused: the agent before stays in place and loaded");
+  ok(!lcCalls(b).some((c) => c.startsWith("launchctl bootout") || c.startsWith("launchctl bootstrap")), "install refused: nothing unloaded or loaded");
+  ok(readdirSync(agentDirOf(b)).length === 1, `install refused: no file of its own left (${readdirSync(agentDirOf(b)).join(",")})`);
+}
+{
+  // launchd refusing the agent: said, exit 1.
+  const b = sandbox({ args: [], state: { bootstrapfails: "1" } });
+  const r = again(b, ["install"]);
+  ok(r.code === 1 && r.err.includes("launchctl could not load") && existsSync(agentOf(b)), `install, launchd refusing it: exit 1, said, the file in place (${r.code}: ${r.err.trim()})`);
+}
+{
+  // The run at load failing: said, with the log's last lines, exit 1; the agent stays loaded.
+  const b = sandbox({ args: [], state: { agentexit: "1" } });
+  mkdirSync(join(b.sb, "home", "Library", "Logs"), { recursive: true });
+  writeFileSync(join(b.sb, "home", "Library", "Logs", "open-brain-backup-open-brain.log"), "backup: WARNING the backup failed: the reason\n");
+  const r = again(b, ["install"]);
+  ok(r.code === 1 && r.err.includes("its run at load exited 1") && r.err.includes("the backup failed: the reason") && existsSync(join(b.stub, "agentloaded")), `install, its run at load failing: exit 1, the log quoted, still loaded (${r.code}: ${r.err.trim()})`);
+}
+{
+  // An agent launchd won't let go of: uninstall says so after ten seconds, exit 1. The seconds are counted through a
+  // sleep stub that returns at once: ten real ones would cost CI's consistency job ten seconds it hasn't got.
+  const b = sandbox({ args: [], state: { bootoutstuck: "1" } });
+  writeFileSync(join(b.stub, "agentloaded"), "");
+  writeFileSync(join(b.bin, "sleep"), `#!/bin/sh\nprintf 'sleep %s\\n' "$*" >> "$STUB_DIR/calls"\n`);
+  chmodSync(join(b.bin, "sleep"), 0o755);
+  const r = again(b, ["uninstall"]);
+  const sleeps = r.calls.filter((c) => c.startsWith("sleep "));
+  ok(r.code === 1 && r.err.includes("still holds") && sleeps.length === 10 && sleeps.every((c) => c === "sleep 1"), `uninstall, launchd holding on: exit 1 after its ten seconds (${r.code}, ${sleeps.length} x ${sleeps[0] ?? "no sleep"})`);
+}
+{
+  // A directory where the agent goes: refused, by hand to remove.
+  const b = sandbox({ args: [] });
+  mkdirSync(agentOf(b), { recursive: true });
+  const r = again(b, ["install"]);
+  ok(r.code === 2 && r.err.includes("not a plain file") && lcCalls(b).every((c) => c.startsWith("launchctl print")), `install over a directory: refused (${r.code}: ${r.err.trim()})`);
+}
+{
+  // No launchctl (not macOS): install and uninstall refuse, pointing at cron.
+  const r = run({ args: ["install"], noLaunchctl: true });
+  ok(r.code === 2 && r.err.includes("launchctl is not on PATH") && r.err.includes("cron"), `install without launchctl: exit 2, cron named (${r.code}: ${r.err.trim()})`);
+  const none = Bun.spawnSync(["/bin/sh", "-c", "command -v launchctl || echo none"], { env: sandbox({ args: [], noLaunchctl: true }).env }).stdout.toString().trim();
+  ok(none === "none", `no launchctl: none on the row's PATH, so no real agent is loaded (found ${none})`);
 }
 
 // ── plist ────────────────────────────────────────────────────────────────────────────────────────────────────────

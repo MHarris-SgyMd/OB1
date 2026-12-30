@@ -7833,6 +7833,12 @@ if (want("8")) {
   assert(bad.code === 1 && /✗\s+egress policy\s+OB1_EGRESS_DENY: `nonsense` is not unit:value \(units: actor, source, type, topic, marker, plugin\) — the gate fails closed \(deny\) until this is fixed/.test(bad.out),
          "a term that does not parse fails by name");
   assert(/!\s+embeddings egress\s+every embeddings and chat call to openrouter\.ai is refused while the policy does not parse/.test(bad.out), "…and the endpoint row says every call is refused meanwhile");
+  // A plugin: term beside the bad one releases nothing either (SMD-4190): the
+  // chat consequence says so, and does not offer the term as a way out.
+  const badPlugin = await run({ ...DB_DOWN, ...NO_KEYS, ...GATE, OB1_LLM_BASE_URL: HOSTED, OPENROUTER_API_KEY: "k", OB1_EGRESS_POLICY: "alow", OB1_EGRESS_ALLOW: "plugin:smart-ingest" });
+  assert(/!\s+embeddings egress\s+every embeddings and chat call to openrouter\.ai is refused while the policy does not parse — .*an enabled plugin's model call \(ctx\.model\) is refused, whatever OB1_EGRESS_ALLOW plugin: term is set, until the policy parses/.test(badPlugin.out)
+         && !/unless an OB1_EGRESS_ALLOW plugin: term names it/.test(badPlugin.out),
+         "…and its chat consequence says a plugin: term releases no plugin's call until the policy parses");
   // Terms in the knob the mode does not read: a warning naming both knobs.
   const unread = await run({ ...DB_DOWN, ...NO_KEYS, ...GATE, OB1_LLM_BASE_URL: LOCAL, OB1_LLM_LOCAL: "1", OB1_EGRESS_DENY: "marker:#phi" });
   assert(/!\s+egress policy\s+OB1_EGRESS_DENY has 1 term\(s\) but the mode is deny, which reads OB1_EGRESS_ALLOW — they decide nothing/.test(unread.out) && /→ Move them to OB1_EGRESS_ALLOW, or change OB1_EGRESS_POLICY\./.test(unread.out),
