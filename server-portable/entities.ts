@@ -200,8 +200,9 @@ export type Extraction = {
    * Set when the answer covers less than the whole thought. Either the thought
    * was over the per-thought bound and only its prefix was extracted
    * (SMD-2240, boundedWindows): `windows` of its `of` windows were sent, and
-   * `cut` says the last of them was cut short at the text bound, which runs
-   * chunk.ts cannot split (SMD-1974) had used up. Or some windows' answers
+   * `cut` says the last of them was cut short at the text bound, which
+   * windows of twice the size or more had used up — a whitespace-free run
+   * made one until chunk.ts cut such runs (SMD-1974). Or some windows' answers
    * were malformed while others parsed, and `malformed` names them
    * (SMD-2260). Or both. Absent on a whole extraction. The worker records a
    * thought with it, and not `malformed`, succeeded, with the caveat
@@ -289,8 +290,9 @@ export type ExtractWindowing = {
   overlapTokens: number;
   /**
    * The per-thought bound (SMD-2240): at most this many windows, and a text
-   * bound of this many windows' worth that the large windows a run chunk.ts
-   * cannot split makes count in full against (boundedWindows says how). A
+   * bound of this many windows' worth that a large window — twice the size or
+   * more, which chunk.ts no longer makes since it cuts whitespace-free runs
+   * (SMD-1974) — counts in full against (boundedWindows says how). A
    * thought over either is extracted over its prefix and its answer carries
    * the coverage.
    */
@@ -666,9 +668,10 @@ export function describeExtractWindow(cfg: EmbedConfig): string {
       // Reachable with EXTRACT_RETRY_RUNAWAY flipped and the abort on: the
       // consequence named, as the worker's failed-row note names it.
       : abort ? `${abort}, and is the thought's answer, malformed — no retry` : "";
-  // The per-thought bound (SMD-2240), last: what a thought over it gets.
+  // The per-thought bound (SMD-2240), last: what a thought over it gets. The
+  // text bound is not named: no window chunk.ts makes reaches it (SMD-1974).
   const m = cfg.extractMaxWindows;
-  const cap = `; a thought over ${m} windows (${cfg.extractMaxWindowsFrom === "OB1_EXTRACT_MAX_WINDOWS" ? "from OB1_EXTRACT_MAX_WINDOWS" : "the default; OB1_EXTRACT_MAX_WINDOWS widens it"}), or whose whitespace-free runs take it past ${m * n} estimated tokens, is extracted over its opening and recorded succeeded with a caveat naming the coverage`;
+  const cap = `; a thought over ${m} windows (${cfg.extractMaxWindowsFrom === "OB1_EXTRACT_MAX_WINDOWS" ? "from OB1_EXTRACT_MAX_WINDOWS" : "the default; OB1_EXTRACT_MAX_WINDOWS widens it"}) is extracted over its opening and recorded succeeded with a caveat naming the coverage`;
   if (cfg.extractChunkTokensFrom === "OB1_EXTRACT_CHUNK_TOKENS") return `${rule}, from OB1_EXTRACT_CHUNK_TOKENS (${ctx})${retry}${cap}`;
   if (cfg.extractChunkTokensFrom === "window") {
     // `capped` is the resolver's own answer (second review pass: inferring it
@@ -1196,28 +1199,31 @@ async function extractCall(text: string, cfg: EmbedConfig, timeoutMs: number, pa
 
 /**
  * The part of a thought the per-thought bound admits (SMD-2240): at most
- * `maxWindows` windows, taken in order, each sent as chunk.ts made it. A run
- * chunk.ts cannot split — a whitespace-free blob (SMD-1974) — it sends whole
- * however long, in one window or, carried by the overlap, in two; until this
- * nothing bounded it. So the windows also meet a text bound, maxWindows ×
- * windowTokens estimated tokens: a LARGE window, twice the size or more (only
- * such a run makes one), counts its whole length, and any other counts its
- * length up to the size (`charge`, below, says why). The window that would
- * pass the bound is cut to what is left and ends the prefix — which only a
- * large window can bring about, since other windows reach the count first.
- * What a multi-window thought sends is therefore under twice maxWindows
- * windows' worth, and one call's size over a window stays SMD-1974's.
+ * `maxWindows` windows, taken in order, each sent as chunk.ts made it. Until
+ * SMD-1974 chunk.ts sent a whitespace-free blob whole however long, in one
+ * window or, carried by the overlap, in two, and until this nothing bounded
+ * it; chunk.ts cuts such a run by characters now, so every window it makes is
+ * within the size. The windows still meet a text bound, maxWindows ×
+ * windowTokens estimated tokens, kept as a backstop for windows given: a
+ * LARGE window, twice the size or more (which chunk.ts no longer makes),
+ * counts its whole length, and any other counts its length up to the size
+ * (`charge`, below, says why). The window that would pass the bound is cut to
+ * what is left and ends the prefix — which only a large window can bring
+ * about, since other windows reach the count first. What a multi-window
+ * thought sends is therefore under twice maxWindows windows' worth.
  * `windows` is chunk.ts's split, empty or of one for a thought sent whole, in
  * which case `whole` is the thought itself, sent with its blank lines.
  */
 export function boundedWindows(whole: string, windows: Chunk[], w: Pick<ExtractWindowing, "windowTokens" | "maxWindows">): { windows: Chunk[]; coverage?: Coverage } {
   const budget = w.maxWindows * w.windowTokens;
   // What a window counts against the text bound. Under twice the size it
-  // counts its length, but never more than the size: chunk.ts fills a window
-  // with whole words and the last may run past it, and a paragraph with no
-  // break chunk.ts knows — unspaced CJK prose, whose 。 is no sentence end to
-  // it — can sit just over; either way 24 such windows are a thought
-  // extracted whole before SMD-2240, not one to cut (review passes 1 and 2).
+  // counts its length, but never more than the size: until SMD-1974 chunk.ts
+  // filled a window with whole words and the last could run past it, and a
+  // paragraph with no break it knew — unspaced CJK prose, whose 。 is no
+  // sentence end to it — could sit just over; either way 24 such windows are
+  // a thought extracted whole before SMD-2240, not one to cut (review passes
+  // 1 and 2). chunk.ts's windows are within the size now; the rule stays for
+  // windows given.
   // A large window, twice the size or more, counts its whole length.
   const charge = (t: number) => (t < 2 * w.windowTokens ? Math.min(t, w.windowTokens) : t);
   if (windows.length <= 1) {
@@ -1304,7 +1310,7 @@ export function partialCaveat(c: Coverage, w: Pick<ExtractWindowing, "windowToke
   const bound = `OB1_EXTRACT_MAX_WINDOWS (${w.maxWindows})`;
   // Only large windows use the text bound up (boundedWindows), and the window
   // cut or stopped at need not be one of them: say what used it (review pass 3).
-  const text = `the text bound, ${w.maxWindows * w.windowTokens} estimated tokens (${w.maxWindows} windows' worth under ${bound}), which runs chunk.ts cannot split (SMD-1974) used up`;
+  const text = `the text bound, ${w.maxWindows * w.windowTokens} estimated tokens (${w.maxWindows} windows' worth under ${bound}), which windows of twice the size or more used up`;
   const ofWindows = `${c.of} window${c.of === 1 ? "" : "s"}`;
   const bad = c.malformed ?? [];
   if (!bad.length) {
