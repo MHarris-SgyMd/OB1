@@ -5450,7 +5450,9 @@ covers preflight's probes and the evals' own diallers, which still run under it.
 **Identity.** The worker authenticates like any client: `OB1_WORKER_KEY` is a
 raw access key whose hash is in `MCP_ACCESS_KEYS`, resolved through
 `resolve_agent` to a stable agent id that every mention and edge it writes
-carries. A revoked key refuses to run. Without a key the rows carry NULL and the
+carries. It must be a `capture` or `write` key: a `read` key, which the server
+lets write nothing, exits 2 before anything is claimed, its message naming the
+key and its scope (SMD-2667). A revoked key refuses to run. Without a key the rows carry NULL and the
 run says so once. It writes no `thought_audit` rows, because it never mutates
 `thoughts`; the edit and delete that feed it are audited as the tools that made
 them.
@@ -7601,8 +7603,11 @@ other pairs asked again at every run, and the pair was left once more.
   pair and so a decide-mode pass's. A status line that reads a failed claim
   under a decide-mode key says its retry is in decide mode.
 
-**Identity** as `extract-entities.ts`: `OB1_WORKER_KEY` a key whose hash is in
-`MCP_ACCESS_KEYS`; proposals carry the resolved agent id, and a decision is
+**Identity** as `extract-entities.ts`: `OB1_WORKER_KEY` a `capture` or `write`
+key whose hash is in `MCP_ACCESS_KEYS` — a `read` key exits 2 before anything
+is claimed, and before a decision (`--accept`, `--reject`, `--accept-part`,
+`--reject-part`) is recorded, so a person's own key given for a decision must be one of those
+two scopes too (SMD-2667); proposals carry the resolved agent id, and a decision is
 recorded on the proposal's row under the key's name, agent and kind (114,
 SMD-2608) — an accept, and a reject that clears a pointer, are audited under the
 key's name with the pass key as session too. Without it the run says so and
