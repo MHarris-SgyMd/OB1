@@ -6668,7 +6668,8 @@ on macOS, `security`.
   expire the copies.
 - **Each copy carries its dump's counts** as its metadata (`thoughts`,
   `audit`), so a restore of it can be checked without this machine's status
-  file.
+  file. A dump counted before this was added carries none, even if its upload
+  comes later.
 - **The restore test, once a month,** where it is set up (step 7 below, and
   "The restore test").
 
@@ -6883,21 +6884,25 @@ read, decrypted and restored, and holds what the dump did.
     trigger turned off, can fail a good copy, never pass a bad one. For a
     copy uploaded before uploads carried counts, only the count after the
     dump bounds the thoughts;
-  - the vector search (`match_thoughts`) finds a thought as its own nearest;
+  - the vector search (`match_thoughts`), given a thought's own embedding,
+    finds a hit at similarity 1;
   - the keyword search (`search_thoughts_keyword`) finds a word of that
     thought's.
 - **What it leaves:** nothing. The container and its volume are removed by
-  name. A test that was killed leaves them for the next one, which removes
-  them. The age key, the upload key's credentials file and the decrypted dump
+  name. A test that was killed leaves them for the next run, backup or test,
+  which removes them: only containers carrying the test's labels for this
+  brain and these backups, and its name. A test killed outright reads
+  `started, then stopped …` in `status`. The age key, the upload key's credentials file and the decrypted dump
   go first, however the run ends short of a KILL; a run killed outright
   leaves them in its own directory for the next run, which removes them.
 - **Disk:**
-  - **On this machine's disk:** six times the copy, plus the reserve: the
-    copy, its decrypted dump and the restored database at once. On a Mac the
-    podman machine's disk is a file on this disk, and it grows as the restore
-    writes.
-  - **In the runtime's own storage,** which the live brain's data shares:
-    four times the copy, plus the reserve. That is the podman machine's disk
+  - **The restored database** is taken as four times the copy, or the live
+    database's size where that is larger and the brain is up to say it.
+  - **On this machine's disk:** the copy, its decrypted dump and the restored
+    database at once, plus the reserve. On a Mac the podman machine's disk is
+    a file on this disk, and it grows as the restore writes.
+  - **In the runtime's own storage,** which the live brain's data shares: the
+    restored database, plus the reserve. That is the podman machine's disk
     on a Mac, and `/var/lib/docker` under Docker Engine. Below that, the test
     refuses rather than fill the disk the live brain writes to.
 - **Its record:** `status` says when the last test ran, which copy it tested,

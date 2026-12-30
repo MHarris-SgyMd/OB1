@@ -55,7 +55,9 @@ case "$1" in
     if [ "$6 $7 $8" = "config --images postgres" ]; then
       [ $# -eq 8 ] && [ "$2" = --env-file ] && [ "$4" = -f ] && [ "\${5##*/}" = compose.yaml ] || bad
       [ "$(state composeimage)" != fails ] || { echo "required variable MCP_ACCESS_KEYS is missing a value" >&2; exit 1; }
-      i="$(state composeimage)"; echo "\${i:-docker.io/pgvector/pgvector:0.8.6-pg16}"; exit 0
+      i="$(state composeimage)"
+      if [ -f "$S/composenonl" ]; then printf '%s' "\${i:-docker.io/pgvector/pgvector:0.8.6-pg16}"; else echo "\${i:-docker.io/pgvector/pgvector:0.8.6-pg16}"; fi
+      exit 0
     fi
     cat > /dev/null
     if [ -f "$S/composefails" ]; then
@@ -67,17 +69,18 @@ case "$1" in
     echo "name: \${n:-open-brain}"; exit 0 ;;
   ps)
     [ "$(state runtime)" != down ] || { echo "Cannot connect to the container runtime" >&2; exit 125; }
+    # The restore test's leftovers: the containers carrying its two labels (this project, these backups), by name.
+    if [ "$2" = -a ]; then
+      [ $# -eq 8 ] && [ "$3 $4 $5" = "--filter label=org.openbrain.backup.restore-test=open-brain --filter" ] && [ "$7 $8" = "--format {{.Names}}" ] || bad
+      case "$6" in label=org.openbrain.backup.dir=[0-9]*) echo "\${6#label=org.openbrain.backup.dir=}" > "$S/dirtag" ;; *) bad ;; esac
+      [ ! -f "$S/leftcontainers" ] || cat "$S/leftcontainers"
+      exit 0
+    fi
     if [ -f "$S/psslow" ]; then /bin/sleep "$(state psslow)"; echo "Cannot connect to the container runtime" >&2; exit 125; fi
     if [ -f "$S/psslowonce" ] && [ ! -f "$S/psslowdone" ]; then : > "$S/psslowdone"; exec /bin/sleep "$(state psslowonce)"; fi
     if [ -f "$S/downtimes" ]; then
       c="$(state downcount)"; c="\${c:-0}"; echo $((c + 1)) > "$S/downcount"
       [ "$c" -ge "$(state downtimes)" ] || { echo "Cannot connect to the container runtime" >&2; exit 125; }
-    fi
-    # The restore test's leftovers: the containers carrying its label, by name.
-    if [ "$2" = -a ]; then
-      [ $# -eq 6 ] && [ "$3 $4 $5 $6" = "--filter label=org.openbrain.backup.restore-test=open-brain --format {{.Names}}" ] || bad
-      [ ! -f "$S/leftcontainers" ] || cat "$S/leftcontainers"
-      exit 0
     fi
     [ $# -eq 8 ] && [ "$2 $3 $4 $5 $6 $7 $8" = "-q --filter label=com.docker.compose.project=open-brain --filter label=com.docker.compose.service=postgres --filter label=com.docker.compose.oneoff=False" ] || bad
     case "$(state pgs)" in none) ;; two) echo cid-pg; echo cid-pg2 ;; *) echo cid-pg ;; esac
@@ -87,17 +90,19 @@ case "$1" in
     i="$(state image)"; echo "\${i:-4b1e3c0d9a7f6e5d4c3b2a19087f6e5d4c3b2a19087f6e5d4c3b2a19087f6e5d}"; exit 0 ;;
   run)
     # The restore test's scratch postgres: on no network, with its label, trusting the socket.
-    [ $# -eq 15 ] && [ "$2 $3" = "-d --name" ] && [ "$5 $6 $7 $8 $9 \${10} \${11} \${12} \${13} \${14}" = "--network none --shm-size 1g --label org.openbrain.backup.restore-test=open-brain -e POSTGRES_HOST_AUTH_METHOD=trust -e POSTGRES_DB=restore" ] || bad
+    [ $# -eq 17 ] && [ "$2 $3" = "-d --name" ] && [ "$5 $6 $7 $8 $9 \${10} \${11}" = "--network none --shm-size 1g --label org.openbrain.backup.restore-test=open-brain --label" ] && [ "\${13} \${14} \${15} \${16}" = "-e POSTGRES_HOST_AUTH_METHOD=trust -e POSTGRES_DB=restore" ] || bad
+    [ "\${12}" = "org.openbrain.backup.dir=$(cat "$S/dirtag" 2>/dev/null)" ] || bad
     case "$4" in open-brain-restore-test-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T[0-9][0-9][0-9][0-9][0-9][0-9]Z) ;; *) bad ;; esac
     [ "$(state rtrun)" != fails ] || { echo "Error: docker.io/pgvector/pgvector: image not known" >&2; exit 125; }
     p="$(cat "$S/ageidentitypath" 2>/dev/null)"; if [ -n "$p" ] && [ -e "$p" ]; then echo "$p" >> "$S/identityatrun"; fi
-    echo "$4" >> "$S/rtstarted"; echo "\${15}" > "$S/rtimage"; echo cid-rt; exit 0 ;;
+    echo "$4" >> "$S/rtstarted"; echo "\${17}" > "$S/rtimage"; echo cid-rt; exit 0 ;;
   rm)
     [ $# -eq 4 ] && [ "$2 $3" = "-f -v" ] || bad
     # Whether a run's secrets or its decrypted dump still stand as the container goes.
     for w in "$S/../my backups/nightly/".open-brain.work.*; do
       for f in credentials copy.dump identity; do [ ! -e "$w/$f" ] || echo "$4 $f" >> "$S/secretsatrm"; done
     done
+    [ "$(state rtrmfails)" != 1 ] || { echo "Error: no container with name or ID found" >&2; exit 125; }
     echo "$4" >> "$S/rtremoved"; exit 0 ;;
   exec)
     # pg_dump, pg_restore and psql run under the container's own timeout, at the run's --step-timeout.
@@ -164,6 +169,11 @@ case "$1" in
       esac
       case "$body" in *"FAKE DUMP"*) ;; *) echo "pg_restore: error: not a dump" >&2; exit 1 ;; esac
       echo "; Archive created at 2026-12-28"; echo "4321; 0 16385 TABLE DATA public thoughts postgres"; echo "4322; 0 16390 TABLE DATA public thought_audit postgres"; exit 0
+    fi
+    # The restore test asks the running postgres its database's size, in the container's own shell.
+    if [ "$2 $3 $4" = "cid-pg sh -c" ]; then
+      [ $# -eq 5 ] && [ "$5" = 'psql -U postgres -d "$POSTGRES_DB" -X -tAc "SELECT pg_database_size(current_database())"' ] || bad
+      v="$(state livesize)"; echo "\${v:-1000}"; exit 0
     fi
     # psql's lock limit comes in PGOPTIONS, the one -e the stub takes.
     pgo=""; if [ "$2" = -e ]; then pgo="$3"; set -- "$1" "\${@:4}"; fi
@@ -557,6 +567,10 @@ for (const [o, why, words] of [
     "docker exec -i cid-pg timeout 3600 pg_restore -f /dev/null",
   ].every((w) => r.calls.some((c) => c.startsWith(w))), "good run: pg_dump and psql run under the container's timeout sending INT, with a minute's lock wait; pg_restore under its timeout");
   ok(r.calls.some((c) => c === "docker exec cid-pg pg_isready -q -U postgres"), "good run: postgres is asked whether it takes connections");
+  // The order the restore test's count rule rests on: the audit events first before the dump, last after it.
+  const order = r.calls.map((c) => (c.endsWith("SELECT count(*) FROM thought_audit") ? "audit" : c.endsWith("SELECT count(*) FROM thoughts") ? "thoughts" : c.includes(" pg_dump ") ? "pg_dump" : "")).filter(Boolean);
+  ok(order.join(",") === "audit,thoughts,pg_dump,thoughts,audit", `good run: counted audit, thoughts, then the dump, then thoughts, audit (${order.join(",")})`);
+  ok(st.counts_order === "audit-first", `good run: the counts' order recorded with them (${st.counts_order})`);
   ok(!existsSync(join(r.stub, "osabad")), "good run: osascript never called with another program");
   ok(r.calls.filter((c) => c.includes(" s3 cp ")).every((c) => c.includes(" --checksum-algorithm CRC32 ")), "good run: each upload carries a CRC32 checksum");
   const awsCalls = r.calls.filter((c) => c.startsWith("aws "));
@@ -911,6 +925,11 @@ async function holdLock(lockFile: string, mark: string): Promise<ReturnType<type
   const t = again(b, ["restore-test"]);
   ok(t.code === 1 && t.err.includes("no restore test was taken. Run it again once that run has ended.") && !t.calls.some((c) => c.startsWith("aws ") || c.startsWith("security ")), `a held lock, restore-test: no test, exit 1, said (${t.code}: ${t.err.trim()})`);
   ok(t.notified.length === 0 && !t.err.includes("stopped unexpectedly"), `a held lock, restore-test: no notification, no unforeseen-stop warning (${t.notified.join(" | ")})`);
+  // Held while no restore test has passed (the other run may be the first test): no warning of a stuck run for it.
+  writeFileSync(b.conf, goodConfig("AGE_IDENTITY_KEYCHAIN=open-brain-backup-age\n"));
+  const q = again(b, ["run"]);
+  ok(q.code === 0 && q.notified.length === t.notified.length && !q.err.includes("no restore test"), `a held lock, the restore test set up and none passed: quiet, the test not called stuck (${q.code}: ${q.err.trim()})`);
+  writeFileSync(b.conf, goodConfig());
   writeFileSync(join(b.dir, "open-brain.status"), oldStatus.replace(/_at=\d+/g, `_at=${now() - 3600 * 100}`));
   const s = again(b, ["run"]);
   ok(s.code === 1 && s.notified.length === 1 && s.notified[0].includes("100 hours old") && s.notified[0].includes("holds the lock"), `a held lock over a stale backup: warned (${s.code}: ${s.notified.join(" | ")})`);
@@ -1094,7 +1113,7 @@ for (const [freekb, good] of [["2450000", false], ["2600000", true]] as [string,
   writeFileSync(join(b.stub, "stamp"), "20270116T033000Z");
   again(b, ["--local-only", "run"]);
   const keys = lines(join(b.dir, "open-brain.status")).map((l) => l.slice(0, l.indexOf("=")));
-  ok(keys.length === new Set(keys).size && keys.length === 7, `two runs: each key once in the status file (${keys.join(",")})`);
+  ok(keys.length === new Set(keys).size && keys.length === 8, `two runs: each key once in the status file (${keys.join(",")})`);
   writeFileSync(join(b.dir, "open-brain.status"), read(join(b.dir, "open-brain.status")).replace(/last_run_at=\d+/, "last_run_at=1000"));
   const r = again(b, ["--if-due", "--local-only", "run"]);
   ok(r.code === 0 && status(b.dir).last_run === "ok" && Math.abs(Number(status(b.dir).last_run_at) - now()) < 60, `--if-due with nothing due: records its run (${status(b.dir).last_run_at})`);
@@ -1395,7 +1414,7 @@ function seeded(state: Record<string, string> = {}, config = rtConfig()): Box {
   ok(!existsSync(join(r.stub, "identityatrun")), "restore test in a run: the key's file was gone before the scratch postgres started, as soon as age had read it");
   const i = (s: string): number => r.calls.findIndex((c) => c.includes(s));
   ok(i("Contents[].[Key,Size]") > i("s3 cp") && i("get-object") > i("Contents[].[Key,Size]") && i("age --decrypt") > i("get-object") && i("docker run -d") > i("age --decrypt") && i("pg_restore -U postgres -d restore") > i("docker run -d") && i("-d restore -X -tAc SELECT count(*) FROM thoughts") > i("pg_restore -U postgres -d restore") && r.calls.lastIndexOf(`docker rm -f -v ${started(r)[0]}`) > i("search_thoughts_keyword"), `restore test in a run: its steps in order (${r.calls.join(" | ")})`);
-  ok(read(join(r.stub, "rtnearestsql")).includes("match_thoughts((SELECT embedding FROM thoughts WHERE id = (SELECT id FROM y)), 0.0, 1)") && read(join(r.stub, "rtkeywordsql")).includes("search_thoughts_keyword(w.word)"), "restore test in a run: the vector search for the thought's own embedding, and the keyword search for its word");
+  ok(read(join(r.stub, "rtnearestsql")).includes("match_thoughts((SELECT embedding FROM thoughts WHERE id = (SELECT id FROM y)), 0.0, 1)") && read(join(r.stub, "rtnearestsql")).includes("(m.similarity > 0.9999)") && read(join(r.stub, "rtkeywordsql")).includes("search_thoughts_keyword(w.word)"), "restore test in a run: the vector search for the thought's own embedding, and the keyword search for its word");
   ok(r.err.includes("restore test passed") || r.out.includes("restore test passed"), "restore test in a run: said it passed");
   ok(r.notified.length === 0 && leftovers(r.dir).length === 0, `restore test in a run: no warning, nothing left (${r.notified} / ${leftovers(r.dir)})`);
   noSecret(r, "restore test in a run");
@@ -1411,7 +1430,7 @@ function seeded(state: Record<string, string> = {}, config = rtConfig()): Box {
   const t = again(b, ["restore-test"]);
   ok(t.code === 0 && started(t).length === 2 && removed(t).includes(started(t)[1]), `restore test on demand: taken all the same, exit 0 (${t.code}: ${t.err.trim()})`);
   const s = again(b, ["status"]);
-  ok(s.code === 0 && s.out.includes("last restore test: ok (0 hours old), of s3://") && s.out.includes("it held thoughts 6000 (recorded 6000:6002), audit events 24000 (24000:24003), counts from its own metadata; the vector search found a thought as its own nearest, and the keyword search 3 for a word of it"), `status after a restore test: says it (${s.code}: ${s.out.trim()})`);
+  ok(s.code === 0 && s.out.includes("last restore test: ok (0 hours old), of s3://") && s.out.includes("it held thoughts 6000 (recorded 6000:6002), audit events 24000 (24000:24003), counts from its own metadata; the vector search found a thought's own embedding at similarity 1, and the keyword search 3 for a word of it"), `status after a restore test: says it (${s.code}: ${s.out.trim()})`);
 }
 {
   // Set up and never passed: status counts it stale; not set up: status says so and counts nothing.
@@ -1427,8 +1446,8 @@ for (const [state, words, why] of [
   [{ rtthoughts: "6003" }, "the restore holds 6003 thoughts, where the dump recorded 6000, then 6002", "more thoughts than the dump could"],
   [{ rtaudit: "24004" }, "the restore holds 24004 audit events, where the dump recorded 24000, then 24003", "more audit events than the dump could"],
   [{ rtthoughts: "lots" }, "the thoughts' count in the restore is no number (lots)", "a count that is no number"],
-  [{ rtnearest: "false" }, "the vector search (match_thoughts) did not find a thought as its own nearest (it answered false)", "the vector search finding another"],
-  [{ rtnearest: "none" }, "did not find a thought as its own nearest (it answered none)", "the vector search finding nothing"],
+  [{ rtnearest: "false" }, "the vector search (match_thoughts) did not find a thought's own embedding at similarity 1 (it answered false)", "the vector search finding another"],
+  [{ rtnearest: "none" }, "did not find a thought's own embedding at similarity 1 (it answered none)", "the vector search finding nothing"],
   [{ rtkeyword: "0" }, "the keyword search (search_thoughts_keyword) found nothing", "the keyword search finding nothing"],
   [{ rtrestore: "fails" }, 'pg_restore could not restore open-brain-nightly-', "pg_restore failing"],
   [{ rtrun: "fails" }, "a scratch postgres could not be started from 4b1e3c0d9a7f6e5d4c3b2a19087f6e5d4c3b2a19087f6e5d4c3b2a19087f6e5d", "the scratch postgres not starting"],
@@ -1556,7 +1575,7 @@ for (const [counts, words, why] of [
   const h = seeded({ freekb: String(5 * 1024) });
   pad(h);
   const hr = again(h, ["--reserve-mb", "0", "restore-test"]);
-  ok(hr.code === 1 && hr.err.includes("has 5 MiB free and the test needs 6 MiB (six times the copy"), `a 1 MiB copy with 5 MiB free here: refused (${hr.code}: ${hr.err.trim()})`);
+  ok(hr.code === 1 && hr.err.includes("has 5 MiB free and the test needs 6 MiB (the copy, its decrypted dump and the restored database at four times the copy"), `a 1 MiB copy with 5 MiB free here: refused (${hr.code}: ${hr.err.trim()})`);
   const c = seeded({ freekb: String(7 * 1024), rtfreekb: String(3 * 1024) });
   pad(c);
   const cr = again(c, ["--reserve-mb", "0", "restore-test"]);
@@ -1600,14 +1619,101 @@ for (const [counts, words, why] of [
   ok(r.code !== 0 && (st.restore_test ?? "").startsWith("failed: stopped unexpectedly (exit ") && r.err.includes("the restore test stopped unexpectedly"), `a test that stops unforeseen: recorded as failed, warned (${r.code}: ${st.restore_test})`);
 }
 {
-  // restore-test failing before the test itself (its work directory): the test's failure, never the backup's.
+  // restore-test failing before the test itself (its work directory): the test's failure, never the backup's, and after
+  // a pass it names no copy, the earlier test's least.
   const b = seeded();
+  again(b, ["restore-test"]);
   writeFileSync(join(b.bin, "mktemp"), '#!/bin/sh\nfor a in "$@"; do [ "$a" != -d ] || exit 1; done\nexec /usr/bin/mktemp "$@"\n');
   chmodSync(join(b.bin, "mktemp"), 0o755);
   const before = status(b.dir);
   const r = again(b, ["restore-test"]);
   const st = status(b.dir);
   ok(r.code === 1 && r.err.includes("WARNING the restore test failed: a private directory") && st.last_run === before.last_run && st.last_run_at === before.last_run_at, `restore-test failing before the test: the test's failure, the backup's record standing (${r.code}: ${r.err.trim()})`);
+  ok((st.restore_test ?? "").startsWith("failed: a private directory") && !st.restore_test_copy, `restore-test failing before the test, after a pass: no copy named (${st.restore_test_copy})`);
+}
+{
+  // A dump counted before counts_order (PR 1's order), its upload owed: uploaded with no counts, so the test bounds it by
+  // the count after alone.
+  const b = sandbox({ args: [] });
+  again(b, ["--local-only", "run"]);
+  const sf = join(b.dir, "open-brain.status");
+  writeFileSync(sf, read(sf).replace(/^counts_order=.*\n/m, ""));
+  const r = again(b, ["--if-due", "run"]);
+  const meta = join(b.stub, "meta", BUCKET, "open-brain/open-brain/daily", `${status(b.dir).dump}.age`);
+  ok(r.code === 0 && existsSync(join(b.stub, "store", BUCKET, "open-brain/open-brain/daily", `${status(b.dir).dump}.age`)) && !existsSync(meta), `a dump counted before counts_order, uploaded later: no counts on its copy (${r.code}: ${read(meta)})`);
+}
+{
+  // A test still `started`: with the lock free, status says it was stopped; held, it reads as running.
+  const b = seeded();
+  const sf = join(b.dir, "open-brain.status");
+  writeFileSync(sf, read(sf) + `restore_test=started\nrestore_test_at=${now() - 3600}\n`);
+  const s = again(b, ["status"]);
+  ok(s.out.includes("last restore test: started, then stopped before it could record an end"), `a test left started, the lock free: said stopped (${s.out.trim()})`);
+  const holder = await holdLock(join(b.dir, ".open-brain.lock"), join(b.stub, "held2"));
+  const h = again(b, ["status"]);
+  holder.kill(); await holder.exited;
+  ok(h.out.includes("last restore test: started (1 hours old)"), `a test started, the lock held: reads as running (${h.out.trim()})`);
+}
+{
+  // A run killed before its test left another run's `started`: an unforeseen stop of this run leaves that record as it is.
+  const b = seeded();
+  const sf = join(b.dir, "open-brain.status");
+  const at = String(now() - 30 * 3600);
+  writeFileSync(sf, read(sf) + `restore_test=started\nrestore_test_at=${at}\n`);
+  mkdirSync(join(b.dir, ".open-brain.work.AbC123"));
+  writeFileSync(join(b.stub, "rmfails"), "1");
+  const r = again(b, ["restore-test"]);
+  const st = status(b.dir);
+  ok(r.code !== 0 && st.restore_test === "started" && st.restore_test_at === at, `another run's started, this run stopping before its test: left as it is (${r.code}: ${st.restore_test} ${st.restore_test_at})`);
+}
+{
+  // status: --local-only names why there is no test; a key removed after tests says the monthly test no longer runs.
+  const b = seeded();
+  again(b, ["restore-test"]);
+  const l = again(b, ["--local-only", "status"]);
+  ok(l.out.includes("last restore test: ok") && l.out.includes("the restore test is no longer set up"), `--local-only after a test: the test said, and no longer set up (${l.out.trim()})`);
+  writeFileSync(b.conf, goodConfig());
+  const k = again(b, ["status"]);
+  ok(k.out.includes("the restore test is no longer set up in ") && k.out.includes("no monthly test runs"), `the key removed after a test: said (${k.out.trim()})`);
+  const n = seeded();
+  const nl = again(n, ["--local-only", "status"]);
+  ok(nl.out.includes("restore test: none under --local-only"), `--local-only, never tested: the reason named (${nl.out.trim()})`);
+}
+{
+  // The scratch postgres the exit trap could not remove: said in the log.
+  const b = seeded({ rtrestore: "fails", rtrmfails: "1" });
+  const r = again(b, ["restore-test"]);
+  ok(r.code === 1 && (r.out + r.err).includes("was not removed (Error: no container with name or ID found): the next run removes it"), `the trap's rm failing: said (${(r.out + r.err).trim().slice(-200)})`);
+}
+{
+  // compose's answer: no final newline taken; white space inside the name refused, never joined.
+  const n = seeded({ pgs: "none", composenonl: "1" });
+  const nr = again(n, ["restore-test"]);
+  ok(nr.code === 0 && read(join(n.stub, "rtimage")).trim() === "docker.io/pgvector/pgvector:0.8.6-pg16", `compose's answer with no final newline: taken (${nr.code}: ${nr.err.trim()})`);
+  const w = seeded({ pgs: "none", composeimage: "pgvector/pgvector :pg16" });
+  const wr = again(w, ["restore-test"]);
+  ok(wr.code === 1 && wr.err.includes("names no image the test can run") && started(wr).length === 0, `compose's answer with white space inside: refused (${wr.code}: ${wr.err.trim()})`);
+}
+{
+  // The live database larger than four times the copy: the restored database sized by it, in both checks.
+  const b = seeded({ livesize: String(10 * 1024 ** 3), rtfreekb: String(5 * 1024 * 1024) });
+  const r = again(b, ["restore-test"]);
+  ok(r.code === 1 && r.err.includes("storage, which the live brain's data shares, has 5120 MiB free and the restore needs 12288 MiB (the live database's size"), `a live database of 10 GiB: the runtime's storage needs it (${r.code}: ${r.err.trim()})`);
+  const h = seeded({ livesize: String(10 * 1024 ** 3), freekb: String(11 * 1024 * 1024) });
+  const hr = again(h, ["restore-test"]);
+  ok(hr.code === 1 && hr.err.includes("the restored database at the live database's size"), `a live database of 10 GiB: this machine's disk needs it too (${hr.code}: ${hr.err.trim()})`);
+}
+{
+  // A backup's run removes what a killed test left, so no scratch postgres outlives it a month; with no test set up too.
+  const b = sandbox({ args: [], state: { leftcontainers: "open-brain-restore-test-20261201T000000Z\nsomeone-elses\n" } });
+  const r = again(b, ["run"]);
+  ok(r.code === 0 && removed(r).includes("open-brain-restore-test-20261201T000000Z") && !removed(r).includes("someone-elses"), `a backup's run: a killed test's container removed (${r.code}: ${removed(r)})`);
+}
+{
+  // pg_restore's error: quoted values masked, so no thought's text reaches the log, the status file or a notification.
+  const b = seeded({ rtrestore: "fails" });
+  const r = again(b, ["restore-test"]);
+  ok(r.err.includes('type "…" does not exist') && !r.err.includes('"vector"') && !read(join(b.dir, "open-brain.status")).includes('"vector"'), `pg_restore's error: quoted values masked (${r.err.trim().slice(0, 200)})`);
 }
 {
   // A failed test in a run: the backup recorded good first; tried again a day later, not at every login.
