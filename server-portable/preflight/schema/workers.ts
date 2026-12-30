@@ -153,9 +153,10 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "facts"> & 
             const ownPass = h.job?.startsWith(REEMBED_KEY_PREFIX) && h.job !== reembedKey(embModel, embDim) ? h.job : null;
             const target = ownPass === null ? null : parseReembedKey(ownPass);
             const elsewhere = target !== null && !(target.model === embModel && target.dim === embDim);
+            // The note ahead of the command: after it, in parentheses, it was pasted with it, and bash refused it (SMD-4584).
             const oneShot = ownPass !== null && !elsewhere
               ? `, its own pass finished under its key — cd db && bun reembed.ts --url $DATABASE_URL --job ${shellWord(ownPass)}`
-              : `, cd db && bun reembed.ts --url $DATABASE_URL (the vector models row says when)${elsewhere ? `; its pass under ${ownPass}, to another model or width, is the re-embed pass row's to end, if it has not` : ""}`;
+              : ` (the vector models row says when), cd db && bun reembed.ts --url $DATABASE_URL${elsewhere ? `; its pass under ${ownPass}, to another model or width, is the re-embed pass row's to end, if it has not` : ""}`;
             return `${name} ${h.ended ? (h.outcome === "failed" ? "ended on a failure" : "stopped") : "stale"}, and ${why}: it was a reembed.ts --follow run by hand — retire the row — DELETE FROM ob1_config WHERE key = '${key}' — and re-embed with a one-shot run when there is work${oneShot}.`;
           }
           if ((h.stale || h.ended) && sleepHere && h.worker === "reembed") {
@@ -357,8 +358,9 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "facts"> & 
           ? `Re-embed is set aside for a model switch: the scheduler's log names both models and the two ways out — --switch-model, or the recorded model back in deploy/.env with api and sleep recreated.${down ? "" : " The other passes run on meanwhile."}${otherPass}`
         : set.kind === "model-switch" && sw?.made
           ? `The brain records ${!recorded.embedding_model ? "no embedding model now, which is no switch" : `${set.unprintable ? "this stack's model" : cfgModel} now, as this stack is configured`}: the set-aside clears at the scheduler's ${down ? "next sleep once it is started again" : h.running ? "next poll" : "next sleep"}.`
+        // The note after a comma, not in parentheses after the command, which bash refused pasted with it (SMD-4584).
         : set.kind === "model-switch"
-          ? `Re-embed is set aside while the brain records ${holds} and this stack is configured for ${cfgModel}: to keep ${cfgModel}, cd db && OB1_EMBEDDING_MODEL=${shellWord(cfgModel)} bun reembed.ts --url $DATABASE_URL --switch-model (a sleep reads the record again each poll); to keep ${holds}, set OB1_EMBEDDING_MODEL=${shellWord(holds)} (and OB1_EMBEDDING_DIM to its width) in deploy/.env and recreate api and sleep, which read it once.${down ? "" : " The other passes run on meanwhile."}${otherPass}`
+          ? `Re-embed is set aside while the brain records ${holds} and this stack is configured for ${cfgModel}: to keep ${cfgModel}, cd db && OB1_EMBEDDING_MODEL=${shellWord(cfgModel)} bun reembed.ts --url $DATABASE_URL --switch-model, whose record a sleep reads again each poll; to keep ${holds}, set OB1_EMBEDDING_MODEL=${shellWord(holds)} (and OB1_EMBEDDING_DIM to its width) in deploy/.env and recreate api and sleep, which read it once.${down ? "" : " The other passes run on meanwhile."}${otherPass}`
           : down ? (set.kind === "outage" ? null : `Its last period ${set.kind === "statement" ? "held re-embed" : "set re-embed down"} (${set.kind}) — ${reembedDownRemedy(set.kind, true, b?.statementTimeoutS === 0)}; mend that before it starts again, or its first period ${set.kind === "statement" ? "holds it again" : "sets re-embed down again"}.`)
           : set.kind === "statement"
             ? `Re-embed is held until a restart — ${reembedDownRemedy(set.kind, false, b?.statementTimeoutS === 0)}; the other passes run on meanwhile.${otherPass}`

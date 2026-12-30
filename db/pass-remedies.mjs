@@ -33,11 +33,16 @@ function coordinatorUp(pass) {
  * it ran or not; a checkout's command follows for a follower run by hand,
  * the one that can carry a custom --job. Consolidation takes no --job: its
  * key follows the judge model or, in decide mode, the decider and its
- * writer, so the job is named beside it.
+ * writer, so the job is named in a sentence after the command. Every command
+ * here pastes as it is: it ends at a comma, a semicolon or a full stop, or at
+ * the text's end, and holds no note in parentheses, which bash refuses
+ * (SMD-4584; test-preflight's [1m] runs each through bash -n).
  */
 export function restartCommand(worker, job) {
   if (worker === "sleep") return `${coordinatorUp("sleep")}; its settings are OB1_SLEEP_CAPTURE, OB1_SLEEP_ABORT_AFTER, OB1_SLEEP_REEMBED_SHARE, OB1_SLEEP_MAX_WAIT, OB1_SLEEP_RESCAN, OB1_SLEEP_POLL, OB1_SLEEP_WORKERS, OB1_SLEEP_STATEMENT_TIMEOUT, OB1_SLEEP_WORK_MEM and OB1_SLEEP_MAINTENANCE_WORK_MEM there); from a checkout, cd db && bun sleep.ts --url $DATABASE_URL --follow, with each as its flag`;
-  if (worker === "board-sync") return `${coordinatorUp("board-sync")}; from a checkout, cd db && OB1_PASSES=board-sync bun coordinator.ts, or one pass: bun sync-linear.ts --url $DATABASE_URL)`;
+  // The parenthesis closed before the checkout's commands, as the others close it: closed after the last, it ended that
+  // command, and bash refused the paste (SMD-4584).
+  if (worker === "board-sync") return `${coordinatorUp("board-sync")}); from a checkout, cd db && OB1_PASSES=board-sync bun coordinator.ts, or one pass: bun sync-linear.ts --url $DATABASE_URL`;
   // Named beside sleep, workers is left out (planPasses): the advice says so.
   const service = `${coordinatorUp("workers and not sleep")}); from a checkout, `;
   // No compose service runs a re-embed follower: the sleep scheduler does (SMD-2679 PR 4b).
@@ -47,15 +52,16 @@ export function restartCommand(worker, job) {
   // that one (SMD-1311), so the follower starts under the model's own key.
   if (worker === "reembed") return `cd db && bun reembed.ts --url $DATABASE_URL --follow${job && job.startsWith(REEMBED_KEY_PREFIX) && poolModelFor(job) === null ? ` --job ${job}` : ""}`;
   // No compose service runs a re-tag follower (SMD-2298 PR 4a-2): its key follows OB1_METADATA_MODEL and the prompt
-  // version, so the job is named beside it, never pinned (a writing run under another recipe is refused).
-  if (worker === "retag") return `cd db && bun retag.ts --url $DATABASE_URL --follow${job ? ` (its job, ${job}, follows OB1_METADATA_MODEL and the prompt version)` : ""}`;
-  if (worker === "extract") return `${service}cd db && bun extract-entities.ts --url $DATABASE_URL --follow${job ? ` --job ${job} (drop --job when OB1_METADATA_MODEL or the prompt version has changed since)` : ""}`;
+  // version, so the job is named in a sentence after the command, never pinned (a writing run under another recipe is
+  // refused). In parentheses after it, the note was pasted with it, and bash refused it (SMD-4584); so was extract's.
+  if (worker === "retag") return `cd db && bun retag.ts --url $DATABASE_URL --follow${job ? `. Its job, ${job}, follows OB1_METADATA_MODEL and the prompt version` : ""}`;
+  if (worker === "extract") return `${service}cd db && bun extract-entities.ts --url $DATABASE_URL --follow${job ? ` --job ${job}. Drop --job when OB1_METADATA_MODEL or the prompt version has changed since` : ""}`;
   // A decide-mode job names a decider and a writer: started without OB1_CONSOLIDATE_DECIDER the follower runs judge
   // mode, under another key (SMD-4446 PR 2b-2, review pass 5: the words gave the judge's knobs for every job).
   const follows = job && new RegExp(DECIDE_KEY_TAIL_SQL).test(job)
     ? "follows OB1_CONSOLIDATE_DECIDER and its writer, OB1_JUDGE_MODEL, else OB1_METADATA_MODEL: without the decider's knob it runs judge mode, under another key"
     : "follows OB1_JUDGE_MODEL, else OB1_METADATA_MODEL";
-  return `${service}cd db && bun consolidate.ts --url $DATABASE_URL --follow${job ? ` (its job, ${job}, ${follows})` : ""}`;
+  return `${service}cd db && bun consolidate.ts --url $DATABASE_URL --follow${job ? `. Its job, ${job}, ${follows}` : ""}`;
 }
 
 /**
