@@ -29,7 +29,7 @@ import { WORKFLOW, type InstallRun } from "./packages.ts";
 import { readRecord, readRounds, runDir, runsDir, startRecord, updateRecord, type ReworkRound, type RunRecord } from "./record.ts";
 import { reportOf } from "./report.ts";
 import type { FeedbackItem } from "./rework.ts";
-import { addRoundEntry, mainAtStep7, STEP7_MERGES, STEP7_READS, type MainRead, type RoundDeps } from "./round-run.ts";
+import { addRoundEntry, mainAtStep7, roundTakenDigest, STEP7_MERGES, STEP7_READS, windowStartOf, type MainRead, type RoundDeps } from "./round-run.ts";
 import { mergeMessage } from "./round.ts";
 import { run, type RunDeps, type RunLimits, type RunResult, type RunSession, type SessionRequest } from "./run.ts";
 import type { SessionOutcome } from "./session.ts";
@@ -426,6 +426,14 @@ export async function selfCheck(): Promise<number> {
       let atReadThrew = "";
       const atRead = await scenario({ since: "2026-12-22T10:00:00.000Z" }).catch((e: unknown) => { atReadThrew = String((e as Error)?.message ?? e); return undefined; });
       ok(atRead?.record.round?.n === 1, `a window starting at the round's read itself is taken (the boundary; ${atRead?.record.round?.n ?? atReadThrew.slice(0, 120)})`);
+      // SMD-5327 PR 2c-3b review pass 1: the digest the push holds what it is handed to, over the window's start and the feedback both.
+      const taken = atRead?.record.round?.taken;
+      ok(typeof taken === "string" && taken === roundTakenDigest("2026-12-22T10:00:00.000Z", ITEMS) && taken !== roundTakenDigest("2026-12-20T10:00:00.000Z", ITEMS) && taken !== roundTakenDigest("2026-12-22T10:00:00.000Z", ITEMS.slice(1)) && /^[0-9a-f]{64}$/.test(taken), `the round's own record keeps the digest of its window's start and its feedback (\`taken\`), which another start or other feedback changes (${taken})`);
+      ok(windowStartOf("2026-12-20T10:00:00Z") === Date.parse("2026-12-20T10:00:00Z") && windowStartOf("not a time") === null && windowStartOf(7) === null && windowStartOf(null) === null, "a window's start is read by one rule, the push's too (`windowStartOf`): a string naming a time, else none");
+      const notString = world();
+      let notStringThrew = "";
+      await scenario({ w: notString, since: 1_766_224_800_000 as unknown as string }).catch((e: unknown) => { notStringThrew = String((e as Error)?.message ?? e); });
+      ok(notStringThrew.includes("which isn't a time") && readRecord(notString.pubDir).rounds === undefined, `a window's start that is a number, not a string: refused before any write (${notStringThrew.slice(0, 120)})`);
     });
 
     await section("a published record the round wasn't taken on throws before any write, naming what differs (review pass 1)", async () => {

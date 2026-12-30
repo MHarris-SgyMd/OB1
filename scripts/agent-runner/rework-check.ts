@@ -372,9 +372,16 @@ export async function selfCheck(): Promise<number> {
 
   await section("acts on the PR since agent-rework's add (rework.ts `actsSinceAdd`; SMD-5327 PR 2c-3b)", () => {
     const ADD = Date.parse("2026-12-14T12:00:00Z");
-    const approval = (more: Partial<FeedbackItem> = {}): FeedbackItem => item({ kind: "review", body: "", reviewState: "APPROVED", at: "2026-12-14T12:00:00.001Z", ...more });
+    const approval = (more: Partial<FeedbackItem> = {}): FeedbackItem => item({ kind: "review", body: "", reviewState: "APPROVED", at: "2026-12-14T12:30:00Z", ...more });
     const acts = (items: FeedbackItem[], login: string | null = LOGIN, more: Partial<PrFeedback> = {}) => actsSinceAdd(pr(items, more), login, [BOT], ADD);
-    ok(acts([approval({ at: "2026-12-14T12:00:00Z" })]).reasons.length === 0 && acts([approval()]).reasons.length === 1 && acts([approval()]).reasons[0].includes("approved by the maintainer since agent-rework's add"), "an approval at the add's own time is none after it; one a millisecond later is (the boundary)");
+    // Review pass 1: GitHub's times are whole seconds, the add's Linear's milliseconds, so an act in the add's own second
+    // can't be ordered against it (rows of the push's too, round-push-check.ts).
+    const inSecond = (r: ReturnType<typeof acts>): boolean => r.reasons.length === 0 && r.unplaceable?.includes("in the same second as agent-rework's add (2026-12-14T12:00:00.000Z)") === true;
+    ok(inSecond(acts([approval({ at: "2026-12-14T12:00:00Z" })])) && inSecond(acts([approval({ at: "2026-12-14T12:00:00.001Z" })])), "an approval in the add's own second, at its time or a millisecond after: unplaceable, its order against the add can't be told");
+    ok(acts([approval({ at: "2026-12-14T12:00:01Z" })]).reasons.length === 1 && acts([approval({ at: "2026-12-14T12:00:01Z" })]).reasons[0].includes("approved by the maintainer since agent-rework's add") && acts([approval({ at: "2026-12-14T12:00:01Z" })]).unplaceable === null, "an approval one second after the add's second: an act (the boundary)");
+    ok(acts([approval({ at: "2026-12-14T11:59:59Z" })]).reasons.length === 0 && acts([approval({ at: "2026-12-14T11:59:59Z" })]).unplaceable === null, "an approval one second before the add's second: before the add, none");
+    const midAdd = actsSinceAdd(pr([approval({ at: "2026-12-14T12:00:00Z" })]), LOGIN, [BOT], Date.parse("2026-12-14T12:00:00.400Z"));
+    ok(midAdd.reasons.length === 0 && midAdd.unplaceable?.includes("in the same second") === true, "an add at 12:00:00.400 and an approval GitHub writes as 12:00:00: unplaceable, though its written time is before the add");
     ok(acts([approval({ author: "a-stranger" })]).reasons.length === 0 && acts([approval({ author: LOGIN.toLowerCase() })]).reasons.length === 1, "a stranger's approval is ignored (\"the maintainer's login only\", 2026-12-29, item 2); the maintainer's, case aside, counts");
     ok(acts([approval({ reviewState: "DISMISSED" })]).reasons.length === 0 && acts([approval({ reviewState: "PENDING", at: null })]).reasons.length === 0 && actsSinceAdd(pr([approval({ author: BOT })]), BOT, [BOT], ADD).reasons.length === 0 && acts([approval({ reviewState: "COMMENTED" })]).reasons.length === 0, "an approval since dismissed (its state now), a pending review, the App's own under a login configured as the maintainer's, and a review that only comments: none counts");
     ok(acts([approval({ hidden: true })]).reasons.length === 1, "a hidden approval counts, as its verdict does");
@@ -382,7 +389,8 @@ export async function selfCheck(): Promise<number> {
     const ev = (kind: "closed" | "reopened", at: string) => ({ kind, at, actor: "someone" });
     const reopened = acts([], LOGIN, { events: [ev("closed", "2026-12-14T12:30:00Z"), ev("reopened", "2026-12-14T12:40:00Z")] });
     ok(reopened.reasons.length === 1 && reopened.reasons[0].includes("closed or reopened since agent-rework's add (2 time(s), the last reopened at 2026-12-14T12:40:00Z by someone)"), `closed and reopened after the add, by anyone: a reason (${reopened.reasons[0]})`);
-    ok(acts([], LOGIN, { events: [ev("closed", "2026-12-13T12:00:00Z"), ev("reopened", "2026-12-14T12:00:00Z")] }).reasons.length === 0 && acts([], LOGIN, { events: [ev("reopened", "2026-12-14T12:00:00.001Z")] }).reasons.length === 1, "a close and reopen at or before the add is none; a reopen a millisecond after it is (the boundary)");
+    ok(acts([], LOGIN, { events: [ev("closed", "2026-12-13T12:00:00Z"), ev("reopened", "2026-12-14T11:59:59Z")] }).reasons.length === 0 && acts([], LOGIN, { events: [ev("closed", "2026-12-13T12:00:00Z"), ev("reopened", "2026-12-14T11:59:59Z")] }).unplaceable === null && acts([], LOGIN, { events: [ev("reopened", "2026-12-14T12:00:01Z")] }).reasons.length === 1, "a close and reopen before the add's second is none; a reopen one second after it is (the boundary)");
+    ok(inSecond(acts([], LOGIN, { events: [ev("reopened", "2026-12-14T12:00:00Z")] })) && inSecond(acts([], LOGIN, { events: [ev("closed", "2026-12-14T12:00:00.001Z")] })), "a reopen or a close in the add's own second: unplaceable (review pass 1)");
     ok(acts([], LOGIN, { events: [ev("closed", "not a time")] }).unplaceable?.includes("close or reopen") === true, "a close or reopen at a time that can't be read is unplaceable");
   });
 
@@ -409,6 +417,19 @@ export async function selfCheck(): Promise<number> {
     ok(changed(diff([item({ author: LOGIN.toUpperCase() }), review(), line()]), 0), "the author compared case aside");
     const odd = takenFeedbackChanged(pr([item({ editedAt: "then" })]), [item()], LOGIN, [BOT], SINCE, ADD);
     ok("unplaceable" in odd, "an item of the maintainer's at a time that can't be read: unplaceable");
+    // Review pass 1: each field the compare reads, changed alone, so dropping it from an item's words or identity fails a row.
+    const is = (d: ReturnType<typeof diff>, c: number, u: number): boolean => !("unplaceable" in d) && d.changed === c && d.untaken === u;
+    ok(is(diff([item({ body: "please fix the bound, now" }), review(), line()]), 1, 0), "only the body differs, its edit time the same: changed (an item's words)");
+    ok(is(diff([item({ at: "2026-12-14T11:05:00Z" }), review(), line()]), 1, 1), "only the time differs, both in the window: one taken item gone, one untaken (an item's identity)");
+    ok(is(diff([item(), item({ body: "the review", at: "2026-12-14T11:10:00Z" }), line()]), 1, 1), "only the kind differs, a comment where a review was, its body and time the same: one gone, one untaken (an item's identity)");
+    ok(is(diff([item(), review(), line({ path: "b.ts" })]), 1, 1), "only the file differs, a line comment on another file: one gone, one untaken (an item's identity)");
+    // Review pass 1: the window opens after `since`, never at it: 2d hands the add's time as the next round's `since`,
+    // and the round before took an item at its add's time (its window ends there, inclusive), so no item is in two.
+    ok(is(diff([...taken, item({ at: "2026-12-14T10:00:00Z", body: "at the window's start" })]), 0, 0), "an item made exactly at the window's start: outside it, ignored");
+    ok(is(diff([...taken, item({ at: "2026-12-14T10:00:00.001Z", body: "a millisecond after" })]), 0, 1) && is(diff([...taken, item({ at: "2026-12-14T10:00:01Z", body: "a second after" })]), 0, 1), "an item a millisecond, or a second, after the window's start: in it, untaken");
+    const atStart = feedbackFor(pr([item({ at: "2026-12-14T10:00:00Z" })]), RULES, SINCE, ADD);
+    const pastStart = feedbackFor(pr([item({ at: "2026-12-14T10:00:01Z" })]), RULES, SINCE, ADD);
+    ok(atStart.items.length === 0 && atStart.reasons.some((r) => r.startsWith("no feedback from the maintainer since")) && pastStart.items.length === 1 && pastStart.reasons.length === 0, "the selection's window alike: an item at its start is no round's, one a second after is");
   });
 
   await section("the selection holds a PR approved by the maintainer, or closed and reopened, since the add (SMD-5327 PR 2c-3b; the maintainer's call, 2026-12-30, \"Hold at selection too\")", () => {
@@ -418,6 +439,15 @@ export async function selfCheck(): Promise<number> {
     ok(reopened.reasons.length === 1 && reopened.reasons[0].includes("closed or reopened since agent-rework's add"), `closed and reopened since the add: held (${reopened.reasons[0]})`);
     const before = reworkReasons(ticket("SMD-1"), facts({ feedback: pr([item(), item({ kind: "review", body: "", reviewState: "APPROVED", at: "2026-12-14T11:30:00Z" })], { events: [{ kind: "closed", at: "2026-12-14T10:30:00Z", actor: LOGIN }, { kind: "reopened", at: "2026-12-14T10:31:00Z", actor: LOGIN }] }) }), RULES);
     ok(before.reasons.length === 0 && before.since === "2026-12-14T10:00:00Z", `an approval, and a close and reopen, before the add: taken, its window's start the PR's opening (${before.reasons.join("; ")}, ${before.since})`);
+    // Review pass 1: an act in the add's own second holds the ticket too, by the same rule as the push (`actsSinceAdd`).
+    const review = (at: string): FeedbackItem => item({ kind: "review", body: "", reviewState: "APPROVED", at });
+    const heldInSecond = (r: ReturnType<typeof reworkReasons>): boolean => r.reasons.length === 1 && r.reasons[0].includes("in the same second as agent-rework's add");
+    ok(heldInSecond(reworkReasons(ticket("SMD-1"), facts({ feedback: pr([item(), review("2026-12-14T12:00:00Z")]) }), RULES)) && heldInSecond(reworkReasons(ticket("SMD-1"), facts({ feedback: pr([item()], { events: [{ kind: "reopened", at: "2026-12-14T12:00:00Z", actor: LOGIN }] }) }), RULES)), "an approval, or a reopen, in the add's own second: held, its order against the add unknown");
+    const midTicket = ticket("SMD-1", { history: [add("2026-12-10T09:00:00Z", ["L-ready"]), add("2026-12-14T12:00:00.400Z", ["L-rework"])] });
+    ok(heldInSecond(reworkReasons(midTicket, facts({ feedback: pr([item(), review("2026-12-14T12:00:00Z")]) }), RULES)), "an add at 12:00:00.400 and an approval GitHub writes as 12:00:00: held");
+    const nextSecond = reworkReasons(ticket("SMD-1"), facts({ feedback: pr([item(), review("2026-12-14T12:00:01Z")]) }), RULES);
+    ok(nextSecond.reasons.length === 1 && nextSecond.reasons[0].includes("approved by the maintainer since agent-rework's add"), `an approval one second after the add's second: held as an act (${nextSecond.reasons[0]})`);
+    ok(reworkReasons(ticket("SMD-1"), facts({ feedback: pr([item(), review("2026-12-14T11:59:59Z")]) }), RULES).reasons.length === 0, "an approval one second before the add's second: taken");
     const odd = reworkReasons(ticket("SMD-1"), facts({ feedback: pr([item()], { events: [{ kind: "closed", at: "then", actor: LOGIN }] }) }), RULES);
     ok(odd.reasons.length === 1 && odd.reasons[0].includes("can't place"), "a close or reopen at a time that can't be read holds it");
     ok(reworkReasons(ticket("SMD-1"), facts({ runs: [run({ lastReadAt: "2026-12-14T10:30:00Z" })] }), RULES).since === "2026-12-14T10:30:00Z" && reworkReasons(ticket("SMD-1"), facts({ runs: [] }), RULES).since === null, "`since` is the last landed round's read time where there is one; null where the rule stopped before it");

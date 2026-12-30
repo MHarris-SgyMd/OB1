@@ -343,28 +343,52 @@ export function feedbackFor(pr: PrFeedback, rules: ReworkRules, since: number, l
 }
 
 /**
+ * Where a GitHub time falls against agent-rework's add (`reworkAt`, Linear's, in ms), by whole seconds, since GitHub
+ * gives its events' and reviews' times in whole seconds (SMD-5327 PR 2c-3b review pass 1): `after`, in a later second;
+ * `before`, in an earlier one; `same`, in the add's own second, where an act just after the add reads as just before
+ * it, so its order can't be told; `unread`, a time that can't be read. `actsSinceAdd` places every act by it, for the
+ * selection and a round's read before its push alike.
+ */
+function placeAgainstAdd(iso: string, reworkAt: number): "after" | "before" | "same" | "unread" {
+  const t = time(iso);
+  if (!Number.isFinite(t) || !Number.isFinite(reworkAt)) return "unread";
+  const s = Math.floor(t / 1000);
+  const add = Math.floor(reworkAt / 1000);
+  return s > add ? "after" : s < add ? "before" : "same";
+}
+
+/**
  * The acts on a PR since agent-rework's last add (`reworkAt`, ms) that end a round short with no push, and hold the
  * ticket at selection (SMD-5327 PR 2c-3b; "Decided by the maintainer, 2026-12-22", item 3, and 2026-12-30, items 1
  * and 3): the PR closed or reopened after the add, by anyone (`events`); then a review approving it, made after the
  * add, by the maintainer's GitHub login (`login`, case aside), not the App's (`botLogins`): "the maintainer's login
  * only" (2026-12-29, item 2). Its state is the review's current one, so an approval since dismissed no longer counts; a
  * hidden one still does, as its verdict does (`feedbackFor`). With no login, no approval is looked for (the caller
- * says why). `unplaceable` names a time among them that can't be read, whose order against the add can't be told.
- * An act at the add's own time is no act after it.
+ * says why). `unplaceable` names a time among them whose order against the add can't be told: one that can't be read,
+ * or one in the add's own second (`placeAgainstAdd`), checked before any act of its kind is counted. Selection holds
+ * on either; a round's read before its push ends marked `step8End` (round-push.ts `roundPush`).
  */
 export function actsSinceAdd(pr: PrFeedback, login: string | null, botLogins: string[], reworkAt: number): { reasons: string[]; unplaceable: string | null } {
   const reasons: string[] = [];
-  const after = (iso: string): boolean => time(iso) > reworkAt;
-  if (pr.events.some((e) => !Number.isFinite(time(e.at)))) return { reasons, unplaceable: `a close or reopen of its PR #${pr.number} holds a time the read can't place` };
-  const moved = pr.events.filter((e) => after(e.at));
+  const addIso = Number.isFinite(reworkAt) ? new Date(reworkAt).toISOString() : "a time that can't be read";
+  const inAddSecond = (what: string, at: string): string => `${what} at ${at}, in the same second as agent-rework's add (${addIso}): GitHub gives whole seconds, so whether it came after the add can't be told`;
+  const events = pr.events.map((e) => ({ e, place: placeAgainstAdd(e.at, reworkAt) }));
+  if (events.some((x) => x.place === "unread")) return { reasons, unplaceable: `a close or reopen of its PR #${pr.number} holds a time the read can't place` };
+  const sameEvent = events.find((x) => x.place === "same");
+  if (sameEvent !== undefined) return { reasons, unplaceable: inAddSecond(`its PR #${pr.number} was ${sameEvent.e.kind}`, sameEvent.e.at) };
+  const moved = events.filter((x) => x.place === "after").map((x) => x.e);
   if (moved.length) {
     const last = moved[moved.length - 1];
     reasons.push(`its PR #${pr.number} was closed or reopened since agent-rework's add (${moved.length} time(s), the last ${last.kind} at ${last.at} by ${last.actor || "a deleted account"})`);
   }
   if (login === null) return { reasons, unplaceable: null };
-  const approvals = pr.items.filter((i) => i.kind === "review" && i.reviewState === "APPROVED" && i.at !== null && same(i.author, login) && !botLogins.some((b) => same(i.author, b)));
-  if (approvals.some((i) => !Number.isFinite(time(i.at as string)))) return { reasons, unplaceable: `an approval of its PR #${pr.number} by the maintainer holds a time the read can't place` };
-  const since = approvals.filter((i) => after(i.at as string));
+  const approvals = pr.items
+    .filter((i) => i.kind === "review" && i.reviewState === "APPROVED" && i.at !== null && same(i.author, login) && !botLogins.some((b) => same(i.author, b)))
+    .map((i) => ({ at: i.at as string, place: placeAgainstAdd(i.at as string, reworkAt) }));
+  if (approvals.some((x) => x.place === "unread")) return { reasons, unplaceable: `an approval of its PR #${pr.number} by the maintainer holds a time the read can't place` };
+  const sameApproval = approvals.find((x) => x.place === "same");
+  if (sameApproval !== undefined) return { reasons, unplaceable: inAddSecond(`an approval of its PR #${pr.number} by the maintainer was made`, sameApproval.at) };
+  const since = approvals.filter((x) => x.place === "after");
   if (since.length) reasons.push(`its PR #${pr.number} was approved by the maintainer since agent-rework's add (at ${since[since.length - 1].at})`);
   return { reasons, unplaceable: null };
 }

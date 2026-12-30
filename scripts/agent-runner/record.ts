@@ -210,13 +210,16 @@ export const roundEndOutcome = (x: ReworkRound): Outcome | null => (typeof x.out
  * null until the round has read or made it (none made when `main` was already in the head). `step7`, absent until step 7
  * merges a newer `main` into the gated head (round-run.ts `step7Merge`, SMD-5327 PR 2c-2), lists each such merge in
  * turn: that `main`, written before the merge is made, and the merge, null until it is made and held to the runner's.
+ * `taken`, the digest of the feedback the round was handed and its window's start (round-run.ts `roundTakenDigest`,
+ * written by `roundStart`; SMD-5327 PR 2c-3b review pass 1), to which round-push.ts `roundPush` holds what it is handed;
+ * absent on a round's record written before.
  *
  * A round's record keeps its own `pr` and `claimId` null: the published run's record holds both. `classify` and
  * `isPublished` read a round first, and step 0's delete of a token left beside a settled record and its orphan sweep's
  * named claims skip one (`isRound`, review pass 6); but live-run.ts `heldAfterStepZero` and live.ts `recordOfClaim`
  * find a record by its claim alone, and would take a round naming the claim for its holder (review pass 4).
  */
-export type RoundOf = { n: number; published: string; pr: number; claimId: string; startHead: string; main: string | null; merged: string | null; step7?: { main: string; merged: string | null }[] };
+export type RoundOf = { n: number; published: string; pr: number; claimId: string; startHead: string; main: string | null; merged: string | null; step7?: { main: string; merged: string | null }[]; taken?: string };
 
 /**
  * Whether a record is a rework round's own (`round` an object): every reader asks this one question, so a `round` of

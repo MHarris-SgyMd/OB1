@@ -30,6 +30,7 @@
  * report.ts, and round.ts, record.ts and rework-reads.ts never import it.
  */
 
+import { createHash } from "node:crypto";
 import { lstatSync } from "node:fs";
 import { refOf } from "./bundle.ts";
 import { CLONE_MAIN } from "./clone.ts";
@@ -50,8 +51,9 @@ import { maskTokens, oneLine } from "./text.ts";
  * run() doesn't read but round-push.ts `roundPush` compares the same window by, handed the same object (PR 2d). Its
  * window ends at agent-rework's add, so 2d records the add's time as `readAt`, and the next round's window starts there
  * ("Decided by the maintainer, 2026-12-30", item 4). `roundStart` holds each to the record, and `since` to parse, no
- * later than `readAt`. The claim goes into the worker's brief alone: the round's own record keeps none (record.ts
- * `RoundOf`).
+ * later than `readAt`, and keeps the digest of `since` and `items` in the round's own record, to which the push holds
+ * what it is handed (`roundTakenDigest`; review pass 1). The claim goes into the worker's brief alone: the round's own
+ * record keeps none (record.ts `RoundOf`).
  */
 export type RoundInput = { published: string; pr: number; branch: string; claimId: string; startHead: string; readAt: string; since: string; items: FeedbackItem[] };
 
@@ -87,7 +89,8 @@ const trunc = (s: string, n = 200): string => oneLine(maskTokens(s ?? ""), n);
  * run's record must be a directory under the runs, no round's own, of this ticket, still open, naming the PR, the
  * branch and the claim the caller gave, its rounds readable with none still open, and its head the runner last pushed
  * (record.ts `lastPushedHead`) the caller's `startHead`, and the feedback's window starting at a time no later than the
- * round's read (`since`, `readAt`). The number is past every entry's, counted or not (`lastN`).
+ * round's read (`since`, `readAt`; `windowStartOf`). The number is past every entry's, counted or not (`lastN`). The
+ * round it returns keeps the digest of the feedback and the window's start it was handed (`roundTakenDigest`).
  * Throws, naming what differs, where any of it fails: the rework rule read the same record to take the ticket, so a
  * difference is a caller's or the record's, and nothing is written for it.
  */
@@ -113,11 +116,41 @@ export function roundStart(state: string, ticket: string, ri: RoundInput): { n: 
   if (last !== ri.startHead) refuse(`the head the runner last pushed is ${last === null ? "unknown" : last.slice(0, 12)}, not ${shownText(ri.startHead, 12)}`);
   if (!OBJECT_ID.test(ri.startHead)) refuse("the head it starts from is no full commit id");
   // The window's start, read as the rework rule read it: a time, no later than the round's read (SMD-5327 PR 2c-3b).
-  if (typeof ri.since !== "string" || !Number.isFinite(Date.parse(ri.since))) refuse(`its feedback's window starts at ${shownText(ri.since, 40)}, which isn't a time`);
-  if (!(Date.parse(ri.since) <= Date.parse(ri.readAt))) refuse(`its feedback's window starts at ${shownText(ri.since, 40)}, after the round's read at ${shownText(ri.readAt, 40)}`);
+  const since = windowStartOf(ri.since);
+  if (since === null) refuse(`its feedback's window starts at ${shownText(ri.since, 40)}, which isn't a time`);
+  else if (!(since <= Date.parse(ri.readAt))) refuse(`its feedback's window starts at ${shownText(ri.since, 40)}, after the round's read at ${shownText(ri.readAt, 40)}`);
   const n = readRounds(pub).lastN + 1;
-  return { n, publishedDir: dir, round: { n, published: ri.published, pr: ri.pr, claimId: ri.claimId, startHead: ri.startHead, main: null, merged: null } };
+  return { n, publishedDir: dir, round: { n, published: ri.published, pr: ri.pr, claimId: ri.claimId, startHead: ri.startHead, main: null, merged: null, taken: roundTakenDigest(ri.since, ri.items) } };
 }
+
+/**
+ * A feedback window's start as a round is handed it (`RoundInput.since`), in ms; null where it is no string naming a
+ * time. `roundStart` and round-push.ts `roundPush` read it by this one rule (SMD-5327 PR 2c-3b review pass 1).
+ */
+export function windowStartOf(since: unknown): number | null {
+  if (typeof since !== "string") return null;
+  const t = Date.parse(since);
+  return Number.isFinite(t) ? t : null;
+}
+
+/** A value's JSON with every object's keys sorted, at any depth: equal values give one text, whatever their keys' order. */
+const canonicalJson = (v: unknown): string => {
+  if (Array.isArray(v)) return `[${v.map((x) => (x === undefined ? "null" : canonicalJson(x))).join(",")}]`;
+  if (v !== null && typeof v === "object") {
+    const o = v as Record<string, unknown>;
+    return `{${Object.keys(o).filter((k) => o[k] !== undefined).sort().map((k) => `${JSON.stringify(k)}:${canonicalJson(o[k])}`).join(",")}}`;
+  }
+  return JSON.stringify(v) ?? "null";
+};
+
+/**
+ * The digest of the feedback a round was handed and its window's start (`RoundInput.items`, `RoundInput.since`): a
+ * sha256 over their canonical JSON. `roundStart` keeps it in the round's own record (record.ts `RoundOf.taken`), and
+ * round-push.ts `roundPush` holds the `round` it is handed to it before comparing the window read again, so a caller
+ * handing the push other feedback, or another start, than run() was given ends the round there (SMD-5327 PR 2c-3b
+ * review pass 1).
+ */
+export const roundTakenDigest = (since: string, items: FeedbackItem[]): string => createHash("sha256").update(canonicalJson({ since, items }), "utf8").digest("hex");
 
 /** Add the round's entry to its published run's record, its number still past every entry's. Throws as updateRecord does, or when another entry took the number meanwhile. */
 export function addRoundEntry(publishedDir: string, entry: ReworkRound): void {
