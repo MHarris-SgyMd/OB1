@@ -41,8 +41,17 @@ import { decideEntities, type DecideFn } from "./hybrid-extract.ts";
 import { classifyGenre, presignalGenre, type ChooseFn } from "./genre.ts";
 import { extractMetadata } from "./metadata.ts";
 import { citedIn, DUE_ONLY_LEVEL, flooredIn, forWriter, INFER_PROMPT, INFER_PROMPT_VERSION, inferPriority, inferredStatement, INFERRED_CEILING, modelDay, negatedIn, quotedIn, readAnswer, resolveDue } from "./priority-infer.ts";
+import { quietPort } from "./test-support.ts";
 
 const { assert, report } = createAssert();
+
+// A port nothing listens on, for a row that meets a refused connection: a
+// port read from a `port: 0` server and stopped was free for the next stub
+// (SMD-5359), and the misconfiguration row's plain-HTTP stub was once given
+// its embeddings' "closed" port, so the capture was refused at its embedding
+// call instead. quietPort's is below the kernels' ranges for port 0, so no
+// stub of the suite's can be given it, and a row may still bind it later.
+const closedNow = quietPort;
 
 console.log("\n[1] Every canonical type passes through untouched");
 {
@@ -1114,7 +1123,6 @@ console.log("\n[13] A provider that does not answer (SMD-2888): providerDown nam
   }
   // A port nothing listens on, taken just before it is dialled: one taken
   // earlier may be another process's by then (review pass 3: a 404 answered).
-  const closedNow = () => { const srv = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("") }); const port = srv.port; srv.stop(true); return port; };
   let thrown: unknown;
   try { await extractMetadata("x", { kind: "capture" }, resolveEmbedConfig({ OB1_LLM_BASE_URL: `http://127.0.0.1:${closedNow()}/v1`, OB1_LLM_LOCAL: "1" })); } catch (e) { thrown = e; }
   assert((thrown as { code?: string } | undefined)?.code === "ECONNREFUSED", `a closed port: extractMetadata throws the runtime's error, as before (${String(thrown)})`);
@@ -1213,7 +1221,8 @@ console.log("\n[13] A provider that does not answer (SMD-2888): providerDown nam
   // carries vector_failed, and the reply names the EMBEDDINGS endpoint, not
   // the chat one (review pass 1: every other test used one base for both).
   const embedPort = closedNow();
-  const chatPort = closedNow();
+  let chatPort = closedNow();
+  while (chatPort === embedPort) chatPort = closedNow();
   const written: Record<string, any>[] = [];
   const store = { textForgottenAt: async () => null, captureThought: async (args: Record<string, unknown>) => { written.push(args); return { id: "00000000-0000-4000-8000-0000000000b1", existed: false }; } };
   const ctx = createContext({
@@ -1234,11 +1243,16 @@ console.log("\n[13] A provider that does not answer (SMD-2888): providerDown nam
   // A chat failure that is no outage — TLS spoken to a plain-HTTP port, a
   // misconfiguration (Bun: EPROTO) — still fails the capture, and nothing is
   // written (review pass 2: no test showed the chat catch rethrowing).
+  // Its embeddings answer, from a stub of its own held open beside `plain`, so
+  // `plain` can't be given their number, and no closed port's number reaches
+  // the row (SMD-5359: `plain` was once given `embedPort`'s, and the capture
+  // was refused at its embedding call, before the chat call the row tests).
   const plain = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("{}") });
+  const embeds = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => Response.json({ data: [{ embedding: [0.1, 0.2, 0.3, 0.4] }] }) });
   try {
     const written2: unknown[] = [];
     const ctx2 = createContext({
-      env: () => ({ OB1_LLM_BASE_URL: `http://127.0.0.1:${embedPort}/v1`, OB1_LLM_LOCAL: "1", OB1_CHAT_BASE_URL: `https://127.0.0.1:${plain.port}/v1`, OB1_CHAT_LOCAL: "1" }),
+      env: () => ({ OB1_LLM_BASE_URL: `http://127.0.0.1:${embeds.port}/v1`, OB1_LLM_LOCAL: "1", OB1_EMBEDDING_DIM: "4", OB1_CHAT_BASE_URL: `https://127.0.0.1:${plain.port}/v1`, OB1_CHAT_LOCAL: "1" }),
       store: async () => ({ textForgottenAt: async () => null, captureThought: async (args: unknown) => { written2.push(args); return { id: "00000000-0000-4000-8000-0000000000b2", existed: false }; } }) as never,
       door: "test",
     });
@@ -1286,6 +1300,7 @@ console.log("\n[13] A provider that does not answer (SMD-2888): providerDown nam
     }
   } finally {
     plain.stop(true);
+    embeds.stop(true);
   }
 
   // A search the provider does not answer for (SMD-2891): the store is asked
@@ -1394,7 +1409,6 @@ console.log("\n[13] A provider that does not answer (SMD-2888): providerDown nam
 console.log("\n[14] The vector mender (SMD-2889): a vectorless row gets its vector through update_thought with the stamp it read; two outages in a row stop the tick, and two such ticks running are the provider away; the gate is asked the question the row's writer asked; a failing row is held for doubling sweeps and holds back nothing; a tick acts only under the leader lock");
 {
   const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-  const closedNow = () => { const srv = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("") }); const port = srv.port; srv.stop(true); return port; };
   // A provider that answers an embedding of the configured width; `bad` texts
   // get the status they map to, and a `hook` runs before each answer.
   const bad = new Map<string, number>();
@@ -3278,7 +3292,6 @@ console.log("\n[15] Decide mode (SMD-3115): the tier's verdict; on its outdates 
 console.log("\n[16] The provider's state (SMD-2890): a change is one line, an outage keeps its start; a local endpoint is re-probed while it does not answer and not after; with the knob off, once at start; a hosted one is not probed; an outage only a call can see is probed by a call; a probe ends only what it can see, never overlaps and stops when told; a late outage is passed over; preflight's start-degraded rule");
 {
   const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-  const closedNow = () => { const srv = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("") }); const port = srv.port; srv.stop(true); return port; };
   const until = async (ok: () => boolean, ms: number) => { const end = Date.now() + ms; while (!ok() && Date.now() < end) await sleep(25); return ok(); };
   // The loop's clocks at a test's length (SMD-4715). Production re-probes
   // every whole second at the least and bounds a probe at 2.5 s; the loop's
@@ -4731,7 +4744,8 @@ console.log("\n[18] The priority a text states (SMD-3670): a due phrase resolved
   // (review pass 1), and is of one that cannot (review pass 2); a fault
   // stating it, or a chat endpoint that refuses the connection, never fails the capture.
   const calls = { infer: 0, tags: 0 };
-  const closedPort = (() => { const srv = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("") }); const port = srv.port; srv.stop(true); return port; })();
+  // Not a port read from a stopped `port: 0` server, which the chat stub just below could be given (SMD-5359).
+  const closedPort = closedNow();
   const chat = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: async (req) => {
     const b = await req.json() as { messages: { content: string }[] };
     const isInfer = b.messages[0].content === INFER_PROMPT;

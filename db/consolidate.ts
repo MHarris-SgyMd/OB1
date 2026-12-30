@@ -2869,7 +2869,7 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
     await printQueue(ctx, { statusOnly: STATUS_ONLY, dryRun: DRY_RUN, has102: HAS_102 });
     if (after.failed > 0) await failedRows({ sql, job: JOB, err }, after.failed);
   }
-  leftInPool(after, { err, ttl: TTL, stopping: stops.stopping, limitReached, holders: true });
+  leftInPool(after, { err, job: JOB, ttl: TTL, stopping: stops.stopping, limitReached, holders: true });
   if (configError) {
     err(
       `\n  The provider refused the request itself: ${configError.slice(0, 300)}\n` +
