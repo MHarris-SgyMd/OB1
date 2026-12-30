@@ -229,6 +229,10 @@ export function quoteShown(q: Part['statement']): QuoteShown {
 	return { words, lead: `${q.moreBefore ? '…' : ''}${before}`, trail: `${after}${q.moreAfter ? '…' : ''}`, state: 'in', said: QUOTE_SAID.in };
 }
 
+/** What both pages say of a reviewer's kind that is none of the registry's words, then or now (decidedBy). */
+export const KIND_UNKNOWN = 'a kind this page does not know';
+/** What a decided row that names nobody says, on each page that says who decided (decidedBy's `of`). */
+const NOBODY = { part: 'not recorded: no actor named the decision', proposal: 'not recorded' } as const;
 /**
  * Who decided a row, in the dashboard's words (the proposals page's forms): the key's name with the kind it had
  * then, else the kind it has now, said so. A kind that is none of the registry's words is said to be unknown to this
@@ -242,8 +246,6 @@ export function quoteShown(q: Part['statement']): QuoteShown {
  * that names nobody says is each page's own, and a name's own guillemets are shown single on this page alone, which
  * marks a quote with them.
  */
-export const KIND_UNKNOWN = 'a kind this page does not know';
-const NOBODY = { part: 'not recorded: no actor named the decision', proposal: 'not recorded' } as const;
 export function decidedBy(r: Part['reviewer'], of: 'part' | 'proposal'): string {
 	// A name nobody can see is none, as white space alone is (review pass 4), here and in the listing's own line. It is
 	// asked whole, as the row holds it: the listing's rule (render.ts's nameShown, PR 3a-1's review pass 6), which the
