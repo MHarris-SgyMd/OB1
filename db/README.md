@@ -9170,7 +9170,9 @@ needs `--key-from` beside it, as another brain refuses the canary's key, or
 `--key-file`, a file holding that brain's key alone (a scratch brain no
 connector names; SMD-3379 PR 3b-3b). A
 stack's own endpoint is `/mcp` on its `SERVER_PORT` (8000 by default). Stable's `/canary/mcp` is no canary's: it is the proxy's
-404 from v2.0.0 (SMD-3101).
+404 from v2.0.0 (SMD-3101). A redirect from the endpoint is not followed, so the
+key goes to no other origin: a 3xx at `initialize` is said as `refused initialize
+(HTTP 3xx)` and no probe is written (SMD-4380).
 
 Captures are real writes:
 - **Which brain:** it runs only against a brain whose `brain_info` says tier
