@@ -6867,8 +6867,9 @@ read, decrypted and restored, and holds what the dump did.
   done with it. It is never an argument, an environment variable or printed.
 - **The scratch postgres:**
   - a container named `<project>-restore-test-<UTC time>`;
-  - the image the brain's running postgres runs, or, with the brain down, the
-    one its compose file names;
+  - the image the brain's running postgres runs, by its id, so exactly what
+    runs and nothing to pull; or, with the brain down, the one its compose
+    file names;
   - on no network, with the stack's 1 GiB of `/dev/shm`;
   - its data on a volume of its own.
 
@@ -6878,17 +6879,23 @@ read, decrypted and restored, and holds what the dump did.
   - the audit events lie within the counts the dump recorded;
   - the thoughts differ from those counts by no more than the audit events
     written between each count and the dump, since every change to a thought
-    appends one;
+    through the brain appends one. A `TRUNCATE`, or a write with the audit
+    trigger turned off, can fail a good copy, never pass a bad one. For a
+    copy uploaded before uploads carried counts, only the count after the
+    dump bounds the thoughts;
   - the vector search (`match_thoughts`) finds a thought as its own nearest;
   - the keyword search (`search_thoughts_keyword`) finds a word of that
     thought's.
 - **What it leaves:** nothing. The container and its volume are removed by
   name. A test that was killed leaves them for the next one, which removes
-  them. The upload key's credentials file and the decrypted dump go first,
-  however the run ends.
+  them. The age key, the upload key's credentials file and the decrypted dump
+  go first, however the run ends short of a KILL; a run killed outright
+  leaves them in its own directory for the next run, which removes them.
 - **Disk:**
-  - **On this machine's disk:** room for the copy and its decrypted dump at
-    once, plus the reserve.
+  - **On this machine's disk:** six times the copy, plus the reserve: the
+    copy, its decrypted dump and the restored database at once. On a Mac the
+    podman machine's disk is a file on this disk, and it grows as the restore
+    writes.
   - **In the runtime's own storage,** which the live brain's data shares:
     four times the copy, plus the reserve. That is the podman machine's disk
     on a Mac, and `/var/lib/docker` under Docker Engine. Below that, the test
