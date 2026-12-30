@@ -425,10 +425,14 @@ the header says when one does). Since migration 077 (SMD-2271) a thought with no
 ticket of its own is demoted too when every ticket it is about is finished:
 the keys in its topics, action items or session-summary header all Done,
 Canceled or Duplicate — or, naming none of those, three or more keys in its text, all
-finished — and no open ticket named anywhere in it. Each
+finished — and no open ticket named anywhere in it. Since migration 189 (SMD-5728)
+a thought whose valid window has ended is demoted too, and one whose stated start
+is still to come; an end still to come moves nothing, and a fact whose every
+superseder states a start still to come ranks as current until one starts. Each
 demoted hit says `↓ Ranked ×0.25 — completed` (or `canceled`, `duplicate`, `superseded`,
-`references settled work (SMD-…)` with the deciding keys; the structured reply's
-`demoted` carries the token `references_settled`),
+`expired`, `not started yet`, `references settled work (SMD-…)` with the deciding
+keys; the structured reply's `demoted` carries the tokens `not_started` and
+`references_settled`),
 and the header says how many of the window were demoted, how many carry a
 lifecycle and the latest sync among them — and, when the window held fewer
 current matches than asked for, that one past it may have been missed (raise
@@ -773,7 +777,9 @@ stated and it ended before that), `until`
 before `from`) and `closedBy` (the thought it closed at: the earliest-starting
 thought whose pointer names it, ties by the lower id, where `supersededBy`
 names the newest; null while open). A closed window is a label: the thought is
-returned all the same, and nothing ranks by it. Over MCP a closed window adds
+returned all the same, and the default search ranks nothing by it; under
+`prefer_current`, and in `plan_context`, one that has ended ranks lower, as does
+one whose stated start is still to come (189, SMD-5728). Over MCP a closed window adds
 `⚠ Expired <when> — closed by <id>` after the Superseded line (`⚠ Valid until`
 where the end is still to come), or `— the end its writer stated` where that is
 what closed it (187); a stated start still to come adds `⚠ Valid from <when>`.
@@ -3160,8 +3166,9 @@ clock with no zone, or a zone's abbreviation, is refused (`REFUSED_INPUT`, 400).
   read, and is null (`why`: `not_told`) to one that cannot; its `from` and `until` are the
   ends as the database read them.
 - **Any key may state one:** it says nothing of the brain.
-- **A passed end** is a label. It leaves the validity state and `eligible` as they were;
-  `valid_now` and `valid_at` read it. A fact that ended before its capture, with no start
+- **A passed end** is a label on the default reads. It leaves the validity state and
+  `eligible` as they were; `valid_now` and `valid_at` read it, and `prefer_current`
+  and `plan_context` rank it lower (189). A fact that ended before its capture, with no start
   stated, has `from` null and is taken to have begun.
 - A brain before 187 records the ends on the audit event alone, and the reply says so.
 
