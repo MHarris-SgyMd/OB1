@@ -601,7 +601,8 @@ export async function check(ctx: Context, s: Base & Pick<EmbeddingOut, "columnWi
         ? `none pending${stale}`
         : `${p.pending} pending review, the oldest judged ${p.oldestPendingS === null ? "at an unknown time" : `${ago(p.oldestPendingS)} ago`}${board}${stale}`;
       const old = p.pending > 0 && p.oldestPendingS !== null && p.oldestPendingS > knob.days * 86400;
-      const review = `cd db && bun consolidate.ts --url $DATABASE_URL --list${p.stale ? " (--list stale for the stale ones)" : ""}, or the list_supersession_proposals tool, then --accept or --reject each`;
+      // The stale ones' flag after a comma: in parentheses after the command, bash refused it pasted with it (SMD-4584).
+      const review = `cd db && bun consolidate.ts --url $DATABASE_URL --list${p.stale ? ", --list stale for the stale ones" : ""}, or the list_supersession_proposals tool, then --accept or --reject each`;
       // A knob that is not whole days and a refused board count warn on
       // their own; an old queue still says so beside them, with its remedy.
       const backlog = `A backlog, not a fault: review them — ${review}. OB1_PROPOSALS_WARN_DAYS (${knob.days}) sets how long after its verdict a proposal may wait before this row warns; a pass that re-judges a stale proposal restarts its clock.`;

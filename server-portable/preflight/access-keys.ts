@@ -66,10 +66,11 @@ export function check(ctx: Context): ReturnType<typeof parseKeyRecords> {
   // design (deploy/README.md, "No rate limits on `/mcp`"), so a short one is the
   // endpoint's whole defence. The one key the server sees in plain; a hashed
   // MCP_ACCESS_KEYS entry is only as strong as what was hashed.
+  // The other way in a sentence of its own: in parentheses after the command, bash refused it pasted with it (SMD-4584).
   if (env.MCP_ACCESS_KEY && env.MCP_ACCESS_KEY.length < 32) {
     add("access key strength", "fail",
         `${env.MCP_ACCESS_KEY.length} chars — this key alone opens the endpoint with write scope, and nothing limits guessing it`,
-        "Generate 32 bytes: openssl rand -hex 32 (or move to MCP_ACCESS_KEYS with bun keygen.ts --name laptop --scope write, and unset MCP_ACCESS_KEY)");
+        "Generate 32 bytes: openssl rand -hex 32. Or move to MCP_ACCESS_KEYS with bun keygen.ts --name laptop --scope write, and unset MCP_ACCESS_KEY.");
   }
   return accessKeys;
 }

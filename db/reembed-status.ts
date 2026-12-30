@@ -711,7 +711,7 @@ export async function printStatus(ctx: StatusContext, run: StatusRun): Promise<n
   // same three a run judges; not beside --dry-run, whose "would: refuse" line
   // below is the same text.
   if (STATUS_ONLY && !DRY_RUN && refusalForRun) err(`\n  a run would refuse:${refusalForRun}`);
-  if (c.claimed > 0) for (const h of await leaseHolders(sql, JOB)) out(describeHolder(h));
+  if (c.claimed > 0) for (const h of await leaseHolders(sql, JOB)) out(describeHolder(h, JOB));
   if (c.failed > 0) {
     err(`  failed rows (${Math.min(c.failed, 10)} of ${c.failed}):`);
     await failuresAndHint(ctx);
