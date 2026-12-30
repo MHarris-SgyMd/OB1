@@ -273,6 +273,53 @@ console.log("\n[7] Prompt templates and provider settings take their inputs lite
   assert(win.length > 1 && win.every((c) => estimateTokens(c.content) <= DEFAULT_MAX_TOKENS),
          "…and one over it is cut into windows of the shipped size, not of the threshold");
 
+  // A run with no whitespace is windowed too (SMD-1974). Every stage split on
+  // paragraphs, sentences or whitespace, so a pasted blob was one "word" and
+  // one window however long: 40,000 characters came back as one window of
+  // 10,000 estimated tokens, embedded cut silently at the provider's batch.
+  // The fixture's alphabet is built from character codes, not written out.
+  const range = (from: number, n: number) => Array.from({ length: n }, (_, i) => String.fromCharCode(from + i)).join("");
+  const alphabet = `${range(65, 26)}${range(97, 26)}${range(48, 10)}+/`;
+  const run = (n: number) => Array.from({ length: n }, (_, i) => alphabet[(i * 7 + (i >> 3)) % alphabet.length]).join("");
+  for (const n of [20_000, 40_000]) {
+    const blob = run(n);
+    const ws = chunkContent(blob, { maxTokens: DEFAULT_MAX_TOKENS });
+    const most = Math.max(...ws.map((c) => estimateTokens(c.content)));
+    assert(ws.length === Math.ceil(n / (DEFAULT_MAX_TOKENS * 4)) && most <= DEFAULT_MAX_TOKENS,
+           `a spaceless run of ${n} characters is ${ws.length} windows, the largest ${most} estimated tokens — none over ${DEFAULT_MAX_TOKENS}`);
+    assert(ws.map((c) => c.content).join("") === blob, `…and its windows rejoin to the run: no character lost or repeated (${n})`);
+  }
+  // The embedding path's windows for the blob, under each configuration this
+  // section resolves: within the window size it derived, and within the
+  // model's own window where the table knows it.
+  const blob40 = run(40_000);
+  for (const [name, cfg] of [["embeddinggemma", gemma], ["qwen3-embedding:4b", qwen], ["granite-embedding", granite], ["an unlisted model", unknown], ["OB1_CHUNK_TOKENS=1200", pinned], ["an empty environment", resolveEmbedConfig({})]] as const) {
+    const ws = chunkContent(blob40, { maxTokens: cfg.chunkTokens, threshold: cfg.chunkThreshold, overlapTokens: cfg.chunkOverlap });
+    const most = Math.max(...ws.map((c) => estimateTokens(c.content)));
+    assert(ws.length > 1 && most <= cfg.chunkTokens && (cfg.modelWindow === undefined || most < cfg.modelWindow),
+           `${name}: the 40,000-character blob embeds as ${ws.length} windows of at most ${most} estimated tokens, under its ${cfg.chunkTokens}-token size${cfg.modelWindow ? ` and its ${cfg.modelWindow}-token window` : ""}`);
+  }
+  // A cut by characters never ends between the halves of a surrogate pair.
+  const emoji = `a${"\u{1F600}".repeat(5000)}`;
+  const emojiWs = chunkContent(emoji, { maxTokens: 600, overlapTokens: 75 });
+  assert(emojiWs.length > 1 && emojiWs.every((c) => estimateTokens(c.content) <= 600 && !/[\uD800-\uDBFF]$/.test(c.content) && !/^[\uDC00-\uDFFF]/.test(c.content)) && emojiWs.map((c) => c.content).join("") === emoji,
+         `a run of emoji is cut into ${emojiWs.length} windows within the size, each pair whole, rejoining to the run`);
+  // A run inside prose is cut where it starts and ends, and the prose around
+  // it is packed by words as before; a window packed from words closes before
+  // the word that would pass the size, not after it.
+  const mixedWs = chunkContent(`${"Anita wrote about the brain. ".repeat(200)}${run(30_000)} ${"Dev replied with more words. ".repeat(200)}`, { maxTokens: DEFAULT_MAX_TOKENS });
+  assert(mixedWs.every((c) => estimateTokens(c.content) <= DEFAULT_MAX_TOKENS) && mixedWs.some((c) => c.content.includes("Anita")) && mixedWs.some((c) => c.content.includes("Dev")),
+         `a blob between paragraphs of prose: ${mixedWs.length} windows, every one within the size, the prose either side kept`);
+  // Words before a run in one sentence are a window of their own, ahead of it:
+  // the run is not cut while they wait to be packed.
+  const inOneSentence = `see this ${run(10_000)} and the rest`;
+  const orderWs = chunkContent(inOneSentence, { maxTokens: 600, overlapTokens: 0 });
+  assert(orderWs.every((c) => estimateTokens(c.content) <= 600) && orderWs.map((c) => c.content).join("").replace(/\s+/g, "") === inOneSentence.replace(/\s+/g, ""),
+         `words either side of a run in one sentence stay in order: ${orderWs.length} windows, the first opening ${JSON.stringify(orderWs[0].content.slice(0, 8))}`);
+  const unpunctuated = Array.from({ length: 3000 }, (_, i) => `w${i % 50}x`).join(" ");
+  assert(chunkContent(unpunctuated, { maxTokens: 300, overlapTokens: 37 }).every((c) => estimateTokens(c.content) <= 300),
+         "an unpunctuated run of words is packed into windows none of which passes the size by the word that filled it");
+
   // The provider timeout follows the same rule. A zero would fail every call,
   // so it means the default rather than "no time at all".
   const defaultMs = DEFAULT_LLM_TIMEOUT_S * 1000;
