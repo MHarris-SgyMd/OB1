@@ -2845,6 +2845,30 @@ console.log("\n[13] A redirect is never followed: each call that sends brain tex
     const linBareMsg = linBare instanceof Error ? linBare.message : String(linBare);
     assert((linBare as { status?: number }).status === 307 && !linBareMsg.includes("redirecting to") && /never followed/.test(linBareMsg),
       `a Linear 3xx with no Location names no target (${linBareMsg})`);
+    // bench-live.ts, whose every call carries the brain's key in a header, run with the stand-in as its --mcp (SMD-4380):
+    // it says the 307 as the endpoint's refusal and writes no probe, and the far origin is sent nothing. Followed, the
+    // far origin got the POST, key and all, and the run printed its status as the brain's: refused initialize (HTTP 200).
+    {
+      const { mkdtempSync, writeFileSync, rmSync } = await import("node:fs");
+      const { tmpdir } = await import("node:os");
+      const dir = mkdtempSync(join(tmpdir(), "bench-live-redirect-"));
+      const seenBefore = farSeen.length;
+      try {
+        writeFileSync(join(dir, "key"), "not-a-real-key\n");
+        const child = Bun.spawn([process.execPath, join(import.meta.dir, "../db/bench-live.ts"), "--label", "redirect",
+          "--out", join(dir, "out.jsonl"), "--ids", join(dir, "ids.txt"), "--mcp", `http://127.0.0.1:${near.port}/mcp`, "--key-file", join(dir, "key")], {
+          cwd: dir, stdout: "pipe", stderr: "pipe",
+          env: { PATH: process.env.PATH ?? "", HOME: dir, OB1_LLM_LOCAL: "1", OB1_LLM_BASE_URL: NEAR, OB1_METADATA_MODEL: META_MODEL, OB1_EMBEDDING_MODEL: EMB_MODEL, OB1_EMBEDDING_DIM: String(DIM) },
+        });
+        const timer = setTimeout(() => child.kill(), 30_000);
+        const [code, , err] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
+        clearTimeout(timer);
+        assert(code === 2 && err.includes("refused initialize (HTTP 307)") && err.includes("no probe was written") && farSeen.length === seenBefore,
+          `bench-live.ts, its endpoint answering 307 to another listener, says HTTP 307 and writes no probe, and that listener is sent nothing (exit ${code}; ${err.trim().slice(-300)}; ${JSON.stringify(farSeen.slice(seenBefore)).slice(0, 300)})`);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
     assert(farSeen.length === 0, `the far origin received nothing from any of them (${JSON.stringify(farSeen).slice(0, 300)})`);
     // How a target prints: a protocol-relative one's userinfo masked, a query's key not printed, a long one capped.
     const hostile = refuseRedirect("Embeddings", NEAR, new Response(null, { status: 302, headers: { location: `//user:pass@evil.example/v1/x?key=private-query-key&pad=${"a".repeat(5000)}` } }));
