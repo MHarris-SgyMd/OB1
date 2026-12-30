@@ -87,9 +87,10 @@ export const EXTRACT_OVERLAP_RATIO = DEFAULT_OVERLAP_TOKENS / DEFAULT_MAX_TOKENS
 
 /**
  * Split on the largest natural boundary that fits: paragraphs first, then
- * sentences, then whitespace. Splitting mid-sentence produces windows that embed
- * to something meaning neither half, so it is the last resort rather than the
- * default.
+ * sentences, then whitespace, then — for a run with no whitespace over the
+ * size, and only for it — characters (packWords, SMD-1974). Splitting
+ * mid-sentence produces windows that embed to something meaning neither half,
+ * so it is the last resort rather than the default.
  *
  * The boundary is the caller's limit, not the default. Until SMD-1305 this read
  * DEFAULT_MAX_TOKENS whatever `maxTokens` was, which was invisible at 1200 and
@@ -109,16 +110,85 @@ function segments(text: string, maxTokens: number): string[] {
       if (estimateTokens(s) <= maxTokens) { out.push(s.trim()); continue; }
       // A single sentence over the limit — unpunctuated prose, a pasted table, a
       // minified blob. Fall back to words so it is still bounded.
-      const words = s.split(/\s+/);
-      let buf: string[] = [];
-      for (const w of words) {
-        buf.push(w);
-        if (estimateTokens(buf.join(" ")) >= maxTokens) { out.push(buf.join(" ")); buf = []; }
-      }
-      if (buf.length) out.push(buf.join(" "));
+      out.push(...packWords(s, maxTokens));
     }
   }
   return out.filter((s) => s.length > 0);
+}
+
+/**
+ * Pack the words of `text` into pieces of at most `maxTokens` estimated
+ * tokens, joined by single spaces. A piece closes before the word that would
+ * take it past the size, so no piece passes it by the word that filled it.
+ *
+ * A word over the size on its own is a run with no whitespace in it — base64,
+ * a minified file, a list of URLs with no spaces, unspaced CJK prose — and is
+ * cut by characters (`cutRun`). Until SMD-1974 such a run was one "word" to
+ * every stage here and came back as one window however long: a 40,000-character
+ * blob was one window of 10,000 estimated tokens, embedded cut silently at the
+ * provider's batch and sent to an extraction model past its context.
+ *
+ * The estimate of a piece is kept as two sums, not re-measured per word: a
+ * word holds no whitespace, so estimateTokens of the joined piece is exactly
+ * max(characters / 4, words × 1.3), and a long unpunctuated sentence costs one
+ * pass, not one per word.
+ */
+function packWords(text: string, maxTokens: number): string[] {
+  const out: string[] = [];
+  let buf: string[] = [];
+  let chars = 0;
+  const close = (): void => {
+    if (buf.length) out.push(buf.join(" "));
+    buf = [];
+    chars = 0;
+  };
+  for (const w of text.split(/\s+/)) {
+    if (!w) continue;
+    if (estimateTokens(w) > maxTokens) {
+      close();
+      out.push(...cutRun(w, maxTokens));
+      continue;
+    }
+    const nextChars = chars + (buf.length ? 1 : 0) + w.length;
+    if (buf.length && Math.ceil(Math.max(nextChars / 4, (buf.length + 1) * 1.3)) > maxTokens) close();
+    chars += (buf.length ? 1 : 0) + w.length;
+    buf.push(w);
+  }
+  close();
+  return out;
+}
+
+/**
+ * Cut a run with no whitespace into pieces of at most `maxTokens` estimated
+ * tokens: four characters a token, estimateTokens' character term, which is
+ * the whole estimate of a run of two tokens or more. A piece never ends
+ * between the halves of a surrogate pair — a lone half is not text a strict
+ * provider accepts — so a piece that would end on a high half ends one unit
+ * short and the pair opens the next. Every piece but the last is the size or a
+ * unit under it, and the pieces rejoin to the run.
+ */
+function cutRun(run: string, maxTokens: number): string[] {
+  const size = Math.max(1, Math.floor(maxTokens * 4));
+  const out: string[] = [];
+  let at = 0;
+  while (at < run.length) {
+    let end = Math.min(run.length, at + size);
+    if (end < run.length && isHighSurrogate(run.charCodeAt(end - 1)) && isLowSurrogate(run.charCodeAt(end))) {
+      // A piece of one unit that is a high half takes its pair: it must advance.
+      end = end - 1 > at ? end - 1 : end + 1;
+    }
+    out.push(run.slice(at, end));
+    at = end;
+  }
+  return out;
+}
+
+function isHighSurrogate(code: number): boolean {
+  return code >= 0xd800 && code <= 0xdbff;
+}
+
+function isLowSurrogate(code: number): boolean {
+  return code >= 0xdc00 && code <= 0xdfff;
 }
 
 export type Chunk = { index: number; content: string };
@@ -174,18 +244,10 @@ export function chunkContent(content: string, opts: ChunkOptions = {}): Chunk[] 
   // against a 1200 target — 84% of Ollama's batch, close enough that a denser
   // tokeniser would reintroduce the silent truncation this file exists to prevent.
   // A post-condition costs one pass and makes the guarantee unconditional.
-  return chunks.flatMap(hardSplit).map((content, index) => ({ index, content }));
-
-  function hardSplit(chunk: string): string[] {
-    if (estimateTokens(chunk) <= maxTokens) return [chunk];
-    const words = chunk.split(/\s+/).filter(Boolean);
-    const out: string[] = [];
-    let acc: string[] = [];
-    for (const w of words) {
-      acc.push(w);
-      if (estimateTokens(acc.join(" ")) >= maxTokens) { out.push(acc.join(" ")); acc = []; }
-    }
-    if (acc.length) out.push(acc.join(" "));
-    return out;
-  }
+  // It packs with the same word packer as segments(), so it holds for a run
+  // with no whitespace too (SMD-1974): every window returned is at or under
+  // maxTokens, whatever the text.
+  return chunks
+    .flatMap((chunk) => (estimateTokens(chunk) <= maxTokens ? [chunk] : packWords(chunk, maxTokens)))
+    .map((content, index) => ({ index, content }));
 }
