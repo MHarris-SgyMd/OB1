@@ -84,6 +84,13 @@ export type Env = {
    */
   OB1_VECTOR_MEND_INTERVAL?: string;
   /**
+   * Days a closed run's row is kept (SMD-5501 PR 2, core/run-sweep.ts): whole days from 1 to 3650; 7 unless set. A
+   * value that does not read deletes nothing, said. Read once, at start-up, from the process's environment, by
+   * api.ts, whose run sweep deletes the closed runs past it (migration 180's prune_coordinator_runs) two seconds
+   * after it starts and hourly after. An open run's row is never deleted: the sweep closes it at its deadline first.
+   */
+  OB1_RUN_RETENTION_DAYS?: string;
+  /**
    * Background calls' share of each model server's slots (SMD-3379 PR 2b-1,
    * slots.ts): types with per-model overrides, `chat=1,embed=2,decide=1`, held
    * across the brain's processes by advisory locks: each slot held, and one
