@@ -30,9 +30,12 @@
  *              --rework reads only, runs no step 0, and prints what the round would take. --execute --rework runs step
  *              0 under the lock, reads the round, and runs it: `run()` then `roundPush`, in one hold of the lock, the
  *              sessions' CLAUDE.md read from local main as a first run's, no gate asked; then it says what a person
- *              writes by hand until SMD-5328 does (the label, the comments, the claim's stamp). 0 once the round ran,
- *              whatever its end; 1 for a read that failed or a throw (nothing more written: step 0 settles the round);
- *              2 for a refusal.
+ *              writes by hand until SMD-5328 does (the label, the comments, the claim's stamp). Its step 0 is a
+ *              publishing tick's, the App's wiring loaded: it may retry another ticket's owed publish and open that
+ *              ticket's draft PR, as the next tick would anyway, which a plain --execute without --publish doesn't do.
+ *              0 once the round ran, whatever its end, or a plan was printed; 1 for a read that failed (the fetch of
+ *              main into the bare repository among them), step 0 that couldn't start, or a throw (nothing more
+ *              written: step 0 settles the round); 2 for a refusal.
  *
  * And a look that is no run (SMD-5374 PR 2):
  *   --states   every run record on disk, as step 0 reads it (reconcile.ts `classify`) and as the run's machine does
@@ -860,11 +863,12 @@ const TICKET_QUERY = `query($id: String!) { issue(id: $id) { identifier title de
 /**
  * Build the BriefTicket for `identifier`: fetch its description (the board row carries only the title), parse Verify and
  * the named ids, and check the whole with `ticketProblem` (a malformed id or a character that doesn't show is refused
- * before any of it reaches a session, as the runner's design requires). Returns the ticket or a problem.
+ * before any of it reaches a session, as the runner's design requires). Returns the ticket or a problem, `failed` where
+ * Linear answered with errors (a read that failed, not a text refused: live-run.ts `takeRound` exits 1 on it).
  */
-export async function ticketFor(gql: Gql, row: Ticket): Promise<{ ok: true; ticket: BriefTicket } | { ok: false; problem: string }> {
+export async function ticketFor(gql: Gql, row: Ticket): Promise<{ ok: true; ticket: BriefTicket } | { ok: false; problem: string; failed?: true }> {
   const r = await gql<{ issue: { identifier: string; title: string; description: string | null } | null }>(TICKET_QUERY, { id: row.identifier });
-  if (r.errors.length) return { ok: false, problem: `Linear errored reading ${row.identifier}: ${r.errors.map((e) => e.message).join("; ")}` };
+  if (r.errors.length) return { ok: false, problem: `Linear errored reading ${row.identifier}: ${r.errors.map((e) => e.message).join("; ")}`, failed: true };
   const issue = r.data?.issue;
   if (!issue) return { ok: false, problem: `Linear has no issue ${row.identifier}` };
   const description = issue.description ?? "";
@@ -1159,9 +1163,19 @@ export type Io = {
   loadMachine?: () => Promise<{ ok: true; module: RunMachine } | { ok: false; problem: string }>;
   /** Resolves once everything `out` was given has left the process: --states and --plan wait for it before the exit (a pipe's buffer; review pass 1, SMD-5579). The real one ends stdout (`processIo`), so `out` is not called after it; `err` may be. */
   outDone?: () => Promise<void>;
+  /**
+   * A rework round's stand-ins, only the self-check's (live-round-check.ts; SMD-5327 PR 2d review pass 1), so a round
+   * runs through `--execute --rework`'s own path offline: the App client's git and the remote it pushes to
+   * (`ExecEnv.appGit`), the sessions' setup and deps (`ExecEnv.roundSessions`), and a look at the bare repository's lock
+   * once taken (`locked`), and the waits between a round's tries (`ExecEnv.roundSleep`). `processIo` gives none.
+   */
+  round?: RoundStandIns;
   out: (s: string) => void;
   err: (s: string) => void;
 };
+
+/** What `Io.round` stands in for a rework round run by hand (SMD-5327 PR 2d review pass 1): the self-check's alone. */
+export type RoundStandIns = { appGit: AppGit; sessions: NonNullable<ExecEnv["roundSessions"]>; sleep?: ExecEnv["roundSleep"]; locked?: (lock: { release: () => void; held: () => boolean }) => void };
 
 /**
  * The executor from its arguments to an exit code. The checks are dry-run.ts's (Bun's start, the risky environment, the
@@ -1198,7 +1212,7 @@ async function mainIn(io: Io, made: string[]): Promise<number> {
   if ("error" in opts) return refuse(String(opts.error));
   if (opts["--self-check"]) return (await import("./live-run-check.ts")).selfCheck();
   if (opts["--help"]) {
-    io.out("bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/live-run.ts --ticket SMD-NNNN --claude <path> --sha256 <hex> --version <x.y.z> [--plan | --execute] [--publish]\nbun --no-env-file --config=/dev/null --no-install scripts/agent-runner/live-run.ts --ticket SMD-NNNN --claude <path> --sha256 <hex> --version <x.y.z> (--plan | --execute) --rework\nbun --no-env-file --config=/dev/null --no-install scripts/agent-runner/live-run.ts --states");
+    io.out("bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/live-run.ts --ticket SMD-NNNN --claude <path> --sha256 <hex> --version <x.y.z> [--plan | --execute] [--publish]\nbun --no-env-file --config=/dev/null --no-install scripts/agent-runner/live-run.ts --ticket SMD-NNNN --claude <path> --sha256 <hex> --version <x.y.z> (--plan | --execute) --rework\n  (--execute --rework runs step 0 as a publishing tick's: it may retry another ticket's owed publish and open that ticket's draft PR)\nbun --no-env-file --config=/dev/null --no-install scripts/agent-runner/live-run.ts --states");
     return 0;
   }
   const flags = startFlagsProblem(io.execArgv);
@@ -1517,7 +1531,17 @@ export type ExecEnv = {
    * repo on GitHub (SMD-5327 PR 2d).
    */
   appGit?: AppGit;
+  /**
+   * In place of `sessionSetup` and `runDepsFor` for a rework round (`runRework`; SMD-5327 PR 2d review pass 1): only the
+   * self-check gives one (`Io.round`), its sessions, installs and suites stood in. Otherwise `roundSessions` makes them.
+   */
+  roundSessions?: (env: ExecEnv) => Promise<RoundSessions | { ok: false; message: string }>;
+  /** The waits between a round's tries before its push (round-push.ts `RoundPushDeps.sleep`): only the self-check gives one (`Io.round`), so a try that fails costs it no real minutes. */
+  roundSleep?: (ms: number) => Promise<void>;
 };
+
+/** What a round's sessions run with (`runRework`): the run's deps, the bot they commit as, what the run runs on (and what is said of it), and `done`, which removes what was made for them. */
+export type RoundSessions = { ok: true; deps: RunDeps; bot: { name: string; email: string }; runner: { commit: string | null; pinned: string }; said: string | null; done: () => void };
 
 /**
  * The run's environment: the hook's secret scanner, which the gate and the PR body read, and with a publish its wiring
@@ -1701,7 +1725,7 @@ async function sessionSetup(env: ExecEnv): Promise<{ ok: true; ctx: ExecCtx; bot
  * `readWorkFacts`, the selection's reads, the ticket its one candidate), then the full rework rule over that ticket
  * alone (rework-reads.ts `readReworkTake`), then its full fields for the brief (`ticketFor`), and the round's take
  * (live-round.ts `roundTakeOf`), its read time the clock just after the rule read the PR. A refusal is code 2, a read
- * that failed code 1.
+ * that failed code 1: one that throws among them, and Linear erroring on the ticket's text (review pass 1).
  */
 export async function takeRound(a: { loaded: Loaded; board: Board; gitRun: Runner; state: string; runnerDir: string }, ticketId: string): Promise<{ ok: true; take: RoundTake; feedback: { comments: number; reviews: number; lines: number } } | { ok: false; code: 1 | 2; message: string }> {
   const { cfg, gql, safeFetch, brainKey, githubToken, mask } = a.loaded;
@@ -1712,11 +1736,25 @@ export async function takeRound(a: { loaded: Loaded; board: Board; gitRun: Runne
     return { ok: false, code: 1, message: `reading the work on ${ticketId} failed: ${mask(String((e as Error)?.message ?? e))}` };
   }
   const sel = { readyLabelId: a.board.readyLabelId, handedBackLabelId: a.board.handedBackLabelId, initiativeId: a.board.initiativeId, work: work.facts, candidates: [ticketId], claimsNote: work.claimsNote };
-  const took = await readReworkTake(cfg, { gql, fetch: safeFetch, keys: { brain: brainKey, github: githubToken }, state: a.state, runnerDir: a.runnerDir }, sel, ticketId);
+  // A read that throws, the rule's or the ticket's text, is a read that failed, said masked (review pass 1): never an
+  // unhandled rejection with no line of the runner's.
+  const failed = (what: string, e: unknown) => ({ ok: false as const, code: 1 as const, message: `${what} failed: ${mask(String((e as Error)?.message ?? e))}` });
+  let took: Awaited<ReturnType<typeof readReworkTake>>;
+  try {
+    took = await readReworkTake(cfg, { gql, fetch: safeFetch, keys: { brain: brainKey, github: githubToken }, state: a.state, runnerDir: a.runnerDir }, sel, ticketId);
+  } catch (e) {
+    return failed(`reading the round on ${ticketId}`, e);
+  }
   const readAt = new Date().toISOString();
   if (!took.ok) return { ok: false, code: took.code, message: mask(took.message) };
-  const built = await ticketFor(gql, took.take.row);
-  if (!built.ok) return { ok: false, code: 2, message: mask(built.problem) };
+  let built: Awaited<ReturnType<typeof ticketFor>>;
+  try {
+    built = await ticketFor(gql, took.take.row);
+  } catch (e) {
+    return failed(`reading ${ticketId}'s text for the brief`, e);
+  }
+  // Linear erroring is a read that failed (`failed`), a text the brief refuses a refusal.
+  if (!built.ok) return { ok: false, code: built.failed ? 1 : 2, message: mask(built.problem) };
   return { ok: true, take: roundTakeOf(took.take, built.ticket, readAt), feedback: took.take.feedback };
 }
 
@@ -1734,13 +1772,27 @@ export function roundPlanLines(take: RoundTake, feedback: { comments: number; re
   ];
 }
 
+/** The run directories under `state`, a record read or not, or null where they can't be listed (`reworkIn` then takes a round as started). */
+function runsNow(state: string): string[] | null {
+  try {
+    const l = listRuns(state);
+    return [...l.runs, ...l.unreadable];
+  } catch {
+    return null;
+  }
+}
+
 /**
  * --rework (SMD-5327 PR 2d): the read token is checked by `mainIn`; then git's empty HOME for the App and the reads, the
  * bare repository's lock, `ensureBareRepo` (--plan sweeps nothing), and for --execute the run's environment and step 0;
  * then the round's reads (`takeRound`). --plan prints what the round would take (`roundPlanLines`) with a first run's
- * lines on what it runs on, and exits 0; --execute runs the round (`runRework`). 0 once the round ran (whatever its end)
- * or a plan was printed, 1 for a read that failed, step 0 that couldn't start, or a throw in the round (nothing more
- * written: step 0 settles it), 2 for a refusal.
+ * lines on what it runs on, and exits 0; --execute runs the round (`runRework`). Its step 0 is a publishing tick's, the
+ * App's wiring loaded: it may retry another ticket's owed publish and open that ticket's draft PR, as the next tick
+ * would anyway, where a plain --execute without --publish holds it ("Decided by the maintainer, 2026-12-30 (PR 2d)",
+ * call 6). 0 once the round ran (whatever its end) or a plan was printed; 1 for a read that failed (the fetch of
+ * `main` into the bare repository among them), step 0 that couldn't start, or a throw (nothing more written: step 0
+ * settles a round that began, and one that threw before its record was made started none, review pass 1); 2 for a
+ * refusal.
  */
 async function reworkIn(io: Io, made: string[], a: { state: string; bareRepo: string; loaded: Loaded; board: Board; mode: "plan" | "execute"; ticketId: string; claude: { path: string | true | undefined; sha256: string | true | undefined; version: string | true | undefined } }): Promise<number> {
   const refuse = (m: string): number => { io.err(`live-run: ${m}`); return 2; };
@@ -1754,6 +1806,9 @@ async function reworkIn(io: Io, made: string[], a: { state: string; bareRepo: st
   const held = holdBare(io, bareRepo, cfg.mainCheckout, mode, mask);
   if (!held.ok) { io.err(`live-run: ${held.message}`); return held.code; }
   const { lock, bare } = held;
+  // The self-check's stand-ins (`Io.round`): never given outside it.
+  const seams = io.round;
+  seams?.locked?.(lock);
   try {
     let env: ExecEnv | null = null;
     let zero: ReconcileResult | null = null;
@@ -1762,7 +1817,7 @@ async function reworkIn(io: Io, made: string[], a: { state: string; bareRepo: st
       if (typeof claudeOpt !== "string" || typeof sha256 !== "string" || typeof version !== "string") return refuse("--execute needs --claude <path> --sha256 <hex> --version <x.y.z> (the pinned Claude Code)");
       let claudePath: string;
       try { claudePath = realpathSync(claudeOpt); } catch { return refuse(`--claude ${claudeOpt} doesn't resolve to a file`); }
-      env = await execEnv({ io, state, bareRepo, base: bare.base, loaded, board, claudePath, sha256, version, gitHome: home, gitRun });
+      env = await execEnv({ io, state, bareRepo, base: bare.base, loaded, board, claudePath, sha256, version, gitHome: home, gitRun, ...(seams ? { appGit: seams.appGit, roundSessions: seams.sessions, ...(seams.sleep ? { roundSleep: seams.sleep } : {}) } : {}) });
       const z = await stepZero(env);
       if (!z.ok) { io.err(`live-run: ${z.message}`); return 1; }
       zero = z.zero;
@@ -1781,17 +1836,24 @@ async function reworkIn(io: Io, made: string[], a: { state: string; bareRepo: st
         ...openRunLines(state, io.runnerDir),
         "",
         `--plan --rework only: no step 0, no session, no claim renewal, no push, no Linear write, no spend; the bare repo's one write is the fetch of main. --execute --rework runs step 0, then this round under the lock (~${usd(cfg.limits.workerUsd + cfg.limits.reviewUsd)}), pushes to PR #${took.take.pr} when it passes, and says what a person writes by hand until SMD-5328 (the label, the comments, the claim's stamp).`,
+        // Call 6 of "Decided by the maintainer, 2026-12-30 (PR 2d)": said before it is run.
+        "Its step 0 is a publishing tick's (the App's wiring is loaded): it may retry another ticket's owed publish and open that ticket's draft PR, as the next tick would anyway, which a plain --execute without --publish doesn't do.",
       ].join("\n")));
       lock.release();
       await io.outDone?.();
       return 0;
     }
     let ran: Awaited<ReturnType<typeof runRework>>;
+    // The run records before the round, so a throw is told apart (review pass 1): one before the round's own record was
+    // made (`roundStart` refusing, the session checks) started no round.
+    const before = runsNow(state);
     try {
       ran = await runRework(env, took.take, zero, lock);
     } catch (e) {
       // Never an end written here (the maintainer's call 3 of 2026-12-30, PR 2d): step 0 settles the round.
-      io.err(`live-run: the rework round threw: ${mask(thrownWords(e, 600))}. Nothing more was written: step 0 settles the round at its next tick, as one that died at its step`);
+      const after = runsNow(state);
+      const started = before === null || after === null || after.some((r) => !before.includes(r));
+      io.err(`live-run: the rework round threw: ${mask(thrownWords(e, 600))}. ${started ? "Nothing more was written: step 0 settles the round at its next tick, as one that died at its step (counted once its worker session began)" : "No round was started: its record was never made, so nothing was written for it and nothing counts; a round may be run again once what threw is mended"}`);
       return 1;
     }
     if (ran.kind === "refused") { io.err(`live-run: ${ran.message}`); return ran.code; }
@@ -1807,32 +1869,51 @@ async function reworkIn(io: Io, made: string[], a: { state: string; bareRepo: st
  * (`heldAfterStepZero` with `own`); the checks every session-running path makes (`sessionSetup`: the Anthropic key, the
  * packages, main's CLAUDE.md as a first run reads it, the developer git, the probe stamp, the bot); the run's deps as a
  * first run's (`runDepsFor`, no `mainNow`); the round's wiring (live-round.ts `roundWiring`, over `roundClient`); and the
- * round (`liveRound`). No gate is read: a round run by hand asks none, as a first run by hand asks none. A refusal is
- * code 2; a round that ran says how it went. A throw propagates, nothing caught or written.
+ * round (`liveRound`). The sessions' setup and deps are `roundSessions`'s, or the self-check's stand-in
+ * (`ExecEnv.roundSessions`). No gate is read: a round run by hand asks none, as a first run by hand asks none. A
+ * refusal is code 2; a round that ran says how it went. A throw propagates, nothing caught or written.
  */
 export async function runRework(env: ExecEnv, take: RoundTake, zero: ReconcileResult, lock: { held: () => boolean }): Promise<{ kind: "refused"; code: 1 | 2; message: string } | { kind: "ran"; result: Extract<LiveRoundResult, { kind: "ran" }> }> {
-  const { io, state, base, bareRepo, loaded, scanSecrets } = env;
+  const { io, state, base, bareRepo, loaded } = env;
   const { cfg, mask } = loaded;
   const refuse = (message: string) => ({ kind: "refused" as const, code: 2 as const, message });
   if (!lock.held()) return refuse("the bare repository's lock isn't held, so no round starts");
   const id = take.ticket.identifier;
   const heldBy = heldAfterStepZero(state, io.runnerDir, id, zero, { run: take.run.run, claimId: take.run.claimId });
   if (heldBy) return refuse(heldBy);
-  const pre = await sessionSetup(env);
+  const pre = await (env.roundSessions ?? roundSessions)(env);
   if (!pre.ok) return refuse(pre.message);
-  const { ctx, bot, runsOn } = pre;
   try {
-    if (runsOn.said !== null) io.out(mask(runsOn.said));
-    const first = runInputFor({ state, ticket: take.ticket, base, bareRepo, bot, cfg, deps: runDepsFor(ctx, scanSecrets), runner: runsOn.runner });
-    const wired = roundWiring(env, take, { run: first, client: roundClient(env) });
+    if (pre.said !== null) io.out(mask(pre.said));
+    const first = runInputFor({ state, ticket: take.ticket, base, bareRepo, bot: pre.bot, cfg, deps: pre.deps, runner: pre.runner });
+    const wired = roundWiring(env, take, { run: first, client: roundClient(env), ...(env.roundSleep ? { sleep: env.roundSleep } : {}) });
     if (!wired.ok) return refuse(wired.problem);
     io.out(mask(`live-run: rework round on ${id}: PR #${take.pr} on ${take.run.branch}, from ${take.run.pushedHead}, ${take.items.length} piece(s) of feedback after ${take.since} up to agent-rework's add at ${take.windowEnd}. The worker and review sessions (up to ~${usd(cfg.limits.workerUsd + cfg.limits.reviewUsd)}), then the push, under the claim ${take.run.claimId}.`));
     const result = await liveRound(wired.wired, lock, (l) => io.out(mask(l)));
     if (result.kind === "refused") return refuse(result.message);
     return { kind: "ran", result };
   } finally {
+    pre.done();
+  }
+}
+
+/**
+ * A round's sessions as `runRework` runs them where the self-check stands in none (`ExecEnv.roundSessions`): a first
+ * run's checks and context (`sessionSetup`), and its deps (`runDepsFor`), `done` removing the two temp directories.
+ */
+async function roundSessions(env: ExecEnv): Promise<RoundSessions | { ok: false; message: string }> {
+  const pre = await sessionSetup(env);
+  if (!pre.ok) return pre;
+  const { ctx, bot, runsOn } = pre;
+  const done = (): void => {
     rmSync(ctx.workerTmp, { recursive: true, force: true });
     rmSync(ctx.reviewTmp, { recursive: true, force: true });
+  };
+  try {
+    return { ok: true, deps: runDepsFor(ctx, env.scanSecrets), bot, runner: runsOn.runner, said: runsOn.said, done };
+  } catch (e) {
+    done();
+    throw e;
   }
 }
 

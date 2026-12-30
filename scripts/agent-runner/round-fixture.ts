@@ -243,17 +243,18 @@ export function roundFixture(fixture: string, pem: string) {
   /**
    * GitHub with `main` and the PR's branch, the first run's commit on it (`startHead`); the runner's bare repository
    * with `main` alone and the branch, as live-run.ts leaves it; the published run's record naming the PR, the claim and
-   * that head, with no round yet; the claim's token in a runner's directory. No round's own record.
+   * that head, with no round yet; the claim's token in a runner's directory. No round's own record. With `inState`, the
+   * bare repository is the state directory's `repo.git`, where live-run.ts keeps it (live-round-check.ts drives `main`).
    */
-  const fresh = (): World => {
+  const fresh = (o: { inState?: boolean } = {}): World => {
     const id = nextId();
     const { gh, work, main0, startHead } = firstRun(id);
     rmSync(work, { recursive: true, force: true });
-    const bare = join(fixture, `${id}.git`);
+    const state = mkdtempSync(join(fixture, `${id}-state-`));
+    const bare = o.inState ? join(state, "repo.git") : join(fixture, `${id}.git`);
     sh(["init", "-q", "--bare", bare]);
     sh(["-C", bare, "fetch", "-q", "--no-tags", gh, `${main0}:refs/heads/main`, `refs/heads/${BRANCH}:refs/heads/${BRANCH}`]);
     writeFileSync(join(bare, RUNNER_MADE), "made or swept by the agent runner (SMD-4574)\n");
-    const state = mkdtempSync(join(fixture, `${id}-state-`));
     const pubDir = publishedOf(state, main0, startHead, () => {});
     const runnerDir = mkdtempSync(join(fixture, `${id}-runner-`));
     writeToken(claimsDir(runnerDir), { id: CLAIM, token: "wc_round_token", ticket: TICKET.identifier, piece: null, lease_seconds: WEEK });

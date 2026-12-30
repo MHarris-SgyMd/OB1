@@ -891,6 +891,11 @@ export async function selfCheck(): Promise<number> {
     await ok(() => reworkNoMode.code === 2 && reworkNoMode.err.includes("--rework needs --plan") && reworkNoMode.fetches === 0, "--rework with neither --plan nor --execute: refused, naming both, before any request");
     const reworkNoPin = await drive(["--ticket", "SMD-9", "--execute", "--rework"]);
     await ok(() => reworkNoPin.code === 2 && reworkNoPin.err.includes("--execute needs --claude") && reworkNoPin.fetches === 0, "--execute --rework without the pinned Claude Code: refused before any request");
+    // A config that names no App: --rework is refused as --publish is, before any request, --plan too (review pass 1).
+    writeConfig({});
+    const reworkNoApp = await drive(["--ticket", "SMD-9", "--plan", "--rework"]);
+    writeConfig({ ...appConfig, githubAppBotUserId: "362792923" });
+    await ok(() => reworkNoApp.code === 2 && reworkNoApp.err.includes("names none") && reworkNoApp.fetches === 0 && reworkNoApp.spawns === 0, "--rework with a config that names no App: refused before any request, --plan too (a round loads the App's wiring)");
     const reworkNoToken = await drive(["--ticket", "SMD-9", "--plan", "--rework"]);
     await ok(() => reworkNoToken.code === 2 && reworkNoToken.err.includes("--rework needs the runner's read token") && reworkNoToken.fetches === 0, "--rework with no read token: refused before any request, --plan too (a round reads its PR's feedback through GraphQL)");
     writeFileSync(join(runnerDir, "github.token"), `ghp_${"r".repeat(36)}\n`, { mode: 0o600 });

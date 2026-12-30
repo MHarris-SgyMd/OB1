@@ -17,8 +17,10 @@
  *     SMD-5328 writes it (the label, the comment, the claim's stamp).
  *
  * A throw in `run()` or `roundPush` (a record unwritable, a full disk) is never caught here: nothing more is written,
- * `live-run.ts` exits 1, and step 0 settles the round at its next tick, as one that died at its step, counted (the
- * maintainer's call 3 of "Decided by the maintainer, 2026-12-30 (PR 2d)"). This module takes only types from
+ * `live-run.ts` exits 1, and step 0 settles the round at its next tick, as one that died at its step, counted toward
+ * the cap once its worker session began (record.ts `readRounds`; the maintainer's call 3 of "Decided by the
+ * maintainer, 2026-12-30 (PR 2d)"). One before the round's own record is made (`roundStart` refusing) starts no round,
+ * and `live-run.ts` says so (review pass 1). This module takes only types from
  * live-run.ts, and none of its imports, followed through, loads reconcile.ts, report.ts or dry-run.ts (type imports
  * aside), so round-run.ts, round-push.ts and rework-reads.ts keep their import rules with it.
  */
@@ -190,7 +192,10 @@ export function roundTodo(w: RoundWired, n: number, end: RoundPushEnd | null, ou
  * meanwhile: refused, nothing more written, the round left at its gate for step 0 to settle as one that died there,
  * counted, as round-run.ts says of a pushable round left unpushed), then `roundPush` with what `run()` answered. Each
  * end is said through `out`, with what a person does by hand (`roundTodo`). A throw in either propagates: nothing more
- * is written, and step 0 settles the round.
+ * is written, and step 0 settles the round. Nothing on live-run.ts's path lets the lock go between the two asks
+ * (`reworkIn` releases it only once `runRework` returns, and the kernel drops it only with the process): the second
+ * ask is kept for a later caller, and its refusal exits 2, as a refusal to push without the lock, though `run()` ran
+ * (review pass 1).
  */
 export async function liveRound(w: RoundWired, lock: { held: () => boolean }, out: (line: string) => void = () => {}): Promise<LiveRoundResult> {
   if (!lock.held()) return { kind: "refused", message: "the bare repository's lock isn't held, so the round doesn't start: nothing was written" };

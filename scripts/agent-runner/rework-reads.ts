@@ -480,7 +480,7 @@ export type ReworkTake = { row: Ticket; run: PublishedRun; pr: number; items: Fe
  * `reworkReasons` on it, so it is never ranked against another rework ticket (a round run by hand names its ticket).
  * The pair label is the one the row carries (agent-ready with no agent-handed-back, or step 0's relabel for a CI
  * failure), and the labels' times are read from that row (precheck.ts `roundLabelsOf`). Answers `code` 1 for a read
- * that failed (the board, or the label's note), 2 for a ticket the rule holds, every reason at once. Reads only, as
+ * that failed (the board, the label's note, or a read of the rule's that throws), 2 for a ticket the rule holds, every reason at once. Reads only, as
  * `readRework` does.
  */
 export async function readReworkTake(cfg: Config, deps: ReworkDeps, sel: SelectionReads, ticketId: string): Promise<{ ok: true; take: ReworkTake } | { ok: false; code: 1 | 2; message: string }> {
@@ -493,7 +493,14 @@ export async function readReworkTake(cfg: Config, deps: ReworkDeps, sel: Selecti
   if (board.reworkLabelId === null) return { ok: false, code: 1, message: `the agent-rework label can't be read: ${board.note ?? "no such label"}` };
   const row = board.tickets.find((t) => t.identifier === ticketId);
   if (row === undefined) return { ok: false, code: 2, message: `${ticketId} is not an open ticket of the board labelled agent-rework, so no round takes it` };
-  const world = await reworkWorld(cfg, deps, sel, board.reworkLabelId, [row]);
+  // Its reads throw where GitHub or the brain answers what can't be read (`readBranchPrs`, `readClaims`), as `dryRun`
+  // catches `readRework`'s: a read that failed, code 1 (review pass 1).
+  let world: Awaited<ReturnType<typeof reworkWorld>>;
+  try {
+    world = await reworkWorld(cfg, deps, sel, board.reworkLabelId, [row]);
+  } catch (e) {
+    return { ok: false, code: 1, message: `the rework reads for ${ticketId} failed: ${String((e as Error)?.message ?? e)}` };
+  }
   const r = reworkReasons(row, world.facts, world.rules);
   if (r.reasons.length) return { ok: false, code: 2, message: `${ticketId} isn't taken for a round: ${r.reasons.join("; ")}` };
   if (r.run === null || r.lastAdd === null || r.since === null || r.pr === null) return { ok: false, code: 2, message: `${ticketId} isn't taken for a round: the rework rule gave no reason, and no published run, add or window` };

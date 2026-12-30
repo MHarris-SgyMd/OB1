@@ -12,21 +12,24 @@
 
 import { generateKeyPairSync } from "node:crypto";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Gql } from "../../db/linear-api.ts";
 import { claimsDir, writeToken } from "./claims.ts";
 import type { Config, Fetch, Runner } from "./facts.ts";
-import { appClient } from "./github.ts";
-import { heldAfterStepZero, lockBareRepo, runRework, type ExecEnv } from "./live-run.ts";
+import { START_FLAGS } from "./dry-run.ts";
+import { APP_KEY_FILE, appClient } from "./github.ts";
+import { heldAfterStepZero, lockBareRepo, main, runRework, type ExecEnv, type Io } from "./live-run.ts";
 import { liveRound, roundClient, roundTakeOf, roundTodo, roundWiring, type RoundClient, type RoundEnv, type RoundTake } from "./live-round.ts";
 import type { InstallRun } from "./packages.ts";
 import type { RoundLabels } from "./precheck.ts";
 import { listRuns, readRecord, recordFile, runDir, startRecord, updateRecord } from "./record.ts";
-import { GRAPHQL_URL, publishedRun } from "./rework-reads.ts";
+import type { ProcessDeps } from "./reconcile.ts";
+import { GRAPHQL_URL, publishedRun, readReworkTake } from "./rework-reads.ts";
 import { feedbackFor, type FeedbackItem, type PrFeedback, type PublishedRun, type ReworkRules } from "./rework.ts";
-import { APP, BOT, BOT_LOGIN, BRAIN, BRANCH, CLAIM, gqlAnswer, json, LABELS, LIMITS, LOGIN, outcome, PUBLISHED, READ_TOKEN, REWORK_AT, roundFixture, SINCE, TAKEN, TICKET, WINDOW_END, WORKED, type World } from "./round-fixture.ts";
+import { APP, BOT, BOT_LOGIN, BRAIN, BRANCH, CLAIM, GH_TOKEN, gqlAnswer, json, LABELS, LIMITS, LOGIN, outcome, PUBLISHED, READ_TOKEN, REWORK_AT, roundFixture, SINCE, TAKEN, TICKET, WINDOW_END, WORKED, type World } from "./round-fixture.ts";
 import type { RoundPushEnd } from "./round-push.ts";
+import { roundStart } from "./round-run.ts";
 import type { RunDeps, RunInput, RunSession, SessionRequest } from "./run.ts";
 import { suitePath } from "./suites.ts";
 
@@ -345,6 +348,238 @@ export async function selfCheck(): Promise<number> {
       // The round's own published record owing a release: held.
       updateRecord(w.pubDir, (r) => { r.owed = [{ kind: "release", reason: "x" } as never]; });
       ok((heldAfterStepZero(w.state, w.runnerDir, "SMD-9", none, own) ?? "").includes("owes release"), "the round's own published record owing a release still holds it");
+      let sessions = 0;
+      const owing = await runRework({ ...env, roundSessions: async () => { sessions++; return { ok: false, message: "no session in the self-check" }; } }, takeOf(w), none, { held: () => true });
+      ok(owing.kind === "refused" && owing.code === 2 && owing.message.includes("owes release") && sessions === 0, `runRework refuses a ticket heldAfterStepZero holds, before any session's setup (review pass 1; ${owing.kind === "refused" ? owing.message.slice(0, 100) : "it ran"})`);
+    });
+
+    // ── Through live-run.ts's own --execute --rework (review pass 1, the maintainer's call 5 of "Decided by the
+    // maintainer, 2026-12-30 (PR 2d)", "Add the row"): `main` from its arguments, the real config, keys and App key, the
+    // real lock, step 0, the round's reads, `runRework`, `roundWiring`'s own step 8 and readers, the App's client over
+    // the local "GitHub"; the brain, Linear and GitHub's APIs answered by stand-in reads, the sessions by `Io.round`.
+    const REST = "http://127.0.0.1:1/api";
+    const MAINT = "84f71912-b718-4b55-83a8-2df54580172c";
+    const BRAIN_KEY = "ab".repeat(32);
+    const LINEAR_KEY = `lin_api_${"k".repeat(40)}`;
+    const DESC = "## Problem\nchange the thing\n## Verify\n- the thing changed";
+    const NO_PROCS: ProcessDeps = { list: () => [], kill: () => { throw new Error("no signal in the self-check"); }, sleep: async () => {}, self: { pid: 1, pgid: 1 } };
+    const PINNED = ["--claude", join(fixture, "claude"), "--sha256", "a".repeat(64), "--version", "2.1.319"];
+    writeFileSync(join(fixture, "claude"), "#!/bin/sh\n", { mode: 0o700 });
+    const added = (at: string, label: string) => ({ createdAt: at, updatedAt: at, actorId: MAINT, botActor: null, addedLabelIds: [label], updatedDescription: false, toTitle: null });
+    /** SMD-9 as Linear's boards read it: In Progress, agent-ready added on 12-20, then agent-rework by the maintainer at REWORK_AT. */
+    const issueNode = { identifier: TICKET.identifier, title: TICKET.title, description: DESC, priority: 3, createdAt: "2026-12-01T00:00:00.000Z", state: { name: "In Progress", type: "started" }, assignee: null, delegate: null, labelIds: ["L-ready", "L-rework"], inverseRelations: { pageInfo: { hasNextPage: false }, nodes: [] }, history: { pageInfo: { hasNextPage: false }, nodes: [added("2026-12-20T09:00:00.000Z", "L-ready"), added(WINDOW_END, "L-rework")] } };
+    /** Linear's answer to a query: the initiative, the three labels, the ticket's text and state, and the boards' one ticket. */
+    const linearData = (q: string): unknown => {
+      if (q.includes("initiatives(")) return { initiatives: { nodes: [{ id: "i", name: "I" }] } };
+      if (q.includes("issueLabels")) return { issueLabels: { pageInfo: { hasNextPage: false }, nodes: [{ id: "L-ready", name: "agent-ready", team: { key: "SMD" } }, { id: "L-back", name: "agent-handed-back", team: { key: "SMD" } }, { id: "L-rework", name: "agent-rework", team: { key: "SMD" } }] } };
+      if (q.includes("issue(id:")) return { issue: { identifier: TICKET.identifier, title: TICKET.title, description: DESC, state: issueNode.state, labelIds: issueNode.labelIds, assignee: null, delegate: null, trashed: false, archivedAt: null } };
+      return { issues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [issueNode] } };
+    };
+    const linearGql = (async (q: string) => ({ data: linearData(q), errors: [] })) as unknown as Gql;
+    const CLAIM_ROW = { id: CLAIM, issue: TICKET.identifier, piece: null, holder: "agent-runner", holderKind: "agent", label: `agent-runner@mac ${BRANCH}`, state: "live", expiresAt: "2027-01-06T00:00:00.000Z" };
+    type Drive = { code: number; out: string; err: string; sent: string[]; seen: string[]; homes: string[]; appHomes: string[]; sessions: number; queries: string[] };
+    type DriveOpts = { argv?: string[]; tier?: () => string; onWorker?: (w: World) => void; onFeedback?: (n: number, w: World) => void; ticketText?: "errors" | "fails"; sessions?: (w: World) => void; outDone?: (w: World) => Promise<void>; locked?: (l: { release: () => void; held: () => boolean }) => void };
+    /** One run of live-run.ts's `main` on a fresh world, its bare repository where live-run keeps it. */
+    const drive = async (o: DriveOpts = {}): Promise<Drive & { w: World }> => {
+      const w = fx.fresh({ inState: true });
+      const mc = join(fixture, `${fx.nextId()}-main`);
+      sh(["clone", "-q", w.gh, mc]);
+      const r = w.runnerDir;
+      writeFileSync(join(r, "config.json"), JSON.stringify({ initiative: "I", maintainerLinearId: MAINT, mainCheckout: mc, restUrl: REST, repo: APP.repo, githubAppId: APP.appId, githubAppInstallationId: APP.installationId, githubAppSlug: "ob1-agent-runner", githubAppBotUserId: "362792923", maintainerGithubLogin: LOGIN }), { mode: 0o600 });
+      writeFileSync(join(r, "brain.key"), `${BRAIN_KEY}\n`, { mode: 0o600 });
+      writeFileSync(join(r, "linear.key"), `${LINEAR_KEY}\n`, { mode: 0o600 });
+      writeFileSync(join(r, "github.token"), `${READ_TOKEN}\n`, { mode: 0o600 });
+      writeFileSync(join(r, APP_KEY_FILE), `${PEM}\n`, { mode: 0o600 });
+      const d: Drive = { code: -1, out: "", err: "", sent: [], seen: [], homes: [], appHomes: [], sessions: 0, queries: [] };
+      const outs: string[] = [];
+      const errs: string[] = [];
+      let graphql = 0;
+      const stream = (t: string): ReadableStream<Uint8Array> => new Response(t).body as ReadableStream<Uint8Array>;
+      const pr = () => ({ number: 12, state: "open", merged: false, merged_at: null, title: "[core] Fix the thing (SMD-9)", body: "", html_url: "https://github.com/MHarris-SgyMd/OB1/pull/12", head: { sha: w.startHead, ref: BRANCH, repo: { full_name: APP.repo } }, base: { ref: "main" }, user: { login: BOT_LOGIN }, created_at: SINCE });
+      const repoApi = `https://api.github.com/repos/${APP.repo}/`;
+      const io: Io = {
+        argv: o.argv ?? ["--ticket", "SMD-9", "--execute", "--rework", ...PINNED], env: {}, runnerDir: r, execArgv: [...START_FLAGS], cwd: fixture, stateDir: w.state, processes: NO_PROCS,
+        suitesPlan: () => "the self-check's stand-in: no podman asked",
+        loadMachine: async () => ({ ok: false, problem: "the self-check loads no machine" }),
+        git: (args, opts) => git(args, { ...opts, env: { GIT_CONFIG_GLOBAL: "/dev/null", ...opts?.env } }),
+        fetch: async (url, init = {}) => {
+          d.sent.push(`${init.method ?? "GET"} ${url.replace(/\?.*/, "")}`);
+          const auth = new Headers(init.headers).get("authorization");
+          if (url === `${REST}/v1/brain`) return json({ tier: o.tier ? o.tier() : "stable" });
+          if (url === `${REST}/v1/claims/${CLAIM}/renew`) return json({ claim: CLAIM_ROW });
+          if (url.startsWith(`${REST}/v1/claims/neighbours?`)) return json({ known: true, neighbours: [] });
+          if (url.startsWith(`${REST}/v1/claims?`)) return json({ claims: [CLAIM_ROW], truncated: false });
+          if (url === "https://api.linear.app/graphql") {
+            const q = String(JSON.parse(String(init.body)).query);
+            d.queries.push(q);
+            if (q.includes("issue(id:") && q.includes("title description }")) {
+              if (o.ticketText === "errors") return json({ data: { issue: null }, errors: [{ message: "not authorized" }] });
+              if (o.ticketText === "fails") return json({ message: `the key ${BRAIN_KEY} was refused` }, 500);
+            }
+            return json({ data: linearData(q) });
+          }
+          // GitHub's API, read with the runner's read token alone: any other is refused, as GitHub refuses a bad one.
+          if (url === GRAPHQL_URL || url.startsWith(`${repoApi}pulls`) || url.startsWith(`${repoApi}actions`)) {
+            if (auth !== `Bearer ${READ_TOKEN}`) return json({ message: "Bad credentials" }, 401);
+            if (url === GRAPHQL_URL) {
+              graphql++;
+              o.onFeedback?.(graphql, w);
+              const a = gqlAnswer() as { data: { repository: { pullRequest: { headRefOid: string } } } };
+              a.data.repository.pullRequest.headRefOid = w.startHead;
+              return json(a);
+            }
+            const path = url.slice(repoApi.length);
+            if (path.startsWith("pulls?state=open")) return json([pr()]);
+            if (path.startsWith("pulls?state=all")) return json([pr()]);
+            if (/^pulls\/12\/reviews\b/.test(path)) return json([]);
+            if (/^pulls\/12\/commits\b/.test(path)) return json([{ sha: w.startHead, parents: [{ sha: w.main0 }] }]);
+            if (path === "pulls/12") return json(pr());
+            if (path.startsWith("actions/runs?")) return json({ total_count: 0, workflow_runs: [] });
+            return json({ message: "the stand-in doesn't know this path" }, 404);
+          }
+          return fx.appFetch(w)(url, init);
+        },
+        spawnImpl: (cmd, opts) => {
+          d.homes.push(opts.env.HOME ?? "");
+          const a = cmd.join(" ");
+          const out = a.includes("ls-remote") ? `${w.main0}\trefs/heads/main\n${branchAt(w.gh)}\trefs/heads/${BRANCH}\n` : a.includes("for-each-ref") ? `${w.main0} main\n` : a.includes("worktree list") ? `worktree ${mc}\nHEAD ${w.main0}\nbranch refs/heads/main\n` : null;
+          return { stdout: stream(out ?? ""), stderr: stream(out === null ? "the stand-in runs no such git" : ""), exited: Promise.resolve(out === null ? 1 : 0), kill() {} };
+        },
+        round: {
+          appGit: {
+            spawn: async (argv, env) => {
+              d.appHomes.push(env.HOME ?? "");
+              if (argv.includes("push")) d.seen.push(`push:${lockSeen(w.bare)}`);
+              return fx.localGit(argv, env);
+            },
+            remote: w.gh,
+          },
+          sessions: async () => {
+            d.sessions++;
+            o.sessions?.(w);
+            const deps = depsOf(w, d.seen);
+            const worker = deps.runWorker;
+            return { ok: true, deps: { ...deps, runWorker: async (req) => { d.sent.push("WORKER"); o.onWorker?.(w); return worker(req); } }, bot: BOT, runner: { commit: null, pinned: "2.1.319" }, said: null, done: () => {} };
+          },
+          sleep: async () => {},
+          ...(o.locked ? { locked: o.locked } : {}),
+        },
+        ...(o.outDone ? { outDone: () => (o.outDone as (w: World) => Promise<void>)(w) } : {}),
+        out: (m) => outs.push(m),
+        err: (m) => errs.push(m),
+      };
+      // A rejection is caught here, so a row reads it: main must never reject, and its code -2 says it did.
+      try {
+        d.code = await main(io);
+      } catch (e) {
+        d.code = -2;
+        errs.push(`main rejected: ${String((e as Error)?.message ?? e)}`);
+      }
+      d.out = outs.join("\n");
+      d.err = errs.join("\n");
+      return { ...d, w };
+    };
+
+    await section("through live-run.ts's own --execute --rework: main, the real lock, step 0, the round's reads, runRework and roundWiring's own step 8 (review pass 1, call 5)", async () => {
+      const d = await drive();
+      const w = d.w;
+      const head = branchAt(w.gh) ?? "";
+      ok(d.code === 0 && head !== w.startHead && git(["-C", w.gh, "merge-base", "--is-ancestor", w.startHead, head]).code === 0, `exit 0, and GitHub's branch moved to the round's head, a fast-forward of the PR's (${d.code}; ${d.err.slice(0, 300)}${d.out.split("\n").filter((l) => l.startsWith("live-run: rework round 1")).join(" ").slice(0, 300)})`);
+      const entry = readRecord(w.pubDir).rounds?.at(-1);
+      ok(entry?.pushed === "yes" && entry.pushedHead === head && entry.outcome === "published" && entry.windowEnd === WINDOW_END && Date.parse(entry.readAt) > REWORK_AT, `its entry: pushed \`yes\` at that head, its window ending at agent-rework's add, read after it (${JSON.stringify(entry ?? null).slice(0, 200)})`);
+      const lines = d.out.split("\n");
+      const zeroAt = lines.findIndex((l) => l.startsWith("step 0: "));
+      const roundAt = lines.findIndex((l) => l.startsWith("live-run: rework round on SMD-9"));
+      ok(zeroAt >= 0 && roundAt > zeroAt && lines.some((l) => l.startsWith("step 0: ") && l.includes(PUBLISHED)), `step 0 ran first, over the published run, then the round (${lines.filter((l) => l.startsWith("step 0: ")).join(" | ").slice(0, 200)})`);
+      ok(d.seen.join() === "worker:held,push:held", `the stand-in worker and the App's push each found the bare repository's lock held, the lock main took (${d.seen.join()})`);
+      const worked = d.sent.indexOf("WORKER");
+      const after = d.sent.slice(worked);
+      ok(worked >= 0 && after.some((s) => s.endsWith("/pulls/12/reviews")) && after.some((s) => s.endsWith("/pulls/12")) && after.filter((s) => s === `POST ${GRAPHQL_URL}`).length === 1 && after.some((s) => s.startsWith(`POST ${REST}/v1/claims/${CLAIM}/renew`)), `after the worker, step 8's own reads (the PR, its reviews), the feedback read again with the read token, and the claim's renewal (${after.join(", ").slice(0, 300)})`);
+      ok(d.homes.length > 0 && d.homes.every((h) => h === d.homes[0]) && d.appHomes.length > 0 && d.appHomes.every((h) => h === d.homes[0]) && d.homes[0] !== homedir(), `the App client's git runs with the very empty HOME main made for git's reads, never the user's (${[...new Set([...d.homes, ...d.appHomes])].join(", ")})`);
+      ok(d.sessions === 1 && !d.queries.some((q) => /^\s*mutation\b/.test(q)) && !d.sent.some((s) => s.includes("/release")) && d.out.includes("by hand until SMD-5328:") && d.out.includes("take agent-rework off SMD-9"), "one session setup, no Linear write and no claim released: what a person writes by hand is printed instead");
+      ok(![BRAIN_KEY, LINEAR_KEY, READ_TOKEN, GH_TOKEN].some((k) => d.out.includes(k) || d.err.includes(k)), "no key in anything it said");
+    });
+
+    await section("live-run.ts's --rework exits, through main (review pass 1)", async () => {
+      let lock: { release: () => void; held: () => boolean } | null = null;
+      const released = await drive({ locked: (l) => { lock = l; }, onWorker: () => lock?.release() });
+      ok(released.code === 2 && released.err.includes("released after run()") && branchAt(released.w.gh) === released.w.startHead && !released.seen.some((s) => s.startsWith("push:")), `the very lock main took, let go while the worker runs: refused before the push, exit 2, nothing pushed (${released.code}: ${released.err.slice(0, 160)})`);
+      const down = await drive({ tier: () => "canary" });
+      ok(down.code === 1 && down.err.includes("the brain isn't ready") && down.sessions === 0 && !down.out.split("\n").some((l) => l.startsWith("step 0: ")), `step 0 that can't start (the brain not stable): exit 1, no round read or run (${down.code}: ${down.err.slice(0, 120)})`);
+      let locked = "";
+      const threw = await drive({
+        onFeedback: (n, w) => {
+          // The read again before the push: the round's own record made unwritable, as a full disk would.
+          if (n !== 2) return;
+          locked = runDir(w.state, listRuns(w.state).runs.find((x) => x !== PUBLISHED) ?? "");
+          chmodSync(locked, 0o500);
+        },
+      });
+      if (locked) chmodSync(locked, 0o700);
+      ok(threw.code === 1 && threw.err.includes("the rework round threw") && threw.err.includes("step 0 settles the round at its next tick") && !threw.err.includes("No round was started") && branchAt(threw.w.gh) === threw.w.startHead, `a throw once the round began: exit 1, said, step 0 to settle it, nothing pushed (${threw.code}: ${threw.err.slice(0, 200)})`);
+      // An earlier round's entry found open as the round starts (round-run.ts `roundStart` refusing before any write).
+      const unstarted = await drive({ sessions: (w) => updateRecord(w.pubDir, (rec) => { rec.rounds = [{ n: 1, run: "2026-12-21T10-00-00-000Z", readAt: "2026-12-21T13:00:00.000Z", sessionStarted: false, pushedHead: null }]; }) });
+      ok(unstarted.code === 1 && unstarted.err.includes("hasn't ended") && unstarted.err.includes("No round was started") && !unstarted.err.includes("step 0 settles the round") && listRuns(unstarted.w.state).runs.join() === PUBLISHED, `a throw before the round's record was made: exit 1, saying no round was started, and none was (${unstarted.err.slice(0, 220)})`);
+      const errored = await drive({ ticketText: "errors" });
+      ok(errored.code === 1 && errored.err.includes("Linear errored reading SMD-9") && errored.sessions === 0, `Linear erroring on the ticket's text: a read that failed, exit 1, not a refusal (${errored.code}: ${errored.err.slice(0, 120)})`);
+      const failed = await drive({ ticketText: "fails" });
+      ok(failed.code === 1 && failed.err.startsWith("live-run: reading SMD-9's text for the brief failed") && !failed.err.includes(BRAIN_KEY) && failed.err.includes("<a key>") && failed.sessions === 0, `the ticket's text read throwing: said by the runner, masked, exit 1, never an unhandled rejection (${failed.code}: ${failed.err.slice(0, 160)})`);
+      let tier = "stable";
+      const brainGone = await drive({ tier: () => tier, onFeedback: (n) => { if (n === 2) tier = "canary"; } });
+      ok(brainGone.code === 0 && branchAt(brainGone.w.gh) === brainGone.w.startHead && readRecord(brainGone.w.pubDir).rounds?.at(-1)?.step8End === true && !brainGone.sent.slice(brainGone.sent.lastIndexOf(`POST ${GRAPHQL_URL}`)).some((s) => s.includes("/renew")), `the brain no longer stable at the renewal: the round ends marked step8End, not renewed and not pushed, exit 0 (${brainGone.code}: ${brainGone.out.split("\n").filter((l) => l.startsWith("live-run: rework round 1")).join(" ").slice(0, 200)})`);
+    });
+
+    await section("--plan --rework through main: the round's reads with no step 0, the lock let go before the wait for its output (SMD-5579, review pass 1)", async () => {
+      const waited: string[] = [];
+      const planned = await drive({ argv: ["--ticket", "SMD-9", "--plan", "--rework"], outDone: async (w) => { waited.push(lockSeen(w.bare)); } });
+      ok(planned.code === 0 && planned.out.includes(`A rework round would take SMD-9 — "${TICKET.title}"`) && planned.out.includes(`up to agent-rework's add at ${WINDOW_END}`) && !planned.out.split("\n").some((l) => l.startsWith("step 0: ")) && planned.sessions === 0 && !planned.sent.some((s) => s.includes("/renew")), `exit 0, the plan printed from the round's real reads, no step 0, no session, no renewal (${planned.code}: ${planned.err.slice(0, 160)})`);
+      ok(planned.out.includes("Its step 0 is a publishing tick's") && planned.out.includes("open that ticket's draft PR"), "it says --execute --rework's step 0 is a publishing tick's, which may open another ticket's draft PR (call 6)");
+      ok(waited.join() === "free", `the bare repository is let go before the wait for the plan's output (${waited.join()})`);
+    });
+
+    await section("a read of the rework rule's that throws is a read that failed, code 1 (rework-reads.ts `readReworkTake`, review pass 1)", async () => {
+      // The published run's branch, which no branch, worktree or claim label of the selection's names, is looked up by the
+      // rule itself, and GitHub answers 500: `readBranchPrs` throws.
+      const w = fx.fresh();
+      const rcfg = { ...CFG, maintainerLinearId: MAINT, maintainerGithubLogin: LOGIN, limits: { reworkRounds: 2 } } as unknown as Config;
+      const sel = { readyLabelId: "L-ready", handedBackLabelId: "L-back", initiativeId: "i", candidates: ["SMD-9"], claimsNote: null, work: { branches: [], worktrees: [], openPrs: [], trustedAuthors: [LOGIN, BOT_LOGIN], claims: () => ({ claims: [{ ...CLAIM_ROW, label: "agent-runner@mac" }], truncated: false }), prsOfBranch: () => undefined } };
+      const asked: string[] = [];
+      const fetch500: Fetch = async (url) => (asked.push(url), url.startsWith(`https://api.github.com/repos/${APP.repo}/pulls?state=all`) ? json({ message: "boom" }, 500) : json({ message: "unrouted" }, 404));
+      let got: Awaited<ReturnType<typeof readReworkTake>> | { threw: string };
+      try {
+        got = await readReworkTake(rcfg, { gql: linearGql, fetch: fetch500, keys: { brain: BRAIN_KEY, github: READ_TOKEN }, state: w.state, runnerDir: w.runnerDir }, sel, "SMD-9");
+      } catch (e) {
+        got = { threw: String((e as Error)?.message ?? e) };
+      }
+      ok("ok" in got && !got.ok && got.code === 1 && got.message.includes("the rework reads for SMD-9 failed") && got.message.includes("answered 500") && asked.some((u) => u.includes(encodeURIComponent(BRANCH))), `answered, never thrown: code 1, naming the read (${JSON.stringify(got).slice(0, 200)})`);
+    });
+
+    await section("roundWiring and roundStart at the boundary: a read at agent-rework's add itself (review pass 1)", () => {
+      const w = fx.fresh();
+      const env = envOf(w);
+      const atAdd = roundWiring(env, takeOf(w, { readAt: WINDOW_END }), { run: firstOf(w, depsOf(w, [])), client: roundClient(env) });
+      ok(atAdd.ok, `a read at the add's own millisecond is wired (${atAdd.ok ? "" : atAdd.problem})`);
+      let started = "";
+      try {
+        started = String(roundStart(w.state, TICKET.identifier, { published: PUBLISHED, pr: 12, branch: BRANCH, claimId: CLAIM, startHead: w.startHead, readAt: WINDOW_END, since: SINCE, windowEnd: WINDOW_END, items: TAKEN }).n);
+      } catch (e) {
+        started = `threw: ${(e as Error).message}`;
+      }
+      ok(started === "1", `and roundStart takes a window ending at the read itself (${started})`);
+    });
+
+    await section("a round that ends before its push for its work: the label off, by hand (liveRound hands roundTodo run()'s outcome, review pass 1)", async () => {
+      const w = fx.fresh();
+      const env = envOf(w);
+      // The worker's commit fails commitlint, so the gate fails: a work failure.
+      const failing = depsOf(w, [], { commitlint: () => ({ ok: false, problems: ["the subject isn't the house grammar"] }) });
+      const wired = roundWiring(env, takeOf(w), { run: firstOf(w, failing), client: roundClient(env), step8: async () => ({ ok: true }), sleep: async () => {} });
+      const lock = lockBareRepo(w.bare);
+      if (!wired.ok || !lock.ok) throw new Error("no wiring or no lock");
+      const said: string[] = [];
+      const r = await liveRound(wired.wired, lock, (l) => said.push(l));
+      lock.release();
+      ok(r.kind === "ran" && r.end === null && r.ran.outcome === "work-failure" && r.todo[0]?.includes("take agent-rework off SMD-9") && r.todo.some((t) => t.includes("waiting on the maintainer")) && !r.todo.some((t) => t.includes("stays on")) && said.some((l) => l.includes("ended before its push, work-failure")), `the gate failed (commitlint): a work failure before the push, its to-do the label off, the comments and the stamp (${r.kind === "ran" ? `${r.ran.outcome}: ${r.todo.join(" | ").slice(0, 160)}` : r.message})`);
     });
 
     await section("what a person does by hand until SMD-5328 (roundTodo)", () => {
@@ -358,6 +593,14 @@ export async function selfCheck(): Promise<number> {
       ok(roundTodo(wired.wired, 2, end("short", { outcome: "work-failure" }), "work-failure").some((t) => t.includes("waiting on the maintainer") && t.includes("rework round 2")), "a round that ends short: label off, comments, the claim stamped waiting on the maintainer");
       ok(roundTodo(wired.wired, 1, end("handed-over", { claimLost: true, outcome: "handed-over" }), "handed-over")[0]?.startsWith("nothing: the claim is no longer the runner's"), "a claim lost: nothing by hand, step 0's to settle");
       ok(roundTodo(wired.wired, 1, end("step8End", { labelKept: true, outcome: "env-failure" }), "env-failure")[0]?.includes("agent-rework stays on") && roundTodo(wired.wired, 1, null, "env-failure")[0]?.includes("agent-rework stays on"), "an end that keeps the label, at the push or before it: nothing to write");
+      ok(roundTodo(wired.wired, 1, null, "work-failure")[0]?.includes("take agent-rework off SMD-9") && roundTodo(wired.wired, 1, null, "work-failure").length === 3, "a work failure before the push (the gate, a conflict): the label off, the comments, the stamp, never the label kept (review pass 1)");
+      const closed = roundTodo(wired.wired, 1, end("closed", { outcome: "handed-over", closed: true }), "handed-over");
+      ok(closed.length === 1 && closed[0]?.includes(`release the claim ${CLAIM}`) && closed[0].includes("leave SMD-9 as the person left it"), "a ticket closed under the round: the claim released, the ticket left as the person left it (review pass 1)");
+      const over = roundTodo(wired.wired, 2, end("handed-over", { outcome: "handed-over" }), "handed-over");
+      ok(over.length === 3 && over[0]?.includes(`release the claim ${CLAIM}`) && over[1]?.includes("agent-handed-back on") && over[2]?.includes("why round 2 was handed over"), "handed over with the claim still the runner's: released, relabelled for a person, the comments (review pass 1)");
+      const maybe = roundTodo(wired.wired, 1, end("env", { outcome: "env-failure", labelKept: true, pushed: "maybe" }), "env-failure");
+      const notTried = roundTodo(wired.wired, 1, end("env", { outcome: "env-failure", labelKept: true, pushed: "no" }), "env-failure");
+      ok(maybe[0]?.includes("step 0 settles whether the push landed") && !notTried[0]?.includes("step 0 settles whether"), "a push left maybe: the label kept, step 0 to settle whether it landed; a push not sent says nothing of it (review pass 1)");
     });
   } finally {
     rmSync(fixture, { recursive: true, force: true });
