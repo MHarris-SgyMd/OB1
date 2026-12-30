@@ -158,8 +158,8 @@ if (SERVES_ON_BUN) {
     graceMs: grace.graceS * 1000,
     server: serving,
     calls,
-    // The run sweep has said, at its stop above, what its tick in flight had closed (SMD-5501 PR 2's review passes 3
-    // and 4). The one close it has in hand is given a moment to end and be said, a tenth of a second of this
+    // The run sweep has said, at its stop (endOpen, below, which runs first), what its tick in flight had closed
+    // (SMD-5501 PR 2). The one close it has in hand is given a moment to end and be said, a tenth of a second of this
     // close's own bound (shutdown.ts: 250 ms at the least), and then the store is closed whatever the tick is at.
     close: async () => {
       await Promise.race([runSweeper?.settled() ?? Promise.resolve(), Bun.sleep(RUN_STOP_MOMENT_MS)]);

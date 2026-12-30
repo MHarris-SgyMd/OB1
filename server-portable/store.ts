@@ -4574,13 +4574,12 @@ export interface ThoughtStore {
    * the failing node's name; migration 180's trigger deletes its input's row in the same statement. `runDigest` is
    * the sha256 of the run's id, in hex: a close needs no bearer secret. The close takes the input's row and then the
    * run's (180's lock order), so it waits for every call held on the run (withRunHeld) and for a fetch in flight:
-   * `waitMs` for the two locks together, counted from the call; past that nothing is changed and it
-   * answers `held`. It stamps `closed_at` after that wait, never
-   * before it. A close asked `unavailable` (nothing ran) for a run whose handle was spent closes it
-   * `outcome_unknown`: the answer's `state` is what the run closed as. With `pastDeadline`, a run still inside its
-   * deadline is left open (`not_due`): the sweep's close, made on the sweep's own connection. Any other is on a pool
-   * apart from the store's and the hold's, so a waiting close never keeps a connection a held call writes through or
-   * queues behind one; its wait counts the time it queued for that pool. Optional for a test's fake.
+   * `waitMs` for the two locks together, counted from the call; past that nothing is changed and it answers `held`.
+   * It stamps `closed_at` after that wait. A close asked `unavailable` (nothing ran) for a run whose handle was spent
+   * closes it `outcome_unknown`: the answer's `state` is what the run closed as. With `pastDeadline`, a run still
+   * inside its deadline is left open (`not_due`): the sweep's close, made on the leader locks' connection. Any other
+   * is on a pool apart from the store's and the hold's, so a waiting close never keeps a connection a held call
+   * writes through or queues behind one; its wait counts the time it queued for that pool. Optional for a test's fake.
    */
   closeRun?(runDigest: string, close: RunClose): Promise<RunClosed>;
 
@@ -4606,8 +4605,8 @@ export interface ThoughtStore {
   recordRunEnd?(runDigest: string, opts: { node: string | null; pastDeadlineCode: string; waitMs: number }): Promise<RunEndRecorded>;
 
   /**
-   * What this role holds of what the sweep's work needs on migration 180's two tables (SMD-5501 PR 2's review
-   * passes 3 and 4): `absent` where either table is not there; `close`, every privilege closing a run takes (SELECT
+   * What this role holds of what the sweep's work needs on migration 180's two tables (SMD-5501 PR 2):
+   * `absent` where either table is not there; `close`, every privilege closing a run takes (SELECT
    * and UPDATE on the run's row, SELECT, UPDATE and DELETE on its input's, which the close's trigger deletes as the
    * invoker); `prune`, SELECT and DELETE on the runs' table, for the deletion past retention. Asked of the
    * catalogue, which refuses no role, so a server that lacks one sends no statement the database would refuse.
@@ -4800,7 +4799,7 @@ const STORE_OPERATIONS: Record<Exclude<keyof ThoughtStore, "kind">, boolean> = {
   prioritySpan: true, setPriorityWeights: true, setWorkClaimCap: true, setSubjectRepo: true, releaseHolderClaims: true, listPriorityFindings: true, pendingMarksOn: true, reviewPriorityFinding: true, findDerivatives: true, supersededAmong: true, windowsAmong: true, settledPartsAmong: true, ticketStatusInputs: true, threadPage: true, threadPlaces: true, subjectRepo: true, relationsAmong: true, relationsPage: true, thoughtEntities: true, findEntities: true, entityPage: true, listEntities: true, entityCounts: true, entityPath: true, listSupersessionProposals: true, listSettledParts: true, listChanges: true, logSearch: true, logActions: true,
   pluginTx: true, trustCeiling: true, registryKind: true, revokedKeys: true, orderListenEnd: true, latestListenOrders: true, jobSink: false, close: false,
   openRun: true, fetchRunInput: true, runStanding: true, withRunHeld: true,
-  // The sweep's read is every few seconds on every brain: not spanned, or an idle brain would send a span and a point a tick.
+  // The sweep's look, its read and its lock are every few seconds on every brain: not spanned, or an idle brain would send a span and a point a tick.
   closeRun: true, newRunHandle: true, recordRunEnd: true, runsPastDeadline: false, runsGrants: false, pruneRuns: true, sweepLock: false,
 };
 

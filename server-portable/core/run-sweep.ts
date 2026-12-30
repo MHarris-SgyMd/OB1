@@ -25,13 +25,13 @@ import { RUN_SWEPT_CODE } from "./runs.ts";
  * 2,843 runs swept in a soak, 120 were closed more than 5.9 s past their deadline, the latest at 7.2 s).
  */
 export const RUN_SWEEP_INTERVAL_S = 5;
-/** The runs a tick reads, oldest deadline first; a tick that read as many has more to close, and the next comes at once. */
+/** The runs a tick reads, oldest deadline first; a tick that read as many may have more to close, and the next comes at once if this one closed any. */
 export const RUN_SWEEP_SCAN = 1_000;
 /** The longest a tick waits for one run's rows, in milliseconds: a held call's run is left for the next tick. */
 export const RUN_SWEEP_WAIT_MS = 250;
 /** How often the loop deletes the closed runs past retention: retention is counted in days. */
 const RUN_PRUNE_EVERY_MS = 3_600_000;
-/** How long the loop leaves a database it cannot sweep before it looks again: the table not there, or not this role's to read. */
+/** How long the loop leaves a database it cannot sweep before it looks again: the runs' tables not there, or this role lacking what closing a run needs on them. */
 const RUN_IDLE_LOOK_MS = 300_000;
 /** The first tick's delay after start, so the runs a restart orphaned are closed soon after it. */
 const FIRST_SWEEP_DELAY_MS = 2_000;
@@ -60,7 +60,7 @@ export function runRetentionFrom(raw: string | undefined): { days: number | null
 
 /** What a tick did. */
 export type RunSweepTick = {
-  /** Another process holds the leader lock, or the store has no runs: this tick read and wrote nothing. */
+  /** Another process holds the leader lock, or the store is one that keeps no runs (not the SQL store): this tick read no run and wrote nothing. */
   skipped: boolean;
   /** The runs' tables are not there (`absent`), or this role lacks what closing a run needs on them (`ungranted`): nothing to sweep, and nothing asked that the database would refuse. Null where it can sweep. */
   idle: "absent" | "ungranted" | null;
@@ -85,20 +85,20 @@ export type RunSweepTick = {
 
 const cut = (s: string) => (s.length > 300 ? `${s.slice(0, 300)}…` : s);
 
-/**
- * One tick: under the leader lock, each open run past its deadline, oldest deadline first, closed in a transaction
- * of its own (one run's refusal closes no other's, migration 180's note), then, given `pruneDays`, the closed runs
- * past retention deleted. A run a call is held on is counted `held` and left; one another closer reached first is
- * nothing to count. The deletion's failure is its own (`pruneError`): the closes before it stand and are reported.
- * `stopped` is read before each close and before the deletion: a stop starts no further one, and the tick ends
- * with what it had closed, for the loop to say.
- * A database with no runs tables, or a role that lacks what closing a run needs on them, is `idle`: nothing is
- * read. A role that can close and may not delete makes no deletion, and says so as a deletion that failed. A read
- * that throws, the database away, throws out of the tick, and the loop backs off.
- */
 /** A tick's counts before it has done anything: what sweepRunsOnce fills, and the loop reads while the tick is in flight. */
 export const newRunSweepTick = (): RunSweepTick => ({ skipped: false, idle: null, unavailable: 0, outcomeUnknown: 0, held: 0, failed: 0, firstError: null, more: false, pruned: null, pruneError: null, lockKept: false });
 
+/**
+ * One tick: under the leader lock, each open run past its deadline, oldest deadline first, closed in a transaction
+ * of its own (so one run's refusal stops no other's close, migration 180's note), then, given `pruneDays`, the closed
+ * runs past retention deleted. A run a call is held on is counted `held` and left; one another closer reached first
+ * is nothing to count. The deletion's failure is its own (`pruneError`): the closes before it stand and are reported.
+ * `stopped` is read before each close and before the deletion: a stop starts no further one, and the tick ends
+ * with what it had closed, for the loop to say.
+ * A database with no runs tables, or a role that lacks what closing a run needs on them, is `idle`: no run is
+ * read. A role that can close and may not delete makes no deletion, and says so as a deletion that failed. A read
+ * that throws, the database away, throws out of the tick, and the loop backs off.
+ */
 export async function sweepRunsOnce(ctx: Ctx, opts: { pruneDays?: number | null; stopped?: () => boolean; tick?: RunSweepTick } = {}): Promise<RunSweepTick> {
   // Filled in place, so a caller that handed the tick in reads its counts while it is in flight.
   const tick = opts.tick ?? newRunSweepTick();
@@ -171,11 +171,11 @@ const IDLE_WORDS: Record<"absent" | "ungranted", string> = {
 /**
  * The loop: a tick FIRST_SWEEP_DELAY_MS after start, then one every `intervalS`, or at once after a tick that closed
  * something and read as many runs as it may; never two at once. A tick that throws doubles the wait, up to
- * MAX_TICK_BACKOFF times the interval, and a tick that runs resets it. Where the runs' table cannot be swept (not
- * there, or not this role's to read) the loop is idle, says why once, and looks again every `idleLookMs`, five
- * minutes. The closed runs past `retentionDays` are deleted at the first tick and then once every `pruneEveryMs`, an
- * hour unless a suite names another; a deletion that fails is tried again after as long, and holds no tick back.
- * With no `retentionDays` (a setting that did not read) nothing is deleted.
+ * MAX_TICK_BACKOFF times the interval, and a tick that runs resets it. Where the runs' tables cannot be swept (not
+ * there, or this role lacks what closing a run needs on them) the loop is idle, says why once, and looks again every
+ * `idleLookMs`, five minutes. The closed runs past `retentionDays` are deleted at the first tick that sweeps and then
+ * once every `pruneEveryMs`, an hour unless a suite names another; a deletion that fails is tried again after as
+ * long, and holds no tick back. With no `retentionDays` (a setting that did not read) nothing is deleted.
  *
  * Says a line when a tick closed runs, when runs past their deadline are first found held by a call, when closes
  * fail and their count changes, when rows are deleted past retention, when that deletion fails in words that differ
@@ -184,9 +184,9 @@ const IDLE_WORDS: Record<"absent" | "ungranted", string> = {
  *
  * A stop says at once, in `stop()` itself, what the tick in flight has closed so far: a started server exits
  * milliseconds after its signal (review pass 3: 16 ms, and the 305 runs its tick had closed went unsaid), and waits
- * for nothing longer than its own close's bound (review pass 4). The tick then makes no further close, and no other
- * tick follows. The close it had in hand, if it ends before the process does, is said as the tick ends;
- * `settled()` resolves then, for a server that can spare the moment.
+ * for nothing longer than its own close's bound (review pass 4). The tick then begins no further close and no
+ * deletion, and no other tick follows. The close it had in hand, if it ends before the process does, is said as the
+ * tick ends; `settled()` resolves then, for a server that can spare the moment.
  */
 export function startRunSweep(ctx: Ctx, opts: { intervalS?: number; retentionDays: number | null; log?: (line: string) => void; firstDelayMs?: number; pruneEveryMs?: number; idleLookMs?: number }): { stop(): void; ticks(): number; settled(): Promise<void> } {
   const log = opts.log ?? ((line: string) => console.log(line));
@@ -219,7 +219,7 @@ export function startRunSweep(ctx: Ctx, opts: { intervalS?: number; retentionDay
   const schedule = (ms: number) => {
     if (stopped) return;
     timer = setTimeout(() => { inFlight = run().finally(() => { inFlight = null; }); }, Math.min(ms, MAX_TIMER_MS));
-    // The sweep never holds the process open: a stop exits as it would without it.
+    // The sweep's timer never holds the process open: a stop exits as it would without it.
     (timer as { unref?: () => void }).unref?.();
   };
   const run = async () => {
@@ -234,8 +234,8 @@ export function startRunSweep(ctx: Ctx, opts: { intervalS?: number; retentionDay
       backoff = 1;
       threw = "";
       // A tick that ended as the loop was stopped still says what it closed and deleted, since its writes are
-      // committed (review pass 2): what the stop itself has not said already. The rest of its lines are a running
-      // loop's, and are not said of a store that is closing under it.
+      // committed (review pass 2): of its closes, what the stop itself has not said already. Its lines under
+      // `if (stopped) return` are a running loop's, and are not said of a store that is closing under it.
       if (t.lockKept && !lockSaid) {
         log("run sweep: the leader lock was not let go by the session that took it — a pooler in statement or transaction mode between this server and Postgres? Point DATABASE_URL at Postgres itself; no other server sweeps until this one's connection closes");
         lockSaid = true;
@@ -265,7 +265,7 @@ export function startRunSweep(ctx: Ctx, opts: { intervalS?: number; retentionDay
     } catch (e) {
       ticks++;
       sayCloses(t);
-      // After a stop the pool is closing and its errors are expected.
+      // After a stop the store is closing and its errors are expected.
       if (stopped) return;
       backoff = Math.min(backoff * 2, MAX_TICK_BACKOFF);
       const words = cut(e instanceof Error ? e.message : String(e));

@@ -238,7 +238,7 @@ if (want("1k")) {
   const embLocal = knobs({ ...hosted, OB1_LLM_LOCAL: "1", OB1_CHAT_BASE_URL: "https://chat.example.invalid/v1", OB1_CHAT_API_KEY: "c" });
   assert(chatLocal[0]?.status === "warn" && /chat takes every one/.test(chatLocal[0].detail) && embLocal[0]?.status === "ok" && !/takes every one/.test(embLocal[0].detail),
          `…only where the chat endpoint is the local one: declared local alone it warns, beside a local embeddings endpoint it does not (${chatLocal[0]?.status}, ${embLocal[0]?.status})`);
-  // The runs' retention (SMD-5501 PR 2): a row only when set; a value the REST core cannot read warns, naming the 7 days it keeps.
+  // The runs' retention (SMD-5501 PR 2): a row only when set; a value the REST core cannot read warns that no closed run's row is deleted until it reads.
   const kept = knobs({ OB1_RUN_RETENTION_DAYS: "30" });
   const keptOne = knobs({ OB1_RUN_RETENTION_DAYS: " 1 " });
   const unread = knobs({ OB1_RUN_RETENTION_DAYS: "a week" });
@@ -5138,7 +5138,7 @@ else {
 
         // 180's runs (SMD-5501 PR 2): the tables, the retention function and the role's grant, which is given by name
         // alone. Ok for the owner; for a role without the grant, ok where no run or coordinate key is listed and a
-        // warning naming the keys and the grant where one is; a table gone, as the review list's function above.
+        // warning naming the keys and the grant where one is; a table or the function gone, as the review list's function above.
         const runsLine = (out: string) => out.split("\n").find((l) => /^\s*\S+\s+runs\s/.test(l))?.trim() ?? "(no runs row)";
         const RUNS_FILE = readdirSync(join(HERE, "..", "db", "migrations")).find((n) => n.endsWith("_coordinator_runs.sql")) ?? "no _coordinator_runs.sql";
         const RUNS_NUM = RUNS_FILE.slice(0, 3);

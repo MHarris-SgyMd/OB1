@@ -121,12 +121,12 @@ lock of its own (`ob1:run-sweep`), it closes each open run past its deadline
 fetched its input, `outcome_unknown` where it did, with the code
 `DEADLINE_PASSED`. A run with a call still in flight is left until that call
 ends. A server that is stopped says at once what the tick in flight has
-closed so far and begins no further close; the close in hand is given a
+closed so far and begins no further close and no deletion; the close in hand is given a
 tenth of a second to end and be said, and may go unsaid past that. A
-deletion in flight at the stop runs to its end in the database, unsaid, and
+deletion in flight at the stop that outlasts that moment runs to its end in the database, unsaid, and
 holds the sweep's lock until it does, so the next server's first tick can
-find the lock taken and sweep at its second. The rest are closed after the
-restart. Two seconds after the server starts, and hourly after, it deletes the
+find the lock taken and sweep at its second. The runs the stopped tick left
+open are closed after the restart. Two seconds after the server starts, and hourly after, it deletes the
 rows of runs closed more than `OB1_RUN_RETENTION_DAYS` ago (7 unless set).
 The setting is read once, at start: a new value takes effect at the next
 restart, whose first tick deletes on it. A value that does not read (`0`,
@@ -955,7 +955,7 @@ was read in its place while it was unset, so a box that also ran a vendored
 server on the SQL shim could set one name for both; the alias went with the
 shim (SMD-3216, SMD-4739 part 2).
 
-Optional: `OPEN_BRAIN_CITATION_BASE_URL`, `PORT`, `OB1_LISTEN_HOST` (compose never forwards it; for a server run outside the stack: the one IP address to listen on, such as `127.0.0.1`; unset, every address — `::` is every address too, `0.0.0.0` every IPv4 address; a value that is no IP address, a link-local IPv6 one (it needs an interface the setting does not take), or one the host's interfaces do not list, stops the server at start with exit 2, in words, without printing the value; SMD-3323), and on Bun `OB1_STOP_GRACE` (the platform's grace period for a stop, in whole seconds with no unit; default 10 — see Caveats), `OB1_VECTOR_MEND_INTERVAL` (seconds between the vector mender's ticks, 1 to 86400; default 60, `0` or `off` for none — see "The vector mender" above), `OB1_RUN_RETENTION_DAYS` (whole days the REST core keeps a closed run's row, 1 to 3650; default 7, and a value it cannot read deletes nothing, said: its run sweep, `core/run-sweep.ts`, closes each run of a plugin workflow that nothing else closed, at its deadline, and deletes a closed run's row this long after; SMD-5501, `docs/brain-coordinator.md`) and `OB1_PROVIDER_REPROBE_INTERVAL` (seconds between re-probes of a local embedding provider that does not answer, 1 to 3600; default 15, `0` or `off` for the start's probe alone — see "serving degraded" above).
+Optional: `OPEN_BRAIN_CITATION_BASE_URL`, `PORT`, `OB1_LISTEN_HOST` (compose never forwards it; for a server run outside the stack: the one IP address to listen on, such as `127.0.0.1`; unset, every address — `::` is every address too, `0.0.0.0` every IPv4 address; a value that is no IP address, a link-local IPv6 one (it needs an interface the setting does not take), or one the host's interfaces do not list, stops the server at start with exit 2, in words, without printing the value; SMD-3323), and on Bun `OB1_STOP_GRACE` (the platform's grace period for a stop, in whole seconds with no unit; default 10 — see Caveats), `OB1_VECTOR_MEND_INTERVAL` (seconds between the vector mender's ticks, 1 to 86400; default 60, `0` or `off` for none — see "The vector mender" above), `OB1_RUN_RETENTION_DAYS` (whole days the REST core keeps a closed run's row, 1 to 3650; default 7: its run sweep, `core/run-sweep.ts`, closes each run of a plugin workflow that nothing else closed, at its deadline, and deletes a closed run's row this long after, and a value it cannot read deletes nothing, which the server says at start; SMD-5501, `docs/brain-coordinator.md`) and `OB1_PROVIDER_REPROBE_INTERVAL` (seconds between re-probes of a local embedding provider that does not answer, 1 to 3600; default 15, `0` or `off` for the start's probe alone — see "serving degraded" above).
 
 On a container these are ordinary environment variables.
 
@@ -3673,13 +3673,13 @@ stored in the same write").
   holds the run's row on one of them for as long as the call runs, model calls
   included. So a REST core runs at most `OB1_PG_POOL` run calls at once, and a
   run's call past that waits for one to end. A third pool, of two connections,
-  opened at the first of them, is the one a run's close, a retry's new handle
-  and the coordinator's report of an end use: each keeps a connection while it
+  is the one a run's close, a retry's new handle and the coordinator's report
+  of an end use, opened at the first of them: each keeps a connection while it
   waits for its run's calls in flight, so two that wait keep the others queued
   for up to their waits. The run sweep works through the one connection its
   leader lock and the vector mender's are on, opened at its first tick a few
   seconds after the server starts: it looks there every 5 s, or every 5
-  minutes where its role cannot sweep, on a brain that runs no workflow too
+  minutes where it is idle, on a brain that runs no workflow too
   ("The run sweep", above). The REST core's budget is twice
   `OB1_PG_POOL` and two more, plus two per such plugin, beside that one
   connection.

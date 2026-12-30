@@ -1288,7 +1288,7 @@ console.log("\n[7b] Runs (SMD-5501): a run opened as its caller, its input fetch
       ownLockMs = performance.now() - lockFrom;
       await uHold.release();
     } finally {
-      // Each on its own, so one that fails leaves the others done; the role goes with madeRoles at the suite's end.
+      // Each on its own, so one that fails leaves the others done; the two roles go with madeRoles at the suite's end.
       await gateKeeper`SELECT pg_advisory_unlock_all()`.catch(() => {});
       gateKeeper.release();
       await slowRoleStore?.close().catch(() => {});
@@ -1414,8 +1414,8 @@ console.log("\n[7b] Runs (SMD-5501): a run opened as its caller, its input fetch
       `a tick given the days deletes the run closed seven and a half days ago under 7 days' retention and not under 30, keeps one closed six and a half days ago, one closed today and the open one, and a tick given none deletes nothing (${unpruned.pruned}, ${longer.pruned}, ${pruned.pruned})`);
 
     // Closes that wait on held runs keep their pool's two connections (review pass 1). Two wait at once; the sweep, on
-    // a connection of its own, is not held back by them; a close queued behind them counts its time in the queue,
-    // so one on a held run is told held when its own wait is up, and one on a run nothing holds goes through.
+    // its leader lock's connection, is not held back by them; a close queued behind them counts its time in the queue,
+    // so one on a held run is told held soon after a connection is free, and one on a run nothing holds goes through.
     const due = await open({ caller: writer(), deadlineSeconds: 1 });
     const [pa, pb, pc] = [await open({ caller: writer() }), await open({ caller: writer() }), await open({ caller: writer() })];
     const [holdA, holdB] = [await hold(pa.runId), await hold(pb.runId)];
@@ -1426,12 +1426,12 @@ console.log("\n[7b] Runs (SMD-5501): a run opened as its caller, its input fetch
     const bothWait = await seen(async () => ({ n: (await one<{ n: number }>(sql`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE 'SELECT 1 FROM coordinator_runs WHERE id_sha256%FOR UPDATE'`)).n >= 2 ? 1 : 0 }), 1_200);
     // Each asks a 600 ms wait, spent long before the two ahead give up their connections at 1,500 (review pass 2: with
     // the same wait as theirs the floor was never the value used). Counted from the call, the one on a held run is
-    // told held about 100 ms after it gets a connection; counted from there it would be 600.
+    // told held about 100 ms after it gets a connection, the floor a lock is given; counted from there it would be 600.
     const queuedHeld = closeRun(store, runDigestOf(pa.runId), { state: "succeeded" }, { waitMs: 600 }).then((c) => ({ status: c.status, ms: performance.now() - twoFrom }));
     const queuedFree = closeRun(store, runDigestOf(pc.runId), { state: "succeeded" }, { waitMs: 600 }).then((c) => ({ status: c.status, ms: performance.now() - twoFrom }));
-    // The mender's lock is asked for and let go on the connection the sweep works through (review pass 2): beside
-    // a tick that closes a run in a transaction there, and ten more ticks, each lock is got and let go, no tick
-    // fails, and the lock is free afterwards.
+    // The mender's lock is asked for and let go on the connection the sweep works through (review pass 2): ten
+    // times beside a tick that closes a run in a transaction there, then ten more ticks at once; each lock got is
+    // let go, no tick fails, and the lock is free afterwards.
     const menderTurns = Promise.all(Array.from({ length: 10 }, async () => { const release = await store.mendLock(); return release ? await release() : null; }));
     const sweepFrom = performance.now();
     // The tick's deletion past retention is on the sweep's connection too: given the days, it waits behind no close.
@@ -1550,7 +1550,7 @@ console.log("\n[7b] Runs (SMD-5501): a run opened as its caller, its input fetch
     assert(unreadServed.up && (await full(unreadSign.runId)).state === "unavailable" && /^run sweep: closed 1 run past the deadline/m.test(unreadOut) && (await count(due.runId)) === 1 && !/run sweep: deleted/.test(unreadOut) && /OB1_RUN_RETENTION_DAYS="5000" is not a whole number of days from 1 to 3650; no closed run's row is deleted until it is/.test(unreadOut),
       `a started api.ts given OB1_RUN_RETENTION_DAYS=5000 says it cannot read it, sweeps all the same (its first tick closed a run), and deletes nothing, the row closed 9 days ago kept (${unreadOut.split("\n").filter((l) => /RETENTION|run sweep/.test(l)).join(" | ").slice(0, 300) || "no line"})`);
 
-    // The setting, and the loop over a store that is not there: what it says, when, and that it stops.
+    // The setting, and the loop over a fake store: what it says, when, and that it stops.
     const settings = ["", undefined, "30", " 14 ", "1", "3650", "0", "3651", "1.5", "abc", "-3"].map((raw) => runRetentionFrom(raw));
     assert(JSON.stringify(settings.map((x) => x.days)) === JSON.stringify([7, 7, 30, 14, 1, 3650, null, null, null, null, null]) && settings.slice(0, 6).every((x) => x.problem === null) && settings.slice(6).every((x) => /^OB1_RUN_RETENTION_DAYS=.* is not a whole number of days from 1 to 3650; no closed run's row is deleted until it is \(unset, they are kept 7 days\)$/.test(x.problem ?? "")),
       `OB1_RUN_RETENTION_DAYS reads whole days from 1 to 3650, 7 when unset; a value it cannot read gives no days, said, never the default's (${settings.map((x) => String(x.days)).join(", ")})`);
@@ -1616,7 +1616,7 @@ console.log("\n[7b] Runs (SMD-5501): a run opened as its caller, its input fetch
       await Bun.sleep(150);
       assert(loop.ticks() === atStop, `a stopped loop ticks no more (${loop.ticks() - atStop} after the stop)`);
       // A stop while a tick is in flight, at its second close of three (review passes 3 and 4): the first close is
-      // said at once, in the stop itself, since a started server exits in milliseconds and waits for no tick; the
+      // said at once, in the stop itself, since a started server exits in milliseconds and gives a tick 100 ms at most; the
       // close in hand ends and is said as the tick ends; no third is begun, nothing is deleted, the loop is settled
       // once the tick has ended, and no other tick follows.
       let letTick!: () => void;
@@ -1699,8 +1699,9 @@ console.log("\n[7b] Runs (SMD-5501): a run opened as its caller, its input fetch
       for (const until = Date.now() + 5_000; hourLoop.ticks() < 2 && Date.now() < until;) await Bun.sleep(5);
       hourLoop.stop();
       assert(hourLines.length === 1 && /are tried again in 120 min \(the deletion failed\)$/.test(hourLines[0]), `the failed deletion's line says its own period, not the tick's (${JSON.stringify(hourLines)})`);
-      // A database with no runs table, or a role that may not read it: idle, said once in its own words, nothing read,
-      // looked at again at its own pace, and sweeping again, said, once the table can be read (review pass 3).
+      // A database with no runs table, or a role that lacks what closing a run needs on the runs' tables: idle, said
+      // once in its own words, nothing read, looked at again at its own pace, and sweeping again, said, once the
+      // tables can be swept (review pass 3).
       for (const [cause, words] of [["absent", /^run sweep: idle — this database has no coordinator_runs table \(migration 180 not applied\?\), so there is no run to close; looked at again every 5 min$/], ["ungranted", /^run sweep: idle — this server's database role lacks what closing a run needs on the runs' tables, so it serves no run and has none to close; a REST core that serves plugin workflows is granted the runs group \(cd db && bun migrate.ts .*--groups runs\); looked at again every 5 min$/]] as const) {
         const idleLines: string[] = [];
         let readable: "ok" | "absent" | "ungranted" = cause;

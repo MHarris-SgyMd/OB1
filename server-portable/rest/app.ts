@@ -190,7 +190,7 @@ const RUN_INPUT_BODY = z.object({ handle: z.string().regex(RUN_SECRET_RE, "not 3
 const RUN_END_BODY_LIMIT = 4 * 1024;
 /**
  * A reported end's body: the run by its id's sha256 (of the id's 16 bytes, core/runs.ts runDigestOf: a digest of
- * its 32 hex characters names no run), never the id, which the main listener is sent nowhere; and the failing
+ * its 32 hex characters names no run), never the id, which no route of the main listener is sent; and the failing
  * node's name where n8n's answer gave one, held to a name's shape by its sender: a name out of shape refuses the
  * whole report, the end's time with it.
  */
@@ -973,7 +973,7 @@ export function createRestApp(deps: RestDeps): Hono<RestEnv> {
   // (`nodeRecorded`: an open run's row holds none, and a closed one's keeps
   // its first). Refused: no `coordinate` key (UNAUTHORIZED, credential
   // "coordinate"; a caller's key is none), a revoked one (REVOKED), a
-  // forwarder slot beside it, a body that is not the digest and a node's name
+  // forwarder slot beside it, a body that is not the digest and at most a node's name
   // (REFUSED_INPUT), a digest that names no run (RUN_NOT_FOUND), and a run
   // whose calls in flight outlast the wait (RUN_HELD, 503, retryable: nothing
   // was recorded). Inside the stack only: reached through /api it is no

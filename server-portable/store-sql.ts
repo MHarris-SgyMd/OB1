@@ -351,15 +351,16 @@ const PLUGIN_POOL_SIZE = 2;
 /**
  * Connections in the pool a run's close, its next handle and a reported end use (SMD-5501 PR 2). Each keeps one for
  * as long as it waits for its run's rows, so two waiting on held runs keep every other one queued for up to their
- * waits; the wait of one that queued counts its time there (withRunLocked). The sweep is not among them: it has a
- * connection of its own (sweepClient), so no close a request makes holds it back (review pass 1).
+ * waits; the wait of one that queued counts its time there (withRunLocked). The sweep is not among them: it works
+ * through the leader locks' connection (sweepClient), so no close a request makes holds it back (review pass 1).
  */
 const RUN_END_POOL_SIZE = 2;
 
 /**
  * The least a lock on one of a run's rows is given, in milliseconds, when the wait's budget is nearly spent, or the
  * whole wait where that is less: room for a lock nothing holds to be granted on a loaded server, and for the
- * setting's own statement beside it. So a call may outlast its wait by twice this, and no more.
+ * setting's own statement beside it. So the two locks may carry a call up to twice this past its wait, or past its
+ * time in the queue where that was longer.
  */
 const RUN_LOCK_FLOOR_MS = 100;
 
@@ -894,12 +895,12 @@ export class SqlStore implements ThoughtStore {
   }
 
   /**
-   * The one connection the leader locks are taken on, and the run sweep works through (SMD-5501 PR 2): its read of
-   * the runs past their deadline, each close it makes and its deletion past retention. So a tick's work is on the
-   * session that holds its lock, and waits behind no close a request makes. The mender's lock and unlock, on the
-   * same connection, queue behind whatever of the sweep's is in flight there: a close's transaction (its wait for a
-   * held run, then its write) or the hourly deletion, which has no bound of its own. The mender is a background
-   * loop, and waits.
+   * The one connection the leader locks are taken on, and the run sweep works through (SMD-5501 PR 2): its look at
+   * the catalogue (runsGrants), its read of the runs past their deadline, each close it makes and its deletion past
+   * retention. So a tick's work is on the session that holds its lock, and waits behind no close a request makes. The
+   * mender's lock and unlock, on the same connection, queue behind whatever of the sweep's is in flight there: a
+   * close's transaction (its wait for a held run, then its write) or the hourly deletion, which has no bound of its
+   * own. The mender is a background loop, and waits.
    */
   private sweepClient(): SQL {
     return (this.lockSql ??= new SQL({ url: this.url, max: 1, onclose: () => { this.lockCloses++; } }));
@@ -2492,13 +2493,14 @@ export class SqlStore implements ThoughtStore {
    * one of `pool`'s connections included, by a statement timeout on each lock's statement: a lock timeout would bound
    * each lock's wait apart, and each holder of a shared row lock apart again. Past it the answer is `held`, nothing
    * changed; a call whose wait was spent in the queue still gets RUN_LOCK_FLOOR_MS a lock (or its whole wait, where
-   * that is less), so one whose run nothing holds goes through. A role's own statement timeout or lock timeout, where nearer, ends the wait the same way.
-   * `pool` is the run-end pool, or the sweep's own connection for the sweep's close. The run is then read by a third statement, whose snapshot holds whatever committed before the locks
-   * were granted: one statement that locked and read would evaluate `deadline > clock_timestamp()` and read the
-   * other table's row before its wait. `run` is null for a digest that names no run. A share lock asked for after
-   * this one began to wait is granted at once, not queued behind it (measured on PostgreSQL 16.15), so calls that
-   * keep arriving can keep a close waiting to its bound; a close asked again finds them refused once the run is past
-   * its deadline or its execution superseded.
+   * that is less), so one whose run nothing holds goes through. A role's own statement timeout or lock timeout, where
+   * nearer, ends the wait the same way. `pool` is the run-end pool, or for the sweep's close the leader locks'
+   * connection (sweepClient). With both rows locked the run is read by a third statement, whose snapshot holds
+   * whatever committed before the locks were granted: one statement that locked and read would evaluate
+   * `deadline > clock_timestamp()` and read the other table's row before its wait. `run` is null for a digest that
+   * names no run. A share lock asked for after this one began to wait is granted at once, not queued behind it
+   * (measured on PostgreSQL 16.15), so calls that keep arriving can keep a close waiting to its bound; a close asked
+   * again finds them refused once the run is past its deadline or its execution superseded.
    */
   private async withRunLocked<T>(runDigest: string, waitMs: number, fn: (tx: RunTx, run: LockedRun | null) => Promise<T>, pool?: SQL): Promise<T | { status: "held" }> {
     if (!(Number.isInteger(waitMs) && waitMs >= 1)) throw new Error(`a run's rows are locked with a wait of at least 1 ms, a whole number, not ${waitMs}: 0 would wait without end`);
@@ -2567,7 +2569,7 @@ export class SqlStore implements ThoughtStore {
       if (run.state !== "open") return { status: "already", state: run.state };
       if (close.pastDeadline && run.within) return { status: "not_due" };
       return { status: "closed", ...(await this.closeLocked(tx, runDigest, run, close)), fetched: run.fetched };
-    }, close.pastDeadline ? this.sweepClient() : undefined); // the sweep's close, on the sweep's own connection
+    }, close.pastDeadline ? this.sweepClient() : undefined); // the sweep's close, on the leader locks' connection
   }
 
   async newRunHandle(runDigest: string, handle: string, opts: { whenSpent: "replace" | "refuse"; waitMs: number }): Promise<RunHandleMade> {

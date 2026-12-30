@@ -43,7 +43,8 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "ledger" | 
   if (!row) {
     add("runs", "warn", `could not verify: ${(read as Error).message}`, "The check reads coordinator_runs, coordinator_run_inputs and prune_coordinator_runs in public, and this role's privileges on the tables; the message says why it failed.");
   } else if (gone.length && ledger.has("180")) {
-    // Recorded and not there (a --baseline adoption, a dropped table): no run can be opened, served or swept.
+    // Recorded and not there (a --baseline adoption, a dropped table or function): with a table gone no run can be
+    // opened, served or swept; with the function alone, no closed run's row is deleted.
     add("runs", "fail", `migration 180's ${gone.join(", ")} missing though the ledger records 180; ${row.absent.length ? "no run can be opened, served or closed, and the REST core's run sweep idles" : "the REST core's run sweep cannot delete closed runs past retention, though runs open and close"}`, ledgerRemedy("180", APPLY_180));
   } else if (gone.length && ledgerPresent && !ledgerRead) {
     add("runs", "warn", `${gone.join(", ")} missing, and ${whyUnread}, so whether migration 180 is recorded is unknown; ${row.absent.length ? "no run can be opened until it is there" : "closed runs are not deleted past retention until it is there"}`, ledgerRemedy("180", APPLY_180));
