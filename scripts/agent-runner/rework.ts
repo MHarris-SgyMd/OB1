@@ -77,18 +77,21 @@ export function lastAddWrittenOf(t: Ticket, labelId: string): number | null {
  * The runner's own published run of a ticket, as its record says (record.ts RunRecord): the run, its PR and branch, the
  * commit the runner last pushed to it (the publish's, or the last round's), its claim, whether the claim's token is
  * still kept beside the runner's secrets, the rounds that counted (record.ts `rounds`, those whose worker session
- * started; SMD-5327), when the last round whose push landed read its feedback (null when none has: the PR's opening
- * stands in; review pass 5, so feedback written while a round works is the next round's; SMD-5327 PR 1 review pass 2,
- * so feedback a round that pushed nothing read is the next round's too), whether step 0 found CI failing on the head
- * the runner last pushed (`ci.failed`), which relabels the ticket for a person, whether a relabel for a person is
+ * started; SMD-5327), where the next round's feedback window starts (`lastReadAt`: the last round whose push landed's
+ * `windowEnd`, agent-rework's add it was taken by, from SMD-5327 PR 2d, so feedback made after that add and before the
+ * round read the PR is the next round's, SMD-5551; its read time on an entry written before; null when none has landed:
+ * the PR's opening stands in; review pass 5, so feedback written while a round works is the next round's; SMD-5327 PR 1
+ * review pass 2, so feedback a round that pushed nothing read is the next round's too), whether step 0 found CI failing
+ * on the head the runner last pushed (`ci.failed`), which relabels the ticket for a person, whether a relabel for a person is
  * still owed in the record (an owed `label` step, step 0 retrying it), and whether its PR is open as GitHub last
  * answered (null when not read). `tokenOdd` when the token's path is there but isn't a file, or can't be looked at
  * (claims.ts `tokenState` `odd`; PR 2 review pass 8).
  * `pushUnsettled`, the round whose push may have landed or not (record.ts `ReworkRound.pushed` `maybe`), when no
  * later round's push landed or may have: its `pushedHead` is then empty, and the ticket held (SMD-5327 PR 1 review
  * pass 1); a round whose head was written with no outcome and no end (killed mid-push) is read so too (review pass 3).
- * `readUnreadable`, the latest round whose push landed, when its read time doesn't parse: which feedback that push
- * answered can't be told, so the ticket is held (review pass 3).
+ * `readUnreadable`, the latest round whose push landed, when where its window ended doesn't parse (its `windowEnd`
+ * present and no time, or with none its read time no time): which feedback that push answered can't be told, so the
+ * ticket is held (review pass 3; PR 2d).
  * `lastN`, the highest round number any entry of the record holds, counted or not (record.ts `readRounds`), absent when
  * none: the next round's number is past it, never `rounds` + 1, since a round step 8 ended `again` is an entry not
  * counted (SMD-5327 PR 2b review pass 4; round-run.ts `roundStart` numbers its round by it, PR 2c-1).
@@ -535,7 +538,7 @@ export function reworkFirstReasons(t: Ticket, runs: PublishedRun[] | { unreadabl
   const reasons: string[] = [];
   if (!run.tokenKept) reasons.push(run.tokenOdd ? `its published run's (${run.run}) claim's token can't be read: its path is there but isn't a file` : `its published run (${run.run}) no longer keeps its claim's token`);
   if (run.pushUnsettled !== undefined) reasons.push(`its published run's round ${run.pushUnsettled} may or may not have pushed, so whose push its PR's head is can't be told until a read of GitHub settles it`);
-  if (run.readUnreadable !== undefined) reasons.push(`its published run's round ${run.readUnreadable} pushed, but when it read its feedback can't be read, so which feedback its push answered can't be told`);
+  if (run.readUnreadable !== undefined) reasons.push(`its published run's round ${run.readUnreadable} pushed, but where its feedback's window ended can't be read, so which feedback its push answered can't be told`);
   // A record with no head can't tell the runner's push from anyone's (PR 2 review pass 7), nor can one whose rounds
   // can't be read (record.ts `readRounds`, SMD-5327 PR 2b review pass 12); an unsettled push's empty head is said above.
   if (run.pushUnsettled === undefined && run.pushedHead === "") reasons.push(`its published run's record (${run.run}) names no pushed head it can read (none written, or a round's entry unreadable), so whose push its PR's head is can't be told`);
@@ -554,12 +557,14 @@ export function reworkFirstReasons(t: Ticket, runs: PublishedRun[] | { unreadabl
  * its PR, read once (the one the run names, open, neither approved by the maintainer nor closed or reopened since the
  * label's add (`actsSinceAdd`, SMD-5327 PR 2c-3b), the App's, from the run's branch, at the commit the runner last
  * pushed), and the feedback; and last the neighbour checks, counting none of the run's own either. `since` is the
- * window's start as read (the last landed round's read time, or the PR's opening), null where the rule didn't reach it
- * or it can't be read: a round is handed it with the items (round-run.ts `RoundInput.since`), so its read before the
- * push compares the same window (PR 2d threads it).
+ * window's start as read (the last landed round's window's end, `PublishedRun.lastReadAt`, or the PR's opening), null
+ * where the rule didn't reach it or it can't be read: a round is handed it with the items (round-run.ts
+ * `RoundInput.since`), so its read before the push compares the same window. `run` and `lastAdd`, the published run
+ * and agent-rework's last add (ms) the rule read, are given only where it reached the end (SMD-5327 PR 2d: rework-reads.ts
+ * `readReworkTake` hands them to the round), else null.
  */
-export function reworkReasons(t: Ticket, facts: ReworkFacts, rules: ReworkRules): { reasons: string[]; notes: string[]; pr: number | null; items: FeedbackItem[]; since: string | null } {
-  const none = { notes: [] as string[], pr: null, items: [] as FeedbackItem[], since: null };
+export function reworkReasons(t: Ticket, facts: ReworkFacts, rules: ReworkRules): { reasons: string[]; notes: string[]; pr: number | null; items: FeedbackItem[]; since: string | null; run: PublishedRun | null; lastAdd: number | null } {
+  const none = { notes: [] as string[], pr: null, items: [] as FeedbackItem[], since: null, run: null, lastAdd: null };
   const head = reworkFirstReasons(t, facts.published(t.identifier), rules);
   if (head.run === null || head.lastAdd === null) return { ...none, reasons: head.reasons };
   const run = head.run;
@@ -651,7 +656,7 @@ export function reworkReasons(t: Ticket, facts: ReworkFacts, rules: ReworkRules)
           return { ...read, neighbours: read.neighbours.map((n) => ({ ...n, claims: n.claims.filter((c) => !runnersOwn(n.key, c)) })).filter((n) => n.claims.length > 0) };
         },
       });
-  return { reasons: [...reasons, ...near.reasons], notes: near.notes, pr: run.pr, items: fb.items, since: Number.isFinite(since) ? sinceAt : null };
+  return { reasons: [...reasons, ...near.reasons], notes: near.notes, pr: run.pr, items: fb.items, since: Number.isFinite(since) ? sinceAt : null, run, lastAdd: head.lastAdd };
 }
 
 /**

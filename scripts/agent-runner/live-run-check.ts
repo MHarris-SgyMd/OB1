@@ -14,7 +14,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync,
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEFAULT_LIMITS, isDefaultLimits, limitsText } from "./gates.ts";
-import { installDir, BARE_REPO, PLACEHOLDER_BOT, PUBLISH_BASE, claimFactsFor, RUNNER_MADE, RUN_LIMITS, STATE_DIR, runInputFor, runLimitsOf, SWEEP_PENDING, automationMoves, baseClaudeProblem, classReadApart, ensureBareRepo, ensureConfigDir, execEnv, exitOf, outcomeWords, gitDown, gitRunner, heldAfterStepZero, installCommit, runnerFor, sessionLimitsFor, hostNamesOf, hostPathsFor, liveDepsFor, runDepsFor, withMainNow, livePublishFor, loadRunner, lockBareRepo, main, openRunLines, stepZero, stepZeroClaudes, stepZeroDeps, parseCommitlint, parseNamed, parseVerify, publishSetup, readAutomation, readsBeforeClaim, remoteBranch, runBot, runTaken, sessionPaths, strayRefs, sweepBareRepo, takeTicket, ticketFor, writeBotConfig, type AutomationRule, type Board, type ExecCtx, type ExecEnv, type Io } from "./live-run.ts";
+import { installDir, BARE_REPO, PLACEHOLDER_BOT, PUBLISH_BASE, claimFactsFor, RUNNER_MADE, RUN_LIMITS, STATE_DIR, runInputFor, runLimitsOf, SWEEP_PENDING, automationMoves, baseClaudeProblem, classReadApart, ensureBareRepo, ensureConfigDir, execEnv, exitOf, outcomeWords, gitDown, gitRunner, heldAfterStepZero, installCommit, runnerFor, sessionLimitsFor, hostNamesOf, hostPathsFor, liveDepsFor, runDepsFor, roundPlanLines, withMainNow, livePublishFor, loadRunner, lockBareRepo, main, openRunLines, stepZero, stepZeroClaudes, stepZeroDeps, parseCommitlint, parseNamed, parseVerify, publishSetup, readAutomation, readsBeforeClaim, remoteBranch, runBot, runTaken, sessionPaths, strayRefs, sweepBareRepo, takeTicket, ticketFor, writeBotConfig, type AutomationRule, type Board, type ExecCtx, type ExecEnv, type Io } from "./live-run.ts";
 import { GIT_SAFE, sha256Text, type Config, type Runner } from "./facts.ts";
 import { APP_KEY_FILE, GITHUB_MAIN_REF } from "./github.ts";
 import { START_FLAGS, startFlagsProblem } from "./dry-run.ts";
@@ -882,6 +882,23 @@ export async function selfCheck(): Promise<number> {
     const ready = await drive(["--ticket", "SMD-9", "--execute", "--publish", ...PINNED]);
     await ok(() => ready.code === 1 && ready.err.includes("reading the board failed") && ready.fetches === 1 && ready.spawns === 0, "with the App whole and its key, a publish goes on to read the board");
 
+    console.log("--rework in main, before any request (SMD-5327 PR 2d)");
+    const reworkPublish = await drive(["--ticket", "SMD-9", "--execute", "--rework", "--publish", ...PINNED]);
+    await ok(() => reworkPublish.code === 2 && reworkPublish.err.includes("--publish isn't taken beside --rework") && reworkPublish.fetches === 0 && reworkPublish.spawns === 0, "--publish beside --rework: refused before any request");
+    const reworkNoTicket = await drive(["--plan", "--rework"]);
+    await ok(() => reworkNoTicket.code === 2 && reworkNoTicket.err.includes("--ticket SMD-NNNN is required") && reworkNoTicket.fetches === 0, "--rework without --ticket: refused before any request");
+    const reworkNoMode = await drive(["--ticket", "SMD-9", "--rework"]);
+    await ok(() => reworkNoMode.code === 2 && reworkNoMode.err.includes("--rework needs --plan") && reworkNoMode.fetches === 0, "--rework with neither --plan nor --execute: refused, naming both, before any request");
+    const reworkNoPin = await drive(["--ticket", "SMD-9", "--execute", "--rework"]);
+    await ok(() => reworkNoPin.code === 2 && reworkNoPin.err.includes("--execute needs --claude") && reworkNoPin.fetches === 0, "--execute --rework without the pinned Claude Code: refused before any request");
+    const reworkNoToken = await drive(["--ticket", "SMD-9", "--plan", "--rework"]);
+    await ok(() => reworkNoToken.code === 2 && reworkNoToken.err.includes("--rework needs the runner's read token") && reworkNoToken.fetches === 0, "--rework with no read token: refused before any request, --plan too (a round reads its PR's feedback through GraphQL)");
+    writeFileSync(join(runnerDir, "github.token"), `ghp_${"r".repeat(36)}\n`, { mode: 0o600 });
+    const reworkReads = await drive(["--ticket", "SMD-9", "--plan", "--rework"]);
+    rmSync(join(runnerDir, "github.token"));
+    await ok(() => reworkReads.code === 1 && reworkReads.err.includes("reading the board failed") && reworkReads.fetches === 1, "--plan --rework with the App and its read token: it loads them and goes on to read the board");
+    await ok(() => helpSaid.out.includes("(--plan | --execute) --rework"), "--help says how to start a round by hand");
+
     console.log("--execute --publish in main, refused before the claim");
     // Linear answers the board (one ticket, labelled agent-ready), the ticket's text and the team's rules; git answers
     // ls-remote. Every case here stops before the lock, so the runner's own state directory is never touched.
@@ -967,6 +984,15 @@ export async function selfCheck(): Promise<number> {
     const planned = await liveDrive({ argv: ["--ticket", "SMD-9", "--plan", "--publish"], stateDir: planState, git: stubGit().git, out: planOut, rules: [rule("draft", "In Review")] });
     const planText = planOut.join("\n");
     await ok(() => planned.code === 0 && planText.includes("publish:  a draft PR into main as ob1-agent-runner[bot]") && planText.includes(`${BRANCH} is not on GitHub`) && planText.includes("linear:   NO —") && planText.includes("draft → In Review") && planText.includes("with --publish, it would be refused until what is marked NO above is put right") && !planText.includes("a run that passes the gate pushes"), "--plan --publish prints what the reads found, a refusal as NO, its last line saying a run would be refused, and refuses nothing for it");
+    // --plan --rework (SMD-5327 PR 2d): under the lock, the bare repository fetched, then the round's reads, and no step 0.
+    writeFileSync(join(runnerDir, "github.token"), `ghp_${"r".repeat(36)}\n`, { mode: 0o600 });
+    const reworkPlanOut: string[] = [];
+    const reworkPlan = await liveDrive({ argv: ["--ticket", "SMD-9", "--plan", "--rework"], stateDir: planState, git: stubGit().git, out: reworkPlanOut });
+    rmSync(join(runnerDir, "github.token"));
+    await ok(() => reworkPlan.code === 1 && reworkPlan.err.includes("reading the work on SMD-9 failed") && !reworkPlan.sent.some((u) => u.includes("/renew") || u.includes("/v1/claims/")) && !reworkPlanOut.some((l) => l.startsWith("step 0:")) && (() => { const l = lockBareRepo(join(planState, "repo.git")); if (l.ok) l.release(); return l.ok; })(), `--plan --rework reads the round's work after the lock and the fetch (here GitHub's stand-in answers 404: a read that failed, exit 1), runs no step 0 and renews nothing, and lets the lock go (${reworkPlan.err.slice(0, 120)}; ${reworkPlan.sent.map((u) => u.replace(/\?.*/, "")).join(", ").slice(0, 200)})`);
+    const roundTake = { ticket: { identifier: "SMD-9", title: "Fix it", description: "d", verify: [], named: [] }, run: { run: "2026-12-20T10-00-00-000Z", pr: 12, branch: BRANCH, pushedHead: SHA, claimId: "c-1", tokenKept: true, rounds: 1, lastN: 1, lastReadAt: null, ciFailed: false, relabelOwed: false, prOpen: true }, pr: 12, items: [], since: "2026-12-20T10:00:00.000Z", windowEnd: "2026-12-21T12:00:00.000Z", labels: { pair: "handed-back" as const, reworkAt: Date.parse("2026-12-21T12:00:00.000Z"), pairAt: 0, reworkWrittenAt: 0, pairWrittenAt: 0 }, readAt: "2026-12-22T10:00:00.000Z" };
+    const planLines = roundPlanLines(roundTake, { comments: 2, reviews: 1, lines: 3 }, { limits: { reworkRounds: 2 } } as unknown as Config).join("\n");
+    await ok(() => planLines.includes(`A rework round would take SMD-9 — "Fix it"`) && planLines.includes(`PR:       #12 from ${BRANCH}`) && planLines.includes("round:    2; 1 of the 2 limits.reworkRounds allows") && planLines.includes("agent-handed-back from step 0's relabel") && planLines.includes("window:   after 2026-12-20T10:00:00.000Z (the PR's opening), up to agent-rework's add at 2026-12-21T12:00:00.000Z") && planLines.includes("feedback: 0 piece(s): 2 comment(s), 1 review(s), 3 line comment(s)"), `--plan --rework's lines name the PR, the round's number and the cap, the labels, the window from its start to agent-rework's add, and the feedback by kind (roundPlanLines)`);
     await ok(() => planText.includes("step 0:   no run records yet"), "the plan says what step 0 would find: here, no run records yet (cut 3b-3d)");
     // What the plan printed is waited for, once, after it is out and before it returns (SMD-5579): it prints the
     // ticket's Verify items and named ids whole, with no bound on either. The stand-in is done a turn later, so a plan

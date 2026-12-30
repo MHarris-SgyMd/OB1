@@ -70,7 +70,7 @@ import { readWorkFacts } from "./precheck.ts";
 import { feedbackFor } from "./rework.ts";
 import { DEFAULT_STATE, readRecord, recordFile, runDir, startRecord, updateRecord, type RunRecord } from "./record.ts";
 import { claimsDir, writeToken } from "./claims.ts";
-import { FEEDBACK_QUERY, GRAPHQL_URL, mapFeedback, publishedRun, readFeedback, readPublished, readRework, reworkRulesOf, runnerHolderOf, type ReworkRead } from "./rework-reads.ts";
+import { FEEDBACK_QUERY, GRAPHQL_URL, mapFeedback, publishedRun, readFeedback, readPublished, readRework, readReworkTake, reworkRulesOf, runnerHolderOf, type ReworkRead } from "./rework-reads.ts";
 import { narrowNeighbours, ownClaims, type IsOwn } from "./near.ts";
 import { briefNeighbours } from "./brief.ts";
 import { ownClaimsFrom } from "./near-records.ts";
@@ -2122,6 +2122,19 @@ async function selfCheck(): Promise<number> {
       const wip = await dryRun(rcfg, { own: NO_RECORDS, gql, run: gitRun, fetch: fetchW, keys: { brain: SENTINEL_KEY, github: GHT }, rework: reworkDeps });
       reviewTree = false;
       await ok(() => wip.rework?.taken === null && wip.rework.verdicts.find((v) => v.identifier === "SMD-31")?.reasons.some((r) => r.startsWith("worktree /w/review ")) === true && !gitCmds.some((c) => c.includes("status")), "a worktree on the run's branch at the PR's head holds the ticket, its reason naming it, and no git status is run: no worktree is the run's own (review pass 4, the maintainer's rule)");
+      // SMD-5327 PR 2d: the named ticket taken for a round run by hand (rework-reads.ts `readReworkTake`), over the
+      // selection's reads made for it alone, as live-run.ts `takeRound` makes them; last, as its reads would move the
+      // counts of the requests rows above.
+      const takeSel = async (id: string) => ({ readyLabelId: "L-ready", handedBackLabelId: "L-back", initiativeId: "i", ...(await readWorkFacts(rcfg, { run: gitRun, fetch: fetchW, brainKey: SENTINEL_KEY, githubToken: GHT }, [id]).then((r) => ({ work: r.facts, claimsNote: r.claimsNote }))), candidates: [id] });
+      const takeDeps = { gql, fetch: fetchW, keys: { brain: SENTINEL_KEY, github: GHT }, state, runnerDir: runner };
+      const took31 = await readReworkTake(rcfg, takeDeps, await takeSel("SMD-31"), "SMD-31");
+      await ok(() => took31.ok && took31.take.run.run === "R1" && took31.take.pr === 300 && took31.take.since === "2026-12-14T10:00:00Z" && took31.take.lastAdd === Date.parse("2026-12-14T12:00:00Z") && took31.take.labels.reworkAt === took31.take.lastAdd && took31.take.labels.pair === "ready" && took31.take.items.length === 1 && JSON.stringify(took31.take.feedback) === JSON.stringify({ comments: 1, reviews: 0, lines: 0 }), `readReworkTake: the ticket the rule takes, with its published run, PR, window's start (the PR's opening), agent-rework's add, the labels read from its row and its feedback (${took31.ok ? "" : took31.message})`);
+      const took32 = await readReworkTake(rcfg, takeDeps, await takeSel("SMD-32"), "SMD-32");
+      await ok(() => !took32.ok && took32.code === 2 && took32.message.includes("assigned to someone"), `readReworkTake: a ticket the rule holds is refused with its reasons, code 2 (${took32.ok ? "taken" : took32.message.slice(0, 120)})`);
+      const took99 = await readReworkTake(rcfg, takeDeps, await takeSel("SMD-99"), "SMD-99");
+      await ok(() => !took99.ok && took99.code === 2 && took99.message.includes("not an open ticket of the board labelled agent-rework"), "readReworkTake: a ticket not on the rework board is refused, code 2");
+      const tookDown = await readReworkTake(rcfg, { ...takeDeps, gql: (async () => { throw new Error("Linear answered 503"); }) as unknown as Gql }, await takeSel("SMD-31"), "SMD-31");
+      await ok(() => !tookDown.ok && tookDown.code === 1 && tookDown.message.includes("Linear answered 503"), "readReworkTake: a rework board that can't be read is a read that failed, code 1");
     } finally {
       rmSync(wroot, { recursive: true, force: true });
     }

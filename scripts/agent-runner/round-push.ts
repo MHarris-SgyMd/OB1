@@ -13,7 +13,8 @@
  *      PR closed or reopened since agent-rework's add, or approved by the maintainer's login since it, placed after the
  *      add for certain (rework.ts `actsSinceAdd`), ends it short, whatever else is in doubt (review pass 2, "Clear act
  *      wins"); with no such act, a read incomplete, a time it can't place (an act in the add's own second among them),
- *      no maintainer login, feedback or a window's start handed to it that isn't what the round started with, an item
+ *      no maintainer login, feedback or a window's start or end handed to it that isn't what the round started with (an
+ *      end not agent-rework's add among them, PR 2d), an item
  *      made or edited in a bound's own second, and the feedback the round took no longer the window's (rework.ts
  *      `takenFeedbackChanged`: an item edited or withdrawn, or one in the window it didn't take) each end it before its
  *      push, marked `step8End`, as a read past its tries or with no token does ("Decided by the maintainer", 2026-12-22,
@@ -78,9 +79,10 @@ export const ROUND_PUSH_WAITS_MIN = (ROUND_RETRIED_STEPS * Array.from({ length: 
  * from `RoundResult.pushable`, the head to push, the head the round started from (the lease), the `main` the head
  * holds last and step 7's merge; the published run, its record's directory, its PR, branch and claim; the ticket as the
  * round's brief carried it and the labels it was taken with (precheck.ts `roundLabelsOf`, read from the same board row,
- * kept in memory: docs, "Before the push"); the feedback the round took and where its window starts (`round`, the
- * very `RoundInput` run() was given: SMD-5327 PR 2c-3b), which the read before the push compares, held first to the
- * digest of them the round's own record keeps (record.ts `RoundOf.taken`; review pass 1); the App's login,
+ * kept in memory: docs, "Before the push"); the feedback the round took and where its window starts and ends (`round`,
+ * the very `RoundInput` run() was given: SMD-5327 PR 2c-3b; its end from PR 2d), which the read before the push
+ * compares, held first to the digest of them the round's own record keeps (record.ts `RoundOf.taken`; review pass 1),
+ * the end to agent-rework's add in `labels` (PR 2d); the App's login,
  * which owns the PR; the runner's bare repository; and the runner's directory, where the claim's token is (claims.ts
  * `claimsDir`).
  */
@@ -91,7 +93,7 @@ export type RoundPushInput = {
   published: { dir: string; pr: number; branch: string; claimId: string };
   briefed: Briefed;
   labels: RoundLabels;
-  round: Pick<RoundInput, "since" | "items">;
+  round: Pick<RoundInput, "since" | "windowEnd" | "items">;
   bot: string | null;
   bareRepo: string;
   runnerDir: string;
@@ -317,7 +319,10 @@ export async function roundPush(input: RoundPushInput, deps: RoundPushDeps): Pro
   if (login === null) return unread("the config names no maintainerGithubLogin, so no feedback can be told the maintainer's");
   const since = windowStartOf(input.round.since);
   if (since === null) return unread(`the window's start ${shownText(input.round.since, 40)} isn't a time`);
-  if (round?.taken !== roundTakenDigest(input.round.since, input.round.items)) return unread("the feedback the push was handed, or its window's start, isn't what the round started with (its record's digest of them differs), so the round's answers can't be held to it");
+  if (round?.taken !== roundTakenDigest(input.round)) return unread("the feedback the push was handed, or its window's start or end, isn't what the round started with (its record's digest of them differs), so the round's answers can't be held to it");
+  // The window's end the round started with must be the add the window is read up to here (SMD-5327 PR 2d): the round's
+  // entry keeps it as the next round's start, so a push reading up to another add would leave a gap or an overlap.
+  if (windowStartOf(input.round.windowEnd) !== input.labels.reworkAt) return unread(`the window's end ${shownText(input.round.windowEnd, 40)} the round started with isn't agent-rework's add the push reads up to (${Number.isFinite(input.labels.reworkAt) ? new Date(input.labels.reworkAt).toISOString() : "a time that can't be read"})`);
   const diff = takenFeedbackChanged(fb, input.round.items, login, bots, since, input.labels.reworkAt);
   if ("unplaceable" in diff) return unread(diff.unplaceable);
   if (diff.changed > 0 || diff.untaken > 0) return end("step8End", "env-failure", `the PR's feedback read again: ${diff.changed > 0 ? `${diff.changed} of the ${input.round.items.length} piece(s) the round took edited or withdrawn` : ""}${diff.changed > 0 && diff.untaken > 0 ? ", and " : ""}${diff.untaken > 0 ? `${diff.untaken} piece(s) in its window the round didn't take (restored)` : ""} since agent-rework's add, so the label no longer vouches for what the round answered: ${uncounted}`, { labelKept: true, step8End: true });

@@ -627,6 +627,17 @@ jobs:
       # network.
       - name: The agent runner's rework round's push
         run: bun scripts/agent-runner/round-push-check.ts --self-check
+      # SMD-5327 PR 2d: a rework round run by hand (live-round.ts, live-run.ts
+      # --rework), end to end under the bare repository's lock over github.ts's
+      # own App client against a local bare GitHub (round-fixture.ts, shared
+      # with round-push-check.ts): the round's assembly and each refusal of it
+      # (the publish's wiring, the read token, the client's own fetchMain, an
+      # empty git HOME, the window's end agent-rework's add), the lock asked
+      # before run() and before the push, the next window starting at the add
+      # (SMD-5551), heldAfterStepZero with the round's own run and claim, and a
+      # throw left to step 0. No key, no network.
+      - name: The agent runner's rework round run by hand
+        run: bun scripts/agent-runner/live-round-check.ts --self-check
       # SMD-5658 PR 1: the operator's approvals from a terminal (approve.ts) on a
       # stubbed Linear and brain, a temp runner directory and key files — the
       # refusals before any request (start flags, environment, key file, config),

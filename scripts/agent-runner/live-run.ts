@@ -23,6 +23,16 @@
  *              a ticket whose run branch is already on GitHub, or meets a branch there in its way, and a team whose
  *              Linear git automation moves a ticket off In Progress when its PR opens, or has a rule for `main` it
  *              can't read. With --plan, it says what those reads found, each refusal a NO line.
+ *   --rework   with --plan or --execute, one of them named (SMD-5327 PR 2d): a rework round on the named ticket, run by
+ *              hand (live-round.ts). It brings the App's wiring and the read token with it, so --publish beside it is
+ *              refused. The named ticket is judged by the full rework rule alone, never ranked (rework-reads.ts
+ *              `readReworkTake`), and is never taken by its approval: agent-rework is the maintainer's word. --plan
+ *              --rework reads only, runs no step 0, and prints what the round would take. --execute --rework runs step
+ *              0 under the lock, reads the round, and runs it: `run()` then `roundPush`, in one hold of the lock, the
+ *              sessions' CLAUDE.md read from local main as a first run's, no gate asked; then it says what a person
+ *              writes by hand until SMD-5328 does (the label, the comments, the claim's stamp). 0 once the round ran,
+ *              whatever its end; 1 for a read that failed or a throw (nothing more written: step 0 settles the round);
+ *              2 for a refusal.
  *
  * And a look that is no run (SMD-5374 PR 2):
  *   --states   every run record on disk, as step 0 reads it (reconcile.ts `classify`) and as the run's machine does
@@ -32,6 +42,8 @@
  *
  *   bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/live-run.ts --ticket SMD-NNNN \
  *     --claude <path> --sha256 <hex> --version <x.y.z> [--plan | --execute] [--publish]
+ *   bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/live-run.ts --ticket SMD-NNNN \
+ *     --claude <path> --sha256 <hex> --version <x.y.z> (--plan | --execute) --rework
  *   bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/live-run.ts --states
  *   bun scripts/agent-runner/live-run.ts --self-check     # the executor's logic on fixtures and stubs, offline
  *
@@ -63,7 +75,9 @@ import { REAL_PROCESSES, classify, isRunnerRecord, machineLines, reconcile, reco
 import { besideClassify, thrownWords, type Fold } from "./run-events.ts";
 import { brainReady, claimsDir, listTokens, tokenState } from "./claims.ts";
 import { IN_PROGRESS, linearDown, markedLinear, ticketNow } from "./board.ts";
-import { prePublishCheck, type PrecheckDeps } from "./precheck.ts";
+import { prePublishCheck, readWorkFacts, type PrecheckDeps } from "./precheck.ts";
+import { readReworkTake } from "./rework-reads.ts";
+import { liveRound, roundClient, roundTakeOf, roundWiring, type AppGit, type LiveRoundResult, type RoundTake } from "./live-round.ts";
 import { shownText } from "./guard.ts";
 import { OBJECT_ID } from "./rebase.ts";
 import { REAL_DEPS, claudeMdImport, markerAt, runSession, writeNoFollow, type Pinned } from "./session.ts";
@@ -249,12 +263,18 @@ const HOLDING_STEPS = new Set(["release", "move", "label", "publish"]);
  * claim token on `id`; a record of `id` still keeping its claim's token file, or still owing a release, a move, a relabel
  * or a publish; or an earlier run of `id` step 0 reported published, publishing or released, left that tick. What is
  * left (any other unfinished run of `id` step 0 reported) is the ticket's own read again, in main.
+ *
+ * `own`, for a rework round (SMD-5327 PR 2d; `runRework`): the published run the round works (`own.run`) and its claim
+ * (`own.claimId`), which a round renews and works under, so they hold nothing of their own: the token whose id is
+ * `own.claimId`, that record's keeping of its claim's token, and step 0's `published` report of that run. That record
+ * still holds where it owes a release, a move, a relabel or a publish, and step 0's `publishing` or `released` report of
+ * it, and every other token, record and report, hold as for a first run. With no `own`, unchanged.
  */
-export function heldAfterStepZero(state: string, runnerDir: string, id: string, zero: ReconcileResult): string | null {
+export function heldAfterStepZero(state: string, runnerDir: string, id: string, zero: ReconcileResult, own?: { run: string; claimId: string }): string | null {
   const dir = claimsDir(runnerDir);
   const tokens = listTokens(dir);
   if (tokens.unreadable.length) return `a claim token file in ${dir} can't be read (${tokens.unreadable.map((u) => shownText(u, 80)).join(", ")}), so whose claim it keeps can't be told: no run goes on until it is removed (or the directory made readable)`;
-  const held = tokens.tokens.filter((t) => t.ticket === id);
+  const held = tokens.tokens.filter((t) => t.ticket === id && !(own !== undefined && t.id === own.claimId));
   if (held.length) return `the runner still keeps a claim token on ${id} from an earlier run (${held.map((t) => `claim ${shownText(t.id, 40)}`).join(", ")}): this run doesn't go on it while that token is there. Step 0 releases or deletes it at a tick that can (one with --publish, for a run that published), or a person releases the claim and removes the token`;
   for (const run of listRuns(state).runs) {
     let r: ReturnType<typeof readRecord>;
@@ -264,11 +284,11 @@ export function heldAfterStepZero(state: string, runnerDir: string, id: string, 
       continue; // a record step 0 can't read: its token is counted above
     }
     if (r.ticket !== id) continue;
-    const keeps = r.claimId !== null && tokenState(dir, r.claimId) !== "none";
+    const keeps = r.claimId !== null && tokenState(dir, r.claimId) !== "none" && !(own !== undefined && run === own.run);
     const owes = [...new Set((Array.isArray(r.owed) ? r.owed : []).map((o) => o.kind).filter((k) => HOLDING_STEPS.has(k)))];
     if (keeps || owes.length) return `an earlier run of ${id} (${shownText(run, 60)}) still ${keeps ? "keeps its claim's token file" : `owes ${owes.join(", ")}`}: this run doesn't go on it until step 0 settles that`;
   }
-  const fresh = zero.reports.filter((p) => p.ticket === id && (p.kind === "published" || p.kind === "publishing" || p.kind === "released"));
+  const fresh = zero.reports.filter((p) => p.ticket === id && (p.kind === "published" || p.kind === "publishing" || p.kind === "released") && !(own !== undefined && p.run === own.run && p.kind === "published"));
   if (fresh.length) return `step 0 reported an earlier run of ${id} that ${fresh.map((p) => `${p.kind === "released" ? "ended without the runner holding its claim's token" : p.kind} (${shownText(p.run, 60)})`).join("; ")}: this run doesn't go on it this tick`;
   return null;
 }
@@ -641,12 +661,23 @@ const RUNNER_MADE_TEXT = "made or swept by the agent runner (SMD-4574)\n";
  * `repo.git.lock` beside the repository, which the kernel drops when its process ends, however it ends, so no lock
  * outlives its holder and none is taken over on a pid's word. The file holds the holder's pid for the refusal's words
  * alone. Refused at once when held (`held`), or when the file can't be locked at all (not `held`: a person's to mend);
- * `release` is safe to call twice.
+ * `release` is safe to call twice. A lock taken answers `held()` true until its `release` (SMD-5327 PR 2d): a round run
+ * by hand asks it before `run()` and again before its push (live-round.ts `liveRound`).
  */
-export function lockBareRepo(bareRepo: string): { ok: true; release: () => void } | { ok: false; problem: string; held: boolean } {
+export function lockBareRepo(bareRepo: string): { ok: true; release: () => void; held: () => boolean } | { ok: false; problem: string; held: boolean } {
   const path = `${bareRepo}.lock`;
   const lock = lockFile(path, `${process.pid}\n`);
-  if (lock.ok) return lock;
+  if (lock.ok) {
+    let released = false;
+    return {
+      ok: true,
+      release: () => {
+        released = true;
+        lock.release();
+      },
+      held: () => !released,
+    };
+  }
   if (!lock.held) return { ok: false, problem: lock.problem, held: false };
   const holder = (lock.holder ?? "").trim();
   // flock answers -1 for any failure, not only a lock held elsewhere: a pid in the file says whose it is likely to be,
@@ -1102,7 +1133,7 @@ function suitesPlanLine(): string {
 }
 
 /** `--name value` or `--name=value`; a flag takes none; anything not in `known` is refused (tick.ts passes its own). Mirrors probes.ts/dry-run.ts. */
-const KNOWN: Record<string, "value" | "flag"> = { "--ticket": "value", "--claude": "value", "--sha256": "value", "--version": "value", "--plan": "flag", "--execute": "flag", "--publish": "flag", "--states": "flag", "--self-check": "flag", "--help": "flag" };
+const KNOWN: Record<string, "value" | "flag"> = { "--ticket": "value", "--claude": "value", "--sha256": "value", "--version": "value", "--plan": "flag", "--execute": "flag", "--publish": "flag", "--rework": "flag", "--states": "flag", "--self-check": "flag", "--help": "flag" };
 export function parseArgs(argv: string[], known: Record<string, "value" | "flag"> = KNOWN): Record<string, string | true> | { error: string } {
   return parseOptions(argv, known);
 }
@@ -1145,7 +1176,8 @@ export type Io = {
  * off In Progress when its PR opens, or one it can't read, refuses --execute, every reason at once, and is a NO line in
  * the plan. 0 on a plan or a run that started, 1 on a read failure or a run that couldn't start, 2 for anything refused.
  * --states is apart from all of that (`statesLook`, with its own exits): it is read after --self-check, --help and
- * Bun's start, and before the config, the keys and the ticket.
+ * Bun's start, and before the config, the keys and the ticket. --rework (SMD-5327 PR 2d) parts from the rest once the
+ * config, the keys (its read token among them) and the board are read (`reworkIn`, with its own exits).
  * Every temporary directory it made is removed when it returns.
  */
 export async function main(io: Io): Promise<number> {
@@ -1166,7 +1198,7 @@ async function mainIn(io: Io, made: string[]): Promise<number> {
   if ("error" in opts) return refuse(String(opts.error));
   if (opts["--self-check"]) return (await import("./live-run-check.ts")).selfCheck();
   if (opts["--help"]) {
-    io.out("bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/live-run.ts --ticket SMD-NNNN --claude <path> --sha256 <hex> --version <x.y.z> [--plan | --execute] [--publish]\nbun --no-env-file --config=/dev/null --no-install scripts/agent-runner/live-run.ts --states");
+    io.out("bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/live-run.ts --ticket SMD-NNNN --claude <path> --sha256 <hex> --version <x.y.z> [--plan | --execute] [--publish]\nbun --no-env-file --config=/dev/null --no-install scripts/agent-runner/live-run.ts --ticket SMD-NNNN --claude <path> --sha256 <hex> --version <x.y.z> (--plan | --execute) --rework\nbun --no-env-file --config=/dev/null --no-install scripts/agent-runner/live-run.ts --states");
     return 0;
   }
   const flags = startFlagsProblem(io.execArgv);
@@ -1180,6 +1212,11 @@ async function mainIn(io: Io, made: string[]): Promise<number> {
   if (opts["--plan"] && opts["--execute"]) return refuse("--plan and --execute are exclusive");
   const mode = opts["--execute"] ? "execute" : "plan";
   const publishing = opts["--publish"] === true;
+  // A rework round run by hand (SMD-5327 PR 2d): it brings the App's wiring and the read token with it, and pushes to
+  // its PR, never a new one, so --publish beside it is refused; and it names its mode, since its look and its run differ.
+  const reworking = opts["--rework"] === true;
+  if (reworking && publishing) return refuse("--publish isn't taken beside --rework: a round brings the App's wiring and the read token with it, and pushes to its published run's PR, never a new one");
+  if (reworking && !opts["--plan"] && !opts["--execute"]) return refuse("--rework needs --plan (a read-only look at the round, no step 0) or --execute (step 0, then the round)");
   // --execute's pinned Claude Code, as given: checked before any request (the file, the key and the stamp come later).
   const claudeOpt = opts["--claude"], sha256 = opts["--sha256"], version = opts["--version"];
   const pinnedNeeded = "--execute needs --claude <path> --sha256 <hex> --version <x.y.z> (the pinned Claude Code)";
@@ -1191,10 +1228,11 @@ async function mainIn(io: Io, made: string[]): Promise<number> {
   if (typeof ticketId !== "string") return refuse("--ticket SMD-NNNN is required (a team key and a number)");
   if (!TICKET_ID.test(ticketId)) return refuse(`--ticket ${ticketId} is not a team key and a number`);
 
-  const load = loadRunner(io, publishing);
+  const load = loadRunner(io, publishing || reworking);
   if (!load.ok) return refuse(load.problem);
   const loaded = load.loaded;
   const { cfg, setup, gql, mask } = loaded;
+  if (reworking && !loaded.githubToken) return refuse(`--rework needs the runner's read token at ${join(io.runnerDir, KEY_FILES.github)}: a round reads its PR's feedback through GitHub's GraphQL API, which needs one`);
 
   // The ticket's row, read whether it is approved or not, so a plan says why not; then the approvals (SMD-5000 PR 2a).
   // Approvals that can't be read refuse an execute in takeTicket, and a plan says so.
@@ -1205,6 +1243,7 @@ async function mainIn(io: Io, made: string[]): Promise<number> {
     io.err(`live-run: reading the board failed: ${mask((e as Error).message)}`);
     return 1;
   }
+  if (reworking) return reworkIn(io, made, { state, bareRepo, loaded, board, mode, ticketId, claude: { path: claudeOpt, sha256, version } });
   const approvals = await readApprovalFacts(loaded.safeFetch, cfg, loaded.brainKey, state);
 
   // git runs with an empty HOME of its own (gitEnv), the push's too: made only once a publish's reads before the claim
@@ -1229,25 +1268,19 @@ async function mainIn(io: Io, made: string[]): Promise<number> {
   // Both modes hold the bare repository from here to their end (lockBareRepo): --execute for its whole run, --plan
   // while it reads and fetches. Released when main returns, or by --plan before it waits for its output (SMD-5579);
   // the kernel drops it if the process ends first.
-  const lock = lockBareRepo(bareRepo);
-  if (!lock.ok) return refuse(lock.problem);
+  const held = holdBare(io, bareRepo, cfg.mainCheckout, mode, mask);
+  if (!held.ok) {
+    // A plan stopped at the fetch still says what its publish reads found.
+    if (held.code === 1 && mode === "plan" && publishLines.length) io.out(mask(publishLines.join("\n")));
+    io.err(`live-run: ${held.message}`);
+    return held.code;
+  }
+  const { lock, bare } = held;
   try {
-    const bare = ensureBareRepo(io.git, bareRepo, cfg.mainCheckout, mode === "execute");
-    if (!bare.ok) {
-      // A plan stopped here still says what its publish reads found.
-      if (mode === "plan" && publishLines.length) io.out(mask(publishLines.join("\n")));
-      io.err(`live-run: ${mask(bare.problem)}`);
-      return 1;
-    }
-    // Said at once: --execute's later checks (the flags, the key, the probe stamp) may refuse, and the sweep is not undone.
-    if (bare.swept) io.out(`live-run: ${bare.swept} stray ref(s) deleted from ${bareRepo}, and the objects only they reached pruned (SMD-4574)`);
 
     if (mode === "plan") {
       const t = built;
       const bot = runBot(cfg);
-      // What a run would run on, as its record keeps it (SMD-5250): the install's commit and the pinned version.
-      const runsOn = runnerFor(io.git, installDir(), typeof version === "string" ? version : "");
-      const runnerLine = `  runner:   ${runsOn.problem !== null ? `${runsOn.problem}, so a run's record would keep it as null` : `the install at ${runsOn.runner.commit}`}; Claude Code ${typeof version === "string" ? `${shownText(version, 40)} pinned (--version)` : "pinned: no --version given (the stamp's is below)"}`;
       io.out(mask([
         `A run would take ${t.identifier} — "${t.title}"`,
         `  approval: ${approved.approval ? approvalLine(approved.approval) : `NO — ${approved.reasons.join("; ")}`}`,
@@ -1264,14 +1297,7 @@ async function mainIn(io: Io, made: string[]): Promise<number> {
         ...limitsWarnings(cfg.limits).map((w) => `  limits:   high: ${w}`),
         // The hours the schedule's ticks start a run in (SMD-4962). A run started by hand asks no gate, these among them.
         `  hours:    a tick starts one on ${hoursText(cfg.hours)}${isDefaultHours(cfg.hours) ? " (the default)" : " (set in config.json)"}`,
-        runnerLine,
-        // What the probe stamp makes of its binary, its install and the host, said before --execute is tried (SMD-4491).
-        ...stampReport(state, installDir(), await hostNow()).lines.map((l) => `  stamp:    ${l.ok ? "" : "NO — "}${l.text}`),
-        ((held) => `  packages: ${held.ok ? "" : "NO — "}${held.text}`)(packagesLine(io.git, state, installDir())),
-        // Main's CLAUDE.md, which an execute reads before its claim (SMD-5562 review pass 2).
-        ((said) => `  CLAUDE.md: ${said === null ? "imports no file: the sessions may load it" : `NO — ${said}`}`)(baseClaudeProblem(io.git, bareRepo, bare.base)),
-        // Every gated run runs the container suites: a podman missing or down is said here, before a PR body says it.
-        `  suites:   ${suitesLine}`,
+        ...(await runsOnLines(io, state, bareRepo, bare.base, typeof version === "string" ? version : "", suitesLine, "a run's")),
         ...publishLines,
         ...openRunLines(state, io.runnerDir),
         "",
@@ -1303,6 +1329,42 @@ async function mainIn(io: Io, made: string[]): Promise<number> {
   } finally {
     lock.release();
   }
+}
+
+/**
+ * The bare repository held (`lockBareRepo`) and `ensureBareRepo` run, for --plan (no sweep, nothing made) or
+ * --execute, the sweep said at once: --execute's later checks (the flags, the key, the probe stamp) may refuse, and the
+ * sweep is not undone. A lock refused is code 2; a repository that can't be made, swept or fetched code 1, the lock let
+ * go. The caller releases the lock it is handed.
+ */
+function holdBare(io: Io, bareRepo: string, mainCheckout: string, mode: "plan" | "execute", mask: (t: string) => string): { ok: true; lock: { release: () => void; held: () => boolean }; bare: { base: string; swept: number } } | { ok: false; code: 1 | 2; message: string } {
+  const lock = lockBareRepo(bareRepo);
+  if (!lock.ok) return { ok: false, code: 2, message: lock.problem };
+  const bare = ensureBareRepo(io.git, bareRepo, mainCheckout, mode === "execute");
+  if (!bare.ok) {
+    lock.release();
+    return { ok: false, code: 1, message: mask(bare.problem) };
+  }
+  if (bare.swept) io.out(`live-run: ${bare.swept} stray ref(s) deleted from ${bareRepo}, and the objects only they reached pruned (SMD-4574)`);
+  return { ok: true, lock, bare };
+}
+
+/**
+ * --plan's lines on what a run, or a round (SMD-5327 PR 2d), runs on: the install's commit and the pinned version, as
+ * its record keeps them (SMD-5250; `whose` names the record); what the probe stamp makes of its binary, its install and
+ * the host (SMD-4491); the install's packages; main's CLAUDE.md, which an execute reads before its sessions (SMD-5562
+ * review pass 2); and the container suites (`suites`, the podman line), which every gated run runs: a podman missing
+ * or down is said here, before a PR body says it.
+ */
+async function runsOnLines(io: Io, state: string, bareRepo: string, base: string, version: string, suites: string, whose: string): Promise<string[]> {
+  const runsOn = runnerFor(io.git, installDir(), version);
+  return [
+    `  runner:   ${runsOn.problem !== null ? `${runsOn.problem}, so ${whose} record would keep it as null` : `the install at ${runsOn.runner.commit}`}; Claude Code ${version ? `${shownText(version, 40)} pinned (--version)` : "pinned: no --version given (the stamp's is below)"}`,
+    ...stampReport(state, installDir(), await hostNow()).lines.map((l) => `  stamp:    ${l.ok ? "" : "NO — "}${l.text}`),
+    ((held) => `  packages: ${held.ok ? "" : "NO — "}${held.text}`)(packagesLine(io.git, state, installDir())),
+    ((said) => `  CLAUDE.md: ${said === null ? "imports no file: the sessions may load it" : `NO — ${said}`}`)(baseClaudeProblem(io.git, bareRepo, base)),
+    `  suites:   ${suites}`,
+  ];
 }
 
 // ── The execute path, shared with the schedule's tick (cut 3c-2a) ───────────────────────────────────────────────
@@ -1449,6 +1511,12 @@ export type ExecEnv = {
   gitRun: Runner | null;
   /** The checkout the run starts from: installDir(), unless a self-check gives a fixture's. */
   install?: string;
+  /**
+   * git for a rework round's App client and the remote it pushes to (live-round.ts `roundClient`): only the self-check
+   * gives one, a local "GitHub"; otherwise the client spawns git itself (github.ts `realGitSpawn`) and pushes to this
+   * repo on GitHub (SMD-5327 PR 2d).
+   */
+  appGit?: AppGit;
 };
 
 /**
@@ -1513,7 +1581,7 @@ export async function stepZero(env: ExecEnv): Promise<{ ok: true; zero: Reconcil
  * its refusal kept it unread), and says its `scope`; a run says how it went.
  */
 export async function runTaken(env: ExecEnv, taken: Taken, zero: ReconcileResult): Promise<{ kind: "refused"; code: 1 | 2; message: string; scope: "ticket" | "run"; limited?: boolean; answered?: boolean } | { kind: "ran"; result: LiveResult }> {
-  const { io, state, bareRepo, base, loaded, board, claudePath, sha256, version, scanSecrets, publish } = env;
+  const { io, state, bareRepo, base, loaded, board, scanSecrets, publish } = env;
   const { cfg, brainKey, safeFetch, gql, mask } = loaded;
   // `scope` says whether a refusal is about this ticket alone (another candidate may go on) or about the run itself
   // (the key, the stamp, the pieces: every candidate would meet it). The tick reads it (cut 3c-2b review pass 1).
@@ -1541,54 +1609,12 @@ export async function runTaken(env: ExecEnv, taken: Taken, zero: ReconcileResult
     if (why) return refuse(`step 0 reported an earlier run of ${id} (${mine.map((p) => `${shownText(p.run, 60)}, ${p.kind}`).join("; ")}), and ${why}: this run doesn't go on it`, "ticket");
   }
 
-  const keyFile = join(io.runnerDir, "anthropic.key");
-  let keyMode: number;
-  try { keyMode = statSync(keyFile).mode; } catch { return refuse(`no Anthropic key at ${keyFile}`); }
-  if ((keyMode & 0o077) !== 0) return refuse(`the Anthropic key must be owner-only (chmod 600): ${keyFile}`);
-  // The install's run-time packages (SMD-5376): a run from the install starts only when git finds nothing under its
-  // scripts/ other than committed, and its packages are the record's of what `setup.ts checkout` put. From another
-  // checkout no record covers what it holds, and the stamp below says whether a run may start there at all
-  // (install.ts runPackagesProblem). Read through the runner's git and from files, before the checks below that are
-  // macOS's, so the self-check reaches it on Linux too.
-  const install = env.install ?? installDir();
-  const packagesProb = runPackagesProblem(io.git, state, install);
-  if (packagesProb) return refuse(`the install's packages don't hold: ${packagesProb}`);
-  // Main's CLAUDE.md, the sessions' user memory (SMD-5562): one that imports a file refuses the run itself, before
-  // the claim. Read through the runner's git, before the checks below that are macOS's, so the self-check reaches it.
-  const claudeProb = baseClaudeProblem(io.git, bareRepo, base);
-  if (claudeProb) return refuse(claudeProb);
-  const devGit = developerGit();
-  if (devGit === null) return refuse("no git in the active developer directory (xcode-select -p)");
-
-  // Any change to a profile file (probes.ts included) voids the stamp, so the maintainer re-runs the mock probes.
-  const pinned: Pinned = { path: claudePath, sha256, version };
-  let stamp: unknown;
-  try { stamp = JSON.parse(readFileSync(join(state, STAMP_FILE), "utf8")); }
-  catch { return refuse(`no probe stamp at ${join(state, STAMP_FILE)}: run the mock probes on this Claude Code first (bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/probes.ts --claude ${claudePath} --sha256 ${sha256} --version ${version})`); }
-  const stampProb = stampProblem(stamp, pinned, await hostStamp(process.execPath, devGit), install, profileHashes(install), PROBES.map((p) => p.name));
-  if (stampProb) return refuse(`the probe stamp doesn't cover this run: ${stampProb}`);
-
-  // The bot identity the sessions commit with (GIT_CONFIG_GLOBAL); prepareClone also sets the clone's own.
-  const bot = runBot(cfg);
-  mkdirSync(state, { recursive: true, mode: 0o700 });
-  const botConfig = writeBotConfig(state, bot);
-  if ("problem" in botConfig) return refuse(botConfig.problem);
-
-  const workerTmp = shortTmp();
-  const reviewTmp = shortTmp();
-  const ctx: ExecCtx = {
-    install, bun: process.execPath, devGit, runnerGit: io.git,
-    pinned, gitConfig: botConfig.path, keyFile, home: homedir(),
-    user: userInfo().username, uid: process.getuid?.() ?? 0,
-    bareRepo, base, workerTmp, reviewTmp, installCache: join(state, CACHE_DIR), installHome: join(state, HOME_DIR), suitesCache: join(state, LINUX_CACHE_DIR),
-    hostPaths: hostPathsFor({ home: homedir(), state, runnerDir: io.runnerDir, install, mainCheckout: cfg.mainCheckout, bareRepo, tmps: [workerTmp, reviewTmp], tmpdir: tmpdir() }),
-    hostNames: hostNamesOf(),
-  };
+  const pre = await sessionSetup(env);
+  if (!pre.ok) return refuse(pre.message);
+  const { ctx, bot, runsOn } = pre;
   // A run asked to publish reads `main` as GitHub has it once its gate passes, through the App (SMD-5306): its commits
   // are put on it when its workflow files differ from the gated commit's, which GitHub would otherwise refuse to push.
   const deps = withMainNow(runDepsFor(ctx, scanSecrets), publish);
-  // What the run runs on, for its record (SMD-5250): an install whose commit can't be read runs all the same, said here.
-  const runsOn = runnerFor(io.git, install, version);
   if (runsOn.said !== null) io.out(mask(runsOn.said));
   const runInput = runInputFor({ state, ticket: built, base, bareRepo, bot, cfg, deps, runner: runsOn.runner });
   const liveDeps = liveDepsFor({ fetch: safeFetch, gql, brainKey, runnerDir: io.runnerDir, readyLabelId: board.readyLabelId, handedBackLabelId: board.handedBackLabelId, run, ...(publish ? { publish } : {}) });
@@ -1606,6 +1632,208 @@ export async function runTaken(env: ExecEnv, taken: Taken, zero: ReconcileResult
   if (result.notes.length) io.out(mask(`notes: ${result.notes.join("; ")}`));
   if (result.prUrl !== null) io.out(mask(`draft PR: ${result.prUrl}`));
   return { kind: "ran", result };
+}
+
+/**
+ * The checks and the context every session-running path shares (`runTaken`, `runRework`): the Anthropic key, owner-only;
+ * the install's packages (install.ts `runPackagesProblem`); main's CLAUDE.md, the sessions' user memory, read from the
+ * bare repository's `main` as a first run reads it (`baseClaudeProblem`); the developer git; the probe stamp (layer 5:
+ * a real session starts only under a stamp that covers this Claude Code, host and install); the bot identity written;
+ * then the run's two temp directories and its ExecCtx, and what it runs on (`runnerFor`). The caller removes
+ * `ctx.workerTmp` and `ctx.reviewTmp` when it is done. A problem is a refusal's words.
+ */
+async function sessionSetup(env: ExecEnv): Promise<{ ok: true; ctx: ExecCtx; bot: ReturnType<typeof runBot>; runsOn: ReturnType<typeof runnerFor> } | { ok: false; message: string }> {
+  const { io, state, bareRepo, base, loaded, claudePath, sha256, version } = env;
+  const { cfg } = loaded;
+  const no = (message: string) => ({ ok: false as const, message });
+  const keyFile = join(io.runnerDir, "anthropic.key");
+  let keyMode: number;
+  try { keyMode = statSync(keyFile).mode; } catch { return no(`no Anthropic key at ${keyFile}`); }
+  if ((keyMode & 0o077) !== 0) return no(`the Anthropic key must be owner-only (chmod 600): ${keyFile}`);
+  // The install's run-time packages (SMD-5376): a run from the install starts only when git finds nothing under its
+  // scripts/ other than committed, and its packages are the record's of what `setup.ts checkout` put. From another
+  // checkout no record covers what it holds, and the stamp below says whether a run may start there at all
+  // (install.ts runPackagesProblem). Read through the runner's git and from files, before the checks below that are
+  // macOS's, so the self-check reaches it on Linux too.
+  const install = env.install ?? installDir();
+  const packagesProb = runPackagesProblem(io.git, state, install);
+  if (packagesProb) return no(`the install's packages don't hold: ${packagesProb}`);
+  // Main's CLAUDE.md, the sessions' user memory (SMD-5562): one that imports a file refuses the run itself, before
+  // the claim. Read through the runner's git, before the checks below that are macOS's, so the self-check reaches it.
+  const claudeProb = baseClaudeProblem(io.git, bareRepo, base);
+  if (claudeProb) return no(claudeProb);
+  const devGit = developerGit();
+  if (devGit === null) return no("no git in the active developer directory (xcode-select -p)");
+
+  // Any change to a profile file (probes.ts included) voids the stamp, so the maintainer re-runs the mock probes.
+  const pinned: Pinned = { path: claudePath, sha256, version };
+  let stamp: unknown;
+  try { stamp = JSON.parse(readFileSync(join(state, STAMP_FILE), "utf8")); }
+  catch { return no(`no probe stamp at ${join(state, STAMP_FILE)}: run the mock probes on this Claude Code first (bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/probes.ts --claude ${claudePath} --sha256 ${sha256} --version ${version})`); }
+  const stampProb = stampProblem(stamp, pinned, await hostStamp(process.execPath, devGit), install, profileHashes(install), PROBES.map((p) => p.name));
+  if (stampProb) return no(`the probe stamp doesn't cover this run: ${stampProb}`);
+
+  // The bot identity the sessions commit with (GIT_CONFIG_GLOBAL); prepareClone also sets the clone's own.
+  const bot = runBot(cfg);
+  mkdirSync(state, { recursive: true, mode: 0o700 });
+  const botConfig = writeBotConfig(state, bot);
+  if ("problem" in botConfig) return no(botConfig.problem);
+
+  const workerTmp = shortTmp();
+  const reviewTmp = shortTmp();
+  const ctx: ExecCtx = {
+    install, bun: process.execPath, devGit, runnerGit: io.git,
+    pinned, gitConfig: botConfig.path, keyFile, home: homedir(),
+    user: userInfo().username, uid: process.getuid?.() ?? 0,
+    bareRepo, base, workerTmp, reviewTmp, installCache: join(state, CACHE_DIR), installHome: join(state, HOME_DIR), suitesCache: join(state, LINUX_CACHE_DIR),
+    hostPaths: hostPathsFor({ home: homedir(), state, runnerDir: io.runnerDir, install, mainCheckout: cfg.mainCheckout, bareRepo, tmps: [workerTmp, reviewTmp], tmpdir: tmpdir() }),
+    hostNames: hostNamesOf(),
+  };
+  // What the run runs on, for its record (SMD-5250): an install whose commit can't be read runs all the same, said by the caller.
+  return { ok: true, ctx, bot, runsOn: runnerFor(io.git, install, version) };
+}
+
+// ── A rework round run by hand (SMD-5327 PR 2d) ───────────────────────────────────────────────────────────────
+
+/**
+ * The round's reads (SMD-5327 PR 2d), made under the lock and, for --execute, after step 0, which may settle the
+ * published run (a push not known to have landed, a claim lost): "nobody's work" for the named ticket (precheck.ts
+ * `readWorkFacts`, the selection's reads, the ticket its one candidate), then the full rework rule over that ticket
+ * alone (rework-reads.ts `readReworkTake`), then its full fields for the brief (`ticketFor`), and the round's take
+ * (live-round.ts `roundTakeOf`), its read time the clock just after the rule read the PR. A refusal is code 2, a read
+ * that failed code 1.
+ */
+export async function takeRound(a: { loaded: Loaded; board: Board; gitRun: Runner; state: string; runnerDir: string }, ticketId: string): Promise<{ ok: true; take: RoundTake; feedback: { comments: number; reviews: number; lines: number } } | { ok: false; code: 1 | 2; message: string }> {
+  const { cfg, gql, safeFetch, brainKey, githubToken, mask } = a.loaded;
+  let work: Awaited<ReturnType<typeof readWorkFacts>>;
+  try {
+    work = await readWorkFacts(cfg, { run: a.gitRun, fetch: safeFetch, brainKey, githubToken }, [ticketId]);
+  } catch (e) {
+    return { ok: false, code: 1, message: `reading the work on ${ticketId} failed: ${mask(String((e as Error)?.message ?? e))}` };
+  }
+  const sel = { readyLabelId: a.board.readyLabelId, handedBackLabelId: a.board.handedBackLabelId, initiativeId: a.board.initiativeId, work: work.facts, candidates: [ticketId], claimsNote: work.claimsNote };
+  const took = await readReworkTake(cfg, { gql, fetch: safeFetch, keys: { brain: brainKey, github: githubToken }, state: a.state, runnerDir: a.runnerDir }, sel, ticketId);
+  const readAt = new Date().toISOString();
+  if (!took.ok) return { ok: false, code: took.code, message: mask(took.message) };
+  const built = await ticketFor(gql, took.take.row);
+  if (!built.ok) return { ok: false, code: 2, message: mask(built.problem) };
+  return { ok: true, take: roundTakeOf(took.take, built.ticket, readAt), feedback: took.take.feedback };
+}
+
+/** --plan --rework's lines (SMD-5327 PR 2d): what the round would take and work on, read only. */
+export function roundPlanLines(take: RoundTake, feedback: { comments: number; reviews: number; lines: number }, cfg: Config): string[] {
+  const r = take.run;
+  const n = (r.lastN ?? 0) + 1;
+  return [
+    `A rework round would take ${take.ticket.identifier} — "${take.ticket.title}"`,
+    `  PR:       #${take.pr} from ${r.branch}, its published run ${r.run}, claim ${r.claimId}, at ${r.pushedHead} (the head the runner last pushed)`,
+    `  round:    ${n}; ${r.rounds} of the ${cfg.limits.reworkRounds} limits.reworkRounds allows counted so far`,
+    `  labels:   ${take.labels.pair === "ready" ? "agent-rework, with agent-ready as its publish left it" : "agent-rework, with agent-handed-back from step 0's relabel for a CI failure (a round that pushes puts agent-ready back)"}`,
+    `  window:   after ${take.since} (${r.lastReadAt === null ? "the PR's opening" : "the last landed round's window's end"}), up to agent-rework's add at ${take.windowEnd}`,
+    `  feedback: ${take.items.length} piece(s): ${feedback.comments} comment(s), ${feedback.reviews} review(s), ${feedback.lines} line comment(s)`,
+  ];
+}
+
+/**
+ * --rework (SMD-5327 PR 2d): the read token is checked by `mainIn`; then git's empty HOME for the App and the reads, the
+ * bare repository's lock, `ensureBareRepo` (--plan sweeps nothing), and for --execute the run's environment and step 0;
+ * then the round's reads (`takeRound`). --plan prints what the round would take (`roundPlanLines`) with a first run's
+ * lines on what it runs on, and exits 0; --execute runs the round (`runRework`). 0 once the round ran (whatever its end)
+ * or a plan was printed, 1 for a read that failed, step 0 that couldn't start, or a throw in the round (nothing more
+ * written: step 0 settles it), 2 for a refusal.
+ */
+async function reworkIn(io: Io, made: string[], a: { state: string; bareRepo: string; loaded: Loaded; board: Board; mode: "plan" | "execute"; ticketId: string; claude: { path: string | true | undefined; sha256: string | true | undefined; version: string | true | undefined } }): Promise<number> {
+  const refuse = (m: string): number => { io.err(`live-run: ${m}`); return 2; };
+  const { state, bareRepo, loaded, board, mode, ticketId } = a;
+  const { cfg, mask } = loaded;
+  // git runs with an empty HOME of its own, the App's too, as a publish's does (`mainIn`).
+  const home = mkdtempSync(join(tmpdir(), "agent-runner-git-"));
+  made.push(home);
+  const gitRun = spawner(home, io.spawnImpl);
+  const podman = mode === "plan" ? (io.suitesPlan ?? suitesPlanLine)() : "";
+  const held = holdBare(io, bareRepo, cfg.mainCheckout, mode, mask);
+  if (!held.ok) { io.err(`live-run: ${held.message}`); return held.code; }
+  const { lock, bare } = held;
+  try {
+    let env: ExecEnv | null = null;
+    let zero: ReconcileResult | null = null;
+    if (mode === "execute") {
+      const { path: claudeOpt, sha256, version } = a.claude;
+      if (typeof claudeOpt !== "string" || typeof sha256 !== "string" || typeof version !== "string") return refuse("--execute needs --claude <path> --sha256 <hex> --version <x.y.z> (the pinned Claude Code)");
+      let claudePath: string;
+      try { claudePath = realpathSync(claudeOpt); } catch { return refuse(`--claude ${claudeOpt} doesn't resolve to a file`); }
+      env = await execEnv({ io, state, bareRepo, base: bare.base, loaded, board, claudePath, sha256, version, gitHome: home, gitRun });
+      const z = await stepZero(env);
+      if (!z.ok) { io.err(`live-run: ${z.message}`); return 1; }
+      zero = z.zero;
+    }
+    const took = await takeRound({ loaded, board, gitRun, state, runnerDir: io.runnerDir }, ticketId);
+    if (!took.ok) { io.err(`live-run: ${took.message}`); return took.code; }
+    if (mode === "plan" || env === null || zero === null) {
+      const bot = runBot(cfg);
+      io.out(mask([
+        ...roundPlanLines(took.take, took.feedback, cfg),
+        `  base:     ${bare.base} (the main checkout's origin/main, in ${bareRepo}: the sessions' CLAUDE.md is read from it; the round's own base is the PR's head with GitHub's main merged in)`,
+        `  bot:      ${bot.name} <${bot.email}>${bot.app ? " (the GitHub App's bot user)" : ""}`,
+        `  stable:   ${cfg.restUrl}`,
+        `  limits:   ${limitsText(cfg.limits)}${isDefaultLimits(cfg.limits) ? " (the defaults)" : " (set in config.json)"}`,
+        ...(await runsOnLines(io, state, bareRepo, bare.base, typeof a.claude.version === "string" ? a.claude.version : "", podman, "the round's")),
+        ...openRunLines(state, io.runnerDir),
+        "",
+        `--plan --rework only: no step 0, no session, no claim renewal, no push, no Linear write, no spend; the bare repo's one write is the fetch of main. --execute --rework runs step 0, then this round under the lock (~${usd(cfg.limits.workerUsd + cfg.limits.reviewUsd)}), pushes to PR #${took.take.pr} when it passes, and says what a person writes by hand until SMD-5328 (the label, the comments, the claim's stamp).`,
+      ].join("\n")));
+      lock.release();
+      await io.outDone?.();
+      return 0;
+    }
+    let ran: Awaited<ReturnType<typeof runRework>>;
+    try {
+      ran = await runRework(env, took.take, zero, lock);
+    } catch (e) {
+      // Never an end written here (the maintainer's call 3 of 2026-12-30, PR 2d): step 0 settles the round.
+      io.err(`live-run: the rework round threw: ${mask(thrownWords(e, 600))}. Nothing more was written: step 0 settles the round at its next tick, as one that died at its step`);
+      return 1;
+    }
+    if (ran.kind === "refused") { io.err(`live-run: ${ran.message}`); return ran.code; }
+    return 0;
+  } finally {
+    lock.release();
+  }
+}
+
+/**
+ * A rework round on a taken ticket, after step 0 (SMD-5327 PR 2d), under the bare repository's lock: the lock asked
+ * first; then nothing of an earlier run may hold the ticket but the published run the round works and its claim
+ * (`heldAfterStepZero` with `own`); the checks every session-running path makes (`sessionSetup`: the Anthropic key, the
+ * packages, main's CLAUDE.md as a first run reads it, the developer git, the probe stamp, the bot); the run's deps as a
+ * first run's (`runDepsFor`, no `mainNow`); the round's wiring (live-round.ts `roundWiring`, over `roundClient`); and the
+ * round (`liveRound`). No gate is read: a round run by hand asks none, as a first run by hand asks none. A refusal is
+ * code 2; a round that ran says how it went. A throw propagates, nothing caught or written.
+ */
+export async function runRework(env: ExecEnv, take: RoundTake, zero: ReconcileResult, lock: { held: () => boolean }): Promise<{ kind: "refused"; code: 1 | 2; message: string } | { kind: "ran"; result: Extract<LiveRoundResult, { kind: "ran" }> }> {
+  const { io, state, base, bareRepo, loaded, scanSecrets } = env;
+  const { cfg, mask } = loaded;
+  const refuse = (message: string) => ({ kind: "refused" as const, code: 2 as const, message });
+  if (!lock.held()) return refuse("the bare repository's lock isn't held, so no round starts");
+  const id = take.ticket.identifier;
+  const heldBy = heldAfterStepZero(state, io.runnerDir, id, zero, { run: take.run.run, claimId: take.run.claimId });
+  if (heldBy) return refuse(heldBy);
+  const pre = await sessionSetup(env);
+  if (!pre.ok) return refuse(pre.message);
+  const { ctx, bot, runsOn } = pre;
+  try {
+    if (runsOn.said !== null) io.out(mask(runsOn.said));
+    const first = runInputFor({ state, ticket: take.ticket, base, bareRepo, bot, cfg, deps: runDepsFor(ctx, scanSecrets), runner: runsOn.runner });
+    const wired = roundWiring(env, take, { run: first, client: roundClient(env) });
+    if (!wired.ok) return refuse(wired.problem);
+    io.out(mask(`live-run: rework round on ${id}: PR #${take.pr} on ${take.run.branch}, from ${take.run.pushedHead}, ${take.items.length} piece(s) of feedback after ${take.since} up to agent-rework's add at ${take.windowEnd}. The worker and review sessions (up to ~${usd(cfg.limits.workerUsd + cfg.limits.reviewUsd)}), then the push, under the claim ${take.run.claimId}.`));
+    const result = await liveRound(wired.wired, lock, (l) => io.out(mask(l)));
+    if (result.kind === "refused") return refuse(result.message);
+    return { kind: "ran", result };
+  } finally {
+    rmSync(ctx.workerTmp, { recursive: true, force: true });
+    rmSync(ctx.reviewTmp, { recursive: true, force: true });
+  }
 }
 
 /**
