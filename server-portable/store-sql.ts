@@ -2631,12 +2631,16 @@ export class SqlStore implements ThoughtStore {
     });
   }
 
-  async runsReadable(): Promise<"ok" | "absent" | "ungranted"> {
-    // CASE, not AND: has_table_privilege raises for a table that is not there.
+  async runsGrants(): Promise<{ absent: boolean; close: boolean; prune: boolean }> {
+    // Each table by its oid, which is null where the table is not there: has_table_privilege answers null of a null
+    // oid, where it raises for a name that names nothing, and a null is no privilege.
     const [r] = await this.sweepClient()`
-      SELECT to_regclass('public.coordinator_runs') IS NULL AS absent,
-             CASE WHEN to_regclass('public.coordinator_runs') IS NULL THEN false ELSE has_table_privilege('public.coordinator_runs', 'SELECT') END AS readable`;
-    return r.absent === true ? "absent" : r.readable === true ? "ok" : "ungranted";
+      SELECT t.runs IS NULL OR t.inputs IS NULL AS absent,
+             COALESCE(has_table_privilege(t.runs, 'SELECT') AND has_table_privilege(t.runs, 'UPDATE')
+                      AND has_table_privilege(t.inputs, 'SELECT') AND has_table_privilege(t.inputs, 'UPDATE') AND has_table_privilege(t.inputs, 'DELETE'), false) AS can_close,
+             COALESCE(has_table_privilege(t.runs, 'SELECT') AND has_table_privilege(t.runs, 'DELETE'), false) AS can_prune
+        FROM (SELECT to_regclass('public.coordinator_runs') AS runs, to_regclass('public.coordinator_run_inputs') AS inputs) t`;
+    return { absent: r.absent === true, close: r.can_close === true, prune: r.can_prune === true };
   }
 
   async runsPastDeadline(limit: number): Promise<string[]> {

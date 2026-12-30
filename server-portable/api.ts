@@ -11,6 +11,9 @@ import { networkInterfaces } from "node:os";
 import { agents, closeStore, db, env, hooks, initEnv, plugins, serveHere } from "./root.ts";
 import { listenHostFrom, routable } from "./auth.ts";
 import { createCore, installBackgroundSlots, mendIntervalFrom, reprobeIntervalFrom, runRetentionFrom } from "./core/index.ts";
+
+/** How long a stop gives the run sweep's close in hand to end and be said, in milliseconds, before the store is closed under it. */
+const RUN_STOP_MOMENT_MS = 100;
 import { createCallCount, drainBoundFrom, drainOnSignal, isStoppable, type Stoppable } from "./shutdown.ts";
 import { markRunningLost } from "./jobs.ts";
 import { createRestApp } from "./rest/app.ts";
@@ -155,10 +158,11 @@ if (SERVES_ON_BUN) {
     graceMs: grace.graceS * 1000,
     server: serving,
     calls,
-    // The run sweep's tick in flight ends first, a close's wait at the longest, and says what it closed: its
-    // connection is the store's to close (SMD-5501 PR 2's review pass 3). Bounded, so a store that hangs holds no stop.
+    // The run sweep has said, at its stop above, what its tick in flight had closed (SMD-5501 PR 2's review passes 3
+    // and 4). The one close it has in hand is given a moment to end and be said, a tenth of a second of this
+    // close's own bound (shutdown.ts: 250 ms at the least), and then the store is closed whatever the tick is at.
     close: async () => {
-      await Promise.race([runSweeper?.settled() ?? Promise.resolve(), Bun.sleep(2_000)]);
+      await Promise.race([runSweeper?.settled() ?? Promise.resolve(), Bun.sleep(RUN_STOP_MOMENT_MS)]);
       return closeStore();
     },
     // The telemetry still batched goes beside the pool's close, under a bound of its own, said on its own; cut short,

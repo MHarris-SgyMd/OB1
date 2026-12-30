@@ -4606,12 +4606,14 @@ export interface ThoughtStore {
   recordRunEnd?(runDigest: string, opts: { node: string | null; pastDeadlineCode: string; waitMs: number }): Promise<RunEndRecorded>;
 
   /**
-   * Whether the sweep can read the runs' table (SMD-5501 PR 2's review pass 3): `absent` where migration 180's table
-   * is not there, `ungranted` where this role may not SELECT from it, else `ok`. Asked of the catalogue, which
-   * refuses no role, so a server that was never given the runs group sends no read the database would refuse.
+   * What this role holds of what the sweep's work needs on migration 180's two tables (SMD-5501 PR 2's review
+   * passes 3 and 4): `absent` where either table is not there; `close`, every privilege closing a run takes (SELECT
+   * and UPDATE on the run's row, SELECT, UPDATE and DELETE on its input's, which the close's trigger deletes as the
+   * invoker); `prune`, SELECT and DELETE on the runs' table, for the deletion past retention. Asked of the
+   * catalogue, which refuses no role, so a server that lacks one sends no statement the database would refuse.
    * Optional for a test's fake.
    */
-  runsReadable?(): Promise<"ok" | "absent" | "ungranted">;
+  runsGrants?(): Promise<{ absent: boolean; close: boolean; prune: boolean }>;
 
   /**
    * The open runs past their deadline, oldest deadline first, at most `limit`: each one's digest, for the sweep to
@@ -4799,7 +4801,7 @@ const STORE_OPERATIONS: Record<Exclude<keyof ThoughtStore, "kind">, boolean> = {
   pluginTx: true, trustCeiling: true, registryKind: true, revokedKeys: true, orderListenEnd: true, latestListenOrders: true, jobSink: false, close: false,
   openRun: true, fetchRunInput: true, runStanding: true, withRunHeld: true,
   // The sweep's read is every few seconds on every brain: not spanned, or an idle brain would send a span and a point a tick.
-  closeRun: true, newRunHandle: true, recordRunEnd: true, runsPastDeadline: false, runsReadable: false, pruneRuns: true, sweepLock: false,
+  closeRun: true, newRunHandle: true, recordRunEnd: true, runsPastDeadline: false, runsGrants: false, pruneRuns: true, sweepLock: false,
 };
 
 /**
