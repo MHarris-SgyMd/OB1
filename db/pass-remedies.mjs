@@ -6,11 +6,11 @@
  * Preflight's workers and sleep rows print them, and the sleep scheduler
  * prints the remedy for a start refusal.
  * Moved out of config.mjs (SMD-4745), which imports none of it back.
- * pass-remedies.mjs imports two of pass-keys.mjs's names, to read a job's key.
+ * pass-remedies.mjs imports three of pass-keys.mjs's names, to read a job's key.
  * The server's image (server-portable/Dockerfile) copies it, for preflight and
  * the sleep scheduler.
  */
-import { DECIDE_KEY_TAIL_SQL, poolModelFor } from "./pass-keys.mjs";
+import { DECIDE_KEY_TAIL_SQL, poolModelFor, REEMBED_KEY_PREFIX } from "./pass-keys.mjs";
 
 /**
  * The coordinator recreated with `pass` named, as restartCommand gives it: the
@@ -43,8 +43,9 @@ export function restartCommand(worker, job) {
   // No compose service runs a re-embed follower: the sleep scheduler does (SMD-2679 PR 4b).
   // The model's own key is what a follower without --job takes, and pinning it
   // would be refused once the model is switched (review pass 1); a backfill
-  // key is given as it was.
-  if (worker === "reembed") return `cd db && bun reembed.ts --url $DATABASE_URL --follow${job && poolModelFor(job) === null ? ` --job ${job}` : ""}`;
+  // key is given as it was, unless it has no reembed: prefix: reembed.ts refuses
+  // that one (SMD-1311), so the follower starts under the model's own key.
+  if (worker === "reembed") return `cd db && bun reembed.ts --url $DATABASE_URL --follow${job && job.startsWith(REEMBED_KEY_PREFIX) && poolModelFor(job) === null ? ` --job ${job}` : ""}`;
   // No compose service runs a re-tag follower (SMD-2298 PR 4a-2): its key follows OB1_METADATA_MODEL and the prompt
   // version, so the job is named beside it, never pinned (a writing run under another recipe is refused).
   if (worker === "retag") return `cd db && bun retag.ts --url $DATABASE_URL --follow${job ? ` (its job, ${job}, follows OB1_METADATA_MODEL and the prompt version)` : ""}`;

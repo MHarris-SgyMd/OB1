@@ -14,7 +14,7 @@
  * door takes in a key is server-portable/pass-key.ts's rule.
  *
  * Moved out of config.mjs (SMD-4745), which imports two of these names back
- * for migrationValues; pass-remedies.mjs imports two for restartCommand.
+ * for migrationValues; pass-remedies.mjs imports three for restartCommand.
  * pass-keys.mjs imports nothing. Every image that copies config.mjs copies
  * pass-keys.mjs beside it: the server's (server-portable/Dockerfile), the
  * migrator's (db/Dockerfile) and the orchestration runner's
