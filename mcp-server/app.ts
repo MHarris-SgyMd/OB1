@@ -28,7 +28,7 @@ import type { CallCount } from "../server-portable/shutdown.ts";
 import { atOriginHost, authReachability, edgeSettings, edgeView, forPublicDocument, forPublicResource, JWT_SHAPE, PRM_PATH, presentedKind, protectedResourceDocument, refusalAt, type EdgeSettings } from "../server-portable/oauth-edge.ts";
 import { codeWord, ExchangeMisconfigured, type Exchanger } from "./exchange.ts";
 import {
-  BUSY_MESSAGE, challengeResponse, corsHeaders, cutByStopLine, edgeRefusal, HEALTH_METHOD_NOT_ALLOWED_HEADERS, HEALTH_PATH, JSON_RPC_BUSY_CODE, JSON_RPC_UNAUTHORIZED_CODE, MCP_METHODS,
+  asTheSdkReads, BUSY_MESSAGE, challengeResponse, corsHeaders, cutByStopLine, edgeRefusal, HEALTH_METHOD_NOT_ALLOWED_HEADERS, HEALTH_PATH, JSON_RPC_BUSY_CODE, JSON_RPC_UNAUTHORIZED_CODE, MCP_METHODS,
   METHOD_NOT_ALLOWED_HEADERS, MIRROR_INPUT, MIRROR_WORDS, nameRoute, notCleared, notificationRefusedResponse, parsedBody,
   partsOf, rawPath, readBodyText, recordCall, REFUSAL_BODY_LIMIT, refusalTarget, REVOKED_MESSAGE, revisionOf, shownNothing,
   unauthorizedResponse, unavailableResponse, worseOutcome, type CallRecord, type MirrorTool, type RefusalTarget, type RequestParts,
@@ -303,8 +303,9 @@ export type RawArguments = ReadonlyMap<string, Record<string, unknown> | typeof 
 export function argumentsById(body: string | null): RawArguments {
   const out = new Map<string, Record<string, unknown> | typeof AMBIGUOUS>();
   let parsed: unknown;
-  // Leading byte-order marks dropped, as the SDK's decoder drops them (review pass 4: two made this parse fail where the SDK's did not).
-  try { parsed = body ? JSON.parse(body.replace(/^\uFEFF+/, "")) : null; } catch { return out; }
+  // Read as the SDK reads it, a leading byte-order mark dropped (review pass 4: a body sent behind two made this parse
+  // fail where the SDK's did not); one alone, as the line's parse drops it (SMD-4460: behind more, the SDK reads none).
+  try { parsed = body ? JSON.parse(asTheSdkReads(body)) : null; } catch { return out; }
   for (const m of Array.isArray(parsed) ? parsed : [parsed]) {
     const msg = m as { id?: unknown; method?: unknown; params?: { arguments?: unknown } } | null;
     if (msg?.method !== "tools/call" || msg.id === undefined) continue;
@@ -466,19 +467,20 @@ const SERVER_INFO = { name: SERVER_NAME, version: BRAIN_VERSION };
 /**
  * A listen stream's closing frame, as the SDK's listen router writes its own, written by hand (SMD-4493) for a
  * stream this server ends alone: why the SDK writes none then is said at `heldStreams`, in listen-streams.ts. `id`
- * is the listen request's own, as the SDK reads it (listenTargetOf). A row of the suite holds the frame to the SDK's,
+ * is the listen request's own, as the SDK reads it (targetOf). A row of the suite holds the frame to the SDK's,
  * byte for byte, its closing blank line with it: a client reads no event without that line.
  */
 const closingFrame = (id: string | number | null): Uint8Array =>
   new TextEncoder().encode(`event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", id, result: { resultType: "complete", _meta: { [SUBSCRIPTION_ID_META_KEY]: id, [SERVER_INFO_META_KEY]: SERVER_INFO } } })}\n\n`);
 
 /**
- * What a listen request is owed, as the SDK's handler reads its body: leading byte-order marks dropped first, as
- * argumentsById drops them. Read plainly, a body under two marks, which the handler reads and holds a stream for,
- * would give its closing frame no id (SMD-4493); and its refusal no id either, or a body where it was a
- * notification and owed none.
+ * What a request this route refuses is owed, and a listen's closing frame its id, as the SDK reads its body: a
+ * leading byte-order mark dropped first, as argumentsById and the line's parse drop it (asTheSdkReads). Read
+ * plainly, a body sent under two marks, which the handler reads and holds a stream for, would give its closing
+ * frame no id (SMD-4493); and a refusal, at the key or at a listen's bound, no id either, or a body where it was a
+ * notification and owed none, while its line named its method (SMD-4460).
  */
-const listenTargetOf = (body: string | null): RefusalTarget => refusalTarget(body ? body.replace(/^\uFEFF+/, "") : body);
+const targetOf = (body: string | null): RefusalTarget => refusalTarget(body ? asTheSdkReads(body) : body);
 
 /**
  * The MCP server for one request: the tools the caller's operations name,
@@ -1069,7 +1071,7 @@ export function createMcpApp(deps: McpDeps): Hono {
       // A traded token refused (SMD-2286): RFC 6750's answers at the public resource, the protected-resource document named.
       if (standing.kind === "token-invalid" || standing.kind === "token-scope" || standing.kind === "token-unavailable") {
         const bodyText = await readBodyText(c.req.raw, REFUSAL_BODY_LIMIT);
-        const target = refusalTarget(bodyText);
+        const target = targetOf(bodyText);
         read(bodyText);
         settled = true;
         const { response, code } = await answerToken(standing, target);
@@ -1078,7 +1080,7 @@ export function createMcpApp(deps: McpDeps): Hono {
       if (standing.kind === "none") {
         const edgeAnswer = await refusalAt(edgeHere(), c.req.raw, () => authReachability().reachable());
         const bodyText = await readBodyText(c.req.raw, REFUSAL_BODY_LIMIT);
-        const target = refusalTarget(bodyText);
+        const target = targetOf(bodyText);
         read(bodyText);
         settled = true;
         if (edgeAnswer.kind === "challenge") return refused(challengeResponse(edgeAnswer.origin, edgeAnswer.refusedToken, target), "UNAUTHORIZED");
@@ -1088,7 +1090,7 @@ export function createMcpApp(deps: McpDeps): Hono {
       if (standing.kind === "revoked" || standing.kind === "busy") {
         if (standing.name) trace.agent = standing.name;
         const bodyText = await readBodyText(c.req.raw);
-        const target = refusalTarget(bodyText);
+        const target = targetOf(bodyText);
         read(bodyText);
         settled = true;
         if (standing.kind === "revoked") return refused(target.expectsReply ? unauthorizedResponse(target.id, REVOKED_MESSAGE) : notificationRefusedResponse(), "REVOKED");
@@ -1101,7 +1103,8 @@ export function createMcpApp(deps: McpDeps): Hono {
       noteUntooled(standing.operations);
       // The body read once and handed to the transport rebuilt: v2's transport reads the raw stream (SMD-2278).
       const rawBody = await c.req.text().catch(() => null);
-      label = requestLabel(rawBody);
+      // The log's label read as the line's parts are, as the SDK reads the body (SMD-4460: behind two marks it was `?`).
+      label = requestLabel(rawBody === null ? null : asTheSdkReads(rawBody));
       read(rawBody);
       const track = deps.toolCalls ? <T>(run: () => Promise<T>) => deps.toolCalls!.track(run) : <T>(run: () => Promise<T>) => run();
       const build = (era: Era) => buildServer(deps.rest, standing, rawPath(c.req.raw).replace(/\/{2,}/g, "/").replace(/\/+$/, ""), opsHere(), argumentsById(rawBody), call, track, (err) => sayOnce(err), era, listen !== null);
@@ -1116,7 +1119,7 @@ export function createMcpApp(deps: McpDeps): Hono {
       let place: { release: () => void } | null = null;
       /** A listen refused in this route's own words, its line `refused` with the code that says why. */
       const refuseListen = (answer: (id: RefusalTarget["id"]) => Response, code: string): Response => {
-        const target = listenTargetOf(rawBody);
+        const target = targetOf(rawBody);
         settled = true;
         trace.rpc ??= "subscriptions/listen";
         // A notification by that name opens no stream and is owed no answer: refused bare, as this route's other refusals are.
@@ -1142,12 +1145,12 @@ export function createMcpApp(deps: McpDeps): Hono {
         // it is refused here, as the SDK refuses one past its bound (a 200, -32603), its line `refused` with a
         // code, where the SDK's refusal is a 200 whose line reads `ok`.
         //
-        // Which request is one: its `Mcp-Method` header says so. The handler holds a stream only for a request
-        // whose header names the method (one whose header and body disagree it refuses, 400: a row of the suite
-        // holds it to that), and it reads the body with a decoder of its own: a body that begins with two
-        // byte-order marks it reads, and this route's parse does not. Asked by the body as this route reads it,
-        // such a listen would be held with no place, under neither bound, and would hold the stop to its bound
-        // (found in review). A place taken for a request the handler then refuses is given straight back.
+        // Which request is one: its `Mcp-Method` header says so, by the handler's own rule. The handler holds a
+        // stream only for a request whose header names the method (one whose header and body disagree it refuses,
+        // 400: a row of the suite holds it to that). Asked by the body, a listen this route read otherwise than the
+        // handler would be held with no place, under neither bound, and would hold the stop to its bound (found in
+        // review, for a body behind two byte-order marks, which this route's parse read as nothing until SMD-4460).
+        // A place taken for a request the handler then refuses is given straight back.
         if (listen && request.headers.get("mcp-method") === "subscriptions/listen") {
           // A token whose grant this server knows as listed, ended at the authorization server (SMD-4493, decision
           // 5): refused before a place is taken, so that a refused client's further asks hold none of its
@@ -1219,7 +1222,7 @@ export function createMcpApp(deps: McpDeps): Hono {
             signal.removeEventListener("abort", abandoned);
             tap = tapped(response);
             // A place is taken only where the app holds streams, so `listen` is there.
-            ends = listen!.holdStream(release, standing.name, trace.traceId, { digest: standing.digest, grant: standing.grant, lapses: standing.lapses, id: listenTargetOf(rawBody).id, out: tap.out });
+            ends = listen!.holdStream(release, standing.name, trace.traceId, { digest: standing.digest, grant: standing.grant, lapses: standing.lapses, id: targetOf(rawBody).id, out: tap.out });
             signal.addEventListener("abort", ends.client, { once: true });
             // Its client gone while it was being opened: the listener above will never fire.
             if (signal.aborted) ends.client();

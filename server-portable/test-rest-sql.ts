@@ -9786,6 +9786,49 @@ console.log("\n[52] How a thought's content was obtained, through both doors (SM
   }
 }
 
+console.log("\n[53] prefer_current and plan_context rank a fact that ended, or hasn't started yet, below current ones, through both doors (SMD-5728 PR 2, migration 189): captured with their ends stated, each demoted with its reason, and only where the reads' own mark says so; a default search demotes neither; the MCP text says why and the value carries a token");
+{
+  type H = { id: string; demoted?: string[]; window?: { from: string | null; until: string | null } | null };
+  const { windowMark } = await import("./window-words.ts");
+  const made: string[] = [];
+  try {
+    const cap = async (content: string, extra: Record<string, unknown> = {}) => { const r = await rest("POST", "/v1/thoughts", { content: `[53] quokka rota: ${content} (quollshift, bilbywatch, numbatdesk, potorooline, bettongduty)`, ...extra }); made.push(String(r.body.id)); return String(r.body.id); };
+    const ended = await cap("Ben led it until June", { valid_until: "2026-06-01" }), notYet = await cap("Dee takes it over in 2126", { valid_from: "2126-01-01" });
+    const ahead = await cap("Cy covers it until 2126", { valid_until: "2126-01-01" }), open = await cap("Ana leads it");
+    const query = '"[53] quokka rota"', ours = (hits: H[]) => hits.filter((h) => made.includes(h.id));
+    const asked = { query, limit: 25, threshold: -1, prefer_current: true };
+    const r = await rest("POST", "/v1/search", asked, KEYS.reader), plain = await rest("POST", "/v1/search", { ...asked, prefer_current: false }, KEYS.reader), m = await mcp("search_thoughts", asked, KEYS.reader);
+    const hits = ours((r.body.hits ?? []) as H[]), plainHits = ours((plain.body.hits ?? []) as H[]), mHits = ours((m.sc.hits ?? []) as H[]);
+    const why = (hs: H[], id: string) => hs.find((h) => h.id === id)?.demoted?.join("+") ?? "none";
+    assert(r.status === 200 && hits.length === 4 && hits.slice(0, 2).every((h) => h.id === ahead || h.id === open) && why(hits, ended) === "expired" && why(hits, notYet) === "not started yet" && why(hits, ahead) === "" && why(hits, open) === ""
+        && plainHits.length === 4 && plainHits.every((h) => (h.demoted ?? []).length === 0),
+      `prefer_current: the two that hold now first, the ended and the not yet started below them with why; without it none is demoted (${JSON.stringify(hits.map((h) => h.demoted))})`);
+    // The database's rule is the marks' (window-words.ts): demoted exactly where the hit's own window says expired or a start to come.
+    assert(hits.every((h) => { const mark = h.window ? windowMark(h.window as never) : null; return (h.demoted ?? []).join() === (mark?.word === "expired" ? "expired" : mark?.word === "valid from" ? "not started yet" : ""); }),
+      "each hit is demoted exactly where its own window's mark says it ended or hasn't started");
+    assert(!m.isError && /\n↓ Ranked ×0\.25 — expired\n/.test(m.text) && /\n↓ Ranked ×0\.25 — not started yet\n/.test(m.text) && /settled, superseded, ended, not started yet or about finished tickets/.test(m.text) && why(mHits, ended) === "expired" && why(mHits, notYet) === "not_started",
+      `MCP: the Ranked line says why, the header names the reasons, the value carries a token (${why(mHits, ended)}; ${why(mHits, notYet)})`);
+    // A planned change (review pass 1): what holds until the replacement starts ranks as current, still labelled, the replacement below.
+    const holds = await cap("Fay keeps the book"), planned = await cap("Gus keeps the book from 2126", { supersedes: holds, valid_from: "2126-01-01" });
+    const pr = ours(((await rest("POST", "/v1/search", asked, KEYS.reader)).body.hits ?? []) as H[]) as (H & { supersededBy?: string | null })[];
+    const heldHit = pr.find((h) => h.id === holds);
+    assert(heldHit !== undefined && (heldHit.demoted ?? []).length === 0 && heldHit.supersededBy === planned && why(pr, planned) === "not started yet" && pr.findIndex((h) => h.id === holds) < pr.findIndex((h) => h.id === planned),
+      `a fact whose replacement hasn't started ranks as current, labelled with it, and the replacement below as not started yet (${JSON.stringify([heldHit?.demoted, heldHit?.supersededBy === planned, why(pr, planned)])})`);
+    for (const id of [planned, holds]) await sql`DELETE FROM thoughts WHERE id = ${id}::uuid`;
+    // plan_context takes no filter, and on this suite's brain a demoted hit falls off a page of twenty: six quoted words of
+    // theirs keep all four on it, each adding its exact-match bonus.
+    const ask = { request: `who leads the ${query} "quollshift" "bilbywatch" "numbatdesk" "potorooline" "bettongduty"`, limit: 20 };
+    const plan = await rest("POST", "/v1/plan-context", ask, KEYS.reader), pm = await mcp("plan_context", ask, KEYS.reader);
+    const pHits = ours(((plan.body.knowledge as { hits?: H[] } | undefined)?.hits ?? []));
+    const block = (id: string) => pm.text.split("--- Result ").find((b) => b.includes(`ID: ${id}`)) ?? "";
+    assert(plan.status === 200 && pHits.length === 4 && pHits.slice(0, 2).every((h) => h.id === ahead || h.id === open) && why(pHits, ended) === "expired" && why(pHits, notYet) === "not started yet"
+        && /⚠ Expired 2026-06-01[^\n]*\n↓ Ranked ×0\.25 — expired/.test(block(ended)) && /⚠ Valid from 2126-01-01[^\n]*\n↓ Ranked ×0\.25 — not started yet/.test(block(notYet)) && !/↓/.test(block(ahead)) && /⚠ Valid until 2126-01-01/.test(block(ahead)),
+      `plan_context: the same order and reasons, each hit's line after its window's mark (${JSON.stringify(pHits.map((h) => h.demoted))})`);
+  } finally {
+    for (const id of made) await sql`DELETE FROM thoughts WHERE id = ${id}::uuid`.catch(() => undefined);
+  }
+}
+
 apiServer.stop();
 mcpServer.stop();
 await sql.close();

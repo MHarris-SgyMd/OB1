@@ -8639,7 +8639,8 @@ checkStarReads();
 // ── 42: a suite's servers listen on 127.0.0.1, where they are reached (SMD-3323) ──
 /**
  * 42: in every suite and smoke script (each `test-*` or `smoke*` JavaScript or TypeScript file git tracks or would
- * track — a developer's untracked one too, as checks 15 and 41 read them — the suites' support modules among them),
+ * track — a developer's untracked one too, as checks 15 and 41 read them — the suites' support modules among them)
+ * and every eval child (`evals/_*`, SMD-3405),
  * every server and child is held to 127.0.0.1, and none is dialled at `localhost` (listenSites says how each is
  * read: a Bun.serve or Bun.listen call's own `hostname`, a node-style `.listen(`'s host, an object giving a child
  * `PORT` 0 or naming `OB1_LISTEN_HOST`, each that literal, set last and with no spread after it; a `localhost:` with a
@@ -8661,14 +8662,24 @@ checkStarReads();
  * address, by its file and a fragment that names it and no other, with why; a fragment that names none, several, or
  * one already held is reported, as is an entry whose file the walk no longer reads (walkProblems, with the walk's
  * own floor). Its probe pins each of these. PR 1 held test-rest.ts, test-server.ts and db/test-support.ts; PR 2a
- * every suite and smoke script; PR 2b the vendored servers integrations/test-auth.ts starts, so its exception went.
- * Without git the walk cannot list them, and the check is skipped with a word, as check 41 is.
+ * every suite and smoke script; PR 2b the vendored servers integrations/test-auth.ts starts, so its exception went;
+ * SMD-3405 the eval children (`evals/_*`), which serve the server under test on a port-0 bind and dial it as a suite
+ * does, though no suite name reaches them. Without git the walk cannot list them, and the check is skipped with a
+ * word, as check 41 is.
  */
 /**
- * The files check 42 reads: every `test-*` or `smoke*` JavaScript or TypeScript file git tracks or would track, and
- * every JavaScript or TypeScript file in a `test-*` directory (a suite's parts and helpers, SMD-4732),
- * declaration files and node_modules aside; null when git cannot list them.
+ * Whether check 42 reads the file at `name` (a path from the repository's root): a `test-*` or `smoke*` JavaScript or
+ * TypeScript file, any JavaScript or TypeScript file in a `test-*` directory (a suite's parts and helpers, SMD-4732),
+ * or an eval's child, an `evals/_*` file at the top of evals/ (`_write-path-arm.ts`, `_chunk-e2e-child.ts`: each
+ * serves the server under test on a port-0 bind and dials it, as a suite does; SMD-3405), declaration files and
+ * node_modules aside. evals/auth/ and evals/orchestration/ are not read: they bind 0.0.0.0 inside their containers.
  */
+function listenWalkReads(name: string): boolean {
+  const script = /\.(?:[cm]?[jt]s|[jt]sx)$/;
+  if (!script.test(name) || name.endsWith(".d.ts") || name.includes("/node_modules/")) return false;
+  return /(?:^|\/)(?:(?:test-[^/]*|smoke[^/]*)|test-[^/]*\/(?:[^/]+\/)*[^/]+)\.(?:[cm]?[jt]s|[jt]sx)$/.test(name) || /^evals\/_[^/]+$/.test(name);
+}
+/** The files check 42 reads (listenWalkReads), each one git tracks or would track; null when git cannot list them. */
 function listenLoopbackFiles(): string[] | null {
   let names: string[];
   try {
@@ -8677,8 +8688,7 @@ function listenLoopbackFiles(): string[] | null {
     console.warn(`  (git ls-files failed — ${(e as Error).message.split("\n")[0]} — so check 42 is skipped)`);
     return null;
   }
-  return names.filter((n) => /(?:^|\/)(?:(?:test-[^/]*|smoke[^/]*)|test-[^/]*\/(?:[^/]+\/)*[^/]+)\.(?:[cm]?[jt]s|[jt]sx)$/.test(n) && !n.endsWith(".d.ts") && !n.includes("/node_modules/"))
-    .filter((n) => existsSync(join(ROOT, n)) && statSync(join(ROOT, n)).isFile()).sort();
+  return names.filter(listenWalkReads).filter((n) => existsSync(join(ROOT, n)) && statSync(join(ROOT, n)).isFile()).sort();
 }
 const LISTEN_EVERY_ADDRESS: [file: string, fragment: string, why: string][] = [
   ["db/test-coordinator.ts", 'Bun.serve({ port: 0, fetch: () => new Response("") })', "the port-taken row: it holds a port on every address, as the coordinator's relay listener binds in its container, so that listener finds it taken (SMD-3379 PR 3b-2)"],
@@ -8954,8 +8964,8 @@ function listenProblems(text: string, allowed: string[] = []): ListenProblem[] {
 }
 
 // PR 1's three, a suite of another directory, two smoke scripts (`smoke.ts`, `smoke-oauth.ts`) and an .mjs suite: a narrowed
-// pattern drops one (PR 2a review passes 3–4).
-const LISTEN_WALK_HELD = ["server-portable/test-rest.ts", "server-portable/test-server.ts", "db/test-support.ts", "mcp-server/test-mcp.ts", "dashboard/smoke.ts", "dashboard/smoke-oauth.ts", "recipes/session-capture-hook/test-session-capture.mjs"];
+// pattern drops one (PR 2a review passes 3–4). And the two eval children, which a walk of suite names alone drops (SMD-3405).
+const LISTEN_WALK_HELD = ["server-portable/test-rest.ts", "server-portable/test-server.ts", "db/test-support.ts", "mcp-server/test-mcp.ts", "dashboard/smoke.ts", "dashboard/smoke-oauth.ts", "recipes/session-capture-hook/test-session-capture.mjs", "evals/_write-path-arm.ts", "evals/_chunk-e2e-child.ts"];
 /**
  * What is wrong with check 42's walk itself: it must reach the suites PR 1 held and dozens beside them (51 today), or a
  * narrowed walk passes silently; and each LISTEN_EVERY_ADDRESS entry must name a file it reads (PR 2a review pass 2).
@@ -8963,7 +8973,7 @@ const LISTEN_WALK_HELD = ["server-portable/test-rest.ts", "server-portable/test-
 function walkProblems(files: string[], exceptions: readonly (readonly [string, string, string])[] = LISTEN_EVERY_ADDRESS): string[] {
   const out: string[] = [];
   const missing = LISTEN_WALK_HELD.filter((f) => !files.includes(f));
-  if (files.length < 30 || missing.length) out.push(`check 42's walk read ${files.length} suite files${files.length < 30 ? ", under 30" : ""}${missing.length ? `, missing ${JSON.stringify(missing)}` : ""}: it lists every test-* and smoke* file`);
+  if (files.length < 30 || missing.length) out.push(`check 42's walk read ${files.length} suite files${files.length < 30 ? ", under 30" : ""}${missing.length ? `, missing ${JSON.stringify(missing)}` : ""}: it lists every test-* and smoke* file and each evals/_* child`);
   for (const [file, fragment] of exceptions) if (!files.includes(file)) out.push(`LISTEN_EVERY_ADDRESS names \`${fragment}\` in ${file}, which check 42's walk does not read — drop the entry`);
   return out;
 }
@@ -9111,6 +9121,9 @@ function checkLoopbackListeners() {
     ['const s = Bun.serve({ port: 0, fetch: () => new Response(token) });\nconst t = Bun.serve({ port: 0, fetch: () => new Response(token) });', 3, ["new Response(token)"]],
     ['const s = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response(token) });', 1, ["new Response(token)"]],
     ['const s = Bun.serve({ port: 0 });', 2, ["new Response(token)"]],
+    // The eval children's own shape (SMD-3405): the server under test on a port-0 bind, dialled by a base built on its port.
+    ["const server = Bun.serve({ port: 0, fetch: worker.fetch });\nconst BASE = `http://localhost:${server.port ?? 0}`;", ["site@1", "dial@2"]],
+    ['const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: worker.fetch });\nconst BASE = `http://127.0.0.1:${server.port ?? 0}`;', 0],
   ];
   const wrong = cases.map(([t, want, allowed]) => {
     const problems = listenProblems(t, allowed ?? []);
@@ -9127,6 +9140,17 @@ function checkLoopbackListeners() {
     /x\/gone\.ts, which check 42's walk does not read/.test(walkProblems(many, [["x/gone.ts", "f", "why"]]).join()),
   ].map((ok, i) => (ok ? -1 : i)).filter((i) => i >= 0);
   if (walkWrong.length) fail(SELF, `check 42's walk guard no longer reads its probe as written (cases ${walkWrong.join(", ")}): a full walk passes, so does one of 30, one of 29 or missing a held suite fails, an exception naming a file outside it fails (SMD-3323)`);
+  // The walk's names (SMD-3405): the suites and smoke scripts, a test-* directory's parts, and the eval children at the
+  // top of evals/; not an eval's parent or library, evals/auth/ or evals/orchestration/ (0.0.0.0 in their containers
+  // on purpose), an `_` file under another evals/, a declaration file, node_modules or a file that is no script.
+  const reads: [string, boolean][] = [
+    ["evals/_write-path-arm.ts", true], ["evals/_chunk-e2e-child.ts", true], ["evals/_child.mjs", true],
+    ["server-portable/test-rest.ts", true], ["dashboard/smoke-oauth.ts", true], ["db/test-x/part.ts", true],
+    ["evals/eval-write-path.ts", false], ["evals/write-path.ts", false], ["evals/auth/_x.ts", false], ["evals/orchestration/front.ts", false],
+    ["x/evals/_y.ts", false], ["evals/_types.d.ts", false], ["evals/_notes.md", false], ["db/node_modules/x/test-a.ts", false], ["db/run.ts", false],
+  ];
+  const readsWrong = reads.filter(([n, want]) => listenWalkReads(n) !== want).map(([n]) => n);
+  if (readsWrong.length) fail(SELF, `check 42's walk no longer reads its names as written (${JSON.stringify(readsWrong)}): it reads every test-* and smoke* script, each script in a test-* directory and each evals/_* script at the top of evals/, and leaves an eval's parent, evals/auth/, evals/orchestration/, declaration files, node_modules and what is no script (SMD-3405)`);
   if (wrong.length) fail(SELF, `check 42 no longer reads its probe as written (${JSON.stringify(wrong)}): code alone is read and an unreadable file reported, a call's own top-level hostname with no spread after it, a node listen's host, a child's OB1_LISTEN_HOST, and each exception naming one site still on every address (SMD-3323)`);
   const files = listenLoopbackFiles();
   if (files === null) return;

@@ -16,6 +16,10 @@
 // and the writer's word, which is data, is printed as a text is (review pass 5: this said every word, and a row
 // holds the writer's printed).
 //
+// Two of its helpers are the proposals page's too (SMD-4649): a whole-thought proposal's verdict in words
+// (verdictSaid) and who decided a row (decidedBy). That page kept copies of its own, which looked a verdict up as any
+// member of its table and read a kind that is none of the registry's words as no kind; test-server [40c] holds both.
+//
 // Pure, and shared by the server's load and the suites: nothing here reads the session or the environment. Beside the
 // dashboard's own pure modules it imports three of the server's (the pass key's rule, the listing's line cleaner
 // and the core's notice for outside text), and the core's types, which are erased. The first two import nothing; the
@@ -72,7 +76,7 @@ export const PART_VERDICT_WORDS: Record<string, string> = {
 	older_supersedes_newer: 'the older thought supersedes the newer',
 	conflict_undirected: 'one is out of date, which not stated',
 };
-const VERDICT_UNKNOWN = 'a verdict this page does not know';
+export const VERDICT_UNKNOWN = 'a verdict this page does not know';
 /**
  * A table's words for a word off the wire, or null: only for a text that is one of the table's own keys. A word off
  * the wire is data, and the listing's own guards take a text alone (part-listing.ts's partGroupOf, render.ts's
@@ -82,6 +86,13 @@ const VERDICT_UNKNOWN = 'a verdict this page does not know';
  * listing, and the merge that brought it up did not carry it to this copy.
  */
 const wordsFor = (table: Record<string, string>, word: unknown): string | null => (typeof word === 'string' && Object.hasOwn(table, word) ? table[word] : null);
+/**
+ * A whole-thought proposal's verdict in the listing's words, or VERDICT_UNKNOWN for any other: asked as one of the
+ * table's own keys alone (wordsFor). This page's whole-thought line and the proposals page's rows say it (SMD-4649:
+ * that page asked its own table for any member, so a verdict named `constructor` printed a function's source and
+ * `__proto__` printed `[object Object]`, and it printed a verdict the table lacked as the wire gave it).
+ */
+export const verdictSaid = (verdict: unknown): string => wordsFor(PART_VERDICT_WORDS, verdict) ?? VERDICT_UNKNOWN;
 /** What a settled part is, in the listing's own sentence (render.ts's PARTS_ARE, which test-server [40] holds this to). */
 export const PARTS_ARE = 'Each is a statement in one thought that the other thought of its pair shows is no longer true or no longer open; both thoughts stand whatever is decided, and a part writes no thought';
 /**
@@ -218,6 +229,10 @@ export function quoteShown(q: Part['statement']): QuoteShown {
 	return { words, lead: `${q.moreBefore ? '…' : ''}${before}`, trail: `${after}${q.moreAfter ? '…' : ''}`, state: 'in', said: QUOTE_SAID.in };
 }
 
+/** What both pages say of a reviewer's kind that is none of the registry's words, then or now (decidedBy). */
+export const KIND_UNKNOWN = 'a kind this page does not know';
+/** What a decided row that names nobody says, on each page that says who decided (decidedBy's `of`). */
+const NOBODY = { part: 'not recorded: no actor named the decision', proposal: 'not recorded' } as const;
 /**
  * Who decided a row, in the dashboard's words (the proposals page's forms): the key's name with the kind it had
  * then, else the kind it has now, said so. A kind that is none of the registry's words is said to be unknown to this
@@ -225,20 +240,25 @@ export function quoteShown(q: Part['statement']): QuoteShown {
  * and the kind now (review pass 2: one read "kind not classified", of a key the registry had classified). A row that
  * names nobody, its name empty or white space alone and no agent recorded, says so (review pass 2: it read "an agent
  * with no name").
+ *
+ * The proposals page's rows say it too (SMD-4649: that page kept a copy, which read a kind that is none of the
+ * registry's words as "kind not classified"). `of` names the page, as the listing's reviewerText takes it: what a row
+ * that names nobody says is each page's own, and a name's own guillemets are shown single on this page alone, which
+ * marks a quote with them.
  */
-function decidedBy(r: Part['reviewer']): string {
+export function decidedBy(r: Part['reviewer'], of: 'part' | 'proposal'): string {
 	// A name nobody can see is none, as white space alone is (review pass 4), here and in the listing's own line. It is
 	// asked whole, as the row holds it: the listing's rule (render.ts's nameShown, PR 3a-1's review pass 6), which the
 	// row's value follows too. This page's review pass 5 asked what is kept of the name after the cut, and the page
 	// then said nobody of a name the row calls a reviewer, one whose first characters show nothing and a later one
 	// something. It is printed by the page's own cut, as every line here is: shownLine counts its mark inside the
 	// bound, 79 characters and the mark, where the listing's line prints 80 and the mark.
-	const name = r?.name && visibleIn(r.name) ? ownMarks(shownLine(r.name, 80)) : '';
-	if (!r || (!name && !r.agentRecorded)) return 'not recorded: no actor named the decision';
-	const UNKNOWN = 'a kind this page does not know';
+	const line = r?.name && visibleIn(r.name) ? shownLine(r.name, 80) : '';
+	const name = of === 'part' ? ownMarks(line) : line;
+	if (!r || (!name && !r.agentRecorded)) return NOBODY[of];
 	const then = wordOf(TRUST_WORDS, r.kind);
 	const now = wordOf(TRUST_WORDS, r.kindNow);
-	const kind = then ?? (r.kind != null ? UNKNOWN : now ? `${now} — classified after it decided` : r.kindNow != null ? `${UNKNOWN} — classified after it decided` : 'kind not classified');
+	const kind = then ?? (r.kind != null ? KIND_UNKNOWN : now ? `${now} — classified after it decided` : r.kindNow != null ? `${KIND_UNKNOWN} — classified after it decided` : 'kind not classified');
 	if (name && r.agentRecorded) return `${name} (${kind})`;
 	if (name) return `${name}, no agent id recorded`;
 	return `an agent with no name (${kind})`;
@@ -296,7 +316,7 @@ export function partRow(p: Part) {
 		// below is (review pass 7: an empty note, or one of white space alone, was an empty text here and none there,
 		// and the markup asked each field a question of its own).
 		reviewNote: (decided && typeof p.reviewNote === 'string' && ownMarks(shownLine(p.reviewNote, PART_TEXT_MAX))) || null,
-		decidedBy: decided ? decidedBy(p.reviewer) : null,
+		decidedBy: decided ? decidedBy(p.reviewer, 'part') : null,
 		// Undecided is the two statuses that are, as the listing reads it (render.ts's partWaits, since PR 3a-2's review
 		// pass 5): a part in a status this page does not know waits for nothing the page can say.
 		waits: p.status === 'stale' ? (moved ? PART_WAITS.staleMoved : PART_WAITS.stale) : p.status === 'pending' && moved ? PART_WAITS.moved : null,
@@ -312,7 +332,7 @@ export function partRow(p: Part) {
 					// the four, the side an accept made stand, else its verdict in words.
 					said: w.byPass
 						? PART_WHOLE_BY_PASS
-						: `${wholeStatus ?? 'in a status this page does not know'}${stands ? `, the ${stands} thought standing` : ` (${wordsFor(PART_VERDICT_WORDS, w.verdict) ?? VERDICT_UNKNOWN})`}`,
+						: `${wholeStatus ?? 'in a status this page does not know'}${stands ? `, the ${stands} thought standing` : ` (${verdictSaid(w.verdict)})`}`,
 					// The settle's own note, which says why the pass rejected it: the listing's "the settle's note" line, of a
 					// rejection that is the pass's own alone, as the listing prints it. One line, cut as a reason is. Null with
 					// no note, an empty one, or a core from before the row carried it.
