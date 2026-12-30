@@ -33,7 +33,11 @@ export const RUN_DEADLINE_MAX_S = 86_400;
 /** 128 random bits as 32 lower-case hex digits: a run's id, or a handle. */
 export const mintRunSecret = (): string => randomBytes(16).toString("hex");
 
-/** The sha256 of a run's id, in hex: what the run's row is keyed by, and what an audit row names (`actor_context.run`). */
+/**
+ * The sha256 of a run's id, in hex: what the run's row is keyed by, what an audit row names (`actor_context.run`),
+ * and how a close, a new handle and a reported end name the run. Taken over the id's 16 bytes, as migration 180
+ * takes it (`sha256(run_id)`), never over its 32 hex characters: a digest of the text names no run.
+ */
 export const runDigestOf = (runId: string): string => createHash("sha256").update(Buffer.from(runId, "hex")).digest("hex");
 
 /** `x-brain-run`'s value as the fetch answers it: the run's id and its execution. */
@@ -142,8 +146,12 @@ export type RunOpening = {
   input: unknown;
 };
 
-/** An opened run: its id, its first handle, and its deadline by the database's clock. Both secrets are shown this once. */
-export type OpenedRun = { runId: string; handle: string } & RunOpened;
+/**
+ * An opened run: its id, its first handle, and its deadline by the database's clock. Both secrets are shown this
+ * once. `runDigest` is the id's digest (runDigestOf), for the calls that name a run without its secret: closeRun,
+ * newRunHandle, and the coordinator's report.
+ */
+export type OpenedRun = { runId: string; runDigest: string; handle: string } & RunOpened;
 
 /**
  * Opens a run of an operation or a hook (SMD-5501's Work 1): its bound is the caller's scope intersected with the
@@ -188,10 +196,10 @@ export async function openRun(store: ThoughtStore, o: RunOpening): Promise<Opene
     deadlineSeconds: o.deadlineSeconds,
     input: o.input,
   });
-  return { runId, handle, ...opened };
+  return { runId, runDigest: runDigestOf(runId), handle, ...opened };
 }
 
-/** The sha256 of a run's id as 64 lower-case hex digits: how a close, a new handle and a reported end name a run, none of which needs its bearer secret. */
+/** The sha256 of a run's id (of its 16 bytes: runDigestOf) as 64 lower-case hex digits: how a close, a new handle and a reported end name a run, none of which needs its bearer secret. */
 export const RUN_DIGEST_RE = /^[0-9a-f]{64}$/;
 
 /** A failure's or a refusal's code as a run's row keeps one (migration 180's CHECK): upper-case words joined by underscores, at most 64 characters. */

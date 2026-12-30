@@ -244,8 +244,9 @@ if (want("1k")) {
   const unread = knobs({ OB1_RUN_RETENTION_DAYS: "a week" });
   assert(kept.map((r) => `${r.name}: ${r.status}`).join(", ") === "run retention: ok, background slots: ok" && /^30 days \(OB1_RUN_RETENTION_DAYS\) — the REST core's run sweep deletes a run's row that long after the run closed/.test(kept[0].detail)
          && /^1 day \(OB1_RUN_RETENTION_DAYS\)/.test(keptOne[0].detail)
-         && unread[0].name === "run retention" && unread[0].status === "warn" && /^OB1_RUN_RETENTION_DAYS="a week" is not a whole number of days from 1 to 3650; a closed run's row is kept 7 days$/.test(unread[0].detail) && /whole days from 1 to 3650, or unset it for 7/.test(unread[0].fix ?? ""),
-         `the runs' retention: its row only when set, the days it reads, and a warning for a value it cannot read (${JSON.stringify([kept[0]?.detail.slice(0, 40), keptOne[0]?.detail.slice(0, 30), unread[0]?.detail])})`);
+         && unread[0].name === "run retention" && unread[0].status === "warn" && /^OB1_RUN_RETENTION_DAYS="a week" is not a whole number of days from 1 to 3650; no closed run's row is deleted until it is \(unset, they are kept 7 days\)$/.test(unread[0].detail) && /whole days from 1 to 3650, or unset it for 7\. Until then the REST core closes runs as before and deletes no closed run's row\.$/.test(unread[0].fix ?? "")
+         && knobs({ OB1_RUN_RETENTION_DAYS: "5000" })[0]?.status === "warn",
+         `the runs' retention: its row only when set, the days it reads, and a warning for a value it cannot read or past its range, under which nothing is deleted (${JSON.stringify([kept[0]?.detail.slice(0, 40), keptOne[0]?.detail.slice(0, 30), unread[0]?.detail])})`);
   // The context trims the environment as the server does, and a shared endpoint is one object in it, which rows
   // compare by identity (review pass 2). The mender's row echoes the value it cannot read, so it shows the trim; the
   // grace's and the slots' parsers trim on their own, so they would not (review pass 3).
@@ -5143,6 +5144,7 @@ else {
         const RUNS_NUM = RUNS_FILE.slice(0, 3);
         const SERVICE_KEYS = { MCP_ACCESS_KEYS: `n8n-example:run:${"a".repeat(64)},coordinator:coordinate:${"b".repeat(64)},reader:read:${"c".repeat(64)}` };
         const runsOwner = await run({ ...SQL_ENV, DATABASE_URL: LIVE, OB1_RUN_RETENTION_DAYS: "30" });
+        const runsOwnerUnread = await run({ ...SQL_ENV, DATABASE_URL: LIVE, OB1_RUN_RETENTION_DAYS: "5000" });
         // The suite's role reads every table (its setup's grant), so it lacks the three writes on each here.
         const runsReadOnly = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL });
         let runsUngrantedKeyed: { out: string }, runsPartKeyed: { out: string }, runsGrantedKeyed: { out: string };
@@ -5159,9 +5161,10 @@ else {
         }
         assert(/^✓  runs\s+coordinator_runs and its inputs present; the server's role opens, closes and sweeps runs, each closed at its deadline if nothing else closed it, and a closed run's row kept 30 days$/.test(runsLine(runsOwner.out))
                && /^✓  runs\s+the server's role lacks coordinator_runs \(INSERT\), coordinator_runs \(UPDATE\), coordinator_runs \(DELETE\), coordinator_run_inputs \(INSERT\), coordinator_run_inputs \(UPDATE\), coordinator_run_inputs \(DELETE\), and the key list holds no run or coordinate key: no run is served here \(the runs group is granted by name alone/.test(runsLine(runsReadOnly.out))
-               && /^✓  runs\s+coordinator_runs and its inputs present; .* kept 7 days$/.test(runsLine(runsGrantedKeyed.out)),
+               && /^✓  runs\s+coordinator_runs and its inputs present; .* kept 7 days$/.test(runsLine(runsGrantedKeyed.out))
+               && /^✓  runs\s+coordinator_runs and its inputs present; .* and a closed run's row kept until OB1_RUN_RETENTION_DAYS reads \(the run retention row\)$/.test(runsLine(runsOwnerUnread.out)) && /^\s*!\s+run retention\s+OB1_RUN_RETENTION_DAYS="5000" is not a whole number of days/m.test(runsOwnerUnread.out),
                `the runs row: ok where the role holds the tables, saying the days kept, and ok where it lacks the writes and no run or coordinate key is listed, naming each (${runsLine(runsOwner.out).slice(0, 90)} | ${runsLine(runsReadOnly.out).slice(0, 90)} | ${runsLine(runsGrantedKeyed.out).slice(0, 60)})`);
-        assert(/^!  runs\s+the server's role lacks coordinator_runs \(SELECT\), coordinator_runs \(INSERT\), coordinator_runs \(UPDATE\), coordinator_runs \(DELETE\), coordinator_run_inputs \(SELECT\), coordinator_run_inputs \(INSERT\), coordinator_run_inputs \(UPDATE\), coordinator_run_inputs \(DELETE\), and the key list holds n8n-example, coordinator: the REST core opens, serves, closes and deletes runs with all four privileges on both tables, so what needs a missing one answers STORE_UNAVAILABLE, or fails in the run sweep$/.test(runsLine(runsUngrantedKeyed.out))
+        assert(/^!  runs\s+the server's role lacks coordinator_runs \(SELECT\), coordinator_runs \(INSERT\), coordinator_runs \(UPDATE\), coordinator_runs \(DELETE\), coordinator_run_inputs \(SELECT\), coordinator_run_inputs \(INSERT\), coordinator_run_inputs \(UPDATE\), coordinator_run_inputs \(DELETE\), and the key list holds n8n-example, coordinator: the REST core opens, serves, closes and deletes runs with all four privileges on both tables, so what needs a missing one answers STORE_UNAVAILABLE, or fails in the run sweep; a run opened that cannot then be closed stays open, its input with it$/.test(runsLine(runsUngrantedKeyed.out))
                && runsUngrantedKeyed.out.includes("--grant <role> --groups runs")
                && /^!  runs\s+the server's role lacks coordinator_runs \(DELETE\), coordinator_run_inputs \(SELECT\), coordinator_run_inputs \(INSERT\), coordinator_run_inputs \(UPDATE\), coordinator_run_inputs \(DELETE\), and the key list holds n8n-example, coordinator:/.test(runsLine(runsPartKeyed.out)),
                `…and a warning where a run or a coordinate key is listed and the role lacks a privilege, naming each one it lacks, the keys and the grant (${runsLine(runsUngrantedKeyed.out).slice(0, 110)} | ${runsLine(runsPartKeyed.out).slice(0, 110)})`);

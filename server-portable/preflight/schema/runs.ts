@@ -51,11 +51,11 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "ledger" | 
     // A brain before 180: nothing to say.
     quiet.runs = true;
   } else if (row.ungranted.length && serviceKeys.length) {
-    add("runs", "warn", `the server's role lacks ${row.ungranted.join(", ")}, and the key list holds ${serviceKeys.join(", ")}: the REST core opens, serves, closes and deletes runs with all four privileges on both tables, so what needs a missing one answers STORE_UNAVAILABLE, or fails in the run sweep`,
+    add("runs", "warn", `the server's role lacks ${row.ungranted.join(", ")}, and the key list holds ${serviceKeys.join(", ")}: the REST core opens, serves, closes and deletes runs with all four privileges on both tables, so what needs a missing one answers STORE_UNAVAILABLE, or fails in the run sweep; a run opened that cannot then be closed stays open, its input with it`,
         "Grant the runs group to the REST core's role, and to no other: cd db && bun migrate.ts --url <the owner's connection string> --grant <role> --groups runs (db/README.md, Grants for a capturing role). A plain --grant leaves this group out.");
   } else if (row.ungranted.length) {
     add("runs", "ok", `the server's role lacks ${row.ungranted.join(", ")}, and the key list holds no run or coordinate key: no run is served here (the runs group is granted by name alone, to the REST core of a stack that runs plugin workflows)`);
   } else {
-    add("runs", "ok", `coordinator_runs and its inputs present; the server's role opens, closes and sweeps runs, each closed at its deadline if nothing else closed it, and a closed run's row kept ${runRetention.days} day${runRetention.days === 1 ? "" : "s"}`);
+    add("runs", "ok", `coordinator_runs and its inputs present; the server's role opens, closes and sweeps runs, each closed at its deadline if nothing else closed it, and a closed run's row kept ${runRetention.days === null ? "until OB1_RUN_RETENTION_DAYS reads (the run retention row)" : `${runRetention.days} day${runRetention.days === 1 ? "" : "s"}`}`);
   }
 }

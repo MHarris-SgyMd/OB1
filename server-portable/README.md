@@ -111,12 +111,47 @@ search as arm `literal` (migration 106). The provider's other answers refuse
 the search `EMBEDDING_PROVIDER_ERROR`, final, as a capture's do (SMD-2892) —
 `search_thoughts`, `search` and `plan_context` alike.
 
+The **run sweep** (`core/run-sweep.ts`, SMD-5501) is the REST core's loop that
+closes each run of a plugin workflow that nothing else closed, and deletes
+closed runs' rows past retention. It starts with `api.ts` wherever
+`DATABASE_URL` is set, on a brain that runs no workflow too, and has no
+switch. Every 5 s, counted from the end of the tick before, under an advisory
+lock of its own (`ob1:run-sweep`), it closes each open run past its deadline
+(so some seconds after it: 7.2 s at the latest in a soak of 2,843): `unavailable` where the run never
+fetched its input, `outcome_unknown` where it did, with the code
+`DEADLINE_PASSED`. A run with a call still in flight is left until that call
+ends. A server that is stopped lets the tick in flight end its close in hand
+and say what it closed, then exits; the rest are closed after the restart. Two seconds after the server starts, and hourly after, it deletes the
+rows of runs closed more than `OB1_RUN_RETENTION_DAYS` ago (7 unless set).
+The setting is read once, at start: a new value takes effect at the next
+restart, whose first tick deletes on it. A value that does not read (`0`,
+`off`, `365d`, a number over 3650) deletes nothing until it is set right, and
+the server says so at start, as preflight's `run retention` row does.
+
+What it logs, each once while it lasts, never one line a tick, and never a
+run's id:
+
+| Line begins | What it means | What to do |
+| --- | --- | --- |
+| `run sweep: closed N runs past the deadline that nothing else had closed` | Runs whose request was lost, whose coordinator or n8n went away, or which no request waited on, closed at their deadline. | Nothing. Many of them on a stack that serves workflows means runs are being lost upstream: look at the coordinator and n8n. |
+| `run sweep: N runs past the deadline have a call still in flight` | A call begun before the deadline is still running (a slow model call); the run closes at the first tick after it ends. Said when it begins, not again while it lasts. | Nothing, unless it never clears: then find the call (`SELECT pid, state, query_start FROM pg_stat_activity WHERE query LIKE '%coordinator_runs r LEFT JOIN%' AND state = 'idle in transaction'`). |
+| `run sweep: N runs past the deadline could not be closed` | A close was refused; the line carries the first error. | Read the error. The runs are `SELECT encode(id_sha256, 'hex'), plugin, declaration, deadline FROM coordinator_runs WHERE state = 'open' AND deadline < now()`. |
+| `run sweep: deleted N run rows closed more than D days ago` | Retention. | Nothing. |
+| `run sweep: the closed runs' rows past retention could not be deleted` | The deletion failed (a role without `DELETE` on `coordinator_runs`, say); runs are still closed, and it is tried again in an hour. | Grant the `runs` group whole (`db/README.md`, "Grants for a capturing role"). |
+| `run sweep: idle — this server's database role does not hold the runs' tables` | The role was never given the `runs` group, which a plain `--grant` leaves out. Not a fault on a server that serves no plugin workflow: it has no run to close. It looks again every 5 minutes. | Nothing, or grant the group if this REST core is to serve workflows. |
+| `run sweep: idle — this database has no coordinator_runs table` | Migration 180 is not applied. | Run the migrator. |
+| `run sweep: the tick failed: …; tried again in N s` | The database did not answer, or refused; the wait doubles to at most 320 s and is 5 s again once a tick runs. | Read the error. |
+| `run sweep: the leader lock was not let go` | A pooler in statement or transaction mode sits between the server and Postgres. | Point `DATABASE_URL` at Postgres itself. |
+
+Nothing shows counts of runs yet: `brain_info` reads none.
+
 The **vector mender** (`core/mend.ts`, SMD-2889) is what gives a thought with
 no vector its vector, by itself — one the provider did not answer for, one the
 gate refused, or one an import wrote bare. The REST core runs one (`api.ts`;
 `index.ts` did too until SMD-2287 PR 6b), every `OB1_VECTOR_MEND_INTERVAL` seconds (60 unless set, 1 to 86400;
 `0` or `off` for none), and a tick acts only while it holds a Postgres advisory
-lock (`ob1:vector-mender`) taken on a connection of its own, never the pool's,
+lock (`ob1:vector-mender`) taken on one connection apart from the pool's, which
+the run sweep's lock and work share (below),
 so one tick acts at a time across replicas. Each server
 keeps its own cursor, holds and log; the lock only takes turns, so a brain's
 two servers mend up to 8 rows a tick each (16 an interval), and a held row is
@@ -3634,10 +3669,10 @@ stored in the same write").
   opened at the first of them, is the one a run's close, a retry's new handle
   and the coordinator's report of an end use: each keeps a connection while it
   waits for its run's calls in flight, so two that wait keep the others queued
-  for up to their waits. The run sweep works through one connection of its
-  own, the one its leader lock and the vector mender's are on, opened at its
-  first tick a few seconds after the server starts: it reads there every 5 s,
-  on a brain that runs no workflow too. The REST core's budget is twice
+  for up to their waits. The run sweep works through the one connection its
+  leader lock and the vector mender's are on, opened at its first tick a few
+  seconds after the server starts: it looks there every 5 s, on a brain that
+  runs no workflow too ("The run sweep", below). The REST core's budget is twice
   `OB1_PG_POOL` and two more, plus two per such plugin, beside that one
   connection.
 - **Auth is unchanged**, which means it is still a single shared key accepted from

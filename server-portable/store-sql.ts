@@ -2631,6 +2631,14 @@ export class SqlStore implements ThoughtStore {
     });
   }
 
+  async runsReadable(): Promise<"ok" | "absent" | "ungranted"> {
+    // CASE, not AND: has_table_privilege raises for a table that is not there.
+    const [r] = await this.sweepClient()`
+      SELECT to_regclass('public.coordinator_runs') IS NULL AS absent,
+             CASE WHEN to_regclass('public.coordinator_runs') IS NULL THEN false ELSE has_table_privilege('public.coordinator_runs', 'SELECT') END AS readable`;
+    return r.absent === true ? "absent" : r.readable === true ? "ok" : "ungranted";
+  }
+
   async runsPastDeadline(limit: number): Promise<string[]> {
     // 180's partial index on the open runs' deadlines. The clock's time, not the transaction's: 180 reads a deadline so.
     const rows = await this.sweepClient()`SELECT encode(id_sha256, 'hex') AS digest FROM coordinator_runs WHERE state = 'open' AND deadline < clock_timestamp() ORDER BY deadline LIMIT ${limit}::int`;

@@ -504,8 +504,10 @@ export const ROLE_GRANTS = Object.freeze({
   // (NAMED_ONLY_GRANT_GROUPS): the REST core's role is granted it by
   // `--groups … ,runs`. Nothing is carried to a role granted before 180: the
   // REST core uses them only for runs (SMD-5501), and nothing opens a run
-  // outside the suites until SMD-5503. SMD-5501's PR 2 adds preflight's row
-  // naming the group. The identity `seq` needs no sequence grant.
+  // outside the suites until SMD-5503. Preflight's `runs` row names the group
+  // where a run or coordinate key is listed and the role lacks it; a REST
+  // core whose role cannot read the table sweeps nothing, and says so once
+  // (SMD-5501 PR 2). The identity `seq` needs no sequence grant.
   runs: Object.freeze([
     Object.freeze({ table: "coordinator_runs",       privileges: Object.freeze(["SELECT", "INSERT", "UPDATE", "DELETE"]), since: "180" }),
     Object.freeze({ table: "coordinator_run_inputs", privileges: Object.freeze(["SELECT", "INSERT", "UPDATE", "DELETE"]), since: "180" }),

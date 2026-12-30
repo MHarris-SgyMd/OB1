@@ -656,6 +656,7 @@ console.log("\n[7b] Runs (SMD-5501): a run opened as its caller, its input fetch
     const a = await open({ caller: callerOf("writer", KEYS.writer, "write", writerAgent) });
     const aRow = await rowOf(a.runId);
     assert(aRow?.bound === "read" && aRow.caller_name === "writer" && aRow.state === "open" && aRow.fetched_at === null, `a write key's run of a read operation opens bound read, as its caller, nothing fetched (${JSON.stringify(aRow)})`);
+    assert(a.runDigest === runDigestOf(a.runId) && /^[0-9a-f]{64}$/.test(a.runDigest), "an opened run answers its digest beside its id, for the calls that name it without its secret");
 
     // The fetch: refused before it spends, then answered once.
     const noKey = await fetchInput(null, a.handle);
@@ -1198,7 +1199,10 @@ console.log("\n[7b] Runs (SMD-5501): a run opened as its caller, its input fetch
     assert(badBodies.every((r) => r.status === 400 && r.body.code === "REFUSED_INPUT") && bigReport.status === 413,
       `a body that is not a run's digest with at most a node's name is refused: the run's id, a field too many, a name out of shape (400 REFUSED_INPUT), a body past 4 KiB (413) (${badBodies.map((r) => r.status).join(", ")}; ${bigReport.status})`);
     const unknownRun = await report(KEYS.coordinator, { run: "0".repeat(64) });
-    assert(unknownRun.status === 404 && unknownRun.body.code === "RUN_NOT_FOUND", `a digest that names no run: 404 RUN_NOT_FOUND (${said(unknownRun)})`);
+    // The digest is of the id's 16 bytes: one taken over its 32 hex characters is well formed and names no run (review pass 3).
+    const ofTheText = await report(KEYS.coordinator, { run: new Bun.CryptoHasher("sha256").update(q1.runId).digest("hex") });
+    assert(unknownRun.status === 404 && unknownRun.body.code === "RUN_NOT_FOUND" && ofTheText.status === 404 && ofTheText.body.code === "RUN_NOT_FOUND" && q1.runDigest === dq,
+      `a digest that names no run, the digest of a run's id as text among them: 404 RUN_NOT_FOUND (${said(unknownRun)}; ${said(ofTheText)})`);
     const throughApi = await report(KEYS.coordinator, { run: dq }, { "x-forwarded-prefix": "/api" });
     const onRunListener = await report(KEYS.coordinator, { run: dq }, {}, RUN_API);
     // With a run's id beside it too (review pass 1): the run door served any /v1/ path that carried one.
@@ -1355,6 +1359,22 @@ console.log("\n[7b] Runs (SMD-5501): a run opened as its caller, its input fetch
     assert(sweptLate.outcomeUnknown === 1 && sweptLate.unavailable === 0 && sweptLate.held === 0 && lateStamp && (await full(s3.runId)).state === "outcome_unknown"
       && sweptAgain.unavailable + sweptAgain.outcomeUnknown + sweptAgain.held === 0 && (await full(s4.runId)).state === "open",
       `once its call ends the next tick closes the held run, after the call, and the tick after that finds nothing to close (${JSON.stringify(sweptLate)}; ${JSON.stringify(sweptAgain)})`);
+    // A server whose role was never given the runs' tables (a plain grant leaves the group out): its tick is idle,
+    // and asks the database nothing it would refuse (review pass 3). Given the read, it sweeps.
+    const plainRole = `smd5501_plain_${RUN}`;
+    madeRoles.push(plainRole);
+    await sql.unsafe(`CREATE ROLE ${plainRole} LOGIN PASSWORD '${slowPw}'`);
+    const plainStore = new SqlStore(URL_.replace(/\/\/[^@]*@/, `//${plainRole}:${slowPw}@`), { max: 1 });
+    try {
+      const plainCtx = { store: async () => plainStore } as unknown as Parameters<typeof sweepRunsOnce>[0];
+      const plainTick = await sweepRunsOnce(plainCtx, { pruneDays: 7 }).then((t) => JSON.stringify({ idle: t.idle, pruned: t.pruned, failed: t.failed }), (err: Error) => `threw: ${err.message.slice(0, 100)}`);
+      await sql.unsafe(`GRANT SELECT ON coordinator_runs TO ${plainRole}`);
+      const readTick = await sweepRunsOnce(plainCtx).then((t) => JSON.stringify({ idle: t.idle, failed: t.failed }), (err: Error) => `threw: ${err.message.slice(0, 100)}`);
+      assert(plainTick === JSON.stringify({ idle: "ungranted", pruned: null, failed: 0 }) && readTick === JSON.stringify({ idle: null, failed: 0 }),
+        `a role with no grant on the runs' table has an idle tick, nothing read, deleted or thrown; granted the read, its tick reads (${plainTick}; ${readTick})`);
+    } finally {
+      await plainStore.close().catch(() => {});
+    }
     // Retention: a row closed longer ago than the setting's days is deleted; an open run's never, and none without the days.
     await sql.begin(async (tx) => {
       await tx`SET LOCAL session_replication_role = replica`;
@@ -1443,10 +1463,58 @@ console.log("\n[7b] Runs (SMD-5501): a run opened as its caller, its input fetch
     assert((await count(s2.runId)) === 0 && (await count(s3.runId)) === 0 && (await count(pc.runId)) === 1 && (await count(due.runId)) === 1 && /^run sweep: deleted 2 run rows closed more than 3 days ago \(OB1_RUN_RETENTION_DAYS\)$/m.test(servedOut),
       `…and deletes the runs closed 5 and 6½ days ago under OB1_RUN_RETENTION_DAYS=3, read trimmed, keeping one closed 2½ days ago and one closed today (${servedOut.split("\n").filter((l) => /deleted/.test(l)).join(" | ") || "no line"})`);
 
+    // A started api.ts stopped in the middle of a tick (review pass 3): it makes no further close, says what the
+    // tick had closed before it exits, and its lines add up to the rows it closed.
+    const many = [];
+    for (let i = 0; i < 400; i++) many.push(await open({ caller: writer(), deadlineSeconds: 5 }));
+    const manyDigests = many.map((r) => runDigestOf(r.runId));
+    const sweptOfMany = async () => (await one<{ n: number }>(sql`SELECT count(*)::int AS n FROM coordinator_runs WHERE encode(id_sha256, 'hex') = ANY(${sql.array(manyDigests, "TEXT")}::text[]) AND state <> 'open'`)).n;
+    await seen(async () => ({ n: (await one<{ n: number }>(sql`SELECT count(*)::int AS n FROM coordinator_runs WHERE encode(id_sha256, 'hex') = ANY(${sql.array(manyDigests, "TEXT")}::text[]) AND deadline > clock_timestamp()`)).n === 0 ? 1 : 0 }), 15_000);
+    const midTick = await serveChild(HERE, "api.ts", {
+      DATABASE_URL: URL_, MCP_ACCESS_KEYS: process.env.MCP_ACCESS_KEYS ?? "", OPENROUTER_API_KEY: "stub", OB1_LLM_BASE_URL: "http://127.0.0.1:9/v1", OB1_LLM_LOCAL: "1",
+      OB1_EMBEDDING_DIM: String(EMBEDDING_DIM), OB1_EMBEDDING_MODEL: EMBEDDING_MODEL, OB1_VECTOR_MEND_INTERVAL: "off", OB1_PROVIDER_REPROBE_INTERVAL: "off",
+    });
+    let midOut = "";
+    let closedAtStop = 0;
+    try {
+      // Polled every few milliseconds, so the stop lands while the tick is closing them.
+      for (const until = Date.now() + 20_000; Date.now() < until; await Bun.sleep(3)) if ((closedAtStop = await sweptOfMany()) >= 40) break;
+    } finally {
+      midOut = await midTick.stop();
+      midTick.kill();
+    }
+    const closedByIt = await sweptOfMany();
+    const saidByIt = [...midOut.matchAll(/^run sweep: closed (\d+) runs? past the deadline/gm)].reduce((n, m) => n + Number(m[1]), 0);
+    assert(midTick.up && closedAtStop >= 40 && closedByIt < 400 && saidByIt === closedByIt,
+      `a started api.ts stopped mid-tick closes no further run and says each one its tick had closed: ${saidByIt} said, ${closedByIt} of 400 rows closed (${closedAtStop} at the stop)`);
+    await sql`UPDATE coordinator_runs SET state = 'succeeded', closed_at = clock_timestamp() WHERE state = 'open' AND encode(id_sha256, 'hex') = ANY(${sql.array(manyDigests, "TEXT")}::text[])`;
+
+    // A setting the server cannot read, here one past the range, meant to keep rows longer: it deletes nothing, and
+    // says so. It is never read as the default's 7 days, under which the first tick, two seconds in, would delete
+    // the row aged 9 (review pass 3).
+    await sql.begin(async (tx) => {
+      await tx`SET LOCAL session_replication_role = replica`;
+      await tx`UPDATE coordinator_runs SET opened_at = opened_at - interval '9 days', deadline = deadline - interval '9 days', closed_at = closed_at - interval '9 days' WHERE id_sha256 = sha256(decode(${due.runId}, 'hex'))`;
+    });
+    const unreadServed = await serveChild(HERE, "api.ts", {
+      DATABASE_URL: URL_, MCP_ACCESS_KEYS: process.env.MCP_ACCESS_KEYS ?? "", OPENROUTER_API_KEY: "stub", OB1_LLM_BASE_URL: "http://127.0.0.1:9/v1", OB1_LLM_LOCAL: "1",
+      OB1_EMBEDDING_DIM: String(EMBEDDING_DIM), OB1_EMBEDDING_MODEL: EMBEDDING_MODEL, OB1_VECTOR_MEND_INTERVAL: "off", OB1_PROVIDER_REPROBE_INTERVAL: "off", OB1_RUN_RETENTION_DAYS: "5000",
+    });
+    let unreadOut = "";
+    try {
+      // Past the first tick, two seconds after the start, and a tick more.
+      await Bun.sleep(4_500);
+    } finally {
+      unreadOut = await unreadServed.stop();
+      unreadServed.kill();
+    }
+    assert(unreadServed.up && (await count(due.runId)) === 1 && !/run sweep: deleted/.test(unreadOut) && /OB1_RUN_RETENTION_DAYS="5000" is not a whole number of days from 1 to 3650; no closed run's row is deleted until it is/.test(unreadOut),
+      `a started api.ts given OB1_RUN_RETENTION_DAYS=5000 says it cannot read it and deletes nothing, the row closed 9 days ago kept (${unreadOut.split("\n").filter((l) => /RETENTION|run sweep/.test(l)).join(" | ").slice(0, 300) || "no line"})`);
+
     // The setting, and the loop over a store that is not there: what it says, when, and that it stops.
     const settings = ["", undefined, "30", " 14 ", "1", "3650", "0", "3651", "1.5", "abc", "-3"].map((raw) => runRetentionFrom(raw));
-    assert(JSON.stringify(settings.map((x) => x.days)) === JSON.stringify([7, 7, 30, 14, 1, 3650, 7, 7, 7, 7, 7]) && settings.slice(0, 6).every((x) => x.problem === null) && settings.slice(6).every((x) => /OB1_RUN_RETENTION_DAYS=.* is not a whole number of days from 1 to 3650; a closed run's row is kept 7 days/.test(x.problem ?? "")),
-      `OB1_RUN_RETENTION_DAYS reads whole days from 1 to 3650, 7 when unset, and a value it cannot read is 7, said (${settings.map((x) => x.days).join(", ")})`);
+    assert(JSON.stringify(settings.map((x) => x.days)) === JSON.stringify([7, 7, 30, 14, 1, 3650, null, null, null, null, null]) && settings.slice(0, 6).every((x) => x.problem === null) && settings.slice(6).every((x) => /^OB1_RUN_RETENTION_DAYS=.* is not a whole number of days from 1 to 3650; no closed run's row is deleted until it is \(unset, they are kept 7 days\)$/.test(x.problem ?? "")),
+      `OB1_RUN_RETENTION_DAYS reads whole days from 1 to 3650, 7 when unset; a value it cannot read gives no days, said, never the default's (${settings.map((x) => String(x.days)).join(", ")})`);
     {
       type Fake = { due: string[]; closes: Record<string, "closed-u" | "closed-k" | "held" | "throw">; throws: Error | null; prunes: number[]; released: boolean };
       const fake: Fake = { due: [], closes: {}, throws: null, prunes: [], released: true };
@@ -1496,8 +1564,8 @@ console.log("\n[7b] Runs (SMD-5501): a run opened as its caller, its input fetch
       await ticksPast(loop.ticks() + 2);
       const atThrow = loop.ticks();
       await Bun.sleep(150);
-      assert(lines.length === 1 && /^run sweep: idle — this server's database role may not read the runs' table \(the runs group grants it: .*--groups runs\)$/.test(lines[0]) && loop.ticks() - atThrow <= 3,
-        `a role that may not read the runs leaves the loop idle, said once with the grant that mends it, each failed tick doubling the wait (${JSON.stringify(lines)}; ${loop.ticks() - atThrow} tick(s) in 150 ms)`);
+      assert(lines.length === 1 && /^run sweep: the tick failed: permission denied for table coordinator_runs; tried again in \d+ s$/.test(lines[0]) && loop.ticks() - atThrow <= 3,
+        `a tick whose read throws is said once, in the error's words, each failed tick doubling the wait (${JSON.stringify(lines)}; ${loop.ticks() - atThrow} tick(s) in 150 ms)`);
       // A tick that runs resets the wait: the loop is back at its interval.
       fake.throws = null;
       await ticksPast(loop.ticks() + 1);
@@ -1508,19 +1576,25 @@ console.log("\n[7b] Runs (SMD-5501): a run opened as its caller, its input fetch
       const atStop = loop.ticks();
       await Bun.sleep(150);
       assert(loop.ticks() === atStop, `a stopped loop ticks no more (${loop.ticks() - atStop} after the stop)`);
-      // A stop while a tick is in flight: that tick ends, and schedules no other.
+      // A stop while a tick is in flight, at its first close of three: that close ends, no other is begun, nothing is
+      // deleted, the tick says what it closed, `settled()` resolves once it has (what a stopping server waits on,
+      // review pass 3), and no other tick follows.
       let letTick!: () => void;
       const tickGate = new Promise<void>((r) => { letTick = r; });
-      let slowReads = 0;
+      let slowReads = 0, slowCloses = 0, slowPrunes = 0;
       const slowLines: string[] = [];
-      const slowStore = { ...fakeStore, runsPastDeadline: async () => { slowReads++; await tickGate; return ["z1"]; }, closeRun: async () => ({ status: "closed", state: "unavailable", closedAt: "now", fetched: false }), pruneRuns: async () => 3 };
+      const slowStore = { ...fakeStore, runsPastDeadline: async () => { slowReads++; return ["z1", "z2", "z3"]; }, closeRun: async () => { slowCloses++; await tickGate; return { status: "closed", state: "unavailable", closedAt: "now", fetched: false }; }, pruneRuns: async () => { slowPrunes++; return 3; } };
       const slowLoop = startRunSweep({ store: async () => slowStore } as unknown as Parameters<typeof startRunSweep>[0], { intervalS: 0.02, retentionDays: 7, firstDelayMs: 1, log: (l) => slowLines.push(l) });
-      for (const until = Date.now() + 5_000; slowReads === 0 && Date.now() < until;) await Bun.sleep(5);
+      for (const until = Date.now() + 5_000; slowCloses === 0 && Date.now() < until;) await Bun.sleep(5);
       slowLoop.stop();
+      const settling = slowLoop.settled().then(() => slowLines.length);
+      const unsettled = await Promise.race([settling.then(() => "settled"), Bun.sleep(60).then(() => "still in flight")]);
       letTick();
+      const linesAtSettle = await settling;
       await Bun.sleep(150);
-      assert(slowReads === 1 && slowLines.length === 2 && /^run sweep: closed 1 run past the deadline/.test(slowLines[0]) && /^run sweep: deleted 3 run rows/.test(slowLines[1]),
-        `a loop stopped while its tick is in flight lets that tick end, says what it closed and deleted, and starts no other (${slowReads} read(s); ${JSON.stringify(slowLines.map((l) => l.slice(0, 40)))})`);
+      assert(unsettled === "still in flight" && slowReads === 1 && slowCloses === 1 && slowPrunes === 0 && linesAtSettle === 1 && slowLines.length === 1 && /^run sweep: closed 1 run past the deadline/.test(slowLines[0]),
+        `a loop stopped while its tick is in flight lets the close in flight end and begins no other, says what it closed before it is settled, and starts no other tick (${slowReads} read(s), ${slowCloses} close(s), ${slowPrunes} deletion(s); ${JSON.stringify(slowLines.map((l) => l.slice(0, 40)))})`);
+      assert((await Promise.race([slowLoop.settled().then(() => "settled"), Bun.sleep(60).then(() => "pending")])) === "settled", "between ticks, and after a stop, there is nothing to wait for");
       // A deletion past retention that fails is its own failure (review pass 1): the tick's closes are said, no tick
       // is held back, the failure is said once, and the deletion is tried again after its period, not at every tick.
       const fakeOf = (st: unknown) => ({ store: async () => st }) as unknown as Parameters<typeof startRunSweep>[0];
@@ -1539,7 +1613,7 @@ console.log("\n[7b] Runs (SMD-5501): a run opened as its caller, its input fetch
       for (const until = Date.now() + 5_000; pruneLoop.ticks() < 6 && Date.now() < until;) await Bun.sleep(5);
       const sixTicksMs = performance.now() - pruneFrom;
       assert(pruneCalls === 1 && sixTicksMs < 500 && pruneLines.length === 2 && /^run sweep: closed 1 run past the deadline/.test(pruneLines[0])
-        && /^run sweep: the closed runs' rows past retention could not be deleted, and are tried again in 0 min; runs are still closed at their deadline \(permission denied for table coordinator_runs\)$/.test(pruneLines[1]),
+        && /^run sweep: the closed runs' rows past retention could not be deleted, and are tried again in 0 min \(permission denied for table coordinator_runs\)$/.test(pruneLines[1]),
         `a deletion that fails leaves the tick's closes said and the loop at its interval (6 ticks in ${Math.round(sixTicksMs)} ms), says so once, and is not tried again at each tick (${pruneCalls} call(s); ${JSON.stringify(pruneLines)})`);
       for (const until = Date.now() + 5_000; pruneCalls < 2 && Date.now() < until;) await Bun.sleep(5);
       const secondTryMs = performance.now() - pruneFrom;
@@ -1563,13 +1637,33 @@ console.log("\n[7b] Runs (SMD-5501): a run opened as its caller, its input fetch
       const hourLoop = startRunSweep(fakeOf({ ...fakeStore, runsPastDeadline: async () => [], pruneRuns: async () => { throw new Error("the deletion failed"); } }), { intervalS: 0.02, retentionDays: 7, firstDelayMs: 1, pruneEveryMs: 7_200_000, log: (l) => hourLines.push(l) });
       for (const until = Date.now() + 5_000; hourLoop.ticks() < 2 && Date.now() < until;) await Bun.sleep(5);
       hourLoop.stop();
-      assert(hourLines.length === 1 && /are tried again in 120 min;/.test(hourLines[0]), `the failed deletion's line says its own period, not the tick's (${JSON.stringify(hourLines)})`);
-      // A database with no runs table: idle, said once in those words.
-      const noTableLines: string[] = [];
-      const noTableLoop = startRunSweep(fakeOf({ ...fakeStore, runsPastDeadline: async () => { throw Object.assign(new Error('relation "coordinator_runs" does not exist'), { errno: "42P01" }); } }), { intervalS: 0.02, retentionDays: 7, firstDelayMs: 1, log: (l) => noTableLines.push(l) });
-      for (const until = Date.now() + 5_000; noTableLoop.ticks() < 2 && Date.now() < until;) await Bun.sleep(5);
-      noTableLoop.stop();
-      assert(noTableLines.length === 1 && /^run sweep: idle — this database has no coordinator_runs table \(migration 180 not applied\?\), so there is no run to close$/.test(noTableLines[0]), `a database without the runs' table leaves the loop idle, said once (${JSON.stringify(noTableLines)})`);
+      assert(hourLines.length === 1 && /are tried again in 120 min \(the deletion failed\)$/.test(hourLines[0]), `the failed deletion's line says its own period, not the tick's (${JSON.stringify(hourLines)})`);
+      // A database with no runs table, or a role that may not read it: idle, said once in its own words, nothing read,
+      // looked at again at its own pace, and sweeping again, said, once the table can be read (review pass 3).
+      for (const [cause, words] of [["absent", /^run sweep: idle — this database has no coordinator_runs table \(migration 180 not applied\?\), so there is no run to close; looked at again every 5 min$/], ["ungranted", /^run sweep: idle — this server's database role does not hold the runs' tables, so it serves no run and has none to close; a REST core that serves plugin workflows is granted the runs group \(cd db && bun migrate.ts .*--groups runs\); looked at again every 5 min$/]] as const) {
+        const idleLines: string[] = [];
+        let readable: "ok" | "absent" | "ungranted" = cause;
+        let idleReads = 0, looks = 0;
+        const idleLoop = startRunSweep(fakeOf({ ...fakeStore, runsReadable: async () => { looks++; return readable; }, runsPastDeadline: async () => { idleReads++; return []; }, pruneRuns: async () => 0 }), { intervalS: 0.02, retentionDays: 7, firstDelayMs: 1, idleLookMs: 300_000, log: (l) => idleLines.push(l) });
+        for (const until = Date.now() + 5_000; idleLoop.ticks() < 1 && Date.now() < until;) await Bun.sleep(5);
+        await Bun.sleep(150);
+        idleLoop.stop();
+        assert(idleLines.length === 1 && words.test(idleLines[0]) && idleReads === 0 && looks === 1 && idleLoop.ticks() === 1, `a runs table that is ${cause} leaves the loop idle: said once, nothing read, and not looked at again at each tick (${looks} look(s), ${idleReads} read(s); ${JSON.stringify(idleLines)})`);
+        const backLines: string[] = [];
+        readable = cause;
+        const backLoop = startRunSweep(fakeOf({ ...fakeStore, runsReadable: async () => readable, runsPastDeadline: async () => { idleReads++; return []; }, pruneRuns: async () => 0 }), { intervalS: 0.02, retentionDays: 7, firstDelayMs: 1, idleLookMs: 40, log: (l) => backLines.push(l) });
+        for (const until = Date.now() + 5_000; backLoop.ticks() < 2 && Date.now() < until;) await Bun.sleep(5);
+        readable = "ok";
+        for (const until = Date.now() + 5_000; idleReads < 2 && Date.now() < until;) await Bun.sleep(5);
+        backLoop.stop();
+        assert(backLines.length === 2 && /^run sweep: the runs' table can be read now; runs past their deadline are closed from here on$/.test(backLines[1]) && idleReads >= 2, `…and once it can be read the loop says so and sweeps (${JSON.stringify(backLines.map((l) => l.slice(0, 50)))}; ${idleReads} read(s))`);
+      }
+      // With no days (a setting that did not read) the loop deletes nothing, however long it runs.
+      let noDaysPrunes = 0;
+      const noDaysLoop = startRunSweep(fakeOf({ ...fakeStore, runsPastDeadline: async () => [], pruneRuns: async () => { noDaysPrunes++; return 9; } }), { intervalS: 0.02, retentionDays: null, firstDelayMs: 1, pruneEveryMs: 20, log: () => {} });
+      for (const until = Date.now() + 5_000; noDaysLoop.ticks() < 5 && Date.now() < until;) await Bun.sleep(5);
+      noDaysLoop.stop();
+      assert(noDaysPrunes === 0, `a loop given no days deletes no closed run's row (${noDaysPrunes} deletion(s) in ${noDaysLoop.ticks()} ticks)`);
       // A release that throws has lost its session and the lock with it: the tick's counts are kept, and nothing is thrown.
       const lostLock = await sweepRunsOnce(fakeOf({ ...fakeStore, runsPastDeadline: async () => ["k1"], closeRun: async () => ({ status: "closed", state: "unavailable", closedAt: "now", fetched: false }), sweepLock: async () => async () => { throw new Error("the lock's connection closed"); } }));
       assert(lostLock.unavailable === 1 && lostLock.lockKept === false, `a tick whose lock's release throws keeps its counts and is not thrown (${JSON.stringify(lostLock)})`);

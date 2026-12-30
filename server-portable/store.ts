@@ -4606,6 +4606,14 @@ export interface ThoughtStore {
   recordRunEnd?(runDigest: string, opts: { node: string | null; pastDeadlineCode: string; waitMs: number }): Promise<RunEndRecorded>;
 
   /**
+   * Whether the sweep can read the runs' table (SMD-5501 PR 2's review pass 3): `absent` where migration 180's table
+   * is not there, `ungranted` where this role may not SELECT from it, else `ok`. Asked of the catalogue, which
+   * refuses no role, so a server that was never given the runs group sends no read the database would refuse.
+   * Optional for a test's fake.
+   */
+  runsReadable?(): Promise<"ok" | "absent" | "ungranted">;
+
+  /**
    * The open runs past their deadline, oldest deadline first, at most `limit`: each one's digest, for the sweep to
    * close (closeRun's `pastDeadline`). A read, nothing locked. Optional for a test's fake.
    */
@@ -4791,7 +4799,7 @@ const STORE_OPERATIONS: Record<Exclude<keyof ThoughtStore, "kind">, boolean> = {
   pluginTx: true, trustCeiling: true, registryKind: true, revokedKeys: true, orderListenEnd: true, latestListenOrders: true, jobSink: false, close: false,
   openRun: true, fetchRunInput: true, runStanding: true, withRunHeld: true,
   // The sweep's read is every few seconds on every brain: not spanned, or an idle brain would send a span and a point a tick.
-  closeRun: true, newRunHandle: true, recordRunEnd: true, runsPastDeadline: false, pruneRuns: true, sweepLock: false,
+  closeRun: true, newRunHandle: true, recordRunEnd: true, runsPastDeadline: false, runsReadable: false, pruneRuns: true, sweepLock: false,
 };
 
 /**

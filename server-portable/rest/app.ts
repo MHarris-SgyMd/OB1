@@ -188,7 +188,12 @@ const RUN_INPUT_BODY = z.object({ handle: z.string().regex(RUN_SECRET_RE, "not 3
 
 /** The most a reported end's body may be: a run's digest, a node's name, and room for white space. */
 const RUN_END_BODY_LIMIT = 4 * 1024;
-/** A reported end's body: the run by its id's sha256, never the id, which the main listener is sent nowhere; and the failing node's name where n8n's answer gave one. */
+/**
+ * A reported end's body: the run by its id's sha256 (of the id's 16 bytes, core/runs.ts runDigestOf: a digest of
+ * its 32 hex characters names no run), never the id, which the main listener is sent nowhere; and the failing
+ * node's name where n8n's answer gave one, held to a name's shape by its sender: a name out of shape refuses the
+ * whole report, the end's time with it.
+ */
 const RUN_END_BODY = z.object({
   run: z.string().regex(RUN_DIGEST_RE, "not 64 lower-case hex digits"),
   node: z.string().refine(isRunFailureNode, "not a node's name: empty, untrimmed, over 128 characters, not well-formed text or holding a control character").optional(),
@@ -228,6 +233,15 @@ export const RUN_INPUT_PATH = "/v1/run-input";
  * that came through /api is told there is no such route.
  */
 export const RUN_END_PATH = "/v1/run-end";
+
+/**
+ * The routes a service's key reaches alone, which read no caller and no run's id: the forwarder's question and the
+ * coordinator's report. The run listener serves none of them, with a run's id beside the request or without (the
+ * door, below). **A new route of this kind is added here** (SMD-5504's, for a retry's handle or a task's run), or the
+ * run listener serves it to any request that carries `x-brain-run`, as it served the report before review pass 1;
+ * and a route that must stay inside the stack refuses a request with `X-Forwarded-Prefix` itself, as the report's does.
+ */
+const SERVICE_PATHS: ReadonlySet<string> = new Set(["/v1/callers/standing", RUN_END_PATH]);
 
 /**
  * Each field's JSON-schema type, for reading it from a query string: "number", "integer", "boolean", "array", "object",
@@ -436,8 +450,8 @@ export function createRestApp(deps: RestDeps): Hono<RestEnv> {
     // What the run listener serves is narrower than what the main one refuses (SMD-5501 review pass 2): a run's id
     // reaches a route that reads a caller, under /v1/, and no other. A route that reads none (a keyed /health,
     // /openapi.json, a webhook, the standing route) would ignore the id and serve its own answer there.
-    // The coordinator's report of a run's end reads none either, and is the main listener's (SMD-5501 PR 2's review pass 1).
-    const served = c.req.path === RUN_INPUT_PATH || (runCall && c.req.path.startsWith("/v1/") && c.req.path !== "/v1/callers/standing" && c.req.path !== RUN_END_PATH);
+    // The coordinator's report of a run's end reads none either, and is the main listener's (SMD-5501 PR 2's review pass 1): SERVICE_PATHS.
+    const served = c.req.path === RUN_INPUT_PATH || (runCall && c.req.path.startsWith("/v1/") && !SERVICE_PATHS.has(c.req.path));
     if (onRun && !served && !liveness) return refuse(c, 404, { code: "RUN_CALLS_ONLY" });
     if (!onRun && runCall) return refuse(c, 403, { code: "RUN_LISTENER_ONLY" });
     return next();

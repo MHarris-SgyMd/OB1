@@ -84,10 +84,10 @@ export type Env = {
    */
   OB1_VECTOR_MEND_INTERVAL?: string;
   /**
-   * Days a closed run's row is kept (SMD-5501 PR 2, core/run-sweep.ts): whole days from 1 to 3650; 7 unless set, and
-   * a value that does not read is the default, said. Read once, at start-up, from the process's environment, by
-   * api.ts, whose run sweep deletes the closed runs past it (migration 180's prune_coordinator_runs). An open run's
-   * row is never deleted: the sweep closes it at its deadline first.
+   * Days a closed run's row is kept (SMD-5501 PR 2, core/run-sweep.ts): whole days from 1 to 3650; 7 unless set. A
+   * value that does not read deletes nothing, said. Read once, at start-up, from the process's environment, by
+   * api.ts, whose run sweep deletes the closed runs past it (migration 180's prune_coordinator_runs) two seconds
+   * after it starts and hourly after. An open run's row is never deleted: the sweep closes it at its deadline first.
    */
   OB1_RUN_RETENTION_DAYS?: string;
   /**

@@ -44,9 +44,9 @@ export function check(ctx: Context): void {
   }
 
   // The runs' retention (SMD-5501 PR 2): only when set, as the knobs above; unset is 7 days. A value the REST core
-  // cannot read is the default there, with a warning in its log that an operator may never read.
+  // cannot read deletes nothing there, with a warning in its log that an operator may never read.
   if (env.OB1_RUN_RETENTION_DAYS !== undefined && env.OB1_RUN_RETENTION_DAYS !== "") {
-    if (RUN_RETENTION.problem) add("run retention", "warn", RUN_RETENTION.problem, "Set OB1_RUN_RETENTION_DAYS to whole days from 1 to 3650, or unset it for 7.");
+    if (RUN_RETENTION.problem || RUN_RETENTION.days === null) add("run retention", "warn", RUN_RETENTION.problem ?? "OB1_RUN_RETENTION_DAYS did not read", "Set OB1_RUN_RETENTION_DAYS to whole days from 1 to 3650, or unset it for 7. Until then the REST core closes runs as before and deletes no closed run's row.");
     else add("run retention", "ok", `${RUN_RETENTION.days} day${RUN_RETENTION.days === 1 ? "" : "s"} (OB1_RUN_RETENTION_DAYS) — the REST core's run sweep deletes a run's row that long after the run closed; an open run is closed at its deadline, never deleted`);
   }
 

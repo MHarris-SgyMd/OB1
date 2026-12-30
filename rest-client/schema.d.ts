@@ -10503,9 +10503,9 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": {
-                    /** @description The SHA-256 of the run's id, in hex. */
+                    /** @description The SHA-256 of the run's id, in hex: of the id's 16 bytes (the id is 32 hex digits, decoded first), as the brain keys the run. A digest of the hex text names no run (RUN_NOT_FOUND). */
                     run: string;
-                    /** @description The failing node's name: trimmed, well-formed text, no control character. */
+                    /** @description The failing node's name: trimmed, well-formed text, no control character. A name out of shape refuses the whole report (400), so its sender cuts and trims it first. */
                     node?: string;
                 };
             };

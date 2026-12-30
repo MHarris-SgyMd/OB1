@@ -46,7 +46,7 @@ export { SPECS, type Input, type ToolSpec } from "./schemas.ts";
 export { CALLS, pathFields, type Call, type CallOptions, type CoreAnswer } from "./calls.ts";
 export { enabledHooks, hookSecrets, loadPlugins, runHook, runOperation, type LoadedHook, type LoadedOp, type LoadedPlugin } from "./plugins.ts";
 /** A run's pair as the REST core reads it (SMD-5501): its value's form, why it may not act now, its declaration, bound and principal. */
-export { isRunFailureNode, parseRunHeader, runBound, runDeclaration, runHeaderValue, runPrincipal, runRefusalOf, RUN_DIGEST_RE, RUN_SECRET_RE, type RunRefusalCode } from "./runs.ts";
+export { isRunFailureNode, parseRunHeader, runBound, runDeclaration, runDigestOf, runHeaderValue, runPrincipal, runRefusalOf, RUN_CLOSE_WAIT_MS, RUN_DIGEST_RE, RUN_FAILURE_CODE_RE, RUN_FAILURE_NODE_MAX, RUN_SECRET_RE, RUN_SWEPT_CODE, type RunOutcome, type RunRefusalCode } from "./runs.ts";
 export { boundAllows, type Bound } from "./bound.ts";
 /** How long a keyed /health takes at most, the registry's word on its key included: either server's (SMD-2287). */
 export { HEALTH_DEADLINE_MS } from "./reads.ts";

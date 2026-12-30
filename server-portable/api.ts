@@ -139,6 +139,7 @@ if (SERVES_ON_BUN) {
   // several REST cores over one database one sweeps at a time. With no database there is no run to sweep.
   const retention = runRetentionFrom(process.env.OB1_RUN_RETENTION_DAYS);
   if (retention.problem) console.warn(retention.problem);
+  // A setting that did not read gives no days: the sweep closes runs all the same, and deletes none.
   const runSweeper = process.env.DATABASE_URL ? core.startRunSweep({ retentionDays: retention.days }) : undefined;
   // The provider's state (SMD-2890): for a local provider, a probe at once, so
   // a server started with its provider down says so on its keyed /health and
@@ -154,7 +155,12 @@ if (SERVES_ON_BUN) {
     graceMs: grace.graceS * 1000,
     server: serving,
     calls,
-    close: closeStore,
+    // The run sweep's tick in flight ends first, a close's wait at the longest, and says what it closed: its
+    // connection is the store's to close (SMD-5501 PR 2's review pass 3). Bounded, so a store that hangs holds no stop.
+    close: async () => {
+      await Promise.race([runSweeper?.settled() ?? Promise.resolve(), Bun.sleep(2_000)]);
+      return closeStore();
+    },
     // The telemetry still batched goes beside the pool's close, under a bound of its own, said on its own; cut short,
     // what each signal still held is said by count (SMD-2902).
     mark: markTelemetry,
