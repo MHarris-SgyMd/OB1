@@ -66,8 +66,9 @@ const trust = (v: string | null): TrustWord | undefined => (TRUST_WORDS as reado
 /**
  * A cursor's characters (base64url), at most the core's 512: anything else is no cursor, left for the first page
  * rather than sent. One rule for the lists whose cursor has that shape, this one and the settled parts page (the
- * change feed's cursor is an audit row's id, read by a pattern of its own). The module's own, not exported (review
- * pass 6): a list that read its cursor by the shape alone would read it untrimmed, which is what cursorIn mended.
+ * change feed's cursor is an audit row's id, read by params.ts's changeCursorIn, which trims it as cursorIn trims
+ * these: SMD-4836). The module's own, not exported (review pass 6): a list that read its cursor by the shape alone
+ * would read it untrimmed, which is what cursorIn mended.
  */
 const cursorShaped = (v: string) => /^[A-Za-z0-9_-]{1,512}$/.test(v);
 /**
@@ -141,6 +142,13 @@ function address(path: string, q: BrowseQuery, after: string | undefined, trail:
 }
 
 /**
+ * The first page's address for these filters, sort and size: no cursor and no trail. What First page opens, and the
+ * way back the error page offers from a cursor the core refused (SMD-4650: that link was the bare path, so a filtered
+ * list came back unfiltered at the default size).
+ */
+export const browseFirstOf = (path: string, q: BrowseQuery): string => address(path, q, undefined, []);
+
+/**
  * The links around a page: the next (from the core's cursor, with this page's
  * own cursor pushed onto the trail), the previous (the trail's last, or the
  * first page), the first page — each keeping the filters — and the first page
@@ -154,7 +162,7 @@ export function pageLinks(path: string, q: BrowseQuery, next: string | null) {
 	return {
 		next: next ? address(path, q, next, onFirst ? [] : [...q.trail, q.after!], q.cut) : null,
 		previous: onFirst || (q.cut && behind === undefined) ? null : address(path, q, behind, q.trail.slice(0, -1), q.cut),
-		first: onFirst ? null : address(path, q, undefined, []),
+		first: onFirst ? null : browseFirstOf(path, q),
 		clear: address(path, q, undefined, [], false, true),
 	};
 }

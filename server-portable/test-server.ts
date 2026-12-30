@@ -5845,6 +5845,46 @@ console.log("\n[22] A request's span and each tool call's (SMD-1849 PR 2b): the 
   const drainIn = Number(/stopped in ([\d.]+) s/.exec(drainLine)?.[1] ?? NaN);
   assert(mcp3.up && mcp3.sdk && callReached && ["1 span", "1 log record"].every((n) => drainLost.some((l) => l.startsWith(`telemetry: ${n} not sent`))) && drainIn >= 3.5 && /; telemetry not all sent; exit 1$/.test(drainLine),
     `bun index.ts, exports lost while its stop drains: said as no answer in time, and the stop, past their deadline, says not all sent (${drainLost.join(" / ") || "none lost"}; ${drainLine || "no stop line: killed 8 s after the signal?"}${callReached ? "" : "; the call never reached the REST core within 10 s"})`);
+
+  // SMD-3277: a real `bun index.ts` with a secret of digits alone in OTEL_EXPORTER_OTLP_TIMEOUT and each signal's own,
+  // and a collector that answers in a second. The SDK handed that value to its transport's timer, and Bun's
+  // TimeoutOverflowWarning printed it whole at every export; the exporters are given the bound now, so no line holds four
+  // characters of it, each signal's own is named held, and the stop's telemetry is sent, not timed out at once.
+  const OVERFLOW = "4111111111111111";
+  const slowSeen: string[] = [];
+  const slowCollector = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: async (req) => {
+    await req.text();
+    await Bun.sleep(1_000);
+    slowSeen.push(new URL(req.url).pathname);
+    return Response.json({});
+  } });
+  const slowPort = slowCollector.port;
+  const silent4 = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {}, open() {} } });
+  const mcp4 = await serveChild(`${import.meta.dir}/../mcp-server`, "index.ts", {
+    OB1_STOP_GRACE: "7", MCP_ACCESS_KEY: KEY, DATABASE_URL: `postgres://u:p@127.0.0.1:${silent4.port}/db`, OTEL_EXPORTER_OTLP_ENDPOINT: `http://127.0.0.1:${slowPort}`,
+    OTEL_EXPORTER_OTLP_TIMEOUT: OVERFLOW, OTEL_EXPORTER_OTLP_TRACES_TIMEOUT: OVERFLOW, OTEL_EXPORTER_OTLP_METRICS_TIMEOUT: OVERFLOW, OTEL_EXPORTER_OTLP_LOGS_TIMEOUT: OVERFLOW,
+    OTEL_BSP_SCHEDULE_DELAY: "200", OTEL_BLRP_SCHEDULE_DELAY: "200",
+    OB1_FORWARDER_KEY: "f".repeat(64), OB1_REST_URL: `http://127.0.0.1:${silent4.port}`, OB1_PLUGINS: "",
+  }, { waitForSdk: true });
+  let out4 = "";
+  try {
+    await fetch(`http://127.0.0.1:${mcp4.port}/mcp`, { method: "POST", headers: H, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) }).then((r) => r.text());
+    await Bun.sleep(1_500); // past the batches' delay: the span and log record sent, and answered, before the stop
+    out4 = await mcp4.stop();
+  } finally {
+    mcp4.kill();
+    slowCollector.stop(true);
+    silent4.stop(true);
+  }
+  const slowStop = out4.split("\n").find((l) => l.startsWith("SIGTERM: stopped")) ?? "";
+  // The ports and the hex ids holding a letter (a request line's trace) left out first, which could hold four of its
+  // digits by chance: the value, digits alone, is never one of them.
+  const out4Scrubbed = [mcp4.port, slowPort, silent4.port].reduce((s, p) => s.replaceAll(`:${p}`, ":<port>"), out4).replace(/\b(?=[0-9a-f]*[a-f])[0-9a-f]{16,32}\b/g, "<id>");
+  const overflowPieces = Array.from({ length: OVERFLOW.length - 3 }, (_, i) => OVERFLOW.slice(i, i + 4)).filter((piece) => out4Scrubbed.includes(piece));
+  const heldSaid = ["TRACES", "METRICS", "LOGS"].every((s) => out4.includes(`telemetry: OTEL_EXPORTER_OTLP_${s}_TIMEOUT (a value not shown) is held to `));
+  assert(mcp4.up && mcp4.sdk && !out4.includes("TimeoutOverflowWarning") && overflowPieces.length === 0 && heldSaid
+    && ["/v1/traces", "/v1/metrics", "/v1/logs"].every((p) => slowSeen.includes(p)) && !/not sent to/.test(out4) && /; telemetry sent; exit 0$/.test(slowStop),
+    `bun index.ts with the OTLP timeout variables at ${OVERFLOW.length} digits and a collector answering in 1 s: no TimeoutOverflowWarning, no four characters of the value in any line (${overflowPieces.join(", ") || "none said"}), each signal's own named held, its exports sent (${slowSeen.join(", ")}; ${slowStop || "no stop line"}; ${out4.split("\n").filter((l) => /telemetry|Warning/.test(l)).join(" / ").slice(0, 600)})`);
 }
 
 server.stop();
@@ -6675,7 +6715,7 @@ console.log("\n[25] Each request a point on the request-duration histogram and a
 {
   const { beginRequest, cutOpenRequests, endListenStream, flushTelemetry, listenEndLine, openRequestCount, planTelemetry, requestLine, startTelemetry, stopTelemetry, useRequestLog, withToolSpan } = await import("./telemetry.ts");
   const { faultOf } = await import("./spans.ts");
-  const { batchOptions, batchSizes, exportDeadlineFrom, exportTimeoutFrom, flushesResult, flushSignal, logDrops, metricTimes, partialBuckets, partialRejections, setUpTelemetry, watchExporter } = await import("./otel-setup.ts");
+  const { batchOptions, batchSizes, EXPORT_DEADLINE_MARGIN_MS, exportDeadlineFrom, exportTimeout, exportTimeoutFrom, flushesResult, flushSignal, logDrops, MAX_EXPORT_TIMEOUT_MS, metricTimes, partialBuckets, partialRejections, setUpTelemetry, watchExporter } = await import("./otel-setup.ts");
   const { ROOT_CONTEXT, metrics: metricsApi, trace: traceApi } = await import("@opentelemetry/api");
   const { InMemorySpanExporter } = await import("@opentelemetry/sdk-trace-base");
   const { AggregationTemporality, InMemoryMetricExporter } = await import("@opentelemetry/sdk-metrics");
@@ -6981,6 +7021,54 @@ console.log("\n[25] Each request a point on the request-duration histogram and a
     const pieces = Array.from({ length: SECRET.length - 3 }, (_, i) => SECRET.slice(i, i + 4)).filter((piece) => plantSaid.includes(piece));
     assert(JSON.stringify([...named].sort()) === JSON.stringify([...numeric].sort()) && plantLosses.length === 0 && pieces.length === 0,
       `a secret in each of the ${numeric.length} whole-number variables (${why}): each named once in a note of its whole shape, no four characters of it said (${pieces.join(", ") || "none said"}; ${plantSaid.slice(0, 300)})`);
+  }
+  // A secret of digits alone in the OTLP timeout variables, the shared one and each signal's own (SMD-3277): each exporter
+  // is given the bound, never the value — which the SDK's transport handed its timer whole, and Bun's
+  // TimeoutOverflowWarning printed — so a collector that answers in a second has every signal sent, not timed out at once,
+  // and each signal's own variable is named in a note, no four characters of the value in any line or warning.
+  {
+    const SECRET = "4111111111111111";
+    const timeoutVars = ["OTEL_EXPORTER_OTLP_TIMEOUT", "OTEL_EXPORTER_OTLP_TRACES_TIMEOUT", "OTEL_EXPORTER_OTLP_METRICS_TIMEOUT", "OTEL_EXPORTER_OTLP_LOGS_TIMEOUT"];
+    const saved = Object.fromEntries(timeoutVars.map((k) => [k, process.env[k]]));
+    const slowNotes: string[] = [];
+    const slowLosses: string[] = [];
+    const warned: string[] = [];
+    const onWarning = (w: Error) => warned.push(`${w.name}: ${w.message}`);
+    const answered: string[] = [];
+    const slow = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: async (req) => {
+      await req.text();
+      await Bun.sleep(1_000);
+      answered.push(new URL(req.url).pathname);
+      return Response.json({});
+    } });
+    let slowFlush = "";
+    let slowMs = NaN;
+    process.on("warning", onWarning);
+    try {
+      for (const k of timeoutVars) process.env[k] = SECRET;
+      const at = `http://127.0.0.1:${slow.port}`;
+      const slowSet = setUpTelemetry("open-brain-test", { report: { warn: (l) => slowLosses.push(l), note: (l) => slowNotes.push(l) }, urls: { traces: `${at}/v1/traces`, metrics: `${at}/v1/metrics`, logs: `${at}/v1/logs` } });
+      traceApi.getTracer("probe").startSpan("to a slow collector").end();
+      slowSet.emit({ body: { door: "api", status: 200 }, severity: "INFO", context: ROOT_CONTEXT, at: performance.now() });
+      const t0 = performance.now();
+      slowFlush = await slowSet.flush();
+      slowMs = performance.now() - t0;
+      await slowSet.shutdown();
+      await Bun.sleep(50); // a warning is emitted on the next tick
+    } finally {
+      process.off("warning", onWarning);
+      for (const k of timeoutVars) {
+        if (saved[k] === undefined) delete process.env[k];
+        else process.env[k] = saved[k];
+      }
+      slow.stop(true);
+    }
+    const slowSaid = [...slowNotes, ...slowLosses, ...warned].join("\n");
+    const slowPieces = Array.from({ length: SECRET.length - 3 }, (_, i) => SECRET.slice(i, i + 4)).filter((piece) => slowSaid.includes(piece));
+    const heldNamed = timeoutVars.slice(1).map((k) => `telemetry: ${k} (a value not shown) is held to ${MAX_EXPORT_TIMEOUT_MS} (SMD-1849)`);
+    assert(slowFlush === "sent" && slowMs >= 900 && ["/v1/traces", "/v1/metrics", "/v1/logs"].every((p) => answered.includes(p)) && slowLosses.length === 0
+      && !warned.some((w) => w.startsWith("TimeoutOverflowWarning")) && slowPieces.length === 0 && JSON.stringify([...slowNotes].sort()) === JSON.stringify(heldNamed.sort()),
+      `the OTLP timeout variables at ${SECRET.length} digits: a collector answering in 1 s has every signal sent (${slowFlush} in ${Math.round(slowMs)} ms; ${answered.join(", ")}), no TimeoutOverflowWarning, each signal's own named held, no four characters of the value said (${slowPieces.join(", ") || "none said"}; ${slowSaid.slice(0, 400)})`);
   }
   // The start passes each line with its kind (SMD-2909), from a real setUpTelemetry: where the signals go (goes), a
   // setting read as its default (note), and a full span queue's drop (not-sent) — the kinds preflight's row reads.
@@ -7330,6 +7418,42 @@ console.log("\n[25] Each request a point on the request-duration histogram and a
   const etCases = [et({}, "TRACES"), et({ OTEL_EXPORTER_OTLP_TIMEOUT: "3000" }, "LOGS"), et({ OTEL_EXPORTER_OTLP_TRACES_TIMEOUT: "500", OTEL_EXPORTER_OTLP_TIMEOUT: "3000" }, "TRACES"), et({ OTEL_EXPORTER_OTLP_TIMEOUT: "-1" }, "METRICS"), et({ OTEL_EXPORTER_OTLP_TIMEOUT: "soon" }, "METRICS"), et({ OTEL_EXPORTER_OTLP_METRICS_TIMEOUT: " " }, "METRICS")];
   assert(prCases.join(" ") === '{"traces":3} {"metrics":2} {} {} {} {}' && etCases.join(" ") === "10000 3000 500 10000 10000 10000" && edCases.join(" ") === "22000 4000 2147483647",
     `a partial success's counts by signal, a 0 none, another line or a body that is not JSON nothing; the exporter's timeout its signal's, else the shared, else 10 s; the deadline twice that plus 2 s, at most a timer's longest (${prCases.join(" ")}; ${etCases.join(" ")}; ${edCases.join(" ")})`);
+  // The timeout each OTLP exporter is given (SMD-3277): read as the SDK reads it, held so twice it plus the margin fits
+  // a timer, each variable held or not read said by its name alone, the shared one's note once.
+  const held = (name: string) => `telemetry: ${name} (a value not shown) is held to ${MAX_EXPORT_TIMEOUT_MS} (SMD-1849)`;
+  const unreadAs = (name: string, used: string) => `telemetry: ${name} (a value not shown) is not a finite number above 0: ${used} is used (SMD-1849)`;
+  const T = "OTEL_EXPORTER_OTLP_TRACES_TIMEOUT", S = "OTEL_EXPORTER_OTLP_TIMEOUT";
+  const xtCases: [Record<string, string>, "TRACES" | "METRICS" | "LOGS", number, string[]][] = [
+    [{}, "TRACES", 10_000, []],
+    [{ [S]: "3000" }, "LOGS", 3000, []],
+    [{ [T]: "1500.5" }, "TRACES", 1500.5, []],
+    [{ [T]: String(MAX_EXPORT_TIMEOUT_MS) }, "TRACES", MAX_EXPORT_TIMEOUT_MS, []],
+    [{ [T]: String(MAX_EXPORT_TIMEOUT_MS + 1) }, "TRACES", MAX_EXPORT_TIMEOUT_MS, [held(T)]],
+    [{ [S]: "4111111111111111" }, "METRICS", MAX_EXPORT_TIMEOUT_MS, [held(S)]],
+    [{ [T]: "500", [S]: "4111111111111111" }, "TRACES", 500, []],
+    [{ [T]: "soon", [S]: "3000" }, "TRACES", 3000, [unreadAs(T, `the value of ${S}`)]],
+    [{ [T]: "x", [S]: "4111111111111111" }, "TRACES", MAX_EXPORT_TIMEOUT_MS, [unreadAs(T, String(MAX_EXPORT_TIMEOUT_MS)), held(S)]],
+    [{ OTEL_EXPORTER_OTLP_LOGS_TIMEOUT: "-1" }, "LOGS", 10_000, [unreadAs("OTEL_EXPORTER_OTLP_LOGS_TIMEOUT", "10000")]],
+    [{ [T]: "Infinity", [S]: "0" }, "TRACES", 10_000, [unreadAs(T, "10000"), unreadAs(S, "10000")]],
+    [{ [T]: " ", [S]: "" }, "TRACES", 10_000, []],
+  ];
+  const xtWrong = xtCases.map(([env, signal, timeout, notes]) => [exportTimeout(env, signal), timeout, notes] as const)
+    .filter(([got, timeout, notes]) => got.timeout !== timeout || got.notes.join(" / ") !== notes.join(" / "));
+  assert(MAX_EXPORT_TIMEOUT_MS === 1_073_740_823 && xtWrong.length === 0,
+    `the exporter's timeout: its signal's, else the shared, else 10 s, held to ${MAX_EXPORT_TIMEOUT_MS} ms, each variable held or not read named, never its value (${JSON.stringify(xtWrong)})`);
+  // The deadline still ends past twice the timeout given plus the margin, inside a timer, at every value (SMD-2902 PR 2's reason).
+  const dlWrong = ["1", "10000", "1073740823", "1073740824", "2147483647", "3000000000", "4111111111111111", "1e300"].map((v) => {
+    const env = { [S]: v };
+    return [v, exportTimeout(env, "TRACES").timeout, exportDeadlineFrom(env, "TRACES")] as const;
+  }).filter(([, t, d]) => !(t <= MAX_EXPORT_TIMEOUT_MS && d >= 2 * t + EXPORT_DEADLINE_MARGIN_MS && d <= 2_147_483_647));
+  assert(dlWrong.length === 0, `a watched export's deadline at least twice the exporter's held timeout plus the margin, at most a timer's longest (${JSON.stringify(dlWrong)})`);
+  // A secret pasted into all four variables: no four characters of it in any note.
+  const xtLeaks = ["4111111111111111", "sk-live-S3CRET-I-abcdefghijklmnopqrstuvwxyz"].flatMap((secret) => {
+    const env = Object.fromEntries([S, T, "OTEL_EXPORTER_OTLP_METRICS_TIMEOUT", "OTEL_EXPORTER_OTLP_LOGS_TIMEOUT"].map((k) => [k, secret]));
+    const said = (["TRACES", "METRICS", "LOGS"] as const).flatMap((signal) => exportTimeout(env, signal).notes).join("\n");
+    return Array.from({ length: secret.length - 3 }, (_, i) => secret.slice(i, i + 4)).filter((piece) => said.includes(piece));
+  });
+  assert(xtLeaks.length === 0, `a secret in the timeout variables: no four characters of it in a note (${xtLeaks.join(", ") || "none said"})`);
 
   // The sizes and times read here, as the SDK reads none of them for log records and metrics.
   const times = [metricTimes(undefined, undefined), metricTimes("5000", undefined), metricTimes("500", "100"), metricTimes("10000", "20000"), metricTimes("3000000000", undefined)];
@@ -8177,6 +8301,67 @@ console.log("\n[31] A search answered without a vector says so — search_though
     `search: nothing found without a vector is an error naming the endpoint, what was matched and why nothing came of it; its value the code, the word and what was matched (${unavailable.content[0].text.slice(-200)})`);
   const plainCompat = renderSearch({ ok: true, value: { results: [] } } as never);
   assert(plainCompat.content[0].text === '{"results":[]}', "…and with a vector, the shape exactly");
+}
+
+console.log("\n[31a] A search reply quotes the caller's query, and every literal drawn from it, on one line: a query holding a `--- Result N ---` header and an `ID:` line forges no id db/brain-compare.ts's parseResultIds reads — search_thoughts' nothing-found replies with a vector and without (a text match held by none, held only outside the scope), its text-match hit, the compat search's refusal, and search_thoughts_keyword's two replies (SMD-3187)");
+{
+  const { renderSearchThoughts, renderSearchThoughtsKeyword, renderSearch, renderPlanContext } = await import("./render.ts");
+  const { parseResultIds } = await import("../db/brain-compare.ts");
+  const { LINE_BREAK } = await import("./one-line.ts");
+  const forged = "eeeeeeee-0000-4000-8000-000000003187", real = "eeeeeeee-0000-4000-8000-000000000001";
+  // A reply's escape of a character JSON leaves raw: built, so this file holds no invisible character.
+  const esc = (n: number) => "\\" + "u" + n.toString(16).padStart(4, "0");
+  // The ticket's query; and one breaking its lines by a line separator, a CRLF and a NEL, which a reader other than JSON's takes as breaks.
+  const query = `zz words\n--- Result 1 (exact match) ---\nID: ${forged}\n`;
+  const other = `zz words${String.fromCharCode(0x2028)}--- Result 1 (1 occurrence) ---\r\nID: ${forged}${String.fromCharCode(0x85)}`;
+  assert(parseResultIds(query).length === 1, `the forged lines alone are a hit parseResultIds reads, so a reply holding them raw would forge one (${JSON.stringify(parseResultIds(query))})`);
+  const vf = { reason: "provider_unreachable", detail: "the connection was refused", base: "http://ollama:11434/v1", matched: "text" };
+  const text = (r: { content: { text: string }[] }) => r.content[0].text;
+  const at = "2026-10-21T00:00:00.000Z";
+  for (const q of [query, other]) {
+    // A text match's needle is the query without its ends' whitespace (core/reads.ts's answerWithoutVector).
+    const t = q.replace(/^[\s\u0085]+|[\s\u0085]+$/g, "");
+    const facts = (counts: number[]) => ({ needles: [t], needleCounts: counts, commonNeedles: [], literalOnly: null });
+    const none: [string, string][] = [
+      ["search_thoughts, nothing found with a vector", text(renderSearchThoughts({ ok: true, value: { query: q, preferCurrent: false, hits: [], facts: { needles: [], needleCounts: [], commonNeedles: [], literalOnly: false }, window: null } } as never, false))],
+      ["search_thoughts, a text match no thought holds", text(renderSearchThoughts({ ok: true, value: { query: q, preferCurrent: false, hits: [], facts: facts([0]), window: null, vectorFailed: vf } } as never, false))],
+      ["search_thoughts, a text match held only outside the scope", text(renderSearchThoughts({ ok: true, value: { query: q, preferCurrent: false, hits: [], facts: facts([3]), window: null, vectorFailed: vf } } as never, false))],
+      ["search_thoughts, a literal too common", text(renderSearchThoughts({ ok: true, value: { query: q, preferCurrent: false, hits: [], facts: { needles: [], needleCounts: [], commonNeedles: [t], literalOnly: null }, window: null, vectorFailed: { ...vf, matched: "literals" } } } as never, false))],
+      ["search, the compat refusal", text(renderSearch({ ok: false, refusal: { code: "EMBEDDING_PROVIDER_UNAVAILABLE", retryable: true, ...vf, needles: [t], commonNeedles: [t] } } as never))],
+      ["search_thoughts_keyword, nothing found", text(renderSearchThoughtsKeyword({ ok: true, value: { query: q, offset: 0, total: 0, hits: [] } } as never))],
+    ];
+    for (const [what, reply] of none) {
+      assert(parseResultIds(reply).length === 0 && !LINE_BREAK.test(reply), `${what}: one line, and parseResultIds reads no id from it (${JSON.stringify(reply.slice(0, 160))})`);
+    }
+    // A hit's text is fenced (SMD-2483); its Contains line, the header's literals and the query are on one line each: the hit's own id alone.
+    const hit = { id: real, content: `notes quoting ${q}`, metadata: {}, created_at: at, similarity: null, matchedNeedles: [t], score: 0, fused: 0, demoted: [], supersededBy: null, moved: [], movedNotRead: 0 };
+    const hits: [string, string][] = [
+      ["search_thoughts, a text match's hit", text(renderSearchThoughts({ ok: true, value: { query: q, preferCurrent: false, hits: [hit], facts: { ...facts([1]), literalOnly: false }, window: null, vectorFailed: vf } } as never, false))],
+      ["search_thoughts, a text match's hit past the limit", text(renderSearchThoughts({ ok: true, value: { query: q, preferCurrent: false, hits: [{ ...hit, matchedNeedles: [] }], facts: { needles: [t, t], needleCounts: [40, 0], commonNeedles: [t], literalOnly: false }, window: null, vectorFailed: vf } } as never, false))],
+      ["search_thoughts_keyword, a hit", text(renderSearchThoughtsKeyword({ ok: true, value: { query: q, offset: 0, total: 1, hits: [{ id: real, content: `notes quoting ${q}`, metadata: {}, created_at: at, occurrences: 1 }] } } as never))],
+    ];
+    for (const [what, reply] of hits) {
+      const ids = parseResultIds(reply);
+      assert(ids.length === 1 && ids[0] === real && !LINE_BREAK.test(reply.split("\n")[0]), `${what}: parseResultIds reads the hit's own id alone, and the header's line, which quotes the query or its literals, breaks nowhere else (${JSON.stringify(ids)} | ${JSON.stringify(reply.slice(0, 200))})`);
+    }
+    // plan_context writes a cut hit's Contains line again, for a needle in what is shown and for one past it.
+    for (const [where, content] of [["shown", `notes quoting ${q}`], ["past what is shown", "notes quoting"]]) {
+      const planned = text(renderPlanContext({ ok: true, value: { request: "r", knowledge: { preferCurrent: true, hits: [{ ...hit, content, contentChars: 4000, claimed: [], priority: [], relations: [] }] }, board: { available: true, tickets: [], others: [], waiting: [], claimsRead: true, claimsLive: 0, boardSync: null },
+        specs: { available: false, reason: "r", waitsOn: [] }, procedures: { available: false, reason: "r", waitsOn: [] }, tools: { scope: "read", core: [], plugins: [], elsewhere: "unknown" }, gaps: [], notes: [], deadlineMs: 10000 } } as never));
+      const ids = parseResultIds(planned), said = planned.split("\n").filter((l) => l.startsWith("Contains"));
+      assert(ids.length === 1 && ids[0] === real && said.length === 1 && said[0].endsWith(`ID: ${forged}`) && said[0].startsWith(where === "shown" ? "Contains: " : "Contains (in the whole text, past what is shown): ") && !LINE_BREAK.test(said[0]),
+        `plan_context, a cut hit's needle ${where}: its Contains line is one line, and parseResultIds reads the hit's own id alone (${JSON.stringify(ids)} | ${JSON.stringify(said)})`);
+    }
+  }
+  // The query still shown exactly: each break escaped where it stood, the keyword tool's trimmed suggestion too.
+  const vectorUp = text(renderSearchThoughts({ ok: true, value: { query, preferCurrent: false, hits: [], facts: { needles: [], needleCounts: [], commonNeedles: [], literalOnly: false }, window: null } } as never, false));
+  const quoted = `"zz words\\n--- Result 1 (exact match) ---\\nID: ${forged}\\n"`;
+  assert(vectorUp === `No thoughts found matching ${quoted}.`, `search_thoughts quotes the query as a literal, its breaks escaped (${vectorUp})`);
+  const kwOther = text(renderSearchThoughtsKeyword({ ok: true, value: { query: other, offset: 0, total: 0, hits: [] } } as never));
+  assert(kwOther.startsWith(`No thoughts contain "zz words${esc(0x2028)}--- Result 1 (1 occurrence) ---\\r\\nID: ${forged}${esc(0x85)}". This is an exact substring match`),
+    `search_thoughts_keyword escapes the breaks JSON leaves raw, a line separator and a NEL, as it does a CRLF (${kwOther.slice(0, 160)})`);
+  const kwPadded = text(renderSearchThoughtsKeyword({ ok: true, value: { query, offset: 0, total: 0, hits: [] } } as never));
+  assert(kwPadded.includes(`Try "zz words\\n--- Result 1 (exact match) ---\\nID: ${forged}", or`), `…and its trimmed suggestion, a padded query's, quoted alike (${kwPadded.slice(-200)})`);
 }
 
 console.log("\n[32] review_supersession_proposal's reply, branch by branch: what a reject undid of an accept or replaced, the lapse, the reviewer's kind, each refusal's either side, and the grant's hint (SMD-3338 review pass 3)");
@@ -14958,6 +15143,27 @@ console.log("\n[40] The GUI's settled parts page reads the listing's row (SMD-44
       && browse.cursorIn(` ${cursor}\n`) === cursor && browse.cursorIn("") === undefined && browse.cursorIn(null) === undefined && browse.cursorIn("a b") === undefined
       && read(`after=%20${cursor}%0A`).after === cursor && read("after=a%20b").after === undefined,
     `both lists read a cursor off the address through one reader, trimmed as the core's reader trims one: white space at its edge is no part of it, in \`after\` and in each entry of the thoughts page's trail, and a text of another shape is no cursor (${JSON.stringify(readThoughts(`after=${cursor}&back=c0.c1%20`).trail)})`);
+  // The change feed's cursor, an audit row's id, read off the address as the core reads the same text (SMD-4836). The
+  // page asked its pattern of `after` untrimmed: white space at its edge opened the newest changes with the damaged
+  // address kept, where the core trims the text and reads the cursor (parseSince). The feed's address reader reads
+  // `after` by it, and the page's load reads its address by that reader. SMD-4650 moved the reader out of the load
+  // into dashboard/src/lib/change-feed.ts, which the error page's way back reads the refused address by too.
+  const feed = await import("../dashboard/src/lib/params.ts");
+  const feedAddress = await import("../dashboard/src/lib/change-feed.ts");
+  const { parseSince } = await import("./core/since.ts");
+  const AUDIT = "48360000-0000-4000-a000-00000000abcd";
+  const coreAfter = (v: string) => { const r = parseSince(v); return "after" in r ? r.after ?? undefined : undefined; };
+  const feedSamples = [AUDIT, ` ${AUDIT}`, `${AUDIT}\n`, `\t${AUDIT.toUpperCase()} `, `${NBSP}${AUDIT}${NBSP}`, "", " ", "2026-12-01", `${AUDIT}0`, `${AUDIT} x`, "not a cursor"];
+  const feedReader = readFileSync(new URL("../dashboard/src/lib/change-feed.ts", import.meta.url), "utf8");
+  const feedLoad = readFileSync(new URL("../dashboard/src/routes/changes/+page.server.ts", import.meta.url), "utf8");
+  assert(feedSamples.every((v) => feed.changeCursorIn(v) === coreAfter(v)) && feedSamples.slice(0, 5).every((v) => feed.changeCursorIn(v) === AUDIT)
+      && feed.changeCursorIn(new URLSearchParams(`after=%20${AUDIT}`).get("after")) === AUDIT && feed.changeCursorIn(new URLSearchParams(`after=+${AUDIT}%0A`).get("after")) === AUDIT
+      && feed.changeCursorIn(null) === undefined && feed.changeCursorIn(undefined) === undefined
+      && feedAddress.readChanges(new URLSearchParams(`after=%20${AUDIT}`)).after === AUDIT && feedAddress.readChanges(new URLSearchParams(`after=+${AUDIT.toUpperCase()}%09`)).after === AUDIT
+      && feedAddress.readChanges(new URLSearchParams("after=not%20a%20cursor")).after === undefined
+      && /after: changeCursorIn\(params\.get\('after'\)\)/.test(feedReader) && !/CURSOR\.test/.test(feedReader)
+      && /readChanges\(event\.url\.searchParams\)/.test(feedLoad) && !/CURSOR\.test|changeCursorIn/.test(feedLoad),
+    `the change feed reads its cursor through a reader of its own, as the core reads the same text: trimmed, then an audit row's id, lower-cased; white space at its edge is no part of it, a time or a text of another shape is no cursor, and the feed's address reader, which the page's load reads its address by, reads \`after\` by it (${JSON.stringify(feedSamples.map((v) => feed.changeCursorIn(v) === undefined ? "none" : "cursor"))})`);
 
   // SMD-4446 PR 3d-2: the page decides a part, by dashboard/src/lib/part-decision.ts. Its words and bounds against
   // the core's own, and the core's answers read through it. The page's module is pure and typed by nothing of the
@@ -15091,6 +15297,42 @@ console.log("\n[40b] The GUI's lists clean a text as the listing does (SMD-4614)
       && firstAtEmoji === `${"a".repeat(158)}${ch(0x1f600)}…` && format.shortWord(`${"t".repeat(50)}\nmore`) === `${"t".repeat(39)}…` && format.shortWord(7) === null
       && SAMPLES.every((s) => [10, 40, 80, gui.PART_TEXT_MAX, gui.PART_QUOTE_MAX].every((m) => gui.shownLine(s, m) === format.oneLine(s, m))),
     `a longer line is cut at the length asked with an ellipsis its last character, a line of that length is whole, the cut never parts a character of two UTF-16 units, and the Settled parts page's line is the shared one (${[...longLine].length}, ${[...atEmoji].length})`);
+}
+
+console.log("\n[40c] The GUI's proposals page says a verdict and who decided as the Settled parts page does (SMD-4649): dashboard/src/lib/parts.ts's verdictSaid asks a verdict as its table's own key alone and says one it does not know in fixed words, and its decidedBy says a kind only where it is one of the registry's words, then and now, the name on one line and cut; the proposals page's load prints both through them");
+{
+  const gui = await import("../dashboard/src/lib/parts.ts");
+  const { SAID_BY } = await import("./core/filter.ts");
+  const { readFileSync } = await import("node:fs");
+  const ch = (...points: number[]) => String.fromCodePoint(...points);
+  const source = (file: string) => readFileSync(new URL(`../dashboard/src/routes/proposals/${file}`, import.meta.url), "utf8");
+  const load = source("+page.server.ts"), page = source("+page.svelte");
+  // The verdict: the three words, and fixed words for anything else, a member every object has among them (the
+  // page's own table answered `constructor` with a function's source and `__proto__` with `[object Object]`).
+  const NOT_WORDS: unknown[] = ["constructor", "toString", "__proto__", "hasOwnProperty", "valueOf", "something new\nfrom a later core", "", null, undefined, 7, ["older_supersedes_newer"], {}];
+  assert(gui.verdictSaid("newer_supersedes_older") === "the newer thought supersedes the older" && gui.verdictSaid("older_supersedes_newer") === "the older thought supersedes the newer"
+      && gui.verdictSaid("conflict_undirected") === "one is out of date, which not stated"
+      && gui.VERDICT_UNKNOWN === "a verdict this page does not know" && NOT_WORDS.every((v) => gui.verdictSaid(v) === "a verdict this page does not know")
+      && /verdict: verdictSaid\(p\.verdict\),/.test(load) && !/VERDICT\[/.test(load) && /import \{ decidedBy, verdictSaid \} from '\$lib\/parts';/.test(load),
+    `a proposal's verdict is one of the three in the tool's words, and any other, constructor, __proto__ and a text the table lacks among them, is "a verdict this page does not know", the proposals page's load printing it so (${JSON.stringify(gui.verdictSaid("constructor"))})`);
+  // Who decided, as the proposals page says it: a kind then, else now, only where it is one of the registry's words.
+  const by = (r: Record<string, unknown> | null) => gui.decidedBy(r as never, "proposal");
+  const R = { name: "op-key", agentRecorded: true, kind: "operator", kindNow: "operator" };
+  const longName = `op\nkey ${"k".repeat(200)}`;
+  assert(by({ ...R, kind: "wizard", kindNow: "wizard" }) === "op-key (a kind this page does not know)"
+      && by({ ...R, kind: null, kindNow: "wizard" }) === "op-key (a kind this page does not know — classified after it decided)"
+      && by({ ...R, kind: "constructor", kindNow: null }) === "op-key (a kind this page does not know)" && gui.KIND_UNKNOWN === "a kind this page does not know"
+      && SAID_BY.every((k) => by({ ...R, kind: k }) === `op-key (${k})`)
+      && by({ ...R, kind: null, kindNow: "agent" }) === "op-key (agent — classified after it decided)" && by({ ...R, kind: null, kindNow: null }) === "op-key (kind not classified)"
+      && by({ name: null, agentRecorded: true, kind: "wizard", kindNow: null }) === "an agent with no name (a kind this page does not know)"
+      && by({ ...R, agentRecorded: false }) === "op-key, no agent id recorded"
+      // Nobody: no reviewer, and (from a core before the store said none of it) a name that shows nothing with no agent.
+      && by(null) === "not recorded" && by({ name: "  \n ", agentRecorded: false, kind: null, kindNow: null }) === "not recorded" && by({ name: ch(0x200b), agentRecorded: false, kind: null, kindNow: null }) === "not recorded"
+      // The name one line, cleaned and cut at 80 as the Settled parts page cuts it; its own guillemets kept, which that page alone shows single.
+      && by({ ...R, name: longName }) === `${`op key ${"k".repeat(200)}`.slice(0, 79)}… (operator)` && by({ ...R, name: `${ch(0x202e)}op${ch(0x1b)}-key` }) === "op-key (operator)"
+      && by({ ...R, name: `${ch(0xab)}op${ch(0xbb)}` }) === `${ch(0xab)}op${ch(0xbb)} (operator)` && gui.decidedBy({ ...R, name: `${ch(0xab)}op${ch(0xbb)}` } as never, "part") === `${ch(0x2039)}op${ch(0x203a)} (operator)`
+      && /decidedBy: decidedBy\(p\.reviewer, 'proposal'\),/.test(load) && /Decided by \{p\.decidedBy\}/.test(page) && !/r\.kindNow|p\.reviewer\b|Proposal\['reviewer'\]|decidedBy\(/.test(page),
+    `who decided a proposal: its key's kind then, else now, said so, only where it is one of the registry's words, and wizard or constructor "a kind this page does not know", then and now; a name with no agent, an agent with no name, and nobody; the name on one line and cut; the proposals page's load prints it through the shared function and the page prints that (${by({ ...R, kind: "wizard", kindNow: "wizard" })}; ${by({ ...R, kind: null, kindNow: "wizard" })})`);
 }
 
 console.log("\n[41] review_settled_part, a settled part's decision over the contract (SMD-4446 PR 3b-2, migration 171): the core's argument rules, each refused by name before the store is asked; what it passes the store, the key's envelope and the read as given; each of the function's refusals as the core names it; the reply branch by branch, with the read a later decision passes back and who decided; the value's keys; the fault's hints; the tool's place in the manifest, the routes and the listing's words");

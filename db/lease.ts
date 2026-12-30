@@ -117,12 +117,24 @@ export async function leaseHolders(sql: SQL, job: string): Promise<LeaseHolder[]
 }
 
 /**
+ * How a dead holder's rows under `job` come back before a claim reaps them (SMD-2656): the release_stale_leases tool
+ * in preflight's words (server-portable/preflight/schema/passes.ts's `reclaim`) — work_type alone once the lease has
+ * lapsed, include_live with the holder's worker_id before then — and the SQL call for an operator with only a
+ * database connection. `worker` is the holder where the line knows it; else the one --status names.
+ */
+export function leaseRelease(job: string, worker?: string): string {
+  const key = cleanForDisplay(job);
+  const who = worker === undefined ? "the worker_id --status names" : `the worker_id ${cleanForDisplay(worker)}`;
+  return `the release_stale_leases tool (work_type ${key}) returns them now once their lease has lapsed, and (work_type ${key}, include_live with ${who}) before then, which a live holder would read as a lost lease; with only a database connection, SELECT release_claims_for_worker(job, worker_id) returns them at once`;
+}
+
+/**
  * The --status line for one holder. The deadline moves on every beat while the
  * holder lives; a dead holder's stands until the reaper. worker_id is text any
  * claimant wrote, so it is cleaned before it reaches a terminal.
  */
-export function describeHolder(h: LeaseHolder): string {
-  return `    held by ${cleanForDisplay(h.worker_id)}: ${h.rows} rows, earliest lease deadline ${h.deadline} — moved forward on each heartbeat while the holder lives, so a deadline still ahead means it was alive at its last beat; a dead holder's rows return when it passes, or at once with SELECT release_claims_for_worker(job, worker_id), which a live holder would read as a lost lease`;
+export function describeHolder(h: LeaseHolder, job: string): string {
+  return `    held by ${cleanForDisplay(h.worker_id)}: ${h.rows} rows, earliest lease deadline ${h.deadline} — moved forward on each heartbeat while the holder lives, so a deadline still ahead means it was alive at its last beat; a dead holder's rows return when it passes — ${leaseRelease(job, h.worker_id)}`;
 }
 
 /**

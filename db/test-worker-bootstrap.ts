@@ -7,7 +7,9 @@
  * the bare refusal reason, the blanket-gate sentence (verb and knob as
  * parameters, one remedy tail), and the identity re-gate wording — with the
  * drop-the-gate mutant, that a remote endpoint under the default deny is
- * refused while a local one proceeds. And the outage slice (SMD-2599): which
+ * refused while a local one proceeds. The worker key's refusals before a store
+ * is opened, a read-scope key's among them, the registry never asked for one
+ * (SMD-2667). And the outage slice (SMD-2599): which
  * database errors a follower waits out, and the wait's schedule; a statement
  * run through it, and a worker key's lookup that meets the database down — a
  * closed loopback port, the one URL dialled, refused at once (SMD-2752). And
@@ -163,6 +165,54 @@ const UNUSED_URL = "postgres://unused@127.0.0.1:1/none";
   // One digest listed twice, a forwarder first (preflight fails the config): the worker takes the caller's record, as the server does — not refused.
   const twice = await workerIdentity(UNUSED_URL, { OB1_WORKER_KEY: "raw", MCP_ACCESS_KEYS: `mcp-forwarder:forward:${hashKey("raw")},laptop:write:${hashKey("raw")}` }, { noKeyWarning: "unused", warn: () => {} });
   ok(twice.ok, `a digest listed as a forwarder and as a write key is the write key here, as the server picks it (${twice.ok ? "accepted" : twice.message.trim().slice(0, 60)})`);
+}
+
+// ---------------------------------------------------------------------------
+// workerIdentity and a read-scope key (SMD-2667): the server registers no write
+// tool for one, and a worker writes under its key's agent, so it is refused
+// before the registry is asked; a capture or write key is resolved as before.
+// The registry's lookup is a stand-in that records what it is asked.
+// ---------------------------------------------------------------------------
+{
+  const asked: { label: string; scope: string }[] = [];
+  const resolve = async (a: { keyHash: string; label: string; scope: string }) => {
+    asked.push({ label: a.label, scope: a.scope });
+    return { ok: true as const, agentId: `agent-of-${a.label}`, label: a.label, created: false, rotated: false, labelConflict: false };
+  };
+  const withKeys = (keys: string) => ({ OB1_WORKER_KEY: "raw", MCP_ACCESS_KEYS: keys });
+
+  const lines: string[] = [];
+  const reader = await workerIdentity(UNUSED_URL, withKeys(`reader:read:${hashKey("raw")}`), { noKeyWarning: "unused", write: (l) => lines.push(l), warn: (l) => lines.push(l), resolve });
+  ok(!reader.ok && /OB1_WORKER_KEY is "reader", a read-scope key/.test(reader.message) && /capture or write key/.test(reader.message) && /bun keygen\.ts --name <worker> --scope capture \(or write\)/.test(reader.message),
+    `a read-scope worker key is refused, the message naming the key, its scope and that a capture or write key works (${reader.ok ? "accepted" : reader.message.trim().slice(0, 80)})`);
+  ok(asked.length === 0 && lines.length === 0, `…before the registry is asked: no lookup, no agent line, no warning (${asked.length} asked: ${asked.map((a) => `${a.label}/${a.scope}`).join(",")})`);
+  // The store's own path is not opened either: a lookup of the closed port would throw under `outage`.
+  let thrownAtLookup: unknown = null;
+  const readerStore = await workerIdentity(UNUSED_URL, withKeys(`reader:read:${hashKey("raw")}`), { noKeyWarning: "unused", warn: () => {}, outage: () => true }).catch((e) => { thrownAtLookup = e; return null; });
+  ok(readerStore !== null && !readerStore.ok && thrownAtLookup === null, `…and without a stand-in no store is opened: the refusal is returned, no lookup thrown (${(thrownAtLookup as Error | null)?.message ?? "none thrown"})`);
+
+  for (const scope of ["capture", "write"]) {
+    asked.length = 0;
+    const said: string[] = [];
+    const worker = await workerIdentity(UNUSED_URL, withKeys(`the-${scope}:${scope}:${hashKey("raw")}`), { noKeyWarning: "unused", write: (l) => said.push(l), warn: (l) => said.push(l), resolve });
+    ok(worker.ok && worker.identity.agentId === `agent-of-the-${scope}` && worker.identity.keyName === `the-${scope}`
+      && asked.length === 1 && asked[0].label === `the-${scope}` && asked[0].scope === scope
+      && said.length === 1 && said[0] === `  agent:  the-${scope} (${scope}, agent-of-the-${scope})`,
+      `a ${scope}-scope worker key is resolved as before: the registry asked once with its name and scope, the agent line said (${worker.ok ? said.join(" | ") : worker.message.trim().slice(0, 80)})`);
+  }
+
+  // One digest listed twice (preflight fails the config): the first record of a scope that works is taken, whichever comes first.
+  for (const keys of [`reader:read:${hashKey("raw")},laptop:write:${hashKey("raw")}`, `laptop:write:${hashKey("raw")},reader:read:${hashKey("raw")}`, `reader:read:${hashKey("raw")},laptop:capture:${hashKey("raw")},desk:write:${hashKey("raw")}`]) {
+    asked.length = 0;
+    const both = await workerIdentity(UNUSED_URL, withKeys(keys), { noKeyWarning: "unused", write: () => {}, resolve });
+    ok(both.ok && both.identity.keyName === "laptop" && asked.length === 1 && asked[0].label === "laptop",
+      `a digest listed as a read key and as a capture or write key is the latter (${keys.split(",").map((k) => k.split(":").slice(0, 2).join(":")).join(", ")}: ${asked.map((a) => `${a.label}/${a.scope}`).join(",") || (both.ok ? "none asked" : both.message.trim().slice(0, 60))})`);
+  }
+  // Listed as a service's key and a read key, nothing works: the read key is the one named, and the registry is not asked.
+  asked.length = 0;
+  const serviceAndReader = await workerIdentity(UNUSED_URL, withKeys(`mcp-forwarder:forward:${hashKey("raw")},reader:read:${hashKey("raw")}`), { noKeyWarning: "unused", write: () => {}, resolve });
+  ok(!serviceAndReader.ok && /"reader", a read-scope key/.test(serviceAndReader.message) && asked.length === 0,
+    `a digest listed as a forwarder and as a read key is refused, naming the read key, the registry not asked (${serviceAndReader.ok ? "accepted" : serviceAndReader.message.trim().slice(0, 80)})`);
 }
 
 // ---------------------------------------------------------------------------

@@ -151,8 +151,8 @@ export type PoolRules = ReturnType<typeof poolRules>;
  * What the status half reads of a run. reembedWith builds it once, and
  * nothing changes it after. It holds the connection, the job, the writer's
  * out and err, the embedding configuration, the key's target, whether it is a
- * backfill key, whether the schema labels rows (021), whether preflight sees
- * the key, the pool's rules, and what ob1_config recorded when the start read
+ * backfill key, whether the schema labels rows (021), the pool's rules, and
+ * what ob1_config recorded when the start read
  * it. It also holds three of the start's verdicts: whether the model changed,
  * whether the run records the model, and the refusal that a --job naming
  * another model or another width gets.
@@ -166,7 +166,6 @@ export type StatusContext = {
   target: string;
   backfill: boolean;
   hasLabel: boolean;
-  preflightSees: boolean;
   rules: PoolRules;
   recorded: Record<string, string>;
   modelChange: boolean;
@@ -345,11 +344,10 @@ export const judgedAsPreflight = ({ target: TARGET, embedConfig, recorded }: Sta
  * already says so. Printed under --status and at the end of a run; a
  * --dry-run describes a run, not the state, and says nothing here.
  */
-export function printPreflightNote({ job: JOB, err, target: TARGET, preflightSees: PREFLIGHT_SEES }: StatusContext, c: PassCounts, corpus: { unaccepted: number; noneAt: boolean }, recordAgrees: boolean): void {
-  if (passUnfinished(c)) {
-    if (PREFLIGHT_SEES) err(`  preflight will warn until this finishes: ${JOB} — ${formatPassCounts(c)}`);
-    else err(`  unfinished, and preflight cannot see this key: ${JOB} — ${formatPassCounts(c)}`);
-  }
+export function printPreflightNote({ job: JOB, err, target: TARGET }: StatusContext, c: PassCounts, corpus: { unaccepted: number; noneAt: boolean }, recordAgrees: boolean): void {
+  // The key starts with the reembed: prefix — run() refuses any other
+  // (SMD-1311) — so preflight attributes the pass to this tool and reports it.
+  if (passUnfinished(c)) err(`  preflight will warn until this finishes: ${JOB} — ${formatPassCounts(c)}`);
   if (corpus.unaccepted > 0 && recordAgrees) err(`  preflight will warn until they are re-embedded: ${corpus.unaccepted} vector(s) at another model (its vector models check)`);
   if (corpus.noneAt && recordAgrees) err(`  preflight will warn: no vector is known to be at ${TARGET} — accepted or unlabelled rows are all it has (its vector models check)`);
 }
@@ -713,7 +711,7 @@ export async function printStatus(ctx: StatusContext, run: StatusRun): Promise<n
   // same three a run judges; not beside --dry-run, whose "would: refuse" line
   // below is the same text.
   if (STATUS_ONLY && !DRY_RUN && refusalForRun) err(`\n  a run would refuse:${refusalForRun}`);
-  if (c.claimed > 0) for (const h of await leaseHolders(sql, JOB)) out(describeHolder(h));
+  if (c.claimed > 0) for (const h of await leaseHolders(sql, JOB)) out(describeHolder(h, JOB));
   if (c.failed > 0) {
     err(`  failed rows (${Math.min(c.failed, 10)} of ${c.failed}):`);
     await failuresAndHint(ctx);

@@ -57,7 +57,7 @@ chat only, beside Ollama:
 | `OB1_CONSOLIDATE_DECIDER_URL` / `OB1_CONSOLIDATE_DECIDER_LOCAL` | unset (decide mode asks the shared tier at `OB1_JEV_BASE_URL`) | Decide mode's own tier (a tier per caller, SMD-3326): H2O-Lightning-4B served on the host by `jev/h2o/serve.py` (port 8022), reached as `http://host.containers.internal:8022` under podman machine, and `1` declaring it on this machine, as `OB1_JEV_LOCAL` declares the shared tier. Held to the decider, so an answer from another model is refused. Preflight's decide tier row dials it on every start and warns when it does not answer: the server starts, and the consolidation pass decides nothing until it does (`jev/h2o/README.md`, "When the tier is down") |
 | `OB1_LLM_LOCAL` / `OB1_CHAT_LOCAL` | unset (remote) | `1` declares the embeddings / chat endpoint on this machine or its private network, so the egress gate does not apply to it. Declared, never guessed from the address: a loopback URL with the flag unset is remote to the gate. A chat endpoint at the same base is the same box: either knob declares it (SMD-1903) |
 | `OB1_EGRESS_POLICY` | `deny` | What may leave the box for an endpoint not declared local: `deny` (only what an `OB1_EGRESS_ALLOW` term names), `allow` (everything but what an `OB1_EGRESS_DENY` term names), `off`. A knob that does not parse fails preflight and closes the gate |
-| `OB1_EGRESS_ALLOW` / `OB1_EGRESS_DENY` | none | Comma-separated `unit:value` terms — `actor` (the access key's name), `source`, `type`, `topic` (a row's metadata), `marker` (a literal in the text), `plugin` (a plugin whose operation asks the model, `ctx.model`) — read under `deny` and `allow` respectively |
+| `OB1_EGRESS_ALLOW` / `OB1_EGRESS_DENY` | none | Comma-separated `unit:value` terms — `actor` (the access key's name), `source`, `type`, `topic` (a row's metadata), `marker` (a literal in the text), `plugin` (a plugin whose operation asks the model, `ctx.model`) — read under `deny` and `allow` respectively. A `topic` term matches `topics` given as a string, an array of strings, or an array holding arrays of strings one level down, and nothing deeper. Metadata that is present and is no JSON object (a string, a number, a boolean, an array) carries unknown units: for an endpoint not declared local, every deny term refuses it and no allow term releases it, whatever the term's unit, and the reason says the metadata could not be read (rule `unreadable-metadata`); null or absent metadata is no metadata (SMD-4499) |
 
 The two calls fail differently and deliberately. A metadata failure lets the
 capture succeed and records why, because the content is the durable part and the
@@ -111,12 +111,68 @@ search as arm `literal` (migration 106). The provider's other answers refuse
 the search `EMBEDDING_PROVIDER_ERROR`, final, as a capture's do (SMD-2892) —
 `search_thoughts`, `search` and `plan_context` alike.
 
+The **run sweep** (`core/run-sweep.ts`, SMD-5501) is the REST core's loop that
+closes each run of a plugin workflow that nothing else closed, and deletes
+closed runs' rows past retention. It starts with `api.ts` wherever
+`DATABASE_URL` is set, on a brain that runs no workflow too, and has no
+switch. Every 5 s, counted from the end of the tick before, under an advisory
+lock of its own (`ob1:run-sweep`), it closes each open run past its deadline
+(so some seconds after it: 7.2 s at the latest in a soak of 2,843): `unavailable` where the run never
+fetched its input, `outcome_unknown` where it did, with the code
+`DEADLINE_PASSED`. A run with a call still in flight is left until that call
+ends. A server that is stopped says at once what the tick in flight has
+closed so far and begins no further close and no deletion; the close in hand is given a
+tenth of a second to end and be said, and may go unsaid past that. A
+deletion in flight at the stop that outlasts that moment runs to its end in the database, unsaid, and
+holds the sweep's lock until it does, so the next server's first tick can
+find the lock taken and sweep at its second. The runs the stopped tick left
+open are closed after the restart. Two seconds after the server starts, and hourly after, it deletes the
+rows of runs closed more than `OB1_RUN_RETENTION_DAYS` ago (7 unless set).
+The setting is read once, at start: a new value takes effect at the next
+restart, whose first tick deletes on it. A value that does not read (`0`,
+`off`, `365d`, a number over 3650) deletes nothing until it is set right, and
+the server says so at start, as preflight's `run retention` row does.
+
+What it logs, and never a run's id. A tick that closes or deletes says so,
+so a stack losing runs steadily has a line a tick; every other line is said
+when its state begins or changes, not at each tick:
+
+| Line begins | What it means | What to do |
+| --- | --- | --- |
+| `run sweep: closed N runs past the deadline that nothing else had closed` | Runs whose request was lost, whose coordinator or n8n went away, or which no request waited on, closed at their deadline. | Nothing. Many of them on a stack that serves workflows means runs are being lost upstream: look at the coordinator and n8n. |
+| `run sweep: N runs past the deadline have a call still in flight` | A call begun before the deadline is still running (a slow model call); the run closes at the first tick after it ends. Said when it begins, not again while it lasts. | Nothing, unless it never clears: then find the call (`SELECT pid, state, query_start FROM pg_stat_activity WHERE query LIKE '%coordinator_runs r LEFT JOIN%' AND state = 'idle in transaction'`). |
+| `run sweep: N runs past the deadline could not be closed` | A close threw; the line carries the first error. | Read the error. The runs are `SELECT encode(id_sha256, 'hex'), plugin, declaration, deadline FROM coordinator_runs WHERE state = 'open' AND deadline < now()`. |
+| `run sweep: deleted N run rows closed more than D days ago` | Retention. | Nothing. |
+| `run sweep: the closed runs' rows past retention could not be deleted` | The deletion failed, or was not asked because the role lacks `DELETE` on `coordinator_runs` (the line says which); it is tried again in an hour. | Where the line names the role's missing `DELETE`, grant the `runs` group whole (`db/README.md`, "Grants for a capturing role"). Otherwise read the error in the line. |
+| `run sweep: idle — this server's database role lacks what closing a run needs on the runs' tables` | The role was never given the `runs` group, which a plain `--grant` leaves out, or holds part of it (the read alone, say). Not a fault on a server that serves no plugin workflow: it has no run to close. It looks again every 5 minutes. | Nothing, or grant the group if this REST core is to serve workflows (the line gives the command), and restart it: a running server takes up to 5 minutes to see the grant, and sweeps nothing meanwhile. |
+| `run sweep: the runs' tables can be swept now` | A server that was idle found the tables, or the grant, at one of its looks. | Nothing. |
+| `run sweep: idle — this database lacks one or both of the runs' tables` | Migration 180 is not applied, or one of its two tables is gone. It looks again every 5 minutes. | Run the migrator. |
+| `run sweep: the tick failed: …; tried again in N s` | The database did not answer, or refused; the wait doubles to at most 320 s and is 5 s again once a tick runs. | Read the error. |
+| `run sweep: the leader lock was not let go` | A pooler in statement or transaction mode sits between the server and Postgres. | Point `DATABASE_URL` at Postgres itself. |
+
+Nothing opens a run outside the suites yet (SMD-5503), so on a brain today
+the sweep's silence, or its one idle line, is what to expect. A retention
+value that does not read is said once at start, before any of these lines:
+`OB1_RUN_RETENTION_DAYS="…" is not a whole number of days from 1 to 3650; no
+closed run's row is deleted until it is`. Where two REST cores share a
+database, each tick is made by whichever takes the lock, so the lines can be
+in either server's log.
+
+A call that never ends keeps its run open. Once the query above has found
+it, `SELECT pg_terminate_backend(<pid>)` ends its hold: the call is answered
+`RUN_HOLD_LOST`, what it had still to write may yet be written, and the run
+closes at the next tick.
+
+Nothing shows counts of runs yet: `brain_info` reads none. Until it does,
+`SELECT state, count(*) FROM coordinator_runs GROUP BY state`.
+
 The **vector mender** (`core/mend.ts`, SMD-2889) is what gives a thought with
 no vector its vector, by itself — one the provider did not answer for, one the
 gate refused, or one an import wrote bare. The REST core runs one (`api.ts`;
 `index.ts` did too until SMD-2287 PR 6b), every `OB1_VECTOR_MEND_INTERVAL` seconds (60 unless set, 1 to 86400;
 `0` or `off` for none), and a tick acts only while it holds a Postgres advisory
-lock (`ob1:vector-mender`) taken on a connection of its own, never the pool's,
+lock (`ob1:vector-mender`) taken on one connection apart from the pool's, which
+the run sweep's lock and work share (above),
 so one tick acts at a time across replicas. Each server
 keeps its own cursor, holds and log; the lock only takes turns, so a brain's
 two servers mend up to 8 rows a tick each (16 an interval), and a held row is
@@ -922,7 +978,7 @@ up. `bun api.ts` serves it on `PORT` (default 8000).
 Required in every environment:
 
 ```
-MCP_ACCESS_KEYS              name:scope:sha256 entries, scope read | write | capture | forward (no caller's; SMD-2284) | run (no caller's: n8n's, one for each plugin whose workflows provisioning loads; SMD-5501) | coordinate (no caller's: the coordinator's, read by nothing yet; SMD-5499) — bun keygen.ts mints one (or the legacy MCP_ACCESS_KEY, one raw key, write scope)
+MCP_ACCESS_KEYS              name:scope:sha256 entries, scope read | write | capture | forward (no caller's; SMD-2284) | run (no caller's: n8n's, one for each plugin whose workflows provisioning loads; SMD-5501) | coordinate (no caller's: the coordinator's, read at its report of a run's end alone, and needed by no stack until the coordinator dispatches runs; SMD-5501) — bun keygen.ts mints one (or the legacy MCP_ACCESS_KEY, one raw key, write scope)
 DATABASE_URL                 the brain's postgres:// connection string — the SQL store, the default
 OPENROUTER_API_KEY           embeddings, and metadata extraction unless OB1_CHAT_BASE_URL gives chat its own endpoint — then OB1_CHAT_API_KEY (neither needed for a local endpoint)
 ```
@@ -932,7 +988,7 @@ was read in its place while it was unset, so a box that also ran a vendored
 server on the SQL shim could set one name for both; the alias went with the
 shim (SMD-3216, SMD-4739 part 2).
 
-Optional: `OPEN_BRAIN_CITATION_BASE_URL`, `PORT`, `OB1_LISTEN_HOST` (compose never forwards it; for a server run outside the stack: the one IP address to listen on, such as `127.0.0.1`; unset, every address — `::` is every address too, `0.0.0.0` every IPv4 address; a value that is no IP address, a link-local IPv6 one (it needs an interface the setting does not take), or one the host's interfaces do not list, stops the server at start with exit 2, in words, without printing the value; SMD-3323), and on Bun `OB1_STOP_GRACE` (the platform's grace period for a stop, in whole seconds with no unit; default 10 — see Caveats), `OB1_VECTOR_MEND_INTERVAL` (seconds between the vector mender's ticks, 1 to 86400; default 60, `0` or `off` for none — see "The vector mender" above) and `OB1_PROVIDER_REPROBE_INTERVAL` (seconds between re-probes of a local embedding provider that does not answer, 1 to 3600; default 15, `0` or `off` for the start's probe alone — see "serving degraded" above).
+Optional: `OPEN_BRAIN_CITATION_BASE_URL`, `PORT`, `OB1_LISTEN_HOST` (compose never forwards it; for a server run outside the stack: the one IP address to listen on, such as `127.0.0.1`; unset, every address — `::` is every address too, `0.0.0.0` every IPv4 address; a value that is no IP address, a link-local IPv6 one (it needs an interface the setting does not take), or one the host's interfaces do not list, stops the server at start with exit 2, in words, without printing the value; SMD-3323), and on Bun `OB1_STOP_GRACE` (the platform's grace period for a stop, in whole seconds with no unit; default 10 — see Caveats), `OB1_VECTOR_MEND_INTERVAL` (seconds between the vector mender's ticks, 1 to 86400; default 60, `0` or `off` for none — see "The vector mender" above), `OB1_RUN_RETENTION_DAYS` (whole days the REST core keeps a closed run's row, 1 to 3650; default 7: its run sweep, `core/run-sweep.ts`, closes each run of a plugin workflow that nothing else closed, at its deadline, and deletes a closed run's row this long after, and a value it cannot read deletes nothing, which the server says at start; SMD-5501, `docs/brain-coordinator.md`) and `OB1_PROVIDER_REPROBE_INTERVAL` (seconds between re-probes of a local embedding provider that does not answer, 1 to 3600; default 15, `0` or `off` for the start's probe alone — see "serving degraded" above).
 
 On a container these are ordinary environment variables.
 
@@ -3737,8 +3793,17 @@ stored in the same write").
   connections, opened at a run's first call (SMD-5501): each call a run makes
   holds the run's row on one of them for as long as the call runs, model calls
   included. So a REST core runs at most `OB1_PG_POOL` run calls at once, and a
-  run's call past that waits for one to end. Its budget is twice `OB1_PG_POOL`,
-  plus two per such plugin.
+  run's call past that waits for one to end. A third pool, of two connections,
+  is the one a run's close, a retry's new handle and the coordinator's report
+  of an end use, opened at the first of them: each keeps a connection while it
+  waits for its run's calls in flight, so two that wait keep the others queued
+  for up to their waits. The run sweep works through the one connection its
+  leader lock and the vector mender's are on, opened at its first tick a few
+  seconds after the server starts: it looks there every 5 s, or every 5
+  minutes where it is idle, on a brain that runs no workflow too
+  ("The run sweep", above). The REST core's budget is twice
+  `OB1_PG_POOL` and two more, plus two per such plugin, beside that one
+  connection.
 - **Auth is unchanged**, which means it is still a single shared key accepted from
   a header or a `?key=` query parameter. Moving runtimes does not improve that; see
   [issue #216](https://github.com/NateBJones-Projects/OB1/issues/216).

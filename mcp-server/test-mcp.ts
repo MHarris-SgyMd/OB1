@@ -687,7 +687,10 @@ console.log("\n[8e] An enabled plugin's operation: a tool where whoami names it,
   // A body behind two byte-order marks, over HTTP as a client sends it, which the SDK's decoder reads: its arguments
   // read too, the steps' value once, never the SDK's parse in their place (review pass 4: it was parsed again).
   const bomJson = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "probe_kit_shape", arguments: { n: 1, flag: "yes", word: "a" } } });
-  assert(argumentsById(`\uFEFF\uFEFF${bomJson}`).get("1") !== undefined && argumentsById(`\uFEFF${bomJson}`).get("1") !== undefined, "argumentsById reads a body behind one or two byte-order marks");
+  // The route's text of such a body holds one mark: the runtime's read dropped the other. Two there is a body sent behind
+  // three, which the SDK refuses, and it reads none of it either (SMD-4460: one helper reads the body for every part).
+  assert(argumentsById(`\uFEFF${bomJson}`).get("1") !== undefined && argumentsById(bomJson).get("1") !== undefined && argumentsById(`\uFEFF\uFEFF${bomJson}`).size === 0,
+    "argumentsById reads a body as the SDK reads the route's text of it: behind one byte-order mark or none, and not behind two");
   const served = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (req) => withPlugins.fetch(req) });
   let bomText = "";
   try {
@@ -1983,6 +1986,75 @@ console.log("\n[9b] The 2026-07-28 revision beside the 2025-era ones (SMD-4345 P
       `revisionOf alone: an offer is an initialize's and a string; an empty envelope or header named something, no revision; an envelope that is no string leaves the offer; an array of one is read by its header; a caller's \`unnamed\` is not its word; a body unread leaves the header's (${JSON.stringify(alone)})`);
   }
 
+  /** A request's body behind this many byte-order marks, as bytes, which is what a client's body is: the runtime's read of a string body is not a client's. */
+  const behindMarks = async (marks: number, made: Request) => {
+    const json = new TextEncoder().encode(await made.text());
+    const body = new Uint8Array(marks * 3 + json.length);
+    for (let i = 0; i < marks; i++) body.set([0xef, 0xbb, 0xbf], i * 3);
+    body.set(json, marks * 3);
+    return new Request(made.url, { method: "POST", headers: made.headers, body, signal: made.signal });
+  };
+  // A body behind byte-order marks (SMD-4460). The runtime's read of a body's bytes drops one mark and the SDK's decoder
+  // one more, so behind two a call is served, and its line says what an unmarked one's says, in either revision: its
+  // method, its tool, its revision (an initialize's offer is read from its body), and `unrun` for a call that never ran,
+  // by the count of calls read from the same parse. Behind three the SDK refuses it, 400, -32700, and the line names no
+  // method: not a call the SDK never read, `unrun`. With the route's parse reading the text plainly, behind two the line
+  // named no method or tool and a call that never ran was `ok`; with every mark dropped, behind three it was `unrun`.
+  {
+    const said = async (marks: number, method: string, params: unknown, modern: boolean) => {
+      const r = await app.fetch(await behindMarks(marks, requestFor(method, params, "write-raw", { modern })));
+      const message = firstMessage(await r.text()) ?? {};
+      const { rpc, tool, rev, status, outcome, code } = last();
+      return { status: r.status, result: message.result, error: (message.error as { code?: unknown } | undefined)?.code, line: { rpc, tool, rev, status, outcome, code } };
+    };
+    answer = (n) => (n === "thoughtStats" ? ok(counted) : ok({}));
+    const statsCall = { name: "thought_stats", arguments: {} };
+    const missingCall = { name: "no_such_tool", arguments: {} };
+    for (const modern of [false, true]) {
+      const era = modern ? "2026-07-28" : "2025-era";
+      const plain = await said(0, "tools/call", statsCall, modern);
+      const [one, two, three] = [await said(1, "tools/call", statsCall, modern), await said(2, "tools/call", statsCall, modern), await said(3, "tools/call", statsCall, modern)];
+      assert(plain.status === 200 && plain.result !== undefined && plain.line.rpc === "tools/call" && plain.line.tool === "thought_stats" && plain.line.outcome === "ok" && plain.line.rev === (modern ? MODERN : "unnamed")
+        && [one, two].every((m) => same(m, plain)),
+        `a ${era} tools/call behind one or two byte-order marks: served as an unmarked one is, its line the same, naming tools/call and its tool (${JSON.stringify([plain.line, one.line, two.line])})`);
+      assert(three.status === 400 && three.error === -32700 && three.line.rpc === undefined && three.line.tool === undefined && three.line.outcome === "refused",
+        `…and behind three, refused by the SDK as a body it cannot parse, its line naming no method or tool, never a call \`unrun\` (${three.status} ${three.error}; ${JSON.stringify(three.line)})`);
+      const [plainMissing, twoMissing] = [await said(0, "tools/call", missingCall, modern), await said(2, "tools/call", missingCall, modern)];
+      assert(plainMissing.line.outcome === "unrun" && same(twoMissing, plainMissing),
+        `a ${era} call of a tool the caller has not, behind two marks: \`unrun\` as an unmarked one is, never \`ok\` (${JSON.stringify([plainMissing.line, twoMissing.line])})`);
+    }
+    const offer = { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "c", version: "1" } };
+    const [plainOffer, twoOffer] = [await said(0, "initialize", offer, false), await said(2, "initialize", offer, false)];
+    assert(plainOffer.line.rev === "2025-06-18" && plainOffer.line.rpc === "initialize" && twoOffer.status === 200 && same(twoOffer.line, plainOffer.line),
+      `an initialize behind two marks: its line the unmarked one's, the revision its body offers (${JSON.stringify([plainOffer.line, twoOffer.line])})`);
+    // The key's refusals read the body as the SDK would: a request behind two marks is refused under its own id, and a
+    // notification so sent bare, as unmarked ones are, while the line names the method (review pass 1: the refusal read
+    // it plainly, answering id null, and a notification a JSON-RPC error, its line naming the notification).
+    const refusedAs = async (marks: number, key: string, modern: boolean, notification: boolean) => {
+      const made = requestFor(notification ? "notifications/cancelled" : "tools/call", notification ? { requestId: 1 } : statsCall, key, { modern, notification });
+      const sent = await made.clone().json() as { id?: unknown };
+      const r = await app.fetch(await behindMarks(marks, made));
+      const text = await r.text();
+      const message = firstMessage(text);
+      const { rpc, tool, outcome, code } = last();
+      return { status: r.status, retryAfter: r.headers.get("retry-after"), echoed: message ? message.id === sent.id : null, error: message?.error ?? null, empty: text === "", line: { rpc, tool, outcome, code } };
+    };
+    for (const [what, as, key] of refusals) {
+      if (as) identity = as;
+      for (const modern of [false, true]) {
+        const era = modern ? "2026-07-28" : "2025-era";
+        const [plainCall, twoCall] = [await refusedAs(0, key, modern, false), await refusedAs(2, key, modern, false)];
+        const [plainNote, twoNote] = [await refusedAs(0, key, modern, true), await refusedAs(2, key, modern, true)];
+        assert(plainCall.echoed === true && plainCall.error !== null && plainCall.line.rpc === "tools/call" && plainCall.line.tool === "thought_stats" && plainCall.line.outcome === "refused" && same(twoCall, plainCall),
+          `${what}, a ${era} tools/call behind two marks: refused under its own id, as an unmarked one is, its line naming the call (${JSON.stringify([plainCall, twoCall])})`);
+        assert(plainNote.empty && plainNote.line.rpc === "notifications/cancelled" && plainNote.line.outcome === "refused" && same(twoNote, plainNote),
+          `${what}, a ${era} notification behind two marks: refused bare, as an unmarked one is, never a JSON-RPC error (${JSON.stringify([plainNote, twoNote])})`);
+      }
+      identity = { status: "ok", agentId: "agent-1" };
+    }
+    answer = () => ok({});
+  }
+
   // A request the SDK's rule cannot place goes to the handler, which refuses it in its own words: a 2025-era
   // `initialize` under a 2026-07-28 header was served before this, and is a 400 now.
   const mixed = await rpc("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "c", version: "1" } }, "read-raw", { headers: { "mcp-protocol-version": MODERN } });
@@ -2027,6 +2099,14 @@ console.log("\n[9b] The 2026-07-28 revision beside the 2025-era ones (SMD-4345 P
     await answer.body?.cancel();
     for (let waited = 0; lines.length === linesBefore && waited < 5_000; waited += 20) await Bun.sleep(20);
     assert(lines.length === linesBefore + 1 && last().rpc === "tools/call" && last().tool === "thought_stats" && last().outcome === "abandoned", `a ${era} call whose client lets go of the answer: its line \`abandoned\` (${JSON.stringify(last())})`);
+    // Behind two byte-order marks, the log names the call as the request's line does (SMD-4460: it said `?`).
+    const linesBeforeMarked = lines.length;
+    const marked = await slow.fetch(await behindMarks(2, requestFor("tools/call", { name: "thought_stats", arguments: {} }, "write-raw", { modern })));
+    await marked.body?.cancel();
+    for (let waited = 0; lines.length === linesBeforeMarked && waited < 5_000; waited += 20) await Bun.sleep(20);
+    assert(lines.length === linesBeforeMarked + 1 && last().rpc === "tools/call" && last().tool === "thought_stats" && last().outcome === "abandoned"
+      && /^request abandoned by the client after [\d.]+ s: tools\/call thought_stats — /.test(slowWarned.at(-1) ?? ""),
+      `…and one behind two byte-order marks: its line and the log's both name the call (${JSON.stringify(last())}; ${(slowWarned.at(-1) ?? "").slice(0, 80)})`);
   }
   useRequestLog(before);
 }
@@ -2215,8 +2295,9 @@ console.log("\n[9c] A listen stream held open (SMD-4347 PR 2a): its line as it o
     `a listen the SDK refuses with a 4xx: no place held, and its line says the refusal (${mismatched.status}; open ${streams.count}; ${JSON.stringify(last())})`);
   await Bun.sleep(30);
   assert(endsSaid().length === endsBeforeRefusals, `…and neither refusal, never a stream held, has an end said of it (${endsSaid().length - endsBeforeRefusals} end line(s))`);
-  // A listen the handler reads and this route's parse does not: a byte-order mark before its body (over HTTP, two;
-  // a string body keeps its one). Known by its method header, it holds a place like any other, under both bounds.
+  // A listen behind a byte-order mark (over HTTP, two; a string body keeps its one), which the handler reads, and
+  // this route reads as it does (SMD-4460; before, its parse read nothing). Known by its method header, by the
+  // handler's own rule, it holds a place like any other, under both bounds.
   const markedAsk = async () => {
     const plain = requestFor("subscriptions/listen", listenParams, "write-raw", { modern: true });
     return holding.fetch(new Request(plain.url, { method: "POST", headers: plain.headers, body: String.fromCharCode(0xfeff) + (await plain.text()) }));
@@ -2230,7 +2311,7 @@ console.log("\n[9c] A listen stream held open (SMD-4347 PR 2a): its line as it o
   const markedOverBody = await refusalOf(markedOver);
   assert(marked.status === 200 && !markedOpened.ended && framesOf(markedOpened.text)[0]?.method === "notifications/subscriptions/acknowledged" && markedLine.rpc === "subscriptions/listen" && markedLine.outcome === "ok"
     && streams.count === 2 && markedOverBody.error?.code === -32603 && last().outcome === "refused" && last().code === "LISTEN_CALLER_FULL" && last().rpc === "subscriptions/listen",
-    `a listen whose body this route cannot read and the handler can (a byte-order mark): held, counted, its line naming it; and a third such under the name refused (${marked.status}, ended ${markedOpened.ended}; ${JSON.stringify({ rpc: markedLine.rpc, outcome: markedLine.outcome })}; open ${streams.count}; ${JSON.stringify(markedOverBody)}; ${JSON.stringify(last())})`);
+    `a listen behind a byte-order mark, known by its method header: held, counted, its line naming it; and a third such under the name refused (${marked.status}, ended ${markedOpened.ended}; ${JSON.stringify({ rpc: markedLine.rpc, outcome: markedLine.outcome })}; open ${streams.count}; ${JSON.stringify(markedOverBody)}; ${JSON.stringify(last())})`);
   // A notification by that name, at the bound: no stream and no answer owed, so refused bare, as this route's other refusals are.
   const notedOver = await ask("write-raw", undefined, { notification: true });
   const notedOverText = await textUnder(notedOver);

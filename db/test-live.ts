@@ -31,11 +31,11 @@
  *   DATABASE_URL=... bun test-live.ts          # against a LOCAL one you already have
  *   OB1_ALLOW_REMOTE_DB=1 DATABASE_URL=... bun test-live.ts   # anything else
  *
- * OB1_LIVE_SHARD=sleep|long|extract|sweep|claims|rest runs one shard of the
- * sections (SHARDS below). Brain Checks runs the six side by side, one matrix
- * cell each, every one on a database of its own (SMD-3048, SMD-3169), and so
- * does db/ci-parity.sh, from one checkout, each on a Postgres of its own
- * under a with-postgres.sh (SMD-3688): [2] edits a copy of the migrations,
+ * OB1_LIVE_SHARD=<shard> runs one shard of the sections: one SHARDS lists
+ * below, or rest. Brain Checks runs the twelve in six matrix cells, two a cell
+ * side by side, <cell> and <cell>b, every one on a Postgres of its own
+ * (SMD-3048, SMD-3169, SMD-5762), and db/ci-parity.sh runs them all side by
+ * side, from one checkout, each under a with-postgres.sh (SMD-3688): [2] edits a copy of the migrations,
  * not the tracked tree (SMD-3639). Never two in one Postgres: each drops the
  * schema, and roles and backends are the cluster's.
  */
@@ -201,6 +201,15 @@ if (!URL_) {
  * and [48] (~25 s), in sweep. On those runs' section times sweep ~413 s, the
  * rest ~408, claims ~422, sleep ~420, long ~411 and extract ~390; on this
  * laptop at a load of 5 every shard ended in 405-434 s.
+ * SMD-5762: a cell's runner sat ~95% idle, so each cell runs two shards side
+ * by side, and each of the six above was cut in two where it stood: no section
+ * changed cells. By run 52767026110's section times (main, 2026-12-30): rest
+ * ~240 s and restb, [16], 204; sleep, [38], 249 and sleepb 176; long, [9f],
+ * 199 and longb 216; extract, [10h], 322 and extractb 76; sweep, [38p], 343
+ * and sweepb 49; claims, [10], 233 and claimsb 190.
+ * SMD-5764: [38p] and [10h], the floor, were each cut near the middle, the
+ * later cases [38q] and [10i] on their pair's other shard: by that run's times
+ * sweep ~168 s and sweepb ~224, extract ~175 and extractb ~224.
  * A new section is listed here under the shard with the most room by main's
  * CI section times (each header's timestamp in a cell's log to the next
  * one's), the rest keeping more room than the others since it grows most
@@ -212,11 +221,17 @@ if (!URL_) {
  * shard; [doc] fails a run that makes one (trackSections).
  */
 const SHARDS: Readonly<Record<string, readonly string[]>> = {
-  sleep: ["5d", "10g", "26", "37b", "38", "38c"],
-  long: ["9", "9f", "10e", "17", "29", "38r", "39"],
-  extract: ["10f", "10h", "38t", "53"],
-  sweep: ["8", "37", "41", "48", "50", "51", "52", "38p"],
-  claims: ["10", "38b", "38y"],
+  restb: ["16"],
+  sleep: ["38"],
+  sleepb: ["5d", "10g", "26", "37b", "38c"],
+  long: ["9f"],
+  longb: ["9", "10e", "17", "29", "38r", "39"],
+  extract: ["10h"],
+  extractb: ["10f", "10i", "38t", "53"],
+  sweep: ["38p"],
+  sweepb: ["8", "37", "38q", "41", "48", "50", "51", "52"],
+  claims: ["10"],
+  claimsb: ["38b", "38y"],
 };
 /** Every shard's name: SHARDS' and the rest. */
 const SHARD_NAMES = [...Object.keys(SHARDS), "rest"];
@@ -3049,9 +3064,10 @@ if (want("8")) {
 if (want("9")) {
   console.log("\n[9] db/reembed.ts: a full re-embed through the claims, against a stub provider");
   await sql`DELETE FROM thoughts`;
-  // Prefixed as preflight attributes a pass to the tool — see reembed.ts's
-  // header. The configured model's key is reembed:stub-embed@<dim>; this one
-  // exercises preflight's "another key" wording.
+  // Prefixed as preflight attributes a pass to the tool, and as reembed.ts
+  // requires (SMD-1311) — see its header. The configured model's key is
+  // reembed:stub-embed@<dim>; this one exercises preflight's "another key"
+  // wording.
   const REEMBED_JOB = "reembed:test";
   const DIM = EMBEDDING_DIM;
   let poison = true;
@@ -3236,9 +3252,31 @@ if (want("9")) {
   const wrongKeyStatus = await reembed("--status", "--job", `reembed:other-model@${DIM}`);
   assert(wrongKeyStatus.code === 0 && /status: 38 thoughts — 0 succeeded, 0 failed, 0 in flight, 0 pending, 38 not yet in the pool/.test(wrongKeyStatus.out),
     `…while --status answers for the key from any shell, since it writes nothing — counting the pool against the KEY's model, as preflight does for it (exit ${wrongKeyStatus.code}: ${wrongKeyStatus.out.split("\n").find((l) => /status:/.test(l))?.trim()})`);
-  const bareKey = await reembed("--status", "--job", "test:bare");
-  assert(bareKey.code === 0 && /preflight will not report this pass unfinished — its key does not start with reembed:/.test(bareKey.out) && !/preflight will warn/.test(bareKey.out),
-    `a key without the prefix is accepted with a note, and is never said to be something preflight will warn about (exit ${bareKey.code})`);
+  // SMD-1311: a key without the reembed: prefix is another tool's, and every
+  // reader and writer here is scoped to the key alone — so it is refused in
+  // every mode, in --retire's shape, before anything is written. A row another
+  // tool released with a note is the one --retry-fallbacks would have cleared.
+  {
+    const OTHER_KEY = "other:key";
+    const [{ id: otherId }] = await sql`SELECT id::text AS id FROM thoughts ORDER BY created_at, id LIMIT 1`;
+    await sql`INSERT INTO thought_work_claims (thought_id, work_type, status, last_error, claimed_at, finished_at) VALUES (${otherId}::uuid, ${OTHER_KEY}, 'succeeded', 'another tool''s note', now() - interval '1 hour', now() - interval '1 hour')`;
+    // Every column of every row under the key, so a change to any of them is seen.
+    const otherRows = async () => ((await sql`SELECT to_jsonb(c)::text AS r FROM thought_work_claims c WHERE work_type = ${OTHER_KEY} ORDER BY thought_id`) as { r: string }[]).map((x) => x.r).join("\n");
+    const before = await otherRows();
+    const REFUSAL = `\n  Refusing --job ${OTHER_KEY}: its key does not start with reembed:, so it is another tool's pass, not this one's. Nothing was written.\n`;
+    for (const mode of [[], ["--retry-fallbacks"], ["--retry-failed"], ["--accept-failed", otherId], ["--accept-failed", "--all"], ["--switch-model"], ["--status"], ["--dry-run"]]) {
+      const r = await reembed("--job", OTHER_KEY, ...mode);
+      assert(r.code === 2 && r.stderr === REFUSAL && r.stdout === "",
+        `--job ${OTHER_KEY}${mode.length ? ` ${mode.join(" ")}` : " (a plain run)"} exits 2 with --retire's shape of refusal and nothing else (exit ${r.code}: ${JSON.stringify(r.stderr.trim().slice(0, 120))})`);
+    }
+    const after = await otherRows();
+    const [{ pooled, noted }] = await sql`SELECT count(*)::int AS pooled, count(*) FILTER (WHERE status = 'succeeded' AND last_error = 'another tool''s note')::int AS noted FROM thought_work_claims WHERE work_type = ${OTHER_KEY}`;
+    assert(after === before && Number(pooled) === 1 && Number(noted) === 1,
+      `…and the succeeded-with-note row under ${OTHER_KEY} is unchanged, nothing pooled beside it (${after})`);
+    const otherIn = await reembedInProcess({ job: OTHER_KEY, retryFallbacks: true });
+    assert(otherIn.code === 2 && otherIn.stderr === REFUSAL && otherIn.stdout === "", `…and run() in-process refuses it in the same words (exit ${otherIn.code}) (SMD-2304)`);
+    await sql`DELETE FROM thought_work_claims WHERE work_type = ${OTHER_KEY}`;
+  }
 
   const dry = await reembed("--dry-run");
   assert(dry.code === 0 && /Nothing was written/.test(dry.out), `--dry-run exits 0 and says it wrote nothing (exit ${dry.code})`);
@@ -3586,11 +3624,14 @@ if (want("9")) {
       `preflight reports the lease another process holds as unfinished work, running (${running ?? "no running re-embed pass line"})`);
   }
   const ghostStatus = await reembed("--status");
-  assert(/held by ghost: 1 rows, earliest lease deadline \d{4}-\d\d-\d\d [^\n]*release_claims_for_worker/.test(ghostStatus.out),
-    "--status names the holder, its rows, its deadline and the remedy for a dead one");
+  // The remedy is preflight's (SMD-2656): the release_stale_leases tool under the key, include_live with the
+  // holder's worker_id before the lease lapses, the SQL call kept for an operator with a database connection alone.
+  assert(/held by ghost: 1 rows, earliest lease deadline \d{4}-\d\d-\d\d [^\n]*the release_stale_leases tool \(work_type reembed:test\) returns them now once their lease has lapsed, and \(work_type reembed:test, include_live with the worker_id ghost\) before then[^\n]*SELECT release_claims_for_worker\(job, worker_id\)/.test(ghostStatus.out),
+    "--status names the holder, its rows, its deadline and the remedy for a dead one: the release_stale_leases tool under the key and the holder, then the SQL call");
   const blocked = await reembed();
-  assert(blocked.code === 1 && /1 row\(s\) are still leased/.test(blocked.out) && /--status/.test(blocked.out) && /release_claims_for_worker/.test(blocked.out),
-    `a run that finds only another process's lease exits 1, says so, and names --status and the remedy (exit ${blocked.code})`);
+  assert(blocked.code === 1 && /1 row\(s\) are still leased/.test(blocked.out) && /--status/.test(blocked.out)
+      && /A dead one's rows: the release_stale_leases tool \(work_type reembed:test\) returns them now once their lease has lapsed, and \(work_type reembed:test, include_live with the worker_id --status names\) before then[^\n]*SELECT release_claims_for_worker\(job, worker_id\)/.test(blocked.out),
+    `a run that finds only another process's lease exits 1, says so, and names --status and the remedy: the release_stale_leases tool under the key, then the SQL call (exit ${blocked.code})`);
   const [{ e: heldVec }] = await sql`SELECT embedding::text AS e FROM thoughts WHERE content = ${held}`;
   assert(axisOf(heldVec) === 0, "…and did not touch the held row");
   await sql`SELECT release_claims_for_worker(${REEMBED_JOB}, 'ghost')`;
@@ -9116,24 +9157,43 @@ if (want("10g")) {
   await sql`DELETE FROM thoughts`;
 }
 
-if (want("10h")) {
-  console.log("\n[10h] db/extract-entities.ts: a thought's own subject — the rules' recorded with its entities under each rule's key, no model asked, again at an edited text; a session whose prompts name no ticket, a note's context ticket and a first line's UTF-8 left to the model; --subjects the sweep for the rest, the judge model asked of the thought alone, an unread answer counted, a moved text kept, a subject found under version 1's keys found again; a dry run, the rules alone, a limit, a stop, the egress gate, the provider's refusal and outage, a brain without 130's set close or set door and a role without its grants, as the pass meets each; the sweep from a pool, a claim finished the record of a thought asked, a failed one asked again by --retry-failed, a moved text pooled again by its edit, an out-of-date subject closed, a judge whose answers give no subject stopped (migrations 111, 113 and 130, SMD-3306)");
+/** What a run of the subject sweep answers: its exit code and the lines on each stream. */
+type SweepRun = { code: number; stdout: string; stderr: string };
+/**
+ * What [10h] and [10i] share (SMD-5764): the brain emptied, a stand-in for the judge's provider with its script, the
+ * subject sweep run in process against it, and the reads and stages their cases use. `done` puts all of it back.
+ */
+async function subjectScaffold(sql: SQL) {
   await sql`DELETE FROM thoughts`;
   await sql`DELETE FROM ob1_config WHERE key IN ('entity_extraction_key', 'subject_pool_key', 'subject_pool_filled', ${JUDGE_WINDOW_KEY})`;
   // The garbage-judge alarm's window is the pool's, kept across runs (PR 5b): the many empty answers of the cases
   // before the alarm's own would add up to its trip, so it is off for them (no share of a window exceeds it whole), set
   // so inside the section's try, whose finally puts these back, its production values kept to be held.
   const alarmDefaults = { ...JUDGE_ALARM };
+  /** The judge's stand-in: what a case sets it to do, and what it was asked. */
+  const jw = {
+    /** The questions asked: an extraction's, and a subject's own. */
+    extractCalls: 0,
+    ownCalls: 0,
+    judgeMode: "answer" as "answer" | "refuse" | "503" | "slow",
+    /** While false, the garbled thought's answer is an empty subject of the expected shape instead. */
+    garbledAnswers: true,
+    /** Called as each own question arrives, with the thought asked about: the stop case aborts there, so a thought is in hand. */
+    onOwn: null as ((thought: string) => void | Promise<unknown>) | null,
+    /** The stop a "stopping" probe aborts as it comes: the case's own (review pass 6). */
+    probeStopper: null as AbortController | null,
+    /** The pass stop a "hardstopping" probe calls twice as it comes: the case's run's own (review pass 7). */
+    probeHardStopper: null as (() => unknown) | null,
+    probes: 0,
+    /** The lease left on the claim in hand, in seconds, as a "lease" probe came (review pass 4). */
+    leaseLeftAtProbe: -1,
+    /** The claim the "lease" probe reads: the case's own, whatever other claims the table holds (review pass 5, mutant). */
+    leaseOf: "",
+  };
   /** The judge's answer by words in the thought; any other thought, an empty subject. */
   const owns: [string, string][] = [["release notes", '{"subjects":["OB1 release 2.0.0"],"deliverables":[]}'], ["merged pull", '{"subjects":["PR 727"],"deliverables":["db/x.ts"]}'], ["garbled", "not json"]];
-  let extractCalls = 0, ownCalls = 0;
   /** Each own question's reasoning_effort, in order ("unsent" for none): the question's own knob (SMD-3306 PR 4). */
   const ownEfforts: string[] = [];
-  let judgeMode: "answer" | "refuse" | "503" | "slow" = "answer";
-  /** While false, the garbled thought's answer is an empty subject of the expected shape instead. */
-  let garbledAnswers = true;
-  /** Called as each own question arrives, with the thought asked about: the stop case aborts there, so a thought is in hand. */
-  let onOwn: ((thought: string) => void | Promise<unknown>) | null = null;
   /**
    * Each own question's word in turn, ahead of judgeMode: "503", "500", "429", "404" (the model gone missing), "slow"
    * (past a one-second limit), "slow3" (past a three-second one) or "answer".
@@ -9160,15 +9220,6 @@ if (want("10h")) {
    * as it comes, a hard stop (review pass 7); else it answers.
    */
   const probeScript: string[] = [];
-  /** The stop a "stopping" probe aborts as it comes: the case's own (review pass 6). */
-  let probeStopper: AbortController | null = null;
-  /** The pass stop a "hardstopping" probe calls twice as it comes: the case's run's own (review pass 7). */
-  let probeHardStopper: (() => unknown) | null = null;
-  let probes = 0;
-  /** The lease left on the claim in hand, in seconds, as a "lease" probe came (review pass 4). */
-  let leaseLeftAtProbe = -1;
-  /** The claim the "lease" probe reads: the case's own, whatever other claims the table holds (review pass 5, mutant). */
-  let leaseOf = "";
   const stub = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
@@ -9176,17 +9227,17 @@ if (want("10h")) {
       if (req.method === "GET") return Response.json({ object: "list", data: [{ id: "stub-meta" }, { id: "stub-judge" }] });
       const body = (await req.json()) as { model?: string; messages?: { role: string; content: string }[]; reasoning_effort?: string };
       if (body.messages?.[0]?.content === PROBE_PROMPT) {
-        probes++;
+        jw.probes++;
         const word = probeScript.shift();
-        if (word === "stopping") probeStopper?.abort();
+        if (word === "stopping") jw.probeStopper?.abort();
         if (word === "hardstopping") {
-          probeHardStopper?.();
-          probeHardStopper?.();
+          jw.probeHardStopper?.();
+          jw.probeHardStopper?.();
         }
         if (word === "slow" || word === "stopping" || word === "hardstopping") await Bun.sleep(1500);
         if (word === "late") await Bun.sleep(400);
         if (word === "later") await Bun.sleep(1600);
-        if (word === "lease") leaseLeftAtProbe = Number(((await sql`SELECT EXTRACT(EPOCH FROM ttl_expires_at - now())::float8 AS left FROM thought_work_claims WHERE status = 'claimed' AND thought_id = ${leaseOf}::uuid`)[0] as { left: number } | undefined)?.left ?? -1);
+        if (word === "lease") jw.leaseLeftAtProbe = Number(((await sql`SELECT EXTRACT(EPOCH FROM ttl_expires_at - now())::float8 AS left FROM thought_work_claims WHERE status = 'claimed' AND thought_id = ${jw.leaseOf}::uuid`)[0] as { left: number } | undefined)?.left ?? -1);
         if (word === "503") return new Response(JSON.stringify({ error: { message: "overloaded" } }), { status: 503 });
         if (word === "429") return new Response(JSON.stringify({ error: { message: "rate limited" } }), { status: 429 });
         if (word === "500") return new Response(JSON.stringify({ error: { message: "internal error: the upstream answered 503 unavailable" } }), { status: 500 });
@@ -9197,15 +9248,15 @@ if (want("10h")) {
       }
       const user = body.messages?.find((m) => m.role === "user")?.content ?? "";
       if (!user.startsWith("Each item is one stored thought.")) {
-        extractCalls++;
+        jw.extractCalls++;
         return Response.json({ choices: [{ message: { content: JSON.stringify({ entities: [], relationships: [] }) } }] });
       }
-      ownCalls++;
+      jw.ownCalls++;
       ownEfforts.push(body.reasoning_effort ?? "unsent");
       // The thought alone, not the rules quoted before it.
       const thought = user.slice(user.indexOf("<thought_a>"));
       // Awaited: a case's edit lands before the answer does (the stale case, review pass 4).
-      await onOwn?.(thought);
+      await jw.onOwn?.(thought);
       if (!body.model?.startsWith("stub-judge")) return new Response(JSON.stringify({ error: { message: `model "${body.model}" not found` } }), { status: 404 });
       // A thought whose call crashes the provider, which answers the next three 503 as it comes back (review pass 2).
       if (afterCrash > 0) {
@@ -9233,34 +9284,18 @@ if (want("10h")) {
       if (step === "slow") await Bun.sleep(1500);
       if (step === "slow3") await Bun.sleep(3500);
       if (step === "404") return new Response(JSON.stringify({ error: { message: `model "${body.model}" not found` } }), { status: 404 });
-      if (judgeMode === "refuse") return new Response(JSON.stringify({ error: { message: "invalid api key" } }), { status: 401 });
-      if (judgeMode === "503") return new Response(JSON.stringify({ error: { message: "overloaded" } }), { status: 503 });
+      if (jw.judgeMode === "refuse") return new Response(JSON.stringify({ error: { message: "invalid api key" } }), { status: 401 });
+      if (jw.judgeMode === "503") return new Response(JSON.stringify({ error: { message: "overloaded" } }), { status: 503 });
       // Past a one-second limit a call (PR 4, review pass 2).
-      if (judgeMode === "slow") await Bun.sleep(1500);
+      if (jw.judgeMode === "slow") await Bun.sleep(1500);
       // A thought of the alarm's cases that its judge answers past a one-second limit.
       if (thought.includes("slow-judge")) await Bun.sleep(1500);
-      const hit = owns.find(([w]) => thought.includes(w) && (garbledAnswers || w !== "garbled"));
+      const hit = owns.find(([w]) => thought.includes(w) && (jw.garbledAnswers || w !== "garbled"));
       return Response.json({ choices: [{ message: { content: hit ? hit[1] : '{"subjects":[],"deliverables":[]}' } }] });
     },
   });
   const seed = async (content: string, metadata: Record<string, unknown> = {}) =>
     ((await sql`SELECT upsert_thought(${content}, ${{ metadata }}::jsonb) AS r`)[0].r as { id: string }).id;
-  /** A session summary as the capture hook writes one (renderSummary): its header, then each part a blank line apart. */
-  const summary = (ticket: string, prompt: string, outcome = "The work done in it.") =>
-    [`Session summary — ${ticket} — claude-code — ob1 (michaelharris/${ticket.toLowerCase()}-work) — 2026-10-01`, `Title: ${prompt}`, `Asked (1 prompt):\n- ${prompt}`,
-      `Outcome (the assistant's last message):\n${outcome}`, "Brain: no thoughts read or written this session."].join("\n\n");
-  const filed = await seed("The ticket row's own text, its id in its metadata alone.", { issue: "SMD-7" });
-  const session = await seed(summary("SMD-8", "start smd-8"));
-  // Each names what the stub answers for it: a model's PR or release counts only when its thought names it (review pass 4).
-  const release = await seed("OB1 release notes: what shipped in 2.0.0 this week.");
-  const pr = await seed("Reviewed and merged pull request 727 for the dashboard.");
-  // A session whose prompts name no ticket: its header's is its branch's, and its work may be another's (version 2's
-  // rule 1), so it is the model's. Version 1 took the header's ticket.
-  const none = await seed(summary("SMD-11", "a passing remark", "Nothing here to name."));
-  // A note whose first line names a ticket as context: the model's in version 2, the first line's in version 1.
-  const garbled = await seed("SMD-12 process note: a garbled answer comes back for this one.");
-  // Ticket-shaped words on a first line whose prefixes are denied (an encoding, a model name): no ticket.
-  const utf = await seed("UTF-8 handling for the GPT-4 export, nothing filed.");
   const rawKey = "c".repeat(64);
   const env: Record<string, string | undefined> = {
     ...process.env,
@@ -9283,8 +9318,6 @@ if (want("10h")) {
   };
   const extractRun = (opts: Omit<ExtractOptions, "writer"> = {}, url = URL_!, e = env) => caught((writer) => runExtract({ url, env: e, workers: 1, ...opts, writer }));
   const sweep = (opts: Omit<SubjectSweepOptions, "writer"> = {}, e = env, url = URL_!) => caught((writer) => sweepSubjects({ url, env: e, ...opts, writer }));
-  /** What a run's call answers: its exit code and the lines on each stream. */
-  type SweepRun = Awaited<ReturnType<typeof sweep>>;
   /**
    * The scheduler's budget the cases past it run under, a session's or a role's statement_timeout: short, since most
    * wait it out once or more, and at 1500 ms, with holds of 2.5–4.5 s, they took ~54 s of [10h]'s ~150 locally
@@ -9309,6 +9342,77 @@ if (want("10h")) {
       FROM thought_facets f JOIN thoughts t ON t.id = f.thought_id
       LEFT JOIN derivations d ON d.artifact_kind = 'subject' AND d.artifact_id = f.id
      WHERE f.kind = 'subject' ORDER BY f.created_at, f.id`) as Subject[];
+  const POOL = "subjects:r1.4:p4r";
+  const claimOf = async (id: string, key = POOL) => (await sql`SELECT status, last_error FROM thought_work_claims WHERE thought_id = ${id}::uuid AND work_type = ${key}`)[0] as { status: string; last_error: string | null } | undefined;
+  /** A window of its own for a case: none kept, and the alarm's size and share. */
+  const alarmAt = async (window: number, share = 1 / 5) => {
+    await sql`DELETE FROM ob1_config WHERE key = ${JUDGE_WINDOW_KEY}`;
+    Object.assign(JUDGE_ALARM, { window, share });
+  };
+  const seedAll = async (texts: string[], metadata: Record<string, unknown> = {}) => {
+    const ids: string[] = [];
+    for (const t of texts) ids.push(await seed(t, metadata));
+    return ids;
+  };
+  const statusOf = async (ids: string[]) => (await Promise.all(ids.map((id) => claimOf(id)))).map((c) => c?.status ?? "none");
+  const drop = (ids: string[]) => sql`DELETE FROM thoughts WHERE id = ANY(${sql.array(ids, "TEXT")}::uuid[])`;
+  /**
+   * A trigger of a case's own, its function named alike, `body` the function's: what the returned call drops, which a
+   * case calls in its finally.
+   */
+  const caseTrigger = async (name: string, timing: string, on: string, when: string, body: string) => {
+    await sql.unsafe(`CREATE FUNCTION ${name}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN ${body} END $$`);
+    await sql.unsafe(`CREATE TRIGGER ${name} ${timing} ON ${on} FOR EACH ROW WHEN (${when}) EXECUTE FUNCTION ${name}()`);
+    return async () => {
+      await sql.unsafe(`DROP TRIGGER ${name} ON ${on}`);
+      await sql.unsafe(`DROP FUNCTION ${name}()`);
+    };
+  };
+  const backstop = () => AbortSignal.timeout(60_000);
+  /** A run raced against a bound: null when it still runs then. */
+  const orHung = <T,>(run: Promise<T>, ms = 30_000): Promise<T | null> => Promise.race([run, Bun.sleep(ms).then(() => null)]);
+  /** A run's rejection as a run of its own, so a regression fails its case rather than the suite. */
+  const settled = (run: Promise<SweepRun>) => run.catch((e: Error) => ({ code: -1, stdout: "", stderr: `rejected: ${e.message}` }));
+  /** Whether another backend runs a statement holding `fragment`, waiting on a lock (`event`, its kind, when given). */
+  const waitingOnLock = async (fragment: string, event: string | null = null) => ((await sql`
+    SELECT count(*)::int AS n FROM pg_stat_activity
+     WHERE pid <> pg_backend_pid() AND wait_event_type = 'Lock' AND query LIKE ${`%${fragment}%`}
+       AND (${event}::text IS NULL OR wait_event = ${event}::text)`) as { n: number }[])[0].n > 0;
+  const hearInto = (into: StartResult[]) => (r: StartResult) => { into.push(r); };
+  const waited: string[] = [];
+  const waitRow = {
+    key: "heartbeat:sleep", stamp: async (o: string) => { waited.push(`stamp:${o}`); }, end: async (o: string) => { waited.push(`end:${o}`); },
+    startWait: async (on: boolean) => { waited.push(`startWait:${on}`); }, providerWait: async (on: boolean) => { waited.push(`providerWait:${on}`); },
+    during: <T,>(p: Promise<T>) => p, alive: async () => {},
+  } as unknown as PassStamper;
+  const done = async () => {
+    stub.stop(true);
+    await sql`DELETE FROM ob1_config WHERE key IN ('entity_extraction_key', 'subject_pool_key', 'subject_pool_filled', ${JUDGE_WINDOW_KEY})`;
+    await sql`DELETE FROM thoughts`;
+    Object.assign(JUDGE_ALARM, alarmDefaults);
+  };
+  return { alarmDefaults, jw, owns, ownEfforts, judgeScript, probeScript, seed, env, caught, extractRun, sweep, BUDGET_MS, BUDGET_SESSION, WATCHED_MS, WATCHED_SESSION, tally, subjects, POOL, claimOf, alarmAt, seedAll, statusOf, drop, caseTrigger, backstop, orHung, settled, waitingOnLock, hearInto, waited, waitRow, done };
+}
+
+if (want("10h")) {
+  console.log("\n[10h] db/extract-entities.ts: a thought's own subject — the rules' recorded with its entities under each rule's key, no model asked, again at an edited text; a session whose prompts name no ticket, a note's context ticket and a first line's UTF-8 left to the model; --subjects the sweep for the rest, the judge model asked of the thought alone, an unread answer counted, a moved text kept, a subject found under version 1's keys found again; a dry run, the rules alone, a limit, a stop, the egress gate, the provider's refusal and outage, a brain without 130's set close or set door and a role without its grants, as the pass meets each; the sweep from a pool, a claim finished the record of a thought asked, a failed one asked again by --retry-failed, a moved text pooled again by its edit, an out-of-date subject closed, a judge whose answers give no subject stopped (migrations 111, 113 and 130, SMD-3306)");
+  const { alarmDefaults, jw, owns, ownEfforts, judgeScript, probeScript, seed, env, caught, extractRun, sweep, BUDGET_MS, BUDGET_SESSION, WATCHED_MS, WATCHED_SESSION, tally, subjects, POOL, claimOf, alarmAt, seedAll, statusOf, drop, caseTrigger, backstop, orHung, settled, waitingOnLock, hearInto, waited, waitRow, done } = await subjectScaffold(sql);
+  /** A session summary as the capture hook writes one (renderSummary): its header, then each part a blank line apart. */
+  const summary = (ticket: string, prompt: string, outcome = "The work done in it.") =>
+    [`Session summary — ${ticket} — claude-code — ob1 (michaelharris/${ticket.toLowerCase()}-work) — 2026-10-01`, `Title: ${prompt}`, `Asked (1 prompt):\n- ${prompt}`,
+      `Outcome (the assistant's last message):\n${outcome}`, "Brain: no thoughts read or written this session."].join("\n\n");
+  const filed = await seed("The ticket row's own text, its id in its metadata alone.", { issue: "SMD-7" });
+  const session = await seed(summary("SMD-8", "start smd-8"));
+  // Each names what the stub answers for it: a model's PR or release counts only when its thought names it (review pass 4).
+  const release = await seed("OB1 release notes: what shipped in 2.0.0 this week.");
+  const pr = await seed("Reviewed and merged pull request 727 for the dashboard.");
+  // A session whose prompts name no ticket: its header's is its branch's, and its work may be another's (version 2's
+  // rule 1), so it is the model's. Version 1 took the header's ticket.
+  const none = await seed(summary("SMD-11", "a passing remark", "Nothing here to name."));
+  // A note whose first line names a ticket as context: the model's in version 2, the first line's in version 1.
+  const garbled = await seed("SMD-12 process note: a garbled answer comes back for this one.");
+  // Ticket-shaped words on a first line whose prefixes are denied (an encoding, a model name): no ticket.
+  const utf = await seed("UTF-8 handling for the GPT-4 export, nothing filed.");
   const standingOf = async (id: string) => (await subjects()).find((s) => s.thought === id && s.standing);
   try {
     JUDGE_ALARM.share = 1;
@@ -9316,8 +9420,8 @@ if (want("10h")) {
     const first = await extractRun();
     let s = await subjects();
     const [agent] = (await sql`SELECT canonical_agent_id::text AS id FROM ob1_agents WHERE label = 'subject-worker'`) as { id: string }[];
-    assert(first.code === 0 && /7 extracted, 0 failed/.test(first.stdout) && /; recorded 2 thought\(s\)' own subjects by their tickets\n/.test(first.stdout) && ownCalls === 0 && extractCalls === 7,
-      `the pass extracts the seven and records the two subjects a rule finds, asking no own question (exit ${first.code}, ${ownCalls} own question(s): ${first.stdout.split("\n").find((l) => /wrote /.test(l))?.trim()})`);
+    assert(first.code === 0 && /7 extracted, 0 failed/.test(first.stdout) && /; recorded 2 thought\(s\)' own subjects by their tickets\n/.test(first.stdout) && jw.ownCalls === 0 && jw.extractCalls === 7,
+      `the pass extracts the seven and records the two subjects a rule finds, asking no own question (exit ${first.code}, ${jw.ownCalls} own question(s): ${first.stdout.split("\n").find((l) => /wrote /.test(l))?.trim()})`);
     const byFiled = s.find((x) => x.thought === filed), bySession = s.find((x) => x.thought === session);
     const ruleKeyOf = (by: string) => (by === "metadata" ? "subject:metadata@r1" : "subject:first_line@r4");
     assert(s.length === 2 && byFiled?.key === "ticket:SMD-7" && byFiled.by === "metadata" && bySession?.key === "ticket:SMD-8" && bySession.by === "first_line" && s.every((x) => x.standing && x.judge === ruleKeyOf(x.by)),
@@ -9337,12 +9441,10 @@ if (want("10h")) {
 
     // The sweep (migration 113, SMD-3306 PR 5): from a pool, as the pass. A dry run names no pool and pools, asks and
     // writes nothing; it counts what a run would take: every thought with no current subject, its pool not named yet.
-    const POOL = "subjects:r1.4:p4r";
     const named = async () => ((await sql`SELECT value FROM ob1_config WHERE key = 'subject_pool_key'`)[0] as { value: string } | undefined)?.value ?? null;
     /** A pool named and its pooling finished, as a run under the key leaves them: what a brain holds before a key's change. */
     const setNamed = (key: string) => sql`INSERT INTO ob1_config (key, value) VALUES ('subject_pool_key', ${key}), ('subject_pool_filled', ${key}) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`;
     const filledKey = async () => ((await sql`SELECT value FROM ob1_config WHERE key = 'subject_pool_filled'`)[0] as { value: string } | undefined)?.value ?? null;
-    const claimOf = async (id: string, key = POOL) => (await sql`SELECT status, last_error FROM thought_work_claims WHERE thought_id = ${id}::uuid AND work_type = ${key}`)[0] as { status: string; last_error: string | null } | undefined;
     const poolOf = async (key = POOL) => (await sql`
       SELECT count(*) FILTER (WHERE status = 'pending')::int AS pending, count(*) FILTER (WHERE status = 'claimed')::int AS claimed,
              count(*) FILTER (WHERE status = 'succeeded')::int AS succeeded, count(*) FILTER (WHERE status = 'failed')::int AS failed
@@ -9450,11 +9552,11 @@ if (want("10h")) {
         await sql`DELETE FROM ob1_config WHERE key = 'subject_pool_key'`;
       }
     }
-    let asked = ownCalls;
+    let asked = jw.ownCalls;
     const dry = await sweep({ dryRun: true });
     assert(dry.code === 0 && /^ {2}pool subjects:r1\.4:p4r: not named \(none was named\): a run names it and pools the 5 thought\(s\) with no current subject$/m.test(dry.stdout)
         && /would: of 5 thought\(s\), record none by the rules; ask stub-judge about 5\. Nothing was written, pooled or asked\./.test(dry.stdout)
-        && ownCalls === asked && (await subjects()).length === 3 && (await named()) === null && (await poolOf()).pending === 0,
+        && jw.ownCalls === asked && (await subjects()).length === 3 && (await named()) === null && (await poolOf()).pending === 0,
       `--subjects --dry-run counts the five no rule keys and names, pools, asks and writes nothing (exit ${dry.code}: ${dry.stdout.trim().split("\n").slice(-1)[0]})`);
     // A dry run reads on: a signal aborted before it changes nothing (review pass 1: it read none and exited 0).
     const dryStopped = await sweep({ dryRun: true, signal: AbortSignal.abort() });
@@ -9462,20 +9564,20 @@ if (want("10h")) {
     // The rules alone have a pool of their own: a run with the model pools again what they left.
     const rulesAlone = await sweep({ model: false });
     assert(rulesAlone.code === 0 && /^ {2}pool subjects:r1\.4: named \(none was named\), and the 5 thought\(s\) with no current subject pooled; new and edited thoughts join it from here on$/m.test(rulesAlone.stdout)
-        && tally(rulesAlone) === "0 subject(s) recorded; 5 keyed by no rule, no model asked (--subjects rules)" && ownCalls === asked && !/egress:/.test(rulesAlone.stdout)
+        && tally(rulesAlone) === "0 subject(s) recorded; 5 keyed by no rule, no model asked (--subjects rules)" && jw.ownCalls === asked && !/egress:/.test(rulesAlone.stdout)
         && (await named()) === "subjects:r1.4" && (await poolOf("subjects:r1.4")).succeeded === 5,
       `--subjects rules names its own pool, asks no model and leaves the five, exit 0 (exit ${rulesAlone.code}: ${tally(rulesAlone)})`);
 
     // Another pool named — the rules' — and a run under the model's without --switch-key: refused before any naming or
     // question, as the pass refuses its own key's change, and a dry run says a run would be (review pass 1: it renamed
     // the pool unasked).
-    asked = ownCalls;
+    asked = jw.ownCalls;
     // Each refusal heard by its kind (PR 6b-1, onStart); a dry run's said, not heard.
     const unswitchedHeard: StartResult[] = [], unswitchedDryHeard: StartResult[] = [];
     const unswitched = await sweep({ onStart: (r) => unswitchedHeard.push(r) });
     const unswitchedDry = await sweep({ dryRun: true, onStart: (r) => unswitchedDryHeard.push(r) });
     assert(unswitched.code === 2 && /Refusing to sweep under a pool other than the one ob1_config names without --switch-key: the subject pool is subjects:r1\.4; this run's is subjects:r1\.4:p4r/.test(unswitched.stderr)
-        && (await named()) === "subjects:r1.4" && ownCalls === asked
+        && (await named()) === "subjects:r1.4" && jw.ownCalls === asked
         && /A run would be refused: the subject pool is subjects:r1\.4; this run's is subjects:r1\.4:p4r .*, and it needs --switch-key\./.test(unswitchedDry.stdout),
       `a run under another pool's key without --switch-key is refused, nothing named or asked, and a dry run says so (exit ${unswitched.code}: ${unswitched.stderr.trim().split("\n")[1]?.slice(0, 120)})`);
     assert(JSON.stringify(unswitchedHeard) === JSON.stringify([{ ok: false, refused: "key" }]) && unswitchedDryHeard.length === 0,
@@ -9486,26 +9588,26 @@ if (want("10h")) {
     // The first stop finishes the thought in hand, so none is held as it ends: the second stop's case below hands one
     // back. A pooling enqueues at one instant, so the order among them is the pool's: the stop is at whichever of the
     // two the model names comes first.
-    const asked0 = ownCalls;
+    const asked0 = jw.ownCalls;
     // Cast, not annotated: written in the stub's callback, which control-flow analysis does not follow.
     let inHand = null as string | null, callsAtStop = -1;
     const stop = new AbortController();
-    onOwn = (t) => {
+    jw.onOwn = (t) => {
       if (inHand !== null || !(t.includes("release notes") || t.includes("merged pull"))) return;
       inHand = t.includes("release notes") ? release : pr;
-      callsAtStop = ownCalls;
+      callsAtStop = jw.ownCalls;
       stop.abort();
     };
-    const stopped = await sweep({ signal: stop.signal, switchKey: true }).finally(() => { onOwn = null; });
+    const stopped = await sweep({ signal: stop.signal, switchKey: true }).finally(() => { jw.onOwn = null; });
     const afterStop = await poolOf();
     assert(stopped.code === 130 && /^ {2}pool subjects:r1\.4:p4r: named \(subjects:r1\.4 was\), and the 5 thought\(s\) with no current subject pooled/m.test(stopped.stdout)
         && /stopped after \d+ thought\(s\): what it held is back in the pool, and the next sweep takes up the rest/.test(stopped.stderr)
-        && ownCalls === callsAtStop && /^1 subject\(s\) recorded \(1 by stub-judge\)/.test(tally(stopped)) && !/unanswered/.test(tally(stopped))
+        && jw.ownCalls === callsAtStop && /^1 subject\(s\) recorded \(1 by stub-judge\)/.test(tally(stopped)) && !/unanswered/.test(tally(stopped))
         && inHand !== null && (await standingOf(inHand))?.by === "model" && afterStop.claimed === 0 && afterStop.pending >= 1,
       `a stop: the pool named in place of the rules', the thought in hand finished and recorded, none after it asked, nothing left leased, exit 130 (exit ${stopped.code}, ${JSON.stringify(afterStop)}: ${tally(stopped)})`);
-    asked = ownCalls;
+    asked = jw.ownCalls;
     const limited = await sweep({ limit: 1 });
-    assert(limited.code === (/answered not as JSON/.test(tally(limited)) ? 1 : 0) && /^ {2}1 thought\(s\) in /m.test(limited.stdout) && ownCalls === asked + 1 && (await poolOf()).pending === afterStop.pending - 1,
+    assert(limited.code === (/answered not as JSON/.test(tally(limited)) ? 1 : 0) && /^ {2}1 thought\(s\) in /m.test(limited.stdout) && jw.ownCalls === asked + 1 && (await poolOf()).pending === afterStop.pending - 1,
       `--limit 1: one thought from the pool, one question (exit ${limited.code}: ${tally(limited)})`);
 
     // The rest: the model's subjects recorded under its key; an empty answer records nothing and finishes its claim, and
@@ -9526,19 +9628,19 @@ if (want("10h")) {
         && (unreadRun === stopped ? unreadRun.code === 130 : unreadRun.code === 1 && /1 claim\(s\) failed: fix the cause and run again with --retry-failed/.test(unreadRun.stderr))
         && garbledClaim?.status === "failed" && garbledClaim.last_error === "stub-judge's answer was not JSON of the expected shape"
         && (await claimOf(none))?.status === "succeeded" && (await claimOf(utf))?.status === "succeeded" && full.code === (/answered not as JSON/.test(tally(full)) ? 1 : 0)
-        && ownCalls === asked0 + 5 && (await poolOf()).pending === 0,
-      `an empty subject records nothing and finishes its claim; an answer that is not JSON records nothing, said, its claim failed, exit 1; each thought pooled asked once (${ownCalls - asked0} asked: ${tally(full)})`);
+        && jw.ownCalls === asked0 + 5 && (await poolOf()).pending === 0,
+      `an empty subject records nothing and finishes its claim; an answer that is not JSON records nothing, said, its claim failed, exit 1; each thought pooled asked once (${jw.ownCalls - asked0} asked: ${tally(full)})`);
 
     // Asked, got nothing: a finished claim is the record, so a second sweep asks nothing, and says the failed one waits
     // for --retry-failed, which asks it again.
-    asked = ownCalls;
+    asked = jw.ownCalls;
     const again = await sweep();
-    assert(again.code === 0 && ownCalls === asked && /^ {2}pool subjects:r1\.4:p4r: 0 pending, 1 failed \(--retry-failed asks them again\)$/m.test(again.stdout) && tally(again) === "0 subject(s) recorded",
-      `a second sweep asks nothing: what the model named nothing for is not asked again (exit ${again.code}, ${ownCalls - asked} asked: ${tally(again)})`);
+    assert(again.code === 0 && jw.ownCalls === asked && /^ {2}pool subjects:r1\.4:p4r: 0 pending, 1 failed \(--retry-failed asks them again\)$/m.test(again.stdout) && tally(again) === "0 subject(s) recorded",
+      `a second sweep asks nothing: what the model named nothing for is not asked again (exit ${again.code}, ${jw.ownCalls - asked} asked: ${tally(again)})`);
     // A dry run with --retry-failed counts the failed claim among those a run would take, and puts nothing back.
     const retryDry = await sweep({ dryRun: true, retryFailed: true });
     assert(retryDry.code === 0 && /would: of 1 thought\(s\), record none by the rules; ask stub-judge about 1\. Nothing was written, pooled or asked\./.test(retryDry.stdout)
-        && ownCalls === asked && (await claimOf(garbled))?.status === "failed",
+        && jw.ownCalls === asked && (await claimOf(garbled))?.status === "failed",
       `a dry run with --retry-failed counts the failed claim and returns none (exit ${retryDry.code}: ${retryDry.stdout.trim().split("\n").slice(-1)[0]})`);
     // --retry-failed returns this pool's failed claims alone, each with its attempts counted afresh (review pass 1: a
     // statement without the pool's key, or keeping the attempts, lived), and no later than now, a forward date a
@@ -9547,7 +9649,7 @@ if (want("10h")) {
     await sql`INSERT INTO thought_work_claims (thought_id, work_type, status, finished_at, last_error) VALUES (${garbled}::uuid, 'subjects:other', 'failed', now(), ${"another pool's"})`;
     await sql`UPDATE thought_work_claims SET attempt_count = 3, enqueued_at = now() + interval '30 days' WHERE thought_id = ${garbled}::uuid AND work_type = ${POOL}`;
     const retried = await sweep({ retryFailed: true });
-    assert(retried.code === 1 && /^ {2}--retry-failed: 1 failed claim\(s\) returned to the pool$/m.test(retried.stdout) && ownCalls === asked + 1 && tally(retried) === "0 subject(s) recorded; 1 answered not as JSON of the expected shape",
+    assert(retried.code === 1 && /^ {2}--retry-failed: 1 failed claim\(s\) returned to the pool$/m.test(retried.stdout) && jw.ownCalls === asked + 1 && tally(retried) === "0 subject(s) recorded; 1 answered not as JSON of the expected shape",
       `--retry-failed asks the failed one again (exit ${retried.code}: ${tally(retried)})`);
     const otherFailed = await claimOf(garbled, "subjects:other");
     const [{ attempts, due }] = (await sql`SELECT attempt_count AS attempts, enqueued_at <= now() AS due FROM thought_work_claims WHERE thought_id = ${garbled}::uuid AND work_type = ${POOL}`) as { attempts: number; due: boolean }[];
@@ -9555,8 +9657,8 @@ if (want("10h")) {
     assert(otherFailed?.status === "failed" && attempts === 1 && due,
       `…another pool's failed claim left as it was, and the one returned asked with its attempts counted afresh, its forward date dropped (${otherFailed?.status}, ${attempts} attempt(s), due ${due})`);
     // Named nothing, every one: exit 0 — the unread answer's 1 is that answer's, not a model's none (review pass 2).
-    garbledAnswers = false;
-    const allNamed = await sweep({ retryFailed: true }).finally(() => { garbledAnswers = true; });
+    jw.garbledAnswers = false;
+    const allNamed = await sweep({ retryFailed: true }).finally(() => { jw.garbledAnswers = true; });
     assert(allNamed.code === 0 && tally(allNamed) === "0 subject(s) recorded; 1 the model named nothing for" && (await claimOf(garbled))?.status === "succeeded",
       `a sweep whose every answer names nothing exits 0 (exit ${allNamed.code}: ${tally(allNamed)})`);
     // …and each at its own date, no later than now: a failed claim pooled before a capture is asked before it, so
@@ -9615,26 +9717,26 @@ if (want("10h")) {
     // A thought in the pool whose subject is current by the time it is taken (the pass found it at its text after the
     // edit pooled it) is finished unasked, and a dry run counts it so.
     await sql`SELECT requeue_thought_work(${POOL}, ${release}::uuid)`;
-    asked = ownCalls;
+    asked = jw.ownCalls;
     const currentDry = await sweep({ dryRun: true });
     const currentRun = await sweep();
     assert(/would: of 1 thought\(s\), record none by the rules, finish 1 already current; ask stub-judge about 0\. Nothing was written/.test(currentDry.stdout)
-        && currentRun.code === 0 && tally(currentRun) === "0 subject(s) recorded; 1 already current" && ownCalls === asked && (await claimOf(release))?.status === "succeeded",
-      `a pooled thought already current is finished unasked, and a dry run counts it so (exit ${currentRun.code}, ${ownCalls - asked} asked: ${tally(currentRun)})`);
+        && currentRun.code === 0 && tally(currentRun) === "0 subject(s) recorded; 1 already current" && jw.ownCalls === asked && (await claimOf(release))?.status === "succeeded",
+      `a pooled thought already current is finished unasked, and a dry run counts it so (exit ${currentRun.code}, ${jw.ownCalls - asked} asked: ${tally(currentRun)})`);
 
     // A moved text the model names the same: 113's trigger pools it again, and the facet is kept, its lineage moved to
     // the text read now; nothing else is asked. The claim is leased for the limit a call and LEASE_MARGIN_S more.
     const relBefore = (await standingOf(release))!;
     await sql`SELECT update_thought(${release}::uuid, ${"OB1 release notes: what shipped in 2.0.0 this week, and one fix."})`;
-    asked = ownCalls;
+    asked = jw.ownCalls;
     let lease = -1;
-    onOwn = async (t) => {
+    jw.onOwn = async (t) => {
       if (!t.includes("release notes")) return;
       lease = ((await sql`SELECT extract(epoch FROM ttl_expires_at - claimed_at)::int AS s FROM thought_work_claims WHERE thought_id = ${release}::uuid AND work_type = ${POOL}`)[0] as { s: number }).s;
     };
-    const moved = await sweep().finally(() => { onOwn = null; });
+    const moved = await sweep().finally(() => { jw.onOwn = null; });
     const relAfter = (await standingOf(release))!;
-    assert(/^0 subject\(s\) recorded; 1 kept, at the text read now/.test(tally(moved)) && ownCalls === asked + 1 && relAfter.id === relBefore.id && relAfter.fp === relAfter.current && relAfter.fp !== relBefore.fp
+    assert(/^0 subject\(s\) recorded; 1 kept, at the text read now/.test(tally(moved)) && jw.ownCalls === asked + 1 && relAfter.id === relBefore.id && relAfter.fp === relAfter.current && relAfter.fp !== relBefore.fp
         && lease === 900 + LEASE_MARGIN_S,
       `a moved text, pooled again by its edit and named the same: the facet kept, its lineage at the new text, its claim leased for the limit and the margin (exit ${moved.code}, lease ${lease} s: ${tally(moved)})`);
 
@@ -9661,7 +9763,7 @@ if (want("10h")) {
     // A pooling that breaks off leaves the pool named and its pooling marked unfinished, so the next run pools again
     // (review pass 1: the pool stood named and its backlog was never pooled). Broken here by taking away the function it
     // calls, while no thought is captured.
-    asked = ownCalls;
+    asked = jw.ownCalls;
     await sql`ALTER FUNCTION requeue_thought_work(text, uuid) RENAME TO requeue_thought_work_away`;
     let broken: SweepRun;
     try {
@@ -9670,7 +9772,7 @@ if (want("10h")) {
       await sql`ALTER FUNCTION requeue_thought_work_away(text, uuid) RENAME TO requeue_thought_work`;
     }
     assert(broken.code === 1 && /Pooling the thoughts with no current subject broke off \(.*requeue_thought_work.*\): pool subjects:r1\.4:p4r is named, and the next run pools them; run it again\./.test(broken.stderr)
-        && (await named()) === POOL && (await filledKey()) === "" && ownCalls === asked,
+        && (await named()) === POOL && (await filledKey()) === "" && jw.ownCalls === asked,
       `a pooling that breaks off leaves the pool named, its pooling unfinished, nothing asked, exit 1 (exit ${broken.code}: ${broken.stderr.trim().split("\n").slice(-1)[0]?.slice(0, 140)})`);
     const brokenDry = await sweep({ dryRun: true });
     // …and the claims the pool holds, which a run takes (review pass 4: the dry run hid them).
@@ -9693,8 +9795,8 @@ if (want("10h")) {
     assert(/^ {2}pool subjects:r1\.4:p4r: named, its pooling broken off before: the 5 thought\(s\) with no current subject pooled now$/m.test(reRun.stdout) && (await filledKey()) === POOL,
       `…and the next run pools them, its pooling marked finished (${reRun.stdout.split("\n").find((l) => /pool subjects/.test(l))?.trim().slice(0, 120)})`);
     assert(reRun.code === 1 && tally(reRun) === "2 subject(s) recorded (1 by the ticket filed under, 1 by stub-judge), 2 in place of a standing one (1 with a new key); 2 the model named nothing for (1 out-of-date subject(s) closed), 1 answered not as JSON of the expected shape"
-        && filedNow.key === "ticket:SMD-7" && filedNow.judge === "subject:metadata@r1" && prNow.key === "pr:727" && prNow.judge === "subject:stub-judge@p4r" && ownCalls === asked + 4,
-      `the sweep pools version 1's subjects again and finds them under the current keys, each in place of the old (exit ${reRun.code}, ${ownCalls - asked} asked: ${tally(reRun)})`);
+        && filedNow.key === "ticket:SMD-7" && filedNow.judge === "subject:metadata@r1" && prNow.key === "pr:727" && prNow.judge === "subject:stub-judge@p4r" && jw.ownCalls === asked + 4,
+      `the sweep pools version 1's subjects again and finds them under the current keys, each in place of the old (exit ${reRun.code}, ${jw.ownCalls - asked} asked: ${tally(reRun)})`);
     assert((await standingOf(none)) === undefined && !(await subjects()).some((x) => x.standing && (x.judge === "subject:stub-judge@p1" || x.judge === "subject:rules@r1")),
       "…and the out-of-date one the model now names nothing for is closed, being the one read; none of version 1's stands");
     // The close takes the door's lock first: a door mid-write on the thought, holding it, holds the close off, so the
@@ -9760,7 +9862,7 @@ if (want("10h")) {
     let askedPr = () => {}, letAnswer = () => {};
     const prAsked = new Promise<void>((resolve) => { askedPr = resolve; });
     const answerHeld = new Promise<void>((resolve) => { letAnswer = resolve; });
-    onOwn = async (t) => {
+    jw.onOwn = async (t) => {
       if (!t.includes("merged pull")) return;
       askedPr();
       await answerHeld;
@@ -9778,7 +9880,7 @@ if (want("10h")) {
       heldAfter = (await claimOf(pr))?.status ?? "none";
     } finally {
       letAnswer();
-      onOwn = null;
+      jw.onOwn = null;
     }
     assert(hardCode === 130 && heldAfter === "pending" && (await standingOf(pr))?.judge === "subject:stub-judge@p1",
       `a second signal with the call in hand: the CLI exits 130 with the claim handed back, nothing written (exit ${hardCode}, the claim ${heldAfter} after it)`);
@@ -9787,17 +9889,17 @@ if (want("10h")) {
     await asV1(pr, "pr:727", "model", "subject:stub-judge@p1");
     await sql`SELECT requeue_thought_work(${POOL}, ${pr}::uuid)`;
     let edited = false;
-    onOwn = (t) => {
+    jw.onOwn = (t) => {
       if (edited || !t.includes("merged pull")) return undefined;
       edited = true;
       return sql`SELECT update_thought(${pr}::uuid, ${"Reviewed and merged pull request 727 for the dashboard, edited."})`;
     };
-    asked = ownCalls;
-    const staleRun = await sweep().finally(() => { onOwn = null; });
+    asked = jw.ownCalls;
+    const staleRun = await sweep().finally(() => { jw.onOwn = null; });
     const prAfterStale = (await standingOf(pr))!;
-    assert(staleRun.code === 0 && tally(staleRun) === "1 subject(s) recorded (1 by stub-judge), 1 in place of a standing one (0 with a new key); 1 edited mid-sweep" && ownCalls === asked + 2
+    assert(staleRun.code === 0 && tally(staleRun) === "1 subject(s) recorded (1 by stub-judge), 1 in place of a standing one (0 with a new key); 1 edited mid-sweep" && jw.ownCalls === asked + 2
         && prAfterStale.judge === "subject:stub-judge@p4r" && prAfterStale.fp === prAfterStale.current,
-      `a write refused as stale: the edit pools the thought again, and the run takes it again at its new text (exit ${staleRun.code}, ${ownCalls - asked} asked: ${tally(staleRun)})`);
+      `a write refused as stale: the edit pools the thought again, and the run takes it again at its new text (exit ${staleRun.code}, ${jw.ownCalls - asked} asked: ${tally(staleRun)})`);
 
     // The spawned CLI prints what the sweep in this process does (masked seconds), each run from the model's pool, so
     // each names the rules' and pools the same three.
@@ -9812,17 +9914,17 @@ if (want("10h")) {
     // and between them each pooled thought is asked once (review pass 1: both pooled, the second requeueing what the
     // first had claimed or finished).
     await setNamed("subjects:r0");
-    asked = ownCalls;
+    asked = jw.ownCalls;
     const [twinA, twinB] = await Promise.all([sweep({ switchKey: true }), sweep({ switchKey: true })]);
     const pooledBy = [twinA, twinB].filter((r) => /named \(subjects:r0 was\), and the 3 thought\(s\) with no current subject pooled/.test(r.stdout)).length;
-    assert(pooledBy === 1 && ownCalls === asked + 3 && (await poolOf()).pending === 0,
-      `two runs at a key's change: one pools, the other finds it pooled, each thought asked once (${pooledBy} pooled, ${ownCalls - asked} asked)`);
+    assert(pooledBy === 1 && jw.ownCalls === asked + 3 && (await poolOf()).pending === 0,
+      `two runs at a key's change: one pools, the other finds it pooled, each thought asked once (${pooledBy} pooled, ${jw.ownCalls - asked} asked)`);
 
     // Version 1's header ticket on the session whose prompts name none, which version 2 leaves to the model: out of date
     // and standing until an answer replaces or closes it, so the runs below count it among the thoughts they leave.
     await asV1(none, "ticket:SMD-11", "first_line", "subject:rules@r1");
     // The egress gate, the provider's refusal and its outage, as the pass meets each.
-    asked = ownCalls;
+    asked = jw.ownCalls;
     // Another pool named first, so a refusal moved below the naming would show (review pass 1: the pool already was the
     // run's, and the case held nothing).
     await setNamed("subjects:r1.4");
@@ -9830,31 +9932,31 @@ if (want("10h")) {
     const gatedHeard: StartResult[] = [];
     const gated = await sweep({ switchKey: true, onStart: (r) => gatedHeard.push(r) }, gatedEnv);
     assert(gated.code === 2 && /Nothing would be asked for its subject: .* Or run --subjects rules, which asks no model, from a pool of its own \(with --switch-key while another is named\)\./.test(gated.stderr)
-        && ownCalls === asked && (await named()) === "subjects:r1.4",
+        && jw.ownCalls === asked && (await named()) === "subjects:r1.4",
       `a policy that refuses every row: refused before any question or naming, the pool named left as it was, exit 2 (exit ${gated.code})`);
     assert(JSON.stringify(gatedHeard) === JSON.stringify([{ ok: false, refused: "egress" }]), `…heard by its kind, egress (PR 6b-1): ${JSON.stringify(gatedHeard)}`);
     const gatedRules = await sweep({ model: false }, gatedEnv);
     assert(gatedRules.code === 0, `…and --subjects rules, which sends nothing, runs under it (exit ${gatedRules.code})`);
     const gatedDry = await sweep({ dryRun: true }, gatedEnv);
-    assert(gatedDry.code === 0 && /Nothing was written, pooled or asked\. A run would be refused: the egress gate refuses every row/.test(gatedDry.stdout) && ownCalls === asked,
+    assert(gatedDry.code === 0 && /Nothing was written, pooled or asked\. A run would be refused: the egress gate refuses every row/.test(gatedDry.stdout) && jw.ownCalls === asked,
       `…and a dry run under it counts, and says a run would be refused (review pass 2) (exit ${gatedDry.code})`);
     // A policy that lets one row out: the others refused before their question, their claims failed and counted, exit
     // 1, as the pass fails a refused row.
     const perRow = await sweep({ switchKey: true }, { ...gatedEnv, OB1_EGRESS_ALLOW: "marker:garbled" });
-    assert(perRow.code === 1 && ownCalls === asked + 1 && tally(perRow) === "0 subject(s) recorded; 1 answered not as JSON of the expected shape, 2 refused by the egress gate — among them, 1 with an out-of-date subject still standing" && /refused by the egress gate: /.test(perRow.stderr)
+    assert(perRow.code === 1 && jw.ownCalls === asked + 1 && tally(perRow) === "0 subject(s) recorded; 1 answered not as JSON of the expected shape, 2 refused by the egress gate — among them, 1 with an out-of-date subject still standing" && /refused by the egress gate: /.test(perRow.stderr)
         && (await poolOf()).failed === 3,
       `rows the policy keeps in are refused before their question and counted, the out-of-date subject on one counted standing, the row it lets out asked, exit 1 (exit ${perRow.code}: ${tally(perRow)})`);
-    asked = ownCalls;
-    judgeMode = "refuse";
-    const refusedRun = await sweep({ retryFailed: true }).finally(() => { judgeMode = "answer"; });
+    asked = jw.ownCalls;
+    jw.judgeMode = "refuse";
+    const refusedRun = await sweep({ retryFailed: true }).finally(() => { jw.judgeMode = "answer"; });
     const afterRefusal = await poolOf();
-    assert(refusedRun.code === 2 && /The provider refused the request itself: .*401/.test(refusedRun.stderr) && ownCalls === asked + 1 && /^ {2}0 thought\(s\) in /m.test(refusedRun.stdout)
+    assert(refusedRun.code === 2 && /The provider refused the request itself: .*401/.test(refusedRun.stderr) && jw.ownCalls === asked + 1 && /^ {2}0 thought\(s\) in /m.test(refusedRun.stdout)
         && afterRefusal.pending === 3 && afterRefusal.claimed === 0,
       `the provider's refusal ends the sweep at the first question, exit 2, the thought it ended at counted among none finished and its claim back in the pool (exit ${refusedRun.code}: ${JSON.stringify(afterRefusal)})`);
     // With an effort sent, the refusal names the knob that sent it, which a word the provider refuses needs (PR 4,
     // review pass 2); with none sent, as above, it does not.
-    judgeMode = "refuse";
-    const refusedLow = await sweep({}, { ...env, OB1_SUBJECT_REASONING: "low" }).finally(() => { judgeMode = "answer"; });
+    jw.judgeMode = "refuse";
+    const refusedLow = await sweep({}, { ...env, OB1_SUBJECT_REASONING: "low" }).finally(() => { jw.judgeMode = "answer"; });
     assert(refusedLow.code === 2 && /, and OB1_SUBJECT_REASONING, which sent reasoning_effort "low"\. Nothing was recorded/.test(refusedLow.stderr) && !/OB1_SUBJECT_REASONING/.test(refusedRun.stderr),
       `…and with an effort sent it names the knob that sent it, which it does not with none sent (exit ${refusedLow.code}: ${refusedLow.stderr.trim().split("\n").slice(-1)[0]?.slice(-90)})`);
     // The outage: the thought a server error fails goes back to the pool, first, its attempt not counted, and the
@@ -9866,9 +9968,9 @@ if (want("10h")) {
     for (const [id, ago] of [[none, 3], [garbled, 2], [utf, 1]] as const) {
       await sql`UPDATE thought_work_claims SET enqueued_at = now() - make_interval(mins => ${ago}) WHERE thought_id = ${id}::uuid AND work_type = ${POOL}`;
     }
-    asked = ownCalls;
+    asked = jw.ownCalls;
     const restore = shortenPauses();
-    judgeMode = "503";
+    jw.judgeMode = "503";
     const downAsked: string[] = [];
     let freshLeases = 0;
     /**
@@ -9876,7 +9978,7 @@ if (want("10h")) {
      * whole read fresh too).
      */
     const claimedAts: string[] = [];
-    onOwn = async (t) => {
+    jw.onOwn = async (t) => {
       const id = t.includes("passing remark") ? none : t.includes("garbled") ? garbled : utf;
       downAsked.push(id);
       // The claim the call runs on: this run's, its lease as long as a fresh claim's.
@@ -9885,15 +9987,15 @@ if (want("10h")) {
       if (c?.at) claimedAts.push(c.at);
     };
     // Bounded, so a run that never ends fails here rather than holding the shard (PR 6a's review pass 4, mutant).
-    const down = await sweep({ signal: AbortSignal.timeout(60_000) }).finally(() => { restore(); judgeMode = "answer"; onOwn = null; });
+    const down = await sweep({ signal: AbortSignal.timeout(60_000) }).finally(() => { restore(); jw.judgeMode = "answer"; jw.onOwn = null; });
     const [lastRow] = (await sql`SELECT thought_id::text AS last FROM thought_work_claims WHERE work_type = ${POOL} AND status = 'pending' ORDER BY enqueued_at DESC LIMIT 1`) as { last: string }[];
     const last = lastRow?.last ?? "";
     const [{ n: downAttempts }] = (await sql`SELECT max(attempt_count)::int AS n FROM thought_work_claims WHERE work_type = ${POOL} AND thought_id IN (${none}::uuid, ${garbled}::uuid, ${utf}::uuid)`) as { n: number }[];
     const downNamed = (id: string) => (id === none ? "none" : id === garbled ? "garbled" : "utf");
-    assert(down.code === 1 && /The provider is not answering after 3 pauses/.test(down.stderr) && ownCalls === asked + 4 && (await poolOf()).pending === 3
+    assert(down.code === 1 && /The provider is not answering after 3 pauses/.test(down.stderr) && jw.ownCalls === asked + 4 && (await poolOf()).pending === 3
         && downAsked.map(downNamed).join(",") === "none,none,none,none" && freshLeases === 4 && last === none && downAttempts === 0
         && claimedAts.length === 4 && new Set(claimedAts).size === 4 && claimedAts.every((at, i) => i === 0 || at > claimedAts[i - 1]),
-      `a server error puts its thought back in the pool, first, its attempt not counted, and is paused for three times, each call on a fresh claim of its own, then ends the sweep, exit 1, the thought it ended at sent to the end of the pool (exit ${down.code}, ${ownCalls - asked} call(s), asked ${downAsked.map(downNamed).join(",")}, ${freshLeases} on a fresh lease, downAttempts ${downAttempts}, last ${last === none ? "none" : last === garbled ? "garbled" : last === utf ? "utf" : "another"})`);
+      `a server error puts its thought back in the pool, first, its attempt not counted, and is paused for three times, each call on a fresh claim of its own, then ends the sweep, exit 1, the thought it ended at sent to the end of the pool (exit ${down.code}, ${jw.ownCalls - asked} call(s), asked ${downAsked.map(downNamed).join(",")}, ${freshLeases} on a fresh lease, downAttempts ${downAttempts}, last ${last === none ? "none" : last === garbled ? "garbled" : last === utf ? "utf" : "another"})`);
 
     // A brain without 130's set close, or its set door: the sweep refuses by name; without the door the pass extracts,
     // and says once that it records no subject (SMD-3306 PR 7a-3b-1: the sweep and the pass write and close sets).
@@ -9968,11 +10070,11 @@ if (want("10h")) {
         await sql.unsafe(`CREATE ROLE ${SROLE} LOGIN PASSWORD 'ob1subjects'`);
         const granted = await migrateInProcess({ grant: SROLE, groups: "capture,server,worker,extraction" });
         assert(granted.code === 0, `the role is granted capture, server, worker and extraction (exit ${granted.code}: ${granted.stderr.trim().slice(0, 200)})`);
-        asked = ownCalls;
+        asked = jw.ownCalls;
         const roleHeard: StartResult[] = [];
         const roleSweep = await sweep({ onStart: (r) => roleHeard.push(r) }, sEnv, sUrl);
-        assert(roleSweep.code === 2 && /This role cannot write a thought's subject: record_thought_subjects needs INSERT and UPDATE on thought_facets/.test(roleSweep.stderr) && ownCalls === asked,
-          `a role without the structure group: the sweep refused before any question, exit 2 (exit ${roleSweep.code}, ${ownCalls - asked} asked: ${roleSweep.stderr.trim().split("\n").slice(-1)[0]?.slice(0, 120)})`);
+        assert(roleSweep.code === 2 && /This role cannot write a thought's subject: record_thought_subjects needs INSERT and UPDATE on thought_facets/.test(roleSweep.stderr) && jw.ownCalls === asked,
+          `a role without the structure group: the sweep refused before any question, exit 2 (exit ${roleSweep.code}, ${jw.ownCalls - asked} asked: ${roleSweep.stderr.trim().split("\n").slice(-1)[0]?.slice(0, 120)})`);
         assert(JSON.stringify(roleHeard) === JSON.stringify([{ ok: false, refused: "tables" }]), `…heard by its kind, tables (PR 6b-1): ${JSON.stringify(roleHeard)}`);
         const roleDry = await sweep({ dryRun: true }, sEnv, sUrl);
         assert(roleDry.code === 0 && /A run would be refused: this role cannot write a thought's subject\./.test(roleDry.stdout),
@@ -9988,23 +10090,23 @@ if (want("10h")) {
         // Without the pool's grants — the claims' INSERT revoked here — the sweep is refused before any question; and
         // a role that cannot read ob1_config is refused naming it, even dry (review pass 1: neither had a case).
         await sql.unsafe(`REVOKE INSERT ON thought_work_claims FROM ${SROLE}`);
-        asked = ownCalls;
+        asked = jw.ownCalls;
         const noPoolGrants = await sweep({}, sEnv, sUrl);
         await sql.unsafe(`GRANT INSERT ON thought_work_claims TO ${SROLE}`);
-        assert(noPoolGrants.code === 2 && /This role cannot claim from the subject pool: it needs SELECT, INSERT and UPDATE on thought_work_claims, and INSERT and UPDATE on ob1_config/.test(noPoolGrants.stderr) && ownCalls === asked,
+        assert(noPoolGrants.code === 2 && /This role cannot claim from the subject pool: it needs SELECT, INSERT and UPDATE on thought_work_claims, and INSERT and UPDATE on ob1_config/.test(noPoolGrants.stderr) && jw.ownCalls === asked,
           `a role without the pool's grants: the sweep refused before any question, exit 2 (exit ${noPoolGrants.code}: ${noPoolGrants.stderr.trim().split("\n").slice(-1)[0]?.slice(0, 120)})`);
         // …or without SELECT on the claims, which the claim functions and the trigger's upsert read (review pass 2).
         await sql.unsafe(`REVOKE SELECT ON thought_work_claims FROM ${SROLE}`);
         const noClaimSelect = await sweep({}, sEnv, sUrl);
         await sql.unsafe(`GRANT SELECT ON thought_work_claims TO ${SROLE}`);
-        assert(noClaimSelect.code === 2 && /This role cannot claim from the subject pool: it needs SELECT, INSERT and UPDATE on thought_work_claims/.test(noClaimSelect.stderr) && ownCalls === asked,
+        assert(noClaimSelect.code === 2 && /This role cannot claim from the subject pool: it needs SELECT, INSERT and UPDATE on thought_work_claims/.test(noClaimSelect.stderr) && jw.ownCalls === asked,
           `…and without SELECT on the claims, refused too, before any question (exit ${noClaimSelect.code})`);
         // …or without SELECT on 153's subject-key repository, which the door reads for a bare pr: or version: key
         // (SMD-3887 review pass 2: the check passed the role, and its first write was refused).
         await sql.unsafe(`REVOKE SELECT ON subject_repo_settings FROM ${SROLE}`);
         const noRepoRead = await sweep({}, sEnv, sUrl);
         await sql.unsafe(`GRANT SELECT ON subject_repo_settings TO ${SROLE}`);
-        assert(noRepoRead.code === 2 && noRepoRead.stderr.includes(`record_thought_subjects needs ${DOOR_GRANTS}`) && DOOR_GRANTS.includes("SELECT on subject_repo_settings") && ownCalls === asked,
+        assert(noRepoRead.code === 2 && noRepoRead.stderr.includes(`record_thought_subjects needs ${DOOR_GRANTS}`) && DOOR_GRANTS.includes("SELECT on subject_repo_settings") && jw.ownCalls === asked,
           `…and without SELECT on the subject-key repository, refused before any question, naming it (exit ${noRepoRead.code}: ${noRepoRead.stderr.trim().split("\n").slice(-1)[0]?.slice(0, 120)})`);
         await sql.unsafe(`REVOKE SELECT ON ob1_config FROM ${SROLE}`);
         const noConfigRead = await sweep({ dryRun: true }, sEnv, sUrl);
@@ -10176,27 +10278,27 @@ if (want("10h")) {
     const spawnedDry = await runScript(["bun", join(HERE, "extract-entities.ts"), "--url", URL_!, "--subjects", "--dry-run"], { env: env as Record<string, string>, cwd: HERE });
     assert(/, reasoning on, at most 42 s a call \(/m.test(timed.stdout) && spawnedDry.code === 0 && /, reasoning on, at most 900 s a call \(subject:stub-judge@p4r\)$/m.test(spawnedDry.stdout),
       `--timeout over the default, and the CLI without it leaving the sweep its own (exit ${spawnedDry.code}: ${spawnedDry.stdout.split("\n").find((l) => /subjects:/.test(l))?.trim().slice(-60)})`);
-    asked = ownCalls;
+    asked = jw.ownCalls;
     const onRun = await sweep({ switchKey: true });
     const prOn = (await standingOf(pr))!;
-    assert(prOn.key === "pr:727" && prOn.judge === "subject:stub-judge@p4r" && prOn.recipe?.reasoning === "on" && ownCalls - asked === asks(onDry) && ownEfforts.slice(asked).every((e) => e === "unsent")
+    assert(prOn.key === "pr:727" && prOn.judge === "subject:stub-judge@p4r" && prOn.recipe?.reasoning === "on" && jw.ownCalls - asked === asks(onDry) && ownEfforts.slice(asked).every((e) => e === "unsent")
         && /\(1 by stub-judge\), 1 in place of a standing one \(0 with a new key\)/.test(tally(onRun)),
       `…asked again with its reasoning on, the provider's default (no effort sent), and found again under the key with the \`r\`, its recipe naming it (exit ${onRun.code}: ${tally(onRun)})`);
     // An effort is sent as asked, keyed as on, and named in the recipe (review pass 1: only a dry run held it); its pool
     // is the default's, in which the thought, made out of date here, is put back by hand.
     await asV1(pr, "pr:727", "model", "subject:stub-judge@p1");
     await sql`SELECT requeue_thought_work(${POOL}, ${pr}::uuid)`;
-    asked = ownCalls;
+    asked = jw.ownCalls;
     const lowRun = await sweep({}, lowEnv);
     const prLow = (await standingOf(pr))!;
-    assert(prLow.key === "pr:727" && prLow.judge === "subject:stub-judge@p4r" && prLow.recipe?.reasoning === "low" && ownCalls - asked === 1 && ownEfforts.slice(asked).every((e) => e === "low"),
+    assert(prLow.key === "pr:727" && prLow.judge === "subject:stub-judge@p4r" && prLow.recipe?.reasoning === "low" && jw.ownCalls - asked === 1 && ownEfforts.slice(asked).every((e) => e === "low"),
       `…an effort asked for is sent as asked, the subject found under the key with the \`r\`, its recipe naming the effort (exit ${lowRun.code}: ${tally(lowRun)})`);
     await asV1(pr, "pr:727", "model", "subject:stub-judge@p1");
-    asked = ownCalls;
+    asked = jw.ownCalls;
     const offRun = await sweep({ switchKey: true }, offEnv);
     const prOff = (await standingOf(pr))!;
-    assert(prOff.key === "pr:727" && prOff.judge === "subject:stub-judge@p4" && prOff.recipe?.reasoning === "off" && ownCalls - asked === asks(beforeX) + 1 && ownEfforts.slice(asked).every((e) => e === "none"),
-      `…and with it off, its pool named, the release note's subject found with it on is not pooled, and one out of date is asked with no reasoning pass and found under the key without the \`r\`, its recipe naming it (exit ${offRun.code}, ${ownCalls - asked} asked: ${tally(offRun)})`);
+    assert(prOff.key === "pr:727" && prOff.judge === "subject:stub-judge@p4" && prOff.recipe?.reasoning === "off" && jw.ownCalls - asked === asks(beforeX) + 1 && ownEfforts.slice(asked).every((e) => e === "none"),
+      `…and with it off, its pool named, the release note's subject found with it on is not pooled, and one out of date is asked with no reasoning pass and found under the key without the \`r\`, its recipe naming it (exit ${offRun.code}, ${jw.ownCalls - asked} asked: ${tally(offRun)})`);
     // A key that runs past the current suffix is no pass's (review pass 1: held in TypeScript alone, so a SQL match
     // anywhere in the key passed): pooled under either setting.
     await asV1(pr, "pr:727", "model", "subject:stub-judge@p4rr");
@@ -10207,21 +10309,21 @@ if (want("10h")) {
     // A call past the limit names the sweep's own limit, not the provider's knob, which the sweep overrides (review
     // pass 2): the stub answers after 1.5 s, the limit is 1 s; the claim fails, for --retry-failed. A run by hand probes
     // nothing after it, the probe a following run's (PR 6b-1's review pass 2, mutant: a hand run probing lived).
-    judgeMode = "slow";
-    const slowProbes = probes;
-    const slowRun = await sweep({ timeout: 1, limit: 1, switchKey: true }).finally(() => { judgeMode = "answer"; });
+    jw.judgeMode = "slow";
+    const slowProbes = jw.probes;
+    const slowRun = await sweep({ timeout: 1, limit: 1, switchKey: true }).finally(() => { jw.judgeMode = "answer"; });
     assert(slowRun.code === 1 && /: no answer \(timed out after 1 s, the sweep's limit a call, which --timeout sets\); --retry-failed asks it again/.test(slowRun.stderr) && !/OB1_LLM_TIMEOUT/.test(slowRun.stderr) && (await poolOf()).failed >= 1
-        && probes === slowProbes,
+        && jw.probes === slowProbes,
       `a call past the limit is unanswered, its claim failed, its line naming --timeout, not OB1_LLM_TIMEOUT (exit ${slowRun.code}: ${slowRun.stderr.trim().split("\n")[0]?.slice(0, 160)})`);
     // Review pass 1's cases, each from a pool holding only the thought it is about: the rest finished here.
     await sql`UPDATE thought_work_claims SET status = 'succeeded', finished_at = now(), ttl_expires_at = NULL WHERE work_type = ${POOL} AND status IN ('pending', 'failed', 'claimed')`;
     // A key the door refuses — a judge model's name too long for 111's pass key — fails the claim, said once, exit 1,
     // the out-of-date subject standing and counted (no case reached it).
     await sql`SELECT requeue_thought_work(${POOL}, ${pr}::uuid)`;
-    asked = ownCalls;
+    asked = jw.ownCalls;
     const refusedKey = await sweep({}, { ...env, OB1_JUDGE_MODEL: `stub-judge-${"l".repeat(200)}` });
     assert(refusedKey.code === 1 && /record_thought_subjects refused the key/.test(refusedKey.stderr)
-        && tally(refusedKey) === "0 subject(s) recorded; 1 keys refused — among them, 1 with an out-of-date subject still standing" && ownCalls === asked + 1 && (await claimOf(pr))?.status === "failed" && (await claimOf(pr))?.last_error?.startsWith("record_thought_subjects refused the key: ") === true,
+        && tally(refusedKey) === "0 subject(s) recorded; 1 keys refused — among them, 1 with an out-of-date subject still standing" && jw.ownCalls === asked + 1 && (await claimOf(pr))?.status === "failed" && (await claimOf(pr))?.last_error?.startsWith("record_thought_subjects refused the key: ") === true,
       `a key the door refuses fails the claim, said, exit 1, the out-of-date subject counted standing (exit ${refusedKey.code}: ${tally(refusedKey)})`);
     // An answer naming nothing about a text that moved while the model answered closes nothing: the close reads the
     // fingerprint the sweep read (a close reading the text now closed the out-of-date subject on an answer about a text
@@ -10229,41 +10331,41 @@ if (want("10h")) {
     await asV1(utf, "phrase:utf export", "model", "subject:stub-judge@p1");
     await sql`SELECT requeue_thought_work(${POOL}, ${utf}::uuid)`;
     let movedUtf = false;
-    onOwn = (t) => {
+    jw.onOwn = (t) => {
       if (movedUtf || !t.includes("UTF-8 handling")) return undefined;
       movedUtf = true;
       return sql`SELECT update_thought(${utf}::uuid, ${"Reviewed and merged pull request 727, the UTF-8 export, nothing filed."})`;
     };
-    asked = ownCalls;
-    const closeRace = await sweep().finally(() => { onOwn = null; });
+    asked = jw.ownCalls;
+    const closeRace = await sweep().finally(() => { jw.onOwn = null; });
     assert(closeRace.code === 0 && tally(closeRace) === "1 subject(s) recorded (1 by stub-judge), 1 in place of a standing one (1 with a new key); 1 edited mid-sweep"
-        && (await standingOf(utf))?.key === "pr:727" && ownCalls === asked + 2,
-      `an answer naming nothing about a text that moved closes nothing, the run taking it again at its new text (exit ${closeRace.code}, ${ownCalls - asked} asked: ${tally(closeRace)})`);
+        && (await standingOf(utf))?.key === "pr:727" && jw.ownCalls === asked + 2,
+      `an answer naming nothing about a text that moved closes nothing, the run taking it again at its new text (exit ${closeRace.code}, ${jw.ownCalls - asked} asked: ${tally(closeRace)})`);
     // A ticket filed after the thought was asked — a metadata edit — pools it again, and the rule reads it, no model
     // asked (the pool never took it again).
-    asked = ownCalls;
+    asked = jw.ownCalls;
     await sql`SELECT update_thought(${none}::uuid, NULL, ${{ issue: "SMD-55" }}::jsonb)`;
     const filedLater = await sweep();
     const noneFiled = await standingOf(none);
-    assert(filedLater.code === 0 && /^1 subject\(s\) recorded \(1 by the ticket filed under\)/.test(tally(filedLater)) && noneFiled?.key === "ticket:SMD-55" && noneFiled.by === "metadata" && ownCalls === asked,
+    assert(filedLater.code === 0 && /^1 subject\(s\) recorded \(1 by the ticket filed under\)/.test(tally(filedLater)) && noneFiled?.key === "ticket:SMD-55" && noneFiled.by === "metadata" && jw.ownCalls === asked,
       `a ticket filed after the thought was asked pools it again, and the rule records it, no model asked (exit ${filedLater.code}: ${tally(filedLater)})`);
     // A ticket filed, moved or taken away on a thought whose subject is current at its text: the trigger pools it, and
     // the sweep reads the rules again, current only when they agree (review pass 2: it was finished as current, the
     // fingerprint the text's alone). Filed on the release note the model keyed, the rule's ticket replaces it; moved on
     // the session summary just filed, the new one replaces the old; taken from the ticket row, the model is asked and,
     // naming nothing, the rule's subject is closed.
-    asked = ownCalls;
+    asked = jw.ownCalls;
     await sql`SELECT update_thought(${release}::uuid, NULL, ${{ ticket: "SMD-60" }}::jsonb)`;
     await sql`SELECT update_thought(${none}::uuid, NULL, ${{ issue: "SMD-56" }}::jsonb)`;
     const refiled = await sweep();
     const releaseFiled = await standingOf(release), noneRefiled = await standingOf(none);
     assert(refiled.code === 0 && tally(refiled) === "2 subject(s) recorded (2 by the ticket filed under), 2 in place of a standing one (2 with a new key)"
-        && releaseFiled?.key === "ticket:SMD-60" && releaseFiled.by === "metadata" && noneRefiled?.key === "ticket:SMD-56" && ownCalls === asked,
+        && releaseFiled?.key === "ticket:SMD-60" && releaseFiled.by === "metadata" && noneRefiled?.key === "ticket:SMD-56" && jw.ownCalls === asked,
       `a ticket filed on a thought a model keyed, or moved on one a rule keyed, is read again and replaces the subject, no model asked (exit ${refiled.code}: ${tally(refiled)})`);
-    asked = ownCalls;
+    asked = jw.ownCalls;
     await sql`SELECT update_thought(${fresh}::uuid, NULL, ${{ issue: null }}::jsonb)`;
     const unfiled = await sweep();
-    assert(unfiled.code === 0 && tally(unfiled) === "0 subject(s) recorded; 1 the model named nothing for (1 out-of-date subject(s) closed)" && (await standingOf(fresh)) === undefined && ownCalls === asked + 1,
+    assert(unfiled.code === 0 && tally(unfiled) === "0 subject(s) recorded; 1 the model named nothing for (1 out-of-date subject(s) closed)" && (await standingOf(fresh)) === undefined && jw.ownCalls === asked + 1,
       `a ticket taken away: the model is asked, and naming nothing, the rule's subject is closed (exit ${unfiled.code}: ${tally(unfiled)})`);
     // A thought holding a set (130), out of date, the model naming nothing for it: the sweep closes the whole set and
     // finishes the claim, the thought asked once, and a dry run counts it once (SMD-3306 PR 7a-3b-1: the close of one
@@ -10272,13 +10374,13 @@ if (want("10h")) {
     await sql`SELECT record_thought_subjects(${fresh}::uuid, ARRAY['phrase:an old set', 'pr:7310'], 'model', 'subject:stub-judge@p1', NULL, ${await fpOf(fresh)}, NULL)`;
     await sql`SELECT requeue_thought_work(${POOL}, ${fresh}::uuid)`;
     const setDry = await sweep({ dryRun: true });
-    asked = ownCalls;
+    asked = jw.ownCalls;
     // Bounded, so a sweep that asks the thought again stops at three, not at the alarm, which this section runs off.
     const setSwept = await sweep({ limit: 3 });
     assert(/would: of 1 thought\(s\), record none by the rules; ask stub-judge about 1 \(1 with an out-of-date subject\)\./.test(setDry.stdout)
         && setSwept.code === 0 && tally(setSwept) === "0 subject(s) recorded; 1 the model named nothing for (2 out-of-date subject(s) closed)"
-        && (await standingOf(fresh)) === undefined && ownCalls === asked + 1 && (await claimOf(fresh))?.status === "succeeded",
-      `a thought holding an out-of-date set the model names nothing for: counted once by a dry run, asked once, its whole set closed and its claim finished (exit ${setSwept.code}, ${ownCalls - asked} asked: ${tally(setSwept)}; dry: ${setDry.stdout.split("\n").find((l) => /would:/.test(l))?.trim().slice(0, 120)})`);
+        && (await standingOf(fresh)) === undefined && jw.ownCalls === asked + 1 && (await claimOf(fresh))?.status === "succeeded",
+      `a thought holding an out-of-date set the model names nothing for: counted once by a dry run, asked once, its whole set closed and its claim finished (exit ${setSwept.code}, ${jw.ownCalls - asked} asked: ${tally(setSwept)}; dry: ${setDry.stdout.split("\n").find((l) => /would:/.test(l))?.trim().slice(0, 120)})`);
     // The thought left as a passing run leaves it, whatever this run did: a set still standing, or its claim pending,
     // would loop a later unbounded sweep of this section, the alarm off.
     await sql`SELECT record_thought_subjects(${fresh}::uuid, NULL, NULL, 'subject:stub-judge@p1', NULL, NULL, NULL)`;
@@ -10291,12 +10393,12 @@ if (want("10h")) {
     await sql`SELECT record_thought_subjects(${narrow}::uuid, ARRAY['pr:727', 'phrase:a review before its notes'], 'model', 'subject:stub-judge@p4r', NULL,
       (SELECT COALESCE(content_fingerprint, content_fingerprint_of(content)) FROM thoughts WHERE id = ${narrow}::uuid), NULL)`;
     await sql`SELECT update_thought(${narrow}::uuid, ${"[10h] a merged pull request 727, reviewed, its notes since"})`;
-    asked = ownCalls;
+    asked = jw.ownCalls;
     const narrowed = await sweep({ limit: 3 });
     const narrowLeft = (await subjects()).filter((x) => x.thought === narrow && x.standing).map((x) => x.key).join(",");
     assert(narrowed.code === 0 && tally(narrowed) === "1 thought(s)' subjects recorded (1 by stub-judge; 0 subject(s) written), 1 in place of a standing one (0 with a new key)"
-        && narrowLeft === "pr:727" && ownCalls === asked + 1,
-      `a set narrowed to the key the model names: pr:727 kept, the phrase closed, counted one replacement and no new key (exit ${narrowed.code}, ${ownCalls - asked} asked: ${tally(narrowed)}; standing ${narrowLeft})`);
+        && narrowLeft === "pr:727" && jw.ownCalls === asked + 1,
+      `a set narrowed to the key the model names: pr:727 kept, the phrase closed, counted one replacement and no new key (exit ${narrowed.code}, ${jw.ownCalls - asked} asked: ${tally(narrowed)}; standing ${narrowLeft})`);
     await sql`DELETE FROM thoughts WHERE id = ${narrow}::uuid`;
     // Sets (SMD-3306 PRs 7a-3b-2 and 7a-3b-3): the header rule's version 4 keying a header that lists one ticket, with
     // the hook's word and without, and leaving one that lists several to the model; the judge's question answering
@@ -10348,14 +10450,14 @@ if (want("10h")) {
       await sql`SELECT record_thought_subjects(${old}::uuid, ARRAY['ticket:SMD-77'], 'first_line', 'subject:first_line@r2', NULL, ${await fpOf(old)}, NULL)`;
       const many = await seed("[10h] four tickets reviewed together: SMD-71, SMD-72, SMD-73 and SMD-74.");
       const setsDry = await sweep({ dryRun: true });
-      asked = ownCalls;
+      asked = jw.ownCalls;
       const setsRun = await sweep({ limit: 4 });
       const [headerLeft, oldLeft, manyLeft] = [await standingOn(header), await standingOn(old), await standingOn(many)];
       const setsWould = setsDry.stdout.split("\n").find((l) => /would:/.test(l))?.trim() ?? "";
       assert(/^would: of 3 thought\(s\), record 1 by its session header's tickets \(1 in place of a standing subject, 0 with a new key\); ask stub-judge about 2\./.test(setsWould)
           && setsRun.code === 0 && tally(setsRun) === "3 thought(s)' subjects recorded (1 by the session header's tickets, 2 by stub-judge; 5 subject(s) written), 1 in place of a standing one (0 with a new key)"
-          && ownCalls === asked + 2,
-        `a header listing two, a version 2 header subject and a model's set: the thoughts recorded, and the subjects written on them (exit ${setsRun.code}, ${ownCalls - asked} asked: ${tally(setsRun)}; dry: ${setsWould.slice(0, 200)})`);
+          && jw.ownCalls === asked + 2,
+        `a header listing two, a version 2 header subject and a model's set: the thoughts recorded, and the subjects written on them (exit ${setsRun.code}, ${jw.ownCalls - asked} asked: ${tally(setsRun)}; dry: ${setsWould.slice(0, 200)})`);
       assert(headerLeft.map((x) => x.key).join() === "ticket:SMD-79" && headerLeft.every((x) => x.by === "model" && x.judge === "subject:stub-judge@p4r")
           && oldLeft.length === 1 && oldLeft[0].key === "ticket:SMD-77" && oldLeft[0].judge === "subject:first_line@r4",
         `the header listing two the model's, its one answer keyed; the version 2 subject found again under version 4 (${JSON.stringify([headerLeft, oldLeft].map((l) => l.map((x) => [x.key, x.judge])))})`);
@@ -10372,17 +10474,17 @@ if (want("10h")) {
       const widen = await seed(twoTickets("SMD-80", "SMD-81"));
       await sql`SELECT record_thought_subjects(${widen}::uuid, ARRAY['ticket:SMD-80'], 'model', 'subject:stub-judge@p4r', NULL, ${await fpOf(widen)}, NULL)`;
       await sql`SELECT update_thought(${widen}::uuid, ${twoTickets("SMD-80", "SMD-81") + "\n\nEdited."})`;
-      asked = ownCalls;
+      asked = jw.ownCalls;
       const widenRun = await sweep({ limit: 3 });
       const widenLeft = (await standingOn(widen)).map((x) => x.key).sort();
       assert(widenRun.code === 0 && tally(widenRun) === "1 subject(s) recorded (1 by stub-judge), 1 in place of a standing one (1 with a new key)"
-          && JSON.stringify(widenLeft) === JSON.stringify(["ticket:SMD-80", "ticket:SMD-81"]) && ownCalls === asked + 1,
+          && JSON.stringify(widenLeft) === JSON.stringify(["ticket:SMD-80", "ticket:SMD-81"]) && jw.ownCalls === asked + 1,
         `a set widened: a replacement with a new key, its one subject written counted (exit ${widenRun.code}: ${tally(widenRun)})`);
       // …pooled again at the same text, its set current: finished as current, not asked or written again.
       await sql`SELECT requeue_thought_work(${POOL}, ${widen}::uuid)`;
-      asked = ownCalls;
+      asked = jw.ownCalls;
       const widenAgain = await sweep({ limit: 1 });
-      assert(tally(widenAgain) === "0 subject(s) recorded; 1 already current" && ownCalls === asked, `a current set pooled again is finished as current (${tally(widenAgain)})`);
+      assert(tally(widenAgain) === "0 subject(s) recorded; 1 already current" && jw.ownCalls === asked, `a current set pooled again is finished as current (${tally(widenAgain)})`);
       const rejudged = await seed(twoTickets("SMD-80", "SMD-81").replace("Both done.", "Both done, judged before."));
       await sql`SELECT record_thought_subjects(${rejudged}::uuid, ARRAY['ticket:SMD-80'], 'model', 'subject:stub-judge@p3r', NULL, ${await fpOf(rejudged)}, NULL)`;
       const rejudgedRun = await sweep({ limit: 1 });
@@ -10397,10 +10499,10 @@ if (want("10h")) {
       const upgraded = await seed(twoTickets("SMD-68", "SMD-69"));
       await sql`SELECT record_thought_subjects(${upgraded}::uuid, ARRAY['ticket:SMD-68', 'ticket:SMD-69'], 'first_line', 'subject:first_line@r3', NULL, ${await fpOf(upgraded)}, NULL)`;
       const upgradedDry = await sweep({ dryRun: true });
-      asked = ownCalls;
+      asked = jw.ownCalls;
       const upgradedRun = await sweep({ limit: 1 });
       assert(/would: of 1 thought\(s\), record none by the rules; ask stub-judge about 1 \(1 with an out-of-date subject\)\./.test(upgradedDry.stdout)
-          && tally(upgradedRun) === "1 subject(s) recorded (1 by stub-judge), 1 in place of a standing one (0 with a new key)" && ownCalls === asked + 1
+          && tally(upgradedRun) === "1 subject(s) recorded (1 by stub-judge), 1 in place of a standing one (0 with a new key)" && jw.ownCalls === asked + 1
           && (await standingOn(upgraded)).map((x) => `${x.key} ${x.judge}`).join() === "ticket:SMD-69 subject:stub-judge@p4r",
         `version 3's header set found again under version 4: the model asked, the set narrowed to its one answer (${tally(upgradedRun)}; dry: ${upgradedDry.stdout.split("\n").find((l) => /would:/.test(l))?.trim().slice(0, 160)})`);
       await sql`DELETE FROM thoughts WHERE id = ${upgraded}::uuid`;
@@ -10409,13 +10511,13 @@ if (want("10h")) {
       // claim-time read's two errors cancel.
       const raceGone = await seed("[10h] a raced close, merged pull request 727");
       await sql`SELECT record_thought_subjects(${raceGone}::uuid, ARRAY['phrase:raced old'], 'model', 'subject:stub-judge@p1', NULL, ${await fpOf(raceGone)}, NULL)`;
-      onOwn = (t) => (t.includes("a raced close") ? sql`UPDATE thought_facets SET valid_until = now() WHERE thought_id = ${raceGone}::uuid AND kind = 'subject' AND valid_until IS NULL` : undefined);
-      const goneRun = await sweep({ limit: 1 }).finally(() => { onOwn = null; });
+      jw.onOwn = (t) => (t.includes("a raced close") ? sql`UPDATE thought_facets SET valid_until = now() WHERE thought_id = ${raceGone}::uuid AND kind = 'subject' AND valid_until IS NULL` : undefined);
+      const goneRun = await sweep({ limit: 1 }).finally(() => { jw.onOwn = null; });
       const raceCame = await seed("[10h] a raced write, merged pull request 727");
-      onOwn = async (t) => {
+      jw.onOwn = async (t) => {
         if (t.includes("a raced write")) await sql`SELECT record_thought_subjects(${raceCame}::uuid, ARRAY['phrase:raced in'], 'model', 'subject:stub-judge@p1', NULL, ${await fpOf(raceCame)}, NULL)`;
       };
-      const cameRun = await sweep({ limit: 1 }).finally(() => { onOwn = null; });
+      const cameRun = await sweep({ limit: 1 }).finally(() => { jw.onOwn = null; });
       assert(tally(goneRun) === "1 subject(s) recorded (1 by stub-judge)" && tally(cameRun) === "1 subject(s) recorded (1 by stub-judge), 1 in place of a standing one (1 with a new key)"
           && (await standingOn(raceGone)).map((x) => x.key).join() === "pr:727" && (await standingOn(raceCame)).map((x) => x.key).join() === "pr:727",
         `a set closed meanwhile is no replacement, one written meanwhile is (${tally(goneRun)} | ${tally(cameRun)})`);
@@ -10489,33 +10591,33 @@ if (want("10h")) {
       // (review pass 4, mutant: the "among them" count was unheld for a thought holding no subject).
       deadSets.push((await sql`INSERT INTO thoughts (content, metadata) VALUES ('[10h] a merged pull request 727, never keyed, its write deadlocked', '{}'::jsonb) RETURNING id::text AS id`)[0].id as string);
       await sql`SELECT requeue_thought_work(${POOL}, ${deadSets[2]}::uuid)`;
-      asked = ownCalls;
+      asked = jw.ownCalls;
       const { run: deadRun, count: deadTries } = await sweepBeside("zz_set_deadlock",
         "PERFORM nextval('zz_set_deadlock'); RAISE EXCEPTION 'deadlock detected (the suite''s)' USING ERRCODE = '40P01';",
         `CREATE TRIGGER zz_set_deadlock BEFORE INSERT OR UPDATE ON thought_facets FOR EACH ROW WHEN (NEW.thought_id IN ('${deadSets[0]}'::uuid, '${deadSets[1]}'::uuid, '${deadSets[2]}'::uuid)) EXECUTE FUNCTION zz_set_deadlock()`, 4);
       const deadClaims = await Promise.all(deadSets.map((id) => claimOf(id)));
       const deadStanding = (await subjects()).filter((x) => deadSets.includes(x.thought) && x.standing).length;
-      assert(deadRun.code === 1 && ownCalls === asked + 3 && deadStanding === 4 && deadTries === 9
+      assert(deadRun.code === 1 && jw.ownCalls === asked + 3 && deadStanding === 4 && deadTries === 9
           && deadClaims.every((c) => c?.status === "failed" && c.last_error?.startsWith("the server rolled its write's transaction back to break a deadlock, 3 times (deadlock detected (the suite's))") === true)
           && (deadRun.stderr.match(/: the server rolled its write's transaction back to break a deadlock, 3 times/g) ?? []).length === 1
           && tally(deadRun) === "0 subject(s) recorded; 3 failed on a write the server rolled back to break a deadlock — among them, 2 with an out-of-date subject still standing",
-        `a set's close or write rolled back to break a deadlock at each of its three tries fails its thought, asked once, its set standing, said once, and the run goes on (exit ${deadRun.code}, ${ownCalls - asked} asked, ${deadTries} tries, ${deadStanding} standing, claims ${JSON.stringify(deadClaims)}: ${tally(deadRun)}; ${deadRun.stderr.trim().slice(0, 300)})`);
+        `a set's close or write rolled back to break a deadlock at each of its three tries fails its thought, asked once, its set standing, said once, and the run goes on (exit ${deadRun.code}, ${jw.ownCalls - asked} asked, ${deadTries} tries, ${deadStanding} standing, claims ${JSON.stringify(deadClaims)}: ${tally(deadRun)}; ${deadRun.stderr.trim().slice(0, 300)})`);
       for (const id of deadSets) await sql`DELETE FROM thoughts WHERE id = ${id}::uuid`;
       // A deadlock as the server's come, at the commit (120's re-link is a deferred trigger), once: the transaction run
       // again lands, the close's set closed and the door's subject written, each asked once, nothing failed (pass 4).
       const onceSets = [await seedSet("[10h] a set deadlocked once, nothing in it to name", ["phrase:a set deadlocked once", "pr:7313"]),
         await seedSet("[10h] a merged pull request 727, its set deadlocked once", ["phrase:a write deadlocked once", "pr:7314"])];
-      asked = ownCalls;
+      asked = jw.ownCalls;
       const { run: onceRun, count: onceFired } = await sweepBeside("zz_set_deadlock_once",
         "IF nextval('zz_set_deadlock_once') = 1 THEN RAISE EXCEPTION 'deadlock detected (the suite''s, at the commit)' USING ERRCODE = '40P01'; END IF; RETURN NULL;",
         `CREATE CONSTRAINT TRIGGER zz_set_deadlock_once AFTER UPDATE ON thought_facets DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
           WHEN (OLD.thought_id IN ('${onceSets[0]}'::uuid, '${onceSets[1]}'::uuid)) EXECUTE FUNCTION zz_set_deadlock_once()`, 3);
       const onceClaims = await Promise.all(onceSets.map((id) => claimOf(id)));
       const onceLeft = (await subjects()).filter((x) => onceSets.includes(x.thought) && x.standing).map((x) => `${x.thought === onceSets[0] ? "close" : "door"}:${x.key}`).join(",");
-      assert(onceRun.code === 0 && ownCalls === asked + 2 && onceFired > 1 && onceClaims.every((c) => c?.status === "succeeded") && onceLeft === "door:pr:727"
+      assert(onceRun.code === 0 && jw.ownCalls === asked + 2 && onceFired > 1 && onceClaims.every((c) => c?.status === "succeeded") && onceLeft === "door:pr:727"
           && !/deadlock/.test(onceRun.stderr)
           && tally(onceRun) === "1 subject(s) recorded (1 by stub-judge), 1 in place of a standing one (1 with a new key); 1 the model named nothing for (2 out-of-date subject(s) closed)",
-        `a set's close or write rolled back at its commit to break a deadlock once is run again and lands, each asked once, nothing failed (exit ${onceRun.code}, ${ownCalls - asked} asked, the trigger ran ${onceFired} time(s), claims ${JSON.stringify(onceClaims)}, standing ${onceLeft}: ${tally(onceRun)}; ${onceRun.stderr.trim().slice(0, 300)})`);
+        `a set's close or write rolled back at its commit to break a deadlock once is run again and lands, each asked once, nothing failed (exit ${onceRun.code}, ${jw.ownCalls - asked} asked, the trigger ran ${onceFired} time(s), claims ${JSON.stringify(onceClaims)}, standing ${onceLeft}: ${tally(onceRun)}; ${onceRun.stderr.trim().slice(0, 300)})`);
       for (const id of onceSets) await sql`DELETE FROM thoughts WHERE id = ${id}::uuid`;
     })();
     // The pass's rule narrowing a set its rule found: counted recorded (review pass 1, mutant: a `closed` answer went
@@ -10538,13 +10640,13 @@ if (want("10h")) {
     await sql`SELECT record_thought_subjects(${ruleSet}::uuid, ARRAY['pr:92', 'ticket:SMD-92', 'version:v9.9.9'], 'first_line', ${subjectRuleKey("first_line")}, NULL, ${rf}, NULL)`;
     await sql`SELECT requeue_thought_work(${POOL}, ${ruleSet}::uuid)`;
     const ruleSetDry = await sweep({ dryRun: true });
-    asked = ownCalls;
+    asked = jw.ownCalls;
     const ruleSetSwept = await sweep({ limit: 3 });
     const ruleSetLeft = (await subjects()).filter((x) => x.thought === ruleSet && x.standing).map((x) => x.key);
     const ruleSetWould = ruleSetDry.stdout.split("\n").find((l) => /would:/.test(l))?.trim() ?? "";
     assert(/^would: of 1 thought\(s\), record 1 by its session header's tickets \(1 in place of a standing subject, 0 with a new key\)/.test(ruleSetWould)
         && ruleSetSwept.code === 0 && tally(ruleSetSwept) === "1 thought(s)' subjects recorded (1 by the session header's tickets; 0 subject(s) written), 1 in place of a standing one (0 with a new key)"
-        && JSON.stringify(ruleSetLeft) === JSON.stringify(["ticket:SMD-92"]) && ownCalls === asked,
+        && JSON.stringify(ruleSetLeft) === JSON.stringify(["ticket:SMD-92"]) && jw.ownCalls === asked,
       `a rule's set holding the rule's key and another is narrowed to the rule's key, a replacement and no new key, a dry run alike (exit ${ruleSetSwept.code}: ${tally(ruleSetSwept)}; left ${ruleSetLeft.join(",")}; dry: ${ruleSetWould.slice(0, 160)})`);
     await sql`DELETE FROM thoughts WHERE id = ${ruleSet}::uuid`;
     // An unread answer about a text edited while the model answered: its failed claim is no longer this run's when
@@ -10552,17 +10654,17 @@ if (want("10h")) {
     // (review pass 2: it counted as this run's failure, for --retry-failed).
     await sql`SELECT requeue_thought_work(${POOL}, ${garbled}::uuid)`;
     let garbledAsks = 0;
-    onOwn = (t) => {
+    jw.onOwn = (t) => {
       if (!t.includes("garbled")) return undefined;
       garbledAsks++;
       if (garbledAsks === 1) return sql`SELECT update_thought(${garbled}::uuid, ${"SMD-12 process note: a garbled answer comes back for this one, edited."})`;
-      garbledAnswers = false;
+      jw.garbledAnswers = false;
       return undefined;
     };
-    asked = ownCalls;
-    const lostRun = await sweep().finally(() => { onOwn = null; garbledAnswers = true; });
+    asked = jw.ownCalls;
+    const lostRun = await sweep().finally(() => { jw.onOwn = null; jw.garbledAnswers = true; });
     assert(lostRun.code === 0 && /^0 subject\(s\) recorded; 1 the model named nothing for, 1 answered not as JSON of the expected shape; 1 claim\(s\) no longer this run's when released/.test(tally(lostRun))
-        && !/claim\(s\) failed/.test(lostRun.stderr) && ownCalls === asked + 2 && (await claimOf(garbled))?.status === "succeeded",
+        && !/claim\(s\) failed/.test(lostRun.stderr) && jw.ownCalls === asked + 2 && (await claimOf(garbled))?.status === "succeeded",
       `a failed claim the edit pooled again is said as no longer the run's, and no failure of it, exit 0 (exit ${lostRun.code}: ${tally(lostRun)})`);
     // …and a finished claim pooled again while it was asked, its text as it was, beside a failed one kept: the run's
     // failure is the kept one, exit 1 (review pass 5, mutant: every claim lost counted as a failed one lost, exit 0).
@@ -10572,8 +10674,8 @@ if (want("10h")) {
     const lostOk = await seed("Reviewed and merged pull request 727 for the importer, pooled again while it is asked about.");
     await sql`SELECT requeue_thought_work(${POOL}, ${garbled}::uuid)`;
     let lostOkAsks = 0;
-    onOwn = (t) => (t.includes("pooled again while it is asked about") && ++lostOkAsks === 1 ? sql`SELECT requeue_thought_work(${POOL}, ${lostOk}::uuid)` : undefined);
-    const lostMix = await sweep().finally(() => { onOwn = null; });
+    jw.onOwn = (t) => (t.includes("pooled again while it is asked about") && ++lostOkAsks === 1 ? sql`SELECT requeue_thought_work(${POOL}, ${lostOk}::uuid)` : undefined);
+    const lostMix = await sweep().finally(() => { jw.onOwn = null; });
     assert(lostMix.code === 1 && /1 claim\(s\) no longer this run's when released/.test(tally(lostMix)) && /^ {2}1 claim\(s\) failed: /m.test(lostMix.stderr)
         && (await claimOf(garbled))?.status === "failed" && (await claimOf(lostOk))?.status === "succeeded" && (await standingOf(lostOk))?.key === "pr:727",
       `a finished claim pooled again while it was asked, beside a failed one kept: one failure, exit 1 (exit ${lostMix.code}: ${tally(lostMix)})`);
@@ -10581,17 +10683,17 @@ if (want("10h")) {
     // counted as deleted mid-sweep, not as named nothing (review pass 2).
     const doomed = await seed("A doomed note, deleted while the model answers.");
     await asV1(doomed, "phrase:doomed note", "model", "subject:stub-judge@p1");
-    onOwn = (t) => (t.includes("doomed note") ? sql`SELECT delete_thought(${doomed}::uuid, NULL::jsonb)` : undefined);
-    asked = ownCalls;
-    const goneAtClose = await sweep().finally(() => { onOwn = null; });
-    assert(goneAtClose.code === 0 && tally(goneAtClose) === "0 subject(s) recorded; 1 deleted mid-sweep" && ownCalls === asked + 1,
+    jw.onOwn = (t) => (t.includes("doomed note") ? sql`SELECT delete_thought(${doomed}::uuid, NULL::jsonb)` : undefined);
+    asked = jw.ownCalls;
+    const goneAtClose = await sweep().finally(() => { jw.onOwn = null; });
+    assert(goneAtClose.code === 0 && tally(goneAtClose) === "0 subject(s) recorded; 1 deleted mid-sweep" && jw.ownCalls === asked + 1,
       `a thought deleted while the model named nothing for it is counted as deleted mid-sweep (exit ${goneAtClose.code}: ${tally(goneAtClose)})`);
     // A gone worker's lease run out, under its attempts: the pool line and a dry run count it, and a run takes it and
     // finishes it, not failing it (neither counted it: "1/0").
     await sql`UPDATE thought_work_claims SET status = 'claimed', worker_id = 'subjects-gone', claimed_at = now() - interval '2 hours', ttl_expires_at = now() - interval '1 hour', attempt_count = 1, finished_at = NULL WHERE thought_id = ${garbled}::uuid AND work_type = ${POOL}`;
     const goneDry = await sweep({ dryRun: true });
-    garbledAnswers = false;
-    const goneRun = await sweep().finally(() => { garbledAnswers = true; });
+    jw.garbledAnswers = false;
+    const goneRun = await sweep().finally(() => { jw.garbledAnswers = true; });
     assert(/^ {2}pool subjects:r1\.4:p4r: 0 pending, 1 leased \(1 run out, taken again\)/m.test(goneDry.stdout) && /would: of 1 thought\(s\)/.test(goneDry.stdout)
         && goneRun.code === 0 && tally(goneRun) === "0 subject(s) recorded; 1 the model named nothing for" && (await claimOf(garbled))?.status === "succeeded",
       `a gone worker's lease run out is counted, taken and finished (exit ${goneRun.code}: ${tally(goneRun)})`);
@@ -10610,9 +10712,9 @@ if (want("10h")) {
     // count said too).
     await sql`SELECT requeue_thought_work(${POOL}, ${garbled}::uuid)`;
     await sql`SELECT requeue_thought_work(${POOL}, ${release}::uuid)`;
-    garbledAnswers = false;
-    onOwn = (t) => (t.includes("a garbled answer comes back") ? sql`UPDATE thought_work_claims SET status = 'claimed', worker_id = 'subjects-gone', claimed_at = now() - interval '2 hours', ttl_expires_at = now() - interval '1 hour', attempt_count = 3, finished_at = NULL WHERE thought_id = ${release}::uuid AND work_type = ${POOL}` : undefined);
-    const midSpent = await sweep().finally(() => { onOwn = null; garbledAnswers = true; });
+    jw.garbledAnswers = false;
+    jw.onOwn = (t) => (t.includes("a garbled answer comes back") ? sql`UPDATE thought_work_claims SET status = 'claimed', worker_id = 'subjects-gone', claimed_at = now() - interval '2 hours', ttl_expires_at = now() - interval '1 hour', attempt_count = 3, finished_at = NULL WHERE thought_id = ${release}::uuid AND work_type = ${POOL}` : undefined);
+    const midSpent = await sweep().finally(() => { jw.onOwn = null; jw.garbledAnswers = true; });
     const releaseClaim = await claimOf(release);
     assert(midSpent.code === 1 && /^ {2}pool subjects:r1\.4:p4r: 2 pending/m.test(midSpent.stdout) && !/run out at their last attempt/.test(midSpent.stdout)
         && /1 claim\(s\) whose lease ran out at its last attempt failed while this run claimed/.test(midSpent.stderr)
@@ -10624,13 +10726,13 @@ if (want("10h")) {
     // replaced the rule's subject, the claim finished, and no run took the thought again).
     const raced = await seed("Raced: reviewed and merged pull request 727 for the search page.");
     let inner = null as SweepRun | null;
-    onOwn = async (t) => {
+    jw.onOwn = async (t) => {
       if (!t.includes("Raced:")) return;
-      onOwn = null;
+      jw.onOwn = null;
       await sql`SELECT update_thought(${raced}::uuid, NULL, ${{ ticket: "SMD-81" }}::jsonb)`;
       inner = await sweep();
     };
-    const outer = await sweep().finally(() => { onOwn = null; });
+    const outer = await sweep().finally(() => { jw.onOwn = null; });
     const racedNow = await standingOf(raced);
     assert(inner !== null && /^1 subject\(s\) recorded \(1 by the ticket filed under\)/.test(tally(inner)) && /1 edited mid-sweep/.test(tally(outer))
         && racedNow?.key === "ticket:SMD-81" && racedNow.by === "metadata" && (await claimOf(raced))?.status === "succeeded",
@@ -10647,13 +10749,13 @@ if (want("10h")) {
     const heldT = await seed("Held: a note the export page answered while its pool was named again.");
     let heldAsks = 0;
     let back = null as SweepRun | null;
-    garbledAnswers = false;
-    onOwn = async (t) => {
+    jw.garbledAnswers = false;
+    jw.onOwn = async (t) => {
       if (!t.includes("Held:") || ++heldAsks > 1) return;
       await setNamed("subjects:r0");
       back = await sweep({ switchKey: true });
     };
-    const heldRun = await sweep().finally(() => { onOwn = null; garbledAnswers = true; });
+    const heldRun = await sweep().finally(() => { jw.onOwn = null; jw.garbledAnswers = true; });
     assert(heldAsks === 1 && back !== null && /^ {2}pool subjects:r1\.4:p4r: named \(subjects:r0 was\)/m.test(back.stdout) && (await claimOf(heldT))?.status === "succeeded" && heldRun.code === 0,
       `a naming at a key's switch back leaves a claim a live run holds to it: the thought asked once (${heldAsks} asked; exit ${heldRun.code}; ${back === null ? "no naming" : back.stdout.split("\n").find((l) => /pool subjects/.test(l))?.trim().slice(0, 100)})`);
     // …and a subject another run wrote while the model was asked, under another key, which the answer naming nothing
@@ -10668,12 +10770,12 @@ if (want("10h")) {
       recordSubject(sql, { id, fingerprint: await fpNow(id) }, [key], "model", judge, subjectRecipe({ by: "model", model: "stub-judge", temperature: 0, reasoning: "off", answers: ["{}"] }), null);
     await asOther(meanOld, "phrase:the oldest question", "subject:stub-judge@p1");
     const meanAsks = { none: 0, older: 0 };
-    onOwn = async (t) => {
+    jw.onOwn = async (t) => {
       const which = t.includes("Meanwhile, none:") ? "none" : t.includes("Meanwhile, older:") ? "older" : null;
       if (which === null || ++meanAsks[which] > 1) return;
       await asOther(which === "none" ? meanNone : meanOld, "phrase:an older question", "subject:stub-judge@p4");
     };
-    const meanRun = await sweep().finally(() => { onOwn = null; });
+    const meanRun = await sweep().finally(() => { jw.onOwn = null; });
     assert(meanAsks.none === 2 && meanAsks.older === 2 && (await standingOf(meanNone)) === undefined && (await standingOf(meanOld)) === undefined
         && /2 given a subject elsewhere mid-sweep/.test(tally(meanRun)) && /2 out-of-date subject\(s\) closed/.test(tally(meanRun))
         && (await claimOf(meanNone))?.status === "succeeded" && (await claimOf(meanOld))?.status === "succeeded",
@@ -10683,12 +10785,12 @@ if (want("10h")) {
     // a claim another run had finished, and the thought was asked again).
     const leasedT = await seed("Leased: a note another run took and named while this one asked.");
     let leasedAsks = 0;
-    onOwn = async (t) => {
+    jw.onOwn = async (t) => {
       if (!t.includes("Leased:") || ++leasedAsks > 1) return;
       await sql`UPDATE thought_work_claims SET worker_id = 'subjects-other', claimed_at = now(), ttl_expires_at = now() + interval '600 seconds' WHERE thought_id = ${leasedT}::uuid AND work_type = ${POOL}`;
       await asOther(leasedT, "phrase:a note taken elsewhere", "subject:stub-judge@p4r");
     };
-    const leasedRun = await sweep().finally(() => { onOwn = null; });
+    const leasedRun = await sweep().finally(() => { jw.onOwn = null; });
     const [leasedClaim] = (await sql`SELECT status, worker_id FROM thought_work_claims WHERE thought_id = ${leasedT}::uuid AND work_type = ${POOL}`) as { status: string; worker_id: string | null }[];
     assert(leasedAsks === 1 && leasedClaim?.status === "claimed" && leasedClaim.worker_id === "subjects-other"
         && /1 given a subject elsewhere mid-sweep/.test(tally(leasedRun)) && /; 1 claim\(s\) no longer this run's when released/.test(leasedRun.stdout),
@@ -10703,7 +10805,7 @@ if (want("10h")) {
     let lockedRun = null as SweepRun | null;
     try {
       const between = await betweenClient.reserve();
-      onOwn = async (t) => {
+      jw.onOwn = async (t) => {
         if (!t.includes("Locked:") || betweenDone !== null) return;
         const fp = await fpNow(lockedT);
         await between`BEGIN`;
@@ -10714,7 +10816,7 @@ if (want("10h")) {
           await between`COMMIT`;
         })();
       };
-      lockedRun = await sweep().finally(() => { onOwn = null; });
+      lockedRun = await sweep().finally(() => { jw.onOwn = null; });
       await betweenDone;
       between.release();
     } finally {
@@ -10733,7 +10835,7 @@ if (want("10h")) {
     await sql`UPDATE thought_work_claims SET status = 'succeeded', finished_at = now(), worker_id = NULL, ttl_expires_at = NULL
                WHERE work_type = ${POOL} AND status IN ('pending', 'claimed') AND thought_id NOT IN (${flipT}::uuid, ${flipF}::uuid)`;
     const flipAsks = { text: 0, ticket: 0 };
-    onOwn = async (t) => {
+    jw.onOwn = async (t) => {
       const which = t.includes("Flipped too:") ? "ticket" : t.includes("Flipped:") ? "text" : null;
       if (which === null || ++flipAsks[which] > 1) return;
       await setNamed("subjects:r0");
@@ -10742,7 +10844,7 @@ if (want("10h")) {
         : sql`SELECT update_thought(${flipF}::uuid, NULL, ${{ ticket: "SMD-88" }}::jsonb)`);
       await setNamed(POOL);
     };
-    const flipRun = await sweep().finally(() => { onOwn = null; });
+    const flipRun = await sweep().finally(() => { jw.onOwn = null; });
     assert(flipAsks.text === 2 && flipAsks.ticket === 1 && /2 edited mid-sweep/.test(tally(flipRun))
         && (await standingOf(flipF))?.key === "ticket:SMD-88" && (await claimOf(flipT))?.status === "succeeded",
       `a text edited, or a ticket filed, while another pool was named during the call is read again, not finished at what was read (${flipAsks.text} and ${flipAsks.ticket} asked: ${tally(flipRun)})`);
@@ -10756,24 +10858,24 @@ if (want("10h")) {
     await sql`SELECT update_thought(${refiledT}::uuid, NULL, ${{ ticket: null }}::jsonb)`;
     let refiledTAsks = 0;
     let otherRun = null as SweepRun | null;
-    onOwn = async (t) => {
+    jw.onOwn = async (t) => {
       if (!t.includes("Refiled:") || ++refiledTAsks > 1) return;
       await sql`SELECT update_thought(${refiledT}::uuid, NULL, ${{ ticket: "SMD-89" }}::jsonb)`;
       otherRun = await sweep();
     };
-    const refiledTRun = await sweep().finally(() => { onOwn = null; });
+    const refiledTRun = await sweep().finally(() => { jw.onOwn = null; });
     const refiledTNow = await standingOf(refiledT);
     assert(refiledTFirst?.key === "ticket:SMD-89" && refiledTAsks === 1 && otherRun !== null && /1 already current/.test(tally(otherRun)) && /1 edited mid-sweep/.test(tally(refiledTRun)) && refiledTNow?.key === "ticket:SMD-89",
       `a ticket taken away and put back while the model was asked, the thought finished as current meanwhile: the empty answer closes nothing (${otherRun === null ? "no other run" : tally(otherRun)}; ${tally(refiledTRun)}; ${refiledTNow?.key ?? "none standing"})`);
     // A stop during a pause for the provider ends the sweep there, the call not made again (review pass 2: four were).
     await sql`SELECT requeue_thought_work(${POOL}, ${garbled}::uuid)`;
     const pauseStop = new AbortController();
-    judgeMode = "503";
-    onOwn = () => { pauseStop.abort(); };
-    asked = ownCalls;
-    const paused = await sweep({ signal: pauseStop.signal }).finally(() => { judgeMode = "answer"; onOwn = null; });
-    assert(paused.code === 130 && ownCalls === asked + 1 && (await claimOf(garbled))?.status === "pending",
-      `a stop during a pause ends the sweep there, one call made, the claim back in the pool (exit ${paused.code}, ${ownCalls - asked} call(s))`);
+    jw.judgeMode = "503";
+    jw.onOwn = () => { pauseStop.abort(); };
+    asked = jw.ownCalls;
+    const paused = await sweep({ signal: pauseStop.signal }).finally(() => { jw.judgeMode = "answer"; jw.onOwn = null; });
+    assert(paused.code === 130 && jw.ownCalls === asked + 1 && (await claimOf(garbled))?.status === "pending",
+      `a stop during a pause ends the sweep there, one call made, the claim back in the pool (exit ${paused.code}, ${jw.ownCalls - asked} call(s))`);
     // A caller's client of one connection: a run at a key's change names and pools on the connection it pins, and lets
     // the pool's lock go as it ends, the client still open (review pass 2: a statement on the shared client waited on
     // the pinned connection without end, and a run without its unlock left the lock held for every later run).
@@ -11188,7 +11290,7 @@ if (want("10h")) {
     await sql`SELECT requeue_thought_work(${OFF}, ${switchedT}::uuid)`;
     await offOnly(switchedT);
     let switched = false;
-    onOwn = async (t) => {
+    jw.onOwn = async (t) => {
       if (switched || !t.includes("Switched:")) return;
       switched = true;
       await setNamed(POOL);
@@ -11196,12 +11298,12 @@ if (want("10h")) {
       await sql`SELECT requeue_thought_work(${POOL}, ${switchedT}::uuid)`;
       await sql`UPDATE thought_work_claims SET status = 'succeeded', finished_at = now() WHERE thought_id = ${switchedT}::uuid AND work_type = ${POOL}`;
     };
-    asked = ownCalls;
-    const offSwitched = await sweep({}, offEnv).finally(() => { onOwn = null; });
+    asked = jw.ownCalls;
+    const offSwitched = await sweep({}, offEnv).finally(() => { jw.onOwn = null; });
     const switchedNow = await standingOf(switchedT);
     assert(offSwitched.code === 2 && /The subject pool is now subjects:r1\.4:p4r: another run named it while this one ran, so this run, under subjects:r1\.4:p4, records no subject more and stops here; what it holds goes back to its pool\./.test(offSwitched.stderr)
-        && switchedNow?.judge === "subject:stub-judge@p4r" && ownCalls === asked + 1 && (await claimOf(switchedT, OFF))?.status === "pending",
-      `a run whose pool is named elsewhere while it asks records no subject more and stops, exit 2, the new pool's subject standing (exit ${offSwitched.code}; ${switchedNow?.judge}; ${ownCalls - asked} asked)`);
+        && switchedNow?.judge === "subject:stub-judge@p4r" && jw.ownCalls === asked + 1 && (await claimOf(switchedT, OFF))?.status === "pending",
+      `a run whose pool is named elsewhere while it asks records no subject more and stops, exit 2, the new pool's subject standing (exit ${offSwitched.code}; ${switchedNow?.judge}; ${jw.ownCalls - asked} asked)`);
     // …and one whose answer writes nothing, not JSON here, stops at its next claim, asking nothing more.
     const switchedG = await seed("Switched, garbled: a note whose pool was switched as its answer came back.");
     const switchedNext = await seed("Switched, next: reviewed and merged pull request 727, pending behind it.");
@@ -11211,16 +11313,16 @@ if (want("10h")) {
     await sql`UPDATE thought_work_claims SET enqueued_at = now() - interval '1 minute' WHERE thought_id = ${switchedG}::uuid AND work_type = ${OFF}`;
     await offOnly(switchedG, switchedNext);
     let switchedAgain = false;
-    onOwn = async (t) => {
+    jw.onOwn = async (t) => {
       if (switchedAgain || !t.includes("Switched, garbled:")) return;
       switchedAgain = true;
       await setNamed(POOL);
     };
-    asked = ownCalls;
-    const offStopped = await sweep({}, offEnv).finally(() => { onOwn = null; });
-    assert(offStopped.code === 2 && /The subject pool is now subjects:r1\.4:p4r/.test(offStopped.stderr) && ownCalls === asked + 1
+    asked = jw.ownCalls;
+    const offStopped = await sweep({}, offEnv).finally(() => { jw.onOwn = null; });
+    assert(offStopped.code === 2 && /The subject pool is now subjects:r1\.4:p4r/.test(offStopped.stderr) && jw.ownCalls === asked + 1
         && (await claimOf(switchedG, OFF))?.status === "failed" && (await claimOf(switchedNext, OFF))?.status === "pending",
-      `…and one whose answer writes nothing stops at its next claim, asking nothing more (exit ${offStopped.code}; ${ownCalls - asked} asked)`);
+      `…and one whose answer writes nothing stops at its next claim, asking nothing more (exit ${offStopped.code}; ${jw.ownCalls - asked} asked)`);
     // …and one whose model names nothing closes no subject: here one found with the reasoning off, out of date under
     // the run's pool and current under the one named while it asked.
     const keptT = await seed("Switched back: a note whose subject stands under the pool named while it was asked.");
@@ -11230,12 +11332,12 @@ if (want("10h")) {
     await sql`UPDATE thought_work_claims SET status = 'succeeded', finished_at = now(), worker_id = NULL, ttl_expires_at = NULL
                WHERE work_type = ${POOL} AND status IN ('pending', 'claimed') AND thought_id <> ${keptT}::uuid`;
     let keptSwitch = false;
-    onOwn = async (t) => {
+    jw.onOwn = async (t) => {
       if (keptSwitch || !t.includes("Switched back:")) return;
       keptSwitch = true;
       await setNamed(OFF);
     };
-    const keptRun = await sweep().finally(() => { onOwn = null; });
+    const keptRun = await sweep().finally(() => { jw.onOwn = null; });
     assert(keptRun.code === 2 && /The subject pool is now subjects:r1\.4:p4: /.test(keptRun.stderr) && (await standingOf(keptT))?.judge === "subject:stub-judge@p4",
       `…and one whose model names nothing closes nothing, the subject current under the pool named now standing (exit ${keptRun.code}; ${(await standingOf(keptT))?.judge ?? "none standing"})`);
     // A naming waits for a write in flight under the pool it renames: the write locks the pool's name FOR SHARE first,
@@ -11251,7 +11353,7 @@ if (want("10h")) {
     let flightRun = null as SweepRun | null;
     try {
       const D = await doorHolder.reserve();
-      onOwn = async (t) => {
+      jw.onOwn = async (t) => {
         if (flightDone !== null || !t.includes("In flight:")) return;
         await D`BEGIN`;
         await D`SELECT pg_advisory_xact_lock(hashtextextended('ob1:subject:' || ${flightT}::uuid::text, 0))`;
@@ -11265,7 +11367,7 @@ if (want("10h")) {
           await D`COMMIT`;
         })();
       };
-      flightRun = await sweep({}, offEnv).finally(() => { onOwn = null; });
+      flightRun = await sweep({}, offEnv).finally(() => { jw.onOwn = null; });
       await flightDone;
       D.release();
     } finally {
@@ -11286,7 +11388,7 @@ if (want("10h")) {
     let emptyRun = null as SweepRun | null;
     try {
       const D = await emptyDoorHolder.reserve();
-      onOwn = async (t) => {
+      jw.onOwn = async (t) => {
         if (emptyDone !== null || !t.includes("In flight, empty:")) return;
         await D`BEGIN`;
         await D`SELECT pg_advisory_xact_lock(hashtextextended('ob1:subject:' || ${emptyT}::uuid::text, 0))`;
@@ -11300,7 +11402,7 @@ if (want("10h")) {
           await D`COMMIT`;
         })();
       };
-      emptyRun = await sweep({}, offEnv).finally(() => { onOwn = null; });
+      emptyRun = await sweep({}, offEnv).finally(() => { jw.onOwn = null; });
       await emptyDone;
       D.release();
     } finally {
@@ -11316,15 +11418,10 @@ if (want("10h")) {
     // Each case starts a window of its own, its size and share set (two in five trip one of five at a fifth).
     await sql`DELETE FROM thoughts`;
     await sql`DELETE FROM ob1_config WHERE key IN ('subject_pool_key', 'subject_pool_filled', ${JUDGE_WINDOW_KEY})`;
-    const savedGarbled = garbledAnswers;
+    const savedGarbled = jw.garbledAnswers;
     const alarmOwns: [string, string][] = [["alarm-good", '{"subjects":["the alarm case work"],"deliverables":[]}'], ["alarm-invented", '{"subjects":["SMD-999999"],"deliverables":[]}'],
       ["alarm-refused", '{"subjects":["refused topic"],"deliverables":[]}']];
     owns.push(...alarmOwns);
-    /** A window of its own for a case: none kept, and the alarm's size and share. */
-    const alarmAt = async (window: number, share = 1 / 5) => {
-      await sql`DELETE FROM ob1_config WHERE key = ${JUDGE_WINDOW_KEY}`;
-      Object.assign(JUDGE_ALARM, { window, share });
-    };
     const windowOf = async () => {
       const [row] = (await sql`SELECT value FROM ob1_config WHERE key = ${JUDGE_WINDOW_KEY}`) as { value: string }[];
       try {
@@ -11333,32 +11430,13 @@ if (want("10h")) {
         return null;
       }
     };
-    const seedAll = async (texts: string[], metadata: Record<string, unknown> = {}) => {
-      const ids: string[] = [];
-      for (const t of texts) ids.push(await seed(t, metadata));
-      return ids;
-    };
     const notes = (from: number, count: number, rest: string) => Array.from({ length: count }, (_, i) => `Alarm note ${from + i}: ${rest}`);
-    const statusOf = async (ids: string[]) => (await Promise.all(ids.map((id) => claimOf(id)))).map((c) => c?.status ?? "none");
-    const drop = (ids: string[]) => sql`DELETE FROM thoughts WHERE id = ANY(${sql.array(ids, "TEXT")}::uuid[])`;
     /** A finished claim of another work's pool on each thought, which a hand-back leaves as it was (review pass 4, run-it). */
     const otherWork = "extract:alarm-case@p1";
     const otherWorkClaims = (ids: string[]) => sql`
       INSERT INTO thought_work_claims (thought_id, work_type, status, finished_at) SELECT id, ${otherWork}, 'succeeded', now() FROM unnest(${sql.array(ids, "TEXT")}::uuid[]) AS id`;
     const otherStatus = async (ids: string[]) => (((await sql`
       SELECT string_agg(status, ',' ORDER BY thought_id) AS s FROM thought_work_claims WHERE work_type = ${otherWork} AND thought_id = ANY(${sql.array(ids, "TEXT")}::uuid[])`) as { s: string | null }[])[0].s ?? "");
-    /**
-     * A trigger of a case's own, its function named alike, `body` the function's: what the returned call drops, which a
-     * case calls in its finally.
-     */
-    const caseTrigger = async (name: string, timing: string, on: string, when: string, body: string) => {
-      await sql.unsafe(`CREATE FUNCTION ${name}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN ${body} END $$`);
-      await sql.unsafe(`CREATE TRIGGER ${name} ${timing} ON ${on} FOR EACH ROW WHEN (${when}) EXECUTE FUNCTION ${name}()`);
-      return async () => {
-        await sql.unsafe(`DROP TRIGGER ${name} ON ${on}`);
-        await sql.unsafe(`DROP FUNCTION ${name}()`);
-      };
-    };
     /** Another run's trip as the case's own stamp on the window, older than any run, its answers none. */
     const stampWindow = () => sql`
       INSERT INTO ob1_config (key, value) VALUES (${JUDGE_WINDOW_KEY}, jsonb_build_object('pool', ${POOL}::text, 'answers', '[]'::jsonb, 'tripped', '2000-01-01 00:00:00+00')::text)
@@ -11403,7 +11481,7 @@ if (want("10h")) {
       const nothingIds = await seedAll([...notes(1, 1, "a note the judge names nothing for."), ...notes(2, 1, "alarm-invented, a ticket it does not name."), ...notes(3, 4, "never taken.")]);
       const older = await asV1(nothingIds[0], "phrase:an older topic", "model", "subject:stub-judge@p4");
       await otherWorkClaims(nothingIds.slice(0, 2));
-      let asked = ownCalls;
+      let asked = jw.ownCalls;
       const nothingAhead = (by: string) => sql`UPDATE thought_work_claims SET enqueued_at = enqueued_at + ${by}::interval WHERE work_type = ${POOL} AND thought_id = ANY(${sql.array(nothingIds.slice(2), "TEXT")}::uuid[])`;
       await nothingAhead("30 days");
       const nothingRun = await alarmRun();
@@ -11412,18 +11490,18 @@ if (want("10h")) {
       const nothingClaims = await statusOf(nothingIds);
       const nothingStanding = (await subjects()).filter((s) => nothingIds.includes(s.thought) && s.standing).length;
       const nothingOther = await otherStatus(nothingIds);
-      assert(naming.code === 0 && older === "added" && nothingRun.code === 3 && ownCalls - asked === 2 && nothingClaims.every((c) => c === "pending") && nothingDue === 2 && nothingStanding === 0 && nothingOther === "succeeded,succeeded"
+      assert(naming.code === 0 && older === "added" && nothingRun.code === 3 && jw.ownCalls - asked === 2 && nothingClaims.every((c) => c === "pending") && nothingDue === 2 && nothingStanding === 0 && nothingOther === "succeeded,succeeded"
         && /\n {2}2 of the judge model's last 2 answers, across runs, gave no subject \(2 naming nothing a key holds\), more than 20% of the 5 the alarm reads \(db\/subject-sweep\.ts, JUDGE_ALARM\): the model, not the thoughts, is likely at fault, so the sweep stops here\./.test(nothingRun.stderr)
         && /\n {4}Check OB1_JUDGE_MODEL \(stub-judge\), the chat endpoint and OB1_SUBJECT_REASONING\. The 2 thought\(s\) it named nothing for are back in the pool, and the out-of-date subject\(s\) it closed on 1 of them stay closed until each is asked again\. Once the model is right, run it again\. The trip holds the pool's following runs, a scheduler's, of stub-judge: once the model is checked, a run of it with --judge-checked --limit 1 lifts its hold \(a run of another judge model is not held, and lifts nothing\)\. If it is right already, thoughts that truly have no subject, asked together as a hand-back or a pooling again brings them, tripped it: --judge-checked --limit 2 asks the 2 handed back, first in the pool, with the alarm off, lifting its hold too\.\n/.test(nothingRun.stderr),
-        `a judge naming nothing, empty or a ticket the thought does not name, stops the run at its second answer of five, exit 3: the two claims it finished back in the pool, the four it never took still there, the two no later than now, the out-of-date subject it closed said, another work's claims as they were (the naming's exit ${naming.code}, the older subject ${older}; exit ${nothingRun.code}, ${ownCalls - asked} asked, claims ${nothingClaims.join(",")}, ${nothingDue} of 2 due, ${nothingStanding} standing, the other work's ${nothingOther}): ${nothingRun.stderr.trim().slice(0, 500)}`);
+        `a judge naming nothing, empty or a ticket the thought does not name, stops the run at its second answer of five, exit 3: the two claims it finished back in the pool, the four it never took still there, the two no later than now, the out-of-date subject it closed said, another work's claims as they were (the naming's exit ${naming.code}, the older subject ${older}; exit ${nothingRun.code}, ${jw.ownCalls - asked} asked, claims ${nothingClaims.join(",")}, ${nothingDue} of 2 due, ${nothingStanding} standing, the other work's ${nothingOther}): ${nothingRun.stderr.trim().slice(0, 500)}`);
 
       // …and --judge-checked --limit 2, as the line offers, asks the two handed back, first in the pool, and no other
       // (review pass 4, run-it: handed back to the pool's tail, they came after the backlog, which it asked unguarded).
-      asked = ownCalls;
+      asked = jw.ownCalls;
       const limitedRun = await alarmRun({ judgeChecked: true, limit: 2 });
       const limitedClaims = await statusOf(nothingIds);
-      assert(limitedRun.code === 0 && ownCalls - asked === 2 && limitedClaims.join(",") === "succeeded,succeeded,pending,pending,pending,pending",
-        `…and --judge-checked --limit 2 asks the two handed back, first in the pool, and no other (exit ${limitedRun.code}, ${ownCalls - asked} asked, claims ${limitedClaims.join(",")})`);
+      assert(limitedRun.code === 0 && jw.ownCalls - asked === 2 && limitedClaims.join(",") === "succeeded,succeeded,pending,pending,pending,pending",
+        `…and --judge-checked --limit 2 asks the two handed back, first in the pool, and no other (exit ${limitedRun.code}, ${jw.ownCalls - asked} asked, claims ${limitedClaims.join(",")})`);
 
       // The out-of-date subjects it says it closed are those on the claims it hands back: one whose subject it closed,
       // edited while the next is asked and so pending again, is not handed back, nor said (review pass 2, cold read and
@@ -11432,12 +11510,12 @@ if (want("10h")) {
       await alarmAt(5);
       const [closedT, closedY] = await seedAll(["Alarm note 161: its older subject closed, then edited.", "Alarm note 162: named nothing."]);
       await asV1(closedT, "phrase:an older topic", "model", "subject:stub-judge@p4");
-      onOwn = async (thought) => {
+      jw.onOwn = async (thought) => {
         if (!thought.includes("Alarm note 162")) return;
-        onOwn = null;
+        jw.onOwn = null;
         await sql`SELECT update_thought(${closedT}::uuid, ${"Alarm note 161: edited after its older subject closed."})`;
       };
-      const closedRun = await alarmRun().finally(() => { onOwn = null; });
+      const closedRun = await alarmRun().finally(() => { jw.onOwn = null; });
       const closedClaims = await statusOf([closedT, closedY]);
       assert(closedRun.code === 3 && closedClaims.join(",") === "pending,pending"
         && /The 1 thought\(s\) it named nothing for are back in the pool\. Once the model is right/.test(closedRun.stderr),
@@ -11457,13 +11535,13 @@ if (want("10h")) {
       let tripRaceBegun = false;
       let tripRaceRun: SweepRun | null = null;
       try {
-        onOwn = async (thought) => {
+        jw.onOwn = async (thought) => {
           if (!thought.includes("Alarm note 172") || tripRaceBegun) return;
           tripRaceBegun = true;
           await tripRaceTx`BEGIN`;
           await tripRaceTx`SELECT requeue_thought_work(${POOL}, ${tripRaceCap}::uuid)`;
         };
-        tripRaceRun = await alarmRun().finally(() => { onOwn = null; });
+        tripRaceRun = await alarmRun().finally(() => { jw.onOwn = null; });
         await tripRaceTx`COMMIT`;
       } finally {
         await tripRaceTx`ROLLBACK`.catch(() => {});
@@ -11481,26 +11559,26 @@ if (want("10h")) {
       // malformed rows failed; and no --judge-checked offered, since an unread answer is the judge's failure (review
       // pass 4, cold read: it was offered, and would run a garbage judge through the pool with the alarm off).
       await alarmAt(5);
-      garbledAnswers = true;
+      jw.garbledAnswers = true;
       const unreadIds = await seedAll(notes(7, 6, "garbled on purpose."));
-      asked = ownCalls;
+      asked = jw.ownCalls;
       const unreadRun = await alarmRun();
       const unreadClaims = await statusOf(unreadIds);
       // The trip's models are those of every answer giving no subject, unread ones among them (review pass 4, run-it).
       const unreadBy = (await windowOf())?.by.join(",");
-      assert(unreadRun.code === 3 && ownCalls - asked === 2 && unreadClaims.join(",") === "failed,failed,pending,pending,pending,pending" && unreadBy === "stub-judge"
+      assert(unreadRun.code === 3 && jw.ownCalls - asked === 2 && unreadClaims.join(",") === "failed,failed,pending,pending,pending,pending" && unreadBy === "stub-judge"
         && /\n {2}2 of the judge model's last 2 answers, across runs, gave no subject \(2 not JSON of the expected shape\), more than 20% of the 5 the alarm reads/.test(unreadRun.stderr)
         && /Once the model is right, run again with --retry-failed, which puts back the pool's failed claims, the 2 this run failed among them\. The trip holds the pool's following runs, a scheduler's, of stub-judge: once the model is checked, a run of it with --judge-checked --limit 1 lifts its hold \(a run of another judge model is not held, and lifts nothing\)\.\n/.test(unreadRun.stderr) && !/back in the pool/.test(unreadRun.stderr)
         && !/If it is right already|--judge-checked(?! --limit 1 lifts)/.test(unreadRun.stderr),
-        `…and one whose answers are not JSON, its two claims failed, for --retry-failed, no --judge-checked offered (exit ${unreadRun.code}, ${ownCalls - asked} asked, claims ${unreadClaims.join(",")}): ${unreadRun.stderr.trim().slice(0, 400)}`);
+        `…and one whose answers are not JSON, its two claims failed, for --retry-failed, no --judge-checked offered (exit ${unreadRun.code}, ${jw.ownCalls - asked} asked, claims ${unreadClaims.join(",")}): ${unreadRun.stderr.trim().slice(0, 400)}`);
 
       // --retry-failed with the judge unchanged: the claims it returned come first, and a trip in a run that returned
       // any says they were chosen for failing, as the pass says of its first judgement after a --retry-* (review passes
       // 1 and 2: a set of their ids grew with the pool's failures).
-      asked = ownCalls;
+      asked = jw.ownCalls;
       const retryRun = await alarmRun({ retryFailed: true });
-      assert(retryRun.code === 3 && ownCalls - asked === 2 && /This run's --retry-failed returned 2 claim\(s\) chosen for failing: some of these thoughts may be at fault\./.test(retryRun.stderr),
-        `…and --retry-failed with the judge unchanged trips on the claims it returned, said to be chosen for failing (exit ${retryRun.code}, ${ownCalls - asked} asked): ${retryRun.stderr.trim().slice(0, 400)}`);
+      assert(retryRun.code === 3 && jw.ownCalls - asked === 2 && /This run's --retry-failed returned 2 claim\(s\) chosen for failing: some of these thoughts may be at fault\./.test(retryRun.stderr),
+        `…and --retry-failed with the judge unchanged trips on the claims it returned, said to be chosen for failing (exit ${retryRun.code}, ${jw.ownCalls - asked} asked): ${retryRun.stderr.trim().slice(0, 400)}`);
 
       // The window is the pool's, kept across runs: one empty answer in a run trips nothing, and the next run's one
       // more trips it, handing back both, the first run's finish among them (review pass 2: a window of each run's own
@@ -11524,40 +11602,40 @@ if (want("10h")) {
       // A judge left as it was trips again at the next run, on the thoughts it handed back, and hands them back again:
       // every answer counts, on a thought asked again as on a new one (review pass 3, run-it: answers on handed-back
       // thoughts taken as given let a judge left broken finish all 30 it had handed back, exit 0).
-      asked = ownCalls;
+      asked = jw.ownCalls;
       const sameRun = await alarmRun();
       const sameClaims = await statusOf([firstT, secondT]);
-      assert(sameRun.code === 3 && ownCalls - asked === 2 && sameClaims.join(",") === "pending,pending"
+      assert(sameRun.code === 3 && jw.ownCalls - asked === 2 && sameClaims.join(",") === "pending,pending"
         && /\n {2}2 of the judge model's last 2 answers, across runs, gave no subject \(2 naming nothing a key holds\)/.test(sameRun.stderr) && /The 2 thought\(s\) it named nothing for are back in the pool/.test(sameRun.stderr),
-        `…and a judge left as it was trips again on the thoughts it handed back, and hands them back again (exit ${sameRun.code}, ${ownCalls - asked} asked, claims ${sameClaims.join(",")}): ${sameRun.stderr.trim().slice(0, 300)}`);
+        `…and a judge left as it was trips again on the thoughts it handed back, and hands them back again (exit ${sameRun.code}, ${jw.ownCalls - asked} asked, claims ${sameClaims.join(",")}): ${sameRun.stderr.trim().slice(0, 300)}`);
 
       // The trip holds the pool's following runs, a scheduler's, which no one is there to pass --judge-checked to (PR
       // 6a): one does not start under it, exit 3, nothing claimed or asked, and a run by hand, a dry run here, is told.
       // This window's earlier trip, of stub-judge and stub-judge-b, never lifted, holds both still (review pass 1, run-it).
       // Its stop is a backstop: a follower the hold let start would wait at the empty pool to its end, exit 0.
-      asked = ownCalls;
+      asked = jw.ownCalls;
       const heldDry = await alarmRun({ dryRun: true });
       const heldFollow = await alarmRun({ follow: 1, signal: AbortSignal.timeout(20_000) });
       const followHeldClaims = await statusOf([firstT, secondT]);
-      assert(heldFollow.code === 3 && ownCalls - asked === 0 && followHeldClaims.join(",") === "pending,pending"
+      assert(heldFollow.code === 3 && jw.ownCalls - asked === 0 && followHeldClaims.join(",") === "pending,pending"
         && /\n {2}The garbage-judge alarm holds the pool's following runs, a scheduler's, of stub-judge \(tripped at [^)]+\) and stub-judge-b \(tripped at [^)]+\): once the model is checked, a run of it with --judge-checked --limit 1 lifts its hold \(a run of another judge model is not held, and lifts nothing\); if stub-judge is right already, thoughts that truly have no subject tripped it, and a run of it with --judge-checked --limit 2 asks the 2 the trip handed back still pending, first in the pool, with the alarm off, lifting its hold too; this run follows with stub-judge, so it does not start \(db\/subject-sweep\.ts, JUDGE_ALARM\)\.\n {4}Check OB1_JUDGE_MODEL \(stub-judge\), the chat endpoint and OB1_SUBJECT_REASONING; once the model is right, a hand run with --judge-checked --limit 1 lifts its hold\./.test(heldFollow.stderr)
         && /^ {2}The garbage-judge alarm holds the pool's following runs, a scheduler's, of stub-judge \(tripped at [^)]+\) and stub-judge-b \(tripped at [^)]+\): once the model is checked, a run of it with --judge-checked --limit 1 lifts its hold \(a run of another judge model is not held, and lifts nothing\); if stub-judge is right already, thoughts that truly have no subject tripped it, and a run of it with --judge-checked --limit 2 asks the 2 the trip handed back still pending, first in the pool, with the alarm off, lifting its hold too; this run, by hand, is not held, and lifts nothing$/m.test(heldDry.stdout),
-        `the trip holds the pool's following runs: one does not start under it, exit 3, nothing claimed or asked, and a dry run is told (exit ${heldFollow.code}, ${ownCalls - asked} asked, claims ${followHeldClaims.join(",")}): ${heldFollow.stderr.trim().slice(0, 300)} | ${heldDry.stdout.trim().slice(0, 300)}`);
+        `the trip holds the pool's following runs: one does not start under it, exit 3, nothing claimed or asked, and a dry run is told (exit ${heldFollow.code}, ${jw.ownCalls - asked} asked, claims ${followHeldClaims.join(",")}): ${heldFollow.stderr.trim().slice(0, 300)} | ${heldDry.stdout.trim().slice(0, 300)}`);
 
       // …where --judge-checked, for a judge checked and found right, runs with the alarm off: it asks both and finishes
       // them, exit 0, and lifts its own model's hold, said, stub-judge-b's standing, the window as it was but for that
       // (PR 6a).
       const beforeChecked = await windowOf();
-      asked = ownCalls;
+      asked = jw.ownCalls;
       const checkedRun = await alarmRun({ judgeChecked: true });
       const checkedClaims = await statusOf([firstT, secondT]);
       const afterChecked = await windowOf();
-      assert(checkedRun.code === 0 && ownCalls - asked === 2 && checkedClaims.join(",") === "succeeded,succeeded" && /; the garbage-judge alarm off \(--judge-checked\)$/m.test(checkedRun.stdout)
+      assert(checkedRun.code === 0 && jw.ownCalls - asked === 2 && checkedClaims.join(",") === "succeeded,succeeded" && /; the garbage-judge alarm off \(--judge-checked\)$/m.test(checkedRun.stdout)
         && beforeChecked?.held.join(",") === "stub-judge,stub-judge-b" && afterChecked?.held.join(",") === "stub-judge-b" && JSON.stringify({ ...afterChecked, held: beforeChecked.held }) === JSON.stringify(beforeChecked)
         && beforeChecked.namedAt["stub-judge"] === beforeChecked.tripped && typeof beforeChecked.namedAt["stub-judge-b"] === "string" && beforeChecked.namedAt["stub-judge-b"] !== beforeChecked.tripped
         && /^ {2}--judge-checked: the hold the garbage-judge alarm's trip at \S+ \S+ put on the pool's following runs of stub-judge is lifted; its hold on stub-judge-b stands, each that model's to check$/m.test(checkedRun.stdout)
         && !/holds the pool's following runs/.test(checkedRun.stdout) && !/gave no subject/.test(checkedRun.stderr),
-        `…where --judge-checked runs with the alarm off: both asked and finished, exit 0, the hold lifted, said, the window as it was but for that (exit ${checkedRun.code}, ${ownCalls - asked} asked, claims ${checkedClaims.join(",")}, window ${JSON.stringify(afterChecked)?.slice(0, 160)}): ${checkedRun.stderr.trim().slice(0, 300)}`);
+        `…where --judge-checked runs with the alarm off: both asked and finished, exit 0, the hold lifted, said, the window as it was but for that (exit ${checkedRun.code}, ${jw.ownCalls - asked} asked, claims ${checkedClaims.join(",")}, window ${JSON.stringify(afterChecked)?.slice(0, 160)}): ${checkedRun.stderr.trim().slice(0, 300)}`);
 
       // A breakage that starts late is judged over the window, not diluted by the answers before it: one empty answer
       // in five is a fifth and no more, so the run goes on, and two in the last five stop it at the eighth. Only those
@@ -11565,14 +11643,14 @@ if (want("10h")) {
       await drop([firstT, secondT]);
       await alarmAt(5);
       const lateIds = await seedAll(["Alarm note 13: named nothing, early.", ...notes(14, 5, "alarm-good work."), "Alarm note 19: named nothing, late.", "Alarm note 20: named nothing, last."]);
-      asked = ownCalls;
+      asked = jw.ownCalls;
       const lateRun = await alarmRun({ limit: 16 });
       const lateClaims = await statusOf(lateIds);
       const lateRecorded = (await subjects()).filter((s) => lateIds.includes(s.thought) && s.standing).length;
-      assert(lateRun.code === 3 && ownCalls - asked === 8 && lateClaims.join(",") === "succeeded,succeeded,succeeded,succeeded,succeeded,succeeded,pending,pending" && lateRecorded === 5
+      assert(lateRun.code === 3 && jw.ownCalls - asked === 8 && lateClaims.join(",") === "succeeded,succeeded,succeeded,succeeded,succeeded,succeeded,pending,pending" && lateRecorded === 5
         && /\n {2}2 of the judge model's last 5 answers, across runs, gave no subject \(2 naming nothing a key holds\)/.test(lateRun.stderr)
         && /The 2 thought\(s\) it named nothing for are back in the pool/.test(lateRun.stderr),
-        `a late breakage stops the run at the eighth answer, two of its last five empty, where one empty in five did not: those two back in the pool, the early one finished and the five subjects recorded (exit ${lateRun.code}, ${ownCalls - asked} asked, claims ${lateClaims.join(",")}, ${lateRecorded} recorded): ${lateRun.stderr.trim().slice(0, 400)}`);
+        `a late breakage stops the run at the eighth answer, two of its last five empty, where one empty in five did not: those two back in the pool, the early one finished and the five subjects recorded (exit ${lateRun.code}, ${jw.ownCalls - asked} asked, claims ${lateClaims.join(",")}, ${lateRecorded} recorded): ${lateRun.stderr.trim().slice(0, 400)}`);
 
       // A thought it finished as named nothing, edited while the next is asked and so pooled again, is claimed once
       // more: its claim failed at that unread asking, the trip on it hands nothing back, though its claim of another
@@ -11581,17 +11659,17 @@ if (want("10h")) {
       await alarmAt(5);
       const [againT, ...againRest] = await seedAll(["Alarm note 31: named nothing at first.", "Alarm note 32: alarm-good work.", "Alarm note 33: alarm-good work."]);
       await otherWorkClaims([againT]);
-      onOwn = async (thought) => {
+      jw.onOwn = async (thought) => {
         if (!thought.includes("Alarm note 32")) return;
-        onOwn = null;
+        jw.onOwn = null;
         await sql`SELECT update_thought(${againT}::uuid, ${"Alarm note 31: garbled on its second asking."})`;
       };
-      asked = ownCalls;
-      const againRun = await alarmRun().finally(() => { onOwn = null; });
+      asked = jw.ownCalls;
+      const againRun = await alarmRun().finally(() => { jw.onOwn = null; });
       const againClaim = await claimOf(againT);
-      assert(againRun.code === 3 && ownCalls - asked === 4 && againClaim?.status === "failed"
+      assert(againRun.code === 3 && jw.ownCalls - asked === 4 && againClaim?.status === "failed"
         && /\n {2}2 of the judge model's last 4 answers, across runs, gave no subject \(1 not JSON of the expected shape, 1 naming nothing a key holds\)/.test(againRun.stderr) && !/back in the pool/.test(againRun.stderr),
-        `a thought finished as named nothing, pooled again by an edit and failed at its second asking, stays failed, nothing handed back (exit ${againRun.code}, ${ownCalls - asked} asked, its claim ${againClaim?.status}): ${againRun.stderr.trim().slice(0, 400)}`);
+        `a thought finished as named nothing, pooled again by an edit and failed at its second asking, stays failed, nothing handed back (exit ${againRun.code}, ${jw.ownCalls - asked} asked, its claim ${againClaim?.status}): ${againRun.stderr.trim().slice(0, 400)}`);
 
       // …and one given a key at its second asking stays finished with it: the hand-back takes only a claim still
       // finished with no subject standing (review pass 1, run-it and cold read: it went back to the pool, its subject
@@ -11600,39 +11678,39 @@ if (want("10h")) {
       await alarmAt(6, 1 / 2);
       const [keyT, keyY, ...keyRest] = await seedAll(["Alarm note 41: named nothing at first.", "Alarm note 42: alarm-good work.", "Alarm note 43: named nothing.", "Alarm note 44: named nothing."]);
       let keyLast = "";
-      onOwn = async (thought) => {
+      jw.onOwn = async (thought) => {
         if (thought.includes("Alarm note 42")) await sql`SELECT update_thought(${keyT}::uuid, ${"Alarm note 41: alarm-good, asked again."})`;
         if (thought.includes("asked again")) keyLast = await seed("Alarm note 45: named nothing, after it.");
       };
-      asked = ownCalls;
-      const keyRun = await alarmRun().finally(() => { onOwn = null; });
+      asked = jw.ownCalls;
+      const keyRun = await alarmRun().finally(() => { jw.onOwn = null; });
       const keyClaims = await statusOf([keyT, keyY, ...keyRest, keyLast]);
       const keyStanding = await standingOf(keyT);
-      assert(keyRun.code === 3 && ownCalls - asked === 6 && keyClaims.join(",") === "succeeded,succeeded,pending,pending,pending" && keyStanding?.key === "phrase:the alarm case work"
+      assert(keyRun.code === 3 && jw.ownCalls - asked === 6 && keyClaims.join(",") === "succeeded,succeeded,pending,pending,pending" && keyStanding?.key === "phrase:the alarm case work"
         && /\n {2}4 of the judge model's last 6 answers, across runs, gave no subject \(4 naming nothing a key holds\), more than 50% of the 6 the alarm reads/.test(keyRun.stderr)
         && /The 3 thought\(s\) it named nothing for are back in the pool/.test(keyRun.stderr),
-        `…and one given a key at its second asking stays finished with it, the three others named nothing back (exit ${keyRun.code}, ${ownCalls - asked} asked, claims ${keyClaims.join(",")}, its subject ${keyStanding?.key}): ${keyRun.stderr.trim().slice(0, 400)}`);
+        `…and one given a key at its second asking stays finished with it, the three others named nothing back (exit ${keyRun.code}, ${jw.ownCalls - asked} asked, claims ${keyClaims.join(",")}, its subject ${keyStanding?.key}): ${keyRun.stderr.trim().slice(0, 400)}`);
 
       // …nor one another run gave a subject since: edited while the next is asked, and finished by another run with a
       // subject at its new text, it stays that run's, where the one this run finished goes back.
       await drop([keyT, keyY, ...keyRest, keyLast]);
       await alarmAt(5);
       const [otherT, otherY, otherZ] = await seedAll(["Alarm note 34: named nothing, then another run's.", "Alarm note 35: alarm-good work.", "Alarm note 36: named nothing."]);
-      onOwn = async (thought) => {
+      jw.onOwn = async (thought) => {
         if (!thought.includes("Alarm note 35")) return;
-        onOwn = null;
+        jw.onOwn = null;
         await sql`SELECT update_thought(${otherT}::uuid, ${"Alarm note 34: edited, and given a subject by another run."})`;
         await asV1(otherT, "phrase:another run's subject", "model", "subject:stub-judge@p4r");
         await sql`UPDATE thought_work_claims SET status = 'succeeded', worker_id = 'another-run', finished_at = now() WHERE thought_id = ${otherT}::uuid AND work_type = ${POOL}`;
       };
-      asked = ownCalls;
-      const otherRun = await alarmRun().finally(() => { onOwn = null; });
+      asked = jw.ownCalls;
+      const otherRun = await alarmRun().finally(() => { jw.onOwn = null; });
       const otherClaims = (await sql`SELECT thought_id::text AS id, status, worker_id FROM thought_work_claims WHERE work_type = ${POOL} AND thought_id = ANY(${sql.array([otherT, otherY, otherZ], "TEXT")}::uuid[])`) as { id: string; status: string; worker_id: string | null }[];
       const otherOf = (id: string) => otherClaims.find((c) => c.id === id);
       const otherStanding = await standingOf(otherT);
-      assert(otherRun.code === 3 && ownCalls - asked === 3 && otherOf(otherT)?.status === "succeeded" && otherOf(otherT)?.worker_id === "another-run" && otherStanding?.key === "phrase:another run's subject"
+      assert(otherRun.code === 3 && jw.ownCalls - asked === 3 && otherOf(otherT)?.status === "succeeded" && otherOf(otherT)?.worker_id === "another-run" && otherStanding?.key === "phrase:another run's subject"
         && otherOf(otherY)?.status === "succeeded" && otherOf(otherZ)?.status === "pending" && /The 1 thought\(s\) it named nothing for are back in the pool/.test(otherRun.stderr),
-        `…nor one another run gave a subject since: it stays that run's, and the one the run finished itself goes back (exit ${otherRun.code}, ${ownCalls - asked} asked, claims ${otherClaims.map((c) => `${c.status}/${c.worker_id === "another-run" ? "other" : c.worker_id === null ? "none" : "this"}`).join(",")}, its subject ${otherStanding?.key}): ${otherRun.stderr.trim().slice(0, 400)}`);
+        `…nor one another run gave a subject since: it stays that run's, and the one the run finished itself goes back (exit ${otherRun.code}, ${jw.ownCalls - asked} asked, claims ${otherClaims.map((c) => `${c.status}/${c.worker_id === "another-run" ? "other" : c.worker_id === null ? "none" : "this"}`).join(",")}, its subject ${otherStanding?.key}): ${otherRun.stderr.trim().slice(0, 400)}`);
 
       // Another run's trip since this run began stops this run, exit 3, read as written, not as a time: the case's own
       // stamp, older than the run, lands while the run's second thought is asked, which the judge names nothing for,
@@ -11642,19 +11720,19 @@ if (want("10h")) {
       await drop([otherT, otherY, otherZ]);
       await alarmAt(5);
       const besideIds = await seedAll(["Alarm note 151: alarm-good work.", "Alarm note 152: named nothing as the trip lands.", "Alarm note 153: alarm-good work."]);
-      onOwn = async (thought) => {
+      jw.onOwn = async (thought) => {
         if (!thought.includes("Alarm note 152")) return;
-        onOwn = null;
+        jw.onOwn = null;
         await sql`UPDATE ob1_config SET value = jsonb_build_object('pool', ${POOL}::text, 'answers', '[]'::jsonb, 'tripped', '2000-01-01 00:00:00+00', 'by', '["stub-judge"]'::jsonb, 'back', jsonb_build_array(${besideIds[2]}::text))::text WHERE key = ${JUDGE_WINDOW_KEY}`;
       };
-      asked = ownCalls;
-      const besideRun = await alarmRun().finally(() => { onOwn = null; });
+      asked = jw.ownCalls;
+      const besideRun = await alarmRun().finally(() => { jw.onOwn = null; });
       const besideClaims = await statusOf(besideIds);
       const besideWindow = await windowOf();
-      assert(besideRun.code === 3 && ownCalls - asked === 2 && besideClaims.join(",") === "succeeded,pending,pending" && besideWindow?.answers.length === 0
+      assert(besideRun.code === 3 && jw.ownCalls - asked === 2 && besideClaims.join(",") === "succeeded,pending,pending" && besideWindow?.answers.length === 0
         && JSON.stringify(besideWindow.back) === JSON.stringify([besideIds[2], besideIds[1]])
         && /\n {2}Another run's garbage-judge alarm tripped at 2000-01-01 00:00:00\+00, on answers from stub-judge, after this run began \(db\/subject-sweep\.ts, JUDGE_ALARM\), so this run, whose judge model is likely the same, stops here too, the claim in hand, which it named nothing for, back in the pool with that run's\.\n/.test(besideRun.stderr),
-        `another run's trip since this run began, its stamp older than the run, stops it at the claim in hand, exit 3, that claim back in the pool uncounted, in that trip's hand-back (review pass 3 of PR 6a, run-it) (exit ${besideRun.code}, ${ownCalls - asked} asked, claims ${besideClaims.join(",")}, window ${besideWindow?.answers.length} answer(s), back ${JSON.stringify(besideWindow?.back)}): ${besideRun.stderr.trim().slice(0, 400)}`);
+        `another run's trip since this run began, its stamp older than the run, stops it at the claim in hand, exit 3, that claim back in the pool uncounted, in that trip's hand-back (review pass 3 of PR 6a, run-it) (exit ${besideRun.code}, ${jw.ownCalls - asked} asked, claims ${besideClaims.join(",")}, window ${besideWindow?.answers.length} answer(s), back ${JSON.stringify(besideWindow?.back)}): ${besideRun.stderr.trim().slice(0, 400)}`);
 
       // …and the claim in hand holding an out-of-date subject it closed: the line says the subject(s) it closed stay
       // closed, and they do (review pass 3 of PR 7a-3b-1, mutant: the wording pass 2 changed here was unheld).
@@ -11662,17 +11740,17 @@ if (want("10h")) {
       await alarmAt(5);
       const heldCloseIds = await seedAll(["Alarm note 157: alarm-good work.", "Alarm note 158: named nothing as the trip lands, its subject out of date.", "Alarm note 159: alarm-good work."]);
       await sql`SELECT record_thought_subject(${heldCloseIds[1]}::uuid, 'phrase:an older subject', 'model', 'subject:stub-judge@p1', NULL, (SELECT COALESCE(content_fingerprint, content_fingerprint_of(content)) FROM thoughts WHERE id = ${heldCloseIds[1]}::uuid), NULL)`;
-      onOwn = async (thought) => {
+      jw.onOwn = async (thought) => {
         if (!thought.includes("Alarm note 158")) return;
-        onOwn = null;
+        jw.onOwn = null;
         await sql`UPDATE ob1_config SET value = jsonb_build_object('pool', ${POOL}::text, 'answers', '[]'::jsonb, 'tripped', '2000-01-01 00:00:00+00', 'by', '["stub-judge"]'::jsonb, 'back', jsonb_build_array(${heldCloseIds[2]}::text))::text WHERE key = ${JUDGE_WINDOW_KEY}`;
       };
-      asked = ownCalls;
-      const heldCloseRun = await alarmRun().finally(() => { onOwn = null; });
+      asked = jw.ownCalls;
+      const heldCloseRun = await alarmRun().finally(() => { jw.onOwn = null; });
       const heldCloseStanding = await standingOf(heldCloseIds[1]);
-      assert(heldCloseRun.code === 3 && ownCalls - asked === 2 && heldCloseStanding === undefined
+      assert(heldCloseRun.code === 3 && jw.ownCalls - asked === 2 && heldCloseStanding === undefined
         && /, the claim in hand, which it named nothing for, back in the pool with that run's \(the out-of-date subject\(s\) it closed stay closed until it is asked again\)\.\n/.test(heldCloseRun.stderr),
-        `another run's trip stops the run at a claim in hand whose out-of-date subject it closed: the line says the subject(s) it closed stay closed, and they do (exit ${heldCloseRun.code}, ${ownCalls - asked} asked, standing ${heldCloseStanding?.key ?? "none"}): ${heldCloseRun.stderr.trim().slice(0, 400)}`);
+        `another run's trip stops the run at a claim in hand whose out-of-date subject it closed: the line says the subject(s) it closed stay closed, and they do (exit ${heldCloseRun.code}, ${jw.ownCalls - asked} asked, standing ${heldCloseStanding?.key ?? "none"}): ${heldCloseRun.stderr.trim().slice(0, 400)}`);
       await drop(heldCloseIds);
 
       // …and, with no answer in hand, at its next claim, read once that claim is taken, which goes back unasked: here
@@ -11680,17 +11758,17 @@ if (want("10h")) {
       await drop(besideIds);
       await alarmAt(5);
       const timedIds = await seedAll(["Alarm note 154: slow-judge, as the trip lands.", "Alarm note 155: alarm-good work."]);
-      onOwn = async (thought) => {
+      jw.onOwn = async (thought) => {
         if (!thought.includes("Alarm note 154")) return;
-        onOwn = null;
+        jw.onOwn = null;
         await stampWindow();
       };
-      asked = ownCalls;
-      const timedRun = await alarmRun({ timeout: 1 }).finally(() => { onOwn = null; });
+      asked = jw.ownCalls;
+      const timedRun = await alarmRun({ timeout: 1 }).finally(() => { jw.onOwn = null; });
       const timedClaims = await statusOf(timedIds);
-      assert(timedRun.code === 3 && ownCalls - asked === 1 && timedClaims.join(",") === "failed,pending"
+      assert(timedRun.code === 3 && jw.ownCalls - asked === 1 && timedClaims.join(",") === "failed,pending"
         && /\n {2}Another run's garbage-judge alarm tripped at 2000-01-01 00:00:00\+00, after this run began \(db\/subject-sweep\.ts, JUDGE_ALARM\), so this run, whose judge model is likely the same, stops here too\.\n {4}Check OB1_JUDGE_MODEL \(stub-judge\), the chat endpoint and OB1_SUBJECT_REASONING; once the model is right, run again with --retry-failed, which puts back the pool's failed claims, the 1 this run failed among them\./.test(timedRun.stderr),
-        `…and, with no answer in hand, at its next claim, which goes back unasked, the claim it failed named (exit ${timedRun.code}, ${ownCalls - asked} asked, claims ${timedClaims.join(",")}): ${timedRun.stderr.trim().slice(0, 400)}`);
+        `…and, with no answer in hand, at its next claim, which goes back unasked, the claim it failed named (exit ${timedRun.code}, ${jw.ownCalls - asked} asked, claims ${timedClaims.join(",")}): ${timedRun.stderr.trim().slice(0, 400)}`);
 
       // The run began as it read the window's last trip, before the pool's lock: one landing while it waits on the lock
       // stops it at its first claim, nothing asked (review pass 3, cold read: read at the first claim, a trip during
@@ -11698,10 +11776,10 @@ if (want("10h")) {
       await drop(timedIds);
       await alarmAt(5);
       const [waitT] = await seedAll(notes(156, 1, "alarm-good work, claimed after the lock."));
-      asked = ownCalls;
+      asked = jw.ownCalls;
       const waitedRun = await runPastPoolLock(stampWindow);
-      assert(waitedRun?.code === 3 && ownCalls === asked && (await claimOf(waitT))?.status === "pending" && /\n {2}Another run's garbage-judge alarm tripped at 2000-01-01 00:00:00\+00, after this run began/.test(waitedRun.stderr),
-        `a trip landing while the run waits on the pool's lock stops it at its first claim, nothing asked (exit ${waitedRun?.code}, ${ownCalls - asked} asked, its claim ${(await claimOf(waitT))?.status}): ${(waitedRun?.stderr ?? "").trim().slice(0, 300)}`);
+      assert(waitedRun?.code === 3 && jw.ownCalls === asked && (await claimOf(waitT))?.status === "pending" && /\n {2}Another run's garbage-judge alarm tripped at 2000-01-01 00:00:00\+00, after this run began/.test(waitedRun.stderr),
+        `a trip landing while the run waits on the pool's lock stops it at its first claim, nothing asked (exit ${waitedRun?.code}, ${jw.ownCalls - asked} asked, its claim ${(await claimOf(waitT))?.status}): ${(waitedRun?.stderr ?? "").trim().slice(0, 300)}`);
 
       // …and a run that finds nothing to claim says so too, exit 3: the trip came since it began (review pass 4,
       // run-it).
@@ -11721,13 +11799,13 @@ if (want("10h")) {
       const undoTripAtClaim = await caseTrigger("alarm_case_trip_at_claim", "BEFORE UPDATE", "thought_work_claims", `OLD.status = 'pending' AND NEW.status = 'claimed' AND NEW.thought_id = '${raceT}'`, `UPDATE ob1_config SET value = jsonb_build_object('pool', '${POOL}', 'answers', '[]'::jsonb, 'tripped', '2000-01-01 00:00:00+00')::text WHERE key = '${JUDGE_WINDOW_KEY}'; RETURN NEW;`);
       let raceRun = null as SweepRun | null;
       try {
-        asked = ownCalls;
+        asked = jw.ownCalls;
         raceRun = await alarmRun();
       } finally {
         await undoTripAtClaim();
       }
-      assert(raceRun?.code === 3 && ownCalls === asked && (await claimOf(raceT))?.status === "pending" && /\n {2}Another run's garbage-judge alarm tripped at 2000-01-01 00:00:00\+00, after this run began/.test(raceRun.stderr),
-        `a trip landing with the claim is read once the claim is taken: the thought goes back unasked, exit 3 (exit ${raceRun?.code}, ${ownCalls - asked} asked, its claim ${(await claimOf(raceT))?.status}): ${(raceRun?.stderr ?? "").trim().slice(0, 300)}`);
+      assert(raceRun?.code === 3 && jw.ownCalls === asked && (await claimOf(raceT))?.status === "pending" && /\n {2}Another run's garbage-judge alarm tripped at 2000-01-01 00:00:00\+00, after this run began/.test(raceRun.stderr),
+        `a trip landing with the claim is read once the claim is taken: the thought goes back unasked, exit 3 (exit ${raceRun?.code}, ${jw.ownCalls - asked} asked, its claim ${(await claimOf(raceT))?.status}): ${(raceRun?.stderr ?? "").trim().slice(0, 300)}`);
 
       // The hand-back passes over a claim another transaction holds, that one's to end, rather than wait on it: a
       // pooling, or an edit of two thoughts, locking claims in another order could close a cycle with it (review pass
@@ -11741,14 +11819,14 @@ if (want("10h")) {
       let letGo = null as ReturnType<typeof setTimeout> | null;
       let skipRun = null as SweepRun | null;
       try {
-        onOwn = async (thought) => {
+        jw.onOwn = async (thought) => {
           if (!thought.includes("Alarm note 159")) return;
-          onOwn = null;
+          jw.onOwn = null;
           await claimHolder`BEGIN`;
           await claimHolder`SELECT 1 FROM thought_work_claims WHERE thought_id = ${lockedT}::uuid AND work_type = ${POOL} FOR UPDATE`;
           letGo = setTimeout(() => void claimHolder`COMMIT`.catch(() => {}), 3000);
         };
-        skipRun = await alarmRun().finally(() => { onOwn = null; });
+        skipRun = await alarmRun().finally(() => { jw.onOwn = null; });
       } finally {
         if (letGo) clearTimeout(letGo);
         await claimHolder`COMMIT`.catch(() => {});
@@ -11764,13 +11842,13 @@ if (want("10h")) {
       // timeout's among them, as --retry-failed will find them (review pass 1, run-it).
       await alarmAt(5);
       const mixIds = await seedAll(["Alarm note 51: slow-judge, past the limit.", "Alarm note 52: garbled.", "Alarm note 53: named nothing.", "Alarm note 54: never taken."]);
-      asked = ownCalls;
+      asked = jw.ownCalls;
       const mixRun = await alarmRun({ timeout: 1 });
       const mixClaims = await statusOf(mixIds);
-      assert(mixRun.code === 3 && ownCalls - asked === 3 && mixClaims.join(",") === "failed,failed,pending,pending"
+      assert(mixRun.code === 3 && jw.ownCalls - asked === 3 && mixClaims.join(",") === "failed,failed,pending,pending"
         && /\n {2}2 of the judge model's last 2 answers, across runs, gave no subject \(1 not JSON of the expected shape, 1 naming nothing a key holds\)/.test(mixRun.stderr)
         && /The 1 thought\(s\) it named nothing for are back in the pool/.test(mixRun.stderr) && /the 2 this run failed among them\./.test(mixRun.stderr),
-        `a timeout, then an unread answer and an empty one: the two answers trip it, the empty one goes back alone, and both failed claims are counted (exit ${mixRun.code}, ${ownCalls - asked} asked, claims ${mixClaims.join(",")}): ${mixRun.stderr.trim().slice(0, 400)}`);
+        `a timeout, then an unread answer and an empty one: the two answers trip it, the empty one goes back alone, and both failed claims are counted (exit ${mixRun.code}, ${jw.ownCalls - asked} asked, claims ${mixClaims.join(",")}): ${mixRun.stderr.trim().slice(0, 400)}`);
 
       // …and a judge that times out on every thought gives the alarm nothing to judge: each claim failed, exit 1. Three,
       // each a second's limit: two counted as answers would trip the window of five.
@@ -11788,11 +11866,11 @@ if (want("10h")) {
       await drop(slowIds);
       await alarmAt(3, 1 / 2);
       const diluteIds = await seedAll(["Alarm note 61: named nothing.", "Alarm note 62: slow-judge, past the limit.", "Alarm note 63: alarm-good work.", "Alarm note 64: named nothing.", "Alarm note 65: alarm-good work."]);
-      asked = ownCalls;
+      asked = jw.ownCalls;
       const diluteRun = await alarmRun({ timeout: 1 });
       const diluteClaims = await statusOf(diluteIds);
-      assert(diluteRun.code === 3 && ownCalls - asked === 4 && diluteClaims.join(",") === "pending,failed,succeeded,pending,pending" && /\n {2}2 of the judge model's last 3 answers, across runs, gave no subject/.test(diluteRun.stderr),
-        `a timeout takes no place in the window: an empty answer, a timeout, a key and an empty one trip a window of three at the fourth thought (exit ${diluteRun.code}, ${ownCalls - asked} asked, claims ${diluteClaims.join(",")}): ${diluteRun.stderr.trim().slice(0, 300)}`);
+      assert(diluteRun.code === 3 && jw.ownCalls - asked === 4 && diluteClaims.join(",") === "pending,failed,succeeded,pending,pending" && /\n {2}2 of the judge model's last 3 answers, across runs, gave no subject/.test(diluteRun.stderr),
+        `a timeout takes no place in the window: an empty answer, a timeout, a key and an empty one trip a window of three at the fourth thought (exit ${diluteRun.code}, ${jw.ownCalls - asked} asked, claims ${diluteClaims.join(",")}): ${diluteRun.stderr.trim().slice(0, 300)}`);
 
       // Nor does a thought the rules key: two filed between two empty answers leave both in a window of three, which
       // trips at the fourth claim, two asked (review pass 1, run-it).
@@ -11800,11 +11878,11 @@ if (want("10h")) {
       await alarmAt(3, 1 / 2);
       const ruledIds = [...(await seedAll(["Alarm note 71: named nothing."])), ...(await seedAll(["Alarm note 72: filed.", "Alarm note 73: filed."], { ticket: "SMD-72" })),
         ...(await seedAll(["Alarm note 74: named nothing.", "Alarm note 75: named nothing, after it."]))];
-      asked = ownCalls;
+      asked = jw.ownCalls;
       const ruledRun = await alarmRun();
       const ruledClaims = await statusOf(ruledIds);
-      assert(ruledRun.code === 3 && ownCalls - asked === 2 && ruledClaims.join(",") === "pending,succeeded,succeeded,pending,pending" && /\n {2}2 of the judge model's last 2 answers, across runs, gave no subject/.test(ruledRun.stderr),
-        `…nor a thought the rules key: two filed between two empty answers, the window of three trips at the fourth claim (exit ${ruledRun.code}, ${ownCalls - asked} asked, claims ${ruledClaims.join(",")}): ${ruledRun.stderr.trim().slice(0, 300)}`);
+      assert(ruledRun.code === 3 && jw.ownCalls - asked === 2 && ruledClaims.join(",") === "pending,succeeded,succeeded,pending,pending" && /\n {2}2 of the judge model's last 2 answers, across runs, gave no subject/.test(ruledRun.stderr),
+        `…nor a thought the rules key: two filed between two empty answers, the window of three trips at the fourth claim (exit ${ruledRun.code}, ${jw.ownCalls - asked} asked, claims ${ruledClaims.join(",")}): ${ruledRun.stderr.trim().slice(0, 300)}`);
 
       // A key the door refuses is an answer that gave a key: six fail their claims, exit 1, no alarm (review pass 1,
       // run-it). The refusal is a trigger of the case's own, raising the door's SQLSTATE for one key.
@@ -11826,25 +11904,25 @@ if (want("10h")) {
       await drop(refusedIds);
       await alarmAt(5);
       const gatedIds = await seedAll(notes(91, 6, "held back by the gate."));
-      asked = ownCalls;
+      asked = jw.ownCalls;
       const gatedRun = await alarmRun({}, { ...env, OB1_LLM_LOCAL: "", OB1_CHAT_LOCAL: "", OB1_EGRESS_POLICY: "deny", OB1_EGRESS_ALLOW: "marker:letmeout" });
-      assert(gatedRun.code === 1 && ownCalls === asked && /6 refused by the egress gate/.test(tally(gatedRun)) && !/gave no subject/.test(gatedRun.stderr),
-        `…and a row the egress gate refuses is no answer: six refused, exit 1, no call, no alarm (exit ${gatedRun.code}, ${ownCalls - asked} asked: ${tally(gatedRun)})`);
+      assert(gatedRun.code === 1 && jw.ownCalls === asked && /6 refused by the egress gate/.test(tally(gatedRun)) && !/gave no subject/.test(gatedRun.stderr),
+        `…and a row the egress gate refuses is no answer: six refused, exit 1, no call, no alarm (exit ${gatedRun.code}, ${jw.ownCalls - asked} asked: ${tally(gatedRun)})`);
 
       // An answer naming nothing is counted whatever becomes of its claim: the first, its text edited while it was
       // asked, is handed back by its own finish, and the second trips the window (review pass 1, run-it).
       await drop(gatedIds);
       await alarmAt(5);
       const [movedT, ...movedRest] = await seedAll(["Alarm note 101: edited while it is asked.", ...notes(102, 3, "named nothing.")]);
-      onOwn = async (thought) => {
+      jw.onOwn = async (thought) => {
         if (!thought.includes("Alarm note 101")) return;
-        onOwn = null;
+        jw.onOwn = null;
         await sql`SELECT update_thought(${movedT}::uuid, ${"Alarm note 101: its text moved under the call."})`;
       };
-      asked = ownCalls;
-      const movedRun = await alarmRun().finally(() => { onOwn = null; });
-      assert(movedRun.code === 3 && ownCalls - asked === 2 && /1 edited mid-sweep/.test(tally(movedRun)) && /\n {2}2 of the judge model's last 2 answers, across runs, gave no subject \(2 naming nothing a key holds\)/.test(movedRun.stderr),
-        `an empty answer counts though its text moved under the call: the second trips the window (exit ${movedRun.code}, ${ownCalls - asked} asked: ${tally(movedRun)}): ${movedRun.stderr.trim().slice(0, 300)}`);
+      asked = jw.ownCalls;
+      const movedRun = await alarmRun().finally(() => { jw.onOwn = null; });
+      assert(movedRun.code === 3 && jw.ownCalls - asked === 2 && /1 edited mid-sweep/.test(tally(movedRun)) && /\n {2}2 of the judge model's last 2 answers, across runs, gave no subject \(2 naming nothing a key holds\)/.test(movedRun.stderr),
+        `an empty answer counts though its text moved under the call: the second trips the window (exit ${movedRun.code}, ${jw.ownCalls - asked} asked: ${tally(movedRun)}): ${movedRun.stderr.trim().slice(0, 300)}`);
 
       // A first signal lets the claim in hand finish; if that claim trips the alarm, the run exits 3, the alarm's news,
       // not 130, its claims named nothing handed back all the same (review pass 1: the order was said nowhere).
@@ -11852,14 +11930,14 @@ if (want("10h")) {
       await alarmAt(5);
       const stopIds = await seedAll(notes(111, 4, "named nothing."));
       const stopper = new AbortController();
-      onOwn = (thought) => {
+      jw.onOwn = (thought) => {
         if (thought.includes("Alarm note 112")) stopper.abort();
       };
-      asked = ownCalls;
-      const stopRun = await alarmRun({ signal: stopper.signal }).finally(() => { onOwn = null; });
+      asked = jw.ownCalls;
+      const stopRun = await alarmRun({ signal: stopper.signal }).finally(() => { jw.onOwn = null; });
       const stopClaims = await statusOf(stopIds);
-      assert(stopRun.code === 3 && ownCalls - asked === 2 && stopClaims.every((c) => c === "pending") && /gave no subject/.test(stopRun.stderr) && !/stopped after/.test(stopRun.stderr),
-        `a signal during the claim that trips it: exit 3, not 130, the two named nothing back (exit ${stopRun.code}, ${ownCalls - asked} asked, claims ${stopClaims.join(",")}): ${stopRun.stderr.trim().slice(0, 300)}`);
+      assert(stopRun.code === 3 && jw.ownCalls - asked === 2 && stopClaims.every((c) => c === "pending") && /gave no subject/.test(stopRun.stderr) && !/stopped after/.test(stopRun.stderr),
+        `a signal during the claim that trips it: exit 3, not 130, the two named nothing back (exit ${stopRun.code}, ${jw.ownCalls - asked} asked, claims ${stopClaims.join(",")}): ${stopRun.stderr.trim().slice(0, 300)}`);
 
       // The database lost as a trip is written: none of it is, nor the finish of the claim in hand, which goes back to
       // the pool, and the window still holds what came before it, so the next answer giving no subject trips it again
@@ -11959,14 +12037,14 @@ if (want("10h")) {
       try {
         heldIds = await seedAll(notes(195, 1, "named nothing as two signals come."));
         let passStop: PassStop | null = null;
-        onOwn = () => {
-          onOwn = null;
+        jw.onOwn = () => {
+          jw.onOwn = null;
           setTimeout(() => {
             passStop?.();
             passStop?.();
           }, 400);
         };
-        heldRun = await alarmRun({ onPass: (s) => { passStop = s; } }).finally(() => { onOwn = null; });
+        heldRun = await alarmRun({ onPass: (s) => { passStop = s; } }).finally(() => { jw.onOwn = null; });
       } finally {
         await undoHoldFinish();
       }
@@ -11987,8 +12065,8 @@ if (want("10h")) {
       try {
         queuedIds = await seedAll(notes(196, 1, "named nothing as the window is held."));
         let passStop: PassStop | null = null;
-        onOwn = async () => {
-          onOwn = null;
+        jw.onOwn = async () => {
+          jw.onOwn = null;
           await windowHolder`BEGIN`;
           await windowHolder`SELECT 1 FROM ob1_config WHERE key = ${JUDGE_WINDOW_KEY} FOR UPDATE`;
           setTimeout(() => {
@@ -11997,7 +12075,7 @@ if (want("10h")) {
             setTimeout(() => void windowHolder`COMMIT`.catch(() => {}), 300);
           }, 400);
         };
-        queuedRun = await alarmRun({ onPass: (s) => { passStop = s; } }).finally(() => { onOwn = null; });
+        queuedRun = await alarmRun({ onPass: (s) => { passStop = s; } }).finally(() => { jw.onOwn = null; });
       } finally {
         await windowHolder`COMMIT`.catch(() => {});
         await windowHolder.close({ timeout: 5 });
@@ -12019,15 +12097,15 @@ if (want("10h")) {
       try {
         landedIds = await seedAll(notes(198, 2, "named nothing as two signals come at the trip."));
         let passStop: PassStop | null = null;
-        onOwn = (thought) => {
+        jw.onOwn = (thought) => {
           if (!thought.includes("Alarm note 199")) return;
-          onOwn = null;
+          jw.onOwn = null;
           setTimeout(() => {
             passStop?.();
             passStop?.();
           }, 400);
         };
-        landedRun = await alarmRun({ onPass: (s) => { passStop = s; } }).finally(() => { onOwn = null; });
+        landedRun = await alarmRun({ onPass: (s) => { passStop = s; } }).finally(() => { jw.onOwn = null; });
       } finally {
         await undoHoldTrip();
       }
@@ -12048,8 +12126,8 @@ if (want("10h")) {
       let deletedRun = null as SweepRun | null;
       try {
         deletedIds = await seedAll(notes(197, 1, "named nothing as the window is deleted."));
-        onOwn = async () => {
-          onOwn = null;
+        jw.onOwn = async () => {
+          jw.onOwn = null;
           await deleteHolder`BEGIN`;
           await deleteHolder`SELECT 1 FROM ob1_config WHERE key = ${JUDGE_WINDOW_KEY} FOR UPDATE`;
           setTimeout(() => void (async () => {
@@ -12057,7 +12135,7 @@ if (want("10h")) {
             await deleteHolder`COMMIT`;
           })().catch(() => {}), 400);
         };
-        deletedRun = await alarmRun().finally(() => { onOwn = null; });
+        deletedRun = await alarmRun().finally(() => { jw.onOwn = null; });
       } finally {
         await deleteHolder`COMMIT`.catch(() => {});
         await deleteHolder.close({ timeout: 5 });
@@ -12072,12 +12150,12 @@ if (want("10h")) {
       await drop(deletedIds);
       await alarmAt(5);
       const [requeuedT] = await seedAll(notes(901, 1, "named nothing, pooled again under the call."));
-      onOwn = async (thought) => {
+      jw.onOwn = async (thought) => {
         if (!thought.includes("Alarm note 901")) return;
-        onOwn = null;
+        jw.onOwn = null;
         await sql`SELECT requeue_thought_work(${POOL}, ${requeuedT}::uuid)`;
       };
-      const requeuedRun = await alarmRun({ limit: 1 }).finally(() => { onOwn = null; });
+      const requeuedRun = await alarmRun({ limit: 1 }).finally(() => { jw.onOwn = null; });
       const requeuedWindow = await windowOf();
       assert(requeuedRun.code === 0 && requeuedWindow?.answers.length === 1 && requeuedWindow.answers[0].f === false && (await claimOf(requeuedT))?.status === "pending",
         `a claim pooled again under its call is judged as an answer, not as one finished (exit ${requeuedRun.code}, window ${JSON.stringify(requeuedWindow?.answers.map((a) => [a.g, a.f]))}, its claim ${(await claimOf(requeuedT))?.status})`);
@@ -12095,9 +12173,9 @@ if (want("10h")) {
       let aloneDone = null as Promise<void> | null;
       try {
         aloneIds = await seedAll(notes(902, 1, "garbled as a naming is tried."));
-        onOwn = (thought) => {
+        jw.onOwn = (thought) => {
           if (!thought.includes("Alarm note 902")) return;
-          onOwn = null;
+          jw.onOwn = null;
           aloneDone = (async () => {
             await Bun.sleep(300);
             aloneRenamed = await aloneNamer.begin(async (tx: SQL) => {
@@ -12107,7 +12185,7 @@ if (want("10h")) {
             }).catch((e: Error) => ((e as { errno?: string }).errno === "55P03" ? "waited" : `failed: ${e.message}`));
           })();
         };
-        aloneRun = await alarmRun().finally(() => { onOwn = null; });
+        aloneRun = await alarmRun().finally(() => { jw.onOwn = null; });
         await aloneDone;
       } finally {
         await undoHoldAlone();
@@ -12149,12 +12227,12 @@ if (want("10h")) {
       const [movedPoolT] = await seedAll(notes(132, 1, "garbled as the pool moves."));
       const otherWindow = JSON.stringify({ pool: "subjects:another", answers: [], tripped: null, by: [] });
       await sql`INSERT INTO ob1_config (key, value) VALUES (${JUDGE_WINDOW_KEY}, ${otherWindow}) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`;
-      onOwn = async (thought) => {
+      jw.onOwn = async (thought) => {
         if (!thought.includes("Alarm note 132")) return;
-        onOwn = null;
+        jw.onOwn = null;
         await setNamed("subjects:another");
       };
-      const movedPoolRun = await alarmRun().finally(() => { onOwn = null; });
+      const movedPoolRun = await alarmRun().finally(() => { jw.onOwn = null; });
       const [keptWindow] = (await sql`SELECT value FROM ob1_config WHERE key = ${JUDGE_WINDOW_KEY}`) as { value: string }[];
       await setNamed(POOL);
       assert(movedPoolRun.code === 2 && keptWindow?.value === otherWindow && /The subject pool is now subjects:another: another run named it while this one ran/.test(movedPoolRun.stderr),
@@ -12193,8 +12271,8 @@ if (want("10h")) {
       await drop(sideIds);
     } finally {
       Object.assign(JUDGE_ALARM, { window: alarmDefaults.window, share: 1 });
-      garbledAnswers = savedGarbled;
-      onOwn = null;
+      jw.garbledAnswers = savedGarbled;
+      jw.onOwn = null;
       owns.splice(owns.length - alarmOwns.length, alarmOwns.length);
     }
 
@@ -12211,9 +12289,6 @@ if (want("10h")) {
       key: "heartbeat:sleep", stamp: async (o: string) => { stamped.push(`stamp:${o}`); stampedAt.push(Date.now()); }, end: async (o: string) => { stamped.push(`end:${o}`); },
       during: <T,>(p: Promise<T>) => p, alive: async () => {},
     } as unknown as PassStamper;
-    const backstop = () => AbortSignal.timeout(60_000);
-    /** A run raced against a bound: null when it still runs then. */
-    const orHung = <T,>(run: Promise<T>, ms = 30_000): Promise<T | null> => Promise.race([run, Bun.sleep(ms).then(() => null)]);
     /**
      * A window kept by hand: the pool's, its last trip at `tripped` on `by`'s answers, holding `held`'s following runs,
      * each model's last trip `namedAt`'s stamp, else the trip's, with the trip's hand-back and whether answers naming
@@ -12292,8 +12367,8 @@ if (want("10h")) {
       const limitWords = stamped.join(",");
       stamped.length = 0;
       const [refusedT] = await seedAll(["Follow note 4: sweep-pass-good work."]);
-      judgeMode = "refuse";
-      const refusedFollow = await sweep({ follow: 1, stamper: throughRow, signal: backstop() }).finally(() => { judgeMode = "answer"; });
+      jw.judgeMode = "refuse";
+      const refusedFollow = await sweep({ follow: 1, stamper: throughRow, signal: backstop() }).finally(() => { jw.judgeMode = "answer"; });
       assert(limitFollow.code === 0 && (await statusOf(limitIds)).join(",") === "succeeded,succeeded" && limitWords === "end:stopped"
           && refusedFollow.code === 2 && (await claimOf(refusedT))?.status === "pending" && stamped.join(",") === "end:failed",
         `…at its limit a following run ends, exit 0, stopped; its provider's refusal ends it, exit 2, failed (exits ${limitFollow.code} and ${refusedFollow.code}; words ${limitWords} and ${stamped.join(",")})`);
@@ -12327,9 +12402,9 @@ if (want("10h")) {
       const renamedWords = stamped.join(",");
       await setNamed(POOL);
       stamped.length = 0;
-      garbledAnswers = true;
+      jw.garbledAnswers = true;
       const [garbledT] = await seedAll(["Follow note 6: garbled on purpose."]);
-      const garbledRun = await sweep({ follow: 1, limit: 1, stamper: throughRow, signal: backstop() }).finally(() => { garbledAnswers = savedGarbled; });
+      const garbledRun = await sweep({ follow: 1, limit: 1, stamper: throughRow, signal: backstop() }).finally(() => { jw.garbledAnswers = savedGarbled; });
       const garbledWords = stamped.join(",");
       const garbledClaim = (await claimOf(garbledT))?.status;
       assert(tripped.polled && trippedRun.code === 3 && /Another run's garbage-judge alarm tripped at 2000-01-01 00:00:00\+00/.test(trippedRun.stderr) && trippedWords.endsWith("stamp:ok,end:failed")
@@ -12344,16 +12419,16 @@ if (want("10h")) {
       // asking nothing while it waits; a stop there ends the run, 130, or a following run's 0, nothing claimed.
       const gateIds = await seedAll(["Gate note 1: sweep-pass-good work."]);
       const gate = heldGate(1);
-      const gateAsked = ownCalls;
+      const gateAsked = jw.ownCalls;
       const gated = sweep({ admit: gate.admit, signal: backstop() });
       const gateHeld = await pollUntil(async () => gate.waiting === 1, 20_000);
-      const heldClaims = (await statusOf(gateIds)).join(","), heldAsked = ownCalls - gateAsked;
+      const heldClaims = (await statusOf(gateIds)).join(","), heldAsked = jw.ownCalls - gateAsked;
       gate.open();
       const gateRun = await gated;
       const [stillT] = await seedAll(["Gate note 2: sweep-pass-good work, pending through both stops."]);
       const poolGate = heldGate(0), claimGate = heldGate(1), plainGate = heldGate(0);
       const [poolStop, claimStop, plainStop] = [new AbortController(), new AbortController(), new AbortController()];
-      const stopsAsked = ownCalls;
+      const stopsAsked = jw.ownCalls;
       const atPool = orHung(sweep({ admit: poolGate.admit, signal: AbortSignal.any([poolStop.signal, backstop()]), follow: 1 }));
       const atClaim = orHung(sweep({ admit: claimGate.admit, signal: AbortSignal.any([claimStop.signal, backstop()]) }));
       // …and one not following stopped at the pool's gate, 130 (review pass 8, mutant: its 0 lived).
@@ -12366,9 +12441,9 @@ if (want("10h")) {
       const stillClaim = (await claimOf(stillT))?.status;
       assert(gateHeld && heldClaims === "pending" && heldAsked === 0 && gateRun.code === 0 && gate.asked === 3 && (await statusOf(gateIds)).join(",") === "succeeded"
           && allWait && atPoolRun?.code === 0 && /\n {2}stopped at the admit gate: the caller's signal was aborted; nothing was named, pooled or claimed\n/.test(atPoolRun.stderr) && poolGate.asked === 1
-          && atClaimRun?.code === 130 && /stopped after 0 thought\(s\)/.test(atClaimRun.stderr) && stillClaim === "pending" && ownCalls === stopsAsked
+          && atClaimRun?.code === 130 && /stopped after 0 thought\(s\)/.test(atClaimRun.stderr) && stillClaim === "pending" && jw.ownCalls === stopsAsked
           && atPlainRun?.code === 130 && /stopped at the admit gate: the caller's signal was aborted; nothing was named, pooled or claimed/.test(atPlainRun.stderr),
-        `the admit gate before the pool and each claim holds the run with nothing claimed or asked, and a stop there ends it, 0 following, 130 not, a pending thought left so (held ${gateHeld}: claims ${heldClaims}, ${heldAsked} asked; exit ${gateRun.code}, the gate asked ${gate.asked} times; stops: all waiting ${allWait}, exits ${atPoolRun?.code ?? "still running at 30 s"} at the pool's gate, asked ${poolGate.asked}, and ${atClaimRun?.code ?? "still running at 30 s"} at the claim's, the thought ${stillClaim}, ${ownCalls - stopsAsked} asked): ${atPoolRun?.stderr.trim().slice(0, 200)}`);
+        `the admit gate before the pool and each claim holds the run with nothing claimed or asked, and a stop there ends it, 0 following, 130 not, a pending thought left so (held ${gateHeld}: claims ${heldClaims}, ${heldAsked} asked; exit ${gateRun.code}, the gate asked ${gate.asked} times; stops: all waiting ${allWait}, exits ${atPoolRun?.code ?? "still running at 30 s"} at the pool's gate, asked ${poolGate.asked}, and ${atClaimRun?.code ?? "still running at 30 s"} at the claim's, the thought ${stillClaim}, ${jw.ownCalls - stopsAsked} asked): ${atPoolRun?.stderr.trim().slice(0, 200)}`);
       await drop([stillT]);
 
       // A trip that lands while a following run waits at the gate before the pool is another run's, read at its first
@@ -12381,7 +12456,7 @@ if (want("10h")) {
       const tripGateStop = new AbortController();
       const bell = String.fromCharCode(7);
       stamped.length = 0;
-      const tripGateAsked = ownCalls;
+      const tripGateAsked = jw.ownCalls;
       let tripGateRun: SweepRun | null = null;
       let tripGateWaited = false;
       try {
@@ -12395,9 +12470,9 @@ if (want("10h")) {
         tripGateStop.abort();
       }
       await alarmAt(48, 1);
-      assert(tripGateWaited && tripGateRun?.code === 3 && ownCalls === tripGateAsked && (await claimOf(tripGateT))?.status === "pending" && stamped.join(",") === "end:failed"
+      assert(tripGateWaited && tripGateRun?.code === 3 && jw.ownCalls === tripGateAsked && (await claimOf(tripGateT))?.status === "pending" && stamped.join(",") === "end:failed"
           && /Another run's garbage-judge alarm tripped at 2000-01-01 00:00:00\+00, on answers from gatejudge, after this run began/.test(tripGateRun.stderr) && !tripGateRun.stderr.includes(bell),
-        `a trip landing as a following run waits at the gate before the pool ends it at its first claim, 3, nothing asked, failed, shown clean (waited ${tripGateWaited}, exit ${tripGateRun?.code ?? "still running at 30 s"}, ${ownCalls - tripGateAsked} asked, words ${stamped.join(",")}): ${tripGateRun?.stderr.trim().slice(0, 200).replaceAll(bell, "<BEL>")}`);
+        `a trip landing as a following run waits at the gate before the pool ends it at its first claim, 3, nothing asked, failed, shown clean (waited ${tripGateWaited}, exit ${tripGateRun?.code ?? "still running at 30 s"}, ${jw.ownCalls - tripGateAsked} asked, words ${stamped.join(",")}): ${tripGateRun?.stderr.trim().slice(0, 200).replaceAll(bell, "<BEL>")}`);
       await drop([tripGateT]);
 
       // …and a thought a provider error put back (review pass 3, cold read: a gate of its own before the call asked again,
@@ -12425,38 +12500,38 @@ if (want("10h")) {
       try {
         const [putBackT] = await seedAll(["Gate note 3: flaky-judge sweep-pass-good work."]);
         const putBackGate = heldGate(2);
-        putBackAsked = ownCalls;
+        putBackAsked = jw.ownCalls;
         const puttingBack = orHung(sweep({ admit: putBackGate.admit, limit: 1, signal: backstop() }));
         putBackHeld = await pollUntil(async () => putBackGate.waiting === 1, 20_000);
-        putBackWhileHeld = { asked: ownCalls - putBackAsked, claim: (await claimOf(putBackT))?.status };
+        putBackWhileHeld = { asked: jw.ownCalls - putBackAsked, claim: (await claimOf(putBackT))?.status };
         putBackGate.open();
         putBackRun = await puttingBack;
-        putBackAsked = ownCalls - putBackAsked;
+        putBackAsked = jw.ownCalls - putBackAsked;
         putBackGateAsked = putBackGate.asked;
         putBackClaim = (await sql`SELECT status, attempt_count FROM thought_work_claims WHERE thought_id = ${putBackT}::uuid AND work_type = ${POOL}`)[0] as { status: string; attempt_count: number } | undefined;
         await drop([putBackT]);
         const [editT] = await seedAll(["Gate note 4: flaky-judge sweep-pass-good work, edited while it waits."]);
         const editGate = heldGate(2);
-        onOwn = (t) => { if (t.includes("Gate note 4")) editTexts.push(t); };
-        editAsked = ownCalls;
+        jw.onOwn = (t) => { if (t.includes("Gate note 4")) editTexts.push(t); };
+        editAsked = jw.ownCalls;
         const editing = orHung(sweep({ admit: editGate.admit, signal: backstop() }));
         editHeld = await pollUntil(async () => editGate.waiting === 1, 20_000);
         await sql`SELECT update_thought(${editT}::uuid, ${"Gate note 4: sweep-pass-good work, edited while it waited in the pool."})`;
         editGate.open();
         editRun = await editing;
-        onOwn = null;
-        editAsked = ownCalls - editAsked;
+        jw.onOwn = null;
+        editAsked = jw.ownCalls - editAsked;
         editClaim = (await claimOf(editT))?.status;
         await drop([editT]);
         const [stopT] = await seedAll(["Gate note 5: flaky-judge sweep-pass-good work, stopped at the gate after its pause."]);
         const stopGate = heldGate(2);
         const stopCtl = new AbortController();
-        stopAsked = ownCalls;
+        stopAsked = jw.ownCalls;
         const stopping = orHung(sweep({ admit: stopGate.admit, signal: AbortSignal.any([stopCtl.signal, backstop()]) }));
         stopHeld = await pollUntil(async () => stopGate.waiting === 1, 20_000);
         stopCtl.abort();
         stopRun = await stopping;
-        stopAsked = ownCalls - stopAsked;
+        stopAsked = jw.ownCalls - stopAsked;
         stopClaim = (await claimOf(stopT))?.status;
         await drop([stopT]);
         const [rejectT] = await seedAll(["Gate note 6: flaky-judge sweep-pass-good work, its gate refusing after the pause."]);
@@ -12470,13 +12545,13 @@ if (want("10h")) {
         await drop([rejectT]);
         const [goneT] = await seedAll(["Gate note 7: flaky-judge sweep-pass-good work, deleted while it waits."]);
         const goneGate = heldGate(2);
-        goneAsked = ownCalls;
+        goneAsked = jw.ownCalls;
         const going = orHung(sweep({ admit: goneGate.admit, signal: backstop() }));
         goneHeld = await pollUntil(async () => goneGate.waiting === 1, 20_000);
         await drop([goneT]);
         goneGate.open();
         goneRun = await going;
-        goneAsked = ownCalls - goneAsked;
+        goneAsked = jw.ownCalls - goneAsked;
         const [pauseStopT] = await seedAll(["Gate note 10: flaky-judge sweep-pass-good work, its claim's gate answering past its stop."]);
         const pauseStopCtl = new AbortController();
         // The stop lands as the gate answers, open at once.
@@ -12484,34 +12559,34 @@ if (want("10h")) {
           if (++pauseStopAsks === 3) pauseStopCtl.abort();
           return Promise.resolve();
         };
-        pauseStopAsked = ownCalls;
+        pauseStopAsked = jw.ownCalls;
         pauseStopRun = await orHung(sweep({ admit: pauseStopGate, signal: AbortSignal.any([pauseStopCtl.signal, backstop()]) }));
-        pauseStopAsked = ownCalls - pauseStopAsked;
+        pauseStopAsked = jw.ownCalls - pauseStopAsked;
         pauseStopClaim = (await claimOf(pauseStopT))?.status;
         await drop([pauseStopT]);
         const [takenT] = await seedAll(["Gate note 11: flaky-judge sweep-pass-good work, taken by another worker as it waits."]);
         takenId = takenT;
         const takenGate = heldGate(2);
-        takenAsked = ownCalls;
+        takenAsked = jw.ownCalls;
         const taking = orHung(sweep({ admit: takenGate.admit, signal: backstop() }));
         takenHeld = await pollUntil(async () => takenGate.waiting === 1, 20_000);
         taker = ((await sql`SELECT thought_id::text AS id FROM claim_thoughts(${POOL}, 'case-taker', 1, 600, 3)`) as { id: string }[])[0]?.id ?? "";
         takenGate.open();
         takenRun = await taking;
-        takenAsked = ownCalls - takenAsked;
+        takenAsked = jw.ownCalls - takenAsked;
         await sql`SELECT release_claims_for_worker(${POOL}, 'case-taker')`;
         await drop([takenT]);
         for (const what of ["tripped", "renamed"] as const) {
           const [endT] = await seedAll([`Gate note 13 ${what}: flaky-judge sweep-pass-good work, the run's end found as its claim's gate opens.`]);
           const endGate = heldGate(2);
-          const before = ownCalls;
+          const before = jw.ownCalls;
           const ending = orHung(sweep({ admit: endGate.admit, signal: backstop() }));
           await pollUntil(async () => endGate.waiting === 1, 20_000);
           if (what === "tripped") await stampWindow();
           else await sql`UPDATE ob1_config SET value = 'subjects:elsewhere' WHERE key = 'subject_pool_key'`;
           endGate.open();
           const ended = await ending;
-          atGateEnds[what] = { code: ended?.code ?? null, asked: ownCalls - before, claim: (await claimOf(endT))?.status, err: ended?.stderr.trim().slice(0, 140) ?? "" };
+          atGateEnds[what] = { code: ended?.code ?? null, asked: jw.ownCalls - before, claim: (await claimOf(endT))?.status, err: ended?.stderr.trim().slice(0, 140) ?? "" };
           if (what === "tripped") await alarmAt(48, 1);
           else await setNamed(POOL);
           await drop([endT]);
@@ -12519,13 +12594,13 @@ if (want("10h")) {
         let gateAbort: InHandAbort = () => -1;
         const [abortGateT] = await seedAll(["Gate note 14: flaky-judge sweep-pass-good work, passed over by an abort at the gate after its pause."]);
         const abortGate = heldGate(2);
-        abortGateAsked = ownCalls;
+        abortGateAsked = jw.ownCalls;
         const abortGating = orHung(sweep({ admit: abortGate.admit, onPass: (_st, a) => { gateAbort = a; }, signal: backstop() }));
         await pollUntil(async () => abortGate.waiting === 1, 20_000);
         abortAtGate = gateAbort(0);
         abortGate.open();
         abortGateRun = await abortGating;
-        abortGateAsked = ownCalls - abortGateAsked;
+        abortGateAsked = jw.ownCalls - abortGateAsked;
         await drop([abortGateT]);
         // The pauses count the provider's errors since its last answer, not the run's: four thoughts each failing once,
         // an answered one between each, are all answered; and a thought edited or deleted during the call that fails is
@@ -12533,14 +12608,14 @@ if (want("10h")) {
         const mixedIds = await seedAll(["Gate note 18a: flaky-judge sweep-pass-good work.", "Gate note 18b: sweep-pass-good work.", "Gate note 18c: flaky-judge sweep-pass-good work.",
           "Gate note 18d: sweep-pass-good work.", "Gate note 18e: flaky-judge sweep-pass-good work.", "Gate note 18f: sweep-pass-good work.", "Gate note 18g: flaky-judge sweep-pass-good work."]);
         for (const [i, id] of mixedIds.entries()) await sql`UPDATE thought_work_claims SET enqueued_at = now() - make_interval(secs => ${100 - i}) WHERE thought_id = ${id}::uuid AND work_type = ${POOL}`;
-        const mixedAsked = ownCalls;
+        const mixedAsked = jw.ownCalls;
         const mixedRun = await sweep({ signal: backstop() });
-        mixed = { code: mixedRun.code, asked: ownCalls - mixedAsked, claims: (await statusOf(mixedIds)).join(","), tally: tally(mixedRun) };
+        mixed = { code: mixedRun.code, asked: jw.ownCalls - mixedAsked, claims: (await statusOf(mixedIds)).join(","), tally: tally(mixedRun) };
         await drop(mixedIds);
         for (const what of ["edited", "deleted", "edited, limited", "taken"] as const) {
           const [duringT] = await seedAll([`Gate note 19 ${what}: flaky-judge sweep-pass-good work, ${what} as its call fails.`]);
           let hit = false;
-          onOwn = async (t) => {
+          jw.onOwn = async (t) => {
             if (!t.includes(`Gate note 19 ${what}`) || hit) return;
             hit = true;
             if (what === "deleted") await drop([duringT]);
@@ -12548,7 +12623,7 @@ if (want("10h")) {
             else await sql`SELECT update_thought(${duringT}::uuid, ${`Gate note 19 ${what}: sweep-pass-good work, edited as its call failed.`})`;
           };
           const r = await sweep({ ...(what === "edited, limited" ? { limit: 1 } : {}), signal: backstop() });
-          onOwn = null;
+          jw.onOwn = null;
           during[what] = `${r.code}: ${tally(r)}`;
           if (what === "taken") await sql`SELECT release_claims_for_worker(${POOL}, 'case-other')`;
           if (what !== "deleted") await drop([duringT]);
@@ -12558,26 +12633,26 @@ if (want("10h")) {
         // one error among four thoughts pauses once, the claims after it at once.
         const [loopT] = await seedAll(["Gate note 20: sweep-pass-good work, edited at each call that fails."]);
         let loopEdits = 0;
-        judgeMode = "503";
-        onOwn = async (t) => {
+        jw.judgeMode = "503";
+        jw.onOwn = async (t) => {
           if (!t.includes("Gate note 20")) return;
           loopEdits += 1;
           await sql`SELECT update_thought(${loopT}::uuid, ${`Gate note 20: sweep-pass-good work, edited at each call that fails, edit ${loopEdits}.`})`;
         };
-        const loopAsked = ownCalls;
-        const loopRun = await orHung(sweep({ signal: backstop() }), 20_000).finally(() => { judgeMode = "answer"; onOwn = null; });
-        loop = { code: loopRun?.code ?? null, asked: ownCalls - loopAsked };
+        const loopAsked = jw.ownCalls;
+        const loopRun = await orHung(sweep({ signal: backstop() }), 20_000).finally(() => { jw.judgeMode = "answer"; jw.onOwn = null; });
+        loop = { code: loopRun?.code ?? null, asked: jw.ownCalls - loopAsked };
         await drop([loopT]);
         TRANSIENT_PAUSES_MS.splice(0, TRANSIENT_PAUSES_MS.length, 1500, 100, 100);
         const onceIds = await seedAll(["Gate note 21a: flaky-judge sweep-pass-good work.", "Gate note 21b: sweep-pass-good work.", "Gate note 21c: sweep-pass-good work.", "Gate note 21d: sweep-pass-good work."]);
         for (const [i, id] of onceIds.entries()) await sql`UPDATE thought_work_claims SET enqueued_at = now() - make_interval(secs => ${100 - i}) WHERE thought_id = ${id}::uuid AND work_type = ${POOL}`;
         const onceCalls: number[] = [];
-        onOwn = (t) => { if (t.includes("Gate note 21")) onceCalls.push(Date.now()); };
-        await sweep({ signal: backstop() }).finally(() => { onOwn = null; });
+        jw.onOwn = (t) => { if (t.includes("Gate note 21")) onceCalls.push(Date.now()); };
+        await sweep({ signal: backstop() }).finally(() => { jw.onOwn = null; });
         onceGaps = onceCalls.slice(1).map((at, i) => at - onceCalls[i]);
         await drop(onceIds);
       } finally {
-        onOwn = null;
+        jw.onOwn = null;
         restorePutBackPauses();
       }
       assert(mixed.code === 0 && mixed.asked === 11 && mixed.claims === "succeeded,succeeded,succeeded,succeeded,succeeded,succeeded,succeeded" && /^7 subject\(s\) recorded \(7 by stub-judge\)$/.test(mixed.tally)
@@ -12630,7 +12705,7 @@ if (want("10h")) {
         let hardOf: Promise<Landing> | null = null;
         let holding: Promise<void> | null = null;
         const ran = Promise.withResolvers<void>();
-        onOwn = (t) => {
+        jw.onOwn = (t) => {
           if (!t.includes(`Hand-back note ${what}`) || holding !== null) return;
           holding = (async () => {
             await hc`BEGIN`;
@@ -12660,7 +12735,7 @@ if (want("10h")) {
         } finally {
           ran.resolve();
           RELEASE_WAIT.ms = 30_000;
-          onOwn = null;
+          jw.onOwn = null;
           await (holding as Promise<void> | null)?.catch(() => {});
           hc.release();
           await holder.close({ timeout: 5 });
@@ -12671,14 +12746,6 @@ if (want("10h")) {
           && handBacks.within.hardClaim === "pending" && handBacks.within.hardMs >= BUDGET_MS + 500
           && handBacks.past.code === 130 && handBacks.past.claim === "claimed" && handBacks.past.said && handBacks.past.stopLine === "goes back as each lease runs out" && handBacks.past.hard === "null",
         `the run's hand-back waits out a short budget on a claim's held row, the claim back, but no longer than its own bound, said, the claim left to its lease (${JSON.stringify(handBacks)})`);
-
-      /** A run's rejection as a run of its own, so a regression fails its case rather than the suite. */
-      const settled = (run: Promise<SweepRun>) => run.catch((e: Error) => ({ code: -1, stdout: "", stderr: `rejected: ${e.message}` }));
-      /** Whether another backend runs a statement holding `fragment`, waiting on a lock (`event`, its kind, when given). */
-      const waitingOnLock = async (fragment: string, event: string | null = null) => ((await sql`
-        SELECT count(*)::int AS n FROM pg_stat_activity
-         WHERE pid <> pg_backend_pid() AND wait_event_type = 'Lock' AND query LIKE ${`%${fragment}%`}
-           AND (${event}::text IS NULL OR wait_event = ${event}::text)`) as { n: number }[])[0].n > 0;
 
       // A statement past a scheduler's budget over a thought is the thought's or the poll's, as a claim pass's was until SMD-2636 PR 4, not the
       // run's, which sleep read as its budget's (review pass 6, run-it). A thought's own write — the door's write of a
@@ -12718,7 +12785,7 @@ if (want("10h")) {
       const finishHolder = new SQL({ url: URL_!, max: 1 });
       const fc = await finishHolder.reserve();
       let finishHeld: Promise<void> | null = null;
-      onOwn = (t) => {
+      jw.onOwn = (t) => {
         if (!t.includes("Budget note 9") || finishHeld !== null) return;
         const locked = (async () => {
           await fc`BEGIN`;
@@ -12731,7 +12798,7 @@ if (want("10h")) {
         return locked;
       };
       const finishRun = await orHung(settled(sweep({ session: BUDGET_SESSION, signal: backstop() }))).finally(async () => {
-        onOwn = null;
+        jw.onOwn = null;
         await (finishHeld as Promise<void> | null)?.catch(() => {});
         fc.release();
         await finishHolder.close({ timeout: 5 });
@@ -12818,7 +12885,7 @@ if (want("10h")) {
       const holdClaimRow = (text: string, id: string, ms: number | Promise<unknown>) => {
         const holder = new SQL({ url: URL_!, max: 1 });
         let held: Promise<void> | null = null;
-        onOwn = (t) => {
+        jw.onOwn = (t) => {
           if (!t.includes(text) || held !== null) return;
           const locked = (async () => {
             const c = await holder.reserve();
@@ -12834,7 +12901,7 @@ if (want("10h")) {
           return locked;
         };
         return async () => {
-          onOwn = null;
+          jw.onOwn = null;
           await (held as Promise<void> | null)?.catch(() => {});
           await holder.close({ timeout: 5 });
         };
@@ -12842,12 +12909,12 @@ if (want("10h")) {
 
       // Its release, here of an answer not read, the run following with --limit 1: the claim back in the pool, its
       // failure left out of the run's count, and the run ends at its limit, 0.
-      garbledAnswers = true;
+      jw.garbledAnswers = true;
       const [releaseT] = await seedAll(["Budget note 5: garbled sweep-pass-good work, its release held past the budget."]);
       const releaseFree = holdClaimRow("Budget note 5", releaseT, BUDGET_MS + 1000);
       const releaseRun = await orHung(settled(sweep({ follow: 1, limit: 1, session: BUDGET_SESSION, signal: backstop() }))).finally(async () => {
         await releaseFree();
-        garbledAnswers = savedGarbled;
+        jw.garbledAnswers = savedGarbled;
       });
       const releaseClaim = await claimOf(releaseT);
       assert(releaseRun?.code === 0 && releaseClaim?.status === "pending" && !/claim\(s\) failed/.test(releaseRun.stderr)
@@ -12862,7 +12929,7 @@ if (want("10h")) {
       const windowHolder = new SQL({ url: URL_!, max: 1 });
       const wc = await windowHolder.reserve();
       let windowHeld: Promise<void> | null = null;
-      onOwn = (t) => {
+      jw.onOwn = (t) => {
         if (!t.includes("Budget note 6") || windowHeld !== null) return;
         const locked = (async () => {
           await wc`BEGIN`;
@@ -12872,7 +12939,7 @@ if (want("10h")) {
         return locked;
       };
       const windowRun = await orHung(settled(sweep({ session: BUDGET_SESSION, signal: backstop() }))).finally(async () => {
-        onOwn = null;
+        jw.onOwn = null;
         await (windowHeld as Promise<void> | null)?.catch(() => {});
         wc.release();
         await windowHolder.close({ timeout: 5 });
@@ -12895,21 +12962,21 @@ if (want("10h")) {
        * (SMD-3713 review pass 1, mutant: a bound of 2,750 let that live).
        */
       const putCalls: number[] = [];
-      const putHold = onOwn;
-      onOwn = (t) => {
+      const putHold = jw.onOwn;
+      jw.onOwn = (t) => {
         if (t.includes("Budget note 7")) putCalls.push(Date.now());
         return putHold?.(t);
       };
-      const putAsked = ownCalls;
+      const putAsked = jw.ownCalls;
       const putRun = await orHung(settled(sweep({ follow: 1, limit: 1, session: BUDGET_SESSION, signal: backstop() }))).finally(async () => {
         await putFree();
         TRANSIENT_PAUSES_MS.splice(0, TRANSIENT_PAUSES_MS.length, ...savedPauses);
       });
       const putGap = putCalls.length === 2 ? putCalls[1] - putCalls[0] : -1;
-      assert(putRun?.code === 0 && (await claimOf(putT))?.status === "succeeded" && ownCalls - putAsked === 2 && putGap >= BUDGET_MS + 2500
+      assert(putRun?.code === 0 && (await claimOf(putT))?.status === "succeeded" && jw.ownCalls - putAsked === 2 && putGap >= BUDGET_MS + 2500
           && new RegExp(`^ {2}${putT}'s put-back, set-back or claim read passed the scheduler's statement_timeout \\(canceling statement due to statement timeout\\): the run loses this poll, not its end; what it held is back in the pool, and it claims again in 2 s$`, "m").test(putRun.stderr)
           && tally(putRun) === "1 subject(s) recorded (1 by stub-judge); 1 poll(s) lost to the scheduler's statement_timeout",
-        `a put-back past a scheduler's budget costs the run its poll, the thought back with its place under --limit and asked again after the provider's pause (exit ${putRun?.code ?? "still running at 30 s"}, ${ownCalls - putAsked} asked, ${putGap} ms apart): ${putRun?.stdout.trim().slice(-200)} | ${putRun?.stderr.trim().slice(0, 300)}`);
+        `a put-back past a scheduler's budget costs the run its poll, the thought back with its place under --limit and asked again after the provider's pause (exit ${putRun?.code ?? "still running at 30 s"}, ${jw.ownCalls - putAsked} asked, ${putGap} ms apart): ${putRun?.stdout.trim().slice(-200)} | ${putRun?.stderr.trim().slice(0, 300)}`);
       await drop([putT]);
 
       // Its read, the run following with --limit 1: the thought in hand back in the pool with its place under the
@@ -12919,7 +12986,7 @@ if (want("10h")) {
       const readConn = await readHolder.reserve();
       let readGates = 0;
       let readHeld: Promise<void> | null = null;
-      const readAsked = ownCalls;
+      const readAsked = jw.ownCalls;
       const readRun = await orHung(settled(sweep({ follow: 1, limit: 1, session: BUDGET_SESSION, admit: async () => {
         // The first claim's gate takes the thoughts, which the claim does not read and its read does, 1.5 s past the
         // budget.
@@ -12932,10 +12999,10 @@ if (want("10h")) {
         readConn.release();
         await readHolder.close({ timeout: 5 });
       });
-      assert(readRun?.code === 0 && (await claimOf(readT))?.status === "succeeded" && ownCalls - readAsked === 1
+      assert(readRun?.code === 0 && (await claimOf(readT))?.status === "succeeded" && jw.ownCalls - readAsked === 1
           && /: the run loses this poll, not its end; what it held is back in the pool, and it claims again in 1 s$/m.test(readRun.stderr)
           && /^1 subject\(s\) recorded \(1 by stub-judge\); [1-9] poll\(s\) lost to the scheduler's statement_timeout$/.test(tally(readRun)),
-        `a claim's read past a scheduler's budget costs the run its poll, the thought in hand back with its place under --limit, taken again and answered (exit ${readRun?.code ?? "still running at 30 s"}, ${ownCalls - readAsked} asked): ${readRun?.stdout.trim().slice(-200)} | ${readRun?.stderr.trim().slice(0, 300)}`);
+        `a claim's read past a scheduler's budget costs the run its poll, the thought in hand back with its place under --limit, taken again and answered (exit ${readRun?.code ?? "still running at 30 s"}, ${jw.ownCalls - readAsked} asked): ${readRun?.stdout.trim().slice(-200)} | ${readRun?.stderr.trim().slice(0, 300)}`);
       await drop([readT]);
 
       // A stop while a statement over a thought waits past the budget ends the run there, the poll counted lost and said
@@ -13004,9 +13071,9 @@ if (want("10h")) {
       const [endT] = await seedAll(["Budget note 18: sweep-pass-good work, its release and the run's end hand-back held as the run stops."]);
       const endLet = Promise.withResolvers<void>();
       const endFree = holdClaimRow("Budget note 18", endT, endLet.promise);
-      const endHold = onOwn;
+      const endHold = jw.onOwn;
       const endStop = new AbortController();
-      onOwn = (t) => {
+      jw.onOwn = (t) => {
         const held = endHold?.(t);
         return t.includes("Budget note 18") ? Promise.resolve(held).then(() => endStop.abort()) : held;
       };
@@ -13161,7 +13228,7 @@ if (want("10h")) {
       // at the run's end. Two failures counted, the unread one and the write (review pass 7, run-it: the two said-once
       // flags crossed, a succeeded release counted among the lost failures, or the hand-back's failure thrown, each
       // lived).
-      garbledAnswers = true;
+      jw.garbledAnswers = true;
       const [mixUnread, mixDoor, mixLease] = await seedAll(["Budget note 14a: garbled sweep-pass-good work, unread.", "Budget note 14b: sweep-pass-good work, its door held past the budget.", "Budget note 14c: sweep-pass-good work, its release and hand-back held past both."]);
       const mixHolder = new SQL({ url: URL_!, max: 1 });
       const mh = await mixHolder.reserve();
@@ -13175,7 +13242,7 @@ if (want("10h")) {
         mixRun = await orHung(settled(sweep({ follow: 1, limit: 3, session: BUDGET_SESSION, signal: backstop() })));
       } finally {
         RELEASE_WAIT.ms = 30_000;
-        garbledAnswers = savedGarbled;
+        jw.garbledAnswers = savedGarbled;
         mixRan.resolve();
         await mixFree();
         await mh`SELECT pg_advisory_unlock_all()`.catch(() => {});
@@ -13284,31 +13351,31 @@ if (want("10h")) {
       let abortInHand: InHandAbort = () => -1;
       let atBegin = -1, younger = -1, aborted = -1;
       const [slowT] = await seedAll(["Abort note 1: slow-judge sweep-pass-good work."]);
-      onOwn = async (thought) => {
+      jw.onOwn = async (thought) => {
         if (!thought.includes("Abort note 1") || aborted !== -1) return;
         younger = abortInHand(60_000);
         aborted = abortInHand(0);
       };
-      const abortAsked = ownCalls;
-      const abortRun = await sweep({ limit: 1, onPass: (_st, a) => { abortInHand = a; atBegin = a(0); }, signal: backstop() }).finally(() => { onOwn = null; });
+      const abortAsked = jw.ownCalls;
+      const abortRun = await sweep({ limit: 1, onPass: (_st, a) => { abortInHand = a; atBegin = a(0); }, signal: backstop() }).finally(() => { jw.onOwn = null; });
       const abortWindow = await windowOf();
       const abortClaim = (await sql`SELECT status, attempt_count FROM thought_work_claims WHERE thought_id = ${slowT}::uuid AND work_type = ${POOL}`)[0] as { status: string; attempt_count: number };
-      assert(atBegin === 0 && younger === 0 && aborted === 1 && abortRun.code === 0 && ownCalls - abortAsked === 2 && abortClaim.status === "succeeded" && abortClaim.attempt_count === 1
+      assert(atBegin === 0 && younger === 0 && aborted === 1 && abortRun.code === 0 && jw.ownCalls - abortAsked === 2 && abortClaim.status === "succeeded" && abortClaim.attempt_count === 1
           && abortWindow?.answers.length === 1 && /^ {2}2 thought\(s\) in [^:]*: 1 subject\(s\) recorded \(1 by stub-judge\); 1 set back unanswered, the call in hand aborted by the caller$/m.test(abortRun.stdout),
-        `the call in hand's own abort passes over a call younger than asked and none at the start, and sets back the one it aborts, unanswered and unjudged, a run of one asking it again (at the start ${atBegin}, younger ${younger}, aborted ${aborted}; exit ${abortRun.code}, ${ownCalls - abortAsked} asked, claim ${JSON.stringify(abortClaim)}, ${abortWindow?.answers.length} answer(s) in the window): ${abortRun.stdout.trim().slice(-250)}`);
+        `the call in hand's own abort passes over a call younger than asked and none at the start, and sets back the one it aborts, unanswered and unjudged, a run of one asking it again (at the start ${atBegin}, younger ${younger}, aborted ${aborted}; exit ${abortRun.code}, ${jw.ownCalls - abortAsked} asked, claim ${JSON.stringify(abortClaim)}, ${abortWindow?.answers.length} answer(s) in the window): ${abortRun.stdout.trim().slice(-250)}`);
 
       // …and the thought it sets back goes behind every one queued before it: of two pending, the first, aborted in hand,
       // is asked again after the second (review pass 8, mutant: a set-back in place lived).
       const [setFirst, setSecond] = await seedAll(["Abort note 6: slow-judge sweep-pass-good work, aborted in hand first.", "Abort note 7: sweep-pass-good work, queued behind it."]);
       let setAbort: InHandAbort = () => -1;
       const setOrder: string[] = [];
-      onOwn = (thought) => {
+      jw.onOwn = (thought) => {
         if (thought.includes("Abort note 6")) {
           setOrder.push("first");
           if (setOrder.filter((o) => o === "first").length === 1) setAbort(0);
         } else if (thought.includes("Abort note 7")) setOrder.push("second");
       };
-      const setRun = await sweep({ onPass: (_st, a) => { setAbort = a; }, signal: backstop() }).finally(() => { onOwn = null; });
+      const setRun = await sweep({ onPass: (_st, a) => { setAbort = a; }, signal: backstop() }).finally(() => { jw.onOwn = null; });
       const setClaims = (await statusOf([setFirst, setSecond])).join(",");
       assert(setRun.code === 0 && setOrder.join(",") === "first,second,first" && setClaims === "succeeded,succeeded" && /1 set back unanswered, the call in hand aborted by the caller/.test(tally(setRun)),
         `a thought set back goes behind one queued before it, asked again after it (asks ${setOrder.join(",")}, claims ${setClaims}, exit ${setRun.code}): ${tally(setRun)}`);
@@ -13361,14 +13428,14 @@ if (want("10h")) {
       const pauseIds = await seedAll(["Pause note 1: pausenote sweep-pass-good work, failed then timed out.", "Pause note 2: sweep-pass-good work, refused by the egress gate.", "Pause note 3: pausenote sweep-pass-good work, failed to the end."]);
       TRANSIENT_PAUSES_MS.splice(0, TRANSIENT_PAUSES_MS.length, 100, 100, 100);
       judgeScript.splice(0, judgeScript.length, "503", "slow", "503", "503", "503", "answer");
-      const scriptAsked = ownCalls;
+      const scriptAsked = jw.ownCalls;
       const scriptRun = await sweep({ timeout: 1, signal: backstop() }, pauseEnv).finally(() => {
         judgeScript.length = 0;
         TRANSIENT_PAUSES_MS.splice(0, TRANSIENT_PAUSES_MS.length, ...savedPauses);
       });
-      assert(scriptRun.code === 1 && ownCalls - scriptAsked === 5 && /The provider is not answering after 3 pauses/.test(scriptRun.stderr)
+      assert(scriptRun.code === 1 && jw.ownCalls - scriptAsked === 5 && /The provider is not answering after 3 pauses/.test(scriptRun.stderr)
           && tally(scriptRun) === "0 subject(s) recorded; 1 unanswered, 1 refused by the egress gate",
-        `the provider's pauses count its errors across a timeout and a row the egress gate refuses, ending the run at the fourth (exit ${scriptRun.code}, ${ownCalls - scriptAsked} asked): ${tally(scriptRun)} | ${scriptRun.stderr.trim().slice(-200)}`);
+        `the provider's pauses count its errors across a timeout and a row the egress gate refuses, ending the run at the fourth (exit ${scriptRun.code}, ${jw.ownCalls - scriptAsked} asked): ${tally(scriptRun)} | ${scriptRun.stderr.trim().slice(-200)}`);
       await drop(pauseIds);
 
       // …and a provider pause holds no call: an abort in it aborts nothing, and the call after it is answered (review
@@ -13379,19 +13446,19 @@ if (want("10h")) {
       TRANSIENT_PAUSES_MS.splice(0, TRANSIENT_PAUSES_MS.length, 2000, 100, 100);
       /** When each call for the thought came: the pause between them is the pause's (review pass 3). */
       const pauseCalls: number[] = [];
-      onOwn = (thought) => {
+      jw.onOwn = (thought) => {
         if (thought.includes("Abort note 2")) pauseCalls.push(Date.now());
         if (!thought.includes("Abort note 2") || inPause !== -1) return;
         setTimeout(() => { inPause = pauseAbort(0); }, 1000);
       };
-      const pauseAsked = ownCalls;
+      const pauseAsked = jw.ownCalls;
       const pauseRun = await sweep({ onPass: (_st, a) => { pauseAbort = a; }, signal: backstop() }).finally(() => {
-        onOwn = null;
+        jw.onOwn = null;
         TRANSIENT_PAUSES_MS.splice(0, TRANSIENT_PAUSES_MS.length, ...savedPauses);
       });
-      assert(inPause === 0 && pauseRun.code === 0 && ownCalls - pauseAsked === 2 && (await claimOf(pauseT))?.status === "succeeded" && !/set back/.test(pauseRun.stdout)
+      assert(inPause === 0 && pauseRun.code === 0 && jw.ownCalls - pauseAsked === 2 && (await claimOf(pauseT))?.status === "succeeded" && !/set back/.test(pauseRun.stdout)
           && pauseCalls.length === 2 && pauseCalls[1] - pauseCalls[0] >= 1700,
-        `a provider pause holds no call: an abort in it aborts nothing, and the call after it, the pause's length on, is answered (aborted ${inPause}; exit ${pauseRun.code}, ${ownCalls - pauseAsked} asked, ${pauseCalls.length === 2 ? pauseCalls[1] - pauseCalls[0] : "?"} ms apart): ${pauseRun.stdout.trim().slice(-200)}`);
+        `a provider pause holds no call: an abort in it aborts nothing, and the call after it, the pause's length on, is answered (aborted ${inPause}; exit ${pauseRun.code}, ${jw.ownCalls - pauseAsked} asked, ${pauseCalls.length === 2 ? pauseCalls[1] - pauseCalls[0] : "?"} ms apart): ${pauseRun.stdout.trim().slice(-200)}`);
 
       // …and a stop during that pause ends the run there, nothing more claimed or asked, the thought back in the pool
       // (review pass 3: the pause is the claim loop's now, before its next claim).
@@ -13401,27 +13468,27 @@ if (want("10h")) {
       TRANSIENT_PAUSES_MS.splice(0, TRANSIENT_PAUSES_MS.length, 10_000, 100, 100);
       const inPauseStop = new AbortController();
       let inPauseStopAt = 0;
-      onOwn = (thought) => { if (thought.includes("Abort note 3")) setTimeout(() => { inPauseStopAt = Date.now(); inPauseStop.abort(); }, 500); };
-      const inPauseAsked = ownCalls;
+      jw.onOwn = (thought) => { if (thought.includes("Abort note 3")) setTimeout(() => { inPauseStopAt = Date.now(); inPauseStop.abort(); }, 500); };
+      const inPauseAsked = jw.ownCalls;
       const inPauseRun = await sweep({ signal: AbortSignal.any([inPauseStop.signal, backstop()]) }).finally(() => {
-        onOwn = null;
+        jw.onOwn = null;
         TRANSIENT_PAUSES_MS.splice(0, TRANSIENT_PAUSES_MS.length, ...savedPauses);
       });
       const inPauseLate = Date.now() - inPauseStopAt;
       const inPauseClaims = (await statusOf([pauseStopT, pauseNextT])).join(",");
       await drop([pauseStopT, pauseNextT]);
-      assert(inPauseRun.code === 130 && ownCalls - inPauseAsked === 1 && inPauseClaims === "pending,pending" && inPauseStopAt > 0 && inPauseLate < 2000,
-        `a stop during a provider pause ends the run there at once, nothing more claimed or asked (review pass 4, cold read: a pause deaf to it passed) (exit ${inPauseRun.code}, ${ownCalls - inPauseAsked} asked, claims ${inPauseClaims}, ended ${inPauseLate} ms after the stop): ${inPauseRun.stderr.trim().slice(-160)}`);
+      assert(inPauseRun.code === 130 && jw.ownCalls - inPauseAsked === 1 && inPauseClaims === "pending,pending" && inPauseStopAt > 0 && inPauseLate < 2000,
+        `a stop during a provider pause ends the run there at once, nothing more claimed or asked (review pass 4, cold read: a pause deaf to it passed) (exit ${inPauseRun.code}, ${jw.ownCalls - inPauseAsked} asked, claims ${inPauseClaims}, ended ${inPauseLate} ms after the stop): ${inPauseRun.stderr.trim().slice(-160)}`);
 
       // The scheduler's session settings on the connections the run opens (connect.ts's `session`): its
       // application_name read off pg_stat_activity while the judge is asked.
       const [sessionT] = await seedAll(["Session note 1: sweep-pass-good work."]);
       let sessionConns = -1;
-      onOwn = async (thought) => {
+      jw.onOwn = async (thought) => {
         if (!thought.includes("Session note 1")) return;
         sessionConns = ((await sql`SELECT count(*)::int AS n FROM pg_stat_activity WHERE application_name = 'ob1-sweep-session'`) as { n: number }[])[0].n;
       };
-      const sessionRun = await sweep({ session: { application_name: "ob1-sweep-session" }, signal: backstop() }).finally(() => { onOwn = null; });
+      const sessionRun = await sweep({ session: { application_name: "ob1-sweep-session" }, signal: backstop() }).finally(() => { jw.onOwn = null; });
       assert(sessionRun.code === 0 && sessionConns >= 1 && (await claimOf(sessionT))?.status === "succeeded",
         `the scheduler's session settings reach the connections the run opens (exit ${sessionRun.code}, ${sessionConns} of its connections named so)`);
 
@@ -13454,13 +13521,13 @@ if (want("10h")) {
       // lifted unseen; review pass 3, cold read: refused, the run went on, asking with the alarm off).
       await keepWindow("2000-01-01 00:00:00+00", ["stub-judge"], ["stub-judge"]);
       const [lateT] = await seedAll(["Hold note 0: sweep-pass-good work, pending past a refused lift."]);
-      const lateAsked = ownCalls;
+      const lateAsked = jw.ownCalls;
       const lateRun = await runPastPoolLock(() => keepWindow("2000-01-02 00:00:00+00", ["stub-judge"], ["stub-judge"]), { judgeChecked: true, limit: 1 });
       const lateWindow = await windowOf();
       const lateClaim = (await claimOf(lateT))?.status;
-      assert(lateRun.code === 3 && ownCalls === lateAsked && lateClaim === "pending" && lateWindow?.held.join(",") === "stub-judge" && lateWindow.tripped === "2000-01-02 00:00:00+00"
+      assert(lateRun.code === 3 && jw.ownCalls === lateAsked && lateClaim === "pending" && lateWindow?.held.join(",") === "stub-judge" && lateWindow.tripped === "2000-01-02 00:00:00+00"
           && /^ {2}--judge-checked lifts no hold: the garbage-judge alarm tripped again at 2000-01-02 00:00:00\+00, after this run began, on answers from stub-judge, and its hold on the pool's following runs of it stands; nothing was claimed: check the judge again, then run again \(db\/subject-sweep\.ts, JUDGE_ALARM\)\.$/m.test(lateRun.stderr),
-        `--judge-checked lifts the hold it saw as it began, not one a trip naming its model put there since, said, the run ending there, exit 3, nothing claimed (exit ${lateRun.code}, ${ownCalls - lateAsked} asked, claim ${lateClaim}, held ${lateWindow?.held.join(",")} at ${lateWindow?.tripped}): ${lateRun.stderr.trim().slice(0, 300)}`);
+        `--judge-checked lifts the hold it saw as it began, not one a trip naming its model put there since, said, the run ending there, exit 3, nothing claimed (exit ${lateRun.code}, ${jw.ownCalls - lateAsked} asked, claim ${lateClaim}, held ${lateWindow?.held.join(",")} at ${lateWindow?.tripped}): ${lateRun.stderr.trim().slice(0, 300)}`);
       await drop([lateT]);
 
       // An alarm-on run by hand is told of the hold and asks; its answers, tripping nothing, lift nothing.
@@ -13485,13 +13552,13 @@ if (want("10h")) {
       const [unionT] = await seedAll(["Trip note 2: the judge names nothing here either."]);
       const unionRun = await sweep({ limit: 1 }, otherEnv);
       const unionWindow = await windowOf();
-      const unionFollowAsked = ownCalls;
+      const unionFollowAsked = jw.ownCalls;
       const unionFollow = await sweep({ follow: 1, signal: backstop() });
       assert(dryLift.code === 0 && afterDryLift === "stub-judge" && /holds the pool's following runs, a scheduler's, of stub-judge/.test(dryLift.stdout)
           && quietHeld.code === 0 && /holds the pool's following runs, a scheduler's, of stub-judge [^\n]*; this run, by hand, is not held, and lifts nothing/.test(quietHeld.stdout)
           && /^ {2}The garbage-judge alarm holds the pool's following runs, a scheduler's, of stub-judge \(tripped at 2000-01-01 00:00:00\+00\): .*; this run's judge model, stub-judge-2, is not held$/m.test(unionRun.stdout)
           && unionRun.code === 3 && [...(unionWindow?.held ?? [])].sort().join(",") === "stub-judge,stub-judge-2" && unionWindow?.by.join(",") === "stub-judge-2" && unionFollow.code === 3
-          && ownCalls === unionFollowAsked && /so it does not start/.test(unionFollow.stderr)
+          && jw.ownCalls === unionFollowAsked && /so it does not start/.test(unionFollow.stderr)
           && unionWindow.namedAt["stub-judge"] === "2000-01-01 00:00:00+00" && unionWindow.namedAt["stub-judge-2"] === unionWindow.tripped
           && unionWindow.namedAt["stub-judge-3"] === "1999-12-31 00:00:00+00"
           && /The trip holds the pool's following runs, a scheduler's, of stub-judge-2 \(an earlier trip's hold on stub-judge stands\): once the model is checked/.test(unionRun.stderr),
@@ -13591,9 +13658,9 @@ if (want("10h")) {
       await sql`UPDATE thought_work_claims SET enqueued_at = now() - interval '1 hour' WHERE thought_id = ${behindT}::uuid AND work_type = ${POOL}`;
       const flakyBack = await seedAll(["Offer note 8: flaky-judge sweep-pass-good work, handed back.", "Offer note 9: sweep-pass-good work, handed back."]);
       await keepWindow("2000-01-11 00:00:00+00", ["stub-judge"], ["stub-judge"], {}, flakyBack, true);
-      const flakyAsked = ownCalls;
+      const flakyAsked = jw.ownCalls;
       const flakyLift = await sweep({ judgeChecked: true, limit: 2 }).finally(restoreOfferPauses);
-      const flakyAskedN = ownCalls - flakyAsked;
+      const flakyAskedN = jw.ownCalls - flakyAsked;
       const flakyClaims = (await statusOf([behindT, ...flakyBack])).join(",");
       await drop([behindT, ...flakyBack]);
       const [olderT] = await seedAll(["Offer note 10: sweep-pass-good work, pooled first."]);
@@ -13628,12 +13695,12 @@ if (want("10h")) {
       // …and none after a trip its answers naming nothing did not make alone: two of them and one unread, over a window of
       // ten whose fifth is two (review pass 3, run-it: kept as more than none, the flag offered it).
       await alarmAt(10, 1 / 5);
-      garbledAnswers = true;
+      jw.garbledAnswers = true;
       const mixedTripIds = await seedAll(["Mixed note 1: nothing to name in this one.", "Mixed note 2: nothing to name in this one either.", "Mixed note 3: garbled on purpose."]);
       const mixedTrip = await sweep({ limit: 10 });
       const mixedHeld = heldSaid(await sweep({ dryRun: true }));
       const mixedWindow = await windowOf();
-      garbledAnswers = savedGarbled;
+      jw.garbledAnswers = savedGarbled;
       await drop(mixedTripIds);
       await alarmAt(48, 1);
       assert(mixedTrip.code === 3 && mixedWindow?.nothing === false && mixedWindow.back.length === 2 && !/If it is right already/.test(mixedTrip.stderr)
@@ -13687,15 +13754,15 @@ if (want("10h")) {
         if (++pastAsks === 1) return Promise.resolve();
         return new Promise<void>((resolve) => { signal.addEventListener("abort", () => resolve(), { once: true }); });
       };
-      const pastAsked = ownCalls;
+      const pastAsked = jw.ownCalls;
       const pastRunning = orHung(sweep({ admit: pastGate, signal: AbortSignal.any([pastCtl.signal, backstop()]) }));
       const pastWaiting = await pollUntil(async () => pastAsks >= 2, 10_000);
       pastCtl.abort();
       const pastRun = await pastRunning;
       const pastClaim = (await claimOf(gateStopT))?.status;
       const dryGated = await orHung(sweep({ dryRun: true, admit: () => new Promise<void>(() => {}), signal: backstop() }), 10_000);
-      assert(ownWaiting && viaOwnStopRun?.code === 130 && pastWaiting && pastRun?.code === 130 && ownCalls === pastAsked && pastClaim === "pending" && dryGated?.code === 0,
-        `the claim's gate hears onPass's stop, a gate answering past its stop lets nothing through, and a dry run waits at no gate (onPass's stop: exit ${viaOwnStopRun?.code ?? "still running at 15 s"}; past the stop: exit ${pastRun?.code ?? "still running at 30 s"}, ${ownCalls - pastAsked} asked, claim ${pastClaim}; dry: exit ${dryGated?.code ?? "still running at 10 s"})`);
+      assert(ownWaiting && viaOwnStopRun?.code === 130 && pastWaiting && pastRun?.code === 130 && jw.ownCalls === pastAsked && pastClaim === "pending" && dryGated?.code === 0,
+        `the claim's gate hears onPass's stop, a gate answering past its stop lets nothing through, and a dry run waits at no gate (onPass's stop: exit ${viaOwnStopRun?.code ?? "still running at 15 s"}; past the stop: exit ${pastRun?.code ?? "still running at 30 s"}, ${jw.ownCalls - pastAsked} asked, claim ${pastClaim}; dry: exit ${dryGated?.code ?? "still running at 10 s"})`);
       await drop([gateStopT]);
 
       // The call's own abort: one whose thought was edited as its call was in hand, its claim pooled again, is counted
@@ -13707,7 +13774,7 @@ if (want("10h")) {
         let abortX: InHandAbort = () => -1;
         let did = false;
         const [xT] = await seedAll([`Abort note 3 ${what}: sweep-pass-good work, ${what} as its call is in hand.`]);
-        onOwn = async (thought) => {
+        jw.onOwn = async (thought) => {
           if (did || !thought.includes(`Abort note 3 ${what}`)) return;
           did = true;
           if (what !== "deleted") await sql`SELECT update_thought(${xT}::uuid, ${"Abort note 3: sweep-pass-good work, edited as its call was in hand."})`;
@@ -13717,7 +13784,7 @@ if (want("10h")) {
         // A thought found deleted as it is set back gives no place back under --limit, so a spare behind it waits (review
         // pass 2, cold read: any set-back gave its place back).
         const spare = what === "deleted" ? (await seedAll(["Abort note 3 spare: sweep-pass-good work, past a limit of one."]))[0] : null;
-        abortTallies[what] = tally(await sweep({ ...(spare || what === "edited, limited" ? { limit: 1 } : {}), onPass: (_st, a) => { abortX = a; }, signal: backstop() }).finally(() => { onOwn = null; }));
+        abortTallies[what] = tally(await sweep({ ...(spare || what === "edited, limited" ? { limit: 1 } : {}), onPass: (_st, a) => { abortX = a; }, signal: backstop() }).finally(() => { jw.onOwn = null; }));
         await drop([xT]);
         if (spare) {
           spareClaim = (await claimOf(spare))?.status;
@@ -13728,11 +13795,11 @@ if (want("10h")) {
       let abortAfterStop: InHandAbort = () => -1;
       let afterStop = -1;
       const [stopFirstT] = await seedAll(["Abort note 5: slow-judge sweep-pass-good work, stopped as it is asked."]);
-      onOwn = (thought) => {
+      jw.onOwn = (thought) => {
         if (!thought.includes("Abort note 5")) return;
         setTimeout(() => { (stopFirst as PassStop | null)?.(); afterStop = abortAfterStop(0); }, 100);
       };
-      const stopFirstRun = await sweep({ onPass: (st, a) => { stopFirst = st; abortAfterStop = a; }, signal: backstop() }).finally(() => { onOwn = null; });
+      const stopFirstRun = await sweep({ onPass: (st, a) => { stopFirst = st; abortAfterStop = a; }, signal: backstop() }).finally(() => { jw.onOwn = null; });
       await drop([stopFirstT]);
       const lockWaiting = () => pollUntil(async () => ((await sql`
         SELECT count(*)::int AS n FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND datname = current_database() AND wait_event_type = 'Lock'`) as { n: number }[])[0].n > 0, 10_000);
@@ -13747,9 +13814,9 @@ if (want("10h")) {
             await lq`BEGIN`;
             await lq`SELECT 1 FROM thoughts WHERE id = ${wT}::uuid FOR UPDATE`;
           } else {
-            onOwn = async (thought) => {
+            jw.onOwn = async (thought) => {
               if (!thought.includes("Abort note 4 model")) return;
-              onOwn = null;
+              jw.onOwn = null;
               await lq`BEGIN`;
               await lq`SELECT 1 FROM thoughts WHERE id = ${wT}::uuid FOR UPDATE`;
             };
@@ -13759,7 +13826,7 @@ if (want("10h")) {
           await lq`ROLLBACK`;
           await writing;
         } finally {
-          onOwn = null;
+          jw.onOwn = null;
           lq.release();
           await locker.close({ timeout: 5 });
         }
@@ -13823,14 +13890,14 @@ if (want("10h")) {
       // it went on, the alarm off).
       await keepWindow("2000-01-15 00:00:00+00", ["stub-judge"], ["stub-judge"]);
       const [liftedT] = await seedAll(["Hold note 7: sweep-pass-good work, pending past a lift another run made."]);
-      const liftedAsked = ownCalls;
+      const liftedAsked = jw.ownCalls;
       const liftedRun = await runPastPoolLock(() => keepWindow("2000-01-16 00:00:00+00", ["stub-judge"], [], { "stub-judge": "2000-01-16 00:00:00+00" }), { judgeChecked: true, limit: 1 });
       const liftedClaim = (await claimOf(liftedT))?.status;
       await drop([liftedT]);
       await alarmAt(48, 1);
-      assert(liftedRun.code === 3 && ownCalls === liftedAsked && liftedClaim === "pending"
+      assert(liftedRun.code === 3 && jw.ownCalls === liftedAsked && liftedClaim === "pending"
           && /^ {2}--judge-checked lifts no hold: the garbage-judge alarm tripped again at 2000-01-16 00:00:00\+00, after this run began, on answers from stub-judge, and another run with --judge-checked has lifted that hold since; nothing was claimed: /m.test(liftedRun.stderr),
-        `a trip naming the run's model since it began, lifted by another run since, ends the run, nothing claimed (exit ${liftedRun.code}, ${ownCalls - liftedAsked} asked, claim ${liftedClaim}): ${liftedRun.stderr.trim().slice(0, 240)}`);
+        `a trip naming the run's model since it began, lifted by another run since, ends the run, nothing claimed (exit ${liftedRun.code}, ${jw.ownCalls - liftedAsked} asked, claim ${liftedClaim}): ${liftedRun.stderr.trim().slice(0, 240)}`);
 
       // …while a run of a model whose hold was lifted before it began, its last trip kept, goes on: no trip named it since
       // (review pass 4, mutant: a run's stamp read off its hold alone refused every such run).
@@ -14000,7 +14067,6 @@ if (want("10h")) {
       // its kind, and the thoughts' beginning, through; a dry run's and a held follower's go unheard. Its own options'
       // refusals are usage (the cases above hold key, egress and tables).
       await alarmAt(48, 1);
-      const hearInto = (into: StartResult[]) => (r: StartResult) => { into.push(r); };
       const usageHeard: StartResult[] = [], checkUsageHeard: StartResult[] = [], handHeard: StartResult[] = [], dryHeard: StartResult[] = [], heldHeard: StartResult[] = [];
       const usageStart = await sweep({ follow: 0.5, onStart: hearInto(usageHeard) });
       const identityHeard: StartResult[] = [];
@@ -14020,16 +14086,16 @@ if (want("10h")) {
       assert(lookupRun.code === 2 && JSON.stringify(lookupHeard) === JSON.stringify([{ ok: false, refused: "lookup" }]),
         `a worker key its lookup could not resolve, under a policy admitting that actor alone, is refused as the lookup's (exit ${lookupRun.code}; heard ${JSON.stringify(lookupHeard)}): ${lookupRun.stderr.trim().slice(-200)}`);
       const checkAlone = await sweep({ check: true, onStart: hearInto(checkUsageHeard) });
-      const handProbes = probes;
+      const handProbes = jw.probes;
       const handStart = await sweep({ limit: 1, onStart: hearInto(handHeard), signal: backstop() });
-      const handProbed = probes - handProbes;
+      const handProbed = jw.probes - handProbes;
       const dryStart = await sweep({ dryRun: true, onStart: hearInto(dryHeard) });
       const dryUsageHeard: StartResult[] = [];
       const dryUsage = await sweep({ dryRun: true, limit: 0, onStart: hearInto(dryUsageHeard) });
       await keepWindow("2000-01-01 00:00:00+00", ["stub-judge"], ["stub-judge"]);
-      const heldProbes = probes;
+      const heldProbes = jw.probes;
       const heldStart = await sweep({ follow: 1, onStart: hearInto(heldHeard), signal: backstop() });
-      const heldProbed = probes - heldProbes;
+      const heldProbed = jw.probes - heldProbes;
       await alarmAt(48, 1);
       const stoppedCheck = await sweep({ follow: 1, check: true, signal: AbortSignal.abort() });
       assert(usageStart.code === 2 && JSON.stringify(usageHeard) === JSON.stringify([{ ok: false, refused: "usage" }])
@@ -14044,7 +14110,7 @@ if (want("10h")) {
       // …and its start alone (check): its probe of the judge, the provider answering or not yet, a hold the scheduler's
       // to read, ended before its first write, 0, nothing claimed or asked.
       const [checkT] = await seedAll(["Check note 1: sweep-pass-good work, pending through a check."]);
-      const checkAsked = ownCalls;
+      const checkAsked = jw.ownCalls;
       const upHeard: StartResult[] = [], outHeard: StartResult[] = [], heldCheckHeard: StartResult[] = [];
       const checkUp = await sweep({ follow: 1, check: true, onStart: hearInto(upHeard), signal: backstop() });
       probeScript.push("503");
@@ -14057,7 +14123,7 @@ if (want("10h")) {
           && checkOut?.code === 0 && JSON.stringify(outHeard) === JSON.stringify([{ ok: true, provider: "out" }])
           && /^ {2}stub-judge is not answering at start \(503 .*\) — a following run waits for it at its own start$/m.test(checkOut.stderr)
           && checkHeld.code === 0 && JSON.stringify(heldCheckHeard) === JSON.stringify([{ ok: true, provider: "up" }])
-          && ownCalls === checkAsked && (await claimOf(checkT))?.status === "pending",
+          && jw.ownCalls === checkAsked && (await claimOf(checkT))?.status === "pending",
         `a following run's start alone probes its judge and ends before its first write, 0, its provider up or out, a hold left to the scheduler, nothing asked or claimed (exits ${checkUp.code}, ${checkOut?.code ?? "still running at 10 s"}, ${checkHeld.code}; heard ${JSON.stringify([upHeard, outHeard, heldCheckHeard])}): ${checkOut?.stderr.trim().slice(0, 200)}`);
       await drop([checkT]);
       // …its pool's name read and refused as the run would refuse it (review pass 1, cold read and the consumer's
@@ -14086,7 +14152,7 @@ if (want("10h")) {
       probeScript.length = 0;
       assert(missingStart.code === 2 && JSON.stringify(missingHeard) === JSON.stringify([{ ok: false, refused: "model" }]) && /does not serve stub-judge, OB1_JUDGE_MODEL, at start \(404 /.test(missingStart.stderr)
           && refusedStart.code === 2 && JSON.stringify(refusedProbeHeard) === JSON.stringify([{ ok: false, refused: "provider" }]) && /refuses a one-token call at start \(401 /.test(refusedStart.stderr)
-          && ownCalls === checkAsked,
+          && jw.ownCalls === checkAsked,
         `a following run's probe refuses its start as a claim pass's does, nothing asked: an unserved model, model, a refusing endpoint, provider (exits ${missingStart.code}, ${refusedStart.code}; heard ${JSON.stringify([missingHeard, refusedProbeHeard])}): ${missingStart.stderr.trim().slice(-160)} | ${refusedStart.stderr.trim().slice(-160)}`);
       // …and a check, as the run would (PR 6b-1's review pass 2, mutant: the check's probe refusals dropped lived).
       const checkMissingHeard: StartResult[] = [], checkRefusedHeard: StartResult[] = [];
@@ -14119,12 +14185,6 @@ if (want("10h")) {
       // nothing until it answers, then goes on; a stop during the wait is its end, 0; a model found unserved once it
       // answers is refused then.
       const restoreOutage = shortenOutage(200, 400);
-      const waited: string[] = [];
-      const waitRow = {
-        key: "heartbeat:sleep", stamp: async (o: string) => { waited.push(`stamp:${o}`); }, end: async (o: string) => { waited.push(`end:${o}`); },
-        startWait: async (on: boolean) => { waited.push(`startWait:${on}`); }, providerWait: async (on: boolean) => { waited.push(`providerWait:${on}`); },
-        during: <T,>(p: Promise<T>) => p, alive: async () => {},
-      } as unknown as PassStamper;
       const waitHeard: StartResult[] = [], lateHeard: StartResult[] = [];
       let startWaitRun: SweepRun | null = null, stoppedWait: SweepRun | null = null, lateMissing: SweepRun | null = null;
       let startWaitWords = "", stoppedWaitWords = "", startWaitAsked = 0, startWaitProbes = 0;
@@ -14133,11 +14193,11 @@ if (want("10h")) {
       const [startWaitT] = await seedAll(["Start note 2: sweep-pass-good work, claimed once the judge answers."]);
       try {
         probeScript.push("503", "503");
-        const askedBefore = ownCalls;
-        const probesBefore = probes;
+        const askedBefore = jw.ownCalls;
+        const probesBefore = jw.probes;
         startWaitRun = await orHung(sweep({ follow: 1, limit: 1, stamper: waitRow, onStart: hearInto(waitHeard), signal: backstop() }));
-        startWaitAsked = ownCalls - askedBefore;
-        startWaitProbes = probes - probesBefore;
+        startWaitAsked = jw.ownCalls - askedBefore;
+        startWaitProbes = jw.probes - probesBefore;
         startWaitWords = waited.join(",");
         waited.length = 0;
         probeScript.splice(0, probeScript.length, ...Array.from({ length: 40 }, () => "503"));
@@ -14176,7 +14236,7 @@ if (want("10h")) {
       const restoreOutagePauses = shortenPauses();
       const restoreOutageWaits = shortenOutage(100, 200);
       const outageAsks: string[] = [];
-      onOwn = (t) => {
+      jw.onOwn = (t) => {
         for (const [k, w] of [["x", "Outage note 1"], ["y", "Outage note 2"], ["b", "Outage note 3"], ["h", "Outage note 4"], ["p", "Outage note 5"], ["s", "Outage note 6"]] as const) if (t.includes(w)) outageAsks.push(k);
       };
       let poisonRun: SweepRun | null = null, busyRun: SweepRun | null = null, handPoison: SweepRun | null = null, pausedRun: SweepRun | null = null, waitStopped: SweepRun | null = null;
@@ -14207,9 +14267,9 @@ if (want("10h")) {
         probeScript.splice(0, probeScript.length, "up", "503", "404", "401");
         const [settleT] = await seedAll(["Outage note 8: sweep-pass-good work, waited past a probe out and one missing."]);
         outageIds.push(settleT);
-        const settleFrom = probes;
+        const settleFrom = jw.probes;
         settleRun = await followTo(() => waited.includes("stamp:ok"));
-        settleProbes = probes - settleFrom;
+        settleProbes = jw.probes - settleFrom;
         settleClaim = (await claimOf(settleT))?.status;
         judgeScript.length = 0;
         probeScript.length = 0;
@@ -14242,7 +14302,7 @@ if (want("10h")) {
         missingWords = waited.join(",");
         missingClaim = (await claimOf(missingT))?.status;
         // The provider down and its probes too: a stop during the wait ends the run, the wait unsaid.
-        judgeMode = "503";
+        jw.judgeMode = "503";
         // The start's probe answers; the outage's are out.
         probeScript.splice(0, probeScript.length, "up", ...Array.from({ length: 60 }, () => "503"));
         const [stoppedT] = await seedAll(["Outage note 6: sweep-pass-good work, its provider down as the run waits."]);
@@ -14250,7 +14310,7 @@ if (want("10h")) {
         waitStopped = await followTo(() => waited.includes("providerWait:true"));
         waitStoppedWords = waited.join(",");
         waitStoppedClaim = (await claimOf(stoppedT))?.status;
-        judgeMode = "answer";
+        jw.judgeMode = "answer";
         probeScript.length = 0;
         // By hand, the poisoned thought ends the run after its pauses, as before.
         const [handT] = await seedAll(["Outage note 4: poison-judge work, asked by hand."]);
@@ -14261,10 +14321,10 @@ if (want("10h")) {
         handAsks = outageAsks.slice(handFrom).join(",");
         handClaim = (await claimOf(handT))?.status;
       } finally {
-        judgeMode = "answer";
+        jw.judgeMode = "answer";
         judgeScript.length = 0;
         probeScript.length = 0;
-        onOwn = null;
+        jw.onOwn = null;
         restoreOutageWaits();
         restoreOutagePauses();
       }
@@ -14306,7 +14366,7 @@ if (want("10h")) {
       let staleAsked = 0, staleT = "";
       /** Aborted as Stop note is asked, its call in hand (review pass 3). */
       const stopNow = new AbortController();
-      onOwn = (t) => {
+      jw.onOwn = (t) => {
         for (const [k, w] of [["A", "Tie note A"], ["B", "Tie note B"], ["C", "Tie note C"], ["G", "Tie note G"], ["K", "Crash note"], ["S", "Settle note"], ["H", "Hung note 1"], ["T", "Hung note 2"], ["R", "Streak note"], ["Q", "Close note"], ["U", "Hung note 3"], ["Z", "Rate note:"], ["Y", "Rate note G"], ["W", "Storm note"], ["V", "Words note"], ["X", "Stale note"], ["P", "Stop note"], ["L", "Lift note"], ["N", "Pulled note"], ["J", "Late note"], ["E", "Verdict note"], ["F", "Unanswered note"], ["D", "Denied note"], ["O", "Streak-end note"], ["M", "Streak-new note"], ["BP", "Busy probe note"], ["ES", "Edited suspect note"], ["EG", "Edited good note"], ["B4", "Busy 429 note"], ["HT", "Hung twice note:"], ["HG", "Hung twice good note"]] as const) if (t.includes(w)) tieAsks.push(k);
         if (t.includes("Stop note")) stopNow.abort();
         if (t.includes("Stale note") && ++staleAsked === 5) return sql`SELECT update_thought(${staleT}::uuid, ${"Stale note: sweep-pass-good work, edited as it was answered."})`;
@@ -14453,11 +14513,11 @@ if (want("10h")) {
         // The start's probe late too, past that cap, out: the run waits at its start, its next probe answering (review pass
         // 4, mutant: the start's probe given the call's limit lived, and a slow start had spent the case's late word).
         probeScript.splice(0, probeScript.length, "late", "up", "late");
-        const probeCapWas = PROBE_CAP.ms, probeCapProbes = probes;
+        const probeCapWas = PROBE_CAP.ms, probeCapProbes = jw.probes;
         PROBE_CAP.ms = 200;
         probeCapRun = await followUntil({ timeout: 1 }, finished([probeCapT])).finally(() => { PROBE_CAP.ms = probeCapWas; });
         probeCapClaim = await claimOf(probeCapT);
-        probeCapProbed = probes - probeCapProbes;
+        probeCapProbed = jw.probes - probeCapProbes;
         probeCapAsks = tieAsks.slice(probeCapFrom).join(",");
         judgeScript.length = 0;
         probeScript.length = 0;
@@ -14534,9 +14594,9 @@ if (want("10h")) {
         // probed on a stop, the thought was handed back each time, never failed).
         [stoppingT] = await seedAll(["Stop note: sweep-pass-good work, its call timing out as the run stops."]);
         judgeScript.splice(0, judgeScript.length, "slow");
-        const stoppingProbes = probes;
+        const stoppingProbes = jw.probes;
         stoppingRun = await orHung(sweep({ follow: 1, timeout: 1, stamper: waitRow, signal: AbortSignal.any([stopNow.signal, backstop()]) }), 20_000);
-        stoppingProbed = probes - stoppingProbes;
+        stoppingProbed = jw.probes - stoppingProbes;
         stoppingClaim = await claimOf(stoppingT);
         judgeScript.length = 0;
         // A thought failed as its own is a suspect no longer: edited and asked again in the same run, a streak of 503s
@@ -14599,11 +14659,11 @@ if (want("10h")) {
         [renewT] = await seedAll(["Renew note: sweep-pass-good work, its call past a 3 s limit, its lease renewed for the probe."]);
         judgeScript.splice(0, judgeScript.length, "slow3");
         probeScript.splice(0, probeScript.length, "up", "lease");
-        leaseLeftAtProbe = -1;
-        leaseOf = renewT;
+        jw.leaseLeftAtProbe = -1;
+        jw.leaseOf = renewT;
         renewRun = await followUntil({ timeout: 3 }, finished([renewT]));
         renewClaim = await claimOf(renewT);
-        renewLeft = leaseLeftAtProbe;
+        renewLeft = jw.leaseLeftAtProbe;
         judgeScript.length = 0;
         probeScript.length = 0;
         // A probe that answers after a timeout ends the provider's streak: a thought whose two 503s and a timeout the
@@ -14712,7 +14772,7 @@ if (want("10h")) {
       } finally {
         judgeScript.length = 0;
         probeScript.length = 0;
-        onOwn = null;
+        jw.onOwn = null;
         restoreTieWaits();
         restoreTiePauses();
       }
@@ -14967,9 +15027,9 @@ if (want("10h")) {
         const endStop = new AbortController();
         const endStopRow = { ...waitRow, stamp: async (o: string) => { stopWords.push(`stamp:${o}`); }, end: async (o: string) => { stopWords.push(`end:${o}`); },
           providerWait: async (on: boolean) => { stopWords.push(`providerWait:${on}`); if (!on) endStop.abort(); } } as unknown as PassStamper;
-        const asksFrom = ownCalls;
+        const asksFrom = jw.ownCalls;
         endStopRun = await orHung(sweep({ follow: 1, stamper: endStopRow, signal: AbortSignal.any([endStop.signal, backstop()]) }), 20_000);
-        endStopAsks = ownCalls - asksFrom;
+        endStopAsks = jw.ownCalls - asksFrom;
         await drop([endStopT]);
       } finally {
         judgeScript.length = 0;
@@ -14979,7 +15039,79 @@ if (want("10h")) {
       assert(throwRun?.code === -1 && /the row's write failed/.test(throwRun.stderr) && rowWords.join(",") === "providerWait:true,providerWait:false,end:failed"
           && endStopRun?.code === 0 && endStopAsks === 4 && stopWords.join(",") === "providerWait:true,providerWait:false,end:stopped",
         `the row's wait unsaid as the run ends when its write throws; a stop as the wait ends heard before another claim (exits ${throwRun?.code ?? "hung"}, ${endStopRun?.code ?? "hung"}; words ${rowWords.join(",")} | ${stopWords.join(",")}; ${endStopAsks} asked)`);
+    } finally {
+      Object.assign(JUDGE_ALARM, { window: alarmDefaults.window, share: 1 });
+      jw.onOwn = null;
+      jw.judgeMode = "answer";
+      jw.garbledAnswers = savedGarbled;
+      TRANSIENT_PAUSES_MS.splice(0, TRANSIENT_PAUSES_MS.length, ...savedPauses);
+      owns.splice(owns.findIndex(([w]) => w === "sweep-pass-good"), 1);
+      await sql`DELETE FROM ob1_config WHERE key = ${JUDGE_WINDOW_KEY}`;
+    }
+    // The filed ticket in SQL against metadataTicket, value by value: the key's length at its edge, and what JavaScript's
+    // trim takes that the locale's [[:space:]] may not (review pass 4, cold read: a no-break space about an id).
+    const metas: unknown[] = [{}, { ticket: "SMD-1" }, { ticket: " SMD-2 " }, { ticket: "\tSMD-3\n" }, { ticket: "smd-4" }, { ticket: 5 }, { ticket: "S-6" },
+      { ticket: "SMD-7", issue: "SMD-8" }, { ticket: "not one", issue: "SMD-9" }, { ticket: null, issue: "SMD-10" }, { issue: "SMD-11" }, { issue: ["SMD-12"] },
+      { ticket: `SMD-${"9".repeat(197)}` }, { ticket: `SMD-${"9".repeat(196)}` }, { ticket: "SMD-13 and more" }, [], "SMD-14", null,
+      { ticket: "\u00a0SMD-15\u3000" }, { ticket: "not one", issue: "\ufeffSMD-16\u2028" }];
+    const filedGot = (await sql`
+      SELECT ${filedTicketSql(sql)} AS filed
+        FROM (SELECT v.i, v.m AS metadata FROM jsonb_array_elements(${JSON.stringify(metas)}::text::jsonb) WITH ORDINALITY AS v(m, i)) t
+       ORDER BY t.i`) as { filed: string | null }[];
+    const filedDiffer = filedGot.flatMap((r, i) => {
+      const want = metadataTicket(metas[i] as Record<string, unknown> | null);
+      return (r.filed ?? null) === want ? [] : [`${JSON.stringify(metas[i]).slice(0, 40)}: ${r.filed} vs ${want}`];
+    });
+    assert(filedGot.length === metas.length && filedDiffer.length === 0,
+      `the sweep's SQL reads the filed ticket as metadataTicket does (${metas.length} values; differing: ${filedDiffer.slice(0, 3).join("; ") || "none"})`);
+    // …and about an id, every character JavaScript's trim takes, and four it keeps (review pass 5: the door reads the same
+    // function).
+    const spaces = Array.from({ length: 0x10000 }, (_, c) => String.fromCharCode(c)).filter((ch) => ch.trim() === "");
+    const trimMetas = [...spaces, "\u0085", "\u180e", "\u200b", "\u2060"].map((ch) => ({ ticket: `${ch}SMD-1${ch}` }));
+    const trimGot = (await sql`
+      SELECT ${filedTicketSql(sql)} AS filed
+        FROM (SELECT v.i, v.m AS metadata FROM jsonb_array_elements(${JSON.stringify(trimMetas)}::text::jsonb) WITH ORDINALITY AS v(m, i)) t
+       ORDER BY t.i`) as { filed: string | null }[];
+    const trimDiffer = trimGot.flatMap((r, i) => ((r.filed ?? null) === metadataTicket(trimMetas[i]) ? [] : [trimMetas[i].ticket.codePointAt(0)!.toString(16)]));
+    assert(spaces.length === 25 && trimGot.length === trimMetas.length && trimDiffer.length === 0,
+      `ob1_filed_ticket trims what JavaScript's trim does, and no more (${spaces.length} it takes, 4 it keeps; differing: ${trimDiffer.join(", ") || "none"})`);
+    // The sweep's SQL against subjectCurrent, cell by cell under both settings (review pass 1: an off arm matching
+    // anywhere in the key, or skipping the prefix, lived): every way by every pass key here, odd ones and NULLs among
+    // them.
+    const ways = ["metadata", "first_line", "model", "other", null];
+    const passes = ["subject:metadata@r1", "subject:first_line@r4", "subject:first_line@r2", "subject:first_line@r1", "subject:rules@r1", "subject:x@p4", "subject:x@p4r", "subject:x@p2", "subject:x@p2r", "subject:x@p1", "subject:x@p1r",
+      "subject:x@p12", "subject:x@p12r", "subject:x@p20", "subject:x@p2rr", "subject:x@p4rr", "subject:x@p30", "extract:x@p2", "extract:x@p2r", "x@p2", "@p2r", "p2", "", null];
+    const grid = ways.flatMap((by) => passes.map((judge) => ({ by, judge })));
+    const differ: string[] = [];
+    for (const on of [true, false]) {
+      const got = (await sql`
+        SELECT (${currentSubjectSql(sql, on)}) IS TRUE AS current
+          FROM (SELECT v.i, jsonb_build_object('by', v.by, 'judge_key', v.judge) AS payload
+                  FROM jsonb_to_recordset(${JSON.stringify(grid.map((g, i) => ({ i, ...g })))}::text::jsonb) AS v(i int, by text, judge text)) f
+         ORDER BY f.i`) as { current: boolean }[];
+      got.forEach((r, i) => { if (r.current !== subjectCurrent(grid[i].by, grid[i].judge, on)) differ.push(`${grid[i].by} under ${grid[i].judge} ${on ? "on" : "off"}`); });
+      if (got.length !== grid.length) differ.push(`${got.length} rows of ${grid.length} ${on ? "on" : "off"}`);
+    }
+    assert(differ.length === 0, `the sweep's SQL reads every way and pass key as subjectCurrent does, under both settings (${grid.length * 2} cells; differing: ${differ.slice(0, 4).join("; ") || "none"})`);
+  } finally {
+    await done();
+  }
+}
 
+// [10h]'s later cases, a section of their own so that the two run side by side (SMD-5764): 322 s in one, mostly waits. Its
+// body a function's, as [38p]'s.
+if (want("10i")) await (async () => {
+  console.log("\n[10i] db/extract-entities.ts: the subject sweep under a scheduler, cut from [10h] (SMD-5764) — a pooling and a mark past the scheduler's budget, and whose an outage is: a thought that errs or hangs the provider again is failed as its own, one the provider's outage took is asked again, the mark of a hang kept on its claim across waits, edits and runs (migrations 113 and 130, SMD-3306)");
+  const { alarmDefaults, jw, owns, judgeScript, probeScript, env, sweep, BUDGET_MS, BUDGET_SESSION, tally, subjects, POOL, claimOf, alarmAt, seedAll, statusOf, drop, caseTrigger, backstop, orHung, settled, waitingOnLock, hearInto, waited, waitRow, done } = await subjectScaffold(sql);
+  const savedPauses = [...TRANSIENT_PAUSES_MS];
+  try {
+    // The stage [10h]'s own cases leave: the pool named by a run over the empty brain, so each thought seeded after it
+    // is pooled at its own instant, and the garbage-judge alarm off (a share of 1).
+    const named = await sweep();
+    if (named.code !== 0) throw new Error(`[10i]'s first run did not name the pool (exit ${named.code}): ${named.stderr.trim().slice(-300)}`);
+    await alarmAt(48, 1);
+    owns.push(["sweep-pass-good", '{"subjects":["the sweep pass case work"],"deliverables":[]}']);
+    try {
       // …and the pooling, a scan of every thought with no current subject, exempt from a scheduler's statement_timeout:
       // waiting on a claim's row past the budget, it goes on and lands; the mark after it keeps the budget, thrown past
       // it, as a statement at the run's start is.
@@ -15259,7 +15391,7 @@ if (want("10h")) {
         const restoreAlonePauses = shortenPauses();
         const restoreAloneWaits = shortenOutage(100, 200);
         const aloneAsks: string[] = [];
-        onOwn = (t) => {
+        jw.onOwn = (t) => {
           for (const [k, w] of [["U", "Pulled alone:"], ["G", "Pulled alone good:"], ["W", "Window alone:"], ["P1", "Pair alone one:"], ["P2", "Pair alone two:"], ["PR", "Pair alone rate:"], ["FA", "Forgot alone:"], ["HW", "Hang window alone:"], ["L", "Late alone:"], ["G1", "Late alone good one:"], ["G2", "Late alone good two:"], ["SH", "Streak held alone:"], ["PS", "Paused suspect alone:"], ["PG", "Paused suspect alone good:"], ["XS", "Cut streak alone:"], ["XT", "Cut streak alone timed:"], ["FH", "Far horizon alone:"], ["FG", "Far horizon alone good:"], ["AP", "Abort probe alone:"], ["PB", "Put back alone:"], ["PC", "Put back alone capture:"], ["PF", "Put back alone far:"], ["AF", "Abort far alone:"], ["AL", "Abort lost alone:"], ["AN", "Abort lost alone next:"], ["B1", "Abort streak alone one:"], ["B2", "Abort streak alone two:"], ["HT", "Hand tail alone:"], ["HS", "Hand tail alone set back:"]] as const) if (t.includes(w)) aloneAsks.push(k);
         };
         const aloneFollow = async (stopWhen: () => Promise<boolean>, opts: Omit<SubjectSweepOptions, "writer"> = {}, ms = 20_000) => {
@@ -15555,8 +15687,8 @@ if (want("10h")) {
           // it (review pass 5, mutant: the hang forgotten at the release alone, which a moved write never reaches, lived).
           const [staleHangT] = await seedAll(["Stale hang alone: sweep-pass-good work, hung, answered as it is edited, then hung again."]);
           let staleHangAsked = 0;
-          const aloneOwn = onOwn;
-          onOwn = async (t) => {
+          const aloneOwn = jw.onOwn;
+          jw.onOwn = async (t) => {
             await aloneOwn?.(t);
             if (t.includes("Stale hang alone:") && ++staleHangAsked === 2) await sql`SELECT update_thought(${staleHangT}::uuid, ${"Stale hang alone: sweep-pass-good work, hung, answered as it is edited, then hung again, since."})`;
           };
@@ -15566,7 +15698,7 @@ if (want("10h")) {
           try {
             staleHangRun = await aloneFollow(async () => staleHangAsked >= 4 && (await aloneDone([staleHangT])()), { timeout: 1 });
           } finally {
-            onOwn = aloneOwn;
+            jw.onOwn = aloneOwn;
           }
           const staleHangClaim = await claimOf(staleHangT);
           judgeScript.length = 0;
@@ -15612,12 +15744,12 @@ if (want("10h")) {
           const [abortProbeT] = await seedAll(["Abort probe alone: sweep-pass-good work, its call aborted in hand, the provider out after."]);
           let abortProbeIn: InHandAbort = () => -1;
           let abortProbeAborted = -1, abortProbesAt = -1, abortGateProbes = -1;
-          const abortProbeOwn = onOwn;
-          onOwn = async (t) => {
+          const abortProbeOwn = jw.onOwn;
+          jw.onOwn = async (t) => {
             await abortProbeOwn?.(t);
             if (t.includes("Abort probe alone:") && abortProbeAborted === -1) {
               abortProbeAborted = abortProbeIn(0);
-              abortProbesAt = probes;
+              abortProbesAt = jw.probes;
             }
           };
           judgeScript.splice(0, judgeScript.length, "slow", "answer");
@@ -15630,11 +15762,11 @@ if (want("10h")) {
               onPass: (_st, a) => { abortProbeIn = a; },
               // The probes made by the gate after the abort: none, the gate first.
               admit: async () => {
-                if (abortProbesAt >= 0 && abortGateProbes === -1) abortGateProbes = probes - abortProbesAt;
+                if (abortProbesAt >= 0 && abortGateProbes === -1) abortGateProbes = jw.probes - abortProbesAt;
               },
             });
           } finally {
-            onOwn = abortProbeOwn;
+            jw.onOwn = abortProbeOwn;
           }
           const abortProbeClaim = await claimOf(abortProbeT);
           const abortProbeAsks = aloneAsks.slice(abortProbeFrom).join(",");
@@ -15654,8 +15786,8 @@ if (want("10h")) {
           judgeScript.splice(0, judgeScript.length, "slow");
           probeScript.splice(0, probeScript.length, "up", "stopping");
           const cutProbeStop = new AbortController();
-          probeStopper = cutProbeStop;
-          const cutProbeRun = await orHung(sweep({ follow: 1, timeout: 1, stamper: waitRow, signal: AbortSignal.any([cutProbeStop.signal, backstop()]) }), 35_000).finally(() => { probeStopper = null; });
+          jw.probeStopper = cutProbeStop;
+          const cutProbeRun = await orHung(sweep({ follow: 1, timeout: 1, stamper: waitRow, signal: AbortSignal.any([cutProbeStop.signal, backstop()]) }), 35_000).finally(() => { jw.probeStopper = null; });
           const [cutProbeClaim] = (await sql`SELECT status, EXTRACT(EPOCH FROM enqueued_at - now())::float8 AS ahead FROM thought_work_claims WHERE thought_id = ${cutProbeT}::uuid AND work_type = ${POOL}`) as { status: string; ahead: number }[];
           judgeScript.length = 0;
           probeScript.length = 0;
@@ -15668,7 +15800,7 @@ if (want("10h")) {
           const [hardProbeT] = await seedAll(["Hard probe alone: sweep-pass-good work, its call past the limit, a hard stop as the probe after it comes."]);
           judgeScript.splice(0, judgeScript.length, "slow");
           probeScript.splice(0, probeScript.length, "up", "hardstopping");
-          const hardProbeRun = await orHung(sweep({ follow: 1, timeout: 1, stamper: waitRow, onPass: (st) => { probeHardStopper = st; }, signal: backstop() }), 35_000).finally(() => { probeHardStopper = null; });
+          const hardProbeRun = await orHung(sweep({ follow: 1, timeout: 1, stamper: waitRow, onPass: (st) => { jw.probeHardStopper = st; }, signal: backstop() }), 35_000).finally(() => { jw.probeHardStopper = null; });
           const [hardProbeClaim] = (await sql`SELECT status, EXTRACT(EPOCH FROM enqueued_at - now())::float8 AS ahead FROM thought_work_claims WHERE thought_id = ${hardProbeT}::uuid AND work_type = ${POOL}`) as { status: string; ahead: number }[];
           judgeScript.length = 0;
           probeScript.length = 0;
@@ -15706,8 +15838,8 @@ if (want("10h")) {
           const putRaceTx = await putRaceHolder.reserve();
           let putRaceBegun = false, putRaceCommitted = false;
           const putRaceAsks: string[] = [];
-          const putRaceOwn = onOwn;
-          onOwn = async (t) => {
+          const putRaceOwn = jw.onOwn;
+          jw.onOwn = async (t) => {
             await putRaceOwn?.(t);
             for (const [k, w] of [["RC", "Put back race alone capture:"], ["RF", "Put back race alone far:"], ["RB", "Put back race alone:"]] as const) {
               if (t.includes(w)) {
@@ -15733,7 +15865,7 @@ if (want("10h")) {
               },
             });
           } finally {
-            onOwn = putRaceOwn;
+            jw.onOwn = putRaceOwn;
             await putRaceTx`ROLLBACK`.catch(() => {});
             putRaceTx.release();
             await putRaceHolder.close({ timeout: 5 });
@@ -15777,16 +15909,16 @@ if (want("10h")) {
           const [handAbortT] = await seedAll(["Hand abort alone: sweep-pass-good work, its call aborted in hand in a run by hand."]);
           let handAbortIn: InHandAbort = () => -1;
           let handAborted = -1;
-          const handAbortOwn = onOwn;
-          onOwn = async (t) => {
+          const handAbortOwn = jw.onOwn;
+          jw.onOwn = async (t) => {
             await handAbortOwn?.(t);
             if (t.includes("Hand abort alone:") && handAborted === -1) handAborted = handAbortIn(0);
           };
           judgeScript.splice(0, judgeScript.length, "slow", "answer");
           probeScript.splice(0, probeScript.length, "503");
-          const handAbortProbesBefore = probes;
-          const handAbortRun = await orHung(sweep({ timeout: 1, limit: 1, onPass: (_st, a) => { handAbortIn = a; }, signal: backstop() }), 20_000).finally(() => { onOwn = handAbortOwn; });
-          const handAbortProbes = probes - handAbortProbesBefore;
+          const handAbortProbesBefore = jw.probes;
+          const handAbortRun = await orHung(sweep({ timeout: 1, limit: 1, onPass: (_st, a) => { handAbortIn = a; }, signal: backstop() }), 20_000).finally(() => { jw.onOwn = handAbortOwn; });
+          const handAbortProbes = jw.probes - handAbortProbesBefore;
           const handAbortProbeLeft = probeScript.length;
           const handAbortClaim = await claimOf(handAbortT);
           judgeScript.length = 0;
@@ -15804,15 +15936,15 @@ if (want("10h")) {
           const onceAt: [string, number][] = [];
           const onceGates: number[] = [];
           let onceAdmits = 0;
-          const onceOwn = onOwn;
-          onOwn = async (t) => {
+          const onceOwn = jw.onOwn;
+          jw.onOwn = async (t) => {
             await onceOwn?.(t);
             if (t.includes("Abort once alone:")) {
-              onceAt.push(["A", probes]);
+              onceAt.push(["A", jw.probes]);
               onceGates.push(onceAdmits);
               if (onceAborted === -1) onceAborted = onceAbortIn(0);
             } else if (t.includes("Abort once alone second:")) {
-              onceAt.push(["B", probes]);
+              onceAt.push(["B", jw.probes]);
               onceGates.push(onceAdmits);
             }
           };
@@ -15822,7 +15954,7 @@ if (want("10h")) {
           try {
             abortOnceRun = await aloneFollow(aloneDone([onceFirstT, onceSecondT]), { timeout: 1, onPass: (_st, a) => { onceAbortIn = a; }, admit: async () => { onceAdmits++; } });
           } finally {
-            onOwn = onceOwn;
+            jw.onOwn = onceOwn;
           }
           const onceClaims = await statusOf([onceFirstT, onceSecondT]);
           judgeScript.length = 0;
@@ -15839,8 +15971,8 @@ if (want("10h")) {
           let waitAbortIn: InHandAbort = () => -1;
           let waitAborted = -1, waitsAtAgain = -1;
           let waitAbortMark: string | null = "unread";
-          const waitAbortOwn = onOwn;
-          onOwn = async (t) => {
+          const waitAbortOwn = jw.onOwn;
+          jw.onOwn = async (t) => {
             await waitAbortOwn?.(t);
             if (!t.includes("Abort wait alone:")) return;
             if (waitAborted === -1) waitAborted = waitAbortIn(0);
@@ -15855,7 +15987,7 @@ if (want("10h")) {
           try {
             waitAbortRun = await aloneFollow(aloneDone([waitAbortT]), { timeout: 1, onPass: (_st, a) => { waitAbortIn = a; } });
           } finally {
-            onOwn = waitAbortOwn;
+            jw.onOwn = waitAbortOwn;
           }
           const waitAbortClaim = await claimOf(waitAbortT);
           judgeScript.length = 0;
@@ -15870,8 +16002,8 @@ if (want("10h")) {
           const [capAbortT] = await seedAll(["Abort cap alone: sweep-pass-good work, its call aborted in hand, the call after it answered past the cap."]);
           let capAbortIn: InHandAbort = () => -1;
           let capAborted = -1;
-          const capAbortOwn = onOwn;
-          onOwn = async (t) => {
+          const capAbortOwn = jw.onOwn;
+          jw.onOwn = async (t) => {
             await capAbortOwn?.(t);
             if (t.includes("Abort cap alone:") && capAborted === -1) capAborted = capAbortIn(0);
           };
@@ -15883,7 +16015,7 @@ if (want("10h")) {
           try {
             capAbortRun = await aloneFollow(aloneDone([capAbortT]), { timeout: 1, onPass: (_st, a) => { capAbortIn = a; } });
           } finally {
-            onOwn = capAbortOwn;
+            jw.onOwn = capAbortOwn;
             PROBE_CAP.ms = capWas;
           }
           const capAbortClaim = await claimOf(capAbortT);
@@ -15902,13 +16034,13 @@ if (want("10h")) {
           judgeScript.splice(0, judgeScript.length, "slow");
           probeScript.splice(0, probeScript.length, "up", "stopping");
           const cutLostStop = new AbortController();
-          probeStopper = cutLostStop;
+          jw.probeStopper = cutLostStop;
           let cutLostRun: { code: number | string; stderr: string } | null = null;
           try {
             cutLostRun = await orHung(sweep({ follow: 1, timeout: 1, stamper: waitRow, signal: AbortSignal.any([cutLostStop.signal, backstop()]) }), 35_000)
               .catch((e) => ({ code: "threw", stderr: String((e as Error)?.message ?? e) }));
           } finally {
-            probeStopper = null;
+            jw.probeStopper = null;
             await undoCutLost();
           }
           const [cutLostClaim] = (await sql`SELECT status, EXTRACT(EPOCH FROM enqueued_at - now())::float8 AS ahead FROM thought_work_claims WHERE thought_id = ${cutLostT}::uuid AND work_type = ${POOL}`) as { status: string; ahead: number }[];
@@ -15921,8 +16053,8 @@ if (want("10h")) {
           // run's end, not set back ahead (review pass 7, mutant: any stop's error set its thought back 30 days).
           const [stopRefusedT] = await seedAll(["Stop refused alone: sweep-pass-good work, a stop during its call, its model then missing."]);
           const stopRefusedStop = new AbortController();
-          const stopRefusedOwn = onOwn;
-          onOwn = async (t) => {
+          const stopRefusedOwn = jw.onOwn;
+          jw.onOwn = async (t) => {
             await stopRefusedOwn?.(t);
             if (t.includes("Stop refused alone:")) stopRefusedStop.abort();
           };
@@ -15931,7 +16063,7 @@ if (want("10h")) {
           try {
             stopRefusedRun = await orHung(sweep({ follow: 1, timeout: 1, stamper: waitRow, signal: AbortSignal.any([stopRefusedStop.signal, backstop()]) }), 35_000);
           } finally {
-            onOwn = stopRefusedOwn;
+            jw.onOwn = stopRefusedOwn;
           }
           const [stopRefusedClaim] = (await sql`SELECT status, EXTRACT(EPOCH FROM enqueued_at - now())::float8 AS ahead FROM thought_work_claims WHERE thought_id = ${stopRefusedT}::uuid AND work_type = ${POOL}`) as { status: string; ahead: number }[];
           judgeScript.length = 0;
@@ -15947,8 +16079,8 @@ if (want("10h")) {
           const cutSoonStop = new AbortController();
           let cutSoonAt = 0;
           cutSoonStop.signal.addEventListener("abort", () => { cutSoonAt = Date.now(); }, { once: true });
-          probeStopper = cutSoonStop;
-          const cutSoonRun = await orHung(sweep({ follow: 1, timeout: 1, stamper: waitRow, signal: AbortSignal.any([cutSoonStop.signal, backstop()]) }), 35_000).finally(() => { probeStopper = null; });
+          jw.probeStopper = cutSoonStop;
+          const cutSoonRun = await orHung(sweep({ follow: 1, timeout: 1, stamper: waitRow, signal: AbortSignal.any([cutSoonStop.signal, backstop()]) }), 35_000).finally(() => { jw.probeStopper = null; });
           const cutSoonLate = Date.now() - cutSoonAt;
           const [cutSoonClaim] = (await sql`SELECT status, EXTRACT(EPOCH FROM enqueued_at - now())::float8 AS ahead FROM thought_work_claims WHERE thought_id = ${cutSoonT}::uuid AND work_type = ${POOL}`) as { status: string; ahead: number }[];
           judgeScript.length = 0;
@@ -16025,8 +16157,8 @@ if (want("10h")) {
           const [lostVerdictT] = await seedAll(["Verdict lost alone: sweep-pass-good work, marked hung, edited as its call hangs again, then answered."]);
           await sql`UPDATE thought_work_claims SET last_error = ${`${HUNG_MARK}a hang the case marks`} WHERE thought_id = ${lostVerdictT}::uuid AND work_type = ${POOL}`;
           let lostVerdictEdited = false;
-          const lostVerdictOwn = onOwn;
-          onOwn = async (t) => {
+          const lostVerdictOwn = jw.onOwn;
+          jw.onOwn = async (t) => {
             await lostVerdictOwn?.(t);
             if (!t.includes("Verdict lost alone:") || lostVerdictEdited) return;
             lostVerdictEdited = true;
@@ -16038,7 +16170,7 @@ if (want("10h")) {
           try {
             lostVerdictRun = await aloneFollow(aloneDone([lostVerdictT]), { timeout: 1 });
           } finally {
-            onOwn = lostVerdictOwn;
+            jw.onOwn = lostVerdictOwn;
           }
           const lostVerdictClaim = await claimOf(lostVerdictT);
           judgeScript.length = 0;
@@ -16053,8 +16185,8 @@ if (want("10h")) {
           const [answerMarkT] = await seedAll(["Answer mark alone: sweep-pass-good work, marked hung, answered as the pool named moves."]);
           await sql`UPDATE thought_work_claims SET last_error = ${`${HUNG_MARK}a hang the case marks`} WHERE thought_id = ${answerMarkT}::uuid AND work_type = ${POOL}`;
           const [{ value: answerKeyWas }] = (await sql`SELECT value FROM ob1_config WHERE key = 'subject_pool_key'`) as { value: string }[];
-          const answerMarkOwn = onOwn;
-          onOwn = async (t) => {
+          const answerMarkOwn = jw.onOwn;
+          jw.onOwn = async (t) => {
             await answerMarkOwn?.(t);
             if (t.includes("Answer mark alone:")) await sql`UPDATE ob1_config SET value = 'subjects:moved-by-the-case' WHERE key = 'subject_pool_key'`;
           };
@@ -16063,7 +16195,7 @@ if (want("10h")) {
           try {
             answerMarkRun = await orHung(sweep({ follow: 1, timeout: 1, stamper: waitRow, signal: backstop() }), 35_000);
           } finally {
-            onOwn = answerMarkOwn;
+            jw.onOwn = answerMarkOwn;
             await sql`UPDATE ob1_config SET value = ${answerKeyWas} WHERE key = 'subject_pool_key'`;
           }
           const answerMarkClaim = await claimOf(answerMarkT);
@@ -16080,8 +16212,8 @@ if (want("10h")) {
           let abortHangIn: InHandAbort = () => -1;
           const abortHangAborts: number[] = [];
           let abortHangMid: { last_error: string | null; ahead: number } | undefined;
-          const abortHangOwn = onOwn;
-          onOwn = async (t) => {
+          const abortHangOwn = jw.onOwn;
+          jw.onOwn = async (t) => {
             await abortHangOwn?.(t);
             if (!t.includes("Abort hang alone:")) return;
             if (abortHangAborts.length === 1) [abortHangMid] = (await sql`SELECT last_error, EXTRACT(EPOCH FROM enqueued_at - now())::float8 AS ahead FROM thought_work_claims WHERE thought_id = ${abortHangT}::uuid AND work_type = ${POOL}`) as { last_error: string | null; ahead: number }[];
@@ -16093,7 +16225,7 @@ if (want("10h")) {
           try {
             abortHangRun = await aloneFollow(aloneDone([abortHangT]), { timeout: 1, onPass: (_st, a) => { abortHangIn = a; } });
           } finally {
-            onOwn = abortHangOwn;
+            jw.onOwn = abortHangOwn;
           }
           const abortHangClaim = await claimOf(abortHangT);
           judgeScript.length = 0;
@@ -16112,8 +16244,8 @@ if (want("10h")) {
           const [abortLimitT] = await seedAll(["Abort limit alone: sweep-pass-good work, its calls aborted in hand, the provider out after each, at the run's limit."]);
           let abortLimitIn: InHandAbort = () => -1;
           let abortLimitAborts = 0;
-          const abortLimitOwn = onOwn;
-          onOwn = async (t) => {
+          const abortLimitOwn = jw.onOwn;
+          jw.onOwn = async (t) => {
             await abortLimitOwn?.(t);
             if (t.includes("Abort limit alone:")) abortLimitAborts += abortLimitIn(0);
           };
@@ -16123,7 +16255,7 @@ if (want("10h")) {
           try {
             abortLimitRun = await orHung(sweep({ follow: 1, timeout: 1, limit: 1, stamper: waitRow, onPass: (_st, a) => { abortLimitIn = a; }, signal: backstop() }), 15_000);
           } finally {
-            onOwn = abortLimitOwn;
+            jw.onOwn = abortLimitOwn;
           }
           const abortLimitClaim = await claimOf(abortLimitT);
           judgeScript.length = 0;
@@ -16139,8 +16271,8 @@ if (want("10h")) {
           let abortOutIn: InHandAbort = () => -1;
           const abortOutAborts: number[] = [];
           const abortOutMarks: (string | null)[] = [];
-          const abortOutOwn = onOwn;
-          onOwn = async (t) => {
+          const abortOutOwn = jw.onOwn;
+          jw.onOwn = async (t) => {
             await abortOutOwn?.(t);
             if (!t.includes("Abort out alone:")) return;
             abortOutMarks.push((await claimOf(abortOutT))?.last_error ?? null);
@@ -16152,7 +16284,7 @@ if (want("10h")) {
           try {
             abortOutRun = await aloneFollow(aloneDone([abortOutT]), { timeout: 1, onPass: (_st, a) => { abortOutIn = a; } });
           } finally {
-            onOwn = abortOutOwn;
+            jw.onOwn = abortOutOwn;
           }
           const abortOutClaim = await claimOf(abortOutT);
           judgeScript.length = 0;
@@ -16200,8 +16332,8 @@ if (want("10h")) {
           await sql`UPDATE thought_work_claims SET enqueued_at = now() + interval '30 days' WHERE thought_id = ${abortFarT}::uuid AND work_type = ${POOL}`;
           let abortFarIn: InHandAbort = () => -1;
           let abortFarAborted = -1, abortFarAhead = -1, abortFarAtGate = Number.NaN;
-          const abortFarOwn = onOwn;
-          onOwn = async (t) => {
+          const abortFarOwn = jw.onOwn;
+          jw.onOwn = async (t) => {
             await abortFarOwn?.(t);
             if (!t.includes("Abort far alone:")) return;
             if (abortFarAborted === -1) abortFarAborted = abortFarIn(0);
@@ -16219,7 +16351,7 @@ if (want("10h")) {
               },
             });
           } finally {
-            onOwn = abortFarOwn;
+            jw.onOwn = abortFarOwn;
           }
           const abortFarAsks = aloneAsks.slice(abortFarFrom).join(",");
           const abortFarClaim = await claimOf(abortFarT);
@@ -16232,21 +16364,21 @@ if (want("10h")) {
           await sql`UPDATE thought_work_claims SET enqueued_at = now() + interval '30 days' WHERE thought_id = ${abortStopT}::uuid AND work_type = ${POOL}`;
           let abortStopIn: InHandAbort = () => -1;
           let abortStopAborted = -1;
-          const abortStopOwn = onOwn;
-          onOwn = async (t) => {
+          const abortStopOwn = jw.onOwn;
+          jw.onOwn = async (t) => {
             await abortStopOwn?.(t);
             if (t.includes("Abort far stop alone:") && abortStopAborted === -1) abortStopAborted = abortStopIn(0);
           };
           judgeScript.splice(0, judgeScript.length, "slow");
           probeScript.splice(0, probeScript.length, "up", "stopping");
           const abortStopStop = new AbortController();
-          probeStopper = abortStopStop;
+          jw.probeStopper = abortStopStop;
           let abortStopRun: SweepRun | null = null;
           try {
             abortStopRun = await orHung(sweep({ follow: 1, timeout: 1, stamper: waitRow, onPass: (_st, a) => { abortStopIn = a; }, signal: AbortSignal.any([abortStopStop.signal, backstop()]) }), 35_000);
           } finally {
-            onOwn = abortStopOwn;
-            probeStopper = null;
+            jw.onOwn = abortStopOwn;
+            jw.probeStopper = null;
           }
           const [abortStopClaim] = (await sql`SELECT status, EXTRACT(EPOCH FROM enqueued_at - now())::float8 AS ahead FROM thought_work_claims WHERE thought_id = ${abortStopT}::uuid AND work_type = ${POOL}`) as { status: string; ahead: number }[];
           judgeScript.length = 0;
@@ -16260,8 +16392,8 @@ if (want("10h")) {
           await sql`UPDATE thought_work_claims SET enqueued_at = now() + interval '30 days' WHERE thought_id = ${abortHeldT}::uuid AND work_type = ${POOL}`;
           let abortHeldIn: InHandAbort = () => -1;
           let abortHeldAborted = -1, abortHeldAhead = -1;
-          const abortHeldOwn = onOwn;
-          onOwn = async (t) => {
+          const abortHeldOwn = jw.onOwn;
+          jw.onOwn = async (t) => {
             await abortHeldOwn?.(t);
             if (!t.includes("Abort far held alone:")) return;
             if (abortHeldAborted === -1) abortHeldAborted = abortHeldIn(0);
@@ -16273,7 +16405,7 @@ if (want("10h")) {
           try {
             abortHeldRun = await aloneFollow(aloneDone([abortHeldT]), { timeout: 1, onPass: (_st, a) => { abortHeldIn = a; } });
           } finally {
-            onOwn = abortHeldOwn;
+            jw.onOwn = abortHeldOwn;
           }
           const abortHeldClaim = await claimOf(abortHeldT);
           judgeScript.length = 0;
@@ -16289,8 +16421,8 @@ if (want("10h")) {
           let abortLostHeld: Promise<void> | null = null;
           let abortLostIn: InHandAbort = () => -1;
           let abortLostAborted = -1, abortLostProbesAt = -1, abortLostProbes = -1;
-          const abortLostOwn = onOwn;
-          onOwn = async (t) => {
+          const abortLostOwn = jw.onOwn;
+          jw.onOwn = async (t) => {
             await abortLostOwn?.(t);
             if (t.includes("Abort lost alone:") && abortLostAborted === -1) {
               const c = await abortLostHolder.reserve();
@@ -16302,8 +16434,8 @@ if (want("10h")) {
                 c.release();
               })();
               abortLostAborted = abortLostIn(0);
-              abortLostProbesAt = probes;
-            } else if (abortLostProbesAt >= 0 && abortLostProbes === -1) abortLostProbes = probes - abortLostProbesAt;
+              abortLostProbesAt = jw.probes;
+            } else if (abortLostProbesAt >= 0 && abortLostProbes === -1) abortLostProbes = jw.probes - abortLostProbesAt;
           };
           judgeScript.splice(0, judgeScript.length, "slow", "answer", "answer");
           const abortLostFrom = aloneAsks.length;
@@ -16311,7 +16443,7 @@ if (want("10h")) {
           try {
             abortLostRun = await aloneFollow(aloneDone([abortLostT, abortLostNextT]), { timeout: 1, session: BUDGET_SESSION, onPass: (_st, a) => { abortLostIn = a; } });
           } finally {
-            onOwn = abortLostOwn;
+            jw.onOwn = abortLostOwn;
             await (abortLostHeld as Promise<void> | null)?.catch(() => {});
             await abortLostHolder.close({ timeout: 5 });
           }
@@ -16331,8 +16463,8 @@ if (want("10h")) {
           let lostHangHeld: Promise<void> | null = null;
           let lostHangIn: InHandAbort = () => -1;
           let lostHangAborted = -1;
-          const lostHangOwn = onOwn;
-          onOwn = async (t) => {
+          const lostHangOwn = jw.onOwn;
+          jw.onOwn = async (t) => {
             await lostHangOwn?.(t);
             if (t.includes("Abort lost hang alone:") && lostHangAborted === -1) {
               const c = await lostHangHolder.reserve();
@@ -16352,7 +16484,7 @@ if (want("10h")) {
           try {
             lostHangRun = await aloneFollow(aloneDone([lostHangT]), { timeout: 1, session: BUDGET_SESSION, onPass: (_st, a) => { lostHangIn = a; } });
           } finally {
-            onOwn = lostHangOwn;
+            jw.onOwn = lostHangOwn;
             await (lostHangHeld as Promise<void> | null)?.catch(() => {});
             await lostHangHolder.close({ timeout: 5 });
           }
@@ -16370,8 +16502,8 @@ if (want("10h")) {
           const [streakAbortT, streakPoisonT] = await seedAll(["Abort streak alone one: sweep-pass-good work, a 500, then aborted in hand.", "Abort streak alone two: poison-judge work, a 500 each time it is asked."]);
           let streakIn: InHandAbort = () => -1;
           let streakAsked = 0;
-          const streakOwn = onOwn;
-          onOwn = async (t) => {
+          const streakOwn = jw.onOwn;
+          jw.onOwn = async (t) => {
             await streakOwn?.(t);
             if (t.includes("Abort streak alone one:") && ++streakAsked === 2) streakIn(0);
           };
@@ -16381,7 +16513,7 @@ if (want("10h")) {
           try {
             streakRun = await aloneFollow(aloneDone([streakAbortT, streakPoisonT]), { timeout: 1, onPass: (_st, a) => { streakIn = a; } });
           } finally {
-            onOwn = streakOwn;
+            jw.onOwn = streakOwn;
           }
           const streakAsks = aloneAsks.slice(streakFrom).slice(0, 6).join(",");
           const [streakAbortClaim, streakPoisonClaim] = [await claimOf(streakAbortT), await claimOf(streakPoisonT)];
@@ -16411,8 +16543,8 @@ if (want("10h")) {
             let abortWordIn: InHandAbort = () => -1;
             let abortWordAborted = -1;
             let abortWordMark: string | null = "unread";
-            const abortWordOwn: typeof onOwn = onOwn;
-            onOwn = async (t) => {
+            const abortWordOwn: typeof jw.onOwn = jw.onOwn;
+            jw.onOwn = async (t) => {
               await abortWordOwn?.(t);
               if (!t.includes(`Abort word alone ${word}:`)) return;
               if (abortWordAborted === -1) abortWordAborted = abortWordIn(0);
@@ -16424,7 +16556,7 @@ if (want("10h")) {
             try {
               abortWordRun = await aloneFollow(aloneDone([abortWordT]), { timeout: 1, onPass: (_st, a) => { abortWordIn = a; } });
             } finally {
-              onOwn = abortWordOwn;
+              jw.onOwn = abortWordOwn;
             }
             const abortWordClaim = await claimOf(abortWordT);
             judgeScript.length = 0;
@@ -16444,8 +16576,8 @@ if (want("10h")) {
           let abortEditIn: InHandAbort = () => -1;
           let abortEditAborted = -1, abortEditEdited = false;
           let abortEditMark: string | null = "unread";
-          const abortEditOwn = onOwn;
-          onOwn = async (t) => {
+          const abortEditOwn = jw.onOwn;
+          jw.onOwn = async (t) => {
             await abortEditOwn?.(t);
             if (!t.includes("Abort edited alone:")) return;
             if (abortEditAborted === -1) abortEditAborted = abortEditIn(0);
@@ -16466,7 +16598,7 @@ if (want("10h")) {
               },
             });
           } finally {
-            onOwn = abortEditOwn;
+            jw.onOwn = abortEditOwn;
           }
           const abortEditClaim = await claimOf(abortEditT);
           judgeScript.length = 0;
@@ -16482,8 +16614,8 @@ if (want("10h")) {
           const [reapedT, reapedCapT] = await seedAll(["Reaped alone: sweep-pass-good work, its lease reaped during its timed-out call.", "Reaped alone capture: sweep-pass-good work, pooled after it."]);
           const reapedAsks: string[] = [];
           let reapedDone = false;
-          const reapedOwn = onOwn;
-          onOwn = async (t) => {
+          const reapedOwn = jw.onOwn;
+          jw.onOwn = async (t) => {
             await reapedOwn?.(t);
             if (t.includes("Reaped alone capture:")) reapedAsks.push("C");
             else if (t.includes("Reaped alone:")) {
@@ -16500,7 +16632,7 @@ if (want("10h")) {
           try {
             reapedRun = await aloneFollow(aloneDone([reapedT, reapedCapT]), { timeout: 1 });
           } finally {
-            onOwn = reapedOwn;
+            jw.onOwn = reapedOwn;
           }
           const reapedClaims = await statusOf([reapedT, reapedCapT]);
           judgeScript.length = 0;
@@ -16517,8 +16649,8 @@ if (want("10h")) {
           await sql`SELECT requeue_thought_work(${POOL}, ${abortOldT}::uuid)`;
           let abortOldIn: InHandAbort = () => -1;
           const abortOldAborts: number[] = [];
-          const abortOldOwn = onOwn;
-          onOwn = async (t) => {
+          const abortOldOwn = jw.onOwn;
+          jw.onOwn = async (t) => {
             await abortOldOwn?.(t);
             if (t.includes("Abort old subject alone:")) abortOldAborts.push(abortOldIn(0));
           };
@@ -16528,7 +16660,7 @@ if (want("10h")) {
           try {
             abortOldRun = await aloneFollow(aloneDone([abortOldT]), { timeout: 1, onPass: (_st, a) => { abortOldIn = a; } });
           } finally {
-            onOwn = abortOldOwn;
+            jw.onOwn = abortOldOwn;
           }
           const [abortOldClaim] = (await sql`SELECT status, last_error, finished_at IS NOT NULL AS done FROM thought_work_claims WHERE thought_id = ${abortOldT}::uuid AND work_type = ${POOL}`) as { status: string; last_error: string | null; done: boolean }[];
           judgeScript.length = 0;
@@ -16559,8 +16691,8 @@ if (want("10h")) {
           const [oldWordsT] = await seedAll(["Old words alone: sweep-pass-good work, pooled again by hand with an old failure's words, hanging the provider each time it is asked."]);
           await sql`UPDATE thought_work_claims SET last_error = ${"provider error, an older failure's words, the claim pooled again by hand"} WHERE thought_id = ${oldWordsT}::uuid AND work_type = ${POOL}`;
           const oldWordsSeen: string[] = [];
-          const oldWordsOwn = onOwn;
-          onOwn = async (t) => {
+          const oldWordsOwn = jw.onOwn;
+          jw.onOwn = async (t) => {
             await oldWordsOwn?.(t);
             if (t.includes("Old words alone:")) oldWordsSeen.push(((await claimOf(oldWordsT))?.last_error ?? "null").slice(0, 24));
           };
@@ -16570,7 +16702,7 @@ if (want("10h")) {
           try {
             oldWordsRun = await aloneFollow(aloneDone([oldWordsT]), { timeout: 1 });
           } finally {
-            onOwn = oldWordsOwn;
+            jw.onOwn = oldWordsOwn;
           }
           const oldWordsClaim = await claimOf(oldWordsT);
           judgeScript.length = 0;
@@ -16585,8 +16717,8 @@ if (want("10h")) {
           let oldAbortIn: InHandAbort = () => -1;
           let oldAbortAborted = -1;
           let oldAbortMark: string | null = "unread";
-          const oldAbortOwn = onOwn;
-          onOwn = async (t) => {
+          const oldAbortOwn = jw.onOwn;
+          jw.onOwn = async (t) => {
             await oldAbortOwn?.(t);
             if (!t.includes("Old words abort alone:")) return;
             if (oldAbortAborted === -1) oldAbortAborted = oldAbortIn(0);
@@ -16598,7 +16730,7 @@ if (want("10h")) {
           try {
             oldAbortRun = await aloneFollow(aloneDone([oldAbortT]), { timeout: 1, onPass: (_st, a) => { oldAbortIn = a; } });
           } finally {
-            onOwn = oldAbortOwn;
+            jw.onOwn = oldAbortOwn;
           }
           const oldAbortClaim = await claimOf(oldAbortT);
           judgeScript.length = 0;
@@ -16614,8 +16746,8 @@ if (want("10h")) {
           const [betweenS, betweenH] = await seedAll(["Verdict between alone: sweep-pass-good work, hanging the provider once, then a 500 each time it is asked.", "Verdict between alone marked: sweep-pass-good work, marked hung, hanging the provider again."]);
           await sql`UPDATE thought_work_claims SET last_error = ${`${HUNG_MARK}a hang the case marks`} WHERE thought_id = ${betweenH}::uuid AND work_type = ${POOL}`;
           const betweenAsks: string[] = [];
-          const betweenOwn = onOwn;
-          onOwn = async (t) => {
+          const betweenOwn = jw.onOwn;
+          jw.onOwn = async (t) => {
             await betweenOwn?.(t);
             if (t.includes("Verdict between alone marked:")) betweenAsks.push("H");
             else if (t.includes("Verdict between alone:")) betweenAsks.push("S");
@@ -16626,7 +16758,7 @@ if (want("10h")) {
           try {
             betweenRun = await aloneFollow(aloneDone([betweenS, betweenH]), { timeout: 1 });
           } finally {
-            onOwn = betweenOwn;
+            jw.onOwn = betweenOwn;
           }
           const [betweenSC, betweenHC] = [await claimOf(betweenS), await claimOf(betweenH)];
           judgeScript.length = 0;
@@ -16641,8 +16773,8 @@ if (want("10h")) {
           const [takenOverT] = await seedAll(["Taken over alone: sweep-pass-good work, marked hung, its claim taken over by another worker as it is asked."]);
           await sql`UPDATE thought_work_claims SET last_error = ${`${HUNG_MARK}a hang the case marks`} WHERE thought_id = ${takenOverT}::uuid AND work_type = ${POOL}`;
           let takenOverAt = 0;
-          const takenOverOwn = onOwn;
-          onOwn = async (t) => {
+          const takenOverOwn = jw.onOwn;
+          jw.onOwn = async (t) => {
             await takenOverOwn?.(t);
             if (t.includes("Taken over alone:") && takenOverAt === 0) {
               await sql`UPDATE thought_work_claims SET worker_id = ${"another-worker"} WHERE thought_id = ${takenOverT}::uuid AND work_type = ${POOL} AND status = 'claimed'`;
@@ -16654,7 +16786,7 @@ if (want("10h")) {
           try {
             takenOverRun = await aloneFollow(async () => takenOverAt > 0 && Date.now() - takenOverAt > 1500, { timeout: 1 });
           } finally {
-            onOwn = takenOverOwn;
+            jw.onOwn = takenOverOwn;
           }
           const [takenOverClaim] = (await sql`SELECT status, worker_id, last_error FROM thought_work_claims WHERE thought_id = ${takenOverT}::uuid AND work_type = ${POOL}`) as { status: string; worker_id: string | null; last_error: string | null }[];
           judgeScript.length = 0;
@@ -16671,8 +16803,8 @@ if (want("10h")) {
             "RAISE EXCEPTION 'the alone case refuses the abort''s mark'; RETURN NEW;");
           let markRefusedIn: InHandAbort = () => -1;
           let markRefusedAborted = -1;
-          const markRefusedOwn = onOwn;
-          onOwn = async (t) => {
+          const markRefusedOwn = jw.onOwn;
+          jw.onOwn = async (t) => {
             await markRefusedOwn?.(t);
             if (t.includes("Abort mark refused alone:") && markRefusedAborted === -1) markRefusedAborted = markRefusedIn(0);
           };
@@ -16687,7 +16819,7 @@ if (want("10h")) {
             markRefusedStop.abort();
             markRefusedRun = await running;
           } finally {
-            onOwn = markRefusedOwn;
+            jw.onOwn = markRefusedOwn;
             await undoMarkRefused();
           }
           const markRefusedClaim = await claimOf(markRefusedT);
@@ -16724,7 +16856,7 @@ if (want("10h")) {
         } finally {
           judgeScript.length = 0;
           probeScript.length = 0;
-          onOwn = null;
+          jw.onOwn = null;
           restoreAloneWaits();
           restoreAlonePauses();
           await sql`UPDATE thought_work_claims SET status = 'pending', last_error = NULL WHERE work_type = ${POOL} AND status = 'failed' AND last_error = ${PARKED}`;
@@ -16732,65 +16864,15 @@ if (want("10h")) {
       }
     } finally {
       Object.assign(JUDGE_ALARM, { window: alarmDefaults.window, share: 1 });
-      onOwn = null;
-      judgeMode = "answer";
-      garbledAnswers = savedGarbled;
+      jw.onOwn = null;
       TRANSIENT_PAUSES_MS.splice(0, TRANSIENT_PAUSES_MS.length, ...savedPauses);
       owns.splice(owns.findIndex(([w]) => w === "sweep-pass-good"), 1);
       await sql`DELETE FROM ob1_config WHERE key = ${JUDGE_WINDOW_KEY}`;
     }
-    // The filed ticket in SQL against metadataTicket, value by value: the key's length at its edge, and what JavaScript's
-    // trim takes that the locale's [[:space:]] may not (review pass 4, cold read: a no-break space about an id).
-    const metas: unknown[] = [{}, { ticket: "SMD-1" }, { ticket: " SMD-2 " }, { ticket: "\tSMD-3\n" }, { ticket: "smd-4" }, { ticket: 5 }, { ticket: "S-6" },
-      { ticket: "SMD-7", issue: "SMD-8" }, { ticket: "not one", issue: "SMD-9" }, { ticket: null, issue: "SMD-10" }, { issue: "SMD-11" }, { issue: ["SMD-12"] },
-      { ticket: `SMD-${"9".repeat(197)}` }, { ticket: `SMD-${"9".repeat(196)}` }, { ticket: "SMD-13 and more" }, [], "SMD-14", null,
-      { ticket: "\u00a0SMD-15\u3000" }, { ticket: "not one", issue: "\ufeffSMD-16\u2028" }];
-    const filedGot = (await sql`
-      SELECT ${filedTicketSql(sql)} AS filed
-        FROM (SELECT v.i, v.m AS metadata FROM jsonb_array_elements(${JSON.stringify(metas)}::text::jsonb) WITH ORDINALITY AS v(m, i)) t
-       ORDER BY t.i`) as { filed: string | null }[];
-    const filedDiffer = filedGot.flatMap((r, i) => {
-      const want = metadataTicket(metas[i] as Record<string, unknown> | null);
-      return (r.filed ?? null) === want ? [] : [`${JSON.stringify(metas[i]).slice(0, 40)}: ${r.filed} vs ${want}`];
-    });
-    assert(filedGot.length === metas.length && filedDiffer.length === 0,
-      `the sweep's SQL reads the filed ticket as metadataTicket does (${metas.length} values; differing: ${filedDiffer.slice(0, 3).join("; ") || "none"})`);
-    // …and about an id, every character JavaScript's trim takes, and four it keeps (review pass 5: the door reads the same
-    // function).
-    const spaces = Array.from({ length: 0x10000 }, (_, c) => String.fromCharCode(c)).filter((ch) => ch.trim() === "");
-    const trimMetas = [...spaces, "\u0085", "\u180e", "\u200b", "\u2060"].map((ch) => ({ ticket: `${ch}SMD-1${ch}` }));
-    const trimGot = (await sql`
-      SELECT ${filedTicketSql(sql)} AS filed
-        FROM (SELECT v.i, v.m AS metadata FROM jsonb_array_elements(${JSON.stringify(trimMetas)}::text::jsonb) WITH ORDINALITY AS v(m, i)) t
-       ORDER BY t.i`) as { filed: string | null }[];
-    const trimDiffer = trimGot.flatMap((r, i) => ((r.filed ?? null) === metadataTicket(trimMetas[i]) ? [] : [trimMetas[i].ticket.codePointAt(0)!.toString(16)]));
-    assert(spaces.length === 25 && trimGot.length === trimMetas.length && trimDiffer.length === 0,
-      `ob1_filed_ticket trims what JavaScript's trim does, and no more (${spaces.length} it takes, 4 it keeps; differing: ${trimDiffer.join(", ") || "none"})`);
-    // The sweep's SQL against subjectCurrent, cell by cell under both settings (review pass 1: an off arm matching
-    // anywhere in the key, or skipping the prefix, lived): every way by every pass key here, odd ones and NULLs among
-    // them.
-    const ways = ["metadata", "first_line", "model", "other", null];
-    const passes = ["subject:metadata@r1", "subject:first_line@r4", "subject:first_line@r2", "subject:first_line@r1", "subject:rules@r1", "subject:x@p4", "subject:x@p4r", "subject:x@p2", "subject:x@p2r", "subject:x@p1", "subject:x@p1r",
-      "subject:x@p12", "subject:x@p12r", "subject:x@p20", "subject:x@p2rr", "subject:x@p4rr", "subject:x@p30", "extract:x@p2", "extract:x@p2r", "x@p2", "@p2r", "p2", "", null];
-    const grid = ways.flatMap((by) => passes.map((judge) => ({ by, judge })));
-    const differ: string[] = [];
-    for (const on of [true, false]) {
-      const got = (await sql`
-        SELECT (${currentSubjectSql(sql, on)}) IS TRUE AS current
-          FROM (SELECT v.i, jsonb_build_object('by', v.by, 'judge_key', v.judge) AS payload
-                  FROM jsonb_to_recordset(${JSON.stringify(grid.map((g, i) => ({ i, ...g })))}::text::jsonb) AS v(i int, by text, judge text)) f
-         ORDER BY f.i`) as { current: boolean }[];
-      got.forEach((r, i) => { if (r.current !== subjectCurrent(grid[i].by, grid[i].judge, on)) differ.push(`${grid[i].by} under ${grid[i].judge} ${on ? "on" : "off"}`); });
-      if (got.length !== grid.length) differ.push(`${got.length} rows of ${grid.length} ${on ? "on" : "off"}`);
-    }
-    assert(differ.length === 0, `the sweep's SQL reads every way and pass key as subjectCurrent does, under both settings (${grid.length * 2} cells; differing: ${differ.slice(0, 4).join("; ") || "none"})`);
   } finally {
-    stub.stop(true);
-    await sql`DELETE FROM ob1_config WHERE key IN ('entity_extraction_key', 'subject_pool_key', 'subject_pool_filled', ${JUDGE_WINDOW_KEY})`;
-    await sql`DELETE FROM thoughts`;
-    Object.assign(JUDGE_ALARM, alarmDefaults);
+    await done();
   }
-}
+})();
 
 if (want("11")) {
   console.log("\n[11] search_thoughts_hybrid through Bun.sql on real pgvector (migration 017)");
@@ -30310,6 +30392,9 @@ if (want("36")) {
     TELEGRAM_CHAT_ID: "test-chat",
   };
   const tgArgs = ["--url", URL_!, "--output", "telegram", "--no-sensitivity-filter"];
+  // SMD-4505's worker key, a name no other section registers; its agent is removed in the finally.
+  const DIGEST_KEY = "live-4505-digest-raw";
+  const DIGEST_KEY_HASH = hashKey(DIGEST_KEY);
   try {
     tgReqs = 0; chatReqs = 0;
     const denied = await weeklyCli(tgArgs, base);
@@ -30360,8 +30445,32 @@ if (want("36")) {
     const filtered = await weeklyCli(["--url", URL_!, "--output", "telegram"], { ...base, OB1_EGRESS_ALLOW: "type:digest" });
     assert(filtered.code === 0 && tgReqs >= 1 && !/sensitivity_tier column/.test(filtered.err),
       `the default filtered run proceeds and posts, ${has ? "with" : "without"} a sensitivity_tier column (exit ${filtered.code}; ${tgReqs} send(s))`);
+
+    // SMD-4505: PGDATABASE naming another database (Bun lets it beat the URL's) is refused, exit 2, before the worker
+    // key is resolved, so its registry row is written in neither database: no lookup is tried (no agent line, no
+    // failed lookup's warning, which a lookup in template1, holding no registry, would print), and none lands in the
+    // URL's. Nor is anything read or synthesized; the refusal names the two databases and nothing else of the URL.
+    const digestKeyed = { OB1_WORKER_KEY: DIGEST_KEY, MCP_ACCESS_KEYS: `live-4505-digest:write:${DIGEST_KEY_HASH}` };
+    const registered = async () => Number(((await wsql`SELECT (SELECT count(*) FROM ob1_agents WHERE label = 'live-4505-digest') + (SELECT count(*) FROM ob1_agent_keys WHERE key_hash = ${DIGEST_KEY_HASH}) AS n`)[0] as { n: number | string }).n);
+    const before = await registered();
+    tgReqs = 0; chatReqs = 0;
+    const elsewhere = await weeklyCli(["--url", URL_!, "--output", "stdout"], { ...base, ...digestKeyed, PGDATABASE: "template1" });
+    const after = await registered();
+    const urlDb = decodeURIComponent(new URL(URL_!).pathname.slice(1));
+    assert(elsewhere.code === 2 && before === 0 && after === 0 && chatReqs === 0
+      && elsewhere.err.includes(`weekly-digest refused — the connection reached database "template1", not ${JSON.stringify(urlDb)}, the one the URL names — PGDATABASE is exported`)
+      && !/agent:|could not resolve the worker/.test(elsewhere.out + elsewhere.err) && !/read \d+ thought/.test(elsewhere.out)
+      && !(elsewhere.out + elsewhere.err).includes(new URL(URL_!).host),
+      `with PGDATABASE naming another database the digest is refused, exit 2, before the worker key is resolved: no ob1_agents row written in either database, nothing read or synthesized (exit ${elsewhere.code}; registry rows ${before} then ${after}; ${chatReqs} synthesis; ${elsewhere.err.trim().split("\n")[0]})`);
+    // The control: the same key, PGDATABASE as the section's other runs have it, resolves and registers the agent in the
+    // URL's database.
+    const control = await weeklyCli(["--url", URL_!, "--output", "stdout", "--dry-run"], { ...base, ...digestKeyed });
+    assert(control.code === 0 && /agent: {2}live-4505-digest \(write, /.test(control.out) && (await registered()) >= 1,
+      `the control: without PGDATABASE=template1 the same key resolves and its agent is registered in the URL's database, so the refusal's zero is the check holding (exit ${control.code}; ${control.err.trim().split("\n")[0] ?? ""})`);
   } finally {
     stub.stop(true);
+    await wsql`DELETE FROM ob1_agent_keys WHERE key_hash = ${DIGEST_KEY_HASH}`.catch(() => {});
+    await wsql`DELETE FROM ob1_agents WHERE label = 'live-4505-digest'`.catch(() => {});
     // The statements cleared before their thoughts go, so no later section reads them open (review pass 1).
     await wsql`SELECT clear_priority('ticket', 'SMD-90361', ${op}::jsonb)`;
     for (const id of [prio.overdue.id, prio.low1.id, prio.low2.id, ...burstIds]) await wsql`SELECT clear_priority('thought', ${id}, ${op}::jsonb)`;
@@ -33870,11 +33979,13 @@ if (want("38r")) {
     // and every reader of the row read no re-embed. The row — a follower's, as only --follow stamps — carries no key,
     // the backlog is left for a hand run, and extraction runs on. The brain records that name, so it is no model
     // switch: re-embed would run but for the name (review pass 2: a switch set it aside under main's rule too).
-    // A hand follower under it is refused, writing no row: neither the scheduler nor preflight would read one.
+    // A hand follower under it is refused, writing no row: neither the scheduler nor preflight would read one. Its
+    // onStart hears the refusal once, as usage, and run() ends no row under the key on it (SMD-4626, as retag.ts's).
     const unfitEnv = { ...env, OB1_EMBEDDING_MODEL: "stub embed" };
     const unfitOld = await reCapture("An old-model note, under a model name no row carries.", 43);
     let unfitCode = -9, unfitSaid = -1, unfitLeft = false, unfitJob: unknown = "unread", unfitBeat = false, unfitDry = "", unfitRan = true;
     let handCode = -9, handSaid = false, handRows = -1;
+    const handStarts: StartResult[] = [];
     await sql`UPDATE ob1_config SET value = 'stub embed' WHERE key = 'embedding_model'`;
     try {
       lines.length = 0;
@@ -33892,7 +34003,7 @@ if (want("38r")) {
       }
       const handErrs: string[] = [];
       const handAc = new AbortController();
-      handCode = await bounded(runReembed({ url: URL_!, env: unfitEnv, follow: 1, signal: handAc.signal, writer: { out: () => {}, err: (l) => handErrs.push(l) } }), handAc);
+      handCode = await bounded(runReembed({ url: URL_!, env: unfitEnv, follow: 1, signal: handAc.signal, onStart: (r) => handStarts.push(r), writer: { out: () => {}, err: (l) => handErrs.push(l) } }), handAc);
       handSaid = handErrs.some((l) => /Refusing to follow: this follower's heartbeat row would be one the sleep scheduler and preflight do not read/.test(l));
       handRows = Number((await sql`SELECT count(*)::int AS c FROM ob1_config WHERE key LIKE 'heartbeat:reembed:stub embed%'`)[0].c);
       unfitSaid = lines.filter((l) => /re-embed: OB1_EMBEDDING_MODEL is no model name this scheduler's row can carry \(ASCII letters, digits and \. _ : @ \/ \+ -, the name and its width at most 120 characters as <name>@<width>\) — re-embed does not run in sleep/.test(l)).length;
@@ -33901,7 +34012,8 @@ if (want("38r")) {
       await sql`DELETE FROM thoughts WHERE id = ${unfitOld}::uuid`;
       await sql`UPDATE ob1_config SET value = 'stub-embed' WHERE key = 'embedding_model'`;
     }
-    assert(handCode === 2 && handSaid && handRows === 0, `a hand re-embed follower under that name is refused, writing no row (exit ${handCode}; said ${handSaid}; ${handRows} row(s))`);
+    assert(handCode === 2 && handSaid && handRows === 0 && JSON.stringify(handStarts) === '[{"ok":false,"refused":"usage"}]',
+      `a hand re-embed follower under that name is refused as usage, onStart hearing it once, writing no row (exit ${handCode}; said ${handSaid}; onStart ${JSON.stringify(handStarts)}; ${handRows} row(s))`);
     // A one-shot run under it, the brain recording another model: the switch it asks for pastes as one word (review pass 3).
     const shotErrs: string[] = [];
     const shotAc = new AbortController();
@@ -34129,6 +34241,78 @@ if (want("38r")) {
   }
 }
 
+/**
+ * What [38p] and [38q] share (SMD-5764): the sleep scaffold, its waits' probes once a second, a crashing thought's
+ * backlog and its claims, and the lines a wait, a limit and a back-off are said in. `done` puts all of it back.
+ */
+async function crashScaffold(sql: SQL) {
+  const world = await sleepScaffold(sql);
+  const { EX, EMBED_JOB, sw, beat, lines, sleepRun, bounded } = world;
+  // Every wait probes once a second (the scheduler's fixed probe, reembedThoughtProbeMs, at 1 s, and OUTAGE_MS for the
+  // rest): with embedCrashProbes 2 the provider is back at a wait's second or third probe, 2-3 s on, which the
+  // scheduler's 250 ms poll sees many times over — a set-down at the first sight would leave the thought pending and
+  // the backlog behind it.
+  const restoreOutage = shortenOutage(1000, 1000);
+  /** A thought with no vector, written by the sync key, which pauses nothing: re-embed's backlog. */
+  const vectorless = async (content: string) =>
+    ((await sql`SELECT upsert_thought(${content}, ${{ metadata: { source: "live" }, actor: { name: "sync-sleep", via: "test-live" } }}::jsonb, NULL::vector) AS r`)[0].r as { id: string }).id;
+  const atEmbed = async (id: string) => (await sql`SELECT embedding_model FROM thoughts WHERE id = ${id}::uuid AND embedding IS NOT NULL`)[0]?.embedding_model === "stub-embed";
+  const allAtEmbed = async (ids: string[]) => (await Promise.all(ids.map(atEmbed))).filter(Boolean).length;
+  const reClaim = async (id: string) =>
+    (await sql`SELECT status, last_error FROM thought_work_claims WHERE thought_id = ${id}::uuid AND work_type = ${EMBED_JOB}`)[0] as { status: string; last_error: string | null } | undefined;
+  /** Whether extraction has taken a note: its claim succeeded. */
+  const exSucceeded = async (id: string) =>
+    ((await sql`SELECT status FROM thought_work_claims WHERE thought_id = ${id}::uuid AND work_type = ${EX}`)[0] as { status: string } | undefined)?.status === "succeeded";
+  /** Pooled, the crashing thought first: re-embed's first claim crashes the provider, the backlog behind it. */
+  const poolFirst = async (first: string, rest: string[]) => {
+    await sql`SELECT enqueue_thoughts(${EMBED_JOB}, ${sql.array([first, ...rest], "TEXT")}::uuid[])`;
+    await sql`UPDATE thought_work_claims SET enqueued_at = now() - interval '1 hour' WHERE thought_id = ${first}::uuid AND work_type = ${EMBED_JOB}`;
+  };
+  const follow = (o: Partial<Parameters<typeof runSleep>[0]> = {}) => {
+    lines.length = 0;
+    const ac = new AbortController();
+    const run = sleepRun({ follow: true, minStampEveryS: 1, pollMs: 250, reembedThoughtProbeMs: 1000, ...o, signal: ac.signal });
+    return () => { ac.abort(); return bounded(run, ac); };
+  };
+  const LEFT = /re-embed waits for its provider after an outage that made the thought in hand a suspect — left running up to ([\d.]+) s from the wait's start and ([\d.]+) s of isolation this period, its waits and the retries between them/;
+  const DOWN = /re-embed set down for this period — its provider is not answering/;
+  const PAST_BOUND = /re-embed's provider has not answered in ([\d.]+) s from the wait's start, after an outage that made the thought in hand a suspect — set down as at any outage/;
+  const PAST_CAP = /re-embed has spent ([\d.]+) s this period isolating outages that made the thought in hand a suspect, its waits and the retries between them — set down as at any outage/;
+  /** A limit's line: the back-off it begins, in seconds (review pass 3: by time). */
+  const BACKS_OFF = /; backing off: such an outage met in the next (\d+) s sets re-embed down at once$/;
+  /** A limit's line after a suspect of its isolation was recorded failed alone: no back-off (review pass 3). */
+  const NO_BACKOFF = /; not backing off: a suspect was recorded failed alone in this isolation$/;
+  /** Such an outage met while the back-off runs: set down at once, and the seconds left of it. */
+  const BACKED_OFF = /re-embed's provider stopped answering after an outage that made the thought in hand a suspect, while re-embed backs off from a try's wait on such an outage that ended at a limit — set down at once, backing off: (\d+) s more, then the first such outage is waited out once more/;
+  /** The outage's suspects moved behind the pool at a limit's set-down or a backed-off one (review pass 3). */
+  const MOVED = /^ {2}(\d+) suspect\(s\) of the outage moved behind re-embed's pool — its next turn re-embeds the backlog before claiming them again$/;
+
+  /** Where each period's "working:" line is. */
+  const periodsAt = () => lines.flatMap((l, i) => (/^ {2}working:/.test(l) ? [i] : []));
+  /** Period n's lines (1 the first), as far as they go. */
+  const periodOf = (n: number): string[] => { const at = periodsAt(); return at.length >= n ? lines.slice(at[n - 1], at[n] ?? lines.length) : []; };
+  /** The back-off's end read off the row and waited out, on the database's clock: the next period meets no back-off. */
+  const windowOut = async (): Promise<void> => {
+    const mark = ((await beat()) as { reembedBackoff?: ReembedBackoff } | null)?.reembedBackoff;
+    if (!mark) return;
+    const [{ s: leftS }] = (await sql`SELECT EXTRACT(EPOCH FROM (${mark.until}::timestamptz - now()))::float8 AS s`) as { s: number }[];
+    await Bun.sleep(Math.max(0, leftS * 1000) + 300);
+  };
+  /** A period's lines the back-off reads, in short: left waiting, a limit and the back-off it begins, a period backed off and the time left, a move, a drain. */
+  const told = (ls: string[]) => ls.flatMap((l) => (LEFT.test(l) ? ["left waiting"] : PAST_CAP.test(l) ? [`cap, ${NO_BACKOFF.test(l) ? "no back-off" : `backing off ${BACKS_OFF.exec(l)?.[1]} s`}`] : PAST_BOUND.test(l) ? [`bound, backing off ${BACKS_OFF.exec(l)?.[1]} s`] : BACKED_OFF.test(l) ? [`backed off, ${BACKED_OFF.exec(l)?.[1]} s more`] : MOVED.test(l) ? [`${MOVED.exec(l)?.[1]} moved behind`] : /re-embed drained/.test(l) ? ["drained"] : [])).join(", ");
+  const done = async () => {
+    sw.embedCrashOn = null;
+    sw.embedCrashLeft = null;
+    sw.embedCrashMs = 0;
+    sw.embedCrashUntil = 0;
+    sw.embedHangMs = 0;
+    sw.embedHangUntil = 0;
+    restoreOutage();
+    await world.done();
+  };
+  return { ...world, vectorless, atEmbed, allAtEmbed, reClaim, exSucceeded, poolFirst, follow, LEFT, DOWN, PAST_BOUND, PAST_CAP, BACKS_OFF, NO_BACKOFF, BACKED_OFF, MOVED, periodsAt, periodOf, windowOut, told, done };
+}
+
 // A thought whose embedding crashes the provider, under the scheduler (SMD-4254): re-embed waits out an outage that
 // made the thought in hand a suspect and isolates its suspects, where it was set down for the period at the first poll
 // that saw the wait, the suspects forgotten — the thought, handed back at the pool's front, crashed the provider at
@@ -34138,49 +34322,10 @@ if (want("38r")) {
 // and 3); each wait is probed on a fixed interval, nothing carried between them. Its body a function's, as [26]'s: the
 // module body is at TS2563's limit for control-flow analysis.
 if (want("38p")) await (async () => {
-  console.log("\n[38p] db/sleep.ts: a thought whose embedding crashes the provider (SMD-4254) — re-embed waits out an outage that made the thought in hand a suspect and retries its suspects one at a time, so the thought is recorded failed at its third outage alone and the backlog behind it is re-embedded in the same period, re-embed never set down; each wait probed on a fixed interval from its own start, nothing carried, so a crash that broke the bound under the carried schedule fits it; one that keeps the provider down sets re-embed down once the wait passes its bound, and an isolation that passes the period's cap — its waits and the retries between them, a provider that hangs too — sets it down at the cap, extraction running on, neither counting a live write's pause; a set-down at a limit backs off by time, 4 min then 8, 16, … at full scale, setting re-embed down at once at such an outage met meanwhile, its suspects moved behind the pool so the backlog is re-embedded, until a thought is recorded failed alone or re-embed drains — the outage a thought failed alone leaves beginning none; and the isolation's count ends at its first drain not isolated; under a steady inflow of thoughts with no vector, re-embed and the claim passes take turns in the one period, each handing over sooner once caught up, a re-embed set down for an outage tried again at a turn's end, and re-embed's turns re-embed every thought (SMD-4384)");
+  console.log("\n[38p] db/sleep.ts: a thought whose embedding crashes the provider (SMD-4254) — re-embed waits out an outage that made the thought in hand a suspect and retries its suspects one at a time, so the thought is recorded failed at its third outage alone and the backlog behind it is re-embedded in the same period, re-embed never set down; each wait probed on a fixed interval from its own start, nothing carried, so a crash that broke the bound under the carried schedule fits it; one that keeps the provider down sets re-embed down once the wait passes its bound, and an isolation that passes the period's cap — its waits and the retries between them, a provider that hangs too — sets it down at the cap, extraction running on, neither counting a live write's pause; a set-down at a limit backs off by time, 4 min then 8, 16, … at full scale, setting re-embed down at once at such an outage met meanwhile, its suspects moved behind the pool so the backlog is re-embedded, until a thought is recorded failed alone or re-embed drains — the outage a thought failed alone leaves beginning none; and the isolation's count ends at its first drain not isolated");
   const sql = new SQL({ url: URL_, max: 4 });
-  const { EX, EMBED_JOB, modelCalls, sw, env, capture, beat, lines, sleepRun, bounded, nextPeriod, done } = await sleepScaffold(sql);
-  // Every wait probes once a second (the scheduler's fixed probe, reembedThoughtProbeMs, at 1 s, and OUTAGE_MS for the
-  // rest): with embedCrashProbes 2 the provider is back at a wait's second or third probe, 2-3 s on, which the
-  // scheduler's 250 ms poll sees many times over — a set-down at the first sight would leave the thought pending and
-  // the backlog behind it.
-  const restoreOutage = shortenOutage(1000, 1000);
+  const { EMBED_JOB, sw, env, capture, beat, lines, nextPeriod, vectorless, atEmbed, allAtEmbed, reClaim, exSucceeded, poolFirst, follow, LEFT, DOWN, PAST_BOUND, PAST_CAP, BACKS_OFF, NO_BACKOFF, BACKED_OFF, MOVED, periodsAt, periodOf, windowOut, told, done } = await crashScaffold(sql);
   try {
-    /** A thought with no vector, written by the sync key, which pauses nothing: re-embed's backlog. */
-    const vectorless = async (content: string) =>
-      ((await sql`SELECT upsert_thought(${content}, ${{ metadata: { source: "live" }, actor: { name: "sync-sleep", via: "test-live" } }}::jsonb, NULL::vector) AS r`)[0].r as { id: string }).id;
-    const atEmbed = async (id: string) => (await sql`SELECT embedding_model FROM thoughts WHERE id = ${id}::uuid AND embedding IS NOT NULL`)[0]?.embedding_model === "stub-embed";
-    const allAtEmbed = async (ids: string[]) => (await Promise.all(ids.map(atEmbed))).filter(Boolean).length;
-    const reClaim = async (id: string) =>
-      (await sql`SELECT status, last_error FROM thought_work_claims WHERE thought_id = ${id}::uuid AND work_type = ${EMBED_JOB}`)[0] as { status: string; last_error: string | null } | undefined;
-    /** Whether extraction has taken a note: its claim succeeded. */
-    const exSucceeded = async (id: string) =>
-      ((await sql`SELECT status FROM thought_work_claims WHERE thought_id = ${id}::uuid AND work_type = ${EX}`)[0] as { status: string } | undefined)?.status === "succeeded";
-    /** Pooled, the crashing thought first: re-embed's first claim crashes the provider, the backlog behind it. */
-    const poolFirst = async (first: string, rest: string[]) => {
-      await sql`SELECT enqueue_thoughts(${EMBED_JOB}, ${sql.array([first, ...rest], "TEXT")}::uuid[])`;
-      await sql`UPDATE thought_work_claims SET enqueued_at = now() - interval '1 hour' WHERE thought_id = ${first}::uuid AND work_type = ${EMBED_JOB}`;
-    };
-    const follow = (o: Partial<Parameters<typeof runSleep>[0]> = {}) => {
-      lines.length = 0;
-      const ac = new AbortController();
-      const run = sleepRun({ follow: true, minStampEveryS: 1, pollMs: 250, reembedThoughtProbeMs: 1000, ...o, signal: ac.signal });
-      return () => { ac.abort(); return bounded(run, ac); };
-    };
-    const LEFT = /re-embed waits for its provider after an outage that made the thought in hand a suspect — left running up to ([\d.]+) s from the wait's start and ([\d.]+) s of isolation this period, its waits and the retries between them/;
-    const DOWN = /re-embed set down for this period — its provider is not answering/;
-    const PAST_BOUND = /re-embed's provider has not answered in ([\d.]+) s from the wait's start, after an outage that made the thought in hand a suspect — set down as at any outage/;
-    const PAST_CAP = /re-embed has spent ([\d.]+) s this period isolating outages that made the thought in hand a suspect, its waits and the retries between them — set down as at any outage/;
-    /** A limit's line: the back-off it begins, in seconds (review pass 3: by time). */
-    const BACKS_OFF = /; backing off: such an outage met in the next (\d+) s sets re-embed down at once$/;
-    /** A limit's line after a suspect of its isolation was recorded failed alone: no back-off (review pass 3). */
-    const NO_BACKOFF = /; not backing off: a suspect was recorded failed alone in this isolation$/;
-    /** Such an outage met while the back-off runs: set down at once, and the seconds left of it. */
-    const BACKED_OFF = /re-embed's provider stopped answering after an outage that made the thought in hand a suspect, while re-embed backs off from a try's wait on such an outage that ended at a limit — set down at once, backing off: (\d+) s more, then the first such outage is waited out once more/;
-    /** The outage's suspects moved behind the pool at a limit's set-down or a backed-off one (review pass 3). */
-    const MOVED = /^ {2}(\d+) suspect\(s\) of the outage moved behind re-embed's pool — its next turn re-embeds the backlog before claiming them again$/;
-
     // The provider back in seconds: the thought failed at its third outage alone, its fourth crash, the backlog behind
     // it re-embedded, all in the one period — re-embed drained, never set down.
     sw.embedCrashOn = "hemlock";
@@ -34470,10 +34615,6 @@ if (want("38p")) await (async () => {
     /** Each later period's lines once it has said what the case waits for, and whether it said it; and the first one failed alone, and in which period. */
     const later: { n: number; said: boolean; lines: string[] }[] = [];
     let firstFailed = false, firstFailedIn = -1, markGone = false, skippedInTwo = false, skippedInThree: boolean | undefined;
-    /** Where each period's "working:" line is. */
-    const periodsAt = () => lines.flatMap((l, i) => (/^ {2}working:/.test(l) ? [i] : []));
-    /** Period n's lines (1 the first), as far as they go. */
-    const periodOf = (n: number): string[] => { const at = periodsAt(); return at.length >= n ? lines.slice(at[n - 1], at[n] ?? lines.length) : []; };
     /** Until the last crash on the clock is over. */
     const afterCrash = () => Bun.sleep(Math.max(0, sw.embedCrashUntil - Date.now()));
     /**
@@ -34485,13 +34626,6 @@ if (want("38p")) await (async () => {
       const said = (await nextPeriod(`A note that begins period ${n} of the back-off`)) && await pollUntil(async () => says(periodOf(n)), 30_000);
       later.push({ n, said, lines: periodOf(n) });
       return said;
-    };
-    /** The back-off's end read off the row and waited out, on the database's clock: the next period meets no back-off. */
-    const windowOut = async (): Promise<void> => {
-      const mark = ((await beat()) as { reembedBackoff?: BackoffMark } | null)?.reembedBackoff;
-      if (!mark) return;
-      const [{ s: leftS }] = (await sql`SELECT EXTRACT(EPOCH FROM (${mark.until}::timestamptz - now()))::float8 AS s`) as { s: number }[];
-      await Bun.sleep(Math.max(0, leftS * 1000) + 300);
     };
     const backedOff = (ls: string[]) => ls.some((l) => { const left = BACKED_OFF.exec(l)?.[1]; return left !== undefined && Number(left) > 0 && Number(left) <= BACKOFF_MS * 2 / 1000; })
       && ls.some((l) => MOVED.test(l)) && ls.some((l) => DOWN.test(l)) && !ls.some((l) => LEFT.test(l));
@@ -34574,15 +34708,23 @@ if (want("38p")) await (async () => {
     assert(crashesAtDown === 2 && maxEarlier >= 3,
       `the cap trips inside the second wait, the wait in hand counted, and the row's earlierS names the first wait (crashes at the set-down ${crashesAtDown}; largest earlierS seen ${maxEarlier})`);
     const saidAt = (n: number) => later.find((p) => p.n === n)?.said === true;
-    /** A period's lines the back-off reads, in short: left waiting, a limit and the back-off it begins, a period backed off and the time left, a move, a drain. */
-    const told = (ls: string[]) => ls.flatMap((l) => (LEFT.test(l) ? ["left waiting"] : PAST_CAP.test(l) ? [`cap, ${NO_BACKOFF.test(l) ? "no back-off" : `backing off ${BACKS_OFF.exec(l)?.[1]} s`}`] : PAST_BOUND.test(l) ? [`bound, backing off ${BACKS_OFF.exec(l)?.[1]} s`] : BACKED_OFF.test(l) ? [`backed off, ${BACKED_OFF.exec(l)?.[1]} s more`] : MOVED.test(l) ? [`${MOVED.exec(l)?.[1]} moved behind`] : /re-embed drained/.test(l) ? ["drained"] : [])).join(", ");
     assert(saidAt(2) && behindInTwo && skippedInTwo && skippedInThree === false,
       `inside the back-off, the thought's outage sets re-embed down at once, said with the time left, and the note pooled behind it — ahead of it since the limit's move — is re-embedded in that period, the thought moved behind again, the row's back-off marked skipped in it and not in the try after (${later.filter((p) => p.n === 2).map((p) => `period ${p.n} ${p.said}: ${told(p.lines)}`).join(" | ")}; re-embedded in it ${behindInTwo}; skipped in period 2 ${skippedInTwo}, in period 3 ${skippedInThree}${saidAt(2) ? "" : `; its last lines: ${lines.slice(-20).map((l) => l.trim().slice(0, 160)).join(" | ")}`})`);
     assert(saidAt(3) && saidAt(4) && saidAt(5) && saidAt(6),
       `the window out, a try waits again, the cap begun again, and its limit backs off 24 s, the window doubled; the three periods inside it set down at once (${later.filter((p) => p.n >= 3 && p.n <= 6).map((p) => `period ${p.n} ${p.said}: ${told(p.lines)}`).join(" | ")}${saidAt(6) ? "" : `; its last lines: ${lines.slice(-20).map((l) => l.trim().slice(0, 160)).join(" | ")}`})`);
     assert(firstFailed && firstFailedIn === 7 && saidAt(7) && saidAt(8) && markGone,
       `the shortened crash failed at the first try after the window, which ends the back-off — the second thought's cap in the same period backs off 12 s, not 48 — and a drain ends it too, the row's mark gone (first failed ${firstFailed} in period ${firstFailedIn}; ${later.filter((p) => p.n >= 7).map((p) => `period ${p.n} ${p.said}: ${told(p.lines)}`).join(" | ")}; mark gone ${markGone}${firstFailed && firstFailedIn === 7 ? "" : `; periods 7 on: ${[7, 8, 9].map((n) => periodOf(n).map((l) => l.trim().slice(0, 220)).join(" / ")).join(" || ")}`})`);
+  } finally {
+    await done();
+  }
+})();
 
+// [38p]'s later cases, a section of their own so that the two run side by side (SMD-5764): 343 s in one, mostly waits.
+if (want("38q")) await (async () => {
+  console.log("\n[38q] db/sleep.ts: re-embed beside a crashing thought or a steady inflow (SMD-4254, SMD-4384), cut from [38p] (SMD-5764) — a back-off begun at a try's limit runs its whole window on the scheduler's clock, whatever pause came before; under a steady inflow of thoughts with no vector, re-embed and the claim passes take turns in the one period, each handing over sooner once caught up, a re-embed set down for an outage tried again at a turn's end, and re-embed's turns re-embed every thought (SMD-4384)");
+  const sql = new SQL({ url: URL_, max: 4 });
+  const { EX, EMBED_JOB, modelCalls, sw, capture, beat, lines, nextPeriod, vectorless, atEmbed, allAtEmbed, reClaim, exSucceeded, poolFirst, follow, LEFT, DOWN, PAST_BOUND, PAST_CAP, BACKS_OFF, BACKED_OFF, periodsAt, periodOf, windowOut, told, done } = await crashScaffold(sql);
+  try {
     // A pause before a try's limit (review pass 4, the cold lane: the back-off begun on re-embed's clock, which a pause
     // holds back — `limited(now)` for `limited(wall)` — lived every row above): the back-off runs on the scheduler's clock
     // from the limit, its whole window ahead on the row whatever pause came before. A provider down for good, a 6 s
@@ -35014,13 +35156,6 @@ if (want("38p")) await (async () => {
       }
     }
   } finally {
-    sw.embedCrashOn = null;
-    sw.embedCrashLeft = null;
-    sw.embedCrashMs = 0;
-    sw.embedCrashUntil = 0;
-    sw.embedHangMs = 0;
-    sw.embedHangUntil = 0;
-    restoreOutage();
     await done();
   }
 })();
@@ -35796,7 +35931,7 @@ if (want("38b")) {
    */
   const SCALE = 0.7;
   const scaled = (ms: number) => Math.round(ms * SCALE);
-  // The extraction key [38r] and [38p] leave recorded in a full run is another
+  // The extraction key [38r], [38p] and [38q] leave recorded in a full run is another
   // model's, which every pass's start would refuse: set aside, and put back at
   // the end. In its own cell, claims, there is none: [10] ends by deleting it.
   const [keptKey] = (await sql`SELECT value FROM ob1_config WHERE key = 'entity_extraction_key'`) as { value: string }[];

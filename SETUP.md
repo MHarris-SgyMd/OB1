@@ -443,8 +443,9 @@ are for the run path the coordinator's record draws
 holds a run key per plugin. Alone, it grants nothing; with an open run's id,
 it acts as that run's caller, held to the run's bound, and it fetches a run's
 input (SMD-5501). The coordinator will hold the coordinate key: it will open
-the runs of declared tasks and report a run's end. Nothing reads that one yet
-(SMD-5499): every server refuses it as it refuses an unknown key. List a run
+the runs of declared tasks and report a run's end. The REST core reads that
+one at the report of a run's end alone (SMD-5501), which the coordinator does
+not make yet, and every server refuses it as a caller's key. List a run
 key's line in `MCP_ACCESS_KEYS` only for a plugin whose n8n workflows
 provisioning loads ([`plugins/README.md`](plugins/README.md), "Loading into
 n8n"), and no coordinate line: a stack needs neither otherwise. A release from before these

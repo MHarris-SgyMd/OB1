@@ -15601,6 +15601,169 @@
         ]
       }
     },
+    "/v1/run-end": {
+      "post": {
+        "operationId": "run_end",
+        "summary": "A run's end, as the coordinator reports it",
+        "description": "The coordinator reports that n8n ended an execution of a run, with its `coordinate` key (SMD-5501): the run by the SHA-256 of its id, never the id, and the failing node's name where n8n's answer gave one. The REST core records when the end was reported and, on a run closed `failed` or `outcome_unknown`, the node's name, once; a report on a closed run changes nothing else. A run it finds open past its deadline it closes as its sweep would (`unavailable` where no handle was spent, else `outcome_unknown`, code DEADLINE_PASSED), the end in the close. Inside the stack only: a request that came through the public /api is answered NO_ROUTE, and the run listener does not serve it (RUN_CALLS_ONLY).",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "run"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "run": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$",
+                    "description": "The SHA-256 of the run's id, in hex: of the id's 16 bytes (the id is 32 hex digits, decoded first), as the brain keys the run. A digest of the hex text names no run (RUN_NOT_FOUND)."
+                  },
+                  "node": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "description": "The failing node's name: trimmed, well-formed text, no control character. A name out of shape refuses the whole report (400), so its sender cuts and trims it first."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The run's state after the report, whether the report closed the run, and whether the node's name was kept (an open run's row holds none, and a closed one's keeps its first).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "state",
+                    "closed",
+                    "nodeRecorded"
+                  ],
+                  "properties": {
+                    "state": {
+                      "type": "string",
+                      "enum": [
+                        "open",
+                        "succeeded",
+                        "refused",
+                        "failed",
+                        "unavailable",
+                        "outcome_unknown"
+                      ]
+                    },
+                    "closed": {
+                      "type": "boolean"
+                    },
+                    "nodeRecorded": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not JSON, or not a run's digest with at most a node's name (REFUSED_INPUT).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No `coordinate` key (UNAUTHORIZED, `credential: \"coordinate\"`), a revoked one (REVOKED, `credential: \"coordinate\"`), or a forwarder slot beside it (UNAUTHORIZED, `credential: \"forwarder\"`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A run's id in x-brain-run beside it: a run call, which the main listener refuses (RUN_LISTENER_ONLY).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The digest names no run (RUN_NOT_FOUND); or the request came through /api (NO_ROUTE).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "A method this path does not take (METHOD_NOT_ALLOWED); `Allow` names those it does.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than 4 KiB (REFUSED_INPUT).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A fault (FAILED, with its message; no retryable until SMD-2461).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Retry, after Retry-After: calls the REST core accepted for the run are still in flight past the report's wait, so nothing was recorded (RUN_HELD); the registry busy on the key (BUSY, `credential: \"coordinate\"`); or the store did not answer (STORE_UNAVAILABLE).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying.",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "coordinate": []
+          }
+        ]
+      }
+    },
     "/v1/plugins": {
       "get": {
         "operationId": "plugins",
@@ -15940,6 +16103,12 @@
         "in": "header",
         "name": "x-brain-run",
         "description": "An open run's pair value, `<id>.<execution>`, as POST /v1/run-input answers it, beside its plugin's run-scope key: the run's caller on the core operations its declaration lists, on the run listener alone."
+      },
+      "coordinate": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "x-brain-key",
+        "description": "The coordinator's coordinate-scope key. It reaches one route, POST /v1/run-end, the report of a run's end, and no tool: it is no caller. Read only inside the stack."
       },
       "forwarder": {
         "type": "apiKey",
