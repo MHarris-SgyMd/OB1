@@ -1341,7 +1341,6 @@ function seeded(state: Record<string, string> = {}, config = rtConfig()): Box {
   for (const [k, v] of Object.entries(state)) writeFileSync(join(b.stub, k), v);
   return b;
 }
-const dailyOf = (b: Box): string => `open-brain/open-brain/daily/${status(b.dir).dump}.age`;
 {
   // A run with the restore test set up and none passed: the backup, then the test.
   const r = run({ args: ["run"], config: rtConfig() });
