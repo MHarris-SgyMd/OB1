@@ -89,11 +89,19 @@ const retagDownRemedy = (kind: string): string =>
   // A re-tag follower's remedy otherwise (review pass 1: a remedy of its own had left the model's key words out).
   : startRefusalRemedy(kind, "retag");
 
-/** The coordinator started again, as restartCommand words a pass's restart (db/pass-remedies.mjs's coordinatorUp): recreated, with no deps. */
-const COORDINATOR_UP = "podman compose -f deploy/compose.yaml up -d --no-deps --force-recreate coordinator, with the -f files and -p the stack was started with (docker compose alike)";
+/** The coordinator started again, as restartCommand words a pass's restart (db/pass-remedies.mjs's coordinatorUp): recreated, with no deps. Exported for test-preflight's [1m] (SMD-4584), as RUNNER_UP is. */
+export const COORDINATOR_UP = "podman compose -f deploy/compose.yaml up -d --no-deps --force-recreate coordinator, with the -f files and -p the stack was started with (docker compose alike)";
+
+/**
+ * The start the workers row names for a re-tag follower it does not retire (SMD-2298 PR 4a-2 review pass 5), in place of
+ * restartCommand's: under the model of K, the key a follower here runs, named as a shell word where this configuration's
+ * OB1_METADATA_MODEL is another. test-preflight's [1m] runs it through bash -n beside restartCommand's (SMD-4584).
+ */
+export const retagFollowerStart = (keyModel: string | null, metaModel: string): string =>
+  `cd db && ${keyModel !== null && keyModel !== metaModel ? `OB1_METADATA_MODEL=${shellWord(keyModel)} ` : ""}bun retag.ts --url $DATABASE_URL --follow`;
 
 /** The import runner started again: its profile's services, as deploy/README.md starts them (SMD-3476 PR 3b). */
-const RUNNER_UP = "podman compose -f deploy/compose.yaml --profile orchestration up -d orchestration-runner, with the -f files and -p the stack was started with (docker compose alike)";
+export const RUNNER_UP = "podman compose -f deploy/compose.yaml --profile orchestration up -d orchestration-runner, with the -f files and -p the stack was started with (docker compose alike)";
 
 export async function check(ctx: Context, s: Base & Pick<CaptureOut, "facts"> & Pick<EmbeddingOut, "recorded">): Promise<void> {
   const { add, embDim, embModel, env, metaModel } = ctx;
@@ -197,7 +205,7 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "facts"> & 
             const S = retagKey(metaModel, retagPromptVersion);
             const K = recorded.retag_key || S;
             const kParsed = parseRetagKey(K);
-            const start = `cd db && ${kParsed !== null && kParsed.model !== metaModel ? `OB1_METADATA_MODEL=${shellWord(kParsed.model)} ` : ""}bun retag.ts --url $DATABASE_URL --follow`;
+            const start = retagFollowerStart(kParsed?.model ?? null, metaModel);
             // K a key this tree's follower cannot run (another prompt version, hand-set): the retag pass row's words.
             // Nor one whose model name no row carries, which a follower is refused under (PR 4b-2; review pass 1 of PR 4b-4).
             const kRuns = kParsed !== null && kParsed.promptVersion === retagPromptVersion && retagKeyUnfit(kParsed.model, kParsed.promptVersion) === null;

@@ -41,6 +41,7 @@ import { restartCommand } from "../db/pass-remedies.mjs";
 import { newReport, resolveSettings, type Check } from "./preflight/context.ts";
 import { check as checkKnobs } from "./preflight/knobs.ts";
 import { AREAS, DIRECT_CHECKS } from "./preflight/schema/index.ts";
+import { COORDINATOR_UP, RUNNER_UP, retagFollowerStart } from "./preflight/schema/workers.ts";
 import { check as checkDeep } from "./preflight/deep.ts";
 import { check as checkTier } from "./preflight/tier.ts";
 import { report as preflightReport } from "./preflight/report.ts";
@@ -337,6 +338,26 @@ if (want("1m")) {
     assert(commands.length === count && refused.length === 0 && JSON.stringify(inRow) === JSON.stringify(commands) && jobAt,
            `${worker}${job === null ? "" : ` (${job})`}: its ${count} command(s) each pass bash -n, read the same inside a row's words${job === null || worker === "reembed" ? "" : worker === "extract" ? ", the job its --job" : ", the job named after them"} (${JSON.stringify(commands)}${refused.length ? `; refused: ${refused.map((p) => `${p.c} — ${p.said}`).join(" | ")}` : ""})`);
   }
+  // The workers rows' other restarts. A re-tag follower they do not retire is started by retagFollowerStart, not
+  // restartCommand (review pass 1): its whole text is the command, under this configuration's model or the model of the
+  // key a follower here runs, named as one shell word — a space, a quote and a semicolon in it included. A name with a
+  // punctuation mark and a space in it is no command a reader can tell from the prose, so only bash -n reads that one.
+  for (const [keyModel, metaModel] of [[null, "stub-meta"], ["stub-meta", "stub-meta"], ["tag-model", "stub-meta"], ["tag model", "stub-meta"], ["it's; a model", "stub-meta"]] as const) {
+    const start = retagFollowerStart(keyModel, metaModel);
+    const p = parses(start);
+    const named = keyModel !== null && keyModel !== metaModel;
+    const inRow = commandsIn(`has not stamped for 10 min: start it again — ${start}. Retired on purpose: DELETE FROM ob1_config WHERE key = 'heartbeat:x'.`);
+    assert(p.code === 0 && start.endsWith(" bun retag.ts --url $DATABASE_URL --follow") && start.includes("OB1_METADATA_MODEL=") === named
+             && (/[,.;] /.test(start) || JSON.stringify(inRow) === JSON.stringify([start])),
+           `a re-tag follower's start${named ? ` under ${keyModel}` : ""} passes bash -n, whole, and reads the same inside a row's words (${start}${p.code ? `; refused: ${p.said}` : ""})`);
+  }
+  // The coordinator's and the import runner's, which the tasks and slot relay rows print: the command before ", with".
+  for (const [what, up] of [["the coordinator's", COORDINATOR_UP], ["the import runner's", RUNNER_UP]] as const) {
+    const commands = commandsIn(up);
+    const refused = commands.map(parses).filter((r) => r.code !== 0);
+    assert(commands.length === 1 && refused.length === 0 && up.startsWith(`${commands[0]}, with `),
+           `${what} restart is one command, which passes bash -n (${JSON.stringify(commands)}${refused.length ? `; refused: ${refused.map((r) => r.said).join(" | ")}` : ""})`);
+  }
 }
 
 if (want("2")) {
@@ -344,7 +365,8 @@ if (want("2")) {
   const base = { ...NO_DB, OB1_STORE: "sql", DATABASE_URL: "postgres://u:p@127.0.0.1:1/x", OPENROUTER_API_KEY: "k", MCP_ACCESS_KEYS: undefined };
   const r = await run({ ...base, MCP_ACCESS_KEY: "short" });
   assert(/✗\s+access key strength\s/.test(row(r.out, "access key strength")) && /alone opens the endpoint/.test(r.out), `a short access key fails its row: ${row(r.out, "access key strength")}`);
-  assert(/openssl rand -hex 32/.test(fix(r.out, "access key strength")), "…with the command to generate a real one");
+  assert(/Generate 32 bytes: openssl rand -hex 32\. Or move to MCP_ACCESS_KEYS with bun keygen\.ts --name laptop --scope write, and unset MCP_ACCESS_KEY\./.test(fix(r.out, "access key strength")),
+         "…with the command to generate a real one, the other way in a sentence of its own, not in parentheses after it, which bash refused pasted with it (SMD-4584)");
   const ok = await run({ ...base, MCP_ACCESS_KEY: "x".repeat(32) });
   assert(/!\s+access keys\s/.test(row(ok.out, "access keys")) && row(ok.out, "access key strength") === "", `a 32-character raw key alone is the legacy warning and no strength row: ${row(ok.out, "access keys")}`);
   // Beside a hashed list the raw key still authenticates (auth.ts), so it is judged there too.
