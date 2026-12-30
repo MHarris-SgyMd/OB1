@@ -35,7 +35,7 @@ import { consolidateKey } from "./consolidate.ts";
 import { consolidatePassKey } from "./consolidate-decide.ts";
 import { METADATA_PROMPT_VERSION } from "./metadata.ts";
 import { pathFix, searchPathSchemas, withPublic, withPublicInOptions } from "./search-path.ts";
-import { apply039, bytesText, MATCH_THOUGHTS_SIGNATURE, MATCH_THOUGHTS_SIGNATURE_6, SEARCH_THOUGHTS_HYBRID_SIGNATURE, SEARCH_THOUGHTS_HYBRID_SIGNATURE_7, SEARCH_THOUGHTS_KEYWORD_SIGNATURE, UPDATE_THOUGHT_SIGNATURE } from "../db/plan-config.mjs";
+import { apply039, bytesText, memoryRows, memorySizing, MATCH_THOUGHTS_SIGNATURE, MATCH_THOUGHTS_SIGNATURE_6, SEARCH_THOUGHTS_HYBRID_SIGNATURE, SEARCH_THOUGHTS_HYBRID_SIGNATURE_7, SEARCH_THOUGHTS_KEYWORD_SIGNATURE, UPDATE_THOUGHT_SIGNATURE } from "../db/plan-config.mjs";
 import { ACCEPTED_CAVEAT_PREFIX, retagKey } from "../db/pass-keys.mjs";
 import { restartCommand } from "../db/pass-remedies.mjs";
 import { newReport, resolveSettings, type Check } from "./preflight/context.ts";
@@ -538,14 +538,42 @@ if (want("4")) {
   const indexSrc = readFileSync(join(SCHEMA_DIR, "index.ts"), "utf8");
   const runOrder = [...indexSrc.slice(indexSrc.indexOf("export async function run(")).matchAll(/await (\w+)\.check\(/g)].map((m) => m[1]);
   assert(JSON.stringify(runOrder) === JSON.stringify(AREAS), `run() calls every area once, in AREAS' order (${runOrder.join(", ")})`);
+  // Every add() call in a source, as the block's add (not a method, `seen.add(x)`, nor `add()`, a comment's
+  // spelling), with its first argument's name when that argument is one string literal and nothing more.
+  const addCalls = (src: string) => [...src.matchAll(/(?<![\w.$])add\((?!\))(?:\s*"([^"\\\n]*)"(?=\s*[,)]))?/g)]
+    .map((m) => ({ at: m.index ?? 0, name: m[1] as string | undefined }));
+  // A call whose name is computed says nothing in the source of what it adds, so each is listed here (SMD-5610):
+  // its area, the call as the source spells it, and every name it can add, which the area's CHECKS must list where
+  // the call stands. A computed call listed nowhere fails, since a throw before it would leave its row unreported.
+  // memoryRows' names are read from memoryRows itself, over sizings that reach each of its branches.
+  const memoryNames = [...new Set([0, 1, 2 ** 40].flatMap((hnswBytes) => [0, 2 ** 40].flatMap((heapBytes) => [[], ["thoughts"]].flatMap((stagedTables) =>
+    memoryRows(memorySizing({ hnswBytes, stagedBytes: stagedTables.length, stagedTables, sharedBuffersBytes: 1048576, heapBytes, blockSize: 8192, workMemBytes: 1048576 })).map((r) => r.name)))))];
+  const COMPUTED: { area: string; call: string; names: string[] }[] = [
+    { area: "plan", call: "add(row.name, row.status, row.detail, row.fix)", names: memoryNames },
+  ];
   // First appearance in an area's source is the order it reports in, and the
   // catch blames the FIRST listed name not yet reported — so each list must be
-  // in that order, not merely the same set.
+  // in that order, not merely the same set. A listed computed call's names count
+  // where the call stands, in the order it can add them.
+  const unlisted: string[] = [];
+  const found = new Set<(typeof COMPUTED)[number]>();
   const areas = await Promise.all(AREAS.map(async (a) => {
     const src = readFileSync(join(SCHEMA_DIR, `${a}.ts`), "utf8");
     const { CHECKS } = (await import(`./preflight/schema/${a}.ts`)) as { CHECKS: string[] };
-    return { a, added: [...new Set([...src.matchAll(/add\("([^"]+)"/g)].map((m) => m[1]))], CHECKS };
+    const added = addCalls(src).flatMap(({ at, name }) => {
+      if (name !== undefined) return [name];
+      const entry = COMPUTED.find((c) => c.area === a && src.startsWith(c.call, at));
+      if (entry) found.add(entry);
+      else unlisted.push(`${a}: ${src.slice(at, src.indexOf("\n", at)).trim()}`);
+      return entry?.names ?? [];
+    });
+    return { a, added: [...new Set(added)], CHECKS };
   }));
+  assert(unlisted.length === 0, `every add() in an area names its check as a string literal, or is listed in [4]'s COMPUTED with the names it can add (${unlisted.join("; ") || "none unlisted"})`);
+  const stale = COMPUTED.filter((c) => !c.names.length || !found.has(c));
+  assert(stale.length === 0, `…and each COMPUTED entry is a call its area makes, with at least one name (${stale.map((c) => `${c.area}: ${c.call}`).join("; ") || `${COMPUTED.length} listed`})`);
+  const unnamed = COMPUTED.flatMap((c) => c.names.filter((n) => !areas.find((x) => x.a === c.area)?.CHECKS.includes(n)).map((n) => `${c.area}: ${n}`));
+  assert(unnamed.length === 0, `…and each name a COMPUTED call can add is in its area's CHECKS (${unnamed.join(", ") || COMPUTED.flatMap((c) => c.names).join(", ")})`);
   const off = areas.filter((x) => JSON.stringify(x.added) !== JSON.stringify(x.CHECKS));
   assert(off.length === 0, `each area's CHECKS names exactly the checks it adds, in the order it first adds each (${off.map((x) => `${x.a}: ${x.added.join(", ")}`).join("; ") || `${areas.length} areas`})`);
   const listed = [...DIRECT_CHECKS];
@@ -554,7 +582,7 @@ if (want("4")) {
   assert(new Set(listed).size === listed.length, `…and no check is listed by two areas: a row's adds live in one area (${listed.filter((n, i) => listed.indexOf(n) !== i).join(", ") || "none twice"})`);
   // An add() anywhere else in the block's try is in no list, so a throw before it would leave it silent: none in
   // preflight.ts's try around run(), and none in a file under preflight/schema/ that AREAS does not name (review
-  // passes 1 and 2).
+  // passes 1 and 2), whether its name is a literal or computed (SMD-5610).
   const pfSrc = readFileSync(join(HERE, "preflight.ts"), "utf8");
   const runAt = pfSrc.indexOf("await runSchemaChecks(");
   // The try the `if (conn)` before run() opens, not the nearest `try {` above run(): an inner try between them would
@@ -562,8 +590,8 @@ if (want("4")) {
   const tryFrom = pfSrc.indexOf("try {", pfSrc.lastIndexOf("if (conn) {", runAt)), tryTo = pfSrc.indexOf("} catch", runAt);
   assert(runAt > 0 && tryFrom > 0 && tryFrom < runAt && tryTo > runAt, "…the try around run() is found in preflight.ts");
   const elsewhere = [
-    ...[...pfSrc.slice(tryFrom, tryTo).matchAll(/add\("([^"]+)"/g)].map((m) => `preflight.ts's ${m[1]}`),
-    ...readdirSync(SCHEMA_DIR, { recursive: true }).map(String).filter((f) => f.endsWith(".ts") && !AREAS.includes(f.slice(0, -3)) && /add\("/.test(readFileSync(join(SCHEMA_DIR, f), "utf8"))),
+    ...((src) => addCalls(src).map(({ at, name }) => `preflight.ts's ${name ?? src.slice(at, src.indexOf("\n", at)).trim()}`))(pfSrc.slice(tryFrom, tryTo)),
+    ...readdirSync(SCHEMA_DIR, { recursive: true }).map(String).filter((f) => f.endsWith(".ts") && !AREAS.includes(f.slice(0, -3)) && addCalls(readFileSync(join(SCHEMA_DIR, f), "utf8")).length > 0),
   ];
   assert(elsewhere.length === 0, `…and no add() sits elsewhere in the block's try: not in preflight.ts around run(), nor in a file under preflight/schema/ AREAS does not name (${elsewhere.join(", ") || "none"})`);
   assert(listed.every((n) => r.out.includes(n)), `…and an unreachable database names every one of them (${listed.filter((n) => !r.out.includes(n)).join(", ") || "all named"})`);

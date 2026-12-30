@@ -11,6 +11,12 @@
  * AREAS, called in run() in that order and spread into DIRECT_CHECKS. test-preflight [4] fails until AREAS, run(),
  * each CHECKS and the add() calls agree.
  *
+ * [4] reads a check's name from its add() call, so it names it as one string literal. A name computed from data (an
+ * add() whose first argument is anything else, as plan.ts's loop over db/plan-config.mjs's memoryRows) is listed in
+ * [4]'s COMPUTED instead: the area, the call as the area spells it, and every name it can add, each in that area's
+ * CHECKS where the call stands. [4] fails a computed call COMPUTED does not list, and an entry whose call has gone
+ * or been respelt (SMD-5610).
+ *
  * A new check catches its own errors, as the others do (SMD-2062): a throw inside an area lands in preflight.ts's
  * catch, and every check after it then says only that it was not reached. A remedy sentence lives in the area that
  * adds its row, or in shared.ts when two areas read it. test-schema part 1 [31] reads preflight.ts and every module
