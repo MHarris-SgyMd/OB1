@@ -23,7 +23,7 @@
  *   cd jev && bun test-h2o-install.ts
  */
 
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readlinkSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -97,6 +97,7 @@ case "$1" in -s) cat "$S/uname-s" ;; -m) cat "$S/uname-m" ;; *) echo "uname $*" 
 const CURL_STUB = `#!/bin/bash
 url="\${!#}"
 printf 'curl %s\\n' "$url" >> "$S/calls"
+case "$url" in */health|*/info) printf '%s\\n' "$*" >> "$S/curl-args" ;; esac
 serving() {
   if [ -e "$S/loaded" ]; then ! { [ -s "$S/cannot-start" ] && grep -q -F -f "$S/cannot-start" "$S/loaded"; }
   else [ -e "$S/squatter" ]; fi
@@ -116,7 +117,8 @@ esac
 
 // launchctl: print, bootout, bootstrap. state/loaded is the plist launchd holds and state/loaded-path where it was
 // loaded from. A plist that can't start is `spawn scheduled`, ended with 78 or, under state/killed, by a signal;
-// under state/hangs it runs and never answers. state/slow-bootout makes an unload take three seconds.
+// under state/hangs it runs and never answers. state/slow-bootout makes an unload take three seconds. Its path is
+// the real one, as launchd gave it for a plist loaded through a link, a doubled slash and a dot-dot (2026-12-29).
 const LAUNCHCTL_STUB = `#!/bin/bash
 printf 'launchctl %s\\n' "$*" >> "$S/calls"
 case "$1" in
@@ -136,12 +138,16 @@ case "$1" in
     elif [ -e "$S/killed" ]; then printf '\\tlast terminating signal = Killed: 9\\n'
     else printf '\\tlast exit code = 78: EX_CONFIG\\n'; fi
     echo '}' ;;
-  bootout) [ -e "$S/loaded" ] || exit 3; [ ! -e "$S/slow-bootout" ] || sleep 3; [ -e "$S/stuck" ] || rm -f "$S/loaded" "$S/loaded-path" ;;
+  bootout) [ -e "$S/loaded" ] || exit 3; [ ! -e "$S/slow-bootout" ] || sleep 3
+    # state/late-unload: the call returns and the job is gone two seconds later.
+    if [ -e "$S/late-unload" ]; then ( sleep 2; rm -f "$S/loaded" "$S/loaded-path" ) > /dev/null 2>&1 &
+    elif [ ! -e "$S/stuck" ]; then rm -f "$S/loaded" "$S/loaded-path"; fi ;;
   bootstrap)
     [ ! -e "$S/loaded" ] || exit 37
     if [ -e "$S/refuse-once" ]; then rm -f "$S/refuse-once"; exit 5; fi
     if [ -s "$S/refused" ] && grep -q -F -f "$S/refused" "$3"; then exit 5; fi
-    cp "$3" "$S/loaded"; printf '%s\\n' "$3" > "$S/loaded-path" ;;
+    # launchd reports the plist's real path: links followed, a doubled slash and a dot-dot gone.
+    cp "$3" "$S/loaded"; printf '%s/%s\\n' "$(cd -P "$(dirname "$3")" && pwd -P)" "$(basename "$3")" > "$S/loaded-path" ;;
   *) echo "launchctl $*" >> "$S/unexpected"; exit 9 ;;
 esac
 `;
@@ -151,7 +157,7 @@ esac
 // system directory, so a `launchctl` or `curl` the suite did not write is not found at all.
 const TOOLS = join(root, "tools");
 mkdirSync(TOOLS);
-for (const name of ["awk", "sed", "diff", "cmp", "tar", "gzip", "env", "id", "shasum", "sha256sum", "cut", "tr", "head", "tail", "dirname", "basename", "wc", "sort", "grep", "cat", "cp", "mv", "rm", "mkdir", "date", "sleep", "chmod"]) {
+for (const name of ["awk", "sed", "diff", "cmp", "tar", "gzip", "env", "id", "shasum", "sha256sum", "cut", "tr", "head", "tail", "dirname", "basename", "wc", "sort", "grep", "cat", "cp", "mv", "rm", "mkdir", "date", "sleep", "chmod", "ln", "readlink"]) {
   const at = ["/usr/bin", "/bin"].map((d) => join(d, name)).find((f) => existsSync(f));
   if (at) symlinkSync(at, join(TOOLS, name));
 }
@@ -204,7 +210,7 @@ const sandbox = (o: { label?: string; name?: string; noPython?: boolean } = {}):
   };
 };
 type Result = { code: number; out: string; err: string; calls: string[]; unexpected: string };
-type RunOpts = { real?: boolean; umask?: string; shell?: string; env?: Record<string, string>; script?: string };
+type RunOpts = { real?: boolean; umask?: string; shell?: string; env?: Record<string, string>; script?: string; cwd?: string };
 /**
  * Run the script. `real` leaves the label and the port at the script's defaults, the tier's own, and is for
  * `--check` alone. `shell` is what follows the command in a shell line of the row's own: `>&- 2>&-`, `2>&1 | true`.
@@ -216,7 +222,7 @@ const run = (b: Box, args: string[] = [], o: RunOpts = {}): Result => {
   const prefix = o.umask ? `umask ${o.umask}; ` : "";
   const script = o.script ?? b.script;
   const argv = o.umask || o.shell ? ["/bin/bash", "-c", `${prefix}/bin/bash "$0" "$@" ${o.shell ?? ""}`, script, ...all] : ["/bin/bash", script, ...all];
-  const p = Bun.spawnSync(argv, { env: { ...b.env, ...o.env }, cwd: b.sb, stdout: "pipe", stderr: "pipe" });
+  const p = Bun.spawnSync(argv, { env: { ...b.env, ...o.env }, cwd: o.cwd ?? b.sb, stdout: "pipe", stderr: "pipe" });
   const u = join(b.state, "unexpected");
   return { code: p.exitCode ?? -1, out: p.stdout.toString(), err: p.stderr.toString(), calls: read(join(b.state, "calls")).split("\n").filter(Boolean), unexpected: existsSync(u) ? read(u) : "" };
 };
@@ -228,6 +234,9 @@ const preload = (b: Box, text: string, path = b.plist): void => {
   set(b, "loaded", text);
   set(b, "loaded-path", `${path}\n`);
 };
+/** Something is at the path, a link that points nowhere included. */
+const there = (p: string): boolean => { try { lstatSync(p); return true; } catch { return false; } };
+const lockOf = (b: Box): string => join(b.dir, "install.lock");
 const loadedText = (b: Box): string | null => existsSync(join(b.state, "loaded")) ? read(join(b.state, "loaded")) : null;
 const dirs = (b: Box, prefix: string): string[] => existsSync(b.dir) ? readdirSync(b.dir).filter((n) => n.startsWith(prefix)).sort() : [];
 const backups = (b: Box): string[] => existsSync(join(b.dir, "backups")) ? readdirSync(join(b.dir, "backups")).sort() : [];
@@ -353,6 +362,15 @@ for (const [args, words, prep] of [
   ok(c.code === 1 && /agent +DIFFERS +.* is loaded from \/elsewhere\/LaunchAgents\/other\.plist, not /.test(c.out), `a label loaded from another plist, check: said (${c.out})`);
 }
 
+{
+  // A job launchd holds from this very path, whose plist file is gone: nothing could be put back, so nothing is begun.
+  const b = sandbox();
+  preload(b, HAND);
+  rmSync(b.plist);
+  const r = run(b);
+  ok(r.code === 2 && r.err.includes("that file is gone") && loadedText(b) === HAND && !existsSync(b.dir) && r.calls.every((c) => c.startsWith("launchctl print ")), `a loaded agent whose plist file is gone: refused, the agent left running (${r.code}: ${r.err.trim()})`);
+}
+
 // ── a first install, and what follows on one machine ──────────────────────────────────────────────────────────────
 {
   const b = sandbox();
@@ -360,8 +378,9 @@ for (const [args, words, prep] of [
   ok(c0.code === 1 && (c0.out.match(/DIFFERS/g) ?? []).length === 8 && c0.out.includes("not as pinned"), `check, nothing installed: exit 1, all eight rows differ (${c0.code}: ${c0.out})`);
   ok(!existsSync(b.dir) && !existsSync(b.agents), "check, nothing installed: nothing made");
 
-  const r = run(b);
-  ok(r.code === 0 && r.unexpected === "", `install: exit 0 (${r.code}: ${r.err.trim()} ${r.unexpected})`);
+  // The first install is asked with a leading zero on both numbers: read as decimal, 08 is 8 and no arithmetic error.
+  const r = run(b, ["--wait", "08", "--port", `0${PORT}`]);
+  ok(r.code === 0 && r.unexpected === "" && boots(r) === "bootout,bootstrap", `install, --wait 08 and the port with a leading zero: exit 0, unloaded and loaded (${r.code}: ${r.err.trim()} ${r.unexpected} ${boots(r)})`);
   const env = dirs(b, "env-")[0] ?? "none";
   const app = dirs(b, "app-")[0] ?? "none";
   ok(dirs(b, "env-").length === 1 && /^env-[0-9a-f]{12}$/.test(env) && dirs(b, "app-").length === 1 && /^app-[0-9a-f]{12}$/.test(app), `install: one environment and one copy, each named by an id (${dirs(b, "")})`);
@@ -384,13 +403,28 @@ for (const [args, words, prep] of [
   ok(backups(b).length === 0, "install with no plist before: nothing to back up");
   ok(r.out.includes(`revision ${MODEL_REVISION}`) && r.out.includes(`weights ${WEIGHTS_SHA256}`), "install: says the revision and weights the tier answered");
   ok(existsSync(dirname(b.log)), "install: the log's directory is there for launchd");
-  ok(!existsSync(join(b.dir, "install.lock")), "install: its lock is gone when it ends");
+  ok(!there(lockOf(b)), "install: its lock is gone when it ends");
+  const curlArgs = read(join(b.state, "curl-args")).split("\n").filter(Boolean);
+  ok(curlArgs.length > 0 && curlArgs.every((a) => a.startsWith("-q -s --noproxy * -m ")), `install: the tier is asked with no proxy and no settings file of the caller's (${curlArgs[0]})`);
 
   // check: as pinned, and it changes nothing
   const before = tree(b.home);
   const c = run(b, ["--check"]);
   ok(c.code === 0 && (c.out.match(/ ok /g) ?? []).length === 8 && !c.out.includes("DIFFERS") && c.out.includes("as pinned."), `check after install: exit 0, eight rows ok (${c.code}: ${c.out})`);
+  ok(run(b, ["--check"], { shell: "2>&1 | true; exit ${PIPESTATUS[0]}" }).code === 0 && run(b, ["--check"], { shell: ">&- 2>&-" }).code === 0, "check with nobody reading it, or its output closed: the same verdict, exit 0");
   ok(tree(b.home) === before, "check: no file made, changed or touched");
+  ok(run(b, ["--check", "--agents", `${b.agents}/`, "--dir", `${b.dir}//`]).code === 0 && run(b, ["--agents", `${b.agents}/`, "--dir", `${b.dir}/`]).out.includes("Nothing to do"), "a slash at the end of --agents or --dir: the same directories, as pinned, nothing to do");
+  // launchd reports a plist's real path, so the same directory named through a link, a doubled slash or a `..` is the same.
+  symlinkSync(b.home, join(b.sb, "home-link"));
+  for (const agents of [join(b.sb, "home-link", "Library", "LaunchAgents"), `${dirname(b.agents)}//LaunchAgents`, `${b.agents}/../LaunchAgents`]) {
+    const viaDir = agents.includes("home-link") ? join(b.sb, "home-link", ".local", "share", "open-brain", "h2o-tier") : b.dir;
+    const c1 = run(b, ["--check", "--agents", agents, "--dir", viaDir]);
+    const r1 = run(b, ["--agents", agents, "--dir", viaDir]);
+    ok(c1.code === 0 && r1.code === 0 && r1.out.includes("Nothing to do"), `--agents as ${agents.slice(b.sb.length)}: the same plist and the same agent, as pinned, nothing to do (${c1.code}, ${r1.code}: ${r1.err.trim()})`);
+  }
+  // Run by a relative path, with a CDPATH that finds its directory: `cd` then prints where it went, into the path read.
+  const viaCdpath = run(b, [], { script: "h2o/install.sh", cwd: join(b.repo, "jev"), env: { CDPATH: join(b.repo, "jev") } });
+  ok(viaCdpath.code === 0 && viaCdpath.out.includes("Nothing to do"), `run by a relative path under a CDPATH of the caller's: the paths the script reads are its own (${viaCdpath.code}: ${viaCdpath.err.trim()})`);
   ok(c.calls.every((x) => /^(launchctl print |curl http:\/\/127\.0\.0\.1:8922\/(health|info)$|python -I -B -c |fetch offline=1 )/.test(x)), `check: reads launchd, the tier and the cache; installs, fetches and loads nothing, and writes no bytecode (${c.calls})`);
 
   // The tier's own label and port are the defaults, with the log's own name: read through --check alone.
@@ -408,6 +442,17 @@ for (const [args, words, prep] of [
   ok(called(again, "launchctl boot").length === 0 && called(again, "python -I -m pip").length === 0 && !again.calls.some((x) => x.includes("python-build-standalone")) && backups(b).length === 0, "install again: the tier is not restarted, nothing fetched or installed, no backup");
   ok(again.calls.filter((x) => x.startsWith("fetch ")).join() === `fetch offline=1 home=${b.home} hfhome=unset serve=${serveOf(b, app)}`, "install again, weights cached: the cache asked once, nothing fetched");
   ok(tree(b.home) === whole && read(b.plist) === filled(b, env, app), "install again: no file made, changed or touched");
+
+  // The file edited under an agent that runs the pinned plist: launchd is as pinned, the file is not.
+  writeFileSync(b.plist, read(b.plist).replace("<integer>30</integer>", "<integer>31</integer>"));
+  const edited = run(b);
+  ok(edited.code === 0 && !edited.out.includes("Nothing to do") && read(b.plist) === filled(b, env, app) && boots(edited) === "bootout,bootstrap", `the plist file edited under a pinned agent: written again and loaded (${edited.code}: ${boots(edited)})`);
+  rmSync(join(b.dir, "backups"), { recursive: true });
+
+  // A copy a killed run left half-made is removed by the next install, which holds the lock.
+  mkdirSync(join(b.dir, `${app}.new.4242`, "h2o"), { recursive: true });
+  const tidy = run(b);
+  ok(tidy.code === 0 && tidy.out.includes("Nothing to do") && !existsSync(join(b.dir, `${app}.new.4242`)) && tidy.out.includes("which a run that was killed left unfinished"), `a half-made copy left by a killed run: removed, said (${tidy.code}: ${dirs(b, "app-")})`);
 
   // ── what launchd holds, not what the file says ──────────────────────────────────────────────────────────────────
   // The plist on disk is the pinned one, but the job launchd holds was loaded from an older text.
@@ -460,6 +505,7 @@ for (const [args, words, prep] of [
   const drift = run(b, ["--check"]);
   ok(drift.code === 1 && /python +ok/.test(drift.out) && /packages +DIFFERS .*numpy==2\.6\.0 pinned; .*numpy==2\.5\.9 installed/.test(drift.out) && drift.out.includes("torch==2.14.0 pinned") && drift.out.includes("left-pad==1.0.0 installed"),
     `packages drifted, check: exit 1, names each: a version moved, one missing, one unpinned (${drift.out})`);
+  ok(drift.out.includes(`python       ok       ${PYTHON_VERSION} at ${pyOf(b, env2)}`) && drift.out.includes(`the packages of ${join(b.dir, env2)} are not`) && drift.out.includes("(1 more of this id in"), "packages drifted, check: the rows name the directory the problem is in, not the name an install would make next, and count the other damaged one");
   unset(b, "extra-package");
   // The rebuild fails: the environment the plist runs must still be there, as it was.
   set(b, "pip-fails");
@@ -481,6 +527,7 @@ for (const [args, words, prep] of [
     writeFileSync(copy, edited);
     const c1 = run(b, ["--check"]);
     ok(c1.code === 1 && c1.out.includes(`${copy} is not this checkout's ${f.split("/").at(-1)}`), `an installed ${f} edited in place, check: exit 1, said (${c1.out})`);
+    if (f === "contract.py") ok(c1.out.includes(`serve.py     ok       ${serveOf(b, appNow)}`), "an installed contract.py edited, check: the serve.py row names the copy that is there");
     const r1 = run(b);
     const next = named(read(b.plist)).app;
     ok(r1.code === 0 && next !== appNow && read(copy) === edited && read(serveOf(b, next)) === REAL.serve && read(join(b.dir, next, "contract.py")) === REAL.contract && boots(r1) === "bootout,bootstrap",
@@ -516,6 +563,7 @@ for (const [args, words, prep] of [
   ok(called(up, "python -I -m pip install").length === 0 && !up.calls.some((x) => x.includes("python-build-standalone")), "serve.py moved, install: the environment is not made again");
   ok(read(b.plist) === filled(b, env3, app2) && backups(b).length === nb + 1 && read(join(b.dir, "backups", backups(b).at(-1) ?? "")) === oldPlist, "serve.py moved, install: the new plist in place, the old one copied byte for byte");
   ok(up.out.includes(`no longer used by this plist: ${join(b.dir, appNow)} `), "serve.py moved, install: says which directory the plist no longer uses");
+  ok(up.out.indexOf("Nothing serves") > 0 && up.out.indexOf("Nothing serves") < up.out.indexOf("agent: loaded"), "serve.py moved, install: says the tier is down from the unload, before it unloads");
 
   // ── what each id names: the copies' covers contract.py, the environment's the Python's pins ─────────────────────
   {
@@ -546,7 +594,7 @@ for (const [args, words, prep] of [
   const nb2 = backups(b).length;
   const bad = run(b);
   ok(bad.code === 1 && bad.err.includes("ended at its start, with code 78") && bad.err.includes(`the plist it replaced is back at ${b.plist} and loaded, and ${URL_} answers.`), `a plist that can't start: exit 1, says the code and that the old plist is back and answers (${bad.code}: ${bad.err.trim()})`);
-  ok(read(b.plist) === good && loadedText(b) === good, "a plist that can't start: the old plist is in place, byte for byte, and loaded");
+  ok(read(b.plist) === good && loadedText(b) === good && !bad.err.includes("stopped before"), "a plist that can't start: the old plist is in place, byte for byte, and loaded; the reason is said once");
   ok(backups(b).length === nb2 + 1 && readdirSync(b.agents).join() === `${b.label}.plist`, "a plist that can't start: one backup more, no stray file beside the plist");
   ok(boots(bad) === "bootout,bootstrap,bootout,bootstrap", `a plist that can't start: unloaded, the new loaded, unloaded, the old loaded (${boots(bad)})`);
   // It gives up when the program has ended, not at the end of --wait.
@@ -564,8 +612,12 @@ for (const [args, words, prep] of [
 
   // With its output gone the script still puts the old plist back: closed, and a pipe whose reader has left.
   for (const [why, shell] of [["standard output and error closed", ">&- 2>&-"], ["its output a pipe nobody reads", "2>&1 | true"]] as const) {
-    const rr = run(b, [], { shell });
+    // Held to its length and its lock as well as its result: bash keeps the text a failed write could not send
+    // and hands it to the shell's next $(…), where the tier's "ok" and the lock's pid then read as something else.
+    const tq = Date.now();
+    const rr = run(b, ["--wait", "30"], { shell });
     ok(read(b.plist) === good && loadedText(b) === good && boots(rr) === "bootout,bootstrap,bootout,bootstrap", `a plist that can't start, ${why}: the old plist back and loaded all the same (${boots(rr)})`);
+    ok(!there(lockOf(b)) && Date.now() - tq < 15_000, `a plist that can't start, ${why}: the run ends as it does when it is read, at once and with its lock gone (${Date.now() - tq} ms, lock ${there(lockOf(b)) ? "left" : "gone"})`);
   }
 
   // the same, with a tier that neither answers nor ends: it waits --wait, then puts the old one back
@@ -596,7 +648,8 @@ for (const [args, words, prep] of [
   // the agent will not unload
   set(b, "stuck");
   const st = run(b);
-  ok(st.code === 1 && st.err.includes("would not unload") && read(b.plist) === good && st.err.includes(`and ${URL_} answers.`), `the agent will not unload: exit 1, the old plist's bytes back, and what launchd still runs is read (${st.code}: ${st.err.trim()})`);
+  ok(st.code === 1 && st.err.includes("would not unload") && read(b.plist) === good && st.err.includes(`launchd still holds the job it would not unload, and ${URL_} answers.`) && st.err.includes(`launchctl bootstrap gui/${process.getuid?.()} ${b.plist}`),
+    `the agent will not unload: exit 1, the old plist's bytes back, what launchd still holds is said, with the two commands that run the plist (${st.code}: ${st.err.trim()})`);
   unset(b, "stuck");
 
   // a load refused once, straight after the unload, is asked again
@@ -659,7 +712,7 @@ for (const [why, flag, words, envLeft] of [
   const r = run(b);
   ok(r.code === 1 && r.err.includes(words), `${why}: exit 1, said (${r.code}: ${r.err.trim()})`);
   ok(read(b.plist) === HAND && loadedText(b) === HAND && boots(r) === "" && backups(b).length === 0, `${why}: the plist and the agent untouched`);
-  ok(dirs(b, "env-").length === (envLeft ? 1 : 0) && (envLeft || r.err.includes("removed the unfinished")) && !existsSync(join(b.dir, "install.lock")), `${why}: ${envLeft ? "the finished environment kept" : "no unfinished environment left"}, the lock gone (${dirs(b, "")})`);
+  ok(dirs(b, "env-").length === (envLeft ? 1 : 0) && (envLeft || r.err.includes("removed the unfinished")) && !there(lockOf(b)), `${why}: ${envLeft ? "the finished environment kept" : "no unfinished environment left"}, the lock gone (${dirs(b, "")})`);
   unset(b, flag);
   const again = run(b);
   ok(again.code === 0 && backups(b).length === 1 && read(join(b.dir, "backups", backups(b)[0])) === HAND, `${why}, then run again: exit 0, the hand-made plist copied before it was replaced (${again.code}: ${again.err.trim()})`);
@@ -708,19 +761,23 @@ for (const [why, flag, words, envLeft] of [
 // ── one install at a time in a directory ──────────────────────────────────────────────────────────────────────────
 {
   const b = sandbox();
-  mkdirSync(join(b.dir, "install.lock"), { recursive: true });
-  writeFileSync(join(b.dir, "install.lock", "pid"), `${process.pid}\n`);
+  mkdirSync(b.dir, { recursive: true });
+  symlinkSync(String(process.pid), lockOf(b));
   const held = run(b);
-  ok(held.code === 1 && held.err.includes(`another install is running in ${b.dir} (pid ${process.pid})`) && dirs(b, "env-").length === 0 && read(join(b.dir, "install.lock", "pid")) === `${process.pid}\n`, `a lock whose run is alive: exit 1, nothing made, the lock left (${held.code}: ${held.err.trim()})`);
-  ok(run(b, ["--check"]).code === 1 && existsSync(join(b.dir, "install.lock")), "check does not wait on the lock or take it");
-  // A run that is gone: a pid nothing has, and a lock with no pid at all.
-  for (const pid of ["2147483646\n", null]) {
-    if (pid === null) rmSync(join(b.dir, "install.lock", "pid"), { force: true }); else writeFileSync(join(b.dir, "install.lock", "pid"), pid);
+  ok(held.code === 1 && held.err.includes(`another install is running in ${b.dir} (pid ${process.pid})`) && dirs(b, "env-").length === 0 && readlinkSync(lockOf(b)) === String(process.pid), `a lock whose run is alive: exit 1, nothing made, the lock left (${held.code}: ${held.err.trim()})`);
+  ok(run(b, ["--check"]).code === 1 && readlinkSync(lockOf(b)) === String(process.pid), "check does not wait on the lock or take it");
+  rmSync(lockOf(b));
+  // A run that is gone: a pid nothing has, a lock that names no pid, and something else of that name.
+  for (const [why, make] of [
+    ["a pid nothing has", () => symlinkSync("2147483646", lockOf(b))],
+    ["no pid in it", () => symlinkSync("not a pid", lockOf(b))],
+    ["pid 0, which would ask after this run's own group", () => symlinkSync("0", lockOf(b))],
+    ["a directory of that name", () => mkdirSync(lockOf(b))],
+  ] as const) {
+    make();
     const r = run(b);
-    ok(r.code === 0 && !existsSync(join(b.dir, "install.lock")), `a lock whose run is gone (${pid === null ? "no pid in it" : "a pid nothing has"}): taken over, and gone at the end (${r.code}: ${r.err.trim()})`);
-    mkdirSync(join(b.dir, "install.lock"));
+    ok(r.code === 0 && !there(lockOf(b)), `a lock whose run is gone (${why}): taken over, and gone at the end (${r.code}: ${r.err.trim()})`);
   }
-  rmSync(join(b.dir, "install.lock"), { recursive: true });
 }
 {
   // Two at once: the second is refused while the first is in its download, and the first ends well.
@@ -734,7 +791,67 @@ for (const [why, flag, words, envLeft] of [
   unset(b, "download-hold");
   const code = await a.exited;
   ok(second.exitCode === 1 && second.stderr.toString().includes("another install is running") && envs.length === 1, `a second install while the first is in its download: refused, the first's build left alone (${second.exitCode}: ${second.stderr.toString().trim()})`);
-  ok(code === 0 && dirs(b, "env-").length === 1 && existsSync(join(b.dir, dirs(b, "env-")[0], ".complete")) && !existsSync(join(b.dir, "install.lock")), `and the first ends well, its environment whole (${code})`);
+  ok(code === 0 && dirs(b, "env-").length === 1 && existsSync(join(b.dir, dirs(b, "env-")[0], ".complete")) && !there(lockOf(b)), `and the first ends well, its environment whole (${code})`);
+}
+
+{
+  // A plist that can't be read is said so, not counted as differing by no lines.
+  const b = sandbox();
+  mkdirSync(b.agents, { recursive: true });
+  writeFileSync(b.plist, HAND);
+  chmodSync(b.plist, 0o000);
+  const c = run(b, ["--check"]);
+  if (process.getuid?.() !== 0) ok(c.code === 1 && c.out.includes(`${b.plist} can't be read`) && !c.out.includes("line(s) differ"), `check, a plist it can't read: said (${c.out})`);
+  chmodSync(b.plist, 0o644);
+}
+
+{
+  // A name already taken by something that is no directory is passed over like a damaged one: a file, a link to nowhere.
+  // (The ids are this sandbox's own: its script pins its own stub archive.)
+  const b = sandbox();
+  const first = run(b);
+  const { env, app } = named(read(b.plist));
+  const other = join(b.sb, "another-dir");
+  mkdirSync(other);
+  symlinkSync("/nowhere/at/all", join(other, env));
+  writeFileSync(join(other, app), "a file of the copies' name\n");
+  writeFileSync(join(other, `${env}-2`), "a file of the environment's next name\n");
+  const r = run(b, ["--dir", other]);
+  const now = named(read(b.plist));
+  ok(first.code === 0 && r.code === 0 && now.env === `${env}-3` && now.app === `${app}-2` && read(b.plist).includes(`${other}/`) && lstatSync(join(other, env)).isSymbolicLink() && read(join(other, `${env}-2`)).startsWith("a file") && read(join(other, app)).startsWith("a file"),
+    `the environment's name a link to nowhere, its next a file, the copies' a file: the names after them are made, those three left (${r.code}: ${r.err.trim()} ${now.env} ${now.app})`);
+}
+{
+  // An unload that returns before the job is gone is waited on.
+  const b = sandbox();
+  preload(b, HAND);
+  set(b, "late-unload");
+  const r = run(b, ["--wait", "10"]);
+  ok(r.code === 0 && loadedText(b) === read(b.plist), `a job still held for two seconds after the unload returns: waited on, then loaded (${r.code}: ${r.err.trim()})`);
+}
+{
+  // A signal that lands as the plist is replaced: the replacing is already marked, so it is put back.
+  const b = sandbox();
+  preload(b, HAND);
+  const mv = join(b.sb, "bin", "mv");
+  writeFileSync(mv, `#!/bin/bash\n"${join(TOOLS, "mv")}" "$@"; rc=$?\ncase "\${!#}" in *.plist) kill -TERM $PPID ;; esac\nexit $rc\n`);
+  chmodSync(mv, 0o755);
+  const r = run(b);
+  ok(r.code === 143 && read(b.plist) === HAND && loadedText(b) === HAND && r.err.includes("stopped before the new tier had answered"), `SIGTERM as the plist is replaced: exit 143, the old plist back and loaded (${r.code}: ${r.err.trim()})`);
+}
+
+{
+  // Two installs that copy a plist in the same second: the second copy takes a name of its own. The clock is a stub.
+  const b = sandbox();
+  writeFileSync(join(b.sb, "bin", "date"), "#!/bin/bash\necho 20270101T000000Z\n");
+  chmodSync(join(b.sb, "bin", "date"), 0o755);
+  preload(b, HAND);
+  const r1 = run(b);
+  const firstNew = read(b.plist);
+  writeFileSync(join(b.repo, "jev", "h2o", "serve.py"), `${REAL.serve}\n# a later serve.py\n`);
+  const r2 = run(b);
+  ok(r1.code === 0 && r2.code === 0 && backups(b).join() === `${b.label}.plist.20270101T000000Z,${b.label}.plist.20270101T000000Z-2` && read(join(b.dir, "backups", backups(b)[0])) === HAND && read(join(b.dir, "backups", backups(b)[1])) === firstNew,
+    `two plists copied in one second: two copies, the first not written over (${r1.code}, ${r2.code}: ${backups(b)})`);
 }
 
 // ── a caller's umask does not reach the plist ─────────────────────────────────────────────────────────────────────
@@ -807,7 +924,7 @@ for (const umask of ["002", "077"]) {
 }
 
 // ── a signal during the wait puts the old plist back, and a second one does not cut that short ────────────────────
-for (const second of [false, true]) {
+for (const [second, first] of [[false, "SIGTERM"], [false, "SIGINT"], [true, "SIGTERM"]] as const) {
   const b = sandbox();
   preload(b, HAND);
   set(b, "cannot-start", "env-\n");
@@ -818,12 +935,13 @@ for (const second of [false, true]) {
   await Bun.sleep(300);
   // With `stuck` the way back takes its 8 s of waiting for the unload: time for a second signal to land in it.
   if (second) set(b, "stuck");
-  p.kill("SIGTERM");
-  if (second) { await Bun.sleep(3000); p.kill("SIGTERM"); p.kill("SIGINT"); }
+  p.kill(first);
+  if (second) { await Bun.sleep(3000); p.kill("SIGTERM"); p.kill("SIGINT"); p.kill("SIGHUP"); }
   const code = await p.exited;
   const err = await new Response(p.stderr).text();
-  const why = second ? "SIGTERM while it waits, then SIGTERM and SIGINT while it puts the old plist back" : "SIGTERM while it waits for the new tier";
-  ok(code === 143 && err.includes("stopped before the new tier had answered") && read(b.plist) === HAND, `${why}: exit 143, the old plist back (${code}: ${err.trim()})`);
+  const want = first === "SIGINT" ? 130 : 143;
+  const why = second ? "SIGTERM while it waits, then SIGTERM, SIGINT and SIGHUP while it puts the old plist back" : `${first} while it waits for the new tier`;
+  ok(code === want && err.includes("stopped before the new tier had answered") && read(b.plist) === HAND, `${why}: exit ${want}, the old plist back (${code}: ${err.trim()})`);
   if (!second) ok(loadedText(b) === HAND, `${why}: and loaded`);
 }
 

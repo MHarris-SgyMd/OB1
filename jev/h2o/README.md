@@ -456,7 +456,8 @@ Run it from a checkout at the commit the brain runs: a release's tree, not a
 worktree with work in progress. It installs that checkout's `serve.py` and
 pins.
 
-**Where things go.** Everything but the weights goes into
+**Where things go.** The plist goes to `~/Library/LaunchAgents` and the log to
+`~/Library/Logs`. What the tier runs, the weights apart, goes into
 `~/.local/share/open-brain/h2o-tier`, outside any checkout, so a worktree that
 moves or goes takes nothing with it:
 
@@ -471,10 +472,12 @@ moves or goes takes nothing with it:
 The weights, 9.1 GB, are in Hugging Face's cache, `~/.cache/huggingface`, where
 `serve.py` reads them. A clean-up of `~/.cache` takes them, and the running
 tier goes on answering until its next start, which then fails: the agent starts
-offline (`HF_HUB_OFFLINE=1`). `--check` reads the cache for that reason.
+offline (`HF_HUB_OFFLINE=1`). `--check` reads the cache for that reason: it
+asks for `serve.py`'s list of files offline, as a start does, and looks for
+`model.safetensors` in the answer.
 
 **What an install does,** in order. One install runs in a directory at a time
-(a lock, `install.lock`, holding the run's process id).
+(a lock, `install.lock`, a link whose text is the run's process id).
 
 1. **The environment.** One that is as pinned is kept. Otherwise one is made
    whole under a name nothing has: the Python fetched and checked, then the
@@ -483,18 +486,20 @@ offline (`HF_HUB_OFFLINE=1`). `--check` reads the cache for that reason.
    plist may still run it: the next name is used, `env-<id>-2`.
 2. **The copies** of `serve.py` and `contract.py`, by the same rule: an
    installed copy that was edited is left, and `app-<id>-2` is made.
-3. **The weights,** fetched when the cache does not hold them whole, by
+3. **The weights,** fetched when the cache does not answer for them, by
    `serve.py`'s own list of files.
 4. **The switch.** It fills `com.openbrain.h2o-tier.plist.example`, copies the
    plist in place to `backups/`, unloads the agent, loads the new plist, and
-   waits for `/health` (`--wait`, 300 s). Then `/info` must name the pinned
+   waits for `/health` (`--wait`, 300 s; the unload itself is waited on for
+   20 s, or `--wait` when that is less). Then `/info` must name the pinned
    revision and weights, and `launchd` must be running this plist's program.
-   The tier is down from the unload until the new one has loaded the model:
-   about 7 s once the weights are cached ("Run"), and 87 s was measured on
-   2026-12-29 for a second tier started beside the live one, with a quarter of
-   the machine's memory free. Sleep's consolidation waits an outage out; a
-   one-shot run retries for about a minute, then records its thought failed
-   ("When the tier is down").
+   The tier is down from the unload until the new one has loaded the model,
+   and the install says so before it unloads. "Run" gives about 7 s for a
+   start with the weights cached; on the dogfood Mac on 2026-12-29, beside
+   the live tier and Ollama's models, one start of a second tier took 87 s
+   and another under 40 s. Sleep's consolidation waits an outage out. A one-shot
+   run retries for 65 s, then records its thought failed ("When the tier is
+   down"), so let one end before a switch.
 
 **When the new tier does not answer as pinned,** the plist it replaced is put
 back and started again, and the script exits 1. That covers a program that
@@ -502,7 +507,8 @@ ends at its start (it gives up at once, naming the exit code or the signal), a
 tier that does not answer within `--wait`, one that names another revision or
 other weights, another process answering on the port, and a plist `launchd`
 refuses. A hangup, an interrupt or a termination while it waits does the same
-and exits 129, 130 or 143; a second signal does not cut the way back short,
+and exits 129, 130 or 143 (131 for a quit); a second signal does not cut the
+way back short,
 and neither does output nobody reads (a closed terminal, a pipe whose reader
 left). An install never changes a directory an earlier one finished, so the
 old plist still runs what it ran. With no plist before, none is left. A switch
@@ -533,13 +539,18 @@ SMD-5704's second pull request.
 `contract.py` and environment directly in `~/.local/share/open-brain/h2o-tier`.
 The first install leaves them where they are and copies the hand-made plist to
 `backups/`, so that plist can be put back. Remove them once you no longer mean
-to go back to it.
+to go back to it. The install's last lines name the directories of its own
+making that the plist no longer uses; these hand-made files are not among
+them.
 
 **Another tier, for a trial,** needs a label of its own: `--label`, with
 `--port`, and `--dir`, `--agents` and `--log` to keep its files apart.
 `launchd` knows an agent by its label alone, so an install whose label is
 loaded from another plist than the one it would write is refused before it
-makes anything.
+makes anything. So is one whose label is loaded from a plist that is gone,
+and one whose plist is a symbolic link. A directory named through a link, or
+with a doubled slash, is the same directory: the script writes each as its
+real path, which is how `launchd` reports the plist it loaded.
 
 To move the tier to another `serve.py` or another pin, run the install from
 the checkout that holds it. Directories an install no longer uses are named at
