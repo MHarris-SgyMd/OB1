@@ -13400,7 +13400,7 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
   reads(() => [["newer_supersedes_older"], "constructor", "toString", 7, null].every((v) => wholeLine(listed6(v)).includes("pending (a verdict this server does not know)") && verdictOf(listed6(v)) === null)
       && wholeLine(listed6("newer_supersedes_older")).includes("pending (the newer thought supersedes the older)") && verdictOf(listed6("newer_supersedes_older")) === "newer_supersedes_older",
     `a verdict's words and its value come from one picker: a list of a known word, a name every object has, a number and null are each no verdict in both, and a known one is itself in both (${wholeLine(listed6(["newer_supersedes_older"])).trim().slice(0, 90)})`);
-  // SMD-4826. A verdict is worded from one table, keyed by the store's list (render.ts's PROPOSAL_VERDICT_SAID): the
+  // SMD-4826. A verdict is worded from one table, keyed by the store's list (proposal-verdict.ts's PROPOSAL_VERDICT_SAID): the
   // parts' WHOLE line, the proposals' listing and db/consolidate.ts --list (consolidate-review.ts's verdictPhrase) say
   // a verdict this server does not know in the same words. The listing and --list worded a verdict by an else-chain
   // each, so any other word read there as "one is out of date, which not stated", the listing adding that an accept
@@ -15484,7 +15484,7 @@ console.log("\n[40c] The GUI's proposals page says a verdict and who decided as 
       && gui.VERDICT_UNKNOWN === "a verdict this page does not know" && NOT_WORDS.every((v) => gui.verdictSaid(v) === "a verdict this page does not know")
       && /verdict: verdictSaid\(p\.verdict\),/.test(load) && !/VERDICT\[/.test(load) && /import \{ decidedBy, verdictSaid \} from '\$lib\/parts';/.test(load),
     `a proposal's verdict is one of the three in the tool's words, and any other, constructor, __proto__ and a text the table lacks among them, is "a verdict this page does not know", the proposals page's load printing it so (${JSON.stringify(gui.verdictSaid("constructor"))})`);
-  // SMD-4826: the page's table is a copy of the server's one table of verdicts (render.ts's PROPOSAL_VERDICT_SAID, keyed
+  // SMD-4826: the page's table is a copy of the server's one table of verdicts (proposal-verdict.ts's PROPOSAL_VERDICT_SAID, keyed
   // by the store's list), which the GUI's image cannot import: the same verdicts, each in the same words.
   const { PROPOSAL_VERDICT_SAID } = await import("./render.ts");
   assert(Object.keys(gui.PART_VERDICT_WORDS).sort().join() === Object.keys(PROPOSAL_VERDICT_SAID).sort().join()

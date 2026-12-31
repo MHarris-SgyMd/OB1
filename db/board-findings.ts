@@ -125,7 +125,7 @@ import { linearClient, strict, type Gql } from "./linear-api.ts";
 import { stripAutolinks } from "./ingest-linear.ts";
 import { egressRefusal, unparsedRemedy } from "./worker-bootstrap.ts";
 import { ago, FINDING_OUTCOMES_SQL, findingOutcome, findingRows, findingsLine, findingsValue, UNANSWERED_AFTER_DAYS, type FindingRow } from "../server-portable/brain-info.ts";
-import { proposalVerdictSaid, VERDICT_UNKNOWN_WORDS } from "../server-portable/render.ts";
+import { proposalVerdictSaid, VERDICT_UNKNOWN_WORDS } from "../server-portable/proposal-verdict.ts";
 import { mayLeaveBox, resolveEgressPolicy, type EgressDecision, type EgressEnv, type EgressPolicy, type EgressSubject, type EgressTerm, type EgressUnit } from "../server-portable/egress.ts";
 
 export const DEFAULT_CAP = 5;
@@ -164,7 +164,7 @@ export type Finding = {
   /** The pair in the database's order: a < b. */
   a: string;
   b: string;
-  /** A proposal's verdict: newer_supersedes_older, older_supersedes_newer or conflict_undirected, each read through render.ts's PROPOSAL_VERDICT_SAID; any other is a verdict this server does not know. */
+  /** A proposal's verdict: newer_supersedes_older, older_supersedes_newer or conflict_undirected, each read through proposal-verdict.ts's PROPOSAL_VERDICT_SAID; any other is a verdict this server does not know. */
   verdict: string | null;
   confidence: number | null;
   reason: string | null;
