@@ -926,7 +926,8 @@ import { DISPOSITION_PATH, FACET_SETS, FETCHERS, REGISTRY_PATH, SPEC_PATH, VENDO
 import type { Family, Problem, Registry, Tree } from "./connector-registry.ts";
 import { pinsOf } from "./agent-runner/install-packages.ts";
 import { CATEGORIES, contributionDirs } from "./contributions.ts";
-import { LISTED as WORKFLOW_LISTS, RUN_INPUT_PATH as WORKFLOW_RUN_INPUT_PATH, WORKFLOW_FILE, leastFacts, plantedFailures, problemText, workflowFileProblems, workflowSetProblems } from "../deploy/orchestration/workflow-rules.ts";
+import { LISTED as WORKFLOW_LISTS, RUN_INPUT_PATH as WORKFLOW_RUN_INPUT_PATH, WORKFLOW_FILE, keepsEveryRule, plantedFailures, pluginFileProblems, problemText, workflowSetProblems } from "../deploy/orchestration/workflow-rules.ts";
+import { DECLARATIONS_FILE, DEFAULT_DEADLINE_S, WORKFLOW_NAME, declaredWorkflows, NOT_A_FILE, unmatchedWorkflows } from "../server-portable/plugin-workflows.ts";
 import type { ContribDir } from "./contributions.ts";
 import type { GrantObject as GrantedObject } from "../db/grants.mjs";
 
@@ -10663,12 +10664,11 @@ checkHostIpTemplates();
 //    deploy/orchestration/workflow-rules.ts's, one module that provisioning
 //    reads too (provision.ts, planPluginWorkflows), so the two read one text; its
 //    planted cases run here. A rule that needs the manifest's word reads the
-//    declaration that says least (the module's leastFacts) until a manifest
-//    can name a workflow's (the `workflow` kind, SMD-5503): not idempotent,
-//    so no node retries; no outside credential declared, so none but the
-//    trigger key's and the plugin's own run key's; and no deadline, so the
-//    execution timeout is held to be set and each HTTP Request
-//    node's to be within it, not yet to a deadline. No two workflows of the
+//    file's declaration (SMD-5503) in the plugin's workflows.json, which the
+//    manifest imports, so no plugin code runs here (plugin-workflows.ts).
+//    Each file is declared and each declaration has its file. No outside
+//    credential can be declared yet, so a workflow holds none but the
+//    trigger key's and the plugin's own run key's. No two workflows of the
 //    tree take one trigger path or one name. A workflow is a regular file: a
 //    link under that name is refused unread, and so would a pipe be by this
 //    check's own read, though the checker hangs on a pipe at another of its
@@ -10829,8 +10829,8 @@ function pluginTsProblems(text: string, core: ReadonlySet<string>, opts: { regis
     const spec = m[1];
     const allowed = opts.registry
       ? spec === "../server-portable/plugin-sdk.ts" || /^\.\/[a-z0-9-]+\/index\.ts$/.test(spec)
-      : spec === PLUGIN_SDK || (spec.startsWith("./") && !spec.includes("..") && spec.endsWith(".ts"));
-    if (!allowed) hits.push({ line: lineAt(m.index!), what: `imports ${spec}: a plugin imports ${PLUGIN_SDK} and its own directory's .ts files alone` });
+      : spec === PLUGIN_SDK || spec === `./${DECLARATIONS_FILE}` || (spec.startsWith("./") && !spec.includes("..") && spec.endsWith(".ts"));
+    if (!allowed) hits.push({ line: lineAt(m.index!), what: `imports ${spec}: a plugin imports ${PLUGIN_SDK}, its own directory's .ts files and its ${DECLARATIONS_FILE} alone` });
     else if (!opts.testFile && PLUGIN_TEST_FILE.test(spec)) hits.push({ line: lineAt(m.index!), what: `imports the test file ${spec} from code that runs in the server` });
   }
   for (const m of code.matchAll(PLUGIN_GLOBALS)) {
@@ -10869,6 +10869,10 @@ const PLUGIN_PROBES: [string, "sql" | "ts", boolean][] = [
   ["export * from \"../../server-portable/root.ts\";", "ts", true],
   ["import { definePlugin, z } from \"../../server-portable/plugin-sdk.ts\";\nimport { helper } from \"./helper.ts\";", "ts", false],
   ["import { helper } from \"./helper.js\";", "ts", true],
+  // The declarations of its workflows (SMD-5503), and no other JSON: a name of its own directory's file alone.
+  ["import workflows from \"./workflows.json\";", "ts", false],
+  ["import workflows from \"../other/workflows.json\";", "ts", true],
+  ["import flow from \"./workflows/one.json\";", "ts", true],
   ["import { reset } from \"./test-backdoor.ts\";", "ts", true],
   ["import x from \"../other/index.ts\";", "ts", true],
   ["const r = await fetch(\"https://example.com\");", "ts", true],
@@ -10961,6 +10965,56 @@ function pluginPageProblems(declared: Record<string, string[]>, files: Record<st
   return problems;
 }
 
+/** What a file of a plugin's directory is, by its path there; null for one a plugin may not hold. */
+function pluginFileKind(rel: string): "migration" | "workflow" | "declarations" | "text" | "ts" | null {
+  if (/^migrations\/[^/]+\.sql$/.test(rel)) return "migration";
+  if (rel === DECLARATIONS_FILE) return "declarations";
+  if (rel === "README.md" || rel === "metadata.json") return "text";
+  if (rel.startsWith("workflows/") && WORKFLOW_FILE.test(rel.slice("workflows/".length))) return "workflow";
+  return rel.endsWith(".ts") && !rel.endsWith(".d.ts") ? "ts" : null;
+}
+const PLUGIN_FILE_PROBES: [string, ReturnType<typeof pluginFileKind>][] = [
+  ["index.ts", "ts"], ["lib/x.ts", "ts"], [".helper.ts", "ts"], ["types.d.ts", null], ["x.js", null], ["README.md", "text"], ["metadata.json", "text"], ["lib/README.md", null],
+  ["migrations/001_a.sql", "migration"], ["migrations/old/001_a.sql", null], ["workflows.json", "declarations"], ["lib/workflows.json", null], ["workflows/workflows.json", "workflow"],
+  ["workflows/one-thought.json", "workflow"], ["workflows/One.json", null], ["workflows/a/b.json", null], ["workflow/a.json", null],
+];
+
+/**
+ * What is wrong with a plugin's workflows and their declarations (SMD-5503):
+ * `declarations` is workflows.json's text, `files` each workflow file's by
+ * its name; null for either where it is no regular file, and `declarations`
+ * undefined for a plugin that has none. Pure.
+ */
+function pluginWorkflowProblems(plugin: string, declarations: string | null | undefined, files: Record<string, string | null>): { file: string; what: string }[] {
+  const declared = declarations === null ? NOT_A_FILE : declaredWorkflows(declarations ?? null);
+  const hits = declared.problems.map((what) => ({ file: DECLARATIONS_FILE, what }));
+  for (const [file, text] of Object.entries(files)) {
+    const at = `workflows/${file}`;
+    if (text === null) { hits.push({ file: at, what: "is not a regular file: a plugin's workflow is a file of its own, not a link or a pipe (plugins/README.md, \"A plugin's workflows\")" }); continue; }
+    const flow = file.slice(0, -".json".length);
+    const declaration = Object.hasOwn(declared.workflows, flow) ? declared.workflows[flow] : undefined;
+    for (const h of pluginFileProblems(text, plugin, flow, declaration, DEFAULT_DEADLINE_S)) hits.push({ file: at, what: problemText(h) });
+  }
+  for (const u of unmatchedWorkflows(plugin, declared, Object.keys(files))) hits.push({ file: u.file === null ? DECLARATIONS_FILE : `workflows/${u.file}`, what: u.what });
+  return hits;
+}
+/** The rules' own passing workflow, for the example plugin, its execution timeout `s` seconds and its brain call retrying or not. */
+const flowOf = (s = 20, retries = false) => { const w = keepsEveryRule("example", null); w.settings.executionTimeout = s; if (retries) w.nodes[2].retryOnFail = true; return JSON.stringify(w); };
+const PLUGIN_WORKFLOW_PROBES: [string, string | null | undefined, Record<string, string | null>, [string, RegExp][]][] = [
+  ["a plugin with neither", undefined, {}, []],
+  ["a declared workflow at the default deadline", '{ "one-thought": {} }', { "one-thought.json": flowOf(DEFAULT_DEADLINE_S) }, []],
+  ["one past the default deadline", '{ "one-thought": {} }', { "one-thought.json": flowOf(DEFAULT_DEADLINE_S + 1) }, [["workflows/one-thought.json", /past the declaration's deadline of 30 s/]]],
+  ["one within a longer deadline", '{ "one-thought": { "deadlineSeconds": 60 } }', { "one-thought.json": flowOf(60) }, []],
+  ["one that retries, not declared idempotent", '{ "one-thought": {} }', { "one-thought.json": flowOf(20, true) }, [["workflows/one-thought.json", /its declaration is not idempotent/]]],
+  ["one that retries, declared idempotent", '{ "one-thought": { "idempotent": true } }', { "one-thought.json": flowOf(20, true) }, []],
+  ["a workflow and no declarations", undefined, { "one-thought.json": flowOf(20, true) }, [["workflows/one-thought.json", /is not declared/]]],
+  ["a declaration with no file", '{ "one-thought": {} }', {}, [["workflows.json", /"one-thought", which has no file/]]],
+  ["a file under another's name", '{ "other": {} }', { "other.json": flowOf() }, [["workflows/other.json", /its path is "example\/one-thought"/]]],
+  ["an unsound declaration", '{ "one-thought": { "deadlineSeconds": 0 } }', { "one-thought.json": flowOf(20, true) }, [["workflows.json", /its deadlineSeconds/]]],
+  ["declarations that are a link", null, { "one-thought.json": flowOf() }, [["workflows.json", /is not a regular file/]]],
+  ["a workflow that is a link", '{ "one-thought": {} }', { "one-thought.json": null }, [["workflows/one-thought.json", /is not a regular file/]]],
+];
+
 /** pluginPageProblems' probes: each declared, files and how many problems. */
 const GATED = "import { fail } from '@sveltejs/kit';\nimport { base } from '$app/paths';\nimport type { PageServerLoad } from './$types';\nimport { oneLine } from '$lib/format';\nimport { pluginAccess } from '$lib/server/plugins';\nexport const load = async (event) => { const ex = await pluginAccess(event); return {}; };";
 const PLUGIN_PAGE_PROBES: [Record<string, string[]>, Record<string, string>, number][] = [
@@ -11039,6 +11093,11 @@ async function checkPlugins() {
     const found = pluginPageProblems(declared, files);
     if (found.length !== n) fail(SELF, `check 31's page rule finds ${found.length} problem(s), not ${n}, in its probe ${JSON.stringify(files)}: ${found.map((h) => h.what).join("; ")}`);
   }
+  for (const [rel, want] of PLUGIN_FILE_PROBES) if (pluginFileKind(rel) !== want) fail(SELF, `check 31 takes plugins/<name>/${rel} for ${pluginFileKind(rel)}, not ${want} (its own probe)`);
+  for (const [name, declarations, files, want] of PLUGIN_WORKFLOW_PROBES) {
+    const found = pluginWorkflowProblems("example", declarations, files);
+    if (found.length !== want.length || want.some(([file, re], i) => found[i].file !== file || !re.test(found[i].what))) fail(SELF, `check 31's read of a plugin's workflows, for ${name}, finds [${found.map((h) => `${h.file}: ${h.what}`).join("; ")}] (its own probe, SMD-5503)`);
+  }
   // The workflow rules' planted cases (SMD-5502): each breaks the rules it names and no other, and every rule has one of its own.
   for (const f of plantedFailures()) fail(SELF, `check 31's workflow rules, a planted case — ${f}`);
   // The fetch's route is the REST core's to name (SMD-5497's RUN_INPUT_PATH): held to the one the REST core declares. The read is
@@ -11074,6 +11133,7 @@ async function checkPlugins() {
       if (found.length !== want) fail(SELF, `check 31's reading of the README's table of lists: ${what} draws ${found.length} problem(s), not ${want} — ${found.join("; ")}`);
     }
   }
+  if (WORKFLOW_FILE.source !== WORKFLOW_NAME.source.replace(/\$$/, "\\.json$")) fail(SELF, `a workflow file's name (workflow-rules.ts, WORKFLOW_FILE) is not a declared name (plugin-workflows.ts, WORKFLOW_NAME) and .json: a file could be one no manifest can declare (check 31, SMD-5503)`);
   for (const problem of workflowListProblems(readFileSync(join(ROOT, "plugins", "README.md"), "utf8"), WORKFLOW_LISTS)) fail("plugins/README.md", `"A plugin's workflows" ${problem} (check 31, SMD-5502)`);
   const base = join(ROOT, "plugins");
   if (!existsSync(base)) return;
@@ -11109,22 +11169,22 @@ async function checkPlugins() {
     // Finder's .DS_Store alone is passed over: no runtime imports it as code (review pass 5).
     const files = walk(join(base, d), [], /^(?!\.DS_Store$)/).filter((f) => !f.includes(`${sep}node_modules${sep}`));
     const migrationFiles: string[] = [];
+    // Its workflows and their declarations (SMD-5503), read together below.
+    let declarations: string | null | undefined;
+    const flowFiles: Record<string, string | null> = {};
     for (const f of files) {
       const rel = relative(join(base, d), f).split(sep).join("/");
-      if (/^migrations\/[^/]+\.sql$/.test(rel)) { migrationFiles.push(rel.slice("migrations/".length)); continue; }
-      if (rel === "README.md" || rel === "metadata.json") continue;
-      // A workflow (SMD-5502), read under the declaration that says least until a manifest names its own (above).
-      if (/^workflows\/[^/]+$/.test(rel) && WORKFLOW_FILE.test(rel.slice("workflows/".length))) {
-        // A regular file alone: a link could name a file outside the plugin, and a pipe would hang the read.
-        if (!lstatSync(f).isFile()) { fail(`${where}/${rel}`, "is not a regular file: a plugin's workflow is a file of its own, not a link or a pipe (plugins/README.md, \"A plugin's workflows\"; check 31, SMD-5502)"); continue; }
-        const text = readFileSync(f, "utf8");
-        for (const h of workflowFileProblems(text, leastFacts(d))) fail(`${where}/${rel}`, `${problemText(h)} (check 31, SMD-5502)`);
-        try { workflows.push({ file: `${where}/${rel}`, workflow: JSON.parse(text) }); } catch { /* not JSON: said above */ }
-        continue;
-      }
-      if (!rel.endsWith(".ts") || rel.endsWith(".d.ts")) { fail(`${where}/${rel}`, "a plugin holds TypeScript, its migrations/*.sql, its workflows/*.json (each named in lower-case words and figures joined by single hyphens), a README.md and a metadata.json, nothing else: a file of another kind is code or data this check does not read (check 31, SMD-2310)"); continue; }
-      for (const h of pluginTsProblems(readFileSync(f, "utf8"), core, { testFile: PLUGIN_TEST_FILE.test(rel) })) fail(`${where}/${rel}:${h.line}`, `${h.what} (check 31, SMD-2310)`);
+      const kind = pluginFileKind(rel);
+      // A workflow or the declarations is read where it is a regular file alone: a link could name a file outside the plugin, and a pipe would hang the read.
+      const text = () => (lstatSync(f).isFile() ? readFileSync(f, "utf8") : null);
+      if (kind === "migration") migrationFiles.push(rel.slice("migrations/".length));
+      else if (kind === "declarations") declarations = text();
+      else if (kind === "workflow") flowFiles[rel.slice("workflows/".length)] = text();
+      else if (kind === "ts") for (const h of pluginTsProblems(readFileSync(f, "utf8"), core, { testFile: PLUGIN_TEST_FILE.test(rel) })) fail(`${where}/${rel}:${h.line}`, `${h.what} (check 31, SMD-2310)`);
+      else if (kind === null) fail(`${where}/${rel}`, "a plugin holds TypeScript, its migrations/*.sql, its workflows/*.json (each named in lower-case words and figures joined by single hyphens) and the workflows.json that declares them, a README.md and a metadata.json, nothing else: a file of another kind is code or data this check does not read (check 31, SMD-2310)");
     }
+    for (const h of pluginWorkflowProblems(d, declarations, flowFiles)) fail(`${where}/${h.file}`, `${h.what} (check 31, SMD-5502)`);
+    for (const [f, text] of Object.entries(flowFiles)) try { workflows.push({ file: `${where}/workflows/${f}`, workflow: JSON.parse(text ?? "") }); } catch { /* not JSON, or no file: said above */ }
     const problem = migrationNameProblem(migrationFiles);
     if (problem) fail(`${where}/migrations`, problem);
     for (const f of migrationFiles) {
