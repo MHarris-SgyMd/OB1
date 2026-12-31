@@ -7863,6 +7863,31 @@ console.log("\n[40] recipes/atomizer's Gmail tools as clients of the REST core (
         && allDry2.dry_ok === 3 && same(pickedAll, [r2, longA, longB]) && !pickedAll.includes(short),
       `--all finishes an earlier whole set outside the cap, then takes the whole-body Gmail thoughts with a prefix and enough words, oldest first, at most --limit, and says when more follow with --limit too (a dry run not telling a re-run); one too short takes no place; a dry run prints the mail's line (${JSON.stringify({ allDry, allDry2, picked: [...picked, ...pickedAll].map((x) => [r2, longA, longB, short].indexOf(x)) })})`);
 
+    // A mail longer than list_thoughts shows of a hit (SMD-3251): --all gives the model its whole body, its last fact with
+    // it, and counts its words whole; what the model is not given would be in no atom when the mail is deleted. Then it
+    // is split and deleted, its last fact in an atom; the audit counts a long atom's words whole.
+    const longBody = `${words(900, "tail")} the-last-fact-x40`;
+    const huge = await capture40(`[Email from Jane Doe to Bob | Subject: survey-x40 huge | 2026-02-04] ${longBody}`, { gmail: { thread_id: "t40-l", gmail_id: "m40-20", correspondents: { author: [{ name: "Jane Doe", email: "jane@acme.x40.test" }], recipients: [], cc: [] } } });
+    const listedHuge = ((await rest("GET", "/v1/thoughts?has_metadata=gmail&sort=newest&limit=1")).body.thoughts as { id: string; content: string; cut?: { length: number } }[])[0];
+    const given: string[] = [];
+    const halves = async (body: string) => { given.push(body); const w = body.split(" "); return [w.slice(0, 200).join(" "), w.slice(200).join(" ")]; };
+    // 800 words: more than the part the walk shows holds, fewer than the mail's.
+    // The walk without r2, whose earlier set a live --all would go on to finish: a later row's.
+    const withoutR2 = { call: async (name: string, input: Record<string, unknown>) => {
+      const a = await writer.call(name, input) as { body?: { thoughts?: { id: string }[] } };
+      return name === "list_thoughts" && a.body?.thoughts ? { ...a, body: { ...a.body, thoughts: a.body.thoughts.filter((t) => t.id !== r2) } } : a;
+    } };
+    const hugeRun = await reAtomize(withoutR2, { all: true, minWords: 800, atomize: halves, selfEmails: self }, quiet);
+    const hugeAtoms = await sql`SELECT id::text AS id, content FROM thoughts WHERE metadata->>'re_atomized_from' = ${huge} ORDER BY (metadata->'gmail'->>'atom_index')::int`;
+    const [{ hugeLeft }] = await sql`SELECT count(*)::int AS "hugeLeft" FROM thoughts WHERE id = ${huge}::uuid`;
+    const samples = (await auditGmail(reader, quiet)).sections.atom_samples as { id: string; word_count: number }[];
+    const sampled = samples.find((x) => x.id === hugeAtoms[1]?.id);
+    for (const a of hugeAtoms) await writer.call("delete_thought", { id: a.id });
+    assert(listedHuge.id === huge && listedHuge.cut !== undefined && listedHuge.content.length < listedHuge.cut.length && !listedHuge.content.includes("the-last-fact-x40")
+        && same(given, [longBody]) && hugeRun.failed === 0 && hugeLeft === 0 && hugeAtoms.length === 2 && String(hugeAtoms[1].content).endsWith("the-last-fact-x40")
+        && sampled !== undefined && sampled.word_count === String(hugeAtoms[1].content).split(/\s+/).length,
+      `--all splits a mail longer than list_thoughts shows from its whole text: the model is given all ${longBody.length} characters where the list gave ${listedHuge.content.length}, its last fact in an atom when the mail is deleted; the audit counts a long atom's words whole (${JSON.stringify({ given: given.map((b) => b.length), hugeRun, hugeLeft, atoms: hugeAtoms.length, sampled })})`);
+
     // An earlier run's whole set finishes without the model; a set it stopped inside keeps the old thought and names its atoms.
     const firstCut = async () => ["first cut one", "first cut two"];
     const crashed = { call: async (name: string, input: Record<string, unknown>) => name === "delete_thought" ? (() => { throw new Error("delete_thought: the run stopped (a crash, in this row)"); })() : writer.call(name, input) };

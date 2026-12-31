@@ -33,8 +33,8 @@
 
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { brainFromEnv, gmailOf, ownAtom, thoughts, value, wholeSet } from "./lib/brain.mjs";
-import { KEPT_WHOLE, MIN_WORDS, splittable } from "./re-atomize-gmail-thought.mjs";
+import { brainFromEnv, gmailOf, ownAtom, thoughts, value, whole, wholeSet } from "./lib/brain.mjs";
+import { KEPT_WHOLE, MIN_WORDS, splittableWhole } from "./re-atomize-gmail-thought.mjs";
 import { KEY, loadEnv } from "./lib/entity-resolver.mjs";
 
 const present = (v) => v !== undefined && v !== null && v !== "";
@@ -92,8 +92,8 @@ export async function auditGmail(brain, log = (line) => console.error(line)) {
     const g = gmailOf(t);
     if (!g) continue;
     const atom = atomOf(g);
-    gmail.push({ id: t.id, created_at: t.created_at, g, meta: t.metadata ?? {}, atom, splits: !atom && splittable(t, MIN_WORDS) });
-    if (atom && atom.count > 1) { samples.push({ id: t.id, atom, content: t.content ?? "" }); if (samples.length > 15) samples.shift(); }
+    gmail.push({ id: t.id, created_at: t.created_at, g, meta: t.metadata ?? {}, atom, splits: !atom && (await splittableWhole(brain, t, MIN_WORDS)) });
+    if (atom && atom.count > 1) { samples.push({ atom, t }); if (samples.length > 15) samples.shift(); }
     if (read % 10_000 === 0) log(`  read ${read} thoughts, ${gmail.length} gmail`);
   }
   // A whole-body thought atoms were cut from: a re-atomization that stopped. Its whole set captured, a re-run finishes
@@ -185,14 +185,19 @@ export async function auditGmail(brain, log = (line) => console.error(line)) {
   report.sections.top_correspondents = (top.entities ?? []).map((e) => ({ entity_id: e.id, name: e.name, authored: e.mentions }));
 
   // ── G. Atom samples ──
-  report.sections.atom_samples = samples.reverse()
-    .map((t) => ({
+  // Each sample's words counted over its whole text, which the walk cuts past a bound (SMD-3251); one gone since keeps
+  // what the walk gave.
+  report.sections.atom_samples = [];
+  for (const { atom, t } of samples.reverse()) {
+    const content = ((await whole(brain, t)) ?? t).content ?? "";
+    report.sections.atom_samples.push({
       id: t.id,
-      atom_index: t.atom.index,
-      atom_count: t.atom.count,
-      content_preview: t.content.slice(0, 240) + (t.content.length > 240 ? "..." : ""),
-      word_count: words(t.content),
-    }));
+      atom_index: atom.index,
+      atom_count: atom.count,
+      content_preview: content.slice(0, 240) + (content.length > 240 ? "..." : ""),
+      word_count: words(content),
+    });
+  }
 
   // ── H. Retrieval probe ──
   const probes = [];

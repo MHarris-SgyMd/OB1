@@ -1288,8 +1288,13 @@ console.log("\n[7f] A search's and a list's hits are cut to their bound, the cut
     assert(rest.length === 2 && rest.every((h, i) => h.id === ids[i + 1] && h.content === rows[i + 1].content && !("cut" in h) && !("whole" in h)),
       `${name}: every other hit on the page is listed, whole, with no cut (${rest.map((h) => h.id).join(", ")})`);
   }
-  // fetch, the served route over the core's answer: the whole 600 KB.
-  answer = async () => ok({ id: ids[0], title: "a note", text: big, url: "u", metadata: {} });
+  // fetch, the served route over the real core's fetch and a store holding the thought (a stub core would answer whole
+  // whatever fetch did): the whole 600 KB. The store answers nothing else, so each label is the read's own "not read".
+  const { createCore } = await import("./core/index.ts");
+  const real = createCore({ env: () => ({}) as never, door: "test", store: async () => new Proxy({}, {
+    get: (_t, p) => p === "then" ? undefined : p === "getThought" ? async () => ({ ...rows[0], updated_at: null }) : async () => { throw new Error("no such read in this stub"); },
+  }) as never });
+  answer = () => real.fetch({ name: "reader", scope: "read" } as never, { id: ids[0] });
   const fetched = await json(await hit(`/v1/thoughts/${ids[0]}`, { key: "read-raw" }));
   assert(fetched.status === 200 && fetched.body.text === big, `fetch returns the whole text (${String(fetched.body.text ?? "").length} of ${BIG})`);
   answer = async () => ok({});

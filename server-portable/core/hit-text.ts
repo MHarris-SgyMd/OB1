@@ -95,15 +95,16 @@ function boundHit<T extends Hit>(h: T, needles: readonly string[], whole: WholeA
   return cut ? { ...h, content: text, cut, whole: whole(h.id) } : h;
 }
 
+// An answer with no hits (a suite's stub core) goes on as it came: the cut is of hits, not a check of the answer's shape.
 /** search_thoughts' answer, each hit cut around the first of the literals it matched exactly. */
 export const boundSearch = <V extends { hits: readonly (Hit & { matchedNeedles?: readonly string[] })[] }>(v: V, whole: WholeAt): V =>
-  ({ ...v, hits: v.hits.map((h) => boundHit(h, h.matchedNeedles ?? [], whole)) });
+  ({ ...v, hits: v.hits?.map((h) => boundHit(h, h.matchedNeedles ?? [], whole)) });
 /** search_thoughts_keyword's answer, each hit cut around the query's first occurrence. */
 export const boundKeyword = <V extends { query: string; hits: readonly Hit[] }>(v: V, whole: WholeAt): V =>
-  ({ ...v, hits: v.hits.map((h) => boundHit(h, [v.query], whole)) });
+  ({ ...v, hits: v.hits?.map((h) => boundHit(h, [v.query], whole)) });
 /** list_thoughts' answer, each thought's head. */
 export const boundList = <V extends { thoughts: readonly Hit[] }>(v: V, whole: WholeAt): V =>
-  ({ ...v, thoughts: v.thoughts.map((t) => boundHit(t, [], whole)) });
+  ({ ...v, thoughts: v.thoughts?.map((t) => boundHit(t, [], whole)) });
 
 /** A cut said in a reply: which part is shown, how much more there is, and how to read it whole. */
 export function cutWords(c: HitCut): string {

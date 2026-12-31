@@ -257,8 +257,12 @@ console.log("\n[2b] A 600 KB thought in a search or a list: each reply under the
     assert(ids.every((id) => got.text.includes(`ID: ${id}`)) && got.text.includes("small one") && got.text.includes("small two") && (name === "list_thoughts" || got.text.includes(NEEDLE)),
       `${name}: every other hit on the page is listed${name === "list_thoughts" ? "" : ", and the long one's window holds its match"}`);
   }
-  // fetch, the served tool over REST: the whole 600 KB, not a cut.
-  answer = (n) => (n === "fetch" ? ok({ id: ids[0], title: "a note", text: big, url: "u", metadata: {} }) : ok({}));
+  // fetch, the served tool over REST and the real core's fetch, a store holding the thought: the whole 600 KB, not a cut.
+  const { createCore } = await import("../server-portable/core/index.ts");
+  const real = createCore({ env: () => ({}) as never, door: "test", store: async () => new Proxy({}, {
+    get: (_t, p) => p === "then" ? undefined : p === "getThought" ? async () => ({ ...rows[0], updated_at: null }) : async () => { throw new Error("no such read in this stub"); },
+  }) as never });
+  answer = (n) => (n === "fetch" ? real.fetch({ name: "reader", scope: "read" } as never, { id: ids[0] }) : ok({}));
   const fetched = await tool("fetch", { id: ids[0] }, "read-raw");
   const text = (JSON.parse(fetched.text) as { text?: string }).text ?? "";
   assert(!fetched.isError && text === big, `fetch returns the whole text over MCP (${text.length} of ${BIG})`);

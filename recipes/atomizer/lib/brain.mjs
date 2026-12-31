@@ -226,6 +226,22 @@ async function* pages(brain, filter) {
   }
 }
 
+/**
+ * A walked thought with its text whole: list_thoughts cuts a long text to its start and says so in `cut` (SMD-3251),
+ * and fetch returns it whole. As it came where nothing was cut (a brain before the bound among them); null where it is
+ * gone. Asked before a text is split or counted, never for each thought of a walk.
+ */
+export async function whole(brain, t) {
+  if (!t.cut) return t;
+  try {
+    const { cut: _cut, whole: _path, ...rest } = t;
+    return { ...rest, content: (await value(brain, "fetch", { id: t.id })).text };
+  } catch (err) {
+    if (err.code === "NOT_FOUND") return null;
+    throw err;
+  }
+}
+
 /** A thought's Gmail metadata — the `gmail` object gmail-smart-pull's records carry — or null for a thought of another source. */
 export function gmailOf(thought) {
   const g = thought?.metadata?.gmail;
