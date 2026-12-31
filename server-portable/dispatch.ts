@@ -11,11 +11,25 @@
 // the coordinator runs as root and takes on none of the REST core's graph.
 //
 // The request names the run by the sha256 of its id, never the id (the
-// author's choice, where the record had "the run id"): the coordinator needs
-// no bearer secret to start a run or to report its end, so its memory and its
-// log hold none. It names the workflow by its plugin and its file, never a
-// trigger's path: the coordinator reads the path from the file itself, and
-// starts only a path an enabled plugin's file serves.
+// maintainer's choice of 2026-12-30, SMD-5503): the coordinator needs no
+// bearer secret to start a run or to report its end, so its memory and its
+// log hold none. It names the workflow by its plugin and the name the plugin
+// declares it under (plugin-workflows.ts), never a trigger's path: the
+// coordinator starts only a workflow an enabled plugin declares, whose file
+// it has read.
+//
+// How the REST core closes on an answer (SMD-5503's rule, in the record under
+// "The dispatch"): `answered` by the value; `failed` as failed; and
+// `unavailable`, `outcome_unknown`, no answer, a refusal and anything this
+// module cannot read all alike, by asking closeRun for `unavailable`, which
+// makes it `outcome_unknown` where a handle of the run was spent. So an
+// outcome's name is no state to close with: between those two the
+// coordinator's word is for the run's code and the logs.
+//
+// Clocks. `deadlineMs` is a moment, read off the host's clock by both sides:
+// the stack's containers share it. The coordinator answers DEADLINE_PASSED at
+// that moment; a sender that has heard nothing DISPATCH_ANSWER_MARGIN_MS past
+// it has no answer.
 
 import { RUN_DIGEST_RE, RUN_SECRET_RE } from "./run-shapes.ts";
 
@@ -36,15 +50,17 @@ export const MIN_STACK_KEY = 32;
 
 /** What is wrong with a key one of the stack's services sends in a header, or null: shorter than `min`, or not printable ASCII (a header would not carry it whole). The words never hold the key. */
 export function stackKeyProblem(setting: string, key: string, min: number = MIN_STACK_KEY): string | null {
-  if (key.length < min) return `${setting} is ${key.length} characters, under ${min}`;
+  if (key.length < min) return `${setting} is ${key.length} character${key.length === 1 ? "" : "s"} long, under ${min}`;
   if (!/^[\x21-\x7e]+$/.test(key)) return `${setting} holds a character that is not printable ASCII (a space, or one outside ASCII)`;
   return null;
 }
 
 /** A dispatch request's body is a few short fields: more than this is no dispatch. */
 export const DISPATCH_BODY_MAX = 4096;
-/** A name in a request (a plugin's, a workflow's) is at most this long. */
-export const DISPATCH_NAME_MAX = 100;
+/** A name in a request (a plugin's, a workflow's) is at most this long: a file's name is, so every name a plugin can declare fits. */
+export const DISPATCH_NAME_MAX = 255;
+/** How long past `deadlineMs` a sender waits for the coordinator's answer before it has none: the answer for a run past its deadline leaves at the deadline (0 to 2 ms after it, measured on one idle Mac). */
+export const DISPATCH_ANSWER_MARGIN_MS = 2000;
 
 /** A run's class, as its row holds it (migration 180): PR 2's admission puts `live` ahead of `background`. */
 export const RUN_CLASSES = ["live", "background"] as const;
@@ -59,13 +75,13 @@ export type DispatchRequest = {
   class: RunClass;
   /** The run's deadline, in milliseconds since the epoch. */
   deadlineMs: number;
-  /** The plugin whose workflow this is. */
+  /** The plugin whose workflow this is, which its cap counts by (SMD-5504 PR 2). */
   plugin: string;
-  /** The workflow: its file's name in `plugins/<plugin>/workflows/`, without `.json`. */
+  /** The workflow, by the name its plugin declares it under: its file's in `plugins/<plugin>/workflows/`, without `.json`. */
   workflow: string;
   /** Whether the declaration is idempotent: the retry rule reads it (SMD-5504 PR 3). */
   idempotent: boolean;
-  /** A chained run's root, by the sha256 of its id; left out, the run is its own root (SMD-5506). */
+  /** A chained run's root, by the sha256 of its id, whose admission the run counts against; left out, the run is its own root (SMD-5506). */
   root?: string;
 };
 
@@ -92,16 +108,15 @@ export function readDispatchRequest(value: unknown): { request: DispatchRequest 
 /**
  * What the coordinator answers a request it took (HTTP 200), by what it knows
  * of the execution. Each code is a run failure code's shape (core/runs.ts
- * RUN_FAILURE_CODE_RE), so the REST core can close the run with it.
+ * RUN_FAILURE_CODE_RE), so the run's row can carry it as its code. How the
+ * run closes is the rule at this file's head, not the outcome's name.
  *
  * - `answered`: n8n answered 200 with JSON. `answer` is the last node's
- *   output, unread: a value for the output schema or a `{ refusal }`, which
- *   is the REST core's to tell apart.
+ *   output as n8n sent it, text for text: a value for the output schema or a
+ *   `{ refusal }` (a PluginRefusal), which is the REST core's to tell apart.
  * - `failed`: the workflow ran and did not answer so. Steps may have
  *   committed.
  * - `unavailable`: nothing was handed to n8n, or n8n said it ran nothing.
- *   The REST core still closes by what it knows: a run whose handle was
- *   spent is never told "nothing ran" (closeRun).
  * - `outcome_unknown`: handed over, and lost or still running. Steps may
  *   have committed.
  */
@@ -144,7 +159,7 @@ export type DispatchAnswer =
   | { outcome: "answered"; answer: unknown }
   | { [O in DispatchOutcome]: { outcome: O; code: DispatchCode<O> } }[DispatchOutcome];
 
-/** The most of n8n's answer the coordinator hands back, in bytes: past it the run is `failed`, `ANSWER_TOO_LARGE`. */
+/** The most of n8n's answer the coordinator hands back, in bytes, as n8n sent it: past it the run is `failed`, `ANSWER_TOO_LARGE`. */
 export const DISPATCH_ANSWER_MAX = 1_048_576;
 
 /** A parsed 200 body as the coordinator's answer, or null where it is none: an outcome this module names, with a code of that outcome's. */
@@ -160,10 +175,30 @@ export function readDispatchAnswer(value: unknown): DispatchAnswer | null {
 }
 
 /**
- * How the coordinator refuses a request it did not take (a status other than
- * 200, the body `{ "code": … }`): this request started nothing. `RUN_IN_FLIGHT`
- * says an earlier execution of the run still holds its place, so two are
- * never in flight together.
+ * How the coordinator refuses a request it did not take: one of these
+ * statuses with the body `{ "code": … }`, and this request started nothing.
+ * - `UNAUTHORIZED`: no dispatch key, or another; asked for before anything
+ *   else of the request is read.
+ * - `REFUSED_INPUT`: the body is no request (`problem` names the field), or
+ *   its deadline is past the workflow's declared one.
+ * - `RUN_IN_FLIGHT`: an earlier execution of the run still holds its place,
+ *   so two are never in flight together. A first dispatch that meets it was
+ *   sent twice.
+ * - `STOPPING`: the coordinator's stop has been asked for.
+ * - `NO_ROUTE`: another path or method.
  */
 export const DISPATCH_REFUSALS = { UNAUTHORIZED: 401, REFUSED_INPUT: 400, NO_ROUTE: 404, RUN_IN_FLIGHT: 409, STOPPING: 503 } as const;
 export type DispatchRefusal = keyof typeof DISPATCH_REFUSALS;
+
+/**
+ * A response that is no 200 as one of the refusals above, or null: its
+ * status and the code in its parsed body must be a pair this module names.
+ * Null is no word of the coordinator's at all (a 413 from the listener's own
+ * bound on a body, a 500, a proxy's page), and says nothing of whether the
+ * run was started: the sender closes as for no answer.
+ */
+export function readDispatchRefusal(status: number, value: unknown): DispatchRefusal | null {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
+  const code = (value as Record<string, unknown>).code;
+  return typeof code === "string" && Object.hasOwn(DISPATCH_REFUSALS, code) && DISPATCH_REFUSALS[code as DispatchRefusal] === status ? (code as DispatchRefusal) : null;
+}

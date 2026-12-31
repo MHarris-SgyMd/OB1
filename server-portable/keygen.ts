@@ -11,7 +11,7 @@
  *   bun keygen.ts --name session-hook --scope capture   # may add a thought, and state a priority on its own (SMD-1298, SMD-3664)
  *   bun keygen.ts --name mcp-forwarder --scope forward  # no caller's; names who forwarded a client's key (SMD-2284)
  *   bun keygen.ts --name run-example --scope run        # no caller's; n8n's for one plugin's runs, listed for a plugin whose workflows provisioning loads (SMD-5501, SMD-5502)
- *   bun keygen.ts --name coordinator --scope coordinate # no caller's; the coordinator's, for its report of a run's end (SMD-5501), read by its dispatch as OB1_COORDINATE_KEY (SMD-5504); no stack needs one until a plugin's operation is a workflow (SMD-5503)
+ *   bun keygen.ts --name coordinator --scope coordinate # no caller's; the coordinator's, for its report of a run's end (SMD-5501), read by its dispatch as OB1_COORDINATE_KEY (SMD-5504); no stack needs one until the REST core sends a dispatch (SMD-5503)
  */
 
 import { randomBytes } from "node:crypto";
@@ -85,9 +85,10 @@ if (minted === "read") {
   console.log(`  for the coordinator, on the run path the coordinator's record draws`);
   console.log(`  (SMD-3215, SMD-3477): it will open the runs of declared tasks and report`);
   console.log(`  a run's end. The REST core reads it at that report alone (SMD-5501), which`);
-  console.log(`  the coordinator's dispatch makes where OB1_DISPATCH_KEY is set (SMD-5504):`);
-  console.log(`  it reads this key, itself, from OB1_COORDINATE_KEY. Never a client's.`);
-  console.log(`  No stack needs it until a plugin's operation is a workflow (SMD-5503), and a`);
+  console.log(`  the coordinator's dispatch makes where OB1_DISPATCH_KEY is set (SMD-5504),`);
+  console.log(`  for an end that comes after a run's deadline: it reads this key, itself,`);
+  console.log(`  from OB1_COORDINATE_KEY. Never a client's.`);
+  console.log(`  No stack needs it until the REST core sends a dispatch (SMD-5503), and a`);
   console.log(`  release before the run and coordinate scopes fails its preflight on a`);
   console.log(`  coordinate line and its api does not start, so a rollback to one would be`);
   console.log(`  down: list it only with the dispatch key.`);

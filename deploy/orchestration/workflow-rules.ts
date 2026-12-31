@@ -215,14 +215,6 @@ const show = (v: unknown): string => { if (v === undefined) return "nothing"; tr
 /** A length of time as rule 7 reads one: a positive, finite number, or undefined. */
 const positive = (v: unknown): number | undefined => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : undefined);
 
-/**
- * Whether `path` is a trigger's path under `plugin`'s name (rule 11): the
- * name, a `/`, then parts of lower-case letters, figures and hyphens joined
- * by `/`. The coordinator's dispatch reads a file's path by this too
- * (db/dispatch.ts), so it starts no trigger the rules would refuse.
- */
-export const isTriggerPathOf = (plugin: string, path: unknown): path is string => typeof path === "string" && path.startsWith(`${plugin}/`) && /^[a-z0-9-]+(\/[a-z0-9-]+)*$/.test(path.slice(plugin.length + 1));
-
 /** A workflow's own execution timeout in milliseconds (`settings.executionTimeout`, which n8n reads in seconds), where it is a positive number (rule 7). */
 export const executionTimeoutMs = (workflow: unknown): number | undefined => {
   const s = positive(object(object(workflow).settings).executionTimeout);
@@ -518,7 +510,7 @@ export function workflowProblems(workflow: unknown, facts: WorkflowFacts): Workf
     if (p.responseMode !== "lastNode") say(11, where, `its responseMode is ${show(p.responseMode)}, not lastNode: the answer is the last node's`);
     if (p.responseData !== undefined && p.responseData !== "firstEntryJson" && p.responseData !== "allEntries") say(11, where, `answers with ${show(p.responseData)}: the answer is the last node's output, as JSON`);
     const prefix = `${facts.plugin}/`;
-    if (!isTriggerPathOf(facts.plugin, p.path)) say(11, where, `its path is ${show(p.path)}, not ${show(prefix)} and then parts of lower-case letters, figures and hyphens, joined by \`/\`: a plugin's triggers are under its own name, so none takes another's`);
+    if (typeof p.path !== "string" || !p.path.startsWith(prefix) || !/^[a-z0-9-]+(\/[a-z0-9-]+)*$/.test(p.path.slice(prefix.length))) say(11, where, `its path is ${show(p.path)}, not ${show(prefix)} and then parts of lower-case letters, figures and hyphens, joined by \`/\`: a plugin's triggers are under its own name, so none takes another's`);
     else if (facts.workflow !== undefined && p.path !== `${prefix}${facts.workflow}`) say(11, where, `its path is ${show(p.path)}, not ${show(`${prefix}${facts.workflow}`)}: the coordinator starts a workflow at its plugin's name and its own`);
     if (p.options !== undefined && (!isObject(p.options) || Object.keys(p.options).length > 0)) say(11, where, `sets trigger options (${Object.keys(object(p.options)).join(", ") || show(p.options)}): the trigger takes the handle as JSON and answers the last node's output, with nothing else set`);
     const creds = Object.keys(object(each.credentials));

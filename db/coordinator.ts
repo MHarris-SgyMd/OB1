@@ -83,7 +83,7 @@ import { hostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { followerKey, STAMP_TIMEOUT_MS, supervise, type FollowerState, type Supervisor } from "./supervise.ts";
 import { RELAY_PATH, RELAY_PORT, serveRelay, startRelay, type Relay, type RelayListener } from "./slot-relay.ts";
-import { dispatchSettings, readWorkflows, startDispatch, TRIGGER_KEY_ENV, type Dispatcher } from "./dispatch.ts";
+import { API_ORIGIN, dispatchSettings, N8N_ORIGIN, offProxy, readWorkflows, startDispatch, TRIGGER_KEY_ENV, type Dispatcher } from "./dispatch.ts";
 import { COORDINATE_KEY_ENV, DISPATCH_KEY_ENV, DISPATCH_PATH, DISPATCH_PORT } from "../server-portable/dispatch.ts";
 import { pluginNames } from "../server-portable/plugin-names.ts";
 import { relayKeyProblem } from "../server-portable/slots.ts";
@@ -206,9 +206,11 @@ export const SYNC_WAIT_MS = 2500;
  * children ask through it (docs/brain-coordinator.md, row 2); OB1_SLOT_RELAY_KEY is its listener's and the api's
  * (PR 3b-2), no pass's. The dispatch's settings (SMD-5504) are its own as well: the dispatch key its listener
  * checks, the trigger key it sends to n8n, the `coordinate` key it reports a run's end with, and OB1_PLUGINS, whose
- * workflow files it reads: no pass runs a plugin, and compose hands the passes no plugin setting.
+ * workflow files it reads: no pass runs a plugin, and compose hands the passes no plugin setting. So is
+ * BUN_CONFIG_MAX_HTTP_REQUESTS, how many calls this process's fetch makes at once, which the dispatch's calls to n8n
+ * need above Bun's own 256 (compose sets it; a pass keeps Bun's).
  */
-export const COORDINATOR_OWN: readonly string[] = ["OB1_PASSES", "PORT", "OB1_SLOT_BROKER_URL", "OB1_SLOT_BROKER_KEY", "OB1_SLOT_RELAY_KEY", DISPATCH_KEY_ENV, TRIGGER_KEY_ENV, COORDINATE_KEY_ENV, "OB1_PLUGINS"];
+export const COORDINATOR_OWN: readonly string[] = ["OB1_PASSES", "PORT", "OB1_SLOT_BROKER_URL", "OB1_SLOT_BROKER_KEY", "OB1_SLOT_RELAY_KEY", DISPATCH_KEY_ENV, TRIGGER_KEY_ENV, COORDINATE_KEY_ENV, "OB1_PLUGINS", "BUN_CONFIG_MAX_HTTP_REQUESTS"];
 
 /**
  * The relay's settings, where both are set: the broker's WebSocket URL and the brain's key to it; null where neither
@@ -570,11 +572,15 @@ export function coordinate(opts: CoordinatorOptions): Supervisor {
     : new Promise<void>((settle) => stopped.signal.addEventListener("abort", () => settle(), { once: true }));
   // The relay last: its close starts the broker's keeping of the api's calls, which the next coordinator's hello must
   // reach within (review pass 2 of 3b-2: the row's write after it lengthened that gap).
-  // The dispatch first: its waiting requests are answered (COORDINATOR_STOPPED) while the REST core can still hear.
+  // The dispatch is the first thing stopped once the passes have ended: what still waits then is answered
+  // COORDINATOR_STOPPED. It took no new run from the moment the stop was asked for (below).
   const done = ended.then(() => dispatcher?.stop()).then(() => listener?.stop()).then(() => row.end()).then(() => relay?.stop()).then(() => 0);
   return {
     done,
     stop(signal) {
+      // No run is started that the stop would then abandon: a request from here on is refused (STOPPING), while the
+      // runs in flight go on to their answers for as long as the passes take to end.
+      dispatcher?.quiesce();
       stopped.abort();
       for (const c of children) c.stop(signal);
     },
@@ -621,12 +627,16 @@ function listenForRuns(env: Record<string, string | undefined>, o: NonNullable<C
   if ("problem" in settings) { err(settings.problem); return null; }
   const port = o.port ?? DISPATCH_PORT;
   const host = env.OB1_LISTEN_HOST?.trim() || undefined;
+  // The two calls it makes go to n8n and the REST core direct, whatever proxy this process's environment names: the
+  // trigger key and the `coordinate` key ride on them (dispatch.ts, offProxy). Bun reads the setting at each call.
+  const origins = [o.n8n ?? N8N_ORIGIN, o.api ?? API_ORIGIN];
+  for (const name of ["NO_PROXY", "no_proxy"]) process.env[name] = offProxy(origins, process.env[name]);
   try {
     const { startable, lines } = readWorkflows(o.pluginsDir ?? join(HERE, "../plugins"), pluginNames(env.OB1_PLUGINS));
     for (const line of lines) err(line);
-    const d = startDispatch({ ...settings, workflows: startable, port, log: err, ...(host ? { hostname: host } : {}), ...(o.n8n ? { n8n: o.n8n } : {}), ...(o.api ? { api: o.api } : {}) });
+    const d = startDispatch({ ...settings, workflows: startable, port, log: err, ...(host ? { hostname: host } : {}), n8n: origins[0]!, api: origins[1]! });
     const names = [...startable.keys()];
-    err(`coordinator: starts the runs the REST core asks for, on :${d.port}${DISPATCH_PATH} (${DISPATCH_KEY_ENV}) — ${names.length ? `${names.length} workflow${names.length === 1 ? "" : "s"} of the enabled plugins: ${names.join(", ")}` : "no enabled plugin has a workflow file, so every request answers NO_WORKFLOW"}`);
+    err(`coordinator: starts the runs the REST core asks for, on :${d.port}${DISPATCH_PATH} (${DISPATCH_KEY_ENV}) — ${names.length ? `${names.length} workflow${names.length === 1 ? "" : "s"} the enabled plugins declare: ${names.join(", ")}` : "no enabled plugin declares a workflow it could start, so every request answers NO_WORKFLOW"}`);
     return d;
   } catch (e) {
     err(`coordinator: could not listen on :${port} for runs (${(e as Error).message}) — a workflow operation answers UNAVAILABLE`);
