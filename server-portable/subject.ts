@@ -42,6 +42,7 @@
 import { pairContext, jsonObject } from "./consolidate-decide.ts";
 import { cutByCodePoint, oneLine, type PairSide } from "./consolidate.ts";
 import { providerCall, type EmbedConfig } from "./embed.ts";
+import { answerText, type ChatCompletion } from "./model-answer.ts";
 import type { EgressSubject } from "./egress.ts";
 import { KEY_REPO } from "./subject-repo.ts";
 
@@ -520,10 +521,10 @@ export function subjectCurrent(by: string | null, judge: string | null, reasonin
  * question asks for a PR only where the work is no ticket's.
  */
 export async function askOwnSubject(cfg: EmbedConfig, side: PairSide, subject: EgressSubject, signal?: AbortSignal): Promise<{ raw: string; answers: string[] | null; keys: string[] }> {
-  const d = await providerCall<{ choices?: { message?: { content?: string } }[] }>(cfg, "/chat/completions", {
+  const d = await providerCall<ChatCompletion>(cfg, "/chat/completions", {
     model: cfg.judgeModel, response_format: { type: "json_object" }, temperature: cfg.metadataTemperature, ...cfg.subjectReasoning, messages: ownSubjectMessages(side),
   }, subject, signal);
-  const raw = d?.choices?.[0]?.message?.content ?? "";
+  const raw = answerText(d) ?? "";
   const whole = ownSubjectsOf(raw, SUBJECT_READ_MAX);
   // A reference counts when the thought names it: a ticket in any case (a branch's lower-case id is the thought's own
   // name for it), a PR's number as a number, a version's numbers with or without their leading zeros.
