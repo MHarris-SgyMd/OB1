@@ -13,7 +13,7 @@
  */
 
 import { generateKeyPairSync } from "node:crypto";
-import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Gql } from "../../db/linear-api.ts";
@@ -23,7 +23,7 @@ import { START_FLAGS } from "./dry-run.ts";
 import { DEFAULT_LIMITS } from "./gates.ts";
 import { APP_KEY_FILE, appClient } from "./github.ts";
 import { heldAfterStepZero, lockBareRepo, main, roundPlanLines, roundSessions, runRework, sessionPaths, type ExecCtx, type ExecEnv, type Io } from "./live-run.ts";
-import { HIDE_PR_COMMENT, liveRound, roundClient, roundCommentFile, roundTakeOf, roundTodo, roundWiring, type LiveRoundResult, type RoundClient, type RoundEnv, type RoundTake } from "./live-round.ts";
+import { HIDE_PR_COMMENT, keepRoundComment, liveRound, roundClient, roundCommentFile, roundTakeOf, roundTodo, roundWiring, type LiveRoundResult, type RoundClient, type RoundEnv, type RoundTake } from "./live-round.ts";
 import type { InstallRun } from "./packages.ts";
 import type { RoundLabels } from "./precheck.ts";
 import { listRuns, readRecord, recordFile, runDir, runsDir, startRecord, updateRecord } from "./record.ts";
@@ -615,6 +615,33 @@ export async function selfCheck(): Promise<number> {
       // the model sections were omitted, and the to-do says so, never a withheld section "in their place" (review pass 5).
       const big = await commented(`${WORKED} ${"r".repeat(40_000)}`, () => [], "s".repeat(40_000));
       ok(big.r.end?.kind === "pushed" && big.text.includes("### Model output omitted") && !big.text.includes("r".repeat(100)) && big.r.todo[1]?.includes("its model sections were too large for a comment") && !big.r.todo[1].includes("in their place"), `a comment over GitHub's cap: the file's model sections omitted, and the to-do says so (review pass 5; ${big.r.end?.kind}: ${big.r.todo[1]?.slice(0, 200)})`);
+      // keepRoundComment on its own (the boyscout's mutants): a round that pushed, its worker's report `report`, the
+      // comment kept in `dir` with the round's scanner `scan`.
+      const keptIn = (dir: string, report: string, scan: (t: string) => string[] = () => []) => {
+        const w = fx.fresh();
+        const env = envOf(w);
+        const wired = roundWiring(env, takeOf(w), { brainKeyFile: KEY_AT, run: firstOf(w, depsOf(w, [], { scanSecrets: scan })), client: roundClient(env) });
+        if (!wired.ok) throw new Error(wired.problem);
+        const round = { n: 1, workerReport: report, pushable: { head: "c".repeat(40), items: [], stray: [], openFindings: [] } } as unknown as Parameters<typeof keepRoundComment>[2];
+        return { wired: wired.wired, kept: keepRoundComment(wired.wired, dir, round) };
+      };
+      // The run directory shows as <run>, by the path it was given and by its real path (text.ts hostPathList's twin): a
+      // run directory reached through a link, the worker's report naming it by both.
+      const realRun = join(fixture, "comment-run-real");
+      mkdirSync(realRun);
+      const linkRun = join(fixture, "comment-run-link");
+      symlinkSync(realRun, linkRun);
+      const realSpelt = realpathSync(realRun);
+      const mapped = keptIn(linkRun, `${WORKED} Edited ${linkRun}/clone/a.ts and ${realSpelt}/clone/b.ts.`).kept;
+      const mappedText = mapped.ok ? readFileSync(mapped.file, "utf8") : "";
+      ok(mapped.ok && mappedText.includes("Edited <run>/clone/a.ts and <run>/clone/b.ts.") && !mappedText.includes(linkRun) && !mappedText.includes(realSpelt), `the round's run directory shows as <run> in the comment, by its given path and its real one, never either path (${mapped.ok ? mappedText.slice(-160) : mapped.why})`);
+      // Why a comment wasn't kept is one line, capped (text.ts oneLine): a scanner's error of several lines, long.
+      const unkept = keptIn(join(fixture, "comment-run-unkept"), WORKED, () => {
+        throw new Error(`the scanner died:\n${"x".repeat(300)}\nits second line`);
+      });
+      const unkeptWhy = unkept.kept.ok ? "" : unkept.kept.why;
+      const unkeptTodo = roundTodo(unkept.wired, 1, { kind: "pushed", outcome: "published", labelKept: false, pushed: null, acted: false, closed: false, claimLost: false, note: "" }, "published", RDIR, unkept.kept)[1] ?? "";
+      ok(unkeptWhy.startsWith("the scanner died: xxx") && !unkeptWhy.includes("\n") && unkeptWhy.length === 200 && unkeptWhy.endsWith("…") && unkeptTodo.includes(`the round's comment wasn't written (${unkeptWhy})`) && !unkeptTodo.includes("\n"), `why the comment wasn't kept is one line of 200 at most, and so is the to-do saying it (${unkeptWhy.length}: ${unkeptWhy.slice(0, 80)})`);
     });
 
     await section("live-run.ts's --rework exits, through main (review pass 1)", async () => {
@@ -913,7 +940,7 @@ export async function selfCheck(): Promise<number> {
       ok(unhidden.length === 0, `each to-do asking for a comment on the PR (short, before the push, handed over, a pushed round's with no file, one unwritten and one written) says to hide it (review pass 5; not: ${unhidden.join(", ")})`);
       ok(prAsks.short[1]?.endsWith(`how round 1 ended, in the runner's words above; ${HIDE_PR_COMMENT}`) && prAsks.beforePush[1]?.endsWith(HIDE_PR_COMMENT), "a round that ended short, at the push or before it: its comment on the PR, then hide it (review pass 5)");
       ok(prAsks.handedOver[2]?.endsWith(`why round 1 was handed over; ${HIDE_PR_COMMENT}`), "a round handed over: its comment on the PR, then hide it (review pass 5)");
-      ok(HIDE_PR_COMMENT.startsWith("then hide that PR comment on GitHub (its ··· menu, Hide, any reason, then Hide comment; hiding needs write access to the repository)"), "the to-do says how to hide it: the comment's ··· menu, Hide, any reason, Hide comment, with write access (review pass 5)");
+      ok(HIDE_PR_COMMENT.startsWith("then hide that PR comment on GitHub (its ··· menu, Hide, any reason, then Hide comment; hiding needs write access to the repository)") && HIDE_PR_COMMENT.endsWith("so no round takes it as your feedback: a hidden PR comment is never a round's feedback (rework-reads.ts mapFeedback drops one GitHub marks minimized), and one left showing under your login is the next round's"), "the to-do says how to hide it: the comment's ··· menu, Hide, any reason, Hide comment, with write access; and why: a hidden PR comment is never a round's feedback, and one left showing under your login is the next round's (review pass 5)");
       ok((prAsks.noFile[1] ?? "").includes("the round's comment wasn't written (no file was made): comment on PR #12 how the round ended in the runner's words above alone"), `a pushed round handed no comment: said as no file made, the runner's words alone (review pass 5; ${(prAsks.noFile[1] ?? "").slice(0, 160)})`);
       const unwritten = roundTodo(wired.wired, 1, end("pushed"), "published", RDIR, { ok: false, why: "ENOSPC: no space left on device" })[1] ?? "";
       ok(unwritten.includes("the round's comment wasn't written (ENOSPC: no space left on device)") && unwritten.includes("nothing of the sessions'") && !unwritten.includes("post the text of"), `a comment the runner couldn't write: the runner's words alone (${unwritten.slice(0, 200)})`);

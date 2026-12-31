@@ -730,6 +730,14 @@ export function selfCheck(): number {
       const brainLine = keyLine("brain", verifyOne(dir, "brain"));
       ok(tokenLine.text === `· github.token: missing (${MISSING_SAYS.github})` && !tokenLine.fails && brainLine.text === "· brain.key: missing" && brainLine.fails && keyLine("github-app", { ok: false, detail: "missing" }).text.endsWith("(optional until the first live publish)"), `verify's key lines: a missing github.token said as a rework round's need, failing nothing; a missing brain key failing (${tokenLine.text})`);
       ok(VERIFY_READY.includes("those it may go without as shown") && !VERIFY_READY.includes("optional"), "verify's last line says the keys a run may go without, never \"the optional ones\"");
+      // A key present but bad, and one valid (the boyscout's mutants): only a missing key it may go without is spared.
+      installValue(dir, "github", FAKE.github);
+      chmodSync(join(dir, "github.token"), 0o644);
+      const badToken = keyLine("github", verifyOne(dir, "github"));
+      installValue(dir, "brain", FAKE.brain);
+      const goodBrain = keyLine("brain", verifyOne(dir, "brain"));
+      ok(badToken.fails && badToken.text.startsWith("✗ github.token: ") && !badToken.text.includes(` (${MISSING_SAYS.github})`) && !badToken.text.includes(FAKE.github), `a 0644 github.token is ✗ and fails verify: only a missing one is spared, a bad one never (${badToken.text})`);
+      ok(!goodBrain.fails && goodBrain.text === "✓ brain.key: present · 0600 · owner-only · 64 hex (keygen.ts)", `a valid brain key is ✓ and fails nothing (${goodBrain.text})`);
     });
 
     section("the directory check wants 0700 and yours", () => {

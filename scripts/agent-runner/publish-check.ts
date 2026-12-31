@@ -486,7 +486,7 @@ export async function selfCheck(): Promise<number> {
     ok(answers.includes("Past the last item: An answer past the last item.\n") && (answers.match(/Past the last item:/g) ?? []).length === 1, "an answer past the last item is said as such, a blank one not at all");
     const open = sectionOf(c.text, "Open review findings");
     ok(open.includes("F1: the cache still leaks.") && open.includes("_Unverified model output") && c.text.indexOf("### Open review findings") > c.text.indexOf("### The review's answers"), `the open findings, a section of their own after the answers (${open.slice(0, 160)})`);
-    ok(sectionOf(c.text, "Worker report").includes("Did the round's work.") && c.withheld.length === 0 && !c.trimmed, "the worker's report last; nothing withheld, nothing trimmed");
+    ok(sectionOf(c.text, "Worker report").includes("Did the round's work.") && c.text.indexOf("### Worker report") > c.text.indexOf("### Open review findings") && c.text.lastIndexOf("\n### ") === c.text.indexOf("\n### Worker report") && c.withheld.length === 0 && !c.trimmed, "the worker's report last, after the open findings, no section after it; nothing withheld, nothing trimmed");
     ok(!buildRoundComment(round({ workerReport: null }), clean).text.includes("### Worker report") && !buildRoundComment(round({ workerReport: " \n " }), clean).text.includes("### Worker report"), "no worker's report kept, or a blank one: no section for it");
     ok(!buildRoundComment(round({ openFindings: ["", " "] }), clean).text.includes("### Open review findings"), "no open finding with words: no section for them");
     // The worker's report is outside text, as the PR body's: this host's paths, its names and the runner's user name replaced.
