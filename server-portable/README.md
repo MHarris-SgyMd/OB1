@@ -1335,8 +1335,9 @@ whole before `db/threads.ts` has linked it.
     its `place` marked.
   - **Paging.** `limit` thoughts a page, 1–100, default 20. A thread with more carries a `cursor`, which is passed back
     as `after` with the same key.
-  - **Each member** carries its id, title, time and place. A superseded member carries `supersededBy` and stays in its
-    thread, which keeps its history. A board ticket's own row — board-sync's (`metadata.source` `linear`, which no key
+  - **Each member** carries its id, title, `trust`, time and place. The text marks an outside text's title
+    (`trust` `ingested`) `[ingested]`, before its quotes, as the `relations` read marks a related thought's (SMD-4151).
+    A superseded member carries `supersededBy` and stays in its thread, which keeps its history. A board ticket's own row — board-sync's (`metadata.source` `linear`, which no key
     may write), and the ticket's head row (068's `ob1_ticket_head`; board-sync chains a ticket's older rows under it) —
     carries `ticket`, its status as that row records it: the row is rewritten in place, so it keeps its first place.
   - **Linked threads.** A ticket's thread names the threads its ticket's board links reach (`linked`): from 053's
@@ -1349,8 +1350,9 @@ whole before `db/threads.ts` has linked it.
   - **MCP's value** carries a ticket's, pull request's or version's key. A phrase key, the judge model's words, rides
     the text alone.
 - **`fetch`** carries `threads` where the thought stands in a thread: each one's key, the thought's place and the
-  thread's size, and the member it continues (`continues`) and the one that continues it (`continuedBy`), each labelled
-  when superseded. It is `threads: null` when they couldn't be read, such as for a role without `thought_facets`, and
+  thread's size, and the member it continues (`continues`) and the one that continues it (`continuedBy`), each with its
+  title and `trust` and labelled when superseded. Over MCP an outside text's title is marked `[ingested]`, as its
+  `relations` titles are (SMD-4151). It is `threads: null` when they couldn't be read, such as for a role without `thought_facets`, and
   the log says why.
 
 The `thread` read reads `thought_facets` and 068's `ob1_ticket_head`, as `prefer_current` does: a role without SELECT on
