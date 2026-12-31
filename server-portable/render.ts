@@ -2130,12 +2130,12 @@ const SHAPED_KEY = /^(?:ticket:[A-Z][A-Z0-9]*-[0-9]+|pr:(?:[a-z0-9](?:[a-z0-9-]{
 function shapedKey(key: string): boolean {
   return SHAPED_KEY.test(key) && subjectKeyValid(key);
 }
-/** thread (SMD-3306 PR 7a-2a): per thread its key (a shaped one), size, place, page bounds and cursor, each member's id, time, place, superseding thought and ticket, and its linked threads. */
+/** thread (SMD-3306 PR 7a-2a): per thread its key (a shaped one), size, place, page bounds and cursor, each member's id, trust (a token of the ladder: SMD-4151), time, place, superseding thought and ticket, and its linked threads. */
 const safeThread: Safe<ThreadResult> = (v) => ({
   id: v.id,
   threads: v.threads.map((t) => ({
     key: shapedKey(t.key) ? t.key : null, total: t.total, place: t.place, earlier: t.earlier, cursor: t.cursor,
-    members: t.members.map((m) => ({ id: m.id, created_at: m.created_at, place: m.place, supersededBy: m.supersededBy, ticket: m.ticket ? { issue: m.ticket.issue, statusType: m.ticket.statusType } : null })),
+    members: t.members.map((m) => ({ id: m.id, trust: m.trust, created_at: m.created_at, place: m.place, supersededBy: m.supersededBy, ticket: m.ticket ? { issue: m.ticket.issue, statusType: m.ticket.statusType } : null })),
     linked: t.linked.map((l) => ({ key: l.key, relation: l.relation, total: l.total })), linkedMore: t.linkedMore,
   })),
   ...(v.scopeUnread ? { scopeUnread: true as const } : {}),
@@ -2168,7 +2168,8 @@ function threadText(t: ThreadShown, thought: string | null): string {
       // records it, quoted, the row's own words — a write key may patch it, so not "board-sync's" (review pass 3).
       m.ticket ? `   Ticket ${m.ticket.issue}'s own row — status as the row records it: ${m.ticket.status === null ? "not stated" : JSON.stringify(oneLine(snipText(m.ticket.status, 60)))}${m.ticket.statusType ? ` (${m.ticket.statusType})` : ""}` : "",
     ].filter(Boolean);
-    return `${m.place}. ${JSON.stringify(oneLine(m.title))}\n   ID: ${m.id}${marks.length ? `\n${marks.join("\n")}` : ""}`;
+    // An outside text's title marked `[ingested]` before its quotes, as a related thought's is (relatedTitle; SMD-4151).
+    return `${m.place}. ${m.trust === "ingested" ? "[ingested] " : ""}${JSON.stringify(oneLine(m.title))}\n   ID: ${m.id}${marks.length ? `\n${marks.join("\n")}` : ""}`;
   });
   // An id read's page without its thought, whatever the thread then held (review pass 2: a thread emptied between the
   // two reads said nothing); a key's empty page of a thread with members, those after the cursor having left it
@@ -4274,7 +4275,7 @@ const SETTLED_UNREAD_COMPAT = `Whether a statement of this thought is settled co
  * review pass 5): no read failed, and no log has a line (PR 3c-3, review pass 5: such a value got the note above).
  */
 const SETTLED_UNFIT_COMPAT = "The settled parts of this thought were sent in a form this server does not read: it may hold a settled statement. That is a REST core and an MCP server of different builds; no log has a line for it.";
-/** Another thought's title marked where it is outside text: a related thought's (SMD-2726) and the thought that shows a settled part alike (review pass 3: one mark, where each had its own). */
+/** Another thought's title marked where it is outside text: a related thought's (SMD-2726), the thought that shows a settled part and a work thread's neighbour (SMD-4151) alike (review pass 3: one mark, where each had its own). */
 const otherMarked = <O extends { trust: string | null; title?: string }>(o: O): O => (o.trust === "ingested" && o.title !== undefined ? { ...o, title: `[ingested] ${o.title}` } : o);
 /** fetch's thought marked as search's result is: `[ingested]`, then who holds a ticket it names (SMD-3599), before its title; an ingested row's notice before its text. */
 const fetchedMarked = (v: FetchedThought): FetchedThought => {
@@ -4287,6 +4288,9 @@ const fetchedMarked = (v: FetchedThought): FetchedThought => {
   const prio = priorityWords(priority, priorityMore ?? 0, 0, true);
   // SMD-2726: a related thought of outside text has its title marked as this one's is (review pass 1).
   const relations = Array.isArray(v.relations) ? { relations: v.relations.map((r) => ({ ...r, other: otherMarked(r.other) })) } : {};
+  // SMD-4151: so is the member a work thread says it continues or is continued by: a thread's neighbour may be outside
+  // text filed under the ticket, and one fetch quoted it unmarked here while marking it under `relations`.
+  const threads = Array.isArray(v.threads) ? { threads: v.threads.map((t) => ({ ...t, continues: t.continues && otherMarked(t.continues), continuedBy: t.continuedBy && otherMarked(t.continuedBy) })) } : {};
   // SMD-4446 PR 3c: the accepted parts standing on it, counted before its title, the last of the marks; the thought
   // that shows each has its title marked where it is outside text, as a related thought's is, and its words, which
   // are that thought's own characters, carry the notice before them, as an ingested thought's text does here and as
@@ -4310,7 +4314,7 @@ const fetchedMarked = (v: FetchedThought): FetchedThought => {
   // SMD-2011 PR 2a: the valid window by the pages' reading, and a closed one said in the title, the last of the marks
   // (`[window not read]` where it was not read).
   // SMD-5664: a superseded thought says so before its settled mark, which speaks of a statement and not of the whole.
-  return { ...rest, ...versionField(v), ...windowField(v), ...relations, ...settled, title: `${ingested ? "[ingested] " : ""}${held ? `[claimed: ${held}] ` : v.claimed === null ? CLAIMS_UNREAD_TITLE : ""}${prio ? `[priority: ${prio}] ` : priority === null ? PRIORITY_UNREAD_TITLE : ""}${supersededInTitle(v)}${parts ? `[settled in part: ${parts}] ` : read === null ? SETTLED_UNREAD_TITLE : ""}${windowInTitle(v)}${v.title}`, ...(ingested ? { text: `${INGESTED_NOTICE}\n\n${v.text}` } : {}), ...(v.claimed === null ? { claimsNote: CLAIMS_UNREAD_COMPAT } : {}), ...priorityCompat(priority, priorityMore, priorityNotRead, unreviewedUnchecked), ...(priority === null ? { priorityNote: PRIORITY_UNREAD_COMPAT } : {}), ...unreviewedCompat([v]), ...(read === null ? { settledNote: unfit ? SETTLED_UNFIT_COMPAT : SETTLED_UNREAD_COMPAT } : {}) } as FetchedThought;
+  return { ...rest, ...versionField(v), ...windowField(v), ...relations, ...threads, ...settled, title: `${ingested ? "[ingested] " : ""}${held ? `[claimed: ${held}] ` : v.claimed === null ? CLAIMS_UNREAD_TITLE : ""}${prio ? `[priority: ${prio}] ` : priority === null ? PRIORITY_UNREAD_TITLE : ""}${supersededInTitle(v)}${parts ? `[settled in part: ${parts}] ` : read === null ? SETTLED_UNREAD_TITLE : ""}${windowInTitle(v)}${v.title}`, ...(ingested ? { text: `${INGESTED_NOTICE}\n\n${v.text}` } : {}), ...(v.claimed === null ? { claimsNote: CLAIMS_UNREAD_COMPAT } : {}), ...priorityCompat(priority, priorityMore, priorityNotRead, unreviewedUnchecked), ...(priority === null ? { priorityNote: PRIORITY_UNREAD_COMPAT } : {}), ...unreviewedCompat([v]), ...(read === null ? { settledNote: unfit ? SETTLED_UNFIT_COMPAT : SETTLED_UNREAD_COMPAT } : {}) } as FetchedThought;
 };
 const inTheWay = (r: Extract<Refusal, { code: "WORK_CLAIMED" }>, own = OWN_KEY) =>
   `Refused: ${workText(r.ticket, r.piece)} is covered by ${r.heldBy.length === 1 ? "a live claim" : `${r.heldBy.length} live claims`}: ${r.heldBy.map(heldLine).join("; ")}. A whole ticket and any of its pieces are the same work. ${r.heldBy.some((c) => c.ownKey) ? own : "Leave it to its holder, or claim other work."}`;

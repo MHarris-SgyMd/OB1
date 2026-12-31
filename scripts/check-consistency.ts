@@ -639,10 +639,16 @@
  *      number of `N to M`, `N through M`, `N–M` or `N-M`) is listed, a lettered
  *      one listed or headed; and every check a line's code names, its comments
  *      aside, is its section's, so a renumber that missed a code line fails, as
- *      does a code line the comment scan reads as all comment;
+ *      does a code line the comment scan reads as all comment; a lettered
+ *      check whose base is listed with a section of its own, a header naming
+ *      it alone (22b, or a collision's 47a), owns only its own number, where
+ *      a lettered family under a base with none (17a–17e, 17 headed only in
+ *      the separator it shares with 16) owns its base too;
  *      CROSS_SECTION_MESSAGES names, by section and check, the lines that mean
- *      another check, and a stale entry fails (SMD-3658: two PRs took 45, then
- *      two took 47, within a day). Its probe pins what it refuses and passes
+ *      another check, each entry naming that check's header title as well as
+ *      its number, and a stale entry or one whose title no header of its
+ *      number holds fails (SMD-3658: two PRs took 45, then two took 47, within
+ *      a day; SMD-3717). Its probe pins what it refuses and passes
  *  50. brain-checks.yml's publish-test-counts downloads the `test-counts-*`
  *      artifacts by pattern, each into its own directory, and needs exactly
  *      the jobs that upload one; each such job uploads one,
@@ -12525,10 +12531,17 @@ checkJobTimeouts();
  * scanner `blanked` uses, regex literals kept (on each of the repo's .ts files it reads the names the TypeScript
  * parser does, within the limits its docblock gives: a regex right after `<`, say), is its section's
  * — the section's own number, its base, or a sub-check of it — so a renumber that moved the headers and missed a code
- * line fails, even where the old number is still listed because another check took it: some 320 names today, all in
- * their own section but the eight pairs CROSS_SECTION_MESSAGES names with why (an entry no line needs fails), and
- * none outside every section; a line that opens with no comment marker yet reads as all comment fails, once for each
- * run of them, so a misread that blanks code lines fails rather than hiding them; a comment names none, being no
+ * line fails, even where the old number is still listed because another check took it. A lettered check whose base is
+ * listed with a section of its own, a header naming the base alone (22b, 28b, or the newer of two 47s renumbered
+ * 47a), is a check of its own and owns only its own number, so a line there naming its base fails, as the line a
+ * renumber to a letter missed would; only a lettered family under a base with no section of its own owns its base:
+ * 17a–17e, 17 headed only in the `16–17` separator it shares with 16 (SMD-3717). Some 320 names
+ * today, all in their own section but the eight pairs CROSS_SECTION_MESSAGES names with why (an entry no line needs
+ * fails), and none outside every section. An entry names the check its lines mean by its number and by the slug of
+ * its header's title, and fails where no header of that number has that title: a collision's renumber that moved the
+ * check and kept the entry and its line at the old number, which another check still holds, fails there, as the number
+ * alone could not show (SMD-3717). A line that opens with no comment marker yet reads as all comment fails, once for
+ * each run of them, so a misread that blanks code lines fails rather than hiding them; a comment names none, being no
  * message (so a stale mention in a comment is not read, as comments name other checks freely), and a name in other
  * words (`check-50`, `check #50`, a number built at runtime) is not read. It reads this file's own text, and not any
  * other file that cites a check by number; prose that reads as a citation or a header fails loudly and is reworded,
@@ -12540,16 +12553,23 @@ const checkBase = (n: string) => n.replace(/[a-z]$/, "");
 /** A check cited, alone or as a list or range: `check N`, `checks N, M, and K` (or `or K`), `N to M`, `N through M`,
  * `N–M`, `N – M`, `N-M`. */
 const CHECK_CITATION = /\bchecks? (\d+[a-z]?(?:(?:, and |, or |, | and | or | to | through | – |–|-)\d+[a-z]?)*)\b/gi;
-/** [the section, the check a line in it names, why]: code lines that name a check other than their section's. A why
- * names no check by `check N`, which would read as a line naming it. */
-const CROSS_SECTION_MESSAGES: [string, string, string][] = [
-  ["13", "14", "deploy/.env.example missing: the message names what each reads from it, 13's _BIND knobs and 14's settings"],
-  ["14", "13", "a required knob's message sends its fix to 13's ENV_EXAMPLE_LIVE"],
-  ["19", "1", "a non-probe entry: a directory with no metadata.json is 1's to report, so 19 waits on it"],
-  ["26", "10", "a trust exception and its fixture name the insert 10 counts as well"],
-  ["28", "13", "the release assets' message names the env asset 13 holds"],
-  ["36", "28", "its character and tag refusals in compose.yaml are 28's rule, which its messages name"],
-  ["37", "38", "lgtm's labels, the alert rules' sha among them, are 37's: its report of their file missing is 38's, and its inline copies' failure names both"],
+/** A header's title as an entry names it: lowercased, each run of anything but a letter or digit one `-`, none at
+ * either end (`// ── 13: a compose file publishes … ──` is `a-compose-file-publishes-…`). */
+const titleSlug = (title: string) => title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+/** [the section, the check a line in it names, that check's header title as titleSlug gives it, why]. */
+type CrossSectionEntry = [string, string, string, string];
+/** Code lines that name a check other than their section's. The named check's title holds the entry to the check it
+ * means, as its number alone cannot once a collision's renumber left two checks with it (SMD-3717). A why names no
+ * check by `check N`, which would read as a line naming it. */
+const CROSS_SECTION_MESSAGES: CrossSectionEntry[] = [
+  ["13", "14", "every-knob-the-server-reads-reaches-the-container-smd-1843", "deploy/.env.example missing: the message names what each reads from it, 13's _BIND knobs and 14's settings"],
+  ["14", "13", "a-compose-file-publishes-a-port-on-loopback-by-a-knob-or-not-at-all", "a required knob's message sends its fix to 13's ENV_EXAMPLE_LIVE"],
+  ["19", "1", "metadata-validity-and-category-directory-agreement", "a non-probe entry: a directory with no metadata.json is 1's to report, so 19 waits on it"],
+  ["26", "10", "a-thought-s-content-or-vector-is-written-only-through-the-functions", "a trust exception and its fixture name the insert 10 counts as well"],
+  ["28", "13", "a-compose-file-publishes-a-port-on-loopback-by-a-knob-or-not-at-all", "the release assets' message names the env asset 13 holds"],
+  ["28b", "28", "the-proxy-s-route-tables-are-held-byte-for-byte-and-only-its-backends-answer-it-smd-2658-smd-2685", "the path table is the operator's reading of 28's route tables, which its failure names as where a route changes"],
+  ["36", "28", "the-proxy-s-route-tables-are-held-byte-for-byte-and-only-its-backends-answer-it-smd-2658-smd-2685", "its character and tag refusals in compose.yaml are 28's rule, which its messages name"],
+  ["37", "38", "the-provisioned-alert-rules-read-what-the-stack-writes-and-send-only-names-and-numbers-smd-3050", "lgtm's labels, the alert rules' sha among them, are 37's: its report of their file missing is 38's, and its inline copies' failure names both"],
 ];
 /** The checks a range or list names: `16–17` and `6 to 8` each number from one end to the other, `17a–17e` each letter
  * of one number, `1 + 2` each named. */
@@ -12574,7 +12594,7 @@ const codeOf = (lines: string[]) => scan(lines.join("\n"), 0, false, false, true
 function checksNamed(code: string): string[] {
   return [...new Set([...code.matchAll(CHECK_CITATION)].flatMap((m) => namedChecks(m[1])))];
 }
-function checkNumberProblems(text: string, crossSection: [string, string, string][] = []): [number, string][] {
+function checkNumberProblems(text: string, crossSection: CrossSectionEntry[] = []): [number, string][] {
   const lines = text.split("\n");
   const problems: [number, string][] = [];
   const listEnd = lines.findIndex((l) => /^ \* Run: /.test(l));
@@ -12587,20 +12607,38 @@ function checkNumberProblems(text: string, crossSection: [string, string, string
   });
   if (!listed.size) return [[1, "no numbered list of checks above ` * Run:` to read the numbers from (SMD-3658)"]];
   const isListed = (n: string) => listed.has(n) || listed.has(checkBase(n));
+  // The headers first: each check's header lines and their titles' slugs, the checks a header names alone, and the
+  // section each line sits in.
   const sites = new Map<string, number[]>();
-  const used = new Set<string>();
-  // A line in 17a's section is 17a's, or names 17, its base; one in 22's names 22 or a sub-check of it, 22b.
-  const owns = (section: string[], n: string) => section.some((x) => x === n || checkBase(x) === n || x === checkBase(n));
-  const code = codeOf(lines);
-  let section: string[] = [], blankedRun = false;
+  const titles = new Map<string, Set<string>>();
+  const headedAlone = new Set<string>();
+  const sectionAt: string[][] = [];
+  let section: string[] = [];
   lines.forEach((l, i) => {
-    const separator = l.match(/^\/\/ (?:──|----)\s*(?:Check\s+)?(\d+[a-z]?(?:\s*(?:[+–-]|to)\s*\d+[a-z]?)*)\s*[:.]/);
-    const docblock = i > 0 && /^\/\*\*\s*$/.test(lines[i - 1]) ? l.match(/^ \* (\d+[a-z]?(?:\s*[+–-]\s*\d+[a-z]?)*): /) : null;
-    const spec = separator?.[1] ?? docblock?.[1];
-    if (spec) {
-      section = namedChecks(spec);
-      for (const n of section) (sites.get(n) ?? sites.set(n, []).get(n)!).push(i + 1);
+    const separator = l.match(/^\/\/ (?:──|----)\s*(?:Check\s+)?(\d+[a-z]?(?:\s*(?:[+–-]|to)\s*\d+[a-z]?)*)\s*[:.](.*)$/);
+    const docblock = i > 0 && /^\/\*\*\s*$/.test(lines[i - 1]) ? l.match(/^ \* (\d+[a-z]?(?:\s*[+–-]\s*\d+[a-z]?)*): (.*)$/) : null;
+    const header = separator ?? docblock;
+    if (header) {
+      section = namedChecks(header[1]);
+      if (section.length === 1) headedAlone.add(section[0]);
+      for (const n of section) {
+        (sites.get(n) ?? sites.set(n, []).get(n)!).push(i + 1);
+        (titles.get(n) ?? titles.set(n, new Set()).get(n)!).add(titleSlug(header[2]));
+      }
     } else if (/^\/\/ (?:──|----)/.test(l)) section = []; // a separator naming no check ends the section
+    sectionAt.push(section);
+  });
+  const used = new Set<string>();
+  // A lettered check whose base is listed with a section of its own — a header naming the base alone — is a check of
+  // its own (22b beside 22, or the newer of two checks 47 renumbered 47a), so it owns only its own number. A lettered
+  // family under a base with no section of its own owns its base: 17a–17e, 17 headed only in the separator it shares
+  // with 16 (`16–17`). A line in 17a's section is 17a's, or names 17; one in 22's names 22 or 22b.
+  const ownsOnlyItself = (x: string) => x !== checkBase(x) && listed.has(checkBase(x)) && headedAlone.has(checkBase(x));
+  const owns = (section: string[], n: string) => section.some((x) => x === n || (checkBase(x) === n && !ownsOnlyItself(x)) || x === checkBase(n));
+  const code = codeOf(lines);
+  let blankedRun = false;
+  lines.forEach((l, i) => {
+    const section = sectionAt[i];
     // A line that opens with no comment marker but has no code is reported once for each run of them.
     const blankedLine = l.trim() !== "" && !/^\s*(?:\/\/|\/\*|\*)/.test(l) && !code[i].trim();
     if (blankedLine && !blankedRun) problems.push([i + 1, "a line that opens with no comment marker reads as all comment, as may lines after it — a block comment's later line wants a leading ` * `, or the comment scan misread the code above it, which would hide those lines from this check (SMD-3658)"]);
@@ -12609,12 +12647,20 @@ function checkNumberProblems(text: string, crossSection: [string, string, string
       if (!section.length) { problems.push([i + 1, `a line names check ${speaks} outside any check's section — move it under its check's header, give its section a check header, or reword it (SMD-3658)`]); continue; }
       if (owns(section, speaks)) continue;
       const allowed = crossSection.find(([s, c]) => owns(section, s) && speaks === c);
-      if (allowed) used.add(`${allowed[0]}>${allowed[1]}`);
+      if (allowed) { used.add(`${allowed[0]}>${allowed[1]}`); continue; }
+      const lettered = section.find((x) => ownsOnlyItself(x) && checkBase(x) === speaks);
+      if (lettered) problems.push([i + 1, `a line in check ${lettered}'s section names check ${speaks}, its base — ${speaks} is listed with a section of its own (a header names it alone), so ${lettered} is a check of its own and owns only its own number: a renumber to ${lettered} that missed this line, or a line that means ${speaks} and goes in CROSS_SECTION_MESSAGES, with why (SMD-3717)`]);
       else problems.push([i + 1, `a line in check ${section.join(" + ")}'s section names check ${speaks} — a renumber that moved the headers and missed this line, a line in the wrong section, or prose that reads as a citation and wants rewording; a line that means the other check goes in CROSS_SECTION_MESSAGES, with why, and a fixture builds its number (\`check \${N}\`) (SMD-3658)`]);
     }
   });
   const crossAt = lines.findIndex((l) => /^const CROSS_SECTION_MESSAGES\b/.test(l)) + 1 || 1;
   for (const [s, c] of crossSection) if (!used.has(`${s}>${c}`)) problems.push([crossAt, `CROSS_SECTION_MESSAGES names a line in check ${s}'s section naming check ${c}, and none does now — take it off (SMD-3658)`]);
+  // An entry names its check by number and by its header's title, so an entry kept at a number a renumber moved its
+  // check off, while another check holds that number, fails here: the number now heads another title.
+  for (const [s, c, slug] of crossSection) {
+    const held = [...(titles.get(c) ?? [])];
+    if (!held.includes(slug)) problems.push([crossAt, `CROSS_SECTION_MESSAGES's entry for check ${s}'s section names check ${c} as "${slug}", but ${held.length ? `check ${c}'s header${held.length > 1 ? "s read" : " reads"} ${held.map((t) => `"${t}"`).join(" and ")}` : `no header names check ${c}`} — a renumber that moved the check the entry means and kept its number, so its line names a check it does not mean too, or a retitled header: give the entry, and the line, the check's number and its header title's slug (SMD-3717)`]);
+  }
   for (const [n, at] of sites) {
     if (!isListed(n)) problems.push([at[0], `a header names check ${n}, which the list above \` * Run:\` does not hold — list it, or give it the number its list entry holds (SMD-3658)`]);
     const elsewhere = at.find((l) => l - at[0] > HEADER_SITE);
@@ -12638,10 +12684,12 @@ function checkCheckNumbers() {
   const message = (n: string) => `fail(x, "it is wrong (check ${n}, SMD-1)");\n`;
   // A separator, then its docblock `gap` lines below it: 10 lines apart one site, 11 two, which pins HEADER_SITE at 10.
   const site = (gap: number) => `// ── 1: a check ──\n${"\n".repeat(gap - 2)}/**\n * 1: what it holds\n */\n`;
-  const crossProbe: [string, string, string][] = [["37", "38", "the probe's own"]];
+  // A section under a separator alone, titled: two checks that took one number have two titles.
+  const titled = (n: string, title: string) => `\n// ── ${n}: ${title} ──\nfunction f() {}\n`;
+  const crossProbe: CrossSectionEntry[] = [["37", "38", "a-check", "the probe's own"]];
   // [why, text, what each problem it reports says, the CROSS_SECTION_MESSAGES the case reads]: none for a pass.
-  const TWICE = "the list holds check", SITES = "has a header here and another", UNLISTED_HEADER = "a header names check", NO_HEADER = "but no header names it", UNLISTED_CITE = "a renumbered or mistyped check", WRONG_SECTION = "a renumber that moved the headers and missed this line", OUTSIDE = "outside any check's section", STALE = "and none does now", NO_LIST = "no numbered list of checks", ALL_COMMENT = "reads as all comment";
-  const cases: [string, string, string[], [string, string, string][]?][] = [
+  const TWICE = "the list holds check", SITES = "has a header here and another", UNLISTED_HEADER = "a header names check", NO_HEADER = "but no header names it", UNLISTED_CITE = "a renumbered or mistyped check", WRONG_SECTION = "a renumber that moved the headers and missed this line", OUTSIDE = "outside any check's section", STALE = "and none does now", NO_LIST = "no numbered list of checks", ALL_COMMENT = "reads as all comment", LETTERED = "owns only its own number", TITLE = "and kept its number";
+  const cases: [string, string, string[], CrossSectionEntry[]?][] = [
     ["a list, a section for each, and citations of each", `${list("1", "2", "2b")}${section("1")}${section("2")}${section("2b")}// cites check ${1}, checks ${1} and ${2}, and check ${"2b"}\n`, []],
     ["a docblock alone as a check's header", `${list("3")}/**\n * 3: what it holds\n */\n`, []],
     ["one separator naming two checks, a range, and a range written with to", `${list("1", "2", "16", "17", "18", "20", "21")}// ── 1 + 2: both ──\n// ── 16–18: each ──\n// ── 20 to 21: each ──\n`, []],
@@ -12657,7 +12705,13 @@ function checkCheckNumbers() {
     ["an entry-shaped line below the list, which is no entry", `${list("1")}/**\n *  5. a numbered note\n */\n${section("1")}`, []],
     ["headers 10 lines apart, one site", `${list("1")}${site(10)}`, []],
     ["each section's lines naming its own check, mid-message too", `${list("1", "2")}${section("1")}${message("1")}fail(SELF, \`check ${1} no longer finds it\`);\n${section("2")}fail(rel, "no file found — check ${2} reads each one");\n`, []],
-    ["a line naming its base in a lettered section, and a sub-check in its base's", `${list("22", "22b")}${section("22")}fail(rel, "see check ${"22b"}");\n${section("22b")}fail(rel, "check ${22} said it");\n`, []],
+    ["a line naming a lettered check in its base's section, and its own number in the lettered one's", `${list("22", "22b")}${section("22")}fail(rel, "see check ${"22b"}");\n${section("22b")}fail(rel, "check ${"22b"} said it");\n`, []],
+    ["a line naming its base in a lettered family's section, the base listed with no header at all", `${list("17")}/**\n * 17a: a part\n */\nfail(rel, "check ${17} said it");\n/**\n * 17b: a part\n */\nfail(rel, "checks ${"17b"} and ${17} said it");\n`, []],
+    ["a line naming its base in a lettered family's section, the base headed only in a separator it shares, as 17a–17e under 16–17", `${list("16", "17")}// ── 16–17: both ──\nfunction f() {}\n/**\n * 17a: a part\n */\nfail(rel, "check ${17} said it");\n/**\n * 17b: a part\n */\nfail(rel, "checks ${"17b"} and ${17} said it");\n`, []],
+    ["a line naming its base in a lettered section, the base headed in a shared separator and alone too", `${list("16", "17")}// ── 16–17: both ──\nfunction f() {}\n${section("17")}/**\n * 17a: a part\n */\nfail(rel, "check ${17} said it ← here");\n`, [LETTERED]],
+    ["a line naming its base in a lettered check's section, the base listed with a section of its own", `${list("22", "22b")}${section("22")}${section("22b")}fail(rel, "check ${22} said it ← here");\n`, [LETTERED]],
+    ["the newer of two checks numbered 47 renumbered 47a, a union merge, one of its messages left at 47", `${list("46", "47", "47a", "48")}${section("46")}${message("46")}${section("47")}${message("47")}${section("47a")}${message("47a")}fail(x, "it is wrong too (check ${47}, SMD-2) ← here");\n${section("48")}`, [LETTERED]],
+    ["a line for a lettered check's base a cross-section entry names", `${list("22", "22b")}${section("22")}${section("22b")}${message("22")}`, [], [["22b", "22", "what-it-holds", "the probe's own"]]],
     ["other checks named in a comment line and in a comment trailing code", `${list("1", "2")}${section("1")}// as \`check ${2}\` reads it\nconst x = 1; // check ${2} reads it too\n${section("2")}`, []],
     ["a line for another check a cross-section entry names", `${list("37", "38")}${section("37")}${message("38")}${section("38")}`, [], crossProbe],
     ["a number listed twice", `${list("1", "1")}${section("1")}`, [TWICE]],
@@ -12683,8 +12737,11 @@ function checkCheckNumbers() {
     ["a line after a ---- separator naming no check", `${list("1")}${section("1")}\n// ---- shared helpers ----\n${message("1")}`, [OUTSIDE]],
     ["a cross-section entry's check named in another section", `${list("35", "37", "38")}${section("35")}${message("38")}${section("37")}${message("38")}${section("38")}`, [WRONG_SECTION], crossProbe],
     ["another check named in the cross-section entry's section", `${list("37", "38", "39")}${section("37")}${message("38")}${message("39")}${section("38")}${section("39")}`, [WRONG_SECTION], crossProbe],
-    ["a cross-section entry no line needs", `${list("1")}${section("1")}`, [STALE], crossProbe],
-    ["one entry used and one stale", `${list("37", "38")}${section("37")}${message("38")}${section("38")}`, [STALE], [...crossProbe, ["1", "2", "the probe's stale one"]]],
+    ["a cross-section entry no line needs", `${list("37", "38")}${section("37")}${section("38")}`, [STALE], crossProbe],
+    ["one entry used and one stale", `${list("37", "38")}${section("37")}${message("38")}${section("38")}`, [STALE], [...crossProbe, ["38", "37", "a-check", "the probe's stale one"]]],
+    ["an entry naming its check by its docblock's title", `${list("37", "38")}${section("37")}${message("38")}${section("38")}`, [], [["37", "38", "what-it-holds", "the probe's own"]]],
+    ["a cross-section entry left at 50 with its line after its check went 50 → 51, the other 50 kept", `${list("13", "50", "51")}${titled("13", "a compose file publishes a port")}${message("50")}${titled("50", "the older fifty (SMD-2)")}${titled("51", "the newer one (SMD-3)")}`, [TITLE], [["13", "50", "the-newer-one-smd-3", "the probe's own"]]],
+    ["a cross-section entry naming its check by a title no header of it holds", `${list("37", "38")}${section("37")}${message("38")}${section("38")}`, [TITLE], [["37", "38", "a-check-retitled", "the probe's own"]]],
     ["a sub-check of a cross-section entry's check, which the entry does not name", `${list("37", "38", "38b")}${section("37")}${message("38")}${message("38b")}${section("38")}${section("38b")}`, [WRONG_SECTION], crossProbe],
     ["comments naming another check: a trailing one holding quotes, a block line, a docblock line", `${list("1", "2")}${section("1")}const x = 1; // the \`_BIND\` knob "check ${2}" reads\n/* as check ${2} reads it */\n/**\n * as check ${2} reads it\n */\n${section("2")}`, []],
     ["a // in a string, double- or single-quoted, before a mention of another check", `${list("1", "2")}${section("1")}fail(rel, "a // b — check ${2}");\nfail(rel, 'a // b — check ${2}');\n${section("2")}`, [WRONG_SECTION, WRONG_SECTION]],
@@ -12722,7 +12779,7 @@ function checkCheckNumbers() {
     return { why, says, here, got: problems.map((p) => p[1]), at: problems.map((p) => p[0]) };
   }).filter((c) => c.got.length !== c.says.length || c.says.some((s, i) => !c.got[i].includes(s)) || (c.here.length > 0 && c.at.join() !== c.here.join()));
   if (wrong.length) fail(SELF, `check 49 no longer reads its probe as written: ${JSON.stringify(wrong)} — each case's why says what it holds (SMD-3658)`);
-  for (const [line, msg] of checkNumberProblems(readFileSync(join(ROOT, SELF), "utf8"), CROSS_SECTION_MESSAGES)) fail(`${SELF}:${line}`, `${msg.replace(/ \(SMD-3658\)$/, "")} (check 49, SMD-3658)`);
+  for (const [line, msg] of checkNumberProblems(readFileSync(join(ROOT, SELF), "utf8"), CROSS_SECTION_MESSAGES)) fail(`${SELF}:${line}`, msg.replace(/ \((SMD-\d+)\)$/, " (check 49, $1)"));
 }
 checkCheckNumbers();
 
