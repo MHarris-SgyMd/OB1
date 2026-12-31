@@ -6253,7 +6253,10 @@ tier gives each pair's verdict, not the judge:
     relation, the tier's outdates leaving the relation words under the floor,
     so its judgement is then in the database only through its recorded parts.
     Set `--dump`, or `OB1_SLEEP_DUMP_DIR` for the sleep scheduler, before the
-    upgrade to keep the rest: the fresh pass judges each pair once.
+    upgrade to keep the rest: the fresh pass judges each pair once. A dump
+    file already there must be the owner's alone, no group or other bit in
+    its mode, else the run is refused at its start (SMD-4521, under
+    `consolidate.ts` below).
   - **How long:** SMD-3340's test run asked the 27B for parts on 41 pairs in
     866 s, about 21 s a pair the writer is asked about, beside the link
     step's 14.3 s. It is asked only where the tier's top verdict is outdates
@@ -7325,6 +7328,7 @@ bun consolidate.ts --url … --limit 25              # a trial: this many though
 bun consolidate.ts --url … --status                # the pass, and the queue
 bun consolidate.ts --url … --dry-run               # what a run would do; writes nothing
 bun consolidate.ts --url … --retry-failed          # failed rows back into the pool first
+bun consolidate.ts --url … --dump verdicts.jsonl   # also append every verdict as a JSON line: a file there already must be the owner's alone (below)
 bun consolidate.ts --url … --list [pending|accepted|rejected|stale|lineage|all]   # lineage: unreviewed rows standing on a lineage pair (070)
 bun consolidate.ts --url … --list relations   # the judged relations standing (084): related, evolves, duplicate, with both thoughts (a distinct, 102, is counted by --status, not listed)
 bun consolidate.ts --url … --list [<status>|relations] --key <judge key>   # one pass's alone, by the key each row names (109); --status counts the pending by pass
@@ -7352,6 +7356,23 @@ shipped `--k 3 --min-sim 0.6` with `qwen2.5:7b`: 517 pairs, one call per thought
 with entities, 21 minutes, about 1,750 prompt tokens a call; 13 proposals, six
 of them real on a hand grading — two per hundred thoughts, half worth accepting
 (`evals/README.md` has the table and what the judge gets wrong).
+
+**The dump is the brain's text, and the owner's alone.** `--dump` appends
+each verdict with the judge's reason and quotes, and in decide mode every
+settled part the writer named and what of an answer was no part. A file the
+pass creates is mode 600 (SMD-3203). One already there keeps its own mode,
+so a run is refused at its start, before it connects or claims anything,
+when the file named is there with any group or other bit set (644, 640,
+604, 620): the refusal names the file and its mode, exit 2, and the file is
+left as it is. Run `chmod 600` on it, or name a file not there yet, then
+run again. The mode is read through a link. A file not there yet, and one
+that is no regular file (`/dev/null`, a terminal), are taken as before.
+`--status` and `--dry-run` are refused alike, so they show what the run
+would meet. A run that takes the pass's place (`--list`, `--accept`,
+`--reject`, `--stale`) appends nothing and drops `--dump`, so it is not
+refused for one. The sleep scheduler's `--dump-dir` (`OB1_SLEEP_DUMP_DIR`) is the
+same rule on its consolidation key's file, checked at the scheduler's start
+(SMD-4521).
 
 **Reviewing.** `--list` prints the queue most confident first, each with the
 judge's reason, both thoughts with their capture dates and `ID:` lines, and
@@ -7816,7 +7837,7 @@ bun sleep.ts --url … --dry-run     # the idle reading and each pass's pool; wr
 #   --capture SECONDS (20)   --abort-after SECONDS (60; at least the 60 s stall floor)   --reembed-share SECONDS (120; 0 to 86,400, 0: alone until its pool drains)   --rescan SECONDS (3600; 60 to 86,400)   --poll SECONDS (5; at most 60)   --workers N (1 for each claim pass: N re-embed, N extraction and, once it joins, N consolidation calls at once, the subject sweep's one beside them)
 #   --statement-timeout SECONDS (300; 0: the role's or database's own)   --work-mem MB (4)   --maintenance-work-mem MB (64)
 #   --max-wait SECONDS (60; 1 to 86,400): among the scheduler's own calls waiting for a share of a model server's slots, consolidation's go first, and one queued this long goes first at the next turn, after older ones that go first; not a timeout (SMD-3379 PR 2c-2); also the most one stretch of extraction's calls holds consolidation and a model subject sweep back where they yield to it (SMD-4495)
-#   --dump-dir DIR (none): each consolidation pass appends every verdict to DIR/<its pass key>.jsonl, consolidate.ts's --dump, each file created 0600 (SMD-3203)
+#   --dump-dir DIR (none): each consolidation pass appends every verdict to DIR/<its pass key>.jsonl, consolidate.ts's --dump, each file created 0600 (SMD-3203); that file there already with a group or other bit is refused at consolidation's start check, so the scheduler does not start, exit 2: chmod 600 it (SMD-4521)
 #   --retag on|off (on): off keeps re-tag out of the periods — its check, its pool, its key on the row — the maintainer's opt-out; re-tag is then a hand run's, a follower by hand not refused (SMD-2298 PR 4b-3)
 #   --quiet and --budget were removed in 2.0.0, refused with 2 (Upgrading to 2.0.0, below)
 #   exits 0 done — no work, or a period's pools drained — or --follow stopped by one signal · 1 one period whose re-embed was set down or aside, or gave way at its share, or caught up, with its pool left, or with a pass a statement held or the subject sweep or re-tag held or set down, or no work but a backlog a model switch leaves aside or the sweep or re-tag held or set down, a pass that ended by itself with 0, or an uncaught error · 2 usage, configuration (each pass's start, checked before the first period, included, but the subject sweep's and re-tag's, which set each down), followers running outside sleep, or a pass's refusal (under --follow, all but a model, provider or lookup refusal at the start of a pass that got through its start before, which is retried) · 75 a migration seen (under the coordinator its supervisor starts it again at once; run by hand, run it again once the migration is done) · 130 a signal before one period ended, or a second signal
@@ -8884,7 +8905,8 @@ failed row waits for `--retry-failed`. A claimed thought still in the backlog
 goes to `server-portable/metadata.ts`'s `extractMetadata`, the capture's call,
 through the egress gate (kind `retag`, the worker key's name as the actor),
 and its answer is written through the 11-argument `update_thought` with
-a patch that makes the row's tags the answer's, key by key, the row's stamp
+a patch that makes the row's tags the answer's, key by key (`tagsOverExisting`,
+the rule board-sync's edit of a ticket shares, SMD-4503), the row's stamp
 as `p_if_unchanged_since`, and
 `p_lineage = {"metadata": metadataRecipe(…)}` — under 148 that records the
 tags row at the text, the mark cleared, even when the tags came out the same
@@ -10664,8 +10686,13 @@ again with the vector (a fallback tag set, or a provider outage's marker alone �
 SMD-2888 — would otherwise stand on current text forever), every facet goes over them (a `status` or an
 `issue` the model read out of the description must not win), and a stale
 `metadata_extraction_failed` the fresh tags do not carry is set to null — the
-nearest a shallow merge comes to removing it (`tagsOverExisting`, the rule in
-`server-portable/metadata.ts` every writer that edits a tagged row shares). A row
+nearest a shallow merge comes to removing it. A full answer is the new text's
+whole tag set: a tag key it leaves out that the row holds is cleared, a list to
+`[]` and `type`/`type_raw` to null, so a person the new text no longer names, or
+an earlier alias's `type_raw`, does not stand beside the new tags (SMD-4503); a
+fallback or a refusal nulls every tag key it does not set (`tagsOverExisting`,
+the rule in `server-portable/metadata.ts` that this edit and the re-tag worker
+share). A row
 whose tags fell back at capture, with its text unchanged, is not this tool's to
 repair: that is SMD-2298's re-tag worker, `db/retag.ts`, for every thought and
 not ticket rows alone; a row that landed without a vector is the servers' vector mender's
