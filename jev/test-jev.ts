@@ -321,10 +321,16 @@ section("[6] ensureModel — fetch the pinned bytes or nothing");
   try { await ensureModel(dir, { pins, hub: "http://127.0.0.1:1" }); } catch (e) { msg = (e as Error).message; }
   assert(/fetching m\.bin from http:\/\/127\.0\.0\.1:1\/.* failed: .*nothing kept/.test(msg), `a hub that cannot be reached names the file and the URL (${msg.slice(0, 90)})`);
   // A download that fails midway removes its own part and names the file.
+  // The stub sends five bytes, then drops the connection itself: its stream is
+  // left open, never errored, so the client reads a chunked body cut off
+  // midway and the server holds no error of its own to print. An errored
+  // stream's error reached the job log on every run, as an error annotation at
+  // this stub, and once as an uncaught error that failed the step after this
+  // assert had passed (SMD-3178).
   const flaky = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
-    fetch: () => new Response(new ReadableStream({ start(c) { c.enqueue(good.subarray(0, 5)); setTimeout(() => c.error(new Error("connection reset")), 10); } })),
+    fetch: (_req, server) => new Response(new ReadableStream({ start(c) { c.enqueue(good.subarray(0, 5)); setTimeout(() => void server.stop(true), 10); } })),
   });
   await rm(dir, { recursive: true, force: true });
   msg = "";
