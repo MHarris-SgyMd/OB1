@@ -31644,6 +31644,27 @@ if (want("38")) {
     assert(downCode === 130 && lines.some((l) => /not answering/.test(l)) && (await beat()) === null,
       `a stop while the start waits on the database ends it with 130, no row stamped (exit ${downCode})`);
 
+    // SMD-4521: the consolidation key's file under --dump-dir there already at 644 is refused at the scheduler's start
+    // (its consolidation check is handed the dump, as each period's pass is): 2, the file named with its mode, no
+    // period, and the file left as it was. Its connections are let go before the period's case counts its own.
+    const clientSessions = async () => Number((await sql`SELECT count(*)::int AS c FROM pg_stat_activity WHERE datname = current_database() AND backend_type = 'client backend'`)[0].c);
+    const sessionsBeforeOpen = await clientSessions();
+    const openDumps = mkdtempSync(join(tmpdir(), "ob1-sleep-dump-"));
+    const openDump = passDumpFile(openDumps, CO);
+    const OPEN_TEXT = "{\"kept\":\"a line a run before wrote\"}\n";
+    writeFileSync(openDump, OPEN_TEXT);
+    chmodSync(openDump, 0o644);
+    lines.length = 0;
+    const acOpen = new AbortController();
+    const openCode = await bounded(sleepRun({ ...ONE_SHOT, signal: acOpen.signal, dumpDir: openDumps }), acOpen);
+    const openText = lines.join("\n");
+    const openKept = readFileSync(openDump, "utf8") === OPEN_TEXT, openMode = statSync(openDump).mode & 0o777;
+    rmSync(openDumps, { recursive: true, force: true });
+    await pollUntil(async () => (await clientSessions()) <= sessionsBeforeOpen, 3_000);
+    assert(openCode === 2 && openText.includes(`--dump ${openDump} is a file already there at mode 644`) && openText.includes("consolidate's start is refused (usage) — the scheduler does not start")
+        && !/^ {2}working:/m.test(openText) && openKept && openMode === 0o644,
+      `a --dump-dir whose consolidation file is there at 644 is refused at the scheduler's start, naming the file, and the file is left as it was (exit ${openCode}, ${openKept ? "text kept" : "text changed"}, mode ${openMode.toString(8)}: ${lines.filter((l) => /--dump|refused/.test(l)).join(" | ").trim().slice(0, 300)})`);
+
     // One period: extraction alone, drained, then consolidation, then done.
     lines.length = 0;
     const auditBefore = await auditRows();
