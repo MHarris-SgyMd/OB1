@@ -16,11 +16,11 @@ import type { RunClosed, RunEndRecorded, RunEndState, RunOpened, RunStanding, Th
 import { boundOf, type Bound, type Declaration } from "./bound.ts";
 import type { LoadedPlugin } from "./plugins.ts";
 import { RUN_DEADLINE_MAX_S } from "../plugin-workflows.ts";
-import { RUN_DIGEST_RE, RUN_END_PATH, RUN_SECRET_RE } from "../run-shapes.ts";
+import { RUN_DIGEST_RE, RUN_END_PATH, RUN_FAILURE_CODE_RE, RUN_SECRET_RE } from "../run-shapes.ts";
 
-// A run's id's, a handle's and a digest's shapes and the route its end is reported at are run-shapes.ts's, and its
+// A run's id's, a handle's, a digest's and a failure code's shapes and the route its end is reported at are run-shapes.ts's, and its
 // deadline's bound plugin-workflows.ts's. Each imports nothing: the coordinator's dispatch reads them too.
-export { RUN_DEADLINE_MAX_S, RUN_DIGEST_RE, RUN_END_PATH, RUN_SECRET_RE };
+export { RUN_DEADLINE_MAX_S, RUN_DIGEST_RE, RUN_END_PATH, RUN_FAILURE_CODE_RE, RUN_SECRET_RE };
 
 /**
  * What `x-brain-run` carries (the maintainer's choice of 2026-12-24): the run's id and, after a dot, the execution
@@ -198,9 +198,6 @@ export async function openRun(store: ThoughtStore, o: RunOpening): Promise<Opene
   });
   return { runId, runDigest: runDigestOf(runId), handle, ...opened };
 }
-
-/** A failure's or a refusal's code as a run's row keeps one (migration 180's CHECK): upper-case words joined by underscores, at most 64 characters. */
-export const RUN_FAILURE_CODE_RE = /^(?=.{1,64}$)[A-Z][A-Z0-9]*(_[A-Z0-9]+)*$/;
 
 /** The most characters of a failing node's name a run's row keeps (migration 180's CHECK). */
 export const RUN_FAILURE_NODE_MAX = 128;

@@ -149,6 +149,13 @@ A node's name that holds a backslash, a line break, `}}`, or both kinds of quote
 4. Have the servers read the file. For a plugin they did not run before, follow its own page (`plugins/example/README.md` has the steps: the migrator, the servers, then the GUI). For keys alone, recreate the REST core: `compose up -d api`, where `compose` is the stack's compose command with its `-f` files (`deploy/README.md`, "Orchestration"). A restart keeps the old values.
 5. Provision, from the repository's root: `bun deploy/orchestration/provision.ts`. A run that loads them prints a line beginning `plugin workflows:`, with how many it created, replaced and published.
 
+**For the coordinator to start one** (SMD-5504; no brain needs this until the REST core asks for runs, SMD-5503):
+
+1. Put a second `openssl rand -hex 32` in the env file as `OB1_DISPATCH_KEY`.
+2. From the repository's root: `bun server-portable/keygen.ts --name coordinator --scope coordinate`. The key goes into the env file as `OB1_COORDINATE_KEY`, and the line keygen prints into `MCP_ACCESS_KEYS`.
+3. Rebuild and recreate: `compose up -d --build`. The coordinator reads the plugins' declarations and workflow files from its image, at its start, so it needs the rebuild after any change to `OB1_PLUGINS`, a `workflows.json` or a workflow file, where provisioning reads the checkout.
+4. Read the coordinator's log. `coordinator: starts the runs the REST core asks for, on :8097/v1/dispatch` names each workflow it will start; a `dispatch: … is not started: …` line names a file it will not, and why; and `dispatch: the REST core lists this coordinator's coordinate key` says the key in step 2 is in place. A `coordinator: OB1_DISPATCH_KEY …` line in place of the first says what is missing.
+
 The workflow's trigger then answers at `http://127.0.0.1:<N8N_PORT>/webhook/<its path>`: 403 without the trigger key in the header `x-ob1-trigger`, and with it 500 until the brain can open a run for it (SMD-5503). In the stack the coordinator calls the trigger when the REST core asks it to (SMD-5504), which needs `OB1_DISPATCH_KEY` and `OB1_COORDINATE_KEY` set beside the trigger key (`deploy/.env.example`): no brain needs those two until the REST core sends that request (SMD-5503). Such a run can use the `run` key only once the brain's registry names the key's plugin, which nothing writes for an operator yet and provisioning cannot read or check (`docs/brain-coordinator.md`, "Credentials").
 
 **How the settings are read.** Provisioning reads the env file itself, a line at a time, and never the shell.

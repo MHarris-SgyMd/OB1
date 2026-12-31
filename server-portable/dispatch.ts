@@ -26,12 +26,21 @@
 // outcome's name is no state to close with: between those two the
 // coordinator's word is for the run's code and the logs.
 //
-// Clocks. `deadlineMs` is a moment, read off the host's clock by both sides:
-// the stack's containers share it. The coordinator answers DEADLINE_PASSED at
-// that moment; a sender that has heard nothing DISPATCH_ANSWER_MARGIN_MS past
-// it has no answer.
+// Clocks. `deadlineMs` is a moment: the sender takes it from the run's row,
+// so it is the database's, and the coordinator compares it with its own
+// host's clock. In the stack the two are one clock, Postgres being on the
+// coordinator's host. The coordinator answers DEADLINE_PASSED at that moment;
+// a sender that has heard nothing DISPATCH_ANSWER_MARGIN_MS past it has no
+// answer.
+//
+// One dispatch a run. The REST core sends each run once: a further execution
+// of it, with a new handle, is the coordinator's own to start (retries,
+// SMD-5504 PR 3), never the REST core's to send again. Whether a workflow may
+// be run twice is its declaration's word, which the coordinator reads from
+// the plugin's workflows.json itself: the request does not carry it (chosen
+// by the maintainer on 2026-12-31, where the request first did).
 
-import { RUN_DIGEST_RE, RUN_SECRET_RE } from "./run-shapes.ts";
+import { RUN_DIGEST_RE, RUN_FAILURE_CODE_RE, RUN_SECRET_RE } from "./run-shapes.ts";
 
 /** The coordinator's dispatch listener, on the brain's own networks: published nowhere, and refused without the dispatch key. */
 export const DISPATCH_PORT = 8097;
@@ -79,13 +88,11 @@ export type DispatchRequest = {
   plugin: string;
   /** The workflow, by the name its plugin declares it under: its file's in `plugins/<plugin>/workflows/`, without `.json`. */
   workflow: string;
-  /** Whether the declaration is idempotent: the retry rule reads it (SMD-5504 PR 3). */
-  idempotent: boolean;
   /** A chained run's root, by the sha256 of its id, whose admission the run counts against; left out, the run is its own root (SMD-5506). */
   root?: string;
 };
 
-const REQUEST_KEYS: readonly string[] = ["run", "handle", "class", "deadlineMs", "plugin", "workflow", "idempotent", "root"];
+const REQUEST_KEYS: readonly string[] = ["run", "handle", "class", "deadlineMs", "plugin", "workflow", "root"];
 const isName = (v: unknown): v is string => typeof v === "string" && v !== "" && v.length <= DISPATCH_NAME_MAX && v === v.trim();
 
 /** A parsed body as a request, or what is wrong with it: every field of its type, and no field this module does not name. The words name fields, never a value: a handle is a secret. */
@@ -100,9 +107,9 @@ export function readDispatchRequest(value: unknown): { request: DispatchRequest 
   if (typeof v.deadlineMs !== "number" || !Number.isSafeInteger(v.deadlineMs) || v.deadlineMs <= 0) return { problem: "deadlineMs is not a whole number of milliseconds since the epoch" };
   if (!isName(v.plugin)) return { problem: `plugin is not a name of 1 to ${DISPATCH_NAME_MAX} characters` };
   if (!isName(v.workflow)) return { problem: `workflow is not a name of 1 to ${DISPATCH_NAME_MAX} characters` };
-  if (typeof v.idempotent !== "boolean") return { problem: "idempotent is not true or false" };
   if (v.root !== undefined && (typeof v.root !== "string" || !RUN_DIGEST_RE.test(v.root))) return { problem: "root is not the sha256 of a run's id, 64 lower-case hex digits" };
-  return { request: { run: v.run, handle: v.handle, class: v.class as RunClass, deadlineMs: v.deadlineMs, plugin: v.plugin, workflow: v.workflow, idempotent: v.idempotent, ...(v.root === undefined ? {} : { root: v.root }) } };
+  if (v.root === v.run) return { problem: "root is the run itself: a run that is its own root leaves it out" };
+  return { request: { run: v.run, handle: v.handle, class: v.class as RunClass, deadlineMs: v.deadlineMs, plugin: v.plugin, workflow: v.workflow, ...(v.root === undefined ? {} : { root: v.root }) } };
 }
 
 /**
@@ -162,16 +169,25 @@ export type DispatchAnswer =
 /** The most of n8n's answer the coordinator hands back, in bytes, as n8n sent it: past it the run is `failed`, `ANSWER_TOO_LARGE`. */
 export const DISPATCH_ANSWER_MAX = 1_048_576;
 
-/** A parsed 200 body as the coordinator's answer, or null where it is none: an outcome this module names, with a code of that outcome's. */
-export function readDispatchAnswer(value: unknown): DispatchAnswer | null {
+/** What the sender reads of an answer that is no `answered`: its outcome, one of this module's, and its code, which a newer coordinator may have added. */
+export type DispatchLoss = { outcome: DispatchOutcome; code: string };
+
+/**
+ * A parsed 200 body as the coordinator's answer, or null where it is none:
+ * `answered` with its answer and nothing else, or an outcome this module
+ * names with a code of a run failure code's shape. The code need not be one listed
+ * above: the run closes by the outcome (this file's head), the code is the
+ * row's and the log's, and a coordinator a release ahead may say one this
+ * sender has not heard of (admission's, SMD-5504 PR 2).
+ */
+export function readDispatchAnswer(value: unknown): { outcome: "answered"; answer: unknown } | DispatchLoss | null {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
   const v = value as Record<string, unknown>;
   const keys = Object.keys(v);
   if (v.outcome === "answered") return keys.length === 2 && Object.hasOwn(v, "answer") ? { outcome: "answered", answer: v.answer } : null;
   if (typeof v.outcome !== "string" || !Object.hasOwn(DISPATCH_CODES, v.outcome)) return null;
-  const outcome = v.outcome as DispatchOutcome;
-  if (keys.length !== 2 || typeof v.code !== "string" || !(DISPATCH_CODES[outcome] as readonly string[]).includes(v.code)) return null;
-  return { outcome, code: v.code } as DispatchAnswer;
+  if (keys.length !== 2 || typeof v.code !== "string" || !RUN_FAILURE_CODE_RE.test(v.code)) return null;
+  return { outcome: v.outcome as DispatchOutcome, code: v.code };
 }
 
 /**

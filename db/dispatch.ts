@@ -3,9 +3,9 @@
  * interactive tool call", steps 3 to 6, and "The dispatch"): it takes the REST
  * core's request to start a run the REST core opened, starts the workflow's
  * Webhook trigger in n8n, waits for the last node's answer up to the run's
- * deadline and answers the REST core. It never reads a workflow's answer: the
- * value or the refusal in it is the REST core's, and n8n's text is passed on
- * as it came.
+ * deadline and answers the REST core. Of a workflow's answer it asks only
+ * that it is JSON: the value or the refusal in it is the REST core's to
+ * read, and n8n's text is passed on as it came.
  *
  * What it holds: the dispatch key, which it checks; the trigger key, which it
  * sends to n8n and nowhere else; its `coordinate` key, which it sends to the
@@ -18,10 +18,12 @@
  * declarations and workflow files (readWorkflows). A request names a plugin
  * and a workflow, and only one that is declared, and whose file keeps every
  * workflow rule under its declaration, is ever started: the verdict check 31
- * and provisioning give, by their own function (chosen by the maintainer on
- * 2026-12-31). So the dispatch key reaches no other webhook of n8n's, and a
- * file provisioning would refuse is not started while n8n still serves an
- * older version of it. From each file it keeps the workflow's own execution
+ * and provisioning give of that file, by their own functions (chosen by the
+ * maintainer on 2026-12-31). So the dispatch key reaches no other webhook of
+ * n8n's, and a file provisioning would refuse is not started while n8n still
+ * serves an older version of it. The verdict is a file's: provisioning
+ * refuses its whole run where one file of an enabled plugin is refused, and
+ * the coordinator still starts the sound ones, at what n8n held before. From each file it keeps the workflow's own execution
  * timeout and its longest HTTP Request node timeout, the hold grace (chosen
  * on 2026-12-30, as the record proposed).
  *
@@ -45,8 +47,9 @@
  * where the answer did not carry it: n8n answered 200 or 500 after the REST
  * core had been told `DEADLINE_PASSED` (chosen by the maintainer on
  * 2026-12-31; before, every end was reported, and a report could reach the
- * REST core ahead of the answer). Inside the deadline the answer is the
- * word, and the REST core's own close records the end. n8n's answers name no
+ * REST core ahead of the answer), or the REST core's request was gone when
+ * the answer was ready. Inside the deadline the answer is the word, and the
+ * REST core's own close records the end. n8n's answers name no
  * failing node (measured 2026-12-18, on 2.40.6), so none is reported.
  *
  * Not here yet: admission (the caps and the queue, PR 2) and retries (PR 3).
@@ -56,7 +59,7 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { executionTimeoutMs, HANDLE_FIELD, nodeTimeoutsMs, pluginFileProblems, problemText, TRIGGER_HEADER, WORKFLOW_FILE } from "../deploy/orchestration/workflow-rules.ts";
+import { executionTimeoutMs, HANDLE_FIELD, nodeTimeoutsMs, pluginFileProblems, problemText, TRIGGER_HEADER, WORKFLOW_FILE, workflowSetProblems } from "../deploy/orchestration/workflow-rules.ts";
 import { KEY_HEADERS } from "../server-portable/auth.ts";
 import {
   COORDINATE_KEY_ENV, DISPATCH_ANSWER_MAX, DISPATCH_BODY_MAX, DISPATCH_HEADER, DISPATCH_KEY_ENV, DISPATCH_PATH, DISPATCH_PORT, DISPATCH_REFUSALS, readDispatchRequest, stackKeyProblem,
@@ -73,8 +76,6 @@ export const API_ORIGIN = "http://api:8000";
 /** The setting the trigger key is read from, as provisioning reads it (deploy/orchestration/provision.ts). */
 export const TRIGGER_KEY_ENV = "OB1_TRIGGER_KEY";
 
-/** A workflow file, or a declarations file, past this many bytes is not read: none comes near it. */
-export const WORKFLOW_FILE_MAX = 1_048_576;
 /** A request's deadline may be this much past the workflow's declared one before it is refused: the two are read off one host's clock, a moment apart. */
 export const DEADLINE_SLACK_MS = 1000;
 
@@ -101,38 +102,45 @@ export const startableKey = (plugin: string, workflow: string): string => `${plu
 const codeOf = (e: unknown): string | undefined => (typeof (e as { code?: unknown })?.code === "string" ? (e as { code: string }).code : undefined);
 
 /**
- * The workflows the coordinator may start: of each plugin `plugins` names,
+ * The workflows the coordinator may start: of each plugin `plugins` names
+ * (a directory of `dir` that holds an `index.ts`, as provisioning tells one),
  * those `<dir>/<plugin>/workflows.json` declares soundly and whose file in
  * `<dir>/<plugin>/workflows/` keeps every workflow rule under its
  * declaration (pluginFileProblems, as check 31 and provisioning call it, with
  * no outside credential: no manifest can declare one yet, and the day one
- * can, this read must be handed the same). Everything else is left out and
- * said in `lines`, in the rules' own words: a file no declaration names, a
- * declaration with no file, a declaration that is unsound or unreadable, a
- * file that is no regular file (a link is never followed, nor is a plugin's
- * directory or its `workflows` that is one), is past WORKFLOW_FILE_MAX or
- * cannot be read, and a file that breaks a rule. A plugin whose directory
- * cannot be read costs that plugin's workflows alone. Never throws.
+ * can, this read must be handed the same), and that the set rule names no
+ * fault of among the files so read (workflowSetProblems: one n8n name for
+ * two files). Everything else is left out and said in `lines`, in the rules'
+ * own words: a file no declaration names, a declaration with no file, a
+ * declaration that is unsound or unreadable, a file that is no regular file
+ * (a link is never followed, nor is a plugin's directory or its `workflows`
+ * that is one) or cannot be read, and a file that breaks a rule. A plugin
+ * whose directory cannot be read costs that plugin's workflows alone. An
+ * entry of `plugins` that is no plugin here is said by its place in the
+ * list, never its text: OB1_PLUGINS sits beside the keys in the env file,
+ * and a key pasted there can have a name's shape. Never throws.
  */
 export function readWorkflows(dir: string, plugins: readonly string[]): { startable: Map<string, Startable>; lines: string[] } {
   const lines: string[] = [];
-  const startable = new Map<string, Startable>();
+  const read: (Startable & { file: string })[] = [];
+  // What the set rule is asked about: every workflow file of the enabled plugins that parses, declared or not, sound or
+  // not, as provisioning asks it (its `flows`), so a declared file that takes an undeclared one's name is named too.
+  const set: { plugin: string; name: string; file: string; workflow: unknown }[] = [];
   const kind = (path: string) => lstatSync(path, { throwIfNoEntry: false });
-  for (const plugin of [...new Set(plugins)]) {
-    if (!PLUGIN_NAME_RE.test(plugin)) { lines.push(`dispatch: OB1_PLUGINS names ${JSON.stringify(plugin.slice(0, 60))}, which is no plugin's name — none of its workflows is started`); continue; }
+  for (const [i, plugin] of plugins.entries()) {
+    if (plugins.indexOf(plugin) !== i) continue;
+    const entry = `OB1_PLUGINS' entry ${i + 1}`;
+    if (!PLUGIN_NAME_RE.test(plugin)) { lines.push(`dispatch: ${entry} is no plugin's name — no workflow is started for it`); continue; }
     const at = `plugins/${plugin}`;
     const left = (file: string, why: string) => lines.push(`dispatch: ${at}/workflows/${file} is not started: ${why}`);
     try {
       const pdir = join(dir, plugin);
-      const pstat = kind(pdir);
-      if (pstat?.isDirectory() !== true) { lines.push(`dispatch: ${at} is ${pstat ? "no directory (a link is not followed)" : "no plugin of this image"} — none of its workflows is started`); continue; }
+      // A plugin is a directory that holds an index.ts, as provisioning tells one (pluginsIn); neither is followed if it is a link.
+      if (kind(pdir)?.isDirectory() !== true || kind(join(pdir, "index.ts"))?.isFile() !== true) { lines.push(`dispatch: ${entry} is no plugin of this image (a directory of plugins/ that holds an index.ts; a link is not followed) — no workflow is started for it`); continue; }
 
       const dfile = join(pdir, DECLARATIONS_FILE);
       const dstat = kind(dfile);
-      const declared: DeclaredWorkflows = dstat === undefined ? declaredWorkflows(null)
-        : !dstat.isFile() ? NOT_A_FILE
-        : dstat.size > WORKFLOW_FILE_MAX ? { workflows: {}, names: null, problems: [`is over ${WORKFLOW_FILE_MAX} bytes`] }
-        : declaredWorkflows(readFileSync(dfile, "utf8"));
+      const declared: DeclaredWorkflows = dstat === undefined ? declaredWorkflows(null) : !dstat.isFile() ? NOT_A_FILE : declaredWorkflows(readFileSync(dfile, "utf8"));
       for (const problem of declared.problems) lines.push(`dispatch: ${at}/${DECLARATIONS_FILE} ${problem}${declared.names === null ? " — none of the plugin's workflows is started" : ""}`);
 
       const wdir = join(pdir, "workflows");
@@ -148,29 +156,42 @@ export function readWorkflows(dir: string, plugins: readonly string[]): { starta
 
       for (const file of files) {
         const name = file.slice(0, -".json".length);
-        // Not declared (said above) or declared unsoundly (said with the declarations' problems).
-        if (!Object.hasOwn(declared.workflows, name)) continue;
-        const d = declared.workflows[name]!;
+        // Not declared (said above) or declared unsoundly (said with the declarations' problems): not started, and
+        // nothing more is said of it, but the set rule is still asked about it.
+        const d = Object.hasOwn(declared.workflows, name) ? declared.workflows[name]! : undefined;
         const stat = kind(join(wdir, file));
-        if (stat?.isFile() !== true) { left(file, "it is no regular file"); continue; }
-        if (stat.size > WORKFLOW_FILE_MAX) { left(file, `it is over ${WORKFLOW_FILE_MAX} bytes`); continue; }
+        if (stat?.isFile() !== true) { if (d) left(file, "it is no regular file"); continue; }
         let text: string;
-        try { text = readFileSync(join(wdir, file), "utf8"); } catch (e) { left(file, `it could not be read (${codeOf(e) ?? "an error with no code"})`); continue; }
+        try { text = readFileSync(join(wdir, file), "utf8"); } catch (e) { if (d) left(file, `it could not be read (${codeOf(e) ?? "an error with no code"})`); continue; }
+        let workflow: unknown;
+        try { workflow = JSON.parse(text); set.push({ plugin, name: file, file: `${at}/workflows/${file}`, workflow }); } catch { workflow = undefined; }
+        if (!d) continue;
         const problems = pluginFileProblems(text, plugin, name, d, DEFAULT_DEADLINE_S);
         if (problems.length) { left(file, `it breaks the workflow rules${problems.length === 1 ? "" : ` in ${problems.length} places, the first`}: ${problemText(problems[0]!)}`); continue; }
         // Rule 7 holds each of these set; they are read again here as what this module acts on.
-        const workflow: unknown = JSON.parse(text);
         const executionMs = executionTimeoutMs(workflow);
         const nodes = nodeTimeoutsMs(workflow).map((n) => n.ms);
         if (executionMs === undefined || nodes.length === 0 || nodes.some((ms) => ms === undefined)) { left(file, "its timeouts could not be read"); continue; }
-        startable.set(startableKey(plugin, name), {
+        read.push({
           plugin, workflow: name, path: triggerPathOf(plugin, name), deadlineS: d.deadlineSeconds ?? DEFAULT_DEADLINE_S, idempotent: d.idempotent === true,
-          executionMs, graceMs: Math.max(...(nodes as number[])),
+          executionMs, graceMs: Math.max(...(nodes as number[])), file: `${at}/workflows/${file}`,
         });
       }
     } catch (e) {
       lines.push(`dispatch: ${at} could not be read (${codeOf(e) ?? "an error with no code"}) — its workflows not read before that are not started`);
     }
+  }
+  // The set rule, in provisioning's order (plugins by name, then files by name): it names the later of two files that
+  // take one n8n name, which provisioning would load over the first.
+  const by = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+  const inOrder = [...set].sort((a, b) => by(a.plugin, b.plugin) || by(a.name, b.name));
+  const refused = new Map<string, string>();
+  for (const found of workflowSetProblems(inOrder)) if (!refused.has(found.file)) refused.set(found.file, problemText(found));
+  const startable = new Map<string, Startable>();
+  for (const { file, ...s } of read) {
+    const why = refused.get(file);
+    if (why !== undefined) lines.push(`dispatch: ${file} is not started: it breaks the workflow rules: ${why}`);
+    else startable.set(startableKey(s.plugin, s.workflow), s);
   }
   return { startable, lines };
 }
@@ -195,7 +216,9 @@ export function dispatchSettings(env: Record<string, string | undefined>): Dispa
   if (!triggerKey) return { problem: `coordinator: ${DISPATCH_KEY_ENV} is set, but ${TRIGGER_KEY_ENV} is not: no workflow's trigger could be started — ${none}` };
   const badTrigger = stackKeyProblem(TRIGGER_KEY_ENV, triggerKey);
   if (badTrigger) return { problem: `coordinator: ${badTrigger} — ${none}` };
-  if (!coordinateKey) return { problem: `coordinator: ${DISPATCH_KEY_ENV} is set, but ${COORDINATE_KEY_ENV} is not: no run's late end could be reported — ${none}` };
+  if (!coordinateKey) return { problem: `coordinator: ${DISPATCH_KEY_ENV} is set, but ${COORDINATE_KEY_ENV} is not: no run's late end could be reported — ${none}. Mint one: bun server-portable/keygen.ts --name coordinator --scope coordinate, the line it prints into MCP_ACCESS_KEYS and the key itself here` };
+  // The registry's line for a key (name:scope:hash), pasted where the key goes: every report would be refused 401, the first of them at some run's late end.
+  if (/^[^:\s]+:[a-z]+:[0-9a-f]{64}$/.test(coordinateKey)) return { problem: `coordinator: ${COORDINATE_KEY_ENV} holds a key's line for MCP_ACCESS_KEYS (name:scope:hash), not the key itself, which keygen prints above that line — ${none}` };
   // A brain key, whose length is the registry's to rule: here only that a header carries it whole.
   const badCoordinate = stackKeyProblem(COORDINATE_KEY_ENV, coordinateKey, 1);
   if (badCoordinate) return { problem: `coordinator: ${badCoordinate} — ${none}` };
@@ -207,15 +230,20 @@ export function dispatchSettings(env: Record<string, string | undefined>): Dispa
 
 /**
  * The NO_PROXY value that keeps calls to `origins` off a proxy the process's
- * environment names: `current`'s entries, then each origin's host that is not
- * among them. Bun's fetch sends a plain-http call through HTTP_PROXY or
- * ALL_PROXY, headers and body with it (measured on 1.5.0, review pass 1), and
- * an engine's own settings can put one in a container's environment; the
- * trigger key and the `coordinate` key go to n8n and the REST core alone.
- * Pure: the coordinator sets it, in both spellings, before its first call.
+ * environment names: the entries of every spelling the environment holds
+ * (`current`: NO_PROXY's and no_proxy's), each once, then each origin's host
+ * that is not among them. Bun's fetch sends a plain-http call through
+ * HTTP_PROXY or ALL_PROXY, headers and body with it (measured on 1.5.0,
+ * review pass 1), and an engine's own settings can put one in a container's
+ * environment; the trigger key and the `coordinate` key go to n8n and the
+ * REST core alone. Pure: the coordinator writes the one value to both
+ * spellings before its first call. One value, since Bun reads the lower-case
+ * spelling first: a no_proxy made of the two hosts alone would stand in
+ * front of an operator's NO_PROXY and put their own exemptions back on the
+ * proxy, for this process and each pass it starts (review pass 2).
  */
-export function offProxy(origins: readonly string[], current: string | undefined): string {
-  const have = (current ?? "").split(",").map((h) => h.trim()).filter(Boolean);
+export function offProxy(origins: readonly string[], ...current: (string | undefined)[]): string {
+  const have = current.flatMap((c) => (c ?? "").split(",")).map((h) => h.trim()).filter((h, i, all) => h !== "" && all.indexOf(h) === i);
   const hosts = origins.map((o) => new URL(o).hostname).filter((h, i, all) => all.indexOf(h) === i && !have.includes(h));
   return [...have, ...hosts].join(",");
 }
@@ -259,6 +287,13 @@ export function answerOf(end: TriggerEnd): DispatchAnswer {
 /** The answer as the text sent: n8n's own text inside it, as it came, so a figure or a key this process would read otherwise reaches the REST core unchanged. Pure. */
 export const answerText = (end: TriggerEnd): string => (end.kind === "answered" ? `{"outcome":"answered","answer":${end.raw}}` : JSON.stringify(answerOf(end)));
 
+/** What an operator does about a code that names a fault of the stack's own setting up, said once with its line. */
+export const REMEDIES: Readonly<Record<string, string>> = {
+  N8N_UNREACHABLE: "n8n is not up, or not on this coordinator's network: bring the orchestration profile up",
+  NOT_PUBLISHED: "n8n has no workflow published at that path: run provisioning (bun deploy/orchestration/provision.ts)",
+  TRIGGER_REFUSED: `this coordinator's ${TRIGGER_KEY_ENV} is not the value provisioning gave n8n: set one value in the env file, run provisioning and recreate the coordinator`,
+};
+
 /** Whether n8n said the execution ended: it answered 200 or 500. What a late report tells. Pure. */
 export const endSeen = (end: TriggerEnd): boolean => end.kind === "answered" || end.kind === "bad_answer" || (end.kind === "status" && end.status === 500);
 
@@ -294,6 +329,11 @@ export type DispatcherOptions = DispatchSettings & {
   reportWaitsMs?: readonly number[];
   /** SAY_EVERY_MS unless a suite shortens it. */
   sayEveryMs?: number;
+  /** REPORT_TIMEOUT_MS unless a suite shortens it. */
+  reportTimeoutMs?: number;
+  /** Ask the REST core at the start whether it lists the `coordinate` key (probeKey): the coordinator's, which a suite leaves off. With it, the waits before each further ask while the REST core does not answer: PROBE_WAITS_MS unless a suite shortens them. */
+  probeKey?: boolean;
+  probeWaitsMs?: readonly number[];
 };
 
 export type Dispatcher = {
@@ -314,6 +354,8 @@ export const REPORT_WAITS_MS: readonly number[] = [250, 1000, 4000];
 export const REPORT_TIMEOUT_MS = 10_000;
 /** A kind of line is said at most once in this long, the next saying how many more there were. */
 export const SAY_EVERY_MS = 60_000;
+/** The start's ask about the `coordinate` key is made again after each of these while the REST core does not answer (it may still be starting), then left: about a minute in all. */
+export const PROBE_WAITS_MS: readonly number[] = [1000, 2000, 4000, 8000, 15_000, 30_000];
 
 const digest = (s: string) => createHash("sha256").update(s).digest();
 const HEADERS = { "content-type": "application/json", "cache-control": "no-store" } as const;
@@ -339,8 +381,19 @@ export function startDispatch(opts: DispatcherOptions): Dispatcher {
   let closing = false;
   /** The stop has begun: its promise, which a second call waits on. */
   let stopping: Promise<void> | null = null;
-  let stop!: () => void;
-  const stopped = new Promise<"stopped">((settle) => { stop = () => settle("stopped"); });
+  // What a stop wakes: one callback for each wait, there only while that wait lasts. One promise for the dispatcher's
+  // whole life would keep, in each race it was part of, the race's result: every answered run's whole answer, until
+  // the stop (measured in review pass 2: 3,000 answers of 100 kB held 293 MiB).
+  const wakers = new Set<() => void>();
+  const untilStopped = (): { stopped: Promise<"stopped">; over: () => void } => {
+    let wake!: () => void;
+    const stopped = new Promise<"stopped">((settle) => { wake = () => settle("stopped"); });
+    if (stopping !== null) wake(); else wakers.add(wake);
+    return { stopped, over: () => void wakers.delete(wake) };
+  };
+  /** Aborted at the stop: a report or a probe on its way ends with it. */
+  const halt = new AbortController();
+  const reportTimeoutMs = opts.reportTimeoutMs ?? REPORT_TIMEOUT_MS;
 
   // One line a kind in SAY_EVERY_MS: a workflow failing thirty times a second says so once a minute, with the count.
   const said = new Map<string, { at: number; more: number }>();
@@ -414,21 +467,64 @@ export function startDispatch(opts: DispatcherOptions): Dispatcher {
             headers: { [KEY_HEADERS[0]]: opts.coordinateKey, "content-type": "application/json" },
             body: JSON.stringify({ run: p.run }),
             redirect: "manual",
-            signal: AbortSignal.timeout(REPORT_TIMEOUT_MS),
+            signal: AbortSignal.any([AbortSignal.timeout(reportTimeoutMs), halt.signal]),
           });
           status = res.status;
           void res.body?.cancel().catch(() => {});
         } catch { status = null; }
         if (status === 200) return;
+        if (halt.signal.aborted) continue;
         const again = (status === null || status === 503) && i < waits.length && stopping === null;
         if (!again) {
           say(`report ${status}`, `the late end of ${named(p)} was not recorded: the REST core ${status === null ? "did not answer" : `answered ${status}`} at ${RUN_END_PATH}${status === 401 ? ` (${COORDINATE_KEY_ENV} is not a \`coordinate\` key it lists, or is revoked)` : ""} — the run is closed by its sweep all the same`);
           return;
         }
-        await Promise.race([Bun.sleep(waits[i]!), stopped]);
+        const w = untilStopped();
+        await Promise.race([Bun.sleep(waits[i]!), w.stopped]);
+        w.over();
       }
     };
     const going: Promise<void> = tell().finally(() => reports.delete(going));
+    reports.add(going);
+  };
+
+  /**
+   * Ask the REST core, once at the start, whether it lists the `coordinate` key (chosen by the maintainer on
+   * 2026-12-31): a report of a digest no run has. 404 says the key is taken and the run is not there, which is the
+   * right answer; 401 says the key is not one it lists, which would otherwise show only at some run's late end. No
+   * answer, or a 503, is asked again (the REST core may still be starting), then left and said. The dispatch runs
+   * on whatever it hears.
+   */
+  const probeKey = () => {
+    const probeWaits = opts.probeWaitsMs ?? PROBE_WAITS_MS;
+    const ask = async () => {
+      for (let i = 0; ; i++) {
+        if (stopping !== null) return;
+        let status: number | null = null;
+        try {
+          const res = await fetch(`${api}${RUN_END_PATH}`, {
+            method: "POST",
+            headers: { [KEY_HEADERS[0]]: opts.coordinateKey, "content-type": "application/json" },
+            body: JSON.stringify({ run: createHash("sha256").update(crypto.getRandomValues(new Uint8Array(16))).digest("hex") }),
+            redirect: "manual",
+            signal: AbortSignal.any([AbortSignal.timeout(reportTimeoutMs), halt.signal]),
+          });
+          status = res.status;
+          void res.body?.cancel().catch(() => {});
+        } catch { status = null; }
+        if (halt.signal.aborted) return;
+        if (status === 404) { log(`dispatch: the REST core lists this coordinator's \`coordinate\` key (asked at ${RUN_END_PATH} for a run that is not there: 404)`); return; }
+        if (status === 401) { log(`dispatch: the REST core does not list this coordinator's \`coordinate\` key (401 at ${RUN_END_PATH}): no run's late end will be recorded until ${COORDINATE_KEY_ENV} is the key itself, its line (keygen.ts --scope coordinate) is in MCP_ACCESS_KEYS, and the REST core and the coordinator are recreated`); return; }
+        if (!((status === null || status === 503) && i < probeWaits.length)) {
+          log(`dispatch: could not ask the REST core whether it lists this coordinator's \`coordinate\` key: it ${status === null ? "did not answer" : `answered ${status}`} at ${RUN_END_PATH} — a key it does not list will show at a run's late end`);
+          return;
+        }
+        const w = untilStopped();
+        await Promise.race([Bun.sleep(probeWaits[i]!), w.stopped]);
+        w.over();
+      }
+    };
+    const going: Promise<void> = ask().finally(() => reports.delete(going));
     reports.add(going);
   };
 
@@ -439,14 +535,19 @@ export function startDispatch(opts: DispatcherOptions): Dispatcher {
     else release(p);
   };
 
-  /** One request, from its place to its answer. */
-  const run = async (r: DispatchRequest): Promise<Response> => {
+  /** One request, from its place to its answer. `gone` aborts when the REST core's request does. */
+  const run = async (r: DispatchRequest, gone: AbortSignal): Promise<Response> => {
     const s = opts.workflows.get(startableKey(r.plugin, r.workflow));
-    if (!s) { say("NO_WORKFLOW", `no workflow an enabled plugin declares, with a file that keeps the rules, is ${JSON.stringify(`${r.plugin}/${r.workflow}`.slice(0, 200))}, as read at this coordinator's start — the run answers unavailable (NO_WORKFLOW)`); return answered({ outcome: "unavailable", code: "NO_WORKFLOW" }); }
+    if (!s) { say("NO_WORKFLOW", `no workflow an enabled plugin declares, with a file that keeps the rules, is ${JSON.stringify(`${r.plugin}/${r.workflow}`.slice(0, 200))}, as read at this coordinator's start — the run answers unavailable (NO_WORKFLOW); after a change to OB1_PLUGINS, a declaration or a workflow file, rebuild the image and recreate the coordinator`); return answered({ outcome: "unavailable", code: "NO_WORKFLOW" }); }
     const now = Date.now();
-    if (r.deadlineMs - now > s.deadlineS * 1000 + DEADLINE_SLACK_MS) return refusal("REFUSED_INPUT", `deadlineMs is past the workflow's declared deadline of ${s.deadlineS} seconds`);
-    if (places.has(r.run)) { say(`in flight ${s.plugin}/${s.workflow}`, `${named({ ...s, run: r.run })} was asked for while an execution of it holds its place — refused (RUN_IN_FLIGHT)`); return refusal("RUN_IN_FLIGHT"); }
-    if (r.deadlineMs <= now) return answered({ outcome: "unavailable", code: "PAST_DEADLINE" });
+    const asked = { ...s, run: r.run };
+    if (r.deadlineMs - now > s.deadlineS * 1000 + DEADLINE_SLACK_MS) {
+      say(`past declared ${s.plugin}/${s.workflow}`, `${named(asked)}: its deadline is past the workflow's declared ${s.deadlineS} s — refused (REFUSED_INPUT); where every run of a workflow is refused so, the database's clock is ahead of this host's`);
+      return refusal("REFUSED_INPUT", `deadlineMs is past the workflow's declared deadline of ${s.deadlineS} seconds`);
+    }
+    const holder = places.get(r.run);
+    if (holder) { say(`in flight ${holder.plugin}/${holder.workflow}`, `${named(holder)} was asked for again while an execution of it holds its place — refused (RUN_IN_FLIGHT)`); return refusal("RUN_IN_FLIGHT"); }
+    if (r.deadlineMs <= now) { say(`PAST_DEADLINE ${s.plugin}/${s.workflow}`, `${named(asked)}: asked for at or past its deadline — unavailable (PAST_DEADLINE), nothing was started`); return answered({ outcome: "unavailable", code: "PAST_DEADLINE" }); }
 
     const p: Held = { run: r.run, plugin: s.plugin, workflow: s.workflow, class: r.class, since: now, state: "waiting", abort: new AbortController(), timer: null };
     places.set(p.run, p);
@@ -454,7 +555,9 @@ export function startDispatch(opts: DispatcherOptions): Dispatcher {
     const call = trigger(s, r.handle, p.abort.signal);
     let deadlineTimer: ReturnType<typeof setTimeout> | null = null;
     const deadline = new Promise<"deadline">((settle) => { deadlineTimer = setTimeout(() => settle("deadline"), Math.max(0, r.deadlineMs - Date.now())); });
-    const first = await Promise.race([call, deadline, stopped]);
+    const wait = untilStopped();
+    const first = await Promise.race([call, deadline, wait.stopped]);
+    wait.over();
     if (deadlineTimer) clearTimeout(deadlineTimer);
 
     if (first === "stopped") {
@@ -463,9 +566,12 @@ export function startDispatch(opts: DispatcherOptions): Dispatcher {
       return answered({ outcome: "outcome_unknown", code: "COORDINATOR_STOPPED" });
     }
     if (first !== "deadline") {
-      const answer = answerOf(first);
-      if (answer.outcome !== "answered") say(`${answer.code} ${s.plugin}/${s.workflow}`, `${named(p)}: ${answer.outcome} (${answer.code})${first.kind === "status" ? `, n8n's status ${first.status}` : ""}`);
-      settle(p, s, first, false);
+      if (first.kind !== "answered") {
+        const answer = answerOf(first) as Exclude<DispatchAnswer, { outcome: "answered" }>;
+        say(`${answer.code} ${s.plugin}/${s.workflow}`, `${named(p)}: ${answer.outcome} (${answer.code})${first.kind === "status" ? `, n8n's status ${first.status}` : ""}${REMEDIES[answer.code] ? ` — ${REMEDIES[answer.code]}` : ""}`);
+      }
+      // An answer nobody is there to hear is carried by nothing: its end is reported, as a late one is.
+      settle(p, s, first, gone.aborted);
       return new Response(answerText(first), { status: 200, headers: HEADERS });
     }
 
@@ -474,7 +580,9 @@ export function startDispatch(opts: DispatcherOptions): Dispatcher {
     const limit = Math.max(r.deadlineMs, now + s.executionMs) + s.graceMs;
     void (async () => {
       let limitTimer: ReturnType<typeof setTimeout> | null = null;
-      const late = await Promise.race([call, new Promise<"limit">((settle) => { limitTimer = setTimeout(() => settle("limit"), Math.max(0, limit - Date.now())); }), stopped]);
+      const wait = untilStopped();
+      const late = await Promise.race([call, new Promise<"limit">((settle) => { limitTimer = setTimeout(() => settle("limit"), Math.max(0, limit - Date.now())); }), wait.stopped]);
+      wait.over();
       if (limitTimer) clearTimeout(limitTimer);
       if (late === "stopped" || late === "limit") {
         p.abort.abort();
@@ -490,11 +598,16 @@ export function startDispatch(opts: DispatcherOptions): Dispatcher {
   const server = Bun.serve({
     port: opts.port ?? DISPATCH_PORT,
     ...(opts.hostname ? { hostname: opts.hostname } : {}),
-    // Bun's own bound on a body, which it answers 413 for before this handler runs: no key is asked for, and nothing is read.
+    // Bun's own bound on a body. Where the request says its length, Bun answers 413 before this handler runs, key or
+    // no key; where it does not (a chunked body), the handler runs, so the key is asked for first and the 413 comes at
+    // the read.
     maxRequestBodySize: DISPATCH_BODY_MAX,
     async fetch(req, srv) {
       // The key before anything else of the request is read: its URL, its method, its body.
-      if (!keyOk(req.headers.get(DISPATCH_HEADER))) return refusal("UNAUTHORIZED");
+      if (!keyOk(req.headers.get(DISPATCH_HEADER))) {
+        say("UNAUTHORIZED", `a request without this coordinator's dispatch key was refused (UNAUTHORIZED): if it is the REST core's, its ${DISPATCH_KEY_ENV} is another value than this coordinator's`);
+        return refusal("UNAUTHORIZED");
+      }
       let path: string | null = null;
       try { path = new URL(req.url).pathname; } catch { path = null; }
       if (path !== DISPATCH_PATH || req.method !== "POST") return refusal("NO_ROUTE");
@@ -505,13 +618,15 @@ export function startDispatch(opts: DispatcherOptions): Dispatcher {
       if (closing) return refusal("STOPPING");
       const read = readDispatchRequest(body);
       if ("problem" in read) return refusal("REFUSED_INPUT", read.problem);
-      // The wait is the run's deadline's, not the listener's idle bound.
+      // The wait is the run's deadline's, not the listener's idle bound. (On Bun 1.5.0 a request that waits 19 s is
+      // not cut without this line either; it is kept against a runtime that counts a waiting request as idle.)
       srv.timeout(req, 0);
-      return run(read.request);
+      return run(read.request, req.signal);
     },
     error() { return json(500, { code: "FAULT" }); },
   });
 
+  if (opts.probeKey) probeKey();
   return {
     port: server.port as number,
     places: () => [...places.values()].map(({ run, plugin, workflow, class: c, since, state }) => ({ run, plugin, workflow, class: c, since, state })),
@@ -521,7 +636,9 @@ export function startDispatch(opts: DispatcherOptions): Dispatcher {
       if (stopping) return stopping;
       closing = true;
       stopping = (async () => {
-        stop();
+        halt.abort();
+        for (const wake of [...wakers]) wake();
+        wakers.clear();
         // A place held past its end goes now. One still waited for goes as its request hears the stop, which drops
         // n8n's connection and answers COORDINATOR_STOPPED; a moment for those, and for a report on its way.
         for (const p of [...places.values()]) if (p.state === "held") release(p);

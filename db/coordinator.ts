@@ -491,7 +491,7 @@ export type CoordinatorOptions = {
   /** The port the api's listener takes, where OB1_SLOT_RELAY_KEY is set: RELAY_PORT unless a test asks for another (0, any free). */
   relayPort?: number;
   /** The dispatch's own, where OB1_DISPATCH_KEY is set: its port (DISPATCH_PORT; 0, any free), n8n's and the REST core's origins and the plugins' directory, each the stack's unless a test plants another. */
-  dispatch?: { port?: number; n8n?: string; api?: string; pluginsDir?: string };
+  dispatch?: { port?: number; n8n?: string; api?: string; pluginsDir?: string; probeWaitsMs?: readonly number[] };
 };
 
 /** Start the children OB1_PASSES names; `done` settles with 0 once a stop has ended them all and the row says so. */
@@ -630,11 +630,12 @@ function listenForRuns(env: Record<string, string | undefined>, o: NonNullable<C
   // The two calls it makes go to n8n and the REST core direct, whatever proxy this process's environment names: the
   // trigger key and the `coordinate` key ride on them (dispatch.ts, offProxy). Bun reads the setting at each call.
   const origins = [o.n8n ?? N8N_ORIGIN, o.api ?? API_ORIGIN];
-  for (const name of ["NO_PROXY", "no_proxy"]) process.env[name] = offProxy(origins, process.env[name]);
+  const direct = offProxy(origins, process.env.NO_PROXY, process.env.no_proxy);
+  for (const name of ["NO_PROXY", "no_proxy"]) process.env[name] = direct;
   try {
     const { startable, lines } = readWorkflows(o.pluginsDir ?? join(HERE, "../plugins"), pluginNames(env.OB1_PLUGINS));
     for (const line of lines) err(line);
-    const d = startDispatch({ ...settings, workflows: startable, port, log: err, ...(host ? { hostname: host } : {}), n8n: origins[0]!, api: origins[1]! });
+    const d = startDispatch({ ...settings, workflows: startable, port, log: err, ...(host ? { hostname: host } : {}), n8n: origins[0]!, api: origins[1]!, probeKey: true, ...(o.probeWaitsMs ? { probeWaitsMs: o.probeWaitsMs } : {}) });
     const names = [...startable.keys()];
     err(`coordinator: starts the runs the REST core asks for, on :${d.port}${DISPATCH_PATH} (${DISPATCH_KEY_ENV}) — ${names.length ? `${names.length} workflow${names.length === 1 ? "" : "s"} the enabled plugins declare: ${names.join(", ")}` : "no enabled plugin declares a workflow it could start, so every request answers NO_WORKFLOW"}`);
     return d;

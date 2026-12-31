@@ -1572,9 +1572,9 @@ services:
       # How many calls the coordinator's own fetch makes at once: Bun's 256
       # unless set. Past it a trigger's call waits its turn inside the
       # process while its run's deadline runs (measured, SMD-5504 review
-      # pass 1: with 300 runs waiting on n8n, one more reached n8n 3.9 s
-      # late; at 1024, 1 ms). The dispatch's caps stay under this figure
-      # (SMD-5504 PR 2). The coordinator's own: no pass is handed it.
+      # pass 1: with 300 runs waiting 4 s on n8n, one more reached n8n 3.9 s
+      # late; at 1024, 1 ms). The dispatch's caps are to stay under this
+      # figure (SMD-5504 PR 2). The coordinator's own: no pass is handed it.
       BUN_CONFIG_MAX_HTTP_REQUESTS: "1024"
     # The server's host alias (SMD-1875): the passes dial OB1_LLM_BASE_URL
     # too, and on Linux Docker Option B's name exists only through this entry.
