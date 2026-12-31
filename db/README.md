@@ -10047,7 +10047,7 @@ Which sources a run reads (SMD-2221): `--source all` or `--source <one>` means
 what it says, whatever flags stand beside it. With no `--source`, a run that gives
 one or more adapter inputs by flag (`--linear`, `--markdown`, `--items`) reads
 those sources alone, so `--markdown ~/vault --allow ~/vault` imports the vault
-and not the fork's change records and every commit since the pin; a run that
+and not the repository's change records and every commit since the pin; a run that
 gives none reads every source (`all`, as before, `OB1_MARKDOWN_DIR`'s vault
 included) and says on stderr which it skipped for lack of an input. A flag
 beside a `--source` that leaves its source out is said on stderr and not read.

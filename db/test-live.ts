@@ -24563,12 +24563,14 @@ if (want("19")) {
     const said = (r: { code: number | null; out: string; err: string }) => `exit ${r.code}: ${r.out.trim().split("\n").join(" | ")} / ${r.err.trim().split("\n").join(" | ").slice(0, 200)}`;
     const vaultAlone = /^ {2}sources: markdown — named by its flag, --markdown /m;
     const twoNotes = /^ {2}markdown: 2 record\(s\)$/m;
-    const repoRecords = /^ {2}(fork|commit): /m;
+    const changeSource = "fork";
+    const repoRecords = new RegExp(`^ {2}(${changeSource}|commit): `, "m");
+    const changeRecords = new RegExp(`^ {2}${changeSource}: \\d+ record\\(s\\)$`, "m");
     try {
       for (const [cwd, where] of [[HERE, "db/"], [parent, "the vault's parent"], [tmpdir(), "the temp directory"]] as const) {
         const r = run(cwd, "--markdown", vault, "--allow", vault, "--dry-run");
         assert(r.code === 0 && vaultAlone.test(r.out) && twoNotes.test(r.out) && !repoRecords.test(r.out) && /total: 2 to write/.test(r.out),
-          `--markdown <vault> --allow <vault> --dry-run counts the vault alone, no fork or commit record, from ${where} (${said(r)})`);
+          `--markdown <vault> --allow <vault> --dry-run counts the vault alone, no change-record or commit line, from ${where} (${said(r)})`);
       }
       const bare = run(parent, "--markdown", "vault", "--allow", "vault", "--dry-run");
       assert(bare.code === 0 && vaultAlone.test(bare.out) && twoNotes.test(bare.out) && !/REFUSED/.test(bare.out) && /total: 2 to write/.test(bare.out),
@@ -24580,14 +24582,15 @@ if (want("19")) {
       assert([noneDry, none].every((r) => r.code === 2 && refusedAll.test(r.err) && /markdown: 2 record\(s\) — 2 REFUSED by the allowlist/.test(r.out) && !/total:|inserted/.test(r.out)) && (await count("markdown")) === before,
         `an allowlist that admits none of a named source's records exits 2 naming the allowlist, dry or not, and writes nothing (${said(noneDry)} || ${said(none)})`);
       const all = run(parent, "--source", "all", "--markdown", "vault", "--allow", "vault", "--since", "HEAD", "--dry-run");
-      assert(all.code === 0 && /^ {2}sources: all — named by --source$/m.test(all.out) && /^ {2}fork: \d+ record\(s\)$/m.test(all.out) && /^ {2}commit: 0 record\(s\)$/m.test(all.out) && twoNotes.test(all.out),
+      assert(all.code === 0 && /^ {2}sources: all — named by --source$/m.test(all.out) && changeRecords.test(all.out) && /^ {2}commit: 0 record\(s\)$/m.test(all.out) && twoNotes.test(all.out),
         `--source all beside --markdown still runs every source (${said(all)})`);
       const noFlag = run(HERE, "--since", "HEAD", "--dry-run");
-      assert(noFlag.code === 0 && /^ {2}sources: all — by default: no --source and no adapter flag/m.test(noFlag.out) && /^ {2}fork: \d+ record\(s\)$/m.test(noFlag.out) && /^ {2}commit: 0 record\(s\)$/m.test(noFlag.out)
+      assert(noFlag.code === 0 && /^ {2}sources: all — by default: no --source and no adapter flag/m.test(noFlag.out) && changeRecords.test(noFlag.out) && /^ {2}commit: 0 record\(s\)$/m.test(noFlag.out)
              && !/^ {2}markdown: \d/m.test(noFlag.out) && /markdown: skipped/.test(noFlag.err) && /linear: skipped/.test(noFlag.err) && /items: skipped/.test(noFlag.err),
         `a run with no adapter flag is as before: every source, each without an input said skipped (${said(noFlag)})`);
-      const other = run(parent, "--source", "fork", "--markdown", "vault", "--dry-run");
-      assert(other.code === 0 && /^ {2}sources: fork — named by --source$/m.test(other.out) && !/^ {2}markdown: \d/m.test(other.out) && /--markdown given but markdown is not in --source fork; the vault was not read/.test(other.err),
+      const other = run(parent, "--source", "commit", "--markdown", "vault", "--since", "HEAD", "--dry-run");
+      assert(other.code === 0 && /^ {2}sources: commit — named by --source$/m.test(other.out) && /^ {2}commit: 0 record\(s\)$/m.test(other.out) && !/^ {2}markdown: \d/m.test(other.out)
+             && /--markdown given but markdown is not in --source commit; the vault was not read/.test(other.err),
         `--source <one> beside an adapter flag reads that one, the flag said and not read (${said(other)})`);
     } finally {
       rmSync(parent, { recursive: true, force: true });

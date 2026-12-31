@@ -47,7 +47,7 @@
  * what it says, whatever flags stand beside it. With no `--source`, a run that
  * gives one or more adapter inputs by flag (`--linear`, `--markdown`, `--items`)
  * reads those sources alone, so `--markdown ~/vault` imports the vault and not
- * the fork's change records and commits; a run that gives none reads every
+ * the repository's change records and commits; a run that gives none reads every
  * source (`all`, as before), the environment's OB1_MARKDOWN_DIR included, and
  * says on stderr which it skipped for lack of an input. The count line says
  * which sources ran and why: named by `--source`, by their flag, or all by
@@ -892,8 +892,8 @@ function selfCheck(): number {
   ok(pick(undefined, {}).startsWith(`${all}|all — by default`), `no --source and no adapter flag reads every source, by default (${pick(undefined, {})})`);
   ok(pick(undefined, { markdown: "vault" }) === "markdown|markdown — named by its flag, --markdown (--source all reads every source beside it)", `an adapter flag with no --source reads its source alone, named by its flag (${pick(undefined, { markdown: "vault" })})`);
   ok(pick(undefined, { items: "-", linear: "d.json" }).startsWith("linear,items|linear, items — named by their flags, --linear, --items"), `two adapter flags read their two sources, in the sources' order (${pick(undefined, { items: "-", linear: "d.json" })})`);
-  ok(pick("all", { markdown: "vault" }) === `${all}|all — named by --source` && pick("fork", { markdown: "vault" }) === "fork|fork — named by --source", "--source all and --source <one> mean what they say, whatever flags stand beside them");
-  ok(JSON.stringify(sourcesAllRefused({ fork: 3, markdown: 2, items: 0 }, { markdown: 2 })) === '["markdown"]' && sourcesAllRefused({ markdown: 2 }, { markdown: 1 }).length === 0 && sourcesAllRefused({ items: 0 }, {}).length === 0,
+  ok(pick("all", { markdown: "vault" }) === `${all}|all — named by --source` && pick("commit", { markdown: "vault" }) === "commit|commit — named by --source", "--source all and --source <one> mean what they say, whatever flags stand beside them");
+  ok(JSON.stringify(sourcesAllRefused({ commit: 3, markdown: 2, items: 0 }, { markdown: 2 })) === '["markdown"]' && sourcesAllRefused({ markdown: 2 }, { markdown: 1 }).length === 0 && sourcesAllRefused({ items: 0 }, {}).length === 0,
     "a source whose every record the allowlist refused is named, beside another source's records; one refused in part, or with no record, is not");
   ok(runName("t", new Date("2026-09-23T00:00:00.000Z")) === "t@2026-09-23T00:00:00.000Z", "a run is named by tool and moment");
   const runner = ingestActor("orchestration-runner");
