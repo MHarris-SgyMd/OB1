@@ -17887,21 +17887,23 @@ if (want("16")) {
   const consolidateKeyless = (...extra: string[]) => runScript(["bun", join(HERE, "consolidate.ts"), "--url", URL_!, ...extra], { env: keyless, cwd: HERE });
   /** The decided-by lines a run printed, trimmed. */
   const decidedBy = (out: string) => out.split("\n").filter((l) => /decided by:/.test(l)).map((l) => l.trim());
-  assert(/decided by: consolidator \(/.test(forced.out) && /decided by: consolidator \(/.test(unforced.out)
+  // SMD-4825: in the replies' sentence (render.ts's reviewerText), "name, kind"; the CLI's own said "name (kind)".
+  assert(/decided by: consolidator, /.test(forced.out) && /decided by: consolidator, /.test(unforced.out)
       && JSON.stringify(await reviewerOf(directed.id)) === JSON.stringify({ by: "consolidator", agent: agent.id }),
     `the accept and the reject each say who decided, and the row records the worker's key and agent (${decidedBy(unforced.out)[0]})`);
   const noKeyReject = await consolidateKeyless("--reject", undirected.id, "--note", "no key");
-  assert(noKeyReject.code === 0 && /decided by: consolidate, no agent id recorded \(run with no key, or a key that did not resolve\)/.test(noKeyReject.out)
+  const NO_KEY_DECIDED = "decided by: consolidate, no agent id recorded (run with no key — the CLI's or a worker's — or a key that did not resolve)";
+  assert(noKeyReject.code === 0 && decidedBy(noKeyReject.out).includes(NO_KEY_DECIDED)
       && JSON.stringify(await reviewerOf(undirected.id)) === JSON.stringify({ by: "consolidate", agent: null }),
     `a reject run with no key records 'consolidate' and no agent, and says so (${decidedBy(noKeyReject.out)[0]})`);
   const listRejected = await consolidate("--list", "rejected");
   const decidedLines = decidedBy(listRejected.out);
-  assert(decidedLines.length === 2 && decidedLines.includes("decided by: consolidator (a key the registry has not classified)") && decidedLines.includes("decided by: consolidate, no agent id recorded (run with no key, or a key that did not resolve)"),
+  assert(decidedLines.length === 2 && decidedLines.includes("decided by: consolidator, a key the registry has not classified") && decidedLines.includes(NO_KEY_DECIDED),
     `--list rejected shows who decided each row (${decidedLines.join(" | ")})`);
   await sql`UPDATE ob1_agents SET kind = 'operator' WHERE canonical_agent_id = ${agent.id}::uuid`;
   const listClassified = await consolidate("--list", "rejected");
   await sql`UPDATE ob1_agents SET kind = NULL WHERE canonical_agent_id = ${agent.id}::uuid`;
-  assert(listClassified.out.includes("decided by: consolidator (operator — classified after it decided)") && listClassified.out.includes("decided by: consolidate, no agent id recorded"),
+  assert(listClassified.out.includes("decided by: consolidator, operator — classified after it decided") && listClassified.out.includes("decided by: consolidate, no agent id recorded"),
     `a key classified after it decided reads the registry's kind now, said so; a decision with no agent lends none (${decidedBy(listClassified.out).join(" | ")})`);
   // SMD-4446 PR 3a-1, review pass 5: a name that shows nothing names nobody on this line, as on the replies' since
   // that change's fourth pass (this door alone still tested the raw name and printed "decided by: , no agent id
@@ -17925,25 +17927,27 @@ if (want("16")) {
     try { unseenPage = await unseenStore.listSupersessionProposals({ status: "rejected" }); } finally { await unseenStore.close(); }
     const valued = unseenPage.proposals.find((x) => x.id === undirected.id);
     const told = decidedBy(renderSupersessionProposals({ ok: true, value: { status: "rejected", proposals: unseenPage.proposals, cursor: null, remaining: 0, pastCursor: false, reviewersRead: unseenPage.reviewersRead } } as never).content[0].text);
+    // SMD-4825: --list prints the tool's sentence of the tool's value, so the two print each row in the same words.
     unseenRead.push([blankNamed.by === unseen && blankNamed.agent === null,
-      listBlank.length === 2 && listBlank.includes(NOBODY_LISTED) && listBlank.includes("decided by: consolidator (a key the registry has not classified)"),
+      listBlank.length === 2 && listBlank.includes(NOBODY_LISTED) && listBlank.includes("decided by: consolidator, a key the registry has not classified"),
       unseenPage.reviewersRead === true && valued !== undefined && valued.reviewer === null,
-      told.length === 2 && told.includes(NOBODY_LISTED) && told.includes("decided by: consolidator, a key the registry has not classified")].map((ok) => (ok ? "y" : "n")).join(""));
+      told.length === 2 && told.includes(NOBODY_LISTED) && told.includes("decided by: consolidator, a key the registry has not classified"),
+      [...listBlank].sort().join("\n") === [...told].sort().join("\n")].map((ok) => (ok ? "y" : "n")).join(""));
   }
-  assert(unseenRead.join() === "yyyy,yyyy,yyyy",
-    `a decision recorded under a name that shows nothing — white space, a zero-width space, a word joiner and a soft hyphen — names nobody at every reader: --list, the store's value and the tool's text (the row as stamped, --list, the value, the text, a name each: ${unseenRead.join()})`);
+  assert(unseenRead.join() === "yyyyy,yyyyy,yyyyy",
+    `a decision recorded under a name that shows nothing — white space, a zero-width space, a word joiner and a soft hyphen — names nobody at every reader: --list, the store's value and the tool's text, and --list and the text say each row's reviewer in the same words (the row as stamped, --list, the value, the text, the two alike, a name each: ${unseenRead.join()})`);
   const reAccepted = await consolidate("--accept", undirected.id, "--direction", "newer");
   assert(reAccepted.code === 0 && (await supersedesOf(green)) === blue && (await reviewerOf(undirected.id)).by === "consolidator",
     "…and accepted again under the key, the reviewer replaced and the pointer back as the cells below expect it");
   const listAccepted = await consolidate("--list", "accepted");
   const acceptedLines = decidedBy(listAccepted.out);
-  assert(listAccepted.code === 0 && acceptedLines.length === 1 && acceptedLines[0] === "decided by: consolidator (a key the registry has not classified)",
+  assert(listAccepted.code === 0 && acceptedLines.length === 1 && acceptedLines[0] === "decided by: consolidator, a key the registry has not classified",
     `--list accepted shows who decided the accepted row (${acceptedLines.join(" | ")})`);
   // A key classified before it decides: its kind at the decision, with no "since" (the reject clears nothing).
   await sql`UPDATE ob1_agents SET kind = 'agent' WHERE canonical_agent_id = ${agent.id}::uuid`;
   const classifiedReject = await consolidate("--reject", directed.id, "--note", "classified first");
   await sql`UPDATE ob1_agents SET kind = NULL WHERE canonical_agent_id = ${agent.id}::uuid`;
-  assert(classifiedReject.code === 0 && classifiedReject.out.includes("decided by: consolidator (agent)\n"),
+  assert(classifiedReject.code === 0 && classifiedReject.out.includes("decided by: consolidator, agent\n"),
     `a key classified before it decides is recorded with its kind then, and still says it once the registry forgets it (${decidedBy(classifiedReject.out)[0]})`);
   // A brain short of 114 (its columns gone, the trigger with them): a decision still lands, says the row records no
   // reviewer, and rolls nothing back; --list says once that it cannot show who decided. Keyless, so the worker's
@@ -22053,7 +22057,8 @@ if (want("16")) {
                 && cliForceOnReject.code === 2 && cliForceOnReject.out.includes("--force goes with --accept-part: it accepts a settled part whose thought was edited since the part was judged, or one the accept refuses for who wrote the thought that shows it settled (a capture-only key's text, or of lower trust); a reject has no check to waive.")
                 && cliBeside.code === 0 && c3r.status === "rejected" && cliBeside.out.indexOf(`  rejected part ${c3}`) >= 0 && cliBeside.out.indexOf(`  rejected part ${c3}`) < cliBeside.out.indexOf("rejected settled part(s)")
                 && cliBeside.out.includes(`part ${c3} `) && c4Still.status === "pending"
-                && c3r.by === "consolidate" && cliBeside.out.includes("\n  decided by: consolidate, no agent id recorded (run with no key, or a key that did not resolve)\n"),
+                // SMD-4825: the cause in the replies' sentence (render.ts's NO_AGENT_CAUSE), as a proposal's decision says it.
+                && c3r.by === "consolidate" && cliBeside.out.includes("\n  decided by: consolidate, no agent id recorded (run with no key — the CLI's or a worker's — or a key that did not resolve)\n"),
               `over a text that moved, --accept-part is refused, exit 1, naming the side and the listing that shows the part, the part left pending, and for a rejected part offering no reject; with --force it is made and the part records that it was forced; --force on a part's reject is a usage refusal; and a part's decision beside --parts, run with no key, says that cause on its line and is written before the page is listed, which shows it (exit ${cliEdited.code}, ${cliForced.code}, ${cliForceOnReject.code}, ${cliBeside.code}; forced ${c2f.forced})`);
             // (end of SMD-4446 PR 3b-3's rows)
             // SMD-4446 PR 3b-5: an accept checks who wrote the thought that shows the part settled, the proposals' WRITER
