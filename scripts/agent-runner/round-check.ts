@@ -333,9 +333,21 @@ export async function selfCheck(): Promise<number> {
       ok(badRead.readUnreadable === 2 && badRead.lastReadAt === null && badRead.rounds === 2, "a latest round that pushed with no read time is unreadable, not the earlier one's");
       const emptyRead = publishedRun(rec({ rounds: [round(1, "2026-12-15T10:00:00Z", true, P1), round(2, "", true, P2)] }), "file", true);
       const emptyHeld = reworkFirstReasons(ticketFor(), [emptyRead], { ...RULES, rounds: 5 }).reasons;
-      ok(emptyRead.readUnreadable === 2 && emptyRead.lastReadAt === null && emptyRead.pushedHead === P2 && emptyHeld.length === 1 && emptyHeld[0]!.includes("round 2 pushed, but when it read its feedback can't be read"), `a latest round whose read time doesn't parse ("") holds the ticket for that alone (${JSON.stringify(emptyHeld)})`);
+      ok(emptyRead.readUnreadable === 2 && emptyRead.lastReadAt === null && emptyRead.pushedHead === P2 && emptyHeld.length === 1 && emptyHeld[0]!.includes("round 2 pushed, but where its feedback's window ended can't be read"), `a latest round whose read time doesn't parse ("") holds the ticket for that alone (${JSON.stringify(emptyHeld)})`);
       const refusedBad = publishedRun(rec({ rounds: [round(1, "2026-12-15T10:00:00Z", true, P1), round(2, "", true, P2, "no")] }), "file", true);
       ok(refusedBad.readUnreadable === undefined && refusedBad.lastReadAt === "2026-12-15T10:00:00Z", "a bad read time on a round whose push was refused holds nothing: that round moves no window");
+      // SMD-5327 PR 2d (the maintainer's call 2 of 2026-12-30, PR 2d): the next window starts at the last landed round's
+      // `windowEnd`, agent-rework's add it was taken by, its read time standing in on an entry written before.
+      const ended = publishedRun(rec({ rounds: [{ ...round(1, "2026-12-15T10:00:00Z", true, P1), windowEnd: "2026-12-15T08:00:00.000Z" }] }), "file", true);
+      ok(ended.lastReadAt === "2026-12-15T08:00:00.000Z" && ended.readUnreadable === undefined, `a landed round's window's end, not its read time, is where the next window starts (${ended.lastReadAt})`);
+      ok(one.lastReadAt === "2026-12-15T10:00:00Z", "an entry with no windowEnd (written before PR 2d) falls back to its read time");
+      for (const [what, bad] of [["no time", "x"], ["null", null], ["empty", ""]] as const) {
+        const odd = publishedRun(rec({ rounds: [{ ...round(1, "2026-12-15T10:00:00Z", true, P1), windowEnd: bad as unknown as string }] }), "file", true);
+        const oddHeld = reworkFirstReasons(ticketFor(), [odd], RULES).reasons;
+        ok(odd.readUnreadable === 1 && odd.lastReadAt === null && oddHeld.length === 1 && oddHeld[0]!.includes("where its feedback's window ended can't be read"), `a windowEnd that is there but ${what} holds the ticket, never read from the read time (${JSON.stringify(oddHeld)})`);
+      }
+      const refusedEnd = publishedRun(rec({ rounds: [round(1, "2026-12-15T10:00:00Z", true, P1), { ...round(2, "2026-12-16T10:00:00Z", true, P2, "no"), windowEnd: "2026-12-16T08:00:00.000Z" }] }), "file", true);
+      ok(refusedEnd.lastReadAt === "2026-12-15T10:00:00Z", "a later round whose push didn't land moves no window, its windowEnd unread");
       // Review pass 3: a round killed between writing its head and its push's outcome may have pushed.
       const killed = publishedRun(rec({ rounds: [round(1, "2026-12-15T10:00:00Z", true, P1, "yes"), { n: 2, run: "round-2", readAt: "2026-12-16T10:00:00Z", sessionStarted: true, pushedHead: P2 }] }), "file", true);
       const killedHeld = reworkFirstReasons(ticketFor(), [killed], { ...RULES, rounds: 5 }).reasons;
