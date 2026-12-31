@@ -25590,7 +25590,7 @@ if (want("21b")) {
 }
 
 if (want("22")) {
-  console.log("\n[22] one renderer, one merge rule: a corpus dump through ingest-records.ts and the board sync through sync-linear.ts converge on one row in both orders, and an older dump does not move a ticket back (SMD-1958)");
+  console.log("\n[22] one renderer, one merge rule: a corpus dump through ingest-records.ts and the board sync through sync-linear.ts converge on one row in both orders, and an older dump does not move a ticket back (SMD-1958); an edited ticket's tags lose what the new answer leaves out (SMD-4503)");
   const { store, calls, dbNow, sync } = syncHarness(7);
   const ticketRows = async (identifier: string) => (await sql`SELECT count(*)::int AS c FROM thoughts WHERE metadata->>'issue' = ${identifier}`)[0].c as number;
   const holderOf = async (identifier: string) => (await sql`SELECT thought_id::text AS t, canonical FROM thought_sources WHERE system = 'linear' AND identity = ${identifier}`)[0] as { t: string; canonical: string } | undefined;
@@ -25682,6 +25682,26 @@ if (want("22")) {
   assert((await ticketRows("SMD-90020")) === 1 && (await sql`SELECT count(*)::int AS c FROM thoughts WHERE id = ${recordId("linear", "SMD-90020")}::uuid`)[0].c === 0, "…no second row, none on the dump's id");
   const sB2 = await sync(issueB);
   assert(sB2.outcome === "unchanged" && calls.length === 0, `and the sync again reads it unchanged (${sB2.outcome}; calls ${calls.join(",") || "none"})`);
+
+  // A full answer is the new text's whole tag set (SMD-4503). Its own function body: test-live's module body is at
+  // TypeScript's control-flow limit (TS2563). The ticket's row tagged with a person and an earlier alias's type_raw, as an
+  // older text's answer left them; the ticket edited, the stub's answer (a type and a topic) names neither. The row
+  // ends with people [] and type_raw null beside the new tags, and the tags row at the new text. The tooth: a
+  // tagsOverExisting that keeps a key the answer leaves out (its clear dropped) leaves "Old" standing, and this fails.
+  await (async () => {
+    await sql`SELECT update_thought(p_id := ${syncRow!}::uuid, p_metadata_patch := ${{ people: ["Old"], type_raw: "todo" }}::jsonb, p_actor := ${{ name: SYNC_ACTOR, via: "test-live" }}::jsonb)`;
+    const before = (await sql`SELECT metadata FROM thoughts WHERE id = ${syncRow!}::uuid`)[0].metadata as Record<string, unknown>;
+    const editedB: LinearIssue = { ...issueB, description: "Plain, and edited since.", updatedAt: "2026-09-22T04:00:00.000Z" };
+    const sE = await sync(editedB);
+    const rowE = (await sql`SELECT content, COALESCE(content_fingerprint, content_fingerprint_of(content)) AS fp, metadata FROM thoughts WHERE id = ${syncRow!}::uuid`)[0] as { content: string; fp: string; metadata: Record<string, unknown> };
+    const tagsRowE = (await sql`SELECT input_fingerprints AS fps, stale_since IS NOT NULL AS marked FROM derivations
+                                 WHERE artifact_kind = 'metadata' AND produced_by = 'metadata' AND artifact_id = ${syncRow!}::uuid`)[0] as { fps: string[]; marked: boolean } | undefined;
+    assert(JSON.stringify(before.people) === '["Old"]' && before.type_raw === "todo" && sE.outcome === "updated" && calls.join(",") === "embed,tags" && rowE.content === renderIssue(editedB)
+        && JSON.stringify(rowE.metadata.people) === "[]" && "type_raw" in rowE.metadata && rowE.metadata.type_raw === null
+        && rowE.metadata.type === "task" && JSON.stringify(rowE.metadata.topics) === '["zqtopic"]'
+        && tagsRowE !== undefined && !tagsRowE.marked && tagsRowE.fps.join() === rowE.fp,
+      `an issue tagged with people ["Old"], edited so the stub's answer names no people, ends with people [] and type_raw null beside the new tags, the tags row at the new text — not the old text's person standing under it (SMD-4503) (${sE.outcome}; ${calls.join(",")}; people ${JSON.stringify(before.people)} -> ${JSON.stringify(rowE.metadata.people)}, type_raw ${JSON.stringify(before.type_raw)} -> ${JSON.stringify(rowE.metadata.type_raw)}; tags row ${JSON.stringify(tagsRowE)} at ${rowE.fp})`);
+  })();
 
   await store.close();
   for (const id of ids) await sql`DELETE FROM thoughts WHERE id = ${id}::uuid`;
@@ -28907,8 +28927,8 @@ if (want("30")) {
   // none (cold read, second review pass: the presence test recorded nothing
   // for every ticket edit).
   const metaCfg = { metadataModel: "stub-meta", metadataTemperature: 0 };
-  assert(metadataRecipe(metaCfg, tagsOverExisting({ people: [], topics: ["a"], type: "observation" }))?.model === "stub-meta"
-      && metadataRecipe(metaCfg, tagsOverExisting({ topics: ["uncategorized"], type: "observation", metadata_extraction_failed: "provider_timeout" })) === undefined
+  assert(metadataRecipe(metaCfg, tagsOverExisting({ people: [], topics: ["a"], type: "observation" }, { people: ["old"], type_raw: "todo" }))?.model === "stub-meta"
+      && metadataRecipe(metaCfg, tagsOverExisting({ topics: ["uncategorized"], type: "observation", metadata_extraction_failed: "provider_timeout" }, {})) === undefined
       && metadataRecipe(metaCfg, metadataRefused()) === undefined
       && metadataRecipe(metaCfg, { source: "mcp" }) === undefined,
     "the tags' recipe reads the marker's value: a cleared marker (null) beside the extractor's tags is a recipe, a failure reason or a refusal is none, and tags with none of the extractor's keys are none");
