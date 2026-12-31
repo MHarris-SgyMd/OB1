@@ -481,6 +481,36 @@ export const MIRROR_WORDS: { retry_failed: Record<RetryFailedCode, string>; run_
   },
 };
 
+/**
+ * A worker mirror's refusal of its body (SMD-4461): one that is there and is
+ * no JSON object — JSON cut short, an array, a string, a number, `null` — or
+ * one that could not be read. Answered 400 beside its words, as an operation's
+ * refusal is, its line `refused`, and the REST core is not asked: such a body
+ * was once read as none, so `/worker-release-leases` released the lapsed
+ * leases of every pool, and the other two refused an empty work type. No body,
+ * or white space alone, is none, and refused for nothing.
+ */
+export const MIRROR_BODY_CODE = "REFUSED_MIRROR_BODY";
+export const MIRROR_BODY_WORDS = "the body is not a JSON object — send the arguments as one, or no body for none; nothing was run.";
+
+/**
+ * A worker mirror's body as its arguments (SMD-4461): none (white space alone)
+ * is `{}`, a JSON object is itself as given, and anything else is null, which
+ * the mirror refuses (MIRROR_BODY_CODE). `text` is the body as the runtime
+ * decoded it, one byte-order mark dropped as its `json()` drops one, or null
+ * where the read failed.
+ */
+export function mirrorArgs(text: string | null): Record<string, unknown> | null {
+  if (text === null) return null;
+  if (text.trim() === "") return {};
+  try {
+    const value: unknown = JSON.parse(text);
+    return isRecord(value) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
 const named = (v: unknown): string => (typeof v === "string" ? v : "");
 
 /**
