@@ -81,8 +81,9 @@ export function lastAddWrittenOf(t: Ticket, labelId: string): number | null {
  * `windowEnd`, agent-rework's add it was taken by, from SMD-5327 PR 2d, so feedback made after that add and before the
  * round read the PR is the next round's, SMD-5551; its read time on an entry written before; null when none has landed:
  * the PR's opening stands in; review pass 5, so feedback written while a round works is the next round's; SMD-5327 PR 1
- * review pass 2, so feedback a round that pushed nothing read is the next round's too), whether step 0 found CI failing
- * on the head the runner last pushed (`ci.failed`), which relabels the ticket for a person, whether a relabel for a person is
+ * review pass 2, so feedback a round that pushed nothing read is the next round's too), whether step 0 found CI
+ * failing on the head the runner last pushed (`ci.failed`), which relabels the ticket for a person, whether a relabel
+ * for a person is
  * still owed in the record (an owed `label` step, step 0 retrying it), and whether its PR is open as GitHub last
  * answered (null when not read). `tokenOdd` when the token's path is there but isn't a file, or can't be looked at
  * (claims.ts `tokenState` `odd`; PR 2 review pass 8).

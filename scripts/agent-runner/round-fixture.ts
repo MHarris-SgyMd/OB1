@@ -244,7 +244,8 @@ export function roundFixture(fixture: string, pem: string) {
    * GitHub with `main` and the PR's branch, the first run's commit on it (`startHead`); the runner's bare repository
    * with `main` alone and the branch, as live-run.ts leaves it; the published run's record naming the PR, the claim and
    * that head, with no round yet; the claim's token in a runner's directory. No round's own record. With `inState`, the
-   * bare repository is the state directory's `repo.git`, where live-run.ts keeps it (live-round-check.ts drives `main`).
+   * bare repository is the state directory's `repo.git`, where live-run.ts keeps it, for live-round-check.ts's rows
+   * that drive live-run.ts `main`.
    */
   const fresh = (o: { inState?: boolean } = {}): World => {
     const id = nextId();

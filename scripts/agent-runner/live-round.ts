@@ -26,9 +26,10 @@
  * `live-run.ts` exits 1, and step 0 settles the round at its next tick, as one that died at its step, counted toward
  * the cap once its worker session began (record.ts `readRounds`; the maintainer's call 3 of "Decided by the
  * maintainer, 2026-12-30 (PR 2d)"). One before the round's own record is made (`roundStart` refusing) starts no round,
- * and `live-run.ts` says so (review pass 1). This module takes only types from
- * live-run.ts, and none of its imports, followed through, loads reconcile.ts, report.ts or dry-run.ts (type imports
- * aside), so round-run.ts, round-push.ts and rework-reads.ts keep their import rules with it.
+ * and `live-run.ts` says so (review pass 1), or says one may have started where the run records can't be read to
+ * tell (`roundBegan`, review pass 2). This module takes only types from live-run.ts, and none of its imports, followed
+ * through, loads reconcile.ts, report.ts or dry-run.ts (type imports aside), so round-run.ts, round-push.ts and
+ * rework-reads.ts keep their import rules with it.
  */
 
 import { lstatSync, readdirSync } from "node:fs";
@@ -186,8 +187,9 @@ export const roundCommentFile = (dir: string): string => join(dir, "round-commen
  * (`RoundResult.workerReport`: a taken resume's where one was taken, never a resume's words discarded), with the
  * round's run's secret scanner and this host's paths and names as the PR body has them (live.ts `preparePublish`), its
  * run directory shown as `<run>`. A section the scanner flags is withheld in the file, its text never written, and
- * named. Kept owner-only (0600), never through a link (record.ts `writeNoFollow`, as the PR body is kept). Never
- * throws: a comment that can't be built or written is said, and nothing of the sessions' is to be posted.
+ * named; past GitHub's cap the model sections are dropped whole for a line saying so (`trimmed`, review pass 5). Kept
+ * owner-only (0600), never through a link (record.ts `writeNoFollow`, as the PR body is kept). Never throws: a comment
+ * that can't be built or written is said, and nothing of the sessions' is to be posted.
  */
 export function keepRoundComment(w: RoundWired, dir: string, round: RoundResult & { pushable: NonNullable<RoundResult["pushable"]> }): RoundComment {
   try {
@@ -204,9 +206,10 @@ export function keepRoundComment(w: RoundWired, dir: string, round: RoundResult 
 
 /**
  * What a person does by hand for a round's end until SMD-5328 writes it (docs, "What a round leaves"): from the push's
- * end (`end`), or `run()`'s outcome where the round ended before its push. A to-do that asks for a write ends with
+ * end (`end`), or `run()`'s outcome where the round ended before its push. A list that asks for any write ends with
  * where to read what it needs (`roundWhere`): `dir` is the round's own run directory (review pass 3). A pushed round's
- * comment is the file the runner wrote (`comment`, review pass 4).
+ * comment is the file the runner wrote (`comment`, review pass 4), and each to-do that asks for a comment on the PR
+ * ends with `HIDE_PR_COMMENT` (review pass 5).
  */
 export function roundTodo(w: RoundWired, n: number, end: RoundPushEnd | null, outcome: RunResult["outcome"], dir: string, comment: RoundComment | null = null): string[] {
   const todo = roundWrites(w, n, end, outcome, comment);
@@ -255,12 +258,10 @@ function roundWrites(w: RoundWired, n: number, end: RoundPushEnd | null, outcome
 
 /**
  * The pushed round's PR comment, by hand (review pass 4, the maintainer's call 7): the runner's file posted as a
- * conversation comment, never a review, then hidden on GitHub, since rework-reads.ts `mapFeedback` drops a PR comment
- * GitHub marks minimized (`isMinimized`) before any round's feedback is read (rework.ts `feedbackFor`, and
- * `takenFeedbackChanged` at the push), and one left showing under the maintainer's login is the next round's feedback
- * (`HIDE_PR_COMMENT`). A comment the runner couldn't write: the runner's words above alone, nothing of the sessions'. A
- * comment over GitHub's cap holds the runner's facts and a line saying the model sections were omitted, nothing in a
- * withheld section's place (review pass 5).
+ * conversation comment, never a review, then hidden on GitHub (`HIDE_PR_COMMENT` says why). A comment the runner
+ * couldn't write: the runner's words above alone, nothing of the sessions'. A comment over GitHub's cap holds the
+ * runner's facts and a line saying the model sections were omitted, nothing in a withheld section's place (review
+ * pass 5).
  */
 function postComment(w: RoundWired, comment: RoundComment | null): string {
   if (comment === null || !comment.ok) return `the round's comment wasn't written (${comment === null ? "no file was made" : comment.why}): comment on PR #${w.pr} how the round ended in the runner's words above alone, nothing of the sessions', and ${HIDE_PR_COMMENT}`;
@@ -275,8 +276,9 @@ function postComment(w: RoundWired, comment: RoundComment | null): string {
  * The round, run by hand under the bare repository's lock (`lock`, live-run.ts `lockBareRepo`): the lock asked first
  * (released: refused, nothing written), then `run()`; a round left pushable has the lock asked again (released
  * meanwhile: refused, nothing more written, the round left at its gate for step 0 to settle as one that died there,
- * counted, as round-run.ts says of a pushable round left unpushed), then `roundPush` with what `run()` answered. Each
- * end is said through `out`, with what a person does by hand (`roundTodo`). A throw in either propagates: nothing more
+ * counted, as round-run.ts says of a pushable round left unpushed), then `roundPush` with what `run()` answered, and
+ * for a round that pushed with its claim still the runner's, its PR comment's file (`keepRoundComment`). Each end is
+ * said through `out`, with what a person does by hand (`roundTodo`). A throw in either propagates: nothing more
  * is written, and step 0 settles the round. Nothing on live-run.ts's path lets the lock go between the two asks
  * (`reworkIn` releases it only once `runRework` returns, and the kernel drops it only with the process): the second
  * ask is kept for a later caller, and its refusal exits 2, as a refusal to push without the lock, though `run()` ran
@@ -304,9 +306,10 @@ export async function liveRound(w: RoundWired, lock: { held: () => boolean }, ou
 }
 
 /**
- * What a round that began and ended with nothing written owes by hand before another is run (review pass 4): with
- * agent-rework still on, the next run takes a second round on the same feedback, since the round step 0 settles
- * pushed nothing, and that round counts too, so the two can use up `limits.reworkRounds`.
+ * What a round that began, or may have, and stopped with nothing more written (a throw, or the lock let go before its
+ * push) owes by hand before another is run (review pass 4): with agent-rework still on, the next run takes a second
+ * round on the same feedback, since the round step 0 settles pushed nothing, and that round counts too, so the two
+ * can use up `limits.reworkRounds`.
  */
 export const labelOffFirst = (ticket: string): string => `Take agent-rework off ${ticket} before running another round: left on, the next run takes a second round on the same feedback, counted too, which can use up limits.reworkRounds`;
 

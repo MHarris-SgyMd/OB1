@@ -5,7 +5,9 @@
  * round-push-check.ts), with the sessions, the installs, the suites, commitlint and step 8 stood in; each item of the
  * assembly's checklist (round-run.ts `RoundDeps`) refused or shown to matter; the window's end the round records
  * (agent-rework's add) and the next window starting there (SMD-5551); live-run.ts `heldAfterStepZero` with a round's
- * own published run and claim; and a throw left to step 0, nothing more written. No key, no network. CI runs it.
+ * own published run and claim; a throw left to step 0, nothing more written; live-run.ts's own `main` with
+ * `--execute --rework`, `--plan --rework` and `--help`, and its exits; the round's PR comment the runner writes
+ * (`keepRoundComment`); and what a person does by hand (`roundTodo`). No key, no network. CI runs it.
  *
  *   bun scripts/agent-runner/live-round-check.ts --self-check
  */
@@ -174,7 +176,7 @@ export async function selfCheck(): Promise<number> {
       ok(seen.join() === "worker:held,push:held", `the stand-in worker and the App's push each found the bare repository's lock held (${seen.join()})`);
       const kept = git(["-C", w.bare, "rev-parse", "--verify", "--quiet", "refs/runner/github-main"]).stdout.trim();
       ok(kept === w.main0, "the client's own fetchMain kept GitHub's main as the runner's ref in the run's bare repository");
-      ok(result.todo.some((t) => t.includes("take agent-rework off SMD-9")) && result.todo.some((t) => t.includes(`rework round 1 on draft PR #12`)) && said.some((l) => l.startsWith("by hand until SMD-5328:")), "it says what a person writes by hand until SMD-5328: the label, the comments, the claim's stamp");
+      ok(result.todo.some((t) => t.includes("take agent-rework off SMD-9")) && result.todo.some((t) => t.includes(`rework round 1 on draft PR #12`)) && said.some((l) => l.startsWith("by hand until SMD-5328:")), "it says what a person writes by hand until SMD-5328: the label and the claim's stamp");
 
       // The window gap (SMD-5551): feedback made after round 1's add and before it read the PR is round 2's.
       const next = publishedRun(pub, "file", true);
@@ -869,7 +871,7 @@ export async function selfCheck(): Promise<number> {
       const r = await liveRound(wired.wired, lock, (l) => said.push(l));
       lock.release();
       ok(r.kind === "ran" && !existsSync(roundCommentFile(r.ran.dir)), "no comment file for a round that didn't push: its comments are the runner's words alone");
-      ok(r.kind === "ran" && r.end === null && r.ran.outcome === "work-failure" && r.todo[0]?.includes("take agent-rework off SMD-9") && r.todo.some((t) => t.includes("waiting on the maintainer")) && !r.todo.some((t) => t.includes("stays on")) && said.some((l) => l.includes("ended before its push, work-failure")), `the gate failed (commitlint): a work failure before the push, its to-do the label off, the comments and the stamp (${r.kind === "ran" ? `${r.ran.outcome}: ${r.todo.join(" | ").slice(0, 160)}` : r.message})`);
+      ok(r.kind === "ran" && r.end === null && r.ran.outcome === "work-failure" && r.todo[0]?.includes("take agent-rework off SMD-9") && r.todo.some((t) => t.includes("waiting on the maintainer")) && !r.todo.some((t) => t.includes("stays on")) && said.some((l) => l.includes("ended before its push, work-failure")), `the gate failed (commitlint): a work failure before the push, its to-do the label off and the stamp, never the label kept (${r.kind === "ran" ? `${r.ran.outcome}: ${r.todo.join(" | ").slice(0, 160)}` : r.message})`);
     });
 
     await section("what a person does by hand until SMD-5328 (roundTodo)", () => {
@@ -918,7 +920,7 @@ export async function selfCheck(): Promise<number> {
       const nothing = [roundTodo(wired.wired, 1, null, "env-failure", RDIR), roundTodo(wired.wired, 1, end("handed-over", { claimLost: true, outcome: "handed-over" }), "handed-over", RDIR)];
       ok(nothing.every((t) => t.length === 1 && t[0]?.startsWith("nothing")), "a to-do of nothing says nothing of where to read");
       ok(roundTodo(handed.wired, 1, end("pushed"), "published", RDIR)[0]?.includes("put agent-ready back on") && !roundTodo(wired.wired, 1, end("pushed"), "published", RDIR)[0]?.includes("agent-ready"), "a push onto a CI failure's relabel puts agent-ready back; one onto agent-ready takes agent-rework off alone");
-      ok(roundTodo(wired.wired, 2, end("short", { outcome: "work-failure" }), "work-failure", RDIR).some((t) => t.includes("waiting on the maintainer") && t.includes("rework round 2")), "a round that ends short: label off, comments, the claim stamped waiting on the maintainer");
+      ok(roundTodo(wired.wired, 2, end("short", { outcome: "work-failure" }), "work-failure", RDIR).some((t) => t.includes("waiting on the maintainer") && t.includes("rework round 2")), "a round that ends short: the claim stamped waiting on the maintainer, its note naming the round");
       ok(roundTodo(wired.wired, 1, end("handed-over", { claimLost: true, outcome: "handed-over" }), "handed-over", RDIR)[0]?.startsWith("nothing: the claim is no longer the runner's"), "a claim lost: nothing by hand, step 0's to settle");
       ok(roundTodo(wired.wired, 1, end("step8End", { labelKept: true, outcome: "env-failure" }), "env-failure", RDIR)[0]?.includes("agent-rework stays on") && roundTodo(wired.wired, 1, null, "env-failure", RDIR)[0]?.includes("agent-rework stays on"), "an end that keeps the label, at the push or before it: nothing to write");
       ok(roundTodo(wired.wired, 1, null, "work-failure", RDIR)[0]?.includes("take agent-rework off SMD-9") && roundTodo(wired.wired, 1, null, "work-failure", RDIR).length === 4, "a work failure before the push (the gate, a conflict): the label off, the comments, the stamp, never the label kept (review pass 1)");

@@ -811,7 +811,7 @@ Unchanged: merges stay the maintainer's (SMD-2682 step 4); step 0 reads the PR a
 ## Secrets and records
 
 * **Secrets:** each in a 0600 file under `~/.config/open-brain/agent-runner/` (decided 2026-11-06; the session hook and `deploy/.env` keep theirs the same way). The runner never writes one to a log.
-  * its GitHub App's private key, its Linear key and its agent-kind brain key, which the runner reads, and a GitHub read token, optional for the dry run, where it only raises the rate limit, and for a first run, but needed by a rework round (`--rework` refuses without it), which reads its PR's feedback with it when taken and again before its push;
+  * its GitHub App's private key, its Linear key and its agent-kind brain key, which the runner reads, and a GitHub read token, optional for a first run and the dry run, where it raises the rate limit (without it the dry run's rework lines read no PR's feedback), but needed by a rework round (`--rework` refuses without it), which reads its PR's feedback with it when taken and again before its push;
   * its Anthropic API key, which Claude Code reads through `apiKeyHelper`, outside the sandbox;
   * each claim's token and lease, in `claims/<claim id>.json`.
 
@@ -1187,7 +1187,7 @@ These are the runner's defaults, each the maintainer's to overrule:
 
 ## Decided by the maintainer, 2026-12-30 (PR 2d)
 
-SMD-5327's PR 2d, the round run by hand, asked as four questions, two more at its review pass 1 and two at its review pass 4, each in these words and answered with the option named, recorded in "Responding to review" ("The feedback", "Which ticket a tick takes", "The push", "Built (SMD-5327 PR 2d)") and "Cuts". The words after each answer are this record's, not the option's:
+SMD-5327's PR 2d, the round run by hand, asked as four questions, two more at its review pass 1 and two at its review pass 4, each in these words and answered with the option named, recorded in "Responding to review" ("The feedback", "Which ticket a tick takes", "The push", "What a round leaves", "Built (SMD-5327 PR 2d)", "Running the real round") and "Cuts". The words after each answer are this record's, not the option's:
 
 1. **The command line.** Asked: "PR 2d: what command line should run a rework round by hand? live-run today takes --ticket SMD-n with --plan or --execute." Answered "--ticket --rework": `live-run --ticket SMD-n --execute --rework` runs the round, and `--plan --rework` gives a read-only look.
 2. **Where the next window starts.** Asked: "PR 2d: you decided a round records agent-rework's add time as its readAt, so the next window starts at the add. Step 0 also reads readAt as the round's read time: when a killed round has no endedAt, it starts its one-day wait from readAt (reconcile.ts:1489). How should that be handled?" Answered "New field windowEnd": the round's entry gets a new `windowEnd` holding the add's time, which the next window reads, and `readAt` stays the time the round read the PR, so step 0's wait is unchanged. This replaces how item 4 of the section before was to be built (the add's time as `readAt`); its aim, the next window starting at the add, stands.

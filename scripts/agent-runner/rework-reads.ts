@@ -480,8 +480,8 @@ export type ReworkTake = { row: Ticket; run: PublishedRun; pr: number; items: Fe
  * `reworkReasons` on it, so it is never ranked against another rework ticket (a round run by hand names its ticket).
  * The pair label is the one the row carries (agent-ready with no agent-handed-back, or step 0's relabel for a CI
  * failure), and the labels' times are read from that row (precheck.ts `roundLabelsOf`). Answers `code` 1 for a read
- * that failed (the board, the label's note, or a read of the rule's that throws), 2 for a ticket the rule holds, every reason at once. Reads only, as
- * `readRework` does.
+ * that failed (the board, the label's note, or a read of the rule's that throws), 2 for a ticket the rule holds, every
+ * reason at once. Reads only, as `readRework` does.
  */
 export async function readReworkTake(cfg: Config, deps: ReworkDeps, sel: SelectionReads, ticketId: string): Promise<{ ok: true; take: ReworkTake } | { ok: false; code: 1 | 2; message: string }> {
   let board: Awaited<ReturnType<typeof readReworkBoard>>;

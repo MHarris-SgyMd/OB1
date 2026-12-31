@@ -452,8 +452,8 @@ export type RoundCommentInput = HostWords & {
 /**
  * A rework round's comment on its PR, as a person posts it until SMD-5328 has the App post it (SMD-5327 PR 2d review
  * pass 4, the maintainer's call 7 of "Decided by the maintainer, 2026-12-30 (PR 2d)"): the round, its ticket and the
- * head it pushed, in the runner's words; then the review's answer to each feedback item, the open findings and the
- * worker's report, each a model section as the PR body's are (`modelSection`: masked, capped, scanned, fenced, or
+ * head it pushed, in the runner's words; then the review's answers to the feedback items, the open findings and the
+ * worker's report, each one model section as the PR body's are (`modelSection`: masked, capped, scanned, fenced, or
  * withheld where the scanner flags it), this host's paths replaced as the PR body's are, and the whole within GitHub's
  * cap (`underCap`). `withheld` names each section the scanner withheld, and `trimmed` says the model sections were
  * dropped for the cap, so the person posting it is told (review pass 5).

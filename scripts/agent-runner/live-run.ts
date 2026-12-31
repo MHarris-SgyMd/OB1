@@ -34,17 +34,18 @@
  *              release), and where to read what that needs: the round's run directory, and the claim's token file
  *              beside the runner's brain key, the one key the brain takes them under. A round that pushed has its PR
  *              comment written by the runner, masked and scanned as a PR body is, to round-comment.md in its run
- *              directory, to post and then hide on GitHub, so no round takes it as the maintainer's feedback; its
- *              sessions' streams are never scanned, and never pasted. Its step 0 is a publishing tick's, the App's
- *              wiring loaded: it may retry another ticket's owed publish and open that ticket's draft PR, as the next
- *              tick would anyway, which a plain --execute without --publish doesn't do.
+ *              directory, to post and then hide on GitHub, so no round takes it as the maintainer's feedback (every
+ *              other comment its to-do asks for on the PR is hidden too); its sessions' streams are never scanned,
+ *              and never pasted. Its step 0 is a publishing tick's, the App's wiring loaded: it may retry another
+ *              ticket's owed publish and open that ticket's draft PR, as the next tick would anyway, which a plain
+ *              --execute without --publish doesn't do.
  *              Its exits: 0 once the round ran, whatever its end, or a plan was printed; 1 for a read that failed (the
  *              fetch of main into the bare repository among them), step 0 that couldn't start, or a throw, after
  *              which nothing more is written: step 0 settles a round that began at its next tick, one that threw
  *              before its record was made started none ("No round was started"), and where the run records can't
- *              be read to tell, it says a round may have started; 2 for a refusal. A round that began or may have,
- *              and the lock found released before the push, each say to take agent-rework off before another round,
- *              which would take the same feedback, counted again.
+ *              be read to tell, it says a round may have started; 2 for a refusal. A throw once the round began or
+ *              may have, and the lock found released before the push, each say to take agent-rework off before
+ *              another round, which would take the same feedback, counted again.
  *
  * And a look that is no run (SMD-5374 PR 2):
  *   --states   every run record on disk, as step 0 reads it (reconcile.ts `classify`) and as the run's machine does
@@ -873,7 +874,7 @@ const TICKET_QUERY = `query($id: String!) { issue(id: $id) { identifier title de
  * Build the BriefTicket for `identifier`: fetch its description (the board row carries only the title), parse Verify and
  * the named ids, and check the whole with `ticketProblem` (a malformed id or a character that doesn't show is refused
  * before any of it reaches a session, as the runner's design requires). Returns the ticket or a problem, `failed` where
- * Linear answered with errors (a read that failed, not a text refused: live-run.ts `takeRound` exits 1 on it).
+ * Linear answered with errors (a read that failed, not a text refused: `takeRound` answers code 1 on it).
  */
 export async function ticketFor(gql: Gql, row: Ticket): Promise<{ ok: true; ticket: BriefTicket } | { ok: false; problem: string; failed?: true }> {
   const r = await gql<{ issue: { identifier: string; title: string; description: string | null } | null }>(TICKET_QUERY, { id: row.identifier });
@@ -1175,7 +1176,7 @@ export type Io = {
   /**
    * A rework round's stand-ins, only the self-check's (live-round-check.ts; SMD-5327 PR 2d review pass 1), so a round
    * runs through `--execute --rework`'s own path offline: the App client's git and the remote it pushes to
-   * (`ExecEnv.appGit`), the sessions' setup and deps (`ExecEnv.roundSessions`), and a look at the bare repository's lock
+   * (`ExecEnv.appGit`), the sessions' setup and deps (`ExecEnv.roundSessions`), a look at the bare repository's lock
    * once taken (`locked`), the waits between a round's tries (`ExecEnv.roundSleep`), and a look at git's HOME once
    * made (`home`, review pass 4). `processIo` gives none.
    */
@@ -1817,8 +1818,8 @@ function roundBegan(before: { runs: string[]; unreadable: string[] } | null, aft
  * would anyway, where a plain --execute without --publish holds it ("Decided by the maintainer, 2026-12-30 (PR 2d)",
  * call 6). 0 once the round ran (whatever its end) or a plan was printed; 1 for a read that failed (the fetch of
  * `main` into the bare repository among them), step 0 that couldn't start, or a throw (nothing more written: step 0
- * settles a round that began, and one that threw before its record was made started none, review pass 1, or may have
- * where the run records can't be read to tell, review pass 2); 2 for a refusal.
+ * settles a round that began; one that threw before its record was made started none, review pass 1; and where the
+ * run records can't be read to tell, one may have, review pass 2); 2 for a refusal.
  */
 async function reworkIn(io: Io, made: string[], a: { state: string; bareRepo: string; loaded: Loaded; board: Board; mode: "plan" | "execute"; ticketId: string; claude: { path: string | true | undefined; sha256: string | true | undefined; version: string | true | undefined } }): Promise<number> {
   const refuse = (m: string): number => { io.err(`live-run: ${m}`); return 2; };
