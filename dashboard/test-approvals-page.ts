@@ -17,11 +17,17 @@
  * the delete's, the capture's, the workers' and the proposals', each said to the session that made the write alone,
  * one of another session or with no tag cleared and not said.
  *
+ * And the filter menus of the proposals, search, browse and settled parts pages (SMD-4612): each shows the choice the
+ * address holds, after Back too.
+ *
  *   bun test-approvals-page.ts
  */
 
 import { createHash } from 'node:crypto';
+import { join } from 'node:path';
+import { compile } from 'svelte/compiler';
 import { render } from 'svelte/server';
+import svelteConfig from './svelte.config.js';
 import { approvalDone, approvalRefusal, approvalsInput, defaultReasons, readApprovals, shownText, TICKET_KEY } from './src/lib/approvals.ts';
 import { HIDDEN_TEXT } from '../scripts/agent-runner/select.ts';
 import { core, said, unescaped } from './page-harness.ts';
@@ -550,6 +556,104 @@ assert(defaultReasons(new Date('2026-12-27T10:11:12.345Z')) === 'Approved in the
 			&& location === `/dashboard/proposals?${place}` && onPage.data?.filters === place,
 		`an empty page past a cursor says the list ends there, with First page; a decision's address carries the page's place, so its redirect lands on the same page (${ended.threw || said(ended.html, 'empty')}; ${location})`);
 	core.may = new Set();
+}
+
+// ── The filter menus (SMD-4612) ──────────────────────────────────────────────────────────────────────────────────
+// A menu marked its choice by `selected={…}` on an `<option>`. Svelte sets that as the option's attribute alone
+// (`set_selected`), and once the visitor has picked an option the browser keeps that pick over a changed attribute: after
+// Back the rows and the address were one choice's, the menu another's. A menu now carries its value on the `<select>`,
+// which Svelte compiles to `select_option`: on each change of the page's data it sets the matching option's `selected`
+// property, which a visitor's pick does not outweigh. The settled parts page was changed so first (SMD-4446 PR 3d-1's
+// review pass 1). Held here, as the proposals page's pages are, since a suite of its own would need a CI step of its own.
+//
+// Two groups of rows. The markup: every `<select>` of the four pages carries its value from the page's data, no
+// `<option>` carries `selected`, and each page compiled for the browser as the build compiles it sets each menu by
+// `select_option` from the data and no option's attribute. The walk: on each of the three older pages, a filter picked,
+// applied and then gone back from, as three addresses in turn, each read by the page's own load over page-harness.ts's
+// core and rendered by the GUI's own Svelte, each menu's choice read against the address. No browser runs here: what
+// Back does in one is the compiled code's `select_option`, which the first group holds; the walk holds what each
+// address's page chooses.
+{
+	type BuildOptions = Record<string, unknown>;
+	/** The page compiled for the browser with the options the build gives it (svelte.config.js), as page-harness.ts compiles it for the server. */
+	const forTheBrowser = async (source: string, filename: string): Promise<string> => {
+		const ask = (svelteConfig as { vitePlugin?: { dynamicCompileOptions?: (data: { filename: string; code: string; compileOptions: BuildOptions }) => unknown } }).vitePlugin?.dynamicCompileOptions;
+		const options: BuildOptions = { generate: 'client', dev: false, ...((await ask?.({ filename, code: '', compileOptions: {} })) as BuildOptions | undefined ?? {}), filename };
+		return compile(source, options as never).js.code;
+	};
+	const MENUS: [string, string[]][] = [
+		['proposals', ['status', 'lineage']],
+		['search', ['mode', 'limit']],
+		['thoughts', ['said_by', 'min_trust', 'sort', 'limit']],
+		['parts', ['status']],
+	];
+	for (const [route, names] of MENUS) {
+		const filename = join(import.meta.dir, `src/routes/${route}/+page.svelte`);
+		const source = (await Bun.file(filename).text()).replace(/<!--[\s\S]*?-->/g, '');
+		const selects = [...source.matchAll(/<select\b([^>]*)>/g)].map((m) => m[1]);
+		const named = selects.map((a) => /\bname="([^"]+)"/.exec(a)?.[1] ?? 'unnamed');
+		const valued = selects.filter((a) => /\svalue=\{data\./.test(a)).length;
+		const marked = [...source.matchAll(/<option\b[^>]*>/g)].filter((m) => /\sselected\b/.test(m[0])).length;
+		const code = await forTheBrowser(source, filename);
+		const followed = [...code.matchAll(/\(select(?:_\d+)?_value = \$\$props\.data\./g)].length;
+		const chosen = [...code.matchAll(/\$\.select_option\(select(?:_\d+)?, select(?:_\d+)?_value\)/g)].length;
+		const attributes = [...code.matchAll(/\$\.set_selected\(/g)].length;
+		assert(named.join() === names.join() && valued === names.length && marked === 0 && followed === names.length && chosen === names.length && attributes === 0,
+			`the ${route} page's filter menus (${named.join(', ')}): each carries its value from the page's data on the select, no option carries \`selected\`, and compiled for the browser each is set by \`select_option\` from the data, no option's attribute set (${valued} of ${selects.length} valued, ${marked} options marked, ${followed} followed, ${chosen} chosen, ${attributes} attributes set)`);
+	}
+
+	type Loaded = { load: (event: never) => Promise<unknown> };
+	const eventAt = (address: string) => ({
+		url: new URL(`http://gui.test${address}`), params: {}, locals: { session: { id: SESSION }, sessionCookie: 'sid', breakglass: false },
+		request: new Request(`http://gui.test${address}`),
+		cookies: { get: () => undefined, delete: () => {}, set: () => {} },
+	});
+	/** Each menu's chosen options by its name, as the page's markup marks them. */
+	const menus = (html: string): Record<string, string[]> =>
+		Object.fromEntries([...html.matchAll(/<select\b[^>]*\bname="([^"]+)"[^>]*>([\s\S]*?)<\/select>/g)].map(([, name, inner]) =>
+			[name, [...inner.matchAll(/<option\b[^>]*\bvalue="([^"]*)"[^>]*>/g)].filter((o) => /\sselected\b/.test(o[0])).map((o) => o[1])]));
+	const chosenAt = async (route: string, address: string, answer: unknown): Promise<Record<string, string[]>> => {
+		core.asked = [];
+		core.reply = null;
+		core.answer = answer;
+		const { load } = (await import(`./src/routes/${route}/+page.server.ts`)) as Loaded;
+		const data = await load(eventAt(address) as never);
+		const Shown = (await import(`./src/routes/${route}/+page.svelte`)).default;
+		return menus(render(Shown, { props: { data, form: null } as never }).body);
+	};
+	/** A page's walk: the address it opens at and the one a filter picked and applied makes, each with what its menus choose, and what the core answers at an address. */
+	const WALKS: { route: string; answer: (address: string) => unknown; at: [string, Record<string, string>]; picked: [string, Record<string, string>] }[] = [
+		{
+			route: 'proposals',
+			answer: () => ({ status: 'pending', proposals: [], cursor: null, remaining: 0, pastCursor: false, reviewersRead: true }),
+			at: ['/dashboard/proposals', { status: 'pending', lineage: 'any' }],
+			picked: ['/dashboard/proposals?status=accepted&lineage=only', { status: 'accepted', lineage: 'only' }],
+		},
+		{
+			route: 'search',
+			answer: (address) => (address.includes('mode=text') ? { query: 'x', offset: 0, total: 0, hits: [] } : { query: 'x', hits: [], facts: null, window: null, priority: null }),
+			at: ['/dashboard/search?q=x', { mode: 'meaning', limit: '25' }],
+			picked: ['/dashboard/search?q=x&mode=text&limit=50', { mode: 'text', limit: '50' }],
+		},
+		{
+			route: 'thoughts',
+			answer: () => ({ thoughts: [], sort: 'newest', cursor: null }),
+			at: ['/dashboard/thoughts', { said_by: '', min_trust: '', sort: 'newest', limit: '25' }],
+			picked: ['/dashboard/thoughts?said_by=agent&min_trust=ingested&sort=oldest&limit=50', { said_by: 'agent', min_trust: 'ingested', sort: 'oldest', limit: '50' }],
+		},
+	];
+	for (const w of WALKS) {
+		const read: string[] = [];
+		let agree = true;
+		for (const [address, says] of [w.at, w.picked, w.at]) {
+			let chosen: Record<string, string[]> = {};
+			try { chosen = await chosenAt(w.route, address, w.answer(address)); } catch (e) { read.push(`threw: ${(e as Error).message.split('\n')[0]}`); }
+			const each = Object.entries(says).map(([name, value]) => [name, value, chosen[name]?.join('|') ?? 'no menu'] as const);
+			if (Object.keys(chosen).length !== Object.keys(says).length || each.some(([, value, got]) => got !== value)) agree = false;
+			read.push(`${address.replace('/dashboard', '')} → ${each.map(([name, , got]) => `${name}=${got}`).join(' ')}`);
+		}
+		assert(agree, `the ${w.route} page: a filter picked and applied, then Back, each address's page chooses in every menu what the address holds, one option each (${read.join('; ')})`);
+	}
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);
