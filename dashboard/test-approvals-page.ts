@@ -438,5 +438,119 @@ assert(defaultReasons(new Date('2026-12-27T10:11:12.345Z')) === 'Approved in the
 		`the capture: this session's flash naming another thought says nothing on this thought's page and is cleared; one naming this thought as already held says so (${elsewhere.threw || existed.threw || String(existed.says).slice(0, 40)})`);
 }
 
+// ── The proposals page's pages (SMD-3303) ────────────────────────────────────────────────────────────────────────
+// The proposals page reads `limit` rows at a time, and Next follows the core's cursor (SMD-3249), the address holding
+// the filters and the place; a cursor the core refuses is said above the list with the first page's link, not as the
+// error page. Its load and its reject run over page-harness.ts's core, here a stand-in listing of 60 proposals paged
+// as the core pages them: by a cursor that names the status and lineage it was made under, and refused under others.
+// Held here, beside the proposals page's flash, since a suite of its own would need a CI step of its own.
+{
+	type Route = { load: (event: never) => Promise<Record<string, unknown>>; actions: Record<'accept' | 'reject', (event: never) => Promise<unknown>> };
+	const server = (await import('./src/routes/proposals/+page.server.ts')) as Route;
+	const Proposals = (await import('./src/routes/proposals/+page.svelte')).default;
+	const eventAt = (address: string, body?: FormData) => ({
+		url: new URL(`http://gui.test${address}`), params: {}, locals: { session: { id: SESSION }, sessionCookie: 'sid', breakglass: false },
+		request: new Request(`http://gui.test${address}`, body ? { method: 'POST', body } : {}),
+		cookies: { get: () => undefined, delete: () => {}, set: () => {} },
+	});
+	const n12 = (i: number) => String(i).padStart(12, '0');
+	const proposalRow = (i: number) => {
+		const side = (k: string) => ({ id: `3303${k}000-0000-4000-8000-${n12(i)}`, content: `Thought ${k} of pair ${i}`, created_at: AT, edited: false, writer: null, supersededBy: null });
+		return { id: `33030000-0000-4000-8000-${n12(i)}`, status: 'pending', verdict: 'supersedes', confidence: (99 - i) / 100, reason: null, judgeKey: 'consolidate:test', judgedAt: AT, reviewedAt: null, reviewNote: null, reviewer: null, supersedingId: null, lineage: false, newer: side('a'), older: side('b') };
+	};
+	const ROWS = Array.from({ length: 60 }, (_, i) => proposalRow(i));
+	type Input = { status: string; limit: number; lineage?: boolean; after?: string };
+	const cursorAt = (q: Pick<Input, 'status' | 'lineage'>, i: number) => Buffer.from(JSON.stringify(['proposals', q.status, q.lineage ?? null, i])).toString('base64url');
+	/** The stand-in core: a page of ROWS from the cursor's place, most confident first, and the core's refusals of a cursor. */
+	const listing = (_op: string, input: unknown) => {
+		const q = input as Input;
+		let from = 0;
+		if (q.after !== undefined) {
+			let c: unknown = null;
+			try { c = JSON.parse(Buffer.from(q.after, 'base64url').toString('utf8')); } catch { /* none of this listing's */ }
+			if (!Array.isArray(c) || c[0] !== 'proposals' || typeof c[3] !== 'number') return { status: 400, body: { code: 'REFUSED_CURSOR', retryable: false, value: q.after, reason: 'shape' } };
+			if (c[1] !== q.status || c[2] !== (q.lineage ?? null)) return { status: 400, body: { code: 'REFUSED_CURSOR', retryable: false, value: q.after, reason: 'filters', made: { status: c[1], lineage: c[2], judgeKey: null } } };
+			from = c[3] + 1;
+		}
+		const proposals = ROWS.slice(from, from + q.limit);
+		const remaining = ROWS.length - from - proposals.length;
+		return { status: 200, body: { status: q.status, proposals, cursor: remaining > 0 ? cursorAt(q, from + proposals.length - 1) : null, remaining, pastCursor: q.after !== undefined, reviewersRead: true } };
+	};
+	const shown = async (address: string, reply: typeof core.reply = listing) => {
+		core.asked = [];
+		core.reply = reply;
+		core.may = new Set();
+		try {
+			const data = await server.load(eventAt(address) as never);
+			return { data, html: render(Proposals, { props: { data, form: null } as never }).body.replace(/<!--[\s\S]*?-->/g, ''), asked: core.asked, threw: '' };
+		} catch (e) {
+			return { data: null, html: '', asked: core.asked, threw: (e as Error).message };
+		} finally {
+			core.reply = null;
+		}
+	};
+	const listed = (html: string) => [...html.matchAll(/<li [^>]*id="proposal-([0-9a-f-]{36})"/g)].map((m) => m[1]);
+	const linkOf = (html: string, id: string) => { const m = new RegExp(`<a href="([^"]*)"[^>]*data-testid="${id}"`).exec(html); return m ? unescaped(m[1]) : null; };
+	const ALL_NONE = { status: 'all', lineage: false };
+
+	// The ticket's first Verify item, offline: from the first page, Next until there is none, each proposal once, in the
+	// listing's order, and the last page with no Next.
+	const START = '/dashboard/proposals?status=all&lineage=none';
+	const pages: { address: string; ids: string[]; remaining: string | null; first: string | null; asked: unknown[]; threw: string }[] = [];
+	for (let address: string | null = START; address && pages.length < 10;) {
+		const p = await shown(address);
+		pages.push({ address, ids: listed(p.html), remaining: said(p.html, 'remaining'), first: linkOf(p.html, 'first'), asked: p.asked.map((a) => a.input), threw: p.threw });
+		address = linkOf(p.html, 'next');
+	}
+	const walked = pages.flatMap((p) => p.ids);
+	const at = (i: number) => `/dashboard/proposals?status=all&lineage=none&after=${cursorAt(ALL_NONE, i)}`;
+	assert(pages.every((p) => !p.threw) && pages.length === 3 && pages.map((p) => p.ids.length).join() === '25,25,10'
+			&& walked.length === 60 && new Set(walked).size === 60 && walked.join() === ROWS.map((r) => r.id).join()
+			&& pages.map((p) => p.remaining ?? '').join('|') === '35 more follow|10 more follow|'
+			&& pages[1].address === at(24) && pages[2].address === at(49)
+			&& JSON.stringify(pages.map((p) => p.asked)) === JSON.stringify([[{ status: 'all', limit: 25, lineage: false }], [{ status: 'all', limit: 25, lineage: false, after: cursorAt(ALL_NONE, 24) }], [{ status: 'all', limit: 25, lineage: false, after: cursorAt(ALL_NONE, 49) }]])
+			&& pages[0].first === null && pages[1].first === START && pages[2].first === START,
+		`the proposals page: from the first page of 60 proposals, Next follows the core's cursor with the same status and lineage, each proposal listed once in the listing's order, in pages of 25, 25 and 10, how many more follow said beside Next, the last page with no Next, and First page on a page past a cursor (${pages.map((p) => `${p.ids.length}${p.threw ? ` threw ${p.threw}` : ''}`).join(', ')}; ${pages.map((p) => p.remaining ?? 'none').join(' | ')})`);
+
+	// The second Verify item, offline: the status changed in an address that keeps its cursor is the core's
+	// REFUSED_CURSOR, said with the first page of the filters the address asks for, not the error page; an altered cursor
+	// is said as one the brain does not read.
+	const changed = await shown(at(24).replace('status=all', 'status=pending'));
+	const altered = await shown(`/dashboard/proposals?lineage=only&after=${Buffer.from('["something else"]').toString('base64url')}`);
+	assert(!changed.threw && changed.asked.length === 1 && (changed.asked[0].input as Input).status === 'pending' && (changed.asked[0].input as Input).after === cursorAt(ALL_NONE, 24)
+			&& said(changed.html, 'cursor-refused') === 'That page link’s place was made in another list (Status “all”, lineage pairs left out) than the one this page asks for (Status “pending”, lineage pairs left out), so it is no place in this one. Start this list from its first page.'
+			&& linkOf(changed.html, 'first') === '/dashboard/proposals?lineage=none' && !has(changed.html, 'next') && !has(changed.html, 'proposals') && !has(changed.html, 'empty')
+			&& !altered.threw && said(altered.html, 'cursor-refused') === 'That page link’s place is not one the brain reads: it was altered, or cut short. Start this list (Status “pending”, lineage pairs only) from its first page.'
+			&& linkOf(altered.html, 'first') === '/dashboard/proposals?lineage=only',
+		`a cursor the core refuses — the status changed with the cursor kept, or one it does not read — is said above the list with the first page of the address's own filters, not thrown as the error page (${changed.threw || said(changed.html, 'cursor-refused')?.slice(0, 60)}; ${altered.threw || linkOf(altered.html, 'first')})`);
+
+	// The address: a cursor trimmed as the core trims one; one of another shape never sent, the first page answered;
+	// a refusal other than a cursor's, and a fault, still the page's error.
+	const PENDING = { status: 'pending' };
+	const padded = await shown(`/dashboard/proposals?after=%20${cursorAt(PENDING, 9)}%20`);
+	const misshapen = await shown('/dashboard/proposals?status=stale&after=not%20a%20cursor!');
+	const otherRefusal = await shown(START, () => ({ status: 400, body: { code: 'REFUSED_INPUT' } }));
+	const fault = await shown(START, () => ({ status: 500, body: { code: 'INTERNAL' } }));
+	assert(!padded.threw && (padded.asked[0]?.input as Input).after === cursorAt(PENDING, 9) && listed(padded.html)[0] === ROWS[10].id && linkOf(padded.html, 'first') === '/dashboard/proposals'
+			&& !misshapen.threw && JSON.stringify(misshapen.asked[0]?.input) === JSON.stringify({ status: 'stale', limit: 25 }) && linkOf(misshapen.html, 'first') === null
+			&& otherRefusal.threw.includes('400 REFUSED_INPUT') && fault.threw.includes('500'),
+		`the address: a cursor with white space at its edges is trimmed and followed; one of another shape is not sent, and the first page answers; any other refusal, or a fault, is still the page's error (${padded.threw || misshapen.threw || `${otherRefusal.threw} | ${fault.threw}`})`);
+
+	// An empty page past a cursor is the list's end, not an empty list; and a decision on a later page keeps its place.
+	const ended = await shown(at(59));
+	const place = `status=all&lineage=none&after=${cursorAt(ALL_NONE, 24)}`;
+	const body = new FormData();
+	body.set('id', ROWS[30].id);
+	core.may = new Set(['review_supersession_proposal']);
+	core.writes = { status: 200, ok: true, body: { previousStatus: 'pending' } };
+	let location = '';
+	try { await server.actions.reject(eventAt(`/dashboard/proposals?/reject&${place}`, body) as never); } catch (e) { location = String((e as { location?: unknown }).location ?? (e as Error).message); }
+	const onPage = await shown(`/dashboard/proposals?${place}`);
+	assert(!ended.threw && said(ended.html, 'empty') === 'No more proposals off a lineage pair past this page.' && linkOf(ended.html, 'first') === START && !has(ended.html, 'next')
+			&& location === `/dashboard/proposals?${place}` && onPage.data?.filters === place,
+		`an empty page past a cursor says the list ends there, with First page; a decision's address carries the page's place, so its redirect lands on the same page (${ended.threw || said(ended.html, 'empty')}; ${location})`);
+	core.may = new Set();
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail === 0 ? 0 : 1);

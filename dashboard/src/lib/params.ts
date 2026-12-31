@@ -22,8 +22,9 @@ const AUDIT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$
  * The change feed's cursor as an address gives it: trimmed, as the core trims a `since` (parseSince), then asked for
  * an audit row's id and lower-cased as the core reads one; undefined where it is none, so the page starts again.
  * Asked untrimmed, white space at its edge, as a pasted or templated link carries it, opened the newest changes with
- * the damaged address kept, where the core reads the same text to its page (SMD-4836). The thoughts and settled parts
- * pages read theirs by browse.ts's cursorIn, which trims the same way before a shape of its own.
+ * the damaged address kept, where the core reads the same text to its page (SMD-4836). The thoughts, settled parts and
+ * proposals pages read theirs by browse.ts's cursorIn, which trims the same way before a shape of its own (the
+ * proposals page since SMD-3303).
  */
 export function changeCursorIn(v: string | null | undefined): string | undefined {
 	const t = (v ?? '').trim();
