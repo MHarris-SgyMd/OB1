@@ -2,7 +2,8 @@
  * round-push-check.ts — the offline self-check of a rework round's step 8 and leased push (round-push.ts `roundPush`,
  * SMD-5327 PR 2c-3a; docs/agent-runner.md, "Responding to review", "Before the push" and "The push"): each end, what it
  * writes into the round's entry and its own record, how the rounds then count, and the tries between, on real git.
- * "GitHub" is a local bare repository holding `main` and the PR's branch; the runner's bare repository holds the
+ * "GitHub" is a local bare repository holding `main` and the PR's branch (round-fixture.ts, which live-round-check.ts
+ * shares); the runner's bare repository holds the
  * round's head; the published run's record and the round's own are made in a state directory as run.ts `run` leaves a
  * round that passed its gate. Step 8 and the brain are stood in for, and GitHub is either stood in for, end by end, or
  * github.ts's own `appClient` pushing into the local "GitHub" (its token requests answered here). One row runs
@@ -17,82 +18,26 @@
 import { generateKeyPairSync } from "node:crypto";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import type { BriefTicket } from "./brief.ts";
-import { refOf } from "./bundle.ts";
+import { join } from "node:path";
 import { claimsDir, LAPSED_OTHERS, writeToken } from "./claims.ts";
 import type { Fetch } from "./facts.ts";
-import { fixtureGit } from "./fixture-git.ts";
 import type { GitRun } from "./gate.ts";
 import { loadPackagedForCheck, startedAgainWithFlags } from "./install.ts";
-import { appClient, TOKEN_PERMISSIONS, type GitSpawn, type RoundGitHub } from "./github.ts";
-import { RUNNER_MADE } from "./live-run.ts";
+import type { GitSpawn, RoundGitHub } from "./github.ts";
 import { WORKFLOW, type InstallRun } from "./packages.ts";
 import type { RoundLabels, RoundPrecheckAnswer, RoundPrecheckDeps } from "./precheck.ts";
 import { classify, reconcile, type ReconcileDeps } from "./reconcile.ts";
 import { readReading } from "./reading.ts";
-import { readRecord, readRounds, recordFile, runDir, startRecord, updateRecord, type ReworkRound, type RunRecord } from "./record.ts";
+import { readRecord, readRounds, recordFile, updateRecord, type ReworkRound, type RunRecord } from "./record.ts";
 import { reportOf, RUN_MAX_MIN } from "./report.ts";
+import { APP, BOT, BOT_LOGIN, BRAIN, BRANCH, CLAIM, gqlAnswer, gqlComment, gqlEvent, gqlReview, json, LABELS, LIMITS, LOGIN, outcome, PUBLISHED, READ_TOKEN, REWORK_AT, ROUND, roundFixture, SINCE, TAKEN, TICKET, WEEK, WINDOW_END, WORKED, type World } from "./round-fixture.ts";
 import { ROUND_PUSH_WAITS_MIN, ROUND_RETRIED_STEPS, ROUND_TRIES, ROUND_WAITS_MS, roundPush, type RoundPushDeps, type RoundPushEnd } from "./round-push.ts";
 import { GRAPHQL_URL } from "./rework-reads.ts";
 import type { FeedbackItem } from "./rework.ts";
 import { roundTakenDigest, writeRoundHead, type MainRead } from "./round-run.ts";
 import { besideClassify, type Fold } from "./run-events.ts";
-import { run, type RunDeps, type RunLimits, type RunSession, type SessionRequest } from "./run.ts";
-import type { SessionOutcome } from "./session.ts";
+import { run, type RunDeps, type RunSession, type SessionRequest } from "./run.ts";
 import { suitePath } from "./suites.ts";
-
-const TICKET: BriefTicket = { identifier: "SMD-9", title: "Fix the thing", description: "change the thing", verify: ["the thing changed"], named: [] };
-const BRANCH = "agent/smd-9-fix-the-thing";
-const PUBLISHED = "2026-12-20T10-00-00-000Z";
-const ROUND = "2026-12-22T10-00-00-000Z";
-const CLAIM = "11111111-2222-3333-4444-555555555555";
-const BOT = { name: "Agent Bot", email: "bot@runner" };
-const BOT_LOGIN = "ob1-agent-runner[bot]";
-/** agent-rework added at 12:00 on 12-21, after agent-ready (12-20 09:00), as the round was taken. */
-const REWORK_AT = Date.parse("2026-12-21T12:00:00.000Z");
-const LABELS: RoundLabels = { pair: "ready", reworkAt: REWORK_AT, pairAt: Date.parse("2026-12-20T09:00:00.000Z"), reworkWrittenAt: REWORK_AT, pairWrittenAt: Date.parse("2026-12-20T09:00:00.000Z") };
-const LOGIN = "MHarris-SgyMd";
-/** The feedback the round took: one comment of the maintainer's, after the PR opened (12-20 10:00) and before the add. */
-const TAKEN: FeedbackItem[] = [{ kind: "comment", author: LOGIN, at: "2026-12-21T10:00:00Z", editedAt: null, body: "Rename the helper.", html: `<p dir="auto">Rename the helper.</p>`, reviewState: null }];
-/** The window's start the round was handed: the PR's opening, no round having landed yet. */
-const SINCE = "2026-12-20T10:00:00.000Z";
-const READ_TOKEN = `ghp_${"R3adT0k3n".repeat(4)}`;
-const conn = (nodes: unknown[], more = false) => ({ pageInfo: { hasNextPage: more }, nodes });
-/** A comment as GitHub's GraphQL API answers one, the maintainer's at 10:00 on 12-21 unless `more` says otherwise. */
-const gqlComment = (body: string, more: Record<string, unknown> = {}) => ({ author: { __typename: "User", login: LOGIN }, createdAt: "2026-12-21T10:00:00Z", lastEditedAt: null, isMinimized: false, body, bodyHTML: `<p dir="auto">${body}</p>`, ...more });
-/** A review with no body and no line comments, the maintainer's unless `more` says otherwise. */
-const gqlReview = (state: string, submittedAt: string | null, more: Record<string, unknown> = {}) => ({ author: { __typename: "User", login: LOGIN }, state, submittedAt, lastEditedAt: null, isMinimized: false, body: "", bodyHTML: "", comments: conn([]), ...more });
-/** A close or reopen at `at`, by someone. */
-const gqlEvent = (kind: "closed" | "reopened", at: string) => ({ __typename: kind === "closed" ? "ClosedEvent" : "ReopenedEvent", createdAt: at, actor: { __typename: "User", login: "someone" } });
-/** PR 12 as GitHub's GraphQL API answers FEEDBACK_QUERY: open, the App's, opened at SINCE, with the feedback the round took and no close or reopen, unless `o` says otherwise. */
-const gqlAnswer = (o: { number?: number; state?: string; createdAt?: string; comments?: unknown[]; reviews?: unknown[]; events?: unknown[]; more?: boolean } = {}) => ({
-  data: { repository: { pullRequest: { number: o.number ?? 12, state: o.state ?? "OPEN", createdAt: o.createdAt ?? SINCE, headRefName: BRANCH, headRefOid: "a".repeat(40), author: { __typename: "Bot", login: "ob1-agent-runner" }, timelineItems: { nodes: o.events ?? [] }, comments: conn(o.comments ?? [gqlComment("Rename the helper.")], o.more === true), reviewThreads: conn([]), reviews: conn(o.reviews ?? []) } } },
-});
-const BRAIN = "http://brain.test";
-const WEEK = 604_800;
-const APP = { appId: "123456", installationId: "7890", repo: "MHarris-SgyMd/OB1", botLogin: BOT_LOGIN };
-const GH_TOKEN = `ghs_${"T0k3nR0und".repeat(4)}`;
-const json = (body: unknown, status = 200): Response => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
-const WORKED = "Work done. I changed the thing, and the thing changed as the Verify item asks. Checks passed.";
-const LIMITS: RunLimits = { workerBudgetUsd: 10, reviewBudgetUsd: 3, resumeMinUsd: 1, secondReviewMinUsd: 1, prepareMs: 60_000, suitesMs: 47_000, workerMs: 1000, reviewMs: 60_000, resumeMs: 1000, secondReviewMinMs: 20_000, maxTurns: 200 };
-
-/** A SessionOutcome that finished, with its report and cost. */
-function outcome(report: string, sessionId: string, cost = 1): SessionOutcome {
-  return {
-    ended: "result",
-    why: "its result: success",
-    init: { version: "v", permissionMode: "dontAsk", apiKeySource: "apiKeyHelper", tools: [], mcpServers: [], model: "m", cwd: "/", sessionId, skills: [], slashCommands: [], agents: [] },
-    result: { subtype: "success", isError: false, numTurns: 2, totalCostUsd: cost, permissionDenials: [], terminalReason: null, apiErrorStatus: undefined },
-    report,
-    exitCode: 0,
-    signal: null,
-    calls: [{ id: "t0", name: "Bash", input: {} }],
-    results: [],
-    refused: [],
-    stderr: "",
-  };
-}
 
 export async function selfCheck(): Promise<number> {
   // The run's machine loads only in a process started with the runner's flags: started without them, as CI starts it,
@@ -125,149 +70,12 @@ export async function selfCheck(): Promise<number> {
     }
   };
 
-  const GIT = fixtureGit();
   const fixture = mkdtempSync(join(tmpdir(), "obr-round-push-"));
   const PEM = generateKeyPairSync("rsa", { modulusLength: 2048, publicKeyEncoding: { type: "spki", format: "pem" }, privateKeyEncoding: { type: "pkcs1", format: "pem" } }).privateKey.trim();
-  let seq = 0;
   try {
-    writeFileSync(join(fixture, "gitconfig"), `[user]\n\tname = Seed\n\temail = seed@x\n[init]\n\tdefaultBranch = main\n`);
-    const git = (args: string[], opts?: { maxBytes?: number; env?: Record<string, string> }) => {
-      const r = Bun.spawnSync([GIT, ...args], { env: { PATH: "/usr/bin:/bin", HOME: fixture, GIT_CONFIG_GLOBAL: join(fixture, "gitconfig"), GIT_CONFIG_NOSYSTEM: "1", ...opts?.env }, stdout: "pipe", stderr: "pipe", ...(opts?.maxBytes === undefined ? {} : { maxBuffer: opts.maxBytes }) });
-      return { code: r.exitCode ?? -1, stdout: r.stdout.toString(), stderr: r.stderr.toString(), overflow: r.exitedDueToMaxBuffer === true, stdoutBytes: r.stdout.length, boundBytes: opts?.maxBytes };
-    };
-    const sh = (args: string[]): string => {
-      const r = git(args);
-      if (r.code !== 0) throw new Error(`git ${args.join(" ")} failed: ${r.stderr}`);
-      return r.stdout.trim();
-    };
-    const write = (root: string, files: Record<string, string>): void => {
-      for (const [name, content] of Object.entries(files)) {
-        mkdirSync(dirname(join(root, name)), { recursive: true });
-        writeFileSync(join(root, name), content);
-      }
-    };
-    const RECORD = "---\ntype: fixed\nbump: patch\ntickets: [SMD-9]\nmigrations: []\n---\n\n## Changelog\n\nThe thing changed (SMD-9).\n\n## Record\n\nThe thing changed (SMD-9)\n";
-    const SEED: Record<string, string> = {
-      [WORKFLOW]: "jobs:\n  checks:\n    steps:\n      - name: Install the package's pinned packages\n        working-directory: pkg\n        run: bun install --frozen-lockfile\n",
-      "pkg/package.json": "{}\n",
-      "pkg/bun.lock": "{}\n",
-    };
-    /** The App's git, as appClient spawns it, the local "GitHub" a file path git is let read. */
-    const localGit: GitSpawn = async (argv, env) => {
-      const p = Bun.spawn([GIT, "-c", "protocol.file.allow=always", ...argv], { cwd: "/", env, stdout: "pipe", stderr: "pipe" });
-      const [stdout, stderr] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()]);
-      return { code: (await p.exited) ?? -1, stdout, stderr };
-    };
-
-    type World = { gh: string; bare: string; main0: string; startHead: string; head: string; state: string; pubDir: string; dir: string; runnerDir: string; off: string };
-    /**
-     * GitHub's repository: `main` at main0 (its workflow among it), the PR's branch one commit over it (the first run's,
-     * startHead). The runner's bare repository holds main0, `refs/runner/github-main` at it, and the branch at the
-     * round's head, a commit over startHead; and `off`, a commit over main0 that doesn't descend from startHead. The
-     * published run's record names the PR, the claim and startHead, its round 1 entry open; the round's own record is at
-     * its gate, passed, its head the round's; the claim's token in the runner's directory, a week's lease.
-     */
-    const world = (o: { rounds?: ReworkRound[]; token?: boolean } = {}): World => {
-      const id = `w${seq++}`;
-      const gh = join(fixture, `${id}-gh.git`);
-      sh(["init", "-q", "--bare", gh]);
-      const work = join(fixture, `${id}-work`);
-      sh(["clone", "-q", gh, work]);
-      write(work, { "README.md": "base\n", ...SEED });
-      sh(["-C", work, "add", "-A"]);
-      sh(["-C", work, "commit", "-q", "-m", "base"]);
-      sh(["-C", work, "push", "-q", "origin", "HEAD:refs/heads/main"]);
-      const main0 = sh(["-C", work, "rev-parse", "HEAD"]);
-      sh(["-C", work, "switch", "-q", "-c", BRANCH]);
-      write(work, { "f.txt": "the first run's\n", "changes/smd-9.md": RECORD });
-      sh(["-C", work, "add", "-A"]);
-      sh(["-C", work, "commit", "-q", "-m", "[core] the first run (SMD-9)"]);
-      sh(["-C", work, "push", "-q", "origin", BRANCH]);
-      const startHead = sh(["-C", work, "rev-parse", "HEAD"]);
-      write(work, { "f.txt": "the round's\n" });
-      sh(["-C", work, "commit", "-q", "-a", "-m", "[core] the round (SMD-9)"]);
-      const head = sh(["-C", work, "rev-parse", "HEAD"]);
-      sh(["-C", work, "switch", "-q", "--detach", main0]);
-      write(work, { "off.txt": "off\n" });
-      sh(["-C", work, "add", "-A"]);
-      sh(["-C", work, "commit", "-q", "-m", "off the PR's head"]);
-      const off = sh(["-C", work, "rev-parse", "HEAD"]);
-      const bare = join(fixture, `${id}.git`);
-      sh(["init", "-q", "--bare", bare]);
-      sh(["-C", bare, "fetch", "-q", "--no-tags", work, `${main0}:refs/heads/main`, `${head}:${refOf(BRANCH)}`, `${off}:refs/heads/off`]);
-      sh(["-C", bare, "update-ref", "refs/runner/github-main", main0]);
-      sh(["-C", bare, "update-ref", "-d", "refs/heads/off"]);
-      writeFileSync(join(bare, RUNNER_MADE), "made or swept by the agent runner (SMD-4574)\n");
-      rmSync(work, { recursive: true, force: true });
-      const state = mkdtempSync(join(fixture, `${id}-state-`));
-      startRecord(state, { run: PUBLISHED, ticket: TICKET.identifier, base: main0, branch: BRANCH });
-      const pubDir = runDir(state, PUBLISHED);
-      updateRecord(pubDir, (r) => {
-        r.claimId = CLAIM;
-        r.pr = 12;
-        r.head = startHead;
-        r.step = "publish";
-        r.gate = { pass: true, failed: [], ciCheckFiles: [] };
-        r.sessions = [{ role: "worker", turns: 2, costUsd: 1, ended: "result" }, { role: "review", turns: 2, costUsd: 0.5, ended: "result" }];
-        r.rounds = [...(o.rounds ?? []), { n: (o.rounds?.length ?? 0) + 1, run: ROUND, readAt: "2026-12-22T09:00:00.000Z", sessionStarted: true, pushedHead: null }];
-      });
-      const n = (o.rounds?.length ?? 0) + 1;
-      startRecord(state, { run: ROUND, ticket: TICKET.identifier, base: main0, branch: BRANCH, round: { n, published: PUBLISHED, pr: 12, claimId: CLAIM, startHead, main: main0, merged: null, taken: roundTakenDigest(SINCE, TAKEN) } });
-      const dir = runDir(state, ROUND);
-      updateRecord(dir, (r) => {
-        r.step = "gate";
-        r.head = head;
-        r.gate = { pass: true, failed: [], ciCheckFiles: [] };
-        r.workEndedAt = "2026-12-22T11:00:00.000Z";
-        r.sessions = [{ role: "worker", turns: 2, costUsd: 1, ended: "result" }];
-      });
-      const runnerDir = mkdtempSync(join(fixture, `${id}-runner-`));
-      if (o.token !== false) writeToken(claimsDir(runnerDir), { id: CLAIM, token: "wc_round_token", ticket: TICKET.identifier, piece: null, lease_seconds: WEEK });
-      return { gh, bare, main0, startHead, head, state, pubDir, dir, runnerDir, off };
-    };
-    const branchAt = (repo: string): string | null => {
-      const r = git(["-C", repo, "rev-parse", "--verify", "--quiet", `refs/heads/${BRANCH}`]);
-      return r.code === 0 ? r.stdout.trim() : null;
-    };
-    /** Push a commit onto GitHub's `main` (`files` over its tip), as a merge elsewhere does while a round works. */
-    const moveMain = (w: World, files: Record<string, string>): string => {
-      const work = join(fixture, `w${seq++}-move`);
-      sh(["clone", "-q", "--branch", "main", w.gh, work]);
-      write(work, files);
-      sh(["-C", work, "add", "-A"]);
-      sh(["-C", work, "commit", "-q", "-m", "main moves"]);
-      sh(["-C", work, "push", "-q", "origin", "HEAD:refs/heads/main"]);
-      const at = sh(["-C", work, "rev-parse", "HEAD"]);
-      rmSync(work, { recursive: true, force: true });
-      return at;
-    };
-    /** The round's head put on GitHub's branch, as a push that landed puts it. */
-    const land = (w: World): void => {
-      sh(["-C", w.gh, "fetch", "-q", "--no-tags", w.bare, `${w.head}:refs/heads/${BRANCH}`]);
-    };
-    /** GitHub's `main` fetched into the bare repository and kept as the runner's ref, as appClient `fetchMain` does. */
-    const fetchMainOf = (w: World) => async (): Promise<MainRead> => {
-      const r = git(["-C", w.bare, "fetch", "-q", "--no-tags", w.gh, "refs/heads/main"]);
-      if (r.code !== 0) return { ok: false, detail: r.stderr };
-      const sha = git(["-C", w.bare, "rev-parse", "FETCH_HEAD"]).stdout.trim();
-      const kept = git(["-C", w.bare, "update-ref", "--no-deref", "refs/runner/github-main", sha]);
-      return { ok: true, sha, kept: kept.code === 0 };
-    };
-    /** The token requests github.ts makes, answered; and a read of where a branch is, from the local "GitHub". */
-    const appFetch = (w: World): Fetch => async (url, init = {}) => {
-      const m = init.method ?? "GET";
-      if (m === "POST" && url === `https://api.github.com/app/installations/${APP.installationId}/access_tokens`) return json({ token: GH_TOKEN, expires_at: "2026-11-24T13:00:00Z", permissions: { ...TOKEN_PERMISSIONS, metadata: "read" }, repository_selection: "selected", repositories: [{ full_name: APP.repo }] }, 201);
-      if (m === "DELETE" && url === "https://api.github.com/installation/token") return new Response(null, { status: 204 });
-      const pre = `https://api.github.com/repos/${APP.repo}/git/ref/heads/`;
-      if (m === "GET" && url.startsWith(pre)) {
-        const b = url.slice(pre.length);
-        const r = git(["-C", w.gh, "rev-parse", "--verify", "--quiet", `refs/heads/${b}`]);
-        return r.code === 0 ? json({ ref: `refs/heads/${b}`, object: { sha: r.stdout.trim(), type: "commit" } }) : json({ message: "Not Found" }, 404);
-      }
-      return json({ message: "unrouted" }, 404);
-    };
-    /** github.ts's own App client over the local "GitHub", its git spawned through `spawn` (to read what it runs). */
-    const realClient = (w: World, spawn: GitSpawn = localGit) => appClient({ app: APP, pem: PEM, fetch: appFetch(w), git: spawn, bareRepo: w.bare, home: mkdtempSync(join(fixture, "ghhome-")), remote: w.gh, now: () => Date.parse("2026-11-24T12:00:00Z") });
+    // The local "GitHub", the runner's bare repository and the records, shared with live-round-check.ts (round-fixture.ts).
+    const fx = roundFixture(fixture, PEM);
+    const { git, sh, write, nextId, localGit, world, branchAt, moveMain, land, fetchMainOf, realClient } = fx;
 
     type Renew = (call: number) => Response | Promise<Response>;
     const RENEWED: Renew = () => json({ claim: { id: CLAIM, issue: TICKET.identifier, expiresAt: "2027-01-05T00:00:00.000Z" } });
@@ -298,7 +106,7 @@ export async function selfCheck(): Promise<number> {
       /** The config's maintainerGithubLogin (LOGIN where absent). */
       login?: string | null;
       /** The feedback the round took and its window's start (TAKEN and SINCE where absent). */
-      round?: { since?: string; items?: FeedbackItem[] };
+      round?: { since?: string; windowEnd?: string; items?: FeedbackItem[] };
       /** The read token (READ_TOKEN where absent). */
       githubToken?: string | null;
       /** The App's login `roundPush` is given (BOT_LOGIN where absent), and the config's App slug ("ob1-agent-runner" where absent). */
@@ -380,7 +188,7 @@ export async function selfCheck(): Promise<number> {
       const before = files();
       const i = o.input ?? {};
       try {
-        end = await roundPush({ dir: w.dir, n: i.n ?? readRecord(w.dir).round?.n ?? 1, pushable: { head: i.head ?? w.head, startHead: i.startHead ?? w.startHead, ciBase: w.main0, step7Merge: o.step7Merge ?? null }, published: { dir: w.pubDir, pr: 12, branch: i.branch ?? BRANCH, claimId: CLAIM }, briefed: { identifier: TICKET.identifier, title: TICKET.title, description: TICKET.description }, labels: o.labels ?? LABELS, round: { since: o.round?.since ?? SINCE, items: o.round?.items ?? TAKEN }, bot: o.bot === undefined ? BOT_LOGIN : o.bot, bareRepo: w.bare, runnerDir: w.runnerDir }, deps);
+        end = await roundPush({ dir: w.dir, n: i.n ?? readRecord(w.dir).round?.n ?? 1, pushable: { head: i.head ?? w.head, startHead: i.startHead ?? w.startHead, ciBase: w.main0, step7Merge: o.step7Merge ?? null }, published: { dir: w.pubDir, pr: 12, branch: i.branch ?? BRANCH, claimId: CLAIM }, briefed: { identifier: TICKET.identifier, title: TICKET.title, description: TICKET.description }, labels: o.labels ?? LABELS, round: { since: o.round?.since ?? SINCE, windowEnd: o.round?.windowEnd ?? WINDOW_END, items: o.round?.items ?? TAKEN }, bot: o.bot === undefined ? BOT_LOGIN : o.bot, bareRepo: w.bare, runnerDir: w.runnerDir }, deps);
       } catch (e) {
         threw = String((e as Error)?.message ?? e);
       }
@@ -396,9 +204,9 @@ export async function selfCheck(): Promise<number> {
     const pushedNothing = (s: Awaited<ReturnType<typeof scenario>>): boolean => s.calls().pushes === 0 && branchAt(s.w.gh) === s.w.startHead && (s.entry?.pushedHead ?? null) === null && s.entry?.pushed === undefined;
     /** A person's push onto GitHub's branch, a commit over where it is: its commit. */
     const personPush = (w: World): string => {
-      const mover = join(fixture, `w${seq++}-mover`);
+      const mover = join(fixture, `${nextId()}-mover`);
       sh(["clone", "-q", "--branch", BRANCH, w.gh, mover]);
-      write(mover, { "p.txt": `a person's ${seq}\n` });
+      write(mover, { "p.txt": `a person's ${mover}\n` });
       sh(["-C", mover, "add", "-A"]);
       sh(["-C", mover, "commit", "-q", "-m", "a person's push"]);
       sh(["-C", mover, "push", "-q", "origin", BRANCH]);
@@ -623,7 +431,7 @@ export async function selfCheck(): Promise<number> {
       const tookIt = async (opened: string, real?: true) => {
         const w = world();
         updateRecord(w.dir, (r) => {
-          if (r.round) r.round.taken = roundTakenDigest(SINCE, [...TAKEN, atStart]);
+          if (r.round) r.round.taken = roundTakenDigest({ since: SINCE, windowEnd: WINDOW_END, items: [...TAKEN, atStart] });
         });
         return await scenario({ w, round: { items: [...TAKEN, atStart] }, feedback: answer({ createdAt: opened, comments: [gqlComment("Rename the helper."), gqlComment("At the start.", { createdAt: "2026-12-20T10:00:00Z" })] }), real });
       };
@@ -650,7 +458,8 @@ export async function selfCheck(): Promise<number> {
         ["another window's start", { since: "2026-12-20T11:00:00.000Z" }],
         ["the feedback's HTML other than the round took", { items: [{ ...TAKEN[0], html: "<p>Rename the helper, rendered anew.</p>" }] }],
         ["one item fewer", { items: [] }],
-      ] as [string, { since?: string; items?: FeedbackItem[] }][]) {
+        ["another window's end (SMD-5327 PR 2d)", { windowEnd: "2026-12-21T12:00:01.000Z" }],
+      ] as [string, { since?: string; windowEnd?: string; items?: FeedbackItem[] }][]) {
         const x = await scenario({ round });
         ok(x.end?.kind === "step8End" && x.end.labelKept === true && x.entry?.step8End === true && x.calls().renews === 0 && pushedNothing(x) && JSON.stringify(counted(x.pub)) === "[]" && x.end.note.includes(HANDED), `${what} handed to the push: an end marked step8End, uncounted, nothing renewed or pushed (${x.end?.kind}, ${x.end?.note.slice(0, 140) ?? x.threw})`);
       }
@@ -668,6 +477,11 @@ export async function selfCheck(): Promise<number> {
       });
       const none = await scenario({ w });
       ok(none.end?.kind === "step8End" && none.end.note.includes(HANDED), `a round's record keeping no digest: step8End (${none.end?.kind})`);
+      // SMD-5327 PR 2d: the window's end the round started with, held to agent-rework's add the push reads up to.
+      const v = world();
+      const later = { ...LABELS, reworkAt: REWORK_AT + 1000, reworkWrittenAt: REWORK_AT + 1000 };
+      const offAdd = await scenario({ w: v, labels: later });
+      ok(offAdd.end?.kind === "step8End" && offAdd.entry?.step8End === true && pushedNothing(offAdd) && offAdd.calls().renews === 0 && offAdd.end.note.includes("isn't agent-rework's add the push reads up to"), `a window's end, digest and all, other than the add the push is handed: an end marked step8End, nothing renewed or pushed (${offAdd.end?.kind}, ${offAdd.end?.note.slice(0, 140) ?? offAdd.threw})`);
     });
 
     await section("no read token: the feedback's read ends the round at once, with no try and no wait (SMD-5327 PR 2c-3b review pass 1)", async () => {
@@ -753,7 +567,7 @@ export async function selfCheck(): Promise<number> {
       const tampered = await scenario({ w: tw, real: true });
       ok(tampered.end?.kind === "short" && tampered.end.pushed === "no" && branchAt(tw.gh) === tw.startHead, `a bare repository whose config was tampered with: short (${tampered.end?.kind})`);
       const sw = world();
-      const mover = join(fixture, `w${seq++}-mover`);
+      const mover = join(fixture, `${nextId()}-mover`);
       sh(["clone", "-q", "--branch", BRANCH, sw.gh, mover]);
       write(mover, { "p.txt": "a person's\n" });
       sh(["-C", mover, "add", "-A"]);
@@ -1135,40 +949,8 @@ export async function selfCheck(): Promise<number> {
 
     await section("end to end: run() for a round, then roundPush, over github.ts's own App client against a local GitHub", async () => {
       // GitHub: main and the PR's branch; the runner's bare repository: main alone and the branch, as live-run.ts leaves it.
-      const id = `w${seq++}`;
-      const gh = join(fixture, `${id}-gh.git`);
-      sh(["init", "-q", "--bare", gh]);
-      const work = join(fixture, `${id}-work`);
-      sh(["clone", "-q", gh, work]);
-      write(work, { "README.md": "base\n", ...SEED });
-      sh(["-C", work, "add", "-A"]);
-      sh(["-C", work, "commit", "-q", "-m", "base"]);
-      sh(["-C", work, "push", "-q", "origin", "HEAD:refs/heads/main"]);
-      const main0 = sh(["-C", work, "rev-parse", "HEAD"]);
-      sh(["-C", work, "switch", "-q", "-c", BRANCH]);
-      write(work, { "f.txt": "the first run's\n", "changes/smd-9.md": RECORD });
-      sh(["-C", work, "add", "-A"]);
-      sh(["-C", work, "commit", "-q", "-m", "[core] the first run (SMD-9)"]);
-      sh(["-C", work, "push", "-q", "origin", BRANCH]);
-      const startHead = sh(["-C", work, "rev-parse", "HEAD"]);
-      rmSync(work, { recursive: true, force: true });
-      const bare = join(fixture, `${id}.git`);
-      sh(["init", "-q", "--bare", bare]);
-      sh(["-C", bare, "fetch", "-q", "--no-tags", gh, `${main0}:refs/heads/main`, `refs/heads/${BRANCH}:refs/heads/${BRANCH}`]);
-      writeFileSync(join(bare, RUNNER_MADE), "made or swept by the agent runner (SMD-4574)\n");
-      const state = mkdtempSync(join(fixture, `${id}-state-`));
-      startRecord(state, { run: PUBLISHED, ticket: TICKET.identifier, base: main0, branch: BRANCH });
-      const pubDir = runDir(state, PUBLISHED);
-      updateRecord(pubDir, (r) => {
-        r.claimId = CLAIM;
-        r.pr = 12;
-        r.head = startHead;
-        r.step = "publish";
-        r.gate = { pass: true, failed: [], ciCheckFiles: [] };
-      });
-      const runnerDir = mkdtempSync(join(fixture, `${id}-runner-`));
-      writeToken(claimsDir(runnerDir), { id: CLAIM, token: "wc_round_token", ticket: TICKET.identifier, piece: null, lease_seconds: WEEK });
-      const w: World = { gh, bare, main0, startHead, head: "", state, pubDir, dir: "", runnerDir, off: "" };
+      const w = fx.fresh();
+      const { gh, bare, main0, startHead, state, pubDir, runnerDir } = w;
       const client = realClient(w);
       const clientMain = client.fetchMain;
       if (clientMain === undefined) throw new Error("the App client reads no main");
@@ -1209,7 +991,7 @@ export async function selfCheck(): Promise<number> {
         now: () => new Date(),
       };
       // The very object run() is given goes to roundPush too (PR 2d's assembly; SMD-5327 PR 2c-3b).
-      const roundInput = { published: PUBLISHED, pr: 12, branch: BRANCH, claimId: CLAIM, startHead, readAt: "2026-12-22T10:00:00.000Z", since: SINCE, items: TAKEN };
+      const roundInput = { published: PUBLISHED, pr: 12, branch: BRANCH, claimId: CLAIM, startHead, readAt: "2026-12-22T10:00:00.000Z", since: SINCE, windowEnd: WINDOW_END, items: TAKEN };
       const ran = await run({ state, ticket: TICKET, base: main0, claimId: null, bareRepo: bare, bot: BOT, sizeCapBytes: 1_000_000, limits: LIMITS, deps, round: roundInput });
       const p = ran.round?.pushable;
       ok(ran.outcome === null && p !== null && p !== undefined, `run() leaves the round pushable (${ran.outcome}, ${ran.record.notes.at(-1)?.slice(0, 120)})`);

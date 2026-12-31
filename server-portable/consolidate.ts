@@ -33,6 +33,7 @@ import { isRecord } from "./is-record.ts";
 import { refuseEgress, refuseRedirect, type EmbedConfig } from "./embed.ts";
 import { mayLeaveBox } from "./egress.ts";
 import { modelCall } from "./model-call.ts";
+import { answerText, clampConfidence, stripFences, type ChatCompletion } from "./model-answer.ts";
 import { cleanForDisplay, cutByCodePoint, LINE_BREAK, oneLine, UNSHOWN } from "./one-line.ts";
 import { foldForQuote, foldQuote, holdsWords, plainText, withoutMarkdown, wordPlaces, type Folded } from "./quote-fold.ts";
 import { CONSOLIDATE_KEY_PREFIX, DECIDE_KEY_TAIL_SQL } from "../db/pass-keys.mjs";
@@ -341,12 +342,6 @@ export function snipText(text: string, max: number): string {
 /** Where parseJudgement cuts the judge's reason, in code points. */
 export const REASON_MAX = 400;
 
-function clampConfidence(v: unknown): number {
-  const n = typeof v === "number" ? v : typeof v === "string" ? Number(v) : NaN;
-  if (!Number.isFinite(n)) return 0.5;
-  return Math.min(1, Math.max(0, Math.round(n * 100) / 100));
-}
-
 /**
  * Parse the model's answer. Lenient about wrapping (code fences), strict about
  * the vocabulary: a verdict outside the five is malformed, not coerced, and
@@ -361,7 +356,7 @@ function clampConfidence(v: unknown): number {
  */
 export function parseJudgement(raw: string): Judgement {
   const bad: Judgement = { verdict: "unrelated", supersedes: "unknown", confidence: 0, reason: "", evidence: "", malformed: true };
-  const text = raw.trim().replace(/^```(?:json)?\s*\n?/, "").replace(/\n?\s*```$/, "");
+  const text = stripFences(raw);
   if (!text) return bad;
   let parsed: unknown;
   try {
@@ -1023,8 +1018,8 @@ async function judgeExchange(older: PairSide, newer: PairSide, cfg: EmbedConfig,
     (err as Error & { status?: number }).status = r.status;
     throw err;
   }
-  const d = (await r.json()) as { choices?: [{ message?: { content?: string }; logprobs?: { content?: TokenLogprob[] } | null }] };
-  const text = d?.choices?.[0]?.message?.content;
+  const d = (await r.json()) as ChatCompletion<{ logprobs?: { content?: TokenLogprob[] } | null }>;
+  const text = answerText(d);
   if (typeof text !== "string") return { verdict: "unrelated", supersedes: "unknown", confidence: 0, reason: "", evidence: "", malformed: true };
   const parsed = parseJudgement(text);
   const j = parsed.supersedes === "unknown" ? parsed

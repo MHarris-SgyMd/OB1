@@ -40,6 +40,7 @@
 import { refuseEgress, refuseRedirect, type EmbedConfig } from "./embed.ts";
 import { mayLeaveBox } from "./egress.ts";
 import { modelCall } from "./model-call.ts";
+import { answerText, jsonObject, stripFences, type ChatCompletion } from "./model-answer.ts";
 import { buildJudgeMessages, consolidateKey, CONSOLIDATE_PROMPT_VERSION, cutByCodePoint, DECIDE_KEY_TAIL_SQL, evidenceIn, evidenceRuns, isDecideKey, oneLine, outdatesConfidence, ownWords, PASS_SETTLED_PREFIX, REASON_MAX, VERDICTS, type Judgement, type PairSide, type PartToRecord, type Verdict } from "./consolidate.ts";
 import { jevChoose, type JevConfig, type JevModelInfo, type JevOption } from "./jev.ts";
 import { CONSOLIDATE_KEY_PREFIX } from "../db/pass-keys.mjs";
@@ -161,7 +162,7 @@ const quoteOf = (v: unknown): string => {
 
 export function parseProposal(raw: string): Proposal {
   const bad: Proposal = { current: "none", evidence: "", stale: "", reason: "", malformed: true };
-  const text = raw.trim().replace(/^```(?:json)?\s*\n?/, "").replace(/\n?\s*```$/, "");
+  const text = stripFences(raw);
   let parsed: unknown;
   try { parsed = JSON.parse(text); } catch { return bad; }
   if (!isRecord(parsed)) return bad;
@@ -614,12 +615,9 @@ Return strict JSON, no prose, no code fences, with these keys:
 export const linkMessages = (p: { older: PairSide; newer: PairSide }) =>
   [{ role: "user" as const, content: MEDIATED_TEST + "\n\n" + LINK_HEAD + pairContext(p) + LINK_ANSWER }];
 
-/** A JSON answer's object, read leniently: plain, fenced, or with words around it. */
-export function jsonObject(raw: string): Record<string, unknown> | null {
-  const take = (s: string) => { try { const o = JSON.parse(s) as unknown; return o && typeof o === "object" ? (o as Record<string, unknown>) : null; } catch { return null; } };
-  const t = raw.trim();
-  return take(t) ?? (t.indexOf("{") >= 0 && t.lastIndexOf("}") > t.indexOf("{") ? take(t.slice(t.indexOf("{"), t.lastIndexOf("}") + 1)) : null);
-}
+// A JSON answer's object, read leniently: in model-answer.ts since SMD-4333, exported from here as before for
+// subject.ts and evals/eval-mediated-pairs.ts.
+export { jsonObject };
 
 /** The link step's answer: its link, null when it names none of the four, and the subject and reason it gave, each one line. */
 export function parseLink(raw: string): { link: Link | null; via: string; reason: string } {
@@ -1461,8 +1459,7 @@ async function writerExchange(cfg: EmbedConfig, messages: { role: "user"; conten
     (err as Error & { status?: number }).status = r.status;
     throw err;
   }
-  const d = (await r.json()) as { choices?: [{ message?: { content?: string } }] };
-  return d?.choices?.[0]?.message?.content ?? "";
+  return answerText((await r.json()) as ChatCompletion) ?? "";
 }
 
 /**

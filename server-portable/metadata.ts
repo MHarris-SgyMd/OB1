@@ -24,6 +24,7 @@ import type { EgressSubject } from "./egress.ts";
 import { normaliseType } from "./thoughts.ts";
 import { gatePeople } from "./entity-gate.ts";
 import { isRecord } from "./is-record.ts";
+import { answerText, type ChatCompletion } from "./model-answer.ts";
 
 /**
  * What a capture records when the egress gate did not let its text reach the
@@ -136,7 +137,7 @@ export async function extractMetadata(text: string, subject: EgressSubject, cfg:
   // and discarded the embedding that had finished — for as long as the
   // platform allowed. A timeout is one more recorded way the tags can be
   // missing, told apart from a refused status and from a body that is not JSON.
-  let d: { choices?: [{ message?: { content?: string } }] };
+  let d: ChatCompletion;
   try {
     d = await providerCall(cfg, "/chat/completions", {
       model: cfg.metadataModel,
@@ -172,7 +173,7 @@ export async function extractMetadata(text: string, subject: EgressSubject, cfg:
     throw e;
   }
 
-  const content = d?.choices?.[0]?.message?.content;
+  const content = answerText(d);
   if (typeof content !== "string") {
     console.error("extractMetadata: provider response had no message content");
     return fallback("no_message_content");

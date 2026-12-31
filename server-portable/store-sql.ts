@@ -3003,7 +3003,8 @@ export class SqlStore implements ThoughtStore {
   async threadPage(key: string, w: ThreadWindow): Promise<ThreadPage> {
     // SMD-3306 PR 7a-2a: the thread from its standing subjects (111's key index), numbered in 120's order — created_at,
     // ties by id, an undated thought last — then the page cut from it. A thread is read whole to number it, which a
-    // subject's size allows: stable's largest held 47 thoughts on 11-06.
+    // subject's size allows: stable's largest held 47 thoughts on 11-06. Each member's trust rides along, which the
+    // text marks an outside text's title by (SMD-4151).
     const after = w.after ?? null;
     const cut = w.around !== undefined
       ? this.sql`place >= (SELECT place FROM thread WHERE id = ${w.around}::uuid) - ${w.before}::int`
@@ -3014,7 +3015,7 @@ export class SqlStore implements ThoughtStore {
     try {
       rows = await this.sql`
         WITH thread AS (
-          SELECT t.id, t.created_at, t.created_at::text AS at, left(t.content, ${THREAD_HEAD_CHARS}::int) AS content,
+          SELECT t.id, t.created_at, t.created_at::text AS at, left(t.content, ${THREAD_HEAD_CHARS}::int) AS content, t.metadata->>'trust' AS trust,
                  t.metadata->>'source' AS source, h.head_id IS NOT NULL AS head, t.metadata->>'issue' AS issue, t.metadata->>'status' AS status, t.metadata->>'status_type' AS status_type,
                  row_number() OVER (ORDER BY t.created_at, t.id) AS place
             FROM thought_facets f JOIN thoughts t ON t.id = f.thought_id
@@ -3023,7 +3024,7 @@ export class SqlStore implements ThoughtStore {
            WHERE f.kind = 'subject' AND f.valid_until IS NULL AND f.payload->>'key' = ${key}::text),
         page AS (SELECT * FROM thread WHERE ${cut} ORDER BY place LIMIT ${w.limit}::int)
         SELECT (SELECT count(*) FROM thread)::int AS total,
-               COALESCE((SELECT jsonb_agg(jsonb_build_object('id', id, 'place', place, 'at', at, 'created_at', created_at, 'content', content,
+               COALESCE((SELECT jsonb_agg(jsonb_build_object('id', id, 'place', place, 'at', at, 'created_at', created_at, 'content', content, 'trust', trust,
                                                              'source', source, 'head', head, 'issue', issue, 'status', status, 'status_type', status_type) ORDER BY place)
                            FROM page), '[]'::jsonb) AS members`;
     } catch (e) {
@@ -3092,18 +3093,19 @@ export class SqlStore implements ThoughtStore {
 
   async threadPlaces(id: string): Promise<ThreadPlace[]> {
     if (!UUID_RE.test(id)) return [];
-    // Each standing subject's thread, numbered as threadPage numbers it, and the thought's neighbours there.
+    // Each standing subject's thread, numbered as threadPage numbers it, and the thought's neighbours there, each with
+    // its trust, which fetch marks an outside text's title by (SMD-4151).
     const rows = await this.sql`
       WITH k AS (
         SELECT DISTINCT payload->>'key' AS key FROM thought_facets WHERE thought_id = ${id}::uuid AND kind = 'subject' AND valid_until IS NULL),
       thread AS (
-        SELECT k.key, t.id, t.created_at, left(t.content, ${THREAD_HEAD_CHARS}::int) AS content,
+        SELECT k.key, t.id, t.created_at, left(t.content, ${THREAD_HEAD_CHARS}::int) AS content, t.metadata->>'trust' AS trust,
                row_number() OVER (PARTITION BY k.key ORDER BY t.created_at, t.id) AS place, count(*) OVER (PARTITION BY k.key) AS total
           FROM k JOIN thought_facets f ON f.kind = 'subject' AND f.valid_until IS NULL AND f.payload->>'key' = k.key
           JOIN thoughts t ON t.id = f.thought_id)
       SELECT me.key, me.place, me.total,
-             p.id::text AS prev_id, p.created_at AS prev_created_at, p.content AS prev_content,
-             n.id::text AS next_id, n.created_at AS next_created_at, n.content AS next_content
+             p.id::text AS prev_id, p.created_at AS prev_created_at, p.content AS prev_content, p.trust AS prev_trust,
+             n.id::text AS next_id, n.created_at AS next_created_at, n.content AS next_content, n.trust AS next_trust
         FROM thread me
         LEFT JOIN thread p ON p.key = me.key AND p.place = me.place - 1
         LEFT JOIN thread n ON n.key = me.key AND n.place = me.place + 1

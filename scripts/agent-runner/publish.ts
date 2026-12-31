@@ -31,7 +31,7 @@ import { claimsDir, renewClaim, stampWaiting, writeToken, type ClaimReply, type 
 import type { Fetch } from "./facts.ts";
 import type { ScanSecrets } from "./gate.ts";
 import type { PrecheckAnswer } from "./precheck.ts";
-import type { CheckRun, ResumeKind, ReviewUnread } from "./run.ts";
+import type { CheckRun, ResumeKind, ReviewUnread, RoundPushable } from "./run.ts";
 import type { SuiteResult, SuitesOutcome } from "./suites.ts";
 import { shownText } from "./guard.ts";
 import { updateRecord, type GateSummary, type OwedStep, type SessionCost } from "./record.ts";
@@ -209,19 +209,20 @@ function cap(text: string, max: number): string {
 }
 
 /**
- * One section of model text for the PR body: masked of tokens, scanned, and either fenced under a heading that names it
- * unverified, or — if the scanner flagged anything — withheld with a count and no content.
+ * One section of model text for the PR body, or a round's comment (`buildRoundComment`): masked of tokens, scanned, and
+ * either fenced under a heading that names it unverified, or — if the scanner flagged anything — withheld with a count
+ * and no content (`withheld` true).
  */
-function modelSection(heading: string, text: string, scanSecrets: ScanSecrets): string {
+function modelSection(heading: string, text: string, scanSecrets: ScanSecrets): { section: string; withheld: boolean } {
   // Cap first, then scan and show the SAME text. The scanner runs on exactly what the body will show, never on
   // unbounded input — a regex scanner can silently hit a backtrack limit on a huge string and miss a secret
   // (regex-backtrack-limit-silent), and a secret past the cap would be truncated away unseen anyway.
   const shown = cap(maskTokens(text), SECTION_CAP);
   const found = scanSecrets(shown);
   if (found.length > 0) {
-    return `### ${heading}\n\n_Withheld: the secret scanner flagged this text (${found.length} finding(s)); it is kept in the run record, not shown here._`;
+    return { section: `### ${heading}\n\n_Withheld: the secret scanner flagged this text (${found.length} finding(s)); it is kept in the run record, not shown here._`, withheld: true };
   }
-  return `### ${heading}\n\n_Unverified model output: the runner did not write this and does not vouch for it._\n\n${fenced(shown)}`;
+  return { section: `### ${heading}\n\n_Unverified model output: the runner did not write this and does not vouch for it._\n\n${fenced(shown)}`, withheld: false };
 }
 
 /**
@@ -353,7 +354,10 @@ function factsBlock(input: PrBodyInput, scanSecrets: ScanSecrets): string {
 }
 
 /** Outside free text bound for the body (the worker's, a session's, a tool's) with this host's paths replaced (scrubHost), then its names and the runner's own user name (scrubNames, SMD-5247, SMD-5270): the paths first, so a path holding a name shows as its placeholder. */
-const scrubBody = (t: string, input: PrBodyInput): string => scrubNames(scrubHost(t, input.hostPaths), input.hostUser, input.hostNames);
+const scrubBody = (t: string, input: HostWords): string => scrubNames(scrubHost(t, input.hostPaths), input.hostUser, input.hostNames);
+
+/** What a body's scrub replaces (`PrBodyInput`'s three host fields): this host's paths, its names and the runner's user name. */
+type HostWords = Pick<PrBodyInput, "hostPaths" | "hostUser" | "hostNames">;
 
 /**
  * The body's inputs with this host's paths replaced by their placeholders (SMD-5179), and in outside free text the
@@ -405,19 +409,70 @@ export function buildPrBody(given: PrBodyInput, scanSecrets: ScanSecrets): strin
   const scrub = (t: string): string => scrubHost(t, input.hostPaths);
   const facts = factsBlock(input, scanSecrets);
   const lines = (xs: string[]): string[] => xs.filter((f) => f.trim() !== "");
-  const sections = [modelSection("Worker report", input.workerReport, scanSecrets)];
-  if (hasWords(input.resumeReport)) sections.push(modelSection("The resumed worker's words (on changes not in this PR, if any)", input.resumeReport, scanSecrets));
+  const sections = [modelSection("Worker report", input.workerReport, scanSecrets).section];
+  if (hasWords(input.resumeReport)) sections.push(modelSection("The resumed worker's words (on changes not in this PR, if any)", input.resumeReport, scanSecrets).section);
   const addressed = lines(input.addressed);
-  if (addressed.length > 0) sections.push(modelSection("Findings the review's second read found addressed", addressed.join("\n\n"), scanSecrets));
+  if (addressed.length > 0) sections.push(modelSection("Findings the review's second read found addressed", addressed.join("\n\n"), scanSecrets).section);
   const open = lines(input.openFindings);
-  if (open.length > 0) sections.push(modelSection("Open review findings", open.join("\n\n"), scanSecrets));
-  // The whole body's replacing is after the build and before the cap's measure: a placeholder can be longer than its path.
+  if (open.length > 0) sections.push(modelSection("Open review findings", open.join("\n\n"), scanSecrets).section);
+  return underCap(facts, sections, scrub, "The worker's report and words and the review's findings were too large for the PR body; they are kept in the run record.").text;
+}
+
+/**
+ * The runner's facts, then the model sections, this host's paths replaced in the whole (`scrub`), within GitHub's cap
+ * (BODY_CAP, a comment's as a PR body's): too large, the model sections are dropped whole, never cut mid-fence (which
+ * could let the text out), and `omitted` said in their place (`trimmed` true).
+ */
+function underCap(facts: string, sections: string[], scrub: (t: string) => string, omitted: string): { text: string; trimmed: boolean } {
+  // The whole text's replacing is after the build and before the cap's measure: a placeholder can be longer than its path.
   const full = scrub(`${facts}\n\n${sections.join("\n\n")}\n`);
-  if (full.length <= BODY_CAP) return full;
-  // Too large: drop the model sections whole (a mid-fence cut could let the text out) and point at the record.
-  const note = "### Model output omitted\n\n_The worker's report and words and the review's findings were too large for the PR body; they are kept in the run record._";
-  const trimmed = scrub(`${facts}\n\n${note}\n`);
-  return trimmed.length <= BODY_CAP ? trimmed : `${cap(trimmed, BODY_CAP - 64)}\n`;
+  if (full.length <= BODY_CAP) return { text: full, trimmed: false };
+  const trimmed = scrub(`${facts}\n\n### Model output omitted\n\n_${omitted}_\n`);
+  return { text: trimmed.length <= BODY_CAP ? trimmed : `${cap(trimmed, BODY_CAP - 64)}\n`, trimmed: true };
+}
+
+/** What a rework round's comment on its PR is built from (`buildRoundComment`): the runner's facts, and the round's model text as run.ts handed it to the push. */
+export type RoundCommentInput = HostWords & {
+  ticket: string;
+  pr: number;
+  /** The round's number. */
+  n: number;
+  /** The head the round pushed (run.ts `RoundPushable.head`). */
+  head: string;
+  /** Each feedback item as the review answered it, R1 first (run.ts `RoundPushable.items`: its answers already have this host's paths and names replaced). */
+  items: RoundPushable["items"];
+  /** The review's answers past the last item (`RoundPushable.stray`). */
+  stray: string[];
+  /** The findings listed open, the review's new problems among them (`RoundPushable.openFindings`). */
+  openFindings: string[];
+  /** The worker's report on the work pushed (run.ts `RoundResult.workerReport`: a taken resume's where one was taken), null where none was kept. */
+  workerReport: string | null;
+};
+
+/**
+ * A rework round's comment on its PR, as a person posts it until SMD-5328 has the App post it (SMD-5327 PR 2d review
+ * pass 4, the maintainer's call 7 of "Decided by the maintainer, 2026-12-30 (PR 2d)"): the round, its ticket and the
+ * head it pushed, in the runner's words; then the review's answers to the feedback items, the open findings and the
+ * worker's report, each one model section as the PR body's are (`modelSection`: masked, capped, scanned, fenced, or
+ * withheld where the scanner flags it), this host's paths replaced as the PR body's are, and the whole within GitHub's
+ * cap (`underCap`). `withheld` names each section the scanner withheld, and `trimmed` says the model sections were
+ * dropped for the cap, so the person posting it is told (review pass 5).
+ */
+export function buildRoundComment(input: RoundCommentInput, scanSecrets: ScanSecrets): { text: string; withheld: string[]; trimmed: boolean } {
+  const p = (t: string): string => scrubHost(t, input.hostPaths);
+  const state = (i: RoundPushable["items"][number]): string => (i.addressed ? "addressed" : i.answered ? "open" : "unanswered");
+  const answers = [
+    ...input.items.map((i, k) => `R${k + 1} (${state(i)})${i.answered && i.answer.trim() !== "" ? `: ${p(i.answer)}` : ""}${i.second.trim() !== "" ? `; the second read: ${p(i.second)}` : ""}`),
+    ...input.stray.filter((t) => t.trim() !== "").map((t) => `Past the last item: ${p(t)}`),
+  ];
+  const open = input.openFindings.filter((f) => f.trim() !== "").map(p);
+  const parts: [string, string][] = [["The review's answers to the feedback", answers.join("\n")]];
+  if (open.length > 0) parts.push(["Open review findings", open.join("\n\n")]);
+  if (hasWords(input.workerReport)) parts.push(["Worker report", scrubBody(input.workerReport, input)]);
+  const made = parts.map(([heading, text]) => ({ heading, ...modelSection(heading, text, scanSecrets) }));
+  const facts = `**Agent runner — rework round ${input.n} on ${input.ticket}: pushed ${input.head} to this PR, #${input.pr}.**`;
+  const capped = underCap(facts, made.map((m) => m.section), p, "The review's answers, the open findings and the worker's report were too large for a comment; the round's sessions are kept in its run directory.");
+  return { text: capped.text, withheld: made.filter((m) => m.withheld).map((m) => m.heading), trimmed: capped.trimmed };
 }
 
 /** The short, computed comment the runner posts on the ticket with the PR link — no model text. */

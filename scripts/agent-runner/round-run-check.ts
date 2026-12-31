@@ -41,6 +41,8 @@ const BRANCH = "agent/smd-9-fix-the-thing";
 const PUBLISHED = "2026-12-20T10-00-00-000Z";
 const CLAIM = "11111111-2222-3333-4444-555555555555";
 const BOT = { name: "Agent Bot", email: "bot@runner" };
+/** Where the round's window ends: agent-rework's add, 12:00 on 12-21, after the feedback (10:00) and before the read (SMD-5327 PR 2d). */
+const WINDOW_END = "2026-12-21T12:00:00.000Z";
 /** A worker report that addresses the Verify item, so only the check under test fails in the gate. */
 const WORKED = "Work done. I changed the thing, and the thing changed as the Verify item asks. Checks passed.";
 const LIMITS: RunLimits = { workerBudgetUsd: 10, reviewBudgetUsd: 3, resumeMinUsd: 1, secondReviewMinUsd: 1, prepareMs: 60_000, suitesMs: 47_000, workerMs: 1000, reviewMs: 60_000, resumeMs: 1000, secondReviewMinMs: 20_000, maxTurns: 200 };
@@ -224,6 +226,8 @@ export async function selfCheck(): Promise<number> {
       since?: string;
       /** The round's read time (`RoundInput.readAt`), where it differs from 10:00 on 12-22. */
       readAt?: string;
+      /** Where the round's window ends (`RoundInput.windowEnd`, agent-rework's add), where it differs from 12:00 on 12-21 (SMD-5327 PR 2d). */
+      windowEnd?: string;
       noRound?: boolean;
       /** Called as each suites run starts, with its number from 1 and the commit it runs on. */
       onSuites?: (n: number, head: string) => void;
@@ -338,7 +342,7 @@ export async function selfCheck(): Promise<number> {
         sizeCapBytes: 1_000_000,
         limits: LIMITS,
         deps,
-        ...(o.noRound ? {} : { round: { published: PUBLISHED, pr: 12, branch: BRANCH, claimId: CLAIM, startHead: o.startHead ?? w.startHead, readAt: o.readAt ?? "2026-12-22T10:00:00.000Z", since: o.since ?? "2026-12-20T10:00:00.000Z", items } }),
+        ...(o.noRound ? {} : { round: { published: PUBLISHED, pr: 12, branch: BRANCH, claimId: CLAIM, startHead: o.startHead ?? w.startHead, readAt: o.readAt ?? "2026-12-22T10:00:00.000Z", since: o.since ?? "2026-12-20T10:00:00.000Z", windowEnd: o.windowEnd ?? WINDOW_END, items } }),
       });
       const pub = readRecord(w.pubDir);
       const entry = (pub.rounds ?? []).at(-1);
@@ -415,11 +419,19 @@ export async function selfCheck(): Promise<number> {
       }
       ok(held.includes("its round 1 hasn't ended") && readdirSync(runsDir(u.state)).join() === PUBLISHED && readRecord(u.pubDir).rounds?.length === 1, "an earlier round's entry still open (one step 0 hasn't settled) throws before any write");
       // SMD-5327 PR 2c-3b: the feedback's window's start, which roundPush compares the same window by.
-      for (const [what, since, says] of [["a window's start that isn't a time", "not a time", "which isn't a time"], ["a window's start after the round's read", "2026-12-22T10:00:00.001Z", "after the round's read"]] as const) {
+      // SMD-5327 PR 2d: and its end, agent-rework's add, after the start and no later than the read; a window of no
+      // length, or one ending after the read, can be no window.
+      for (const [what, o, says] of [
+        ["a window's start that isn't a time", { since: "not a time" }, "which isn't a time"],
+        ["a window's start after the round's read", { since: "2026-12-22T10:00:00.001Z" }, "not before its end"],
+        ["a window's start at its end, a window of no length", { since: WINDOW_END }, "not before its end"],
+        ["a window's end that isn't a time", { windowEnd: "not a time" }, "ends at not a time, which isn't a time"],
+        ["a window's end after the round's read", { windowEnd: "2026-12-22T10:00:00.001Z" }, "after the round's read"],
+      ] as const) {
         const x = world();
         let threw = "";
         try {
-          await scenario({ w: x, since });
+          await scenario({ w: x, ...o });
         } catch (e) {
           threw = String((e as Error)?.message ?? e);
         }
@@ -430,12 +442,17 @@ export async function selfCheck(): Promise<number> {
       let noReadThrew = "";
       await scenario({ w: noRead, readAt: "not a time" }).catch((e: unknown) => { noReadThrew = String((e as Error)?.message ?? e); });
       ok(noReadThrew.includes("the round's read is at not a time, which isn't a time") && !noReadThrew.includes("after the round's read") && readdirSync(runsDir(noRead.state)).join() === PUBLISHED && readRecord(noRead.pubDir).rounds === undefined, `a read time that isn't a time: refused before any write, saying so (${noReadThrew.slice(0, 120)})`);
+      // The boundaries (SMD-5327 PR 2d, replacing 2c-3b's window starting at the read, which a window ending at an add
+      // after its start can't be): a start a millisecond before the end, and an end at the read itself, are taken.
       let atReadThrew = "";
-      const atRead = await scenario({ since: "2026-12-22T10:00:00.000Z" }).catch((e: unknown) => { atReadThrew = String((e as Error)?.message ?? e); return undefined; });
-      ok(atRead?.record.round?.n === 1, `a window starting at the round's read itself is taken (the boundary; ${atRead?.record.round?.n ?? atReadThrew.slice(0, 120)})`);
-      // SMD-5327 PR 2c-3b review pass 1: the digest the push holds what it is handed to, over the window's start and the feedback both.
+      const atRead = await scenario({ since: "2026-12-22T09:59:59.999Z", windowEnd: "2026-12-22T10:00:00.000Z" }).catch((e: unknown) => { atReadThrew = String((e as Error)?.message ?? e); return undefined; });
+      ok(atRead?.record.round?.n === 1, `a window a millisecond long, ending at the round's read itself, is taken (the boundaries; ${atRead?.record.round?.n ?? atReadThrew.slice(0, 120)})`);
+      ok(atRead?.entry?.windowEnd === "2026-12-22T10:00:00.000Z" && atRead.entry.readAt === "2026-12-22T10:00:00.000Z", `the round's entry keeps where its window ended, beside its read time (${atRead?.entry?.windowEnd}, ${atRead?.entry?.readAt})`);
+      // SMD-5327 PR 2c-3b review pass 1: the digest the push holds what it is handed to, over the window's start, its end (PR 2d) and the feedback.
       const taken = atRead?.record.round?.taken;
-      ok(typeof taken === "string" && taken === roundTakenDigest("2026-12-22T10:00:00.000Z", ITEMS) && taken !== roundTakenDigest("2026-12-20T10:00:00.000Z", ITEMS) && taken !== roundTakenDigest("2026-12-22T10:00:00.000Z", ITEMS.slice(1)) && /^[0-9a-f]{64}$/.test(taken), `the round's own record keeps the digest of its window's start and its feedback (\`taken\`), which another start or other feedback changes (${taken})`);
+      const dg = (since: string, windowEnd: string, items: typeof ITEMS) => roundTakenDigest({ since, windowEnd, items });
+      ok(typeof taken === "string" && taken === dg("2026-12-22T09:59:59.999Z", "2026-12-22T10:00:00.000Z", ITEMS) && taken !== dg("2026-12-20T10:00:00.000Z", "2026-12-22T10:00:00.000Z", ITEMS) && taken !== dg("2026-12-22T09:59:59.999Z", "2026-12-22T10:00:00.000Z", ITEMS.slice(1)) && /^[0-9a-f]{64}$/.test(taken), `the round's own record keeps the digest of its window's start and its feedback (\`taken\`), which another start or other feedback changes (${taken})`);
+      ok(taken !== dg("2026-12-22T09:59:59.999Z", WINDOW_END, ITEMS), "another window's end changes the digest too (SMD-5327 PR 2d)");
       ok(windowStartOf("2026-12-20T10:00:00Z") === Date.parse("2026-12-20T10:00:00Z") && windowStartOf("not a time") === null && windowStartOf(7) === null && windowStartOf(null) === null, "a window's start is read by one rule, the push's too (`windowStartOf`): a string naming a time, else none");
       const notString = world();
       let notStringThrew = "";
