@@ -43,19 +43,31 @@
  *              stdin). Each item's row is labelled with ITS system
  *              (`metadata.source`), not `items`; a malformed line refuses the
  *              file whole, naming the line and the field, before any write.
- * `--source all` (the default) ingests every source it has an input for and says
- * on stderr which it skipped for lack of one.
+ * Which sources a run reads (SMD-2221): `--source all` or `--source <one>` means
+ * what it says, whatever flags stand beside it. With no `--source`, a run that
+ * gives one or more adapter inputs by flag (`--linear`, `--markdown`, `--items`)
+ * reads those sources alone, so `--markdown ~/vault` imports the vault and not
+ * the fork's change records and commits; a run that gives none reads every
+ * source (`all`, as before), the environment's OB1_MARKDOWN_DIR included, and
+ * says on stderr which it skipped for lack of an input. The count line says
+ * which sources ran and why: named by `--source`, by their flag, or all by
+ * default. A rebuild of every source beside a flag spells `--source all`.
  *
  * The adapter sources are EXTERNAL content and pass SMD-1813's allowlist:
  * every item names a scope (the corpus, a vault root, an export) and only a scope named
  * by `--allow <a,b>` / OB1_INGEST_ALLOW is ingested — default nothing, the
- * refusal counted and said. Daemonic Brain's own records (fork, commit, memory)
+ * refusal counted and said. An entry that holds a `/`, or is byte for byte the
+ * `--markdown` root as given (`--markdown vault --allow vault`), is resolved as
+ * that root is. A source whose every record the allowlist refuses ends the run
+ * before any write, exit 2, naming the allowlist: zero written and exit 0 would
+ * read as an import done. Daemonic Brain's own records (fork, commit, memory)
  * are not external and are not gated.
  *
  *   bun db/ingest-records.ts --url … --dry-run             # count per source, write nothing
  *   bun db/ingest-records.ts --url … --source fork         # one source
- *   bun db/ingest-records.ts --url … --linear /tmp/linear-corpus-full.json --allow linear:corpus
- *   bun db/ingest-records.ts --url … --source markdown --markdown ~/vault --allow ~/vault
+ *   bun db/ingest-records.ts --url … --linear /tmp/linear-corpus-full.json --allow linear:corpus   # the dump alone
+ *   bun db/ingest-records.ts --url … --source all --linear /tmp/linear-corpus-full.json --allow linear:corpus --memory-dir …   # a rebuild: every source
+ *   bun db/ingest-records.ts --url … --markdown ~/vault --allow ~/vault   # the vault alone
  *   bun db/ingest-records.ts --url … --source items --items out.jsonl --allow chatgpt:export
  *   python3 import-x.py export.zip | bun db/ingest-records.ts --url … --source items --items - --allow x:export
  *   … --source items --items - --allow x:export --actor orchestration-runner   # writes under another tool's name (the import runner, SMD-2212)
@@ -404,12 +416,42 @@ export function applyAllowlist(docs: Doc[], allow: Allowlist): { docs: Doc[]; re
 
 /**
  * `--allow` / OB1_INGEST_ALLOW as scopes: an entry that names a path (it holds
- * a separator) is resolved the way the markdown scope is, so `--markdown
- * ./vault --allow ./vault` clears the vault; every other entry is taken as
- * written (first review pass: a relative path never matched its resolved scope).
+ * a separator), or is byte for byte one of `roots` — the adapters' root
+ * arguments as given, `--markdown`'s — is resolved the way the markdown scope
+ * is, so `--markdown ./vault --allow ./vault` and `--markdown vault --allow
+ * vault` both clear the vault (SMD-2221: a bare name was taken as written and
+ * never matched); every other entry is taken as written (first review pass: a
+ * relative path never matched its resolved scope).
  */
-export function allowlistOf(value: string | undefined): Allowlist {
-  return new Set([...allowlistFrom(value)].map((s) => (s.includes("/") ? resolve(s) : s)));
+export function allowlistOf(value: string | undefined, roots: readonly (string | undefined)[] = []): Allowlist {
+  return new Set([...allowlistFrom(value)].map((s) => (s.includes("/") || roots.includes(s) ? resolve(s) : s)));
+}
+
+/** The adapter sources an input flag names, and the flag (SMD-2221). */
+export const ADAPTER_FLAGS = { linear: "--linear", markdown: "--markdown", items: "--items" } as const satisfies Partial<Record<Source, string>>;
+export type AdapterSource = keyof typeof ADAPTER_FLAGS;
+
+/**
+ * Which sources a run reads, and why, for the count line (SMD-2221, decided
+ * 2026-12-30: the flag is the intent). `--source all` and `--source <one>` mean
+ * what they say, whatever flags stand beside them; with no `--source`, the
+ * adapter inputs given by flag name their sources alone; with neither, every
+ * source. An input given by the environment alone (OB1_MARKDOWN_DIR) names
+ * nothing: a set variable is not this run's word. `sourceArg` is checked by the
+ * caller.
+ */
+export function sourcesOf(sourceArg: string | undefined, flags: Partial<Record<AdapterSource, string | undefined>>): { wanted: Source[]; said: string } {
+  if (sourceArg === "all") return { wanted: [...SOURCES], said: "all — named by --source" };
+  if (sourceArg !== undefined) return { wanted: [sourceArg as Source], said: `${sourceArg} — named by --source` };
+  const flagged = (Object.keys(ADAPTER_FLAGS) as AdapterSource[]).filter((s) => flags[s] !== undefined);
+  if (flagged.length === 0) return { wanted: [...SOURCES], said: "all — by default: no --source and no adapter flag (--linear, --markdown, --items)" };
+  const ordered = SOURCES.filter((s): s is AdapterSource => (flagged as Source[]).includes(s));
+  return { wanted: ordered, said: `${ordered.join(", ")} — named by ${ordered.length === 1 ? "its flag" : "their flags"}, ${ordered.map((s) => ADAPTER_FLAGS[s]).join(", ")} (--source all reads every source beside ${ordered.length === 1 ? "it" : "them"})` };
+}
+
+/** The sources a run gathered records of and the allowlist refused every one of (SMD-2221): the run ends, exit 2, before any write. A source with no record is not among them. */
+export function sourcesAllRefused(perSource: Record<string, number>, refusedPerSource: Record<string, number>): Source[] {
+  return SOURCES.filter((s) => (perSource[s] ?? 0) > 0 && (refusedPerSource[s] ?? 0) >= perSource[s]);
 }
 
 /**
@@ -840,6 +882,19 @@ function selfCheck(): number {
   ok(applyAllowlist([doc], allowlistFrom("linear")).docs.length === 0, "a prefix is not a clearance — exact scope only");
   ok(applyAllowlist([{ ...doc, source: "future" }], allowlistFrom("")).docs.length === 0, "a record an adapter mapped is gated whatever its source label — the structure is the tell, not a list of names");
   ok(allowlistOf("./vault, linear:corpus").has(resolve("./vault")) && allowlistOf("./vault, linear:corpus").has("linear:corpus"), "an allow entry that names a path is resolved as the markdown scope is; the rest are taken as written");
+  // SMD-2221: a bare entry that is the --markdown root as given is resolved as the root is; one that is not stays as written.
+  const bare = allowlistOf("vault, linear:corpus, other", ["vault", undefined]);
+  ok(bare.has(resolve("vault")) && !bare.has("vault") && bare.has("other") && bare.has("linear:corpus") && !allowlistOf("vault").has(resolve("vault")) && !allowlistOf("vault", ["vault2"]).has(resolve("vault")),
+    "an allow entry byte for byte the --markdown root is resolved as that root is; another bare entry, or the same with no root given, is taken as written");
+  // SMD-2221: which sources a run reads, and the count line's why.
+  const all = [...SOURCES].join(",");
+  const pick = (arg: string | undefined, flags: Partial<Record<AdapterSource, string>>) => { const r = sourcesOf(arg, flags); return `${r.wanted.join(",")}|${r.said}`; };
+  ok(pick(undefined, {}).startsWith(`${all}|all — by default`), `no --source and no adapter flag reads every source, by default (${pick(undefined, {})})`);
+  ok(pick(undefined, { markdown: "vault" }) === "markdown|markdown — named by its flag, --markdown (--source all reads every source beside it)", `an adapter flag with no --source reads its source alone, named by its flag (${pick(undefined, { markdown: "vault" })})`);
+  ok(pick(undefined, { items: "-", linear: "d.json" }).startsWith("linear,items|linear, items — named by their flags, --linear, --items"), `two adapter flags read their two sources, in the sources' order (${pick(undefined, { items: "-", linear: "d.json" })})`);
+  ok(pick("all", { markdown: "vault" }) === `${all}|all — named by --source` && pick("fork", { markdown: "vault" }) === "fork|fork — named by --source", "--source all and --source <one> mean what they say, whatever flags stand beside them");
+  ok(JSON.stringify(sourcesAllRefused({ fork: 3, markdown: 2, items: 0 }, { markdown: 2 })) === '["markdown"]' && sourcesAllRefused({ markdown: 2 }, { markdown: 1 }).length === 0 && sourcesAllRefused({ items: 0 }, {}).length === 0,
+    "a source whose every record the allowlist refused is named, beside another source's records; one refused in part, or with no record, is not");
   ok(runName("t", new Date("2026-09-23T00:00:00.000Z")) === "t@2026-09-23T00:00:00.000Z", "a run is named by tool and moment");
   const runner = ingestActor("orchestration-runner");
   ok(ingestActor() === INGEST_ACTOR && runner.name === "orchestration-runner" && runner.via === INGEST_ACTOR.via, "--actor names the envelope, and the door stays the ingester's");
@@ -896,12 +951,17 @@ async function main(): Promise<void> {
   if (cli.has("self-check")) process.exit(selfCheck());
 
   const dryRun = cli.has("dry-run");
-  const sourceArg = cli.value("source") ?? "all";
-  if (sourceArg !== "all" && !SOURCES.includes(sourceArg as Source)) {
+  const sourceArg = cli.value("source");
+  if (sourceArg !== undefined && sourceArg !== "all" && !SOURCES.includes(sourceArg as Source)) {
     console.error(`--source must be all or one of ${SOURCES.join(", ")}.`);
     process.exit(2);
   }
-  const wanted = sourceArg === "all" ? new Set<Source>(SOURCES) : new Set<Source>([sourceArg as Source]);
+  const linearPath = cli.value("linear");
+  const markdownFlag = cli.value("markdown");
+  const itemsPath = cli.value("items");
+  // With no --source, the adapter flags given name the sources (SMD-2221); else every source, as before.
+  const sources = sourcesOf(sourceArg, { linear: linearPath, markdown: markdownFlag, items: itemsPath });
+  const wanted = new Set<Source>(sources.wanted);
 
   // A blank OB1_TIER is unset (Daemonic Brain's string-knob rule), defaulting to stable; a blank --tier is refused by the scanner, as every flag's blank value is.
   const tier = ((cli.value("tier") ?? process.env.OB1_TIER)?.trim() || "stable") as Tier;
@@ -911,12 +971,10 @@ async function main(): Promise<void> {
   }
 
   const since = cli.value("since") ?? "upstream-pin-9543c29";
-  const linearPath = cli.value("linear");
   const memoryDir = cli.value("memory-dir") ?? process.env.OB1_MEMORY_DIR;
-  const markdownDir = cli.value("markdown") ?? process.env.OB1_MARKDOWN_DIR;
-  const itemsPath = cli.value("items");
-  // SMD-1813's allowlist: the flag, else the environment; empty clears nothing.
-  const allow = allowlistOf(cli.value("allow") ?? process.env.OB1_INGEST_ALLOW);
+  const markdownDir = markdownFlag ?? process.env.OB1_MARKDOWN_DIR;
+  // SMD-1813's allowlist: the flag, else the environment; empty clears nothing. An entry that is the vault root as given is resolved as the root is (SMD-2221).
+  const allow = allowlistOf(cli.value("allow") ?? process.env.OB1_INGEST_ALLOW, [markdownDir]);
   let actor: IngestActor;
   try { actor = ingestActor(cli.value("actor")); }
   catch (e) { console.error((e as Error).message); process.exit(2); }
@@ -927,6 +985,11 @@ async function main(): Promise<void> {
   const collected: Doc[] = [];
   const perSource: Record<string, number> = {};
   const note = (s: Source, msg: string) => console.error(`  ${s}: ${msg}`);
+  // An adapter flag beside a --source that leaves its source out is said, not read.
+  const flagged: Record<AdapterSource, string | undefined> = { linear: linearPath, markdown: markdownFlag, items: itemsPath };
+  for (const s of Object.keys(ADAPTER_FLAGS) as AdapterSource[]) {
+    if (flagged[s] !== undefined && !wanted.has(s)) note(s, `${ADAPTER_FLAGS[s]} given but ${s} is not in --source ${sourceArg}; ${s === "markdown" ? "the vault" : "the file"} was not read`);
+  }
 
   if (wanted.has("fork")) {
     const docs = forkDocs(join(REPO_ROOT, "changes"));
@@ -971,7 +1034,6 @@ async function main(): Promise<void> {
   // them by id, since `d.source` names the system, not this source.
   const itemIds = new Set<string>();
   let itemSystems: Record<string, number> = {};
-  if (itemsPath && !wanted.has("items")) note("items", `--items given but items is not in --source ${sourceArg}; the file was not read`);
   if (wanted.has("items")) {
     if (!itemsPath) note("items", "skipped — pass --items <file.jsonl> (one ingestion-contract item per line; `-` reads stdin)");
     else {
@@ -1026,6 +1088,7 @@ async function main(): Promise<void> {
     note("items", `${name(doc)} dropped — its text is byte-identical to ${name(of)}'s, which holds it; one text is one row (no canonical, links or mentions are written for the dropped item)`);
   }
   const printCounts = () => {
+    console.log(`  sources: ${sources.said}`);
     for (const s of SOURCES) {
       if (perSource[s] === undefined) continue;
       const refused = refusedPerSource[s] ?? 0;
@@ -1033,6 +1096,17 @@ async function main(): Promise<void> {
       console.log(`  ${s}: ${perSource[s]} record(s)${systems}${refused ? ` — ${refused} REFUSED by the allowlist (the scope and the knob that clears it are said above)` : ""}`);
     }
   };
+
+  // A source this run read whose every record the allowlist refused is an
+  // import that did nothing: zero written with exit 0 read as done (SMD-2221).
+  // The run writes nothing, dry or not, and names the allowlist as it resolved.
+  const allRefused = sourcesAllRefused(perSource, refusedPerSource);
+  if (allRefused.length) {
+    printCounts();
+    const entries = allow.size ? [...allow].map((a) => JSON.stringify(a)).join(", ") : "empty";
+    for (const s of allRefused) console.error(`${s}: the allowlist (--allow / OB1_INGEST_ALLOW, as resolved: ${entries}) refused every one of its ${perSource[s]} record(s) — nothing written. Clear the scope said above and run again.`);
+    process.exit(2);
+  }
 
   if (dryRun) {
     printCounts();
