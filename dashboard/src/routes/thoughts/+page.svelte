@@ -48,6 +48,8 @@
 			</select>
 		</label>
 		<label class="flex flex-col gap-1">Last N days<input name="days" type="number" min="1" max="365000" step="1" value={data.q.days ?? ''} class="field" /></label>
+		<!-- SMD-5527: a key the metadata holds at its top level, whatever its value (gmail). Sent as typed, for the core's rule. -->
+		<label class="flex flex-col gap-1">Metadata key<input name="has_metadata" value={data.q.has_metadata ?? ''} class="field font-mono" autocomplete="off" spellcheck="false" /></label>
 		<div class="grid grid-cols-2 gap-3">
 			<label class="flex flex-col gap-1">Order
 				<select name="sort" onchange={apply} class="field">

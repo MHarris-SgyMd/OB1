@@ -5,10 +5,13 @@
 //
 // Pure: no session and no environment. `base` is the GUI's own (`$app/paths`), given by the caller.
 
-import { browseFirstOf, readBrowse } from './browse';
+import { browseFirstOf, METADATA_KEY, readBrowse, type BrowseQuery } from './browse';
 import { newestOf, readChanges } from './change-feed';
 import { firstPageOf, readParts } from './parts';
 import { readQueryLog, recentOf } from './query-log';
+
+/** Browse's address with its metadata key where the core's rule takes it, and without one it refuses. */
+const takenKey = (q: BrowseQuery): BrowseQuery => (q.has_metadata === undefined || METADATA_KEY.test(q.has_metadata) ? q : { ...q, has_metadata: undefined });
 
 /**
  * The views a refusal can be walked back from, by their path under the GUI's base: the link's words, and the address
@@ -18,8 +21,9 @@ import { readQueryLog, recentOf } from './query-log';
  * SMD-4650 for the three older views, which offered it).
  */
 const RESTARTS: Record<string, { label: string; from: (params: URLSearchParams, path: string) => string }> = {
-	// Browse with its filters, sort and size, without the cursor and its trail.
-	'/thoughts': { label: 'Browse from the first page', from: (params, path) => browseFirstOf(path, readBrowse(params)) },
+	// Browse with its filters, sort and size, without the cursor and its trail, and without a metadata key the core
+	// refuses: it is sent as given, so the way back keeping it would answer the same refusal (SMD-5527).
+	'/thoughts': { label: 'Browse from the first page', from: (params, path) => browseFirstOf(path, takenKey(readBrowse(params))) },
 	// The change feed with its filters and size, without the start and the cursor.
 	'/changes': { label: 'The newest changes', from: (params, path) => newestOf(path, readChanges(params)) },
 	// The query log at its size, without the start.
