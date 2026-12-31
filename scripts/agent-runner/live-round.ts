@@ -14,7 +14,8 @@
  *     missing, a client with no `fetchMain` of its own, a git HOME that isn't an empty directory, a window's end that
  *     isn't agent-rework's add or is after the read.
  *   - `liveRound` asks the lock before `run()` and again before the push, and says what a person does by hand until
- *     SMD-5328 writes it (the label, the comments, and the claim's renewal, stamp or release).
+ *     SMD-5328 writes it (the label, the comments, and the claim's renewal, stamp or release), and where to read what
+ *     that needs: the round's run directory, its sessions' streams, and the claim's token file (review pass 3).
  *
  * A throw in `run()` or `roundPush` (a record unwritable, a full disk) is never caught here: nothing more is written,
  * `live-run.ts` exits 1, and step 0 settles the round at its next tick, as one that died at its step, counted toward
@@ -27,11 +28,11 @@
 
 import { lstatSync, readdirSync } from "node:fs";
 import type { BriefTicket } from "./brief.ts";
-import { brainReady } from "./claims.ts";
+import { brainReady, claimsDir, tokenFile } from "./claims.ts";
 import { appClient, prReads, realGitSpawn, type GitSpawn, type RoundGitHub } from "./github.ts";
 import type { ExecEnv } from "./live-run.ts";
 import type { RoundLabels, RoundPair } from "./precheck.ts";
-import { runDir } from "./record.ts";
+import { runDir, streamFile } from "./record.ts";
 import type { ReworkTake } from "./rework-reads.ts";
 import type { FeedbackItem, PublishedRun } from "./rework.ts";
 import { windowStartOf, type MainRead, type RoundDeps, type RoundInput } from "./round-run.ts";
@@ -156,9 +157,26 @@ const shortTodo = (w: RoundWired, n: number): string[] => [
 
 /**
  * What a person does by hand for a round's end until SMD-5328 writes it (docs, "What a round leaves"): from the push's
- * end (`end`), or `run()`'s outcome where the round ended before its push.
+ * end (`end`), or `run()`'s outcome where the round ended before its push. A to-do that asks for a write ends with
+ * where to read what it needs (`roundWhere`): `dir` is the round's own run directory (review pass 3).
  */
-export function roundTodo(w: RoundWired, n: number, end: RoundPushEnd | null, outcome: RunResult["outcome"]): string[] {
+export function roundTodo(w: RoundWired, n: number, end: RoundPushEnd | null, outcome: RunResult["outcome"], dir: string): string[] {
+  const todo = roundWrites(w, n, end, outcome);
+  return todo[0]?.startsWith("nothing") ? todo : [...todo, roundWhere(w, dir)];
+}
+
+/**
+ * Where a person reads what a to-do needs (review pass 3): the round's run directory; the worker's and the review's
+ * streams, which session.ts writes in it (record.ts `streamFile`), the worker's report the `result` of its stream's last
+ * result event, and the review's answer to each feedback item, R1, R2 and so on, in its; and the claim's token file
+ * (claims.ts `tokenFile`), whose token renews, stamps or releases the claim.
+ */
+export function roundWhere(w: RoundWired, dir: string): string {
+  return `read them in the round's run directory ${dir}: the worker's stream ${streamFile(dir, "worker")} (its report is the "result" of the last line whose "type" is "result") and the review's stream ${streamFile(dir, "review")} (its answer to each feedback item, R1, R2 and so on); the claim's token, which renews, stamps or releases it, is in ${tokenFile(claimsDir(w.push.runnerDir), w.claimId)}`;
+}
+
+/** The writes a round's end owes, or "nothing" and why (`roundTodo`). */
+function roundWrites(w: RoundWired, n: number, end: RoundPushEnd | null, outcome: RunResult["outcome"]): string[] {
   if (end === null) {
     if (outcome === "env-failure") return [`nothing: agent-rework stays on ${w.ticket}, and a round may be run again once what failed is mended`];
     return shortTodo(w, n);
@@ -168,7 +186,7 @@ export function roundTodo(w: RoundWired, n: number, end: RoundPushEnd | null, ou
     case "pushed":
       return [
         w.pair === "handed-back" ? `on ${w.ticket}, in one write: take agent-rework and agent-handed-back off, and put agent-ready back on (the round pushed onto a CI failure's relabel)` : `take agent-rework off ${w.ticket}`,
-        `post the round's comment on PR #${w.pr} (the round, its commits, the gate, the suites, each feedback item with the review's answer), and comment on ${w.ticket} with the PR's link and how the round ended`,
+        `post the round's comment on PR #${w.pr} (the round, its commits, the gate, the suites, each feedback item with the review's answer, and the worker's report), and comment on ${w.ticket} with the PR's link and how the round ended`,
         `renew the claim ${w.claimId} for a week and stamp it waiting on the maintainer, with the note "rework round ${n} on draft PR #${w.pr}"`,
       ];
     case "short":
@@ -203,14 +221,14 @@ export async function liveRound(w: RoundWired, lock: { held: () => boolean }, ou
   const round = ran.round;
   if (round === undefined) throw new Error("run() answered no round for a round's input");
   if (round.pushable === null) {
-    const todo = roundTodo(w, round.n, null, ran.outcome);
+    const todo = roundTodo(w, round.n, null, ran.outcome, ran.dir);
     out(`live-run: rework round ${round.n} on ${w.ticket} ended before its push, ${ran.outcome ?? "with no outcome"}: ${ran.record.notes.at(-1) ?? ""}`);
     out(`by hand until SMD-5328: ${todo.join("; ")}`);
     return { kind: "ran", ran, end: null, todo };
   }
   if (!lock.held()) return { kind: "refused", message: `the bare repository's lock was released after run() left rework round ${round.n} pushable, so it isn't pushed: nothing more was written, and step 0 settles it at its next tick as a round that died at its gate, counted` };
   const end = await roundPush({ ...w.push, dir: ran.dir, n: round.n, pushable: round.pushable }, w.pushDeps);
-  const todo = roundTodo(w, round.n, end, end.outcome);
+  const todo = roundTodo(w, round.n, end, end.outcome, ran.dir);
   out(`live-run: rework round ${round.n} on ${w.ticket}: ${end.kind}, outcome ${end.outcome}, push ${end.pushed ?? "not tried"}, label ${end.labelKept ? "kept" : "to come off"}. ${end.note}`);
   out(`by hand until SMD-5328: ${todo.join("; ")}`);
   return { kind: "ran", ran, end, todo };

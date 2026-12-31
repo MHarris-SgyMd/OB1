@@ -355,7 +355,8 @@ const withBody = (items: FeedbackItem[]): FeedbackItem[] => items.filter((i) => 
 
 /**
  * The feedback a round would be handed (docs, "The feedback"): the maintainer's comments, review bodies and line
- * comments, counted from after `since` (when the last round read its feedback, or the PR's opening) to the label's last
+ * comments, counted from after `since` (where the last landed round's window ended, the agent-rework add it was taken
+ * by, from SMD-5327 PR 2d, its read time on an entry written before; or the PR's opening) to the label's last
  * add (`labelAt`), a review not submitted or dismissed left out; and why the ticket is held instead. An item of the
  * maintainer's edited after the label's last add voids the label; a review requesting changes, by anyone but the App,
  * hands the PR over at step 0, so no round takes it; the items past FEEDBACK_BOUNDS, or none at all, hold it too.
@@ -418,11 +419,12 @@ export function feedbackFor(pr: PrFeedback, rules: ReworkRules, since: number, l
   if (inFold.length) reasons.push(`${inFold.length} piece(s) of the maintainer's feedback made or edited after agent-rework's add (${new Date(labelAt).toISOString()}) and by its entry's latest write (${new Date(foldedTo).toISOString()}), where Linear may have folded in another change: take agent-rework off and add it again a few minutes after your last change to the ticket, so Linear writes a new entry; a re-add folded into the same entry keeps the hold`);
   const inWindow = windowOf(mine, since, labelAt, opened);
   // An edit voids the label only where the label vouched: the window's feedback (review pass 1). A comment written
-  // after the add, or before the last round read its feedback, is no round's, so its edits void nothing.
+  // after the add, or before the window's start (where the last landed round's window ended), is no round's, so its
+  // edits void nothing.
   const edited = inWindow.filter((i) => i.editedAt !== null && placeAgainstAdd(i.editedAt, labelAt) === "after");
   if (edited.length) reasons.push(`the maintainer edited ${edited.length} piece(s) of feedback after agent-rework's last add, which voids it: the maintainer adds the label again to vouch for the new text`);
   const items = withBody(inWindow);
-  if (!items.length) reasons.push("no feedback from the maintainer since the last round read it (or the PR opened) and up to agent-rework's last add");
+  if (!items.length) reasons.push("no feedback from the maintainer since the last landed round's window ended (or the PR opened) and up to agent-rework's last add");
   if (items.length > FEEDBACK_BOUNDS.items) reasons.push(`${items.length} pieces of feedback, past the ${FEEDBACK_BOUNDS.items} a round takes`);
   // Counted in characters (code points), as the reasons say, not UTF-16 units (review pass 4).
   const chars = (b: string): number => [...b].length;
@@ -618,7 +620,7 @@ export function reworkReasons(t: Ticket, facts: ReworkFacts, rules: ReworkRules)
   if (pr.headSha !== run.pushedHead) reasons.push(`its PR ${run.pr}'s head is not the commit the runner last pushed (${run.pushedHead.slice(0, 9)}): someone pushed to its branch since`);
   const sinceAt = run.lastReadAt ?? pr.createdAt;
   const since = time(sinceAt);
-  if (!Number.isFinite(since)) reasons.push("when the last round read its feedback, or the PR opened, can't be read");
+  if (!Number.isFinite(since)) reasons.push("where the last landed round's window ended, or when the PR opened, can't be read");
   // The label vouches up to its last add's own time; feedback made or edited between that and the latest write of its
   // add entries is in a change Linear folded into the add, and holds the ticket (`lastAddWrittenOf`; SMD-5327 PR 2b
   // review pass 4, the maintainer's call, replacing pass 3's window to that write).

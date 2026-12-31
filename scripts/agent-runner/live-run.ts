@@ -31,12 +31,15 @@
  *              0 under the lock, reads the round, and runs it: `run()` then `roundPush`, in one hold of the lock, the
  *              sessions' CLAUDE.md read from local main as a first run's, no gate asked; then it says what a person
  *              writes by hand until SMD-5328 does (the label, the comments, and the claim's renewal, stamp or
- *              release). Its step 0 is a publishing tick's, the App's wiring loaded: it may retry another ticket's
- *              owed publish and open that ticket's draft PR, as the next tick would anyway, which a plain --execute
- *              without --publish doesn't do.
- *              0 once the round ran, whatever its end, or a plan was printed; 1 for a read that failed (the fetch of
- *              main into the bare repository among them), step 0 that couldn't start, or a throw (nothing more
- *              written: step 0 settles the round); 2 for a refusal.
+ *              release), and where to read what that needs: the round's run directory, its sessions' streams and the
+ *              claim's token file. Its step 0 is a publishing tick's, the App's wiring loaded: it may retry another
+ *              ticket's owed publish and open that ticket's draft PR, as the next tick would anyway, which a plain
+ *              --execute without --publish doesn't do.
+ *              Its exits: 0 once the round ran, whatever its end, or a plan was printed; 1 for a read that failed (the
+ *              fetch of main into the bare repository among them), step 0 that couldn't start, or a throw, after
+ *              which nothing more is written: step 0 settles a round that began at its next tick, one that threw
+ *              before its record was made started none ("No round was started"), and where the run records can't
+ *              be read to tell, it says a round may have started; 2 for a refusal.
  *
  * And a look that is no run (SMD-5374 PR 2):
  *   --states   every run record on disk, as step 0 reads it (reconcile.ts `classify`) and as the run's machine does
