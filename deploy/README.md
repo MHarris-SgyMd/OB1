@@ -6859,8 +6859,8 @@ the machine some other way.
 where step 7 is done). It shows that the newest copy off the machine can be
 read, decrypted and restored, and holds what the dump did.
 - **The lock.** It takes the brain's lock, so it never runs beside a backup.
-  Where a backup holds it, `restore-test` takes no test and exits 1: run it
-  again. A test by hand that is still running at 03:30 holds that night's
+  Where another run holds it, `restore-test` takes no test and exits 1: run
+  it again. A test by hand that is still running at 03:30 holds that night's
   backup back until the next login or night.
 - **The copy.** It downloads the newest copy under
   `<PREFIX>/<project>/daily/`, by its name, into a directory of the run's own,
@@ -6868,9 +6868,8 @@ read, decrypted and restored, and holds what the dump did.
   one for the whole object. `age` authenticates what it decrypts, so a copy cut
   short or changed fails the test either way.
 - **The counts it must hold:** the copy's own metadata, which must agree with
-  the status file where that names the same dump. A copy uploaded before
-  uploads carried counts uses the status file's. A copy with neither is
-  refused.
+  the status file where that names the same dump. A copy that carries none
+  uses the status file's. A copy with neither is refused.
 - **The key.** It is read from the Keychain only once the copy is down,
   into a file of mode 0600 in that directory, and removed as soon as `age` is
   done with it. It is never an argument, an environment variable or printed.
@@ -6890,19 +6889,19 @@ read, decrypted and restored, and holds what the dump did.
     written between each count and the dump, since every change to a thought
     through the brain appends one. A `TRUNCATE`, or a write with the audit
     trigger turned off, can fail a good copy, never pass a bad one. For a
-    copy uploaded before uploads carried counts, only the count after the
-    dump bounds the thoughts;
+    copy that carries no counts, only the count after the dump bounds the
+    thoughts;
   - the vector search (`match_thoughts`), given a thought's own embedding,
     finds a hit at similarity 1;
   - the keyword search (`search_thoughts_keyword`) finds a word of that
     thought's.
-- **What it leaves:** nothing. The container and its volume are removed by
-  name. A test that was killed leaves them for the next run, backup or test,
-  which removes them: only containers carrying the test's labels for this
-  brain and these backups, and its name. A test killed outright reads
-  `started, then stopped …` in `status`. The age key, the upload key's credentials file and the decrypted dump
-  go first, however the run ends short of a KILL; a run killed outright
-  leaves them in its own directory for the next run, which removes them.
+- **What it leaves:** nothing. The age key, the upload key's credentials
+  file and the decrypted dump go first, however the run ends short of a
+  KILL, then the container and its volume, by name. A test killed outright
+  leaves its files and its container for the next run, backup or test, which
+  removes them: only containers carrying the test's labels for this brain and
+  these backups, and its name. `status` reads such a test as `started, then
+  stopped …`.
 - **Disk:**
   - **The restored database** is taken as four times the copy, or the live
     database's size where that is larger and the brain is up to say it.

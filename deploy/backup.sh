@@ -25,11 +25,11 @@
 #   --if-due            run: take no dump when the newest good one is under 20 hours old, but upload it if its
 #                       off-machine copy is still owed; check staleness either way
 #   --stale-hours N     a dump or off-machine copy older than N hours is stale (default 48)
-#   --reserve-mb N      run: refuse to dump unless the disk keeps N MiB free beyond the room the dump needs
-#                       (default 2048)
-#   --step-timeout S    run: each command the run waits on (the runtime and, inside the container, pg_dump,
-#                       pg_restore and psql; security, age, aws) is stopped after S seconds, and the run fails
-#                       (default 3600)
+#   --reserve-mb N      run: refuse to dump, and restore-test to download or restore, unless the disk keeps N MiB
+#                       free beyond the room needed (default 2048)
+#   --step-timeout S    run, restore-test: each command the run waits on (the runtime and, inside the container,
+#                       pg_dump, pg_restore and psql; security, age, aws) is stopped after S seconds, and the run
+#                       fails (default 3600)
 #   --wait-runtime S    run: where compose can't read the project, the runtime does not answer, or the project's
 #                       postgres is not up or takes no connections yet (a run at login, before the runtime has
 #                       started), wait up to S seconds by the clock for it before failing (default 600)
@@ -40,33 +40,34 @@
 #   1. Takes the project's lock: an flock on DIR/nightly/.<project>.lock, held for the run's life. The kernel lets it go
 #      when the run ends, however it ends, so no lock outlives its run and no two runs hold it. Where another run holds
 #      it, it asks again a second later; still held, this one takes no backup but checks the dump's and the copy's
-#      staleness all the same (step 8), never the restore test's (the other run may be one). Then it removes the files a killed run
-#      of this project left: its own dot-files in DIR/nightly, by their exact forms.
+#      staleness all the same (step 8), never the restore test's (the other run may be one). Then it removes the files
+#      a killed run of this project left: its own dot-files in DIR/nightly, by their exact forms.
 #   2. Finds the project's one postgres container, running, and its database (POSTGRES_DB).
 #   3. Refuses to dump where the disk holding DIR has less free than the room a dump needs plus --reserve-mb: twice the
 #      last good dump (it and its encrypted copy stand at once), or on a first run the database's size (a dump holds no
 #      index, so the dump and its copy together are rarely bigger). The reserve is there so a dump does not fill the
 #      disk the database lives on.
-#   4. Counts thoughts and audit events, dumps the database with `pg_dump -Fc` into a new file of this run's own (mode
+#   4. Counts audit events and thoughts, dumps the database with `pg_dump -Fc` into a new file of this run's own (mode
 #      0600, its directory 0700), and checks the dump twice: `pg_restore --list` must read it and list the thoughts
 #      table's data, and `pg_restore` must read it to its end. Then it counts again, and only then is the dump renamed
-#      into place. The two counts bracket what the dump holds (the audit events counted first before the dump, last after
-#      it): thought_audit only grows, and every change to a thought appends an event, so the restore test can bound a
-#      restore's thoughts by them.
+#      into place. The two counts bracket what the dump holds (the audit events counted first before the dump, last
+#      after it): thought_audit only grows, and every change to a thought appends an event, so the restore test can
+#      bound a restore's thoughts by them.
 #   5. Prunes this job's own dumps: it keeps the newest of each of the 7 most recent days that have one, of the 4 most
 #      recent ISO weeks and of the 6 most recent months, and always the newest good dump. Only regular files named in
 #      exactly the form above, in DIR/nightly, are ever removed: upgrade dumps, the canary's dumps and env copies stay.
 #   6. Unless --local-only: encrypts the new dump to the settings' age recipient (the public key: unless the restore
-#      test is set up with the private key, this machine can't decrypt it), uploads it to <PREFIX>/<project>/daily/ in the bucket with a checksum (CRC32 unless the
-#      settings say otherwise; a bucket under Object Lock requires one), and checks the stored size. The month's first
-#      upload also goes to <PREFIX>/<project>/monthly/. The upload key is read from the Keychain or a 0600 file into a
-#      credentials file of this run's own, mode 0600 in a 0700 directory, removed at exit: it is never an argument,
-#      never in the environment and never printed. The aws CLI runs with an environment of this script's making alone
-#      (its PATH, a proxy where one is set, and its own settings), so no profile, config, role or endpoint of the
-#      caller's reaches it. Nothing remote is deleted: the bucket's rules keep the copies (deploy/README.md, "Backups").
-#      Each upload carries the dump's two counts as its metadata (thoughts, audit), so a copy says what a restore of it
-#      must hold without this machine's status file: only counts taken in this order (counts_order, naming the dump),
-#      so a dump counted the older way, uploaded late, carries none.
+#      test is set up with the private key, this machine can't decrypt it), uploads it to <PREFIX>/<project>/daily/
+#      in the bucket with a checksum (CRC32 unless the settings say otherwise; a bucket under Object Lock requires
+#      one), and checks the stored size. The month's first upload also goes to <PREFIX>/<project>/monthly/. The upload
+#      key is read from the Keychain or a 0600 file into a credentials file of this run's own, mode 0600 in a 0700
+#      directory, removed at exit: it is never an argument, never in the environment and never printed. The aws CLI
+#      runs with an environment of this script's making alone (its PATH, a proxy where one is set, and its own
+#      settings), so no profile, config, role or endpoint of the caller's reaches it. Nothing remote is deleted: the
+#      bucket's rules keep the copies (deploy/README.md, "Backups"). Each upload carries the dump's two counts as its
+#      metadata (thoughts, audit), so a copy says what a restore of it must hold without this machine's status file.
+#      Only counts taken in step 4's order go (counts_order names the dump so counted): a dump counted the older way,
+#      uploaded late, carries none.
 #   7. Where the settings name the age private key (AGE_IDENTITY_KEYCHAIN or AGE_IDENTITY_FILE) and no restore test has
 #      passed in 30 days, runs the restore test (below). A test that failed is tried again a day later, not at every
 #      login. Its failure warns and exits 1; the backup itself is recorded as good first.
@@ -77,10 +78,10 @@
 #
 # What `restore-test` does (and `run`, monthly), under the same lock, so never beside a backup:
 # Where another run holds the lock, restore-test takes no test and exits 1.
-#   - Checks the age private key is there: the Keychain item (AGE_IDENTITY_KEYCHAIN, account `age`), asked without its
-#     secret, or a 0600 file (AGE_IDENTITY_FILE).
-#   - Lists the copies under <PREFIX>/<project>/daily/ and takes the newest by its name, and records the attempt and the
-#     copy in the status file (a test that stops unforeseen is then tried again a day later too).
+#   - Records the attempt in the status file, naming no copy yet (a test that stops unforeseen is then tried again a
+#     day later too), and checks the age private key is there: the Keychain item (AGE_IDENTITY_KEYCHAIN, account
+#     `age`), asked without its secret, or a 0600 file (AGE_IDENTITY_FILE).
+#   - Lists the copies under <PREFIX>/<project>/daily/, takes the newest by its name and records it in the status file.
 #   - Finds the counts the dump recorded: the copy's own metadata, which must agree with the status file's where that
 #     names the same dump; for a copy uploaded before uploads carried them, the status file's. A copy with neither is
 #     refused, as a restore of it can't be checked.
@@ -95,30 +96,31 @@
 #     printed. age authenticates what it decrypts, so a copy cut short or changed fails here.
 #   - Starts a scratch postgres: a container named <project>-restore-test-<UTC time>, from the image id of the project's
 #     running postgres (exactly what runs, nothing to pull; or, the brain down, the image its compose file names; two
-#     running postgres are refused), on no network, with the stack's 1g of
-#     /dev/shm, its data on an anonymous volume. It is never the live brain. Ready is postgres taking connections over
-#     TCP, as the stack's healthcheck asks: the image's setup runs a temporary server on the socket alone.
+#     running postgres are refused), on no network, with the stack's 1g of /dev/shm, its data on an anonymous volume.
+#     It is never the live brain. Ready is postgres taking connections over TCP, as the stack's healthcheck asks: the
+#     image's setup runs a temporary server on the socket alone.
 #   - Refuses to restore where the runtime's storage, which the live brain's data shares, has less free than the
-#     restored database (as above) plus --reserve-mb. A failure of pg_restore is said by its own last error line, cut at
-#     its first quote or parenthesis: a COPY's context quotes a row's text raw.
-#   - Restores the dump into it with `pg_restore --no-owner --no-privileges --exit-on-error`, so any error fails it.
+#     restored database (as above) plus --reserve-mb.
+#   - Restores the dump into it with `pg_restore --no-owner --no-privileges --exit-on-error`, so any error fails it. A
+#     failure is said by pg_restore's own last error line alone, cut at its first quote or parenthesis: the lines after
+#     it (a COPY's context) and the error itself can quote a row's text raw.
 #   - Counts there: the audit events must lie within the two counts the dump recorded. The thoughts may differ from the
 #     count before by no more than the audit events the dump holds beyond that count's, and from the count after by no
 #     more than those written after the dump: every change to a thought through the brain's functions or a row write
 #     appends an event in its own transaction. Writes that don't (a TRUNCATE, the audit trigger turned off, an owner's
 #     replay) can only fail a good copy, never pass a bad one. A copy uploaded before uploads carried counts was counted
 #     thoughts first at the start, so only the count after bounds its thoughts.
-#   - Runs two searches there: the vector search (match_thoughts), given the embedding of a thought it returns, must find
-#     a hit at similarity 1 (by similarity, as a twin can come first), and the keyword search (search_thoughts_keyword)
-#     must find a word of that thought's.
+#   - Runs two searches there: the vector search (match_thoughts), given the embedding of a thought it returns, must
+#     find a hit at similarity 1 (by similarity, as a twin can come first), and the keyword search
+#     (search_thoughts_keyword) must find a word of that thought's.
 #   - Removes the container and its volume by name. The exit trap ignores further signals, records a test still
 #     `started` as failed, removes the secrets and the decrypted dump first, then the container: its rm inherits the
 #     ignored TERM, so it is killed at 30 seconds, and a container left is said. It rewrites only a `started` this run
-#     wrote: a failure before the test recorded its start names no copy. A run killed outright leaves its files for the
-#     next run's step 1, and its container for the next run of either command, which removes every container that
-#     carries the test's two labels (this project, these backups as resolved) and its name. In a backup's run that
-#     sweep is held to a minute a call, and a failure of it is said and passed over. `status` says a test left `started`
-#     with the lock free was stopped before it could record an end.
+#     wrote: a failure before the test recorded its start names no copy. A run killed outright leaves its container for
+#     the next run of either command, which removes every container that carries the test's two labels (this project,
+#     these backups as resolved) and its name. In a backup's run that sweep is held to a minute a call, and a failure
+#     of it is said and passed over. `status` says a test left `started` with the lock free was stopped before it could
+#     record an end.
 # Each command the run waits on runs in the background, so a signal is handled at once (exit 130, 143, 129 for INT,
 # TERM, HUP): the command is sent TERM, this run's own files are removed, and a command that ignores TERM is sent KILL a
 # second on. At --step-timeout a command is sent TERM, and KILL ten seconds later. pg_dump, pg_restore and psql run
@@ -149,7 +151,8 @@
 #                            key (the item trusts `security`), and with the upload key, every copy the bucket keeps
 #   AGE_IDENTITY_FILE=/path  or a file holding the private key, mode 0600, no access list
 #
-# Needs bash, perl (the lock), the runtime, cksum, and for the copy off the machine age, the aws CLI and, on macOS, security.
+# Needs bash, perl (the lock), the runtime, cksum, and for the copy off the machine age, the aws CLI and, on macOS,
+# security.
 #
 # Exit status: 0 the backup is good and nothing is stale (for restore-test: the test passed; for status: nothing is
 # stale; for plist: the agent was printed; for install: loaded, its run at load exited 0 or still going; for uninstall:
@@ -158,7 +161,7 @@
 set -euo pipefail
 unset CDPATH
 # Internal names a caller's environment must not seed (bash 3.2 reads an unset one as exit 0 inside a function).
-unset LOCKED TMP_DUMP TMP_ENC STATUS_TMP WORK PG DB CHILD WATCH TIMED QVAL QWHY PROJECT LOCK WARNED SIGNALLED RT RT_CONTAINER IDENTITY
+unset LOCKED TMP_DUMP TMP_ENC STATUS_TMP WORK PG DB CHILD WATCH TIMED QVAL QWHY PROJECT LOCK WARNED SIGNALLED RT RT_CONTAINER
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 usage() {
@@ -323,7 +326,8 @@ confv() {
   [ -n "$CONFIG" ] && [ -f "$CONFIG" ] && [ -r "$CONFIG" ] || return 0
   sed -n "s/^$1=//p" "$CONFIG" | tail -n 1 | tr -d '\r' | sed 's/[[:space:]]*$//'
 }
-# Whether the settings name the age private key, so the restore test is set up: read as the test reads them.
+# Whether the settings name the age private key, so the restore test is set up: read as the test reads them. Never
+# under --local-only.
 identity_set() {
   [ "$LOCAL_ONLY" = 0 ] || return 1
   [ -n "$(confv AGE_IDENTITY_KEYCHAIN)" ] || [ -n "$(confv AGE_IDENTITY_FILE)" ]
@@ -515,7 +519,6 @@ SIGNALLED=""
 RT=0; [ "$CMD" != restore-test ] || RT=1
 RT_CONTAINER=""
 RT_STARTED=""
-IDENTITY=""
 cleanup() {
   local rc=$? child
   # Nothing here may end the trap early: set -e is off, a second signal is ignored, and the warning comes before
@@ -536,7 +539,6 @@ cleanup() {
   CHILD=""; WATCH=""
   # The secrets and the plaintext first, before anything that waits: the age key, the upload key's credentials file and
   # the decrypted dump.
-  [ -z "$IDENTITY" ] || [ "$IDENTITY" != "$WORK/identity" ] || rm -f "$IDENTITY"
   [ -z "$WORK" ] || rm -f "$WORK/identity" "$WORK/credentials" "$WORK/copy.dump" "$WORK/copy.age"
   # A test that stopped on a signal or anything unforeseen, still recorded as started, is recorded as failed.
   if [ "$RT" = 1 ] && [ "$LOCKED" = 1 ] && [ "$RT_STARTED" = 1 ] && [ "$(status_get restore_test 2>/dev/null)" = started ]; then
@@ -545,7 +547,7 @@ cleanup() {
     fi
   fi
   # The restore test's scratch postgres and its volume, by name. The rm inherits this trap's ignored TERM, so the
-  # watchdog's TERM at 20 s does nothing and its KILL ends it at 30 s; the next test removes what this one leaves.
+  # watchdog's TERM at 20 s does nothing and its KILL ends it at 30 s; the next run removes what this one leaves.
   if [ -n "$RT_CONTAINER" ] && [ -n "$WORK" ]; then
     STEP_TIMEOUT=20
     { run_bg "$RUNTIME" rm -f -v "$RT_CONTAINER" >/dev/null || say "the scratch postgres $RT_CONTAINER was not removed ($(why)): the next run removes it"; } 2>/dev/null
@@ -627,7 +629,7 @@ chmod 700 "$DIR" || fail "$DIR could not be made private (mode 0700)"
 # The restore test's containers carry this, so a test of one backups directory never removes another's: the directory
 # as resolved, so every way of naming it (a trailing slash, a relative path, a link) gives the same.
 DIRTAG="$(cd "$DIR" && pwd -P | cksum | awk '{ print $1 }')" || DIRTAG=""
-num "$DIRTAG" || [ "$DIRTAG" = 0 ] || fail "the backups directory's tag could not be made (cksum is not on PATH?)"
+num "$DIRTAG" || fail "the backups directory's tag could not be made (cksum is not on PATH?)"
 
 # 1. The lock: an flock on the project's lock file, through descriptor 9, which this shell holds open for the run's
 # life. perl takes it, as macOS has no flock(1); the lock belongs to the open file, so it outlives perl and ends with
@@ -649,7 +651,7 @@ if [ "$lock_rc" = 1 ] && [ "$CMD" = restore-test ]; then
 fi
 if [ "$lock_rc" = 1 ]; then
   say "another run holds $LOCK: no backup taken by this one."
-  # The dump and the copy alone: the other run may be a restore test, which no stuck run explains.
+  # The dump and the copy alone, never the restore test's: the other run may be one (the header's step 1).
   w="$(stale_words backup)"
   if [ -n "$w" ]; then warn "$w (another run holds the lock: if it is stuck, stop it)"; exit 1; fi
   exit 0
@@ -674,8 +676,9 @@ done
 # This run's own directory: the commands' answers and errors, the secret and the credentials file.
 WORK="$(mktemp -d "$DIR/.$PROJECT.work.XXXXXX")" || { WORK=""; fail "a private directory of this run's own could not be made in $DIR"; }
 
-# A file holding a secret: a regular file, owner-only mode bits, and no access list. `+` (an ACL, as ls shows it beside
-# them), and on macOS any entry `ls -le` lists. `@` (extended attributes) and `.` (an SELinux context) grant nothing.
+# A file holding a secret: a regular file, owner-only mode bits, and no access list (no `+`, an ACL as ls shows it
+# beside the mode bits, and on macOS no entry `ls -le` lists). `@` (extended attributes) and `.` (an SELinux context)
+# grant nothing.
 # private_file PATH WHAT: fails naming WHAT where PATH is not such a file.
 private_file() {
   local perm acl
@@ -696,10 +699,9 @@ settings() {
     fail "no off-machine copy is set up: the settings file ${CONFIG:-(none: HOME is unset)} is not there (deploy/README.md, \"Backups\"), or run with --local-only"
   fi
   [ -r "$CONFIG" ] || fail "the settings file $CONFIG can't be read"
-  conf() { confv "$1"; }
-  BUCKET="$(conf BUCKET)"; ENDPOINT="$(conf ENDPOINT)"; REGION="$(conf REGION)"; PREFIX="$(conf PREFIX)"
-  KEY_ID="$(conf KEY_ID)"; SECRET_KEYCHAIN="$(conf SECRET_KEYCHAIN)"; SECRET_FILE="$(conf SECRET_FILE)"; RECIPIENT="$(conf AGE_RECIPIENT)"
-  CHECKSUM="$(conf UPLOAD_CHECKSUM)"
+  BUCKET="$(confv BUCKET)"; ENDPOINT="$(confv ENDPOINT)"; REGION="$(confv REGION)"; PREFIX="$(confv PREFIX)"
+  KEY_ID="$(confv KEY_ID)"; SECRET_KEYCHAIN="$(confv SECRET_KEYCHAIN)"; SECRET_FILE="$(confv SECRET_FILE)"; RECIPIENT="$(confv AGE_RECIPIENT)"
+  CHECKSUM="$(confv UPLOAD_CHECKSUM)"
   REGION="${REGION:-us-east-1}"; PREFIX="${PREFIX:-open-brain}"; CHECKSUM="${CHECKSUM:-CRC32}"
   case "$CHECKSUM" in CRC32|CRC32C|SHA1|SHA256|none) ;; *) fail "the settings' UPLOAD_CHECKSUM is CRC32, CRC32C, SHA1, SHA256 or none" ;; esac
   [[ "$BUCKET" =~ ^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$ ]] || fail "the settings' BUCKET is missing or no bucket name"
@@ -795,7 +797,7 @@ owed() {
 # connections (`pg_isready`: one still starting or recovering takes none), is waited for, up to --wait-runtime. The wait
 # is by the clock from the run's start, the project read's wait included, so slow answers count against it.
 find_pg() {
-  local t0="$t_start" said=0 ids="" why_not="" left s  # one budget with the project read's wait above, as --wait-runtime says
+  local t0="$t_start" said=0 ids="" why_not="" left s
   while :; do
     if run_bg "$RUNTIME" ps -q --filter "label=com.docker.compose.project=$PROJECT" --filter "label=com.docker.compose.service=postgres" --filter "label=com.docker.compose.oneoff=False" > "$WORK/out"; then
       ids="$(cat "$WORK/out")"
@@ -832,7 +834,7 @@ test_due() {
   return 0
 }
 
-# tq SQL: TVAL is psql's one answer in the scratch postgres, or the test fails naming SQL's purpose, $2.
+# tq SQL WHAT: TVAL is psql's one answer in the scratch postgres, or the test fails naming WHAT.
 tq() {
   TVAL=""
   run_bg "$RUNTIME" exec "$RT_CONTAINER" timeout -s INT "$STEP_TIMEOUT" psql -U postgres -d restore -X -tAc "$1" > "$WORK/q" \
@@ -898,8 +900,9 @@ sweep_left() {
 # device name can hold a space. Reads df's answer on stdin; prints nothing it can't read.
 df_free() { awk 'NR == 2 { for (i = NF; i > 1; i--) if ($i ~ /%$/) { print $(i - 1); exit } }'; }
 
-# Why pg_restore failed, without a thought's text: its own last error line, cut at the first quote or parenthesis (a
-# COPY's CONTEXT and DETAIL lines quote the row's values raw, quotes inside them unescaped), or the time limit.
+# Why pg_restore failed, without a thought's text: its own last `error:` line alone (a COPY's CONTEXT and DETAIL lines
+# quote the row's values raw, quotes inside them unescaped), cut at the first quote or parenthesis, since the error can
+# quote a value too; or the time limit.
 restore_why() {
   local l=""
   if [ "$TIMED" = 1 ]; then why; return 0; fi
@@ -909,7 +912,7 @@ restore_why() {
 
 # The restore test (the header says each step). RT marks what follows as the test's, for fail() and the exit trap.
 restore_test() {
-  local svc file key size best="" bsize="" bkey t a mt ma tl th al ah got i n free_kb need_kb stamp nearest hits from t0 st rdb_kb rdb_from
+  local svc file key size best="" bsize="" bkey t a mt ma tl th al ah got i n free_kb need_kb stamp nearest hits from t0 st rdb_kb rdb_from IDENTITY
   RT=1
   say "restore test of $PROJECT: the newest off-machine copy into a scratch postgres"
   # The attempt, recorded first, with no copy yet: a failure before one is chosen names none, and a test that stops on
@@ -919,7 +922,7 @@ restore_test() {
   RT_STARTED=1
   settings
   # The age private key: that it is there, checked now; read only just before age needs it (below).
-  svc="$(conf AGE_IDENTITY_KEYCHAIN)"; file="$(conf AGE_IDENTITY_FILE)"
+  svc="$(confv AGE_IDENTITY_KEYCHAIN)"; file="$(confv AGE_IDENTITY_FILE)"
   if [ -n "$svc" ]; then
     [ -z "$file" ] || fail "the settings name both AGE_IDENTITY_KEYCHAIN and AGE_IDENTITY_FILE: keep one"
     [[ "$svc" =~ ^[A-Za-z0-9._-]+$ ]] || fail "the settings' AGE_IDENTITY_KEYCHAIN is no service name"
@@ -974,9 +977,9 @@ restore_test() {
   fi
   al="${BASH_REMATCH[1]}"; ah="${BASH_REMATCH[2]}"
 
-  # Room on this machine's disk for the copy and its decrypted dump at once, and for the restored database (about four
-  # times the copy): on a Mac the runtime's storage is the podman machine's disk, a file on this disk that grows as the
-  # restore writes. Six times the copy, plus the reserve.
+  # Room on this machine's disk for the copy and its decrypted dump at once, and for the restored database (four times
+  # the copy, or the live database's size where rt_image read a larger one): on a Mac the runtime's storage is the
+  # podman machine's disk, a file on this disk that grows as the restore writes. Plus the reserve.
   free_kb="$(df -Pk "$DIR" 2>/dev/null | df_free)" || free_kb=""
   num "$free_kb" || fail "the free space on $DIR's disk could not be read"
   rdb_kb=$(( 4 * bsize / 1024 )); rdb_from="four times the copy"
@@ -1026,8 +1029,8 @@ restore_test() {
     CHILD=$!; wait "$CHILD" || true; CHILD=""
   done
   STEP_TIMEOUT="$st"
-  # Room in the runtime's own storage, which the live brain's data shares: a restored database is about three times
-  # its dump, and a test must never fill the disk the live brain writes to.
+  # Room in the runtime's own storage, which the live brain's data shares, for the restored database (as reckoned
+  # above): a test must never fill the disk the live brain writes to.
   run_bg "$RUNTIME" exec "$RT_CONTAINER" df -Pk /var/lib/postgresql/data > "$WORK/out" || fail "the free space in $RUNTIME's storage could not be read ($(why))"
   free_kb="$(df_free < "$WORK/out")"
   num "$free_kb" || fail "the free space in $RUNTIME's storage could not be read"
@@ -1039,10 +1042,11 @@ restore_test() {
   rm -f "$WORK/copy.dump"
 
   # The counts. thought_audit only grows, so the dump's lies within the two recorded. A thought can be added or removed
-  # during the dump, but every change to one appends an audit event in the same transaction (docs/event-log-as-truth.md),
-  # so the thoughts can differ from the count before by no more than the events the dump holds beyond that count's,
-  # and from the count after by no more than the events written after the dump. The audit events were counted before the
-  # thoughts at the start, and after them at the end, so a write between two counts only widens the room.
+  # during the dump, but every change to one appends an audit event in the same transaction
+  # (docs/event-log-as-truth.md), so the thoughts can differ from the count before by no more than the events the dump
+  # holds beyond that count's, and from the count after by no more than the events written after the dump. The audit
+  # events were counted before the thoughts at the start, and after them at the end, so a write between two counts only
+  # widens the room.
   tq "SELECT count(*) FROM thought_audit" "the audit events' count"
   num "$TVAL" || fail "the audit events' count in the restore is no number (${TVAL:-nothing})"
   if [ "$TVAL" -lt "$al" ] || [ "$TVAL" -gt "$ah" ]; then fail "the restore holds $TVAL audit events, where the dump recorded $al, then $ah"; fi
@@ -1135,7 +1139,6 @@ else
   num "$QVAL" || fail "neither the last dump's size nor the database's could be read (${QWHY:-psql gave no number}), so the room needed is unknown"
   need_bytes="$QVAL"; room="the database's $((QVAL / 1048576)) MiB, on a first run"
 fi
-# The available column is the one before the capacity's `NN%`: a device name can hold a space.
 free_kb="$(df -Pk "$DIR" 2>/dev/null | df_free)" || free_kb=""
 num "$free_kb" || fail "the free space on $DIR's disk could not be read"
 need_kb=$(( need_bytes / 1024 + RESERVE_MB * 1024 ))
@@ -1146,7 +1149,7 @@ stamp="$(date -u +%Y%m%dT%H%M%SZ)"
 NAME="$PROJECT-nightly-$stamp.dump"
 [ ! -e "$DIR/$NAME" ] || fail "$DIR/$NAME is there already"
 # The audit events first, then the thoughts; after the dump the other way round. Every change to a thought appends an
-# event in its transaction, so a write between two counts only widens the room the restore test allows (below).
+# event in its transaction, so a write between two counts only widens the room the restore test allows (restore_test).
 count thought_audit; audit_before="$COUNT"
 count thoughts; thoughts_before="$COUNT"
 TMP_DUMP="$(mktemp "$DIR/.$NAME.XXXXXX")" || { TMP_DUMP=""; fail "a file of this run's own could not be made in $DIR"; }
