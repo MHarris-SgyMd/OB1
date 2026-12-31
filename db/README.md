@@ -2899,23 +2899,30 @@ Migration 191 is the derivation read (SMD-3895 PR 3): a summary's sources
 say how they were obtained, by being read, never copied into the summary.
 `thought_provenance(ids)` gives, for each standing thought among the ids, its
 acquisition — the one its newest audit event declared (188), when, and
-`text_changed_since`, true when a later event changed its text, so the word
-may describe an earlier text — and its open upstream entries and those closed
-`unavailable`, marked, the first 20 and a count of the rest. A role that
-cannot read `thought_upstreams` gets the acquisitions and no entries
-(`upstreams_read` false), not a refusal. The server reads it in the statement
-that reads `support_of` (the record's sources) or `thought_impact` (its page's
-thought rows), so `thought_support` and `thought_impact` answer with a
-`provenance` map of one snapshot; on a brain before 191 they answer with it
-null. The acquisition is read through `ob1_thought_acquisition`, which runs
-as its owner, since the support group holds nothing on `thought_audit`.
-`ob1_upstream_forgotten_ref(ref)`, also run as its owner, says whether an
-import ref names a source a forget recorded (139's ledger keeps its system and
-identity hash) that no `thought_sources` row holds again: `backup.ts` leaves
-those rows out of its `thought_upstreams` file, since SMD-5766 removes them
-from the brain later. Both helpers give words, times and booleans alone, so
-PUBLIC keeps EXECUTE. No table, row or grant changes; preflight's
-`derivation read` row checks the three functions. Needs 050, 053, 139, 188 and 190,
+`text_changed_since`, true when a later event changed its text (at another
+fingerprint: a whitespace-only edit is none), so the word may describe an
+earlier text — and its open upstream entries and those closed `unavailable`,
+marked, the first 20 and a count of the rest. A role that cannot read
+`thought_upstreams` gets no entries (`upstreams_read` false), and one that
+cannot read `thought_audit` no acquisitions (`acquisition_read` false), not a
+refusal. The server reads it in the statement that reads `support_of` (the
+record's sources) or `thought_impact` (its page's thought rows), so
+`thought_support` and `thought_impact` answer with a `provenance` map of one
+snapshot; on a brain before 191 they answer with it null. The acquisition is
+read through `ob1_thought_acquisition`. `ob1_upstream_forgotten_ref(ref)` says
+whether an import ref names a source a forget recorded (139's ledger keeps its
+system and identity hash) that no `thought_sources` row holds again:
+`backup.ts` leaves those rows out of its `thought_upstreams` file, since
+SMD-5766 removes them from the brain later. It splits the ref at its first
+colon and reads the ledger through a new index on its identity hash, so the
+filter is an index probe a row. Every function runs as its caller (the
+maintainer, 2026-12-31): as their owner, the helpers let any role test a
+guessed identity against the ledger, which 139 hashes for that reason. The
+server's role reads `thought_audit` through the capture group; the backup's
+role needs SELECT on `thought_forgotten` and `thought_sources`. No row or
+grant changes; preflight's `derivation read` row checks the three functions,
+naming what a missing one costs, and warns where the role cannot read
+`thought_audit`. Needs 050, 053, 139, 188 and 190,
 refusing by name without them. test-schema [173].
 
 Migration 180 records runs (SMD-5500, the first build step of SMD-3477's
@@ -8708,8 +8715,11 @@ under the name is named and passed over), and `thought_upstreams` (190) when
 the brain has it and 191's `ob1_upstream_forgotten_ref`, less every import
 entry naming a source a forget recorded that no source row holds again (the
 filter is in the page query and the count, and the run says how many it left
-out; without 191 the table is passed over, named; an entry's `verified` in the
-file is the brain's reading then, no proof: there is no restore), read in one REPEATABLE READ, READ
+out; without 191 the table is passed over, named; the filter runs as the
+caller, so the role needs SELECT on `thought_forgotten` and `thought_sources`
+too; an entry in other letter case, of another kind, or naming a source deleted
+before its forget is kept; an entry's `verified` in the file is the brain's
+reading then, no proof: there is no restore), read in one REPEATABLE READ, READ
 ONLY transaction whose first statement locks every table it reads (ACCESS
 SHARE, before the snapshot, as pg_dump does), so the files agree and no
 TRUNCATE or rename lands under the run. Each row is Postgres's own
@@ -8732,7 +8742,7 @@ and at the migrator's 10 s lock timeout the upgrade fails (run it again once the
 backup is done); pg_dump does the same. A companion's file an earlier run wrote the same date, when this
 run did not write one, stays and is named. The session's `client_connection_check_interval` (10 s, where the
 server's platform has it) ends a stopped run's statement on the server. SELECT
-on the tables is enough. A page is held in memory whole, and the snapshot holds
+on the tables is enough (and, for `thought_upstreams`' filter, on `thought_forgotten` and `thought_sources`). A page is held in memory whole, and the snapshot holds
 back vacuum's horizon for the run's length, as pg_dump's does.
 
 It is the `db/` home of `recipes/brain-backup`'s export (SMD-2144), which

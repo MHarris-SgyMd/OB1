@@ -334,10 +334,8 @@ console.log("\n[62] Migration 068: node_state reads a stored projection kept cur
            (SELECT prorows::int FROM pg_proc WHERE oid = 'search_thoughts_hybrid(vector, text, float, int, jsonb, float, float)'::regprocedure) AS rows`);
   // 144's ob1_forget_leftovers and 181's ob1_forget_stripped are the ob1_* definers by design (SMD-1723 PR 2: preflight
   // reads every store a forget reaches as its owner; SMD-5472: the support reads read the ledger and the audit log
-  // through it as its owner), and 191's ob1_thought_acquisition and ob1_upstream_forgotten_ref (SMD-3895 PR 3: the
-  // derivation read reads the audit log, and the backup's filter the ledger and the source rows, as their owner; each
-  // gives words, times and booleans alone); 068's projection is none.
-  const secdef = (await q<{ n: number }>(`SELECT count(*)::int AS n FROM pg_proc WHERE proname LIKE 'ob1\\_%' AND proname NOT IN ('ob1_forget_leftovers', 'ob1_forget_stripped', 'ob1_thought_acquisition', 'ob1_upstream_forgotten_ref') AND prosecdef`))[0].n;
+  // through it as its owner); 068's projection is none.
+  const secdef = (await q<{ n: number }>(`SELECT count(*)::int AS n FROM pg_proc WHERE proname LIKE 'ob1\\_%' AND proname NOT IN ('ob1_forget_leftovers', 'ob1_forget_stripped') AND prosecdef`))[0].n;
   assert(await cols("ob1_ticket_head") === "issue_key uuid, issue text, head_id uuid, status text, status_type text, synced_at text"
       && await cols("ob1_superseded_by") === "old_id uuid, new_id uuid" && cat.fks === 0
       && /md5\(\(metadata ->> 'issue'::text\)\)\)::uuid\)+ WHERE \(metadata \? 'issue'::text\)/.test(cat.idx ?? "")

@@ -2928,30 +2928,60 @@ function upstreamEntryLine(e: UpstreamEntry): string {
     + `${e.mark && e.mark !== "unavailable" ? `; ${e.mark === "moved" ? "its source row has moved since (moved)" : `its thought is ${e.mark}`}` : e.mark === "unavailable" ? "; unavailable" : ""}`;
 }
 
+/** The most shared upstreams the text names; the value holds every entry. */
+const SHARED_SHOWN = 20;
+
 /**
  * The derivation read's provenance (SMD-3895 PR 3, migration 191), as lines after thought_support's or thought_impact's
- * entries: for each thought listed that stands, in the order first listed, its acquisition (the newest declared, and
- * whether its text changed since) and its upstream entries, each on a line under it. Said once when the brain has no 191
- * or the server's role cannot read thought_upstreams.
+ * entries: one line for each thought listed that stands, in the order first listed — its acquisition (the newest
+ * declared, and whether its text changed since) and its upstream entries counted by kind, the marked ones said — then
+ * each upstream two or more of them name, with who names it (the maintainer, 2026-12-31, review pass 1: one line an
+ * entry ran to 1,400 lines at 200 sources). The value holds every entry; thought_upstreams reads a thought's whole.
+ * Said once when the brain has no 191 (only where something is listed), or the server's role cannot read the entries
+ * or the acquisitions.
  */
 function provenanceLines(p: ProvenanceRead | undefined, ids: readonly string[], what: "sources" | "thoughts"): string[] {
-  if (p === undefined) return [];
+  if (p === undefined || ids.length === 0) return [];
   if (p === null) return [`How these ${what} were obtained is not read: this brain has no migration 191.`];
   const seen = new Set<string>();
   const lines: string[] = [];
+  /** Each upstream (kind and ref) the listed thoughts name, with the thoughts naming it, in the order first named. */
+  const named = new Map<string, { kind: string; ref: string; by: string[] }>();
   for (const raw of ids) {
     const id = raw.toLowerCase();
     const t = p.thoughts[id];
     if (!t || seen.has(id)) continue;
     seen.add(id);
     const a = t.acquisition;
-    const acq = a ? `acquisition ${a.word}, declared ${a.declaredAt}${a.textChangedSince ? "; its text changed since, so the word may describe an earlier text" : ""}` : "no acquisition declared";
-    const ups = t.upstreams === null ? "" : t.upstreams.length === 0 ? "; no upstream entry" : `; ${counted(t.upstreams.length + (t.moreUpstreams ?? 0), "upstream entry", "upstream entries")}${t.moreUpstreams ? `, the first ${t.upstreams.length} shown (thought_upstreams reads them all)` : ""}:`;
+    const acq = !p.acquisitionRead ? "acquisition not read" : a ? `acquisition ${a.word}, declared ${a.declaredAt}${a.textChangedSince ? "; its text changed since, so the word may describe an earlier text" : ""}` : "no acquisition declared";
+    let ups = "";
+    if (t.upstreams !== null) {
+      const total = t.upstreams.length + (t.moreUpstreams ?? 0);
+      const kinds = new Map<string, number>();
+      for (const e of t.upstreams) kinds.set(e.kind, (kinds.get(e.kind) ?? 0) + 1);
+      const marked = t.upstreams.filter((e) => e.mark !== null).length;
+      ups = total === 0 ? "; no upstream entry"
+        : `; ${counted(total, "upstream entry", "upstream entries")} (${[...kinds].map(([k, n]) => `${n} ${k}`).join(", ")}${t.moreUpstreams ? ` of the first ${t.upstreams.length}` : ""}${marked ? `; ${marked} marked gone, forgotten, moved or unavailable` : ""})`;
+      for (const e of t.upstreams) {
+        const key = `${e.kind}\u0000${e.ref}`;
+        const n = named.get(key) ?? { kind: e.kind, ref: e.ref, by: [] };
+        if (!n.by.includes(id)) n.by.push(id);
+        named.set(key, n);
+      }
+    }
     lines.push(`- ${id}: ${acq}${ups}`);
-    for (const e of t.upstreams ?? []) lines.push(`  ${upstreamEntryLine(e)}`);
   }
   if (!lines.length) return [];
-  return [`How the ${what} were obtained, and where their content came from (${p.upstreamsRead ? "each entry's status the brain's: verified, an import it read itself; asserted, a key's word; unknown, no key named" : "upstream entries not read: the server's role lacks the grant on thought_upstreams"}):`, ...lines];
+  const shared = [...named.values()].filter((n) => n.by.length > 1);
+  const sharedLines = shared.length
+    ? [`Shared upstreams — named by more than one of these ${what}, so not independent of each other:`,
+       ...shared.slice(0, SHARED_SHOWN).map((n) => `- ${n.kind} ${quoted(n.ref, 200)}: named by ${n.by.length} (${n.by.join(", ")})`),
+       ...(shared.length > SHARED_SHOWN ? [`- and ${shared.length - SHARED_SHOWN} more, in the value's entries`] : [])]
+    : [];
+  const unread = [!p.upstreamsRead ? "upstream entries not read: the server's role lacks the grant on thought_upstreams" : null,
+    !p.acquisitionRead ? "acquisitions not read: the server's role cannot read thought_audit" : null].filter((x) => x !== null);
+  return [`How the ${what} were obtained, and where their content came from${unread.length ? ` (${unread.join("; ")})` : ""}:`, ...lines, ...sharedLines,
+    ...(p.upstreamsRead ? ["Each thought's entries are in the value's provenance, and thought_upstreams (its id as `id`) reads them whole."] : [])];
 }
 
 /** Whether a write's answer holds an entry of the key's marked unavailable, kept by kind, ref and version alone. */

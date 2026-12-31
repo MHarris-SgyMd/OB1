@@ -3134,17 +3134,21 @@ argument writes it and two tools read it, over REST and MCP alike:
   that row is always one the brain gives. Neither is a refusal: an id that is no thought
   answers `thought_support` found false and `thought_dependents` no rows.
 - **Each source's provenance is read beside it** (SMD-3895 PR 3, migration 191).
-  `thought_support`'s `provenance` is `{upstreamsRead, thoughts}`, `thoughts` keyed by
-  each standing source's id: `acquisition` (the one its newest write declared,
-  `declaredAt`, and `textChangedSince`, true when a later edit changed its text, so the
-  word may describe an earlier text; null where none was declared) and `upstreams`
-  (its open entries and those marked unavailable, as `thought_upstreams` lists them, the
-  first 20, `moreUpstreams` the rest). It is read in the statement that reads
-  `support_of`, one snapshot. Nothing counts two sources copied from one report as one:
-  that is SMD-3905's. `upstreamsRead` false (a role without the grant on
-  `thought_upstreams`): the acquisitions alone, each `upstreams` null. A brain before
-  191: `provenance` null. `thought_impact` carries the same for each standing thought
-  its page lists.
+  `thought_support`'s `provenance` is `{upstreamsRead, acquisitionRead, thoughts}`,
+  `thoughts` keyed by each standing source's id: `acquisition` (the one its newest write
+  declared, `declaredAt`, and `textChangedSince`, true when a later edit changed its
+  text, so the word may describe an earlier text; a whitespace-only edit is none; null
+  where none was declared) and `upstreams` (its open entries and those marked
+  unavailable, as `thought_upstreams` lists them, the first 20, `moreUpstreams` the
+  rest). It is read in the statement that reads `support_of`, one snapshot. Nothing
+  counts two sources copied from one report as one: that is SMD-3905's. The MCP text
+  gives a line a source (its acquisition, its entries counted by kind) and names each
+  upstream two or more of them share; the value holds every entry. `upstreamsRead`
+  false (a role without the grant on `thought_upstreams`): each `upstreams` null;
+  `acquisitionRead` false (a role that cannot read `thought_audit`): each
+  `acquisition` null. A brain before 191: `provenance` null. `thought_impact` carries
+  the same for each standing thought its page lists; it walks records, so a thought
+  linked to the root by an upstream entry alone is not listed.
 - A role without the `support` grant group, holding the capture group, has
   `update_thought` with `support` alone fail, naming the table; a capture or an edit with
   `support` answers, the thought written and its `support` `UNAVAILABLE`

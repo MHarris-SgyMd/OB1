@@ -16,9 +16,10 @@
 --      ids, keyed by id, holding:
 --      * acquisition: the one on the thought's newest audit event that
 --        declared one (188), with when it was declared and
---        text_changed_since, true when a later event changed the text, so
---        the word may describe an earlier text (2026-12-30); null where no
---        event declared one;
+--        text_changed_since, true when a later event changed the text (its
+--        fingerprint, 003's idea of the same text: a whitespace-only edit is
+--        none), so the word may describe an earlier text (2026-12-30); null
+--        where no event declared one;
 --      * upstreams: its open upstream entries and those closed unavailable,
 --        in the order written, marked (190's ob1_upstream_json), the first
 --        20, and more_upstreams counting the rest.
@@ -26,20 +27,29 @@
 --      entries' sources) and thought_impact (its page's thought rows), so
 --      each answer and its provenance read one snapshot, and neither body is
 --      carried. A role that cannot read thought_upstreams gets upstreams null
---      for each thought and upstreams_read false, not a refusal: the reads
---      it sits beside answered without it before 191.
+--      for each thought and upstreams_read false, and one that cannot read
+--      thought_audit acquisition null and acquisition_read false, not a
+--      refusal: the reads it sits beside answered without it before 191.
 --   2. ob1_thought_acquisition(p_ids): the acquisition part, read from
---      thought_audit as the function's owner. The support group, which reads
---      support_of, holds nothing on the audit log; this gives the word, the
---      time and the flag alone.
+--      thought_audit. The server's role reads the audit log through the
+--      capture group.
 --   3. ob1_upstream_forgotten_ref(p_ref): whether an import ref
 --      (`<system>:<identity>`) names a source a forget recorded (139's ledger
 --      keeps its system and identity_sha256) that no thought_sources row
 --      holds again. db/backup.ts leaves such rows out of its export
 --      (2026-12-30): a forgotten source's identity survives in plain text on
 --      other thoughts' import entries (SMD-5766), and the backup does not
---      carry it further. Read as the owner, so a role with SELECT on the
---      exported tables alone can run the backup.
+--      carry it further. The ref is split at its first colon (053 holds a
+--      system to `[a-z][a-z0-9_-]*`), and the ledger read through a new
+--      expression index on its identity hash, so the filter costs an index
+--      probe a row (review pass 1: a scan of the ledger a row was 51 s at
+--      20k import rows and 2k ledger rows).
+--   4. EVERY FUNCTION RUNS AS ITS CALLER (the maintainer, 2026-12-31, review
+--      pass 1). Run as their owner and callable by PUBLIC, the helpers let
+--      any role test a guessed `<system>:<identity>` against the ledger,
+--      which 139 hashes for exactly that reason. A role reads what it can
+--      read: the backup's role SELECT on thought_forgotten and
+--      thought_sources too.
 --
 -- NOT HERE
 --   Removing those rows from the brain itself, and forget_thought naming
@@ -47,13 +57,12 @@
 --   backup writes JSON files, and loading them back is not one (its header).
 --
 -- SAFETY
---   Three new functions; no table, row or grant changes. ob1_thought_acquisition
---   and ob1_upstream_forgotten_ref are SECURITY DEFINER, their search_path
---   pinned with pg_temp last, and give words, times and booleans alone, so
---   PUBLIC keeps EXECUTE, as 181's ob1_forget_stripped does.
---   thought_provenance is SECURITY INVOKER, as every core read. MINOR under
---   MAINTAINING.md's versioning: a read's answer gains a field. Re-applied:
---   each function replaced as it was. test-schema [173].
+--   Three new functions, SECURITY INVOKER with PUBLIC's EXECUTE, as every
+--   core read; one new index, on thought_forgotten's identity hash. No row
+--   or grant changes. MINOR under MAINTAINING.md's versioning: a read's
+--   answer gains a field. Re-applied: each function replaced as it was, the
+--   index kept. Not shipped before review pass 1 made its helpers invokers,
+--   so no brain holds them as definers. test-schema [173].
 --
 -- Prerequisites
 --   050 (thought_audit.seq), 053 (thought_sources), 139 (thought_forgotten),
@@ -102,19 +111,21 @@ $qc$;
 -- ob1:provenance-acquisition (WHAT 1, the maintainer, 2026-12-30) — the
 -- newest event of the thought's that declared an acquisition, by seq; a
 -- redacted event (139's forget) left out. text_changed_since: an update event
--- after it whose diff names content (055's diff rule). Only standing
+-- after it whose diff names content (055's diff rule) at another fingerprint
+-- (003's content_fingerprint_of, what update_thought calls the same text:
+-- review pass 1, a whitespace-only edit read as a change). Only standing
 -- thoughts: a deleted one's events outlive it (008), and a reader of its
 -- support already sees it gone.
 CREATE OR REPLACE FUNCTION ob1_thought_acquisition(p_ids uuid[])
 RETURNS TABLE (thought_id uuid, acquisition text, declared_at timestamptz, text_changed_since boolean)
 LANGUAGE sql
 STABLE
-SECURITY DEFINER
 AS $$
   SELECT d.thought_id, d.acquisition, d.created_at,
          EXISTS (SELECT 1 FROM thought_audit c
                   WHERE c.thought_id = d.thought_id AND c.seq > d.seq
-                    AND c.action = 'update' AND c.diff ? 'content')
+                    AND c.action = 'update' AND c.diff ? 'content'
+                    AND content_fingerprint_of(c.diff->'content'->>'before') IS DISTINCT FROM content_fingerprint_of(c.diff->'content'->>'after'))
     FROM (SELECT DISTINCT ON (a.thought_id) a.thought_id, a.acquisition, a.created_at, a.seq
             FROM thought_audit a
            WHERE a.thought_id = ANY (p_ids)
@@ -129,45 +140,37 @@ $$;
 -- ---------------------------------------------------------------------------
 -- ob1:upstreams-forgotten-ref (WHAT 3, the maintainer, 2026-12-30) — 139
 -- writes a forget's source as {system, identity_sha256}; the ref is
--- `<system>:<identity>`, so the system is matched as the ref's prefix up to
--- its colon and the rest hashed as 139 hashes it. A source a thought_sources
--- row holds again is the brain's once more ("until a row stands there
--- again", 139), and not left out. NULL or a ref with no colon: false.
+-- `<system>:<identity>`, split at its first colon (a system holds none, 053),
+-- the rest hashed as 139 hashes it. A source a thought_sources row holds
+-- again is the brain's once more ("until a row stands there again", 139), and
+-- not left out. NULL, or a ref with no colon after a first character: false.
+-- An identity in other letter case is another identity, as 053 keys it.
+CREATE INDEX IF NOT EXISTS thought_forgotten_source_hash_idx
+  ON thought_forgotten ((evidence->'source'->>'identity_sha256'));
+
 CREATE OR REPLACE FUNCTION ob1_upstream_forgotten_ref(p_ref text)
 RETURNS boolean
 LANGUAGE sql
 STABLE
-SECURITY DEFINER
 AS $$
   SELECT COALESCE(
-    EXISTS (SELECT 1 FROM thought_forgotten f
-             WHERE jsonb_typeof(f.evidence->'source') = 'object'
-               AND left(p_ref, length(f.evidence->'source'->>'system') + 1) = (f.evidence->'source'->>'system') || ':'
-               AND f.evidence->'source'->>'identity_sha256'
-                   = encode(sha256(convert_to(substr(p_ref, length(f.evidence->'source'->>'system') + 2), 'UTF8')), 'hex'))
-    AND NOT EXISTS (SELECT 1 FROM thought_sources s WHERE s.system || ':' || s.identity = p_ref),
+    strpos(p_ref, ':') > 1
+    AND EXISTS (SELECT 1 FROM thought_forgotten f
+                 WHERE f.evidence->'source'->>'identity_sha256' = encode(sha256(convert_to(substr(p_ref, strpos(p_ref, ':') + 1), 'UTF8')), 'hex')
+                   AND f.evidence->'source'->>'system' = left(p_ref, strpos(p_ref, ':') - 1))
+    AND NOT EXISTS (SELECT 1 FROM thought_sources s
+                     WHERE s.system = left(p_ref, strpos(p_ref, ':') - 1) AND s.identity = substr(p_ref, strpos(p_ref, ':') + 1)),
     false)
 $$;
 
-DO $path$
-DECLARE
-  v_path text;
-BEGIN
-  SELECT string_agg(quote_ident(s), ', ' ORDER BY o) INTO v_path
-    FROM unnest(current_schemas(false)) WITH ORDINALITY u(s, o);
-  IF v_path IS NULL THEN
-    RAISE EXCEPTION 'migration 191: the search_path names no schema, so its definer functions could not be pinned';
-  END IF;
-  EXECUTE format('ALTER FUNCTION ob1_thought_acquisition(uuid[]) SET search_path = %s, pg_temp', v_path);
-  EXECUTE format('ALTER FUNCTION ob1_upstream_forgotten_ref(text) SET search_path = %s, pg_temp', v_path);
-END
-$path$;
+COMMENT ON INDEX thought_forgotten_source_hash_idx IS
+  'The forget ledger by its source''s identity hash (139''s evidence->source->identity_sha256), so ob1_upstream_forgotten_ref, which db/backup.ts calls for every import entry it exports, probes it rather than scanning the ledger (SMD-3895 PR 3, review pass 1). Migration 191.';
 
 COMMENT ON FUNCTION ob1_thought_acquisition(uuid[]) IS
-  'Each standing thought''s acquisition among p_ids (SMD-3895 PR 3): the one on its newest audit event (by seq) that declared one, redacted events left out, with that event''s created_at (declared_at) and text_changed_since (an update event after it whose diff names content: the word may describe an earlier text; the maintainer, 2026-12-30). No row for a thought that declared none or is not standing. SECURITY DEFINER, its search_path pinned with pg_temp last, so thought_provenance reads the audit log through it with no privilege of its own there; EXECUTE PUBLIC''s: it gives words, times and booleans alone. STABLE. Migration 191.';
+  'Each standing thought''s acquisition among p_ids (SMD-3895 PR 3): the one on its newest audit event (by seq) that declared one, redacted events left out, with that event''s created_at (declared_at) and text_changed_since (an update event after it whose diff names content at another fingerprint, content_fingerprint_of''s, so a whitespace-only edit is none: the word may describe an earlier text; the maintainer, 2026-12-30). No row for a thought that declared none or is not standing. SECURITY INVOKER: the caller reads thought_audit (the capture group''s grant); thought_provenance asks first. STABLE. Migration 191.';
 
 COMMENT ON FUNCTION ob1_upstream_forgotten_ref(text) IS
-  'Whether an import ref (<system>:<identity>) names a source a forget recorded (139''s thought_forgotten.evidence->source: its system, and identity_sha256 the hash of the rest of the ref) that no thought_sources row holds again (SMD-3895 PR 3). db/backup.ts leaves such import entries out of its export (the maintainer, 2026-12-30; SMD-5766 removes them from the brain). False for NULL or a ref naming no forgotten source. SECURITY DEFINER, its search_path pinned with pg_temp last, so a role with SELECT on the exported tables alone can run the backup; EXECUTE PUBLIC''s: it gives a boolean alone. STABLE. Migration 191.';
+  'Whether an import ref (<system>:<identity>, split at its first colon) names a source a forget recorded (139''s thought_forgotten.evidence->source: its system, and identity_sha256 the hash of the rest of the ref) that no thought_sources row holds again (SMD-3895 PR 3). db/backup.ts leaves such import entries out of its export (the maintainer, 2026-12-30; SMD-5766 removes them from the brain). False for NULL or a ref naming no forgotten source; an identity in other case is another. SECURITY INVOKER (the maintainer, 2026-12-31: as its owner, any role could test a guessed identity against the ledger): the caller reads thought_forgotten and thought_sources. STABLE. Migration 191.';
 
 -- ---------------------------------------------------------------------------
 -- thought_provenance — each thought's acquisition and upstream entries
@@ -180,7 +183,9 @@ AS $$
 DECLARE
   v_ids  uuid[];
   v_read boolean := has_table_privilege('thought_upstreams', 'SELECT');
+  v_acq_read boolean := has_table_privilege('thought_audit', 'SELECT');
   v_ups  jsonb := '{}'::jsonb;
+  v_acq  jsonb := '{}'::jsonb;
 BEGIN
   SELECT COALESCE(array_agg(DISTINCT t.id), '{}'::uuid[]) INTO v_ids
     FROM thoughts t WHERE t.id = ANY (COALESCE(p_ids, '{}'::uuid[]));
@@ -191,8 +196,13 @@ BEGIN
     RAISE EXCEPTION 'thought_provenance reads at most 1000 thoughts; % were asked', cardinality(v_ids) USING ERRCODE = '22023';
   END IF;
   -- ob1:provenance-upstreams-unread — a role without SELECT on
-  -- thought_upstreams reads no entries, and the statement naming the table is
-  -- not run for it, so the reads beside this one still answer.
+  -- thought_upstreams reads no entries, and one without SELECT on
+  -- thought_audit no acquisition: the statement naming the table is not run
+  -- for it, so the reads beside this one still answer.
+  IF v_acq_read THEN
+    SELECT COALESCE(jsonb_object_agg(a.thought_id::text, jsonb_build_object('word', a.acquisition, 'declared_at', a.declared_at, 'text_changed_since', a.text_changed_since)), '{}'::jsonb)
+      INTO v_acq FROM ob1_thought_acquisition(v_ids) a;
+  END IF;
   IF v_read THEN
     SELECT COALESCE(jsonb_object_agg(g.thought_id::text, jsonb_build_object('upstreams', g.entries, 'more', g.more)), '{}'::jsonb) INTO v_ups
       FROM (SELECT x.thought_id,
@@ -205,16 +215,15 @@ BEGIN
   END IF;
   RETURN jsonb_build_object(
     'upstreams_read', v_read,
+    'acquisition_read', v_acq_read,
     'thoughts', COALESCE((
       SELECT jsonb_object_agg(i.id::text, jsonb_build_object(
-               'acquisition', CASE WHEN a.thought_id IS NULL THEN NULL
-                                   ELSE jsonb_build_object('word', a.acquisition, 'declared_at', a.declared_at, 'text_changed_since', a.text_changed_since) END,
+               'acquisition', v_acq->(i.id::text),
                'upstreams', CASE WHEN v_read THEN COALESCE(v_ups->i.id::text->'upstreams', '[]'::jsonb) END,
                'more_upstreams', CASE WHEN v_read THEN COALESCE((v_ups->i.id::text->>'more')::int, 0) END))
-        FROM unnest(v_ids) i(id)
-        LEFT JOIN ob1_thought_acquisition(v_ids) a ON a.thought_id = i.id), '{}'::jsonb));
+        FROM unnest(v_ids) i(id)), '{}'::jsonb));
 END;
 $$;
 
 COMMENT ON FUNCTION thought_provenance(uuid[]) IS
-  'How each standing thought among p_ids was obtained and where its content came from (SMD-3895 PR 3): {upstreams_read (the caller can read thought_upstreams), thoughts: {<id>: {acquisition ({word, declared_at, text_changed_since}, ob1_thought_acquisition''s; null where no event declared one), upstreams (its open entries and those closed unavailable, in the order written, the first 20, each ob1_upstream_json with its mark; null when upstreams_read is false), more_upstreams (how many past the 20; null likewise)}}}. An id that is no standing thought has no key. More than 1000 standing thoughts asked raises 22023. The server reads it in the statement that reads support_of (its entries'' sources) or thought_impact (its page''s thought rows), one snapshot for both. SECURITY INVOKER; STABLE. Migration 191.';
+  'How each standing thought among p_ids was obtained and where its content came from (SMD-3895 PR 3): {upstreams_read (the caller can read thought_upstreams), acquisition_read (the caller can read thought_audit), thoughts: {<id>: {acquisition ({word, declared_at, text_changed_since}, ob1_thought_acquisition''s; null where no event declared one, or acquisition_read is false), upstreams (its open entries and those closed unavailable, in the order written, the first 20, each ob1_upstream_json with its mark; null when upstreams_read is false), more_upstreams (how many past the 20; null likewise)}}}. An id that is no standing thought has no key. More than 1000 standing thoughts asked raises 22023. The server reads it in the statement that reads support_of (its entries'' sources) or thought_impact (its page''s thought rows), one snapshot for both. SECURITY INVOKER; STABLE. Migration 191.';

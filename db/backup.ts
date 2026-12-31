@@ -37,7 +37,9 @@
  * statement takes ACCESS SHARE on every table it will read, before the
  * snapshot, as pg_dump does: a TRUNCATE, DROP or rename waits for the run
  * rather than landing under it (and a run waits, to its statement bound, for
- * one already holding a table). A role with SELECT on the tables is enough.
+ * one already holding a table). A role with SELECT on the tables is enough
+ * (and on thought_forgotten and thought_sources, which thought_upstreams'
+ * filter reads).
  * The snapshot holds back vacuum's horizon for the run's length, as pg_dump's
  * does.
  *
@@ -77,9 +79,16 @@
  * (SMD-5766), and the backup does not carry it further. The filter is in the
  * page query and in the count, and the run says how many rows it left out. A
  * brain with the table and without 191 has no filter, so the table is passed
- * over, named. An entry's `verified` status in the file is the brain's reading
- * when the backup ran, no proof of anything: there is no restore, and a load
- * of the file writes whatever status it holds.
+ * over, named. The filter runs as the caller, so the run's role needs SELECT
+ * on thought_forgotten and thought_sources too; without it the run fails
+ * naming the table. Not left out: an entry whose ref differs from the
+ * forgotten source's in letter case (another identity, as 053 keys it), an
+ * entry of another kind naming it (a url, a thought entry naming a forgotten
+ * thought's id: the maintainer, 2026-12-31), and a source whose thought was
+ * deleted before its forget (139's ledger keeps no source for it). An entry's
+ * `verified` status in the file is the brain's reading when the backup ran,
+ * no proof of anything: there is no restore, and a load of the file writes
+ * whatever status it holds.
  *
  * Loading the files back into a brain is not a restore: the rows pass through
  * its triggers, so each thought gets a new capture event dated at the load and
@@ -356,9 +365,9 @@ export async function run(opts: BackupOptions): Promise<number> {
           const { rows, pages } = await writeTable(tx, t, tmp, opts.pageSize ?? t.pageSize ?? PAGE_SIZE);
           // The count reads the whole table: unbounded, then the session's bound back.
           await tx.unsafe("SET LOCAL statement_timeout = 0");
-          // A filtered table counts the rows it keeps and those it leaves out, by the same predicate, in one read.
+          // A filtered table counts the rows it keeps and those it leaves out, by the same predicate, read once a row.
           const [{ n, left }] = (await tx.unsafe(t.where
-            ? `SELECT count(*) FILTER (WHERE ${t.where})::bigint::text AS n, count(*) FILTER (WHERE NOT (${t.where}))::bigint::text AS left FROM ${t.name} r`
+            ? `SELECT count(*) FILTER (WHERE k)::bigint::text AS n, count(*) FILTER (WHERE NOT k)::bigint::text AS left FROM (SELECT (${t.where}) AS k FROM ${t.name} r) q`
             : `SELECT count(*)::bigint::text AS n, NULL AS left FROM ${t.name}`)) as { n: string; left: string | null }[];
           await tx.unsafe("SELECT pg_catalog.set_config('statement_timeout', $1, true)", [bound]);
           if (String(rows) !== n) throw new Error(`wrote ${rows} row(s) of ${n} — the pages missed or repeated rows`);

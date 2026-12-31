@@ -26,21 +26,23 @@ export type ThoughtProvenance = {
 };
 /**
  * thought_provenance's answer: each standing thought asked about, by id (one that is no standing thought has no key),
- * and whether the server's role read upstream entries. Null on a read where the brain has no migration 191.
+ * and whether the server's role read upstream entries (thought_upstreams) and acquisitions (thought_audit): a role that
+ * cannot read one gets it null for every thought, not a refusal. Null on a read where the brain has no migration 191.
  */
-export type ProvenanceRead = { upstreamsRead: boolean; thoughts: Record<string, ThoughtProvenance> } | null;
+export type ProvenanceRead = { upstreamsRead: boolean; acquisitionRead: boolean; thoughts: Record<string, ThoughtProvenance> } | null;
 
 const fail = (what: string, why: string): never => { throw new Error(`${what} answered ${why}`); };
 
 /** 191's answer read; a shape or a word it does not name throws, naming the call. */
 export function normaliseProvenance(r: unknown, what: string): Exclude<ProvenanceRead, null> {
-  if (!isRecord(r) || typeof r.upstreams_read !== "boolean" || !isRecord(r.thoughts)) return fail(what, "no provenance this server reads");
-  const read = r.upstreams_read;
+  if (!isRecord(r) || typeof r.upstreams_read !== "boolean" || typeof r.acquisition_read !== "boolean" || !isRecord(r.thoughts)) return fail(what, "no provenance this server reads");
+  const read = r.upstreams_read, acqRead = r.acquisition_read;
   const thoughts: Record<string, ThoughtProvenance> = {};
   for (const [id, v] of Object.entries(r.thoughts)) {
     if (!UUID_RE.test(id) || !isRecord(v)) return fail(what, "a thought's provenance this server cannot read");
     const a = v.acquisition;
     let acquisition: ThoughtProvenance["acquisition"] = null;
+    if (a !== null && !acqRead) return fail(what, "an acquisition at odds with its acquisition_read");
     if (a !== null) {
       if (!isRecord(a) || !(ACQUISITIONS as readonly unknown[]).includes(a.word) || a.declared_at == null || typeof a.text_changed_since !== "boolean") return fail(what, "an acquisition this server cannot read");
       acquisition = { word: a.word as (typeof ACQUISITIONS)[number], declaredAt: isoTimestamp(a.declared_at), textChangedSince: a.text_changed_since };
@@ -51,8 +53,11 @@ export function normaliseProvenance(r: unknown, what: string): Exclude<Provenanc
     if ((upstreams === null) !== !read || (more === null) !== !read) return fail(what, "entries at odds with its upstreams_read");
     thoughts[id.toLowerCase()] = { acquisition, upstreams, moreUpstreams: more };
   }
-  return { upstreamsRead: read, thoughts };
+  return { upstreamsRead: read, acquisitionRead: acqRead, thoughts };
 }
 
-/** Whether a read raised because the brain has no thought_provenance (before 191): the read is then made without it. */
-export const noProvenance = (e: unknown): boolean => missingFunction(e, "thought_provenance");
+/**
+ * Whether a read raised because the brain has no thought_provenance (before 191), or not the helper it calls (a 191
+ * applied in part, which preflight's derivation read row fails): the read is then made without it.
+ */
+export const noProvenance = (e: unknown): boolean => missingFunction(e, "thought_provenance") || missingFunction(e, "ob1_thought_acquisition");

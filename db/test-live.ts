@@ -40502,7 +40502,8 @@ if (want("50")) {
         const deniedFresh = await backup(freshDir, { DATABASE_URL: probeUrl });
         assert(deniedFresh.code === 1 && !existsSync(freshDir),
           `…the same refusal into a directory not there yet: none made (exit ${deniedFresh.code}: ${existsSync(freshDir) ? "made" : "not made"})`);
-        await sql.unsafe(`GRANT SELECT ON ob1_entities, thought_entities, ob1_entity_edges, entities, thought_upstreams TO ${PROBE_ROLE}`);
+        // thought_upstreams' filter runs as its caller (SMD-3895 PR 3, review pass 1): the ledger and the source rows too.
+        await sql.unsafe(`GRANT SELECT ON ob1_entities, thought_entities, ob1_entity_edges, entities, thought_upstreams, thought_forgotten, thought_sources TO ${PROBE_ROLE}`);
         const granted = await backup(deniedDir, { DATABASE_URL: probeUrl });
         const grantedFiles = await Promise.all(PRESENT.map((t) => held(deniedDir, t.name, date)));
         assert(granted.code === 0 && grantedFiles.every(exact),

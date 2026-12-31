@@ -744,7 +744,7 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "SIG_SQL" |
       add("upstreams", "fail", `migration 190's ${missing.join(", ")} missing under 190's signature; capture_thought's and update_thought's upstreams, thought_upstreams and withdraw_upstream call them`,
           ledgerRemedy("190", "Apply db/migrations/190_thought_upstreams.sql."));
     } else if (up.ungranted?.length) {
-      add("upstreams", "warn", `the server's role holds no ${up.ungranted.join(", ")}: thought_upstreams and withdraw_upstream fail naming the table, and a capture's or an edit's upstream entries are not written (its reply says UNAVAILABLE, no_upstreams_grant, the thought standing); nothing else fails`,
+      add("upstreams", "warn", `the server's role holds no ${up.ungranted.join(", ")}: thought_upstreams and withdraw_upstream fail naming the table, a capture's or an edit's upstream entries are not written (its reply says UNAVAILABLE, no_upstreams_grant, the thought standing), and thought_support and thought_impact give no upstream entries (upstreamsRead false); nothing else fails`,
           "Grant the support group (SMD-3895): cd db && bun migrate.ts --url <the owner's connection string> --grant <role> --groups support (db/README.md, Grants for a capturing role).");
     } else {
       add("upstreams", "ok", "record_thought_upstreams, record_import_upstream, withdraw_thought_upstream, thought_upstreams and their table present; the server's role holds the grants on them");
@@ -754,18 +754,26 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "SIG_SQL" |
   /**
    * Migration 191's derivation read (SMD-3895 PR 3): thought_provenance, which thought_support and thought_impact read
    * in the statement that reads their answer, and its two helpers (the acquisition read and the backup's filter), under
-   * 191's signatures. Without them both reads still answer, `provenance` null, and db/backup.ts passes over
-   * thought_upstreams; so a brain before 191 is a skip, and a function missing where the ledger records 191, or one
-   * there beside another missing, a failure. Its grants are 190's: the upstreams row checks them.
+   * 191's signatures. Without the first two both reads still answer, `provenance` null; without the third db/backup.ts
+   * passes over thought_upstreams. So a brain before 191 is a skip, and a function missing where the ledger records
+   * 191, or one there beside another missing, a failure naming what that one costs. Every one runs as its caller
+   * (review pass 1): a role that cannot SELECT thought_audit (the capture group's) reads no acquisition, a warning; the
+   * upstreams row checks thought_upstreams' grants.
    */
   {
     const PROVENANCE_FNS = ["thought_provenance(uuid[])", "ob1_thought_acquisition(uuid[])", "ob1_upstream_forgotten_ref(text)"];
     const pRows = await sql.unsafe(`
-            SELECT ARRAY(SELECT f FROM unnest(ARRAY[${PROVENANCE_FNS.map((f) => `'${f}'`).join(", ")}]) f WHERE to_regprocedure('public.' || f) IS NULL) AS missing`)
-      .then((r) => r as { missing: string[] }[], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
+            SELECT ARRAY(SELECT f FROM unnest(ARRAY[${PROVENANCE_FNS.map((f) => `'${f}'`).join(", ")}]) f WHERE to_regprocedure('public.' || f) IS NULL) AS missing,
+                   -- CASE, not OR: the text form raises for a table not there.
+                   CASE WHEN to_regclass('public.thought_audit') IS NULL THEN false ELSE has_table_privilege('public.thought_audit', 'SELECT') END AS audit_read`)
+      .then((r) => r as { missing: string[]; audit_read: boolean }[], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
     const pv = Array.isArray(pRows) ? pRows[0] : null;
     const APPLY_191 = "Apply db/migrations/191_thought_provenance.sql.";
-    const without = "thought_support and thought_impact answer without how their thoughts were obtained (provenance null), and db/backup.ts passes over thought_upstreams";
+    // What the missing ones cost: the reads' provenance (the read or its acquisition helper), the backup's table (its filter).
+    const missingReads = pv ? pv.missing.some((f) => !f.startsWith("ob1_upstream_forgotten_ref")) : false;
+    const missingFilter = pv ? pv.missing.some((f) => f.startsWith("ob1_upstream_forgotten_ref")) : false;
+    const without = [missingReads ? "thought_support and thought_impact answer without how their thoughts were obtained (provenance null)" : null,
+      missingFilter ? "db/backup.ts passes over thought_upstreams" : null].filter((x) => x !== null).join(", and ");
     if (!pv) {
       add("derivation read", "warn", `could not verify: ${(pRows as Error).message}`, "The check reads 191's functions in public; the message says why it failed.");
     } else if (pv.missing.length && ledger.has("191")) {
@@ -776,8 +784,11 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "SIG_SQL" |
       add("derivation read", "warn", `${pv.missing.join(", ")} missing, and ${whyUnread}, so whether migration 191 is recorded is unknown; until they are there, ${without}`, ledgerRemedy("191", APPLY_191));
     } else if (pv.missing.length) {
       add("derivation read", "skip", `not checked — thought_provenance does not exist (migration 191 not applied); until it is, ${without}`);
+    } else if (!pv.audit_read) {
+      add("derivation read", "warn", "the server's role cannot SELECT thought_audit: thought_support and thought_impact give no acquisition (acquisitionRead false), and every capture's audit append fails too (the write privileges row)",
+          "Grant the capture group (db/README.md, Grants for a capturing role).");
     } else {
-      add("derivation read", "ok", "thought_provenance, ob1_thought_acquisition and ob1_upstream_forgotten_ref present");
+      add("derivation read", "ok", "thought_provenance, ob1_thought_acquisition and ob1_upstream_forgotten_ref present; the server's role reads thought_audit");
     }
   }
 

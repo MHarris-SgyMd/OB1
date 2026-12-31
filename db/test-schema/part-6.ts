@@ -8696,12 +8696,13 @@ console.log("\n[172] Migration 190: a thought's upstream entries (SMD-3895 PR 2)
   }
 }
 
-console.log("\n[173] Migration 191: the derivation read (SMD-3895 PR 3) — thought_provenance and its two helpers commented naming 191, the helpers run as their owner with the search_path pinned; a thought's acquisition the newest declared, text_changed_since after a later edit of its text, a new declaration winning, none declared null; its open and unavailable upstream entries in the order written, the first 20 and a count of the rest, a replaced or withdrawn one not listed; an id that is no standing thought no key; a role that cannot read thought_upstreams or thought_audit answered with the acquisitions and no entries; more than 1000 thoughts raised; an import ref naming a forgotten source, until a source row holds it again; a re-apply replacing each function as it was");
+console.log("\n[173] Migration 191: the derivation read (SMD-3895 PR 3) — thought_provenance and its two helpers commented naming 191, every one run as its caller, and the ledger's hash index; a thought's acquisition the newest declared, text_changed_since after a later edit of its text and not after a whitespace-only one, a new declaration winning, none declared null; its open and unavailable upstream entries in the order written, the first 20 and a count of the rest, a replaced or withdrawn one not listed; an id that is no standing thought no key; a role that cannot read thought_upstreams nor thought_audit answered with neither, not refused, and refused the backup's filter; more than 1000 thoughts raised; an import ref naming a forgotten source, until a source row holds it again, another system of the same length never; a re-apply of 191 replacing each function as it was");
 {
-  const file = files.find((f) => f.endsWith("_thought_provenance.sql")) ?? "no NNN_thought_provenance.sql";
+  // 191 by its number: 025 is a thought_provenance.sql too, and sorts first (review pass 1).
+  const file = files.find((f) => f.startsWith("191_")) ?? "no 191_*.sql";
   const J_ = (x: unknown) => JSON.stringify(x);
   type Acq = { word: string; declared_at: string; text_changed_since: boolean } | null;
-  type Prov = { upstreams_read: boolean; thoughts: Record<string, { acquisition: Acq; upstreams: { ref: string; mark: string | null; close_reason: string | null }[] | null; more_upstreams: number | null }> };
+  type Prov = { upstreams_read: boolean; acquisition_read: boolean; thoughts: Record<string, { acquisition: Acq; upstreams: { ref: string; mark: string | null; close_reason: string | null }[] | null; more_upstreams: number | null }> };
   const made = async (content: string, event?: object) =>
     (await one<{ id: string }>(`SELECT (upsert_thought($1::text, $2::jsonb))->>'id' AS id`, [`[173] ${content}`, J_({ metadata: { source: "test" }, ...(event ? { event } : {}) })])).id;
   const prov = async (ids: string[]) => (await one<{ r: Prov }>(`SELECT thought_provenance($1::uuid[]) AS r`, [ids])).r;
@@ -8715,18 +8716,16 @@ console.log("\n[173] Migration 191: the derivation read (SMD-3895 PR 3) — thou
   };
   const forgottenRef = async (ref: string | null) => (await one<{ f: boolean }>(`SELECT ob1_upstream_forgotten_ref($1::text) AS f`, [ref])).f;
   try {
-    // The shape: the three functions commented naming 191; the two helpers SECURITY DEFINER with a pinned search_path
-    // ending pg_temp, thought_provenance the caller's.
+    // The shape: the three functions commented naming 191, each the caller's (the maintainer, 2026-12-31: as their
+    // owner the helpers let any role test a guessed identity against the ledger), and the ledger's hash index.
     const fns = await q<{ n: string; c: string | null; def: boolean; cfg: string | null }>(`
       SELECT p.proname AS n, obj_description(p.oid, 'pg_proc') AS c, p.prosecdef AS def, array_to_string(p.proconfig, ' ') AS cfg
         FROM pg_proc p WHERE p.oid IN ('thought_provenance(uuid[])'::regprocedure, 'ob1_thought_acquisition(uuid[])'::regprocedure, 'ob1_upstream_forgotten_ref(text)'::regprocedure)
        ORDER BY p.proname`);
-    const by = Object.fromEntries(fns.map((f) => [f.n, f]));
-    assert(fns.length === 3 && fns.every((f) => /Migration 191/.test(f.c ?? ""))
-        && by.ob1_thought_acquisition?.def === true && /search_path=.*pg_temp$/.test(by.ob1_thought_acquisition?.cfg ?? "")
-        && by.ob1_upstream_forgotten_ref?.def === true && /search_path=.*pg_temp$/.test(by.ob1_upstream_forgotten_ref?.cfg ?? "")
-        && by.thought_provenance?.def === false,
-      `191's three functions are commented naming it; its two helpers run as their owner, the search_path pinned with pg_temp last, and thought_provenance as its caller (${J_(fns.map((f) => [f.n, f.def, f.cfg]))})`);
+    const idx = (await one<{ d: string | null }>(`SELECT pg_get_indexdef(to_regclass('thought_forgotten_source_hash_idx')) AS d`)).d ?? "";
+    assert(fns.length === 3 && fns.every((f) => /Migration 191/.test(f.c ?? "") && f.def === false && f.cfg === null)
+        && /ON public\.thought_forgotten USING btree \(\(\(\(evidence -> 'source'::text\) ->> 'identity_sha256'::text\)\)\)/.test(idx),
+      `191's three functions are commented naming it, each run as its caller with no setting of its own; the ledger is indexed by its source's identity hash (${J_(fns.map((f) => [f.n, f.def, f.cfg]))}; ${idx})`);
 
     // The acquisition: the newest declared; an edit of the text after it flagged; a new declaration winning and the flag
     // starting over; none declared null; an id that is no thought, and a deleted one, no key.
@@ -8739,16 +8738,19 @@ console.log("\n[173] Migration 191: the derivation read (SMD-3895 PR 3) — thou
     const p1 = await prov([a]);
     await q(`SELECT update_thought($1::uuid, p_event => $2::jsonb)`, [a, J_({ acquisition: "observed" })]);
     const p2 = await prov([a]);
-    // A same-text edit declaring nothing is no change of text: the flag stays false.
+    // A metadata edit is no change of text, and nor is a whitespace-only one, which update_thought calls the same text
+    // (003's fingerprint; review pass 1): the flag stays false through both.
     await q(`SELECT update_thought($1::uuid, p_metadata_patch => $2::jsonb)`, [a, J_({ topic: "[173]" })]);
+    const ws = (await one<{ r: { same_text: boolean } }>(`SELECT update_thought($1::uuid, $2::text) AS r`, [a, "[173] a note copied from the report,   edited "])).r;
     const p3 = await prov([a]);
     assert(p0.upstreams_read === true && p0.thoughts[a]?.acquisition?.word === "copied" && p0.thoughts[a].acquisition?.text_changed_since === false
         && p0.thoughts[b] !== undefined && p0.thoughts[b].acquisition === null && J_(p0.thoughts[b].upstreams) === "[]" && p0.thoughts[b].more_upstreams === 0
         && !(gone in p0.thoughts) && Object.keys(p0.thoughts).length === 2
         && p1.thoughts[a].acquisition?.word === "copied" && p1.thoughts[a].acquisition?.text_changed_since === true
         && p2.thoughts[a].acquisition?.word === "observed" && p2.thoughts[a].acquisition?.text_changed_since === false
-        && p3.thoughts[a].acquisition?.word === "observed" && p3.thoughts[a].acquisition?.text_changed_since === false,
-      `a thought's acquisition is the newest declared, flagged once a later edit changes its text, a new declaration winning; none declared reads null; an id that is no thought, or a deleted one, has no key (${J_({ p0: p0.thoughts[a]?.acquisition, b: p0.thoughts[b], keys: Object.keys(p0.thoughts).length, p1: p1.thoughts[a].acquisition, p2: p2.thoughts[a].acquisition, p3: p3.thoughts[a].acquisition })})`);
+        && ws.same_text === true && p3.thoughts[a].acquisition?.word === "observed" && p3.thoughts[a].acquisition?.text_changed_since === false
+        && p0.acquisition_read === true,
+      `a thought's acquisition is the newest declared, flagged once a later edit changes its text, neither a metadata edit nor a whitespace-only one (same_text) counting, a new declaration winning; none declared reads null; an id that is no thought, or a deleted one, has no key (${J_({ p0: p0.thoughts[a]?.acquisition, b: p0.thoughts[b], keys: Object.keys(p0.thoughts).length, p1: p1.thoughts[a].acquisition, p2: p2.thoughts[a].acquisition, ws: ws.same_text, p3: p3.thoughts[a].acquisition })})`);
 
     // The entries: two keys' 22 open, in the order written, the first 20 and a count of the rest; one withdrawn and one
     // replaced not listed; one marked unavailable listed, marked.
@@ -8768,8 +8770,8 @@ console.log("\n[173] Migration 191: the derivation read (SMD-3895 PR 3) — thou
         && refsB[19] === "https://example.com/k2/1" && pB.thoughts[b].upstreams![19].mark === "unavailable",
       `a thought's open entries and those marked unavailable are listed in the order written, the first 20 and a count of the rest; a withdrawn or replaced one is not (${J_({ a: [pA.thoughts[b].upstreams!.length, pA.thoughts[b].more_upstreams], b: [refsB.length, pB.thoughts[b].more_upstreams, refsB[19], pB.thoughts[b].upstreams![19]?.mark] })})`);
 
-    // A role that cannot read thought_upstreams nor thought_audit: the acquisitions read through the owner's helper, no
-    // entries, upstreams_read false, and no refusal.
+    // A role that cannot read thought_upstreams nor thought_audit: neither read, both said, and no refusal; the
+    // backup's filter, the caller's, refused for want of the ledger (review pass 1).
     await db.exec(`DROP ROLE IF EXISTS ob1_173_reader; CREATE ROLE ob1_173_reader NOLOGIN; GRANT SELECT ON thoughts, thought_sources, thought_forgotten TO ob1_173_reader`);
     let asReader: Prov | string = "";
     let refAsReader = "" as boolean | string;
@@ -8777,13 +8779,20 @@ console.log("\n[173] Migration 191: the derivation read (SMD-3895 PR 3) — thou
       await tx.query(`SET LOCAL ROLE ob1_173_reader`);
       try {
         asReader = (await tx.query<{ r: Prov }>(`SELECT thought_provenance($1::uuid[]) AS r`, [[a, b]])).rows[0].r;
-        refAsReader = (await tx.query<{ f: boolean }>(`SELECT ob1_upstream_forgotten_ref('markdown:[173]/none.md') AS f`)).rows[0].f;
       } catch (e) { asReader = `threw: ${(e as Error).message}`; }
     });
+    await db.transaction(async (tx) => {
+      await tx.query(`REVOKE SELECT ON thought_forgotten FROM ob1_173_reader`);
+      await tx.query(`SET LOCAL ROLE ob1_173_reader`);
+      try {
+        refAsReader = (await tx.query<{ f: boolean }>(`SELECT ob1_upstream_forgotten_ref('markdown:[173]/none.md') AS f`)).rows[0].f;
+      } catch (e) { refAsReader = `${(e as { code?: string }).code ?? "?"}`; }
+    }).catch((e) => { refAsReader = `${(e as { code?: string }).code ?? "?"}`; });
     const ar = asReader as Prov | string;
-    assert(typeof ar !== "string" && ar.upstreams_read === false && ar.thoughts[a]?.acquisition?.word === "observed" && ar.thoughts[b]?.upstreams === null && ar.thoughts[b]?.more_upstreams === null
-        && refAsReader === false,
-      `a role that cannot read thought_upstreams or thought_audit reads the acquisitions and no entries, upstreams_read false, and calls the backup's filter, neither refused (${typeof ar === "string" ? ar : J_({ read: ar.upstreams_read, a: ar.thoughts[a]?.acquisition, b: ar.thoughts[b] })}, ${J_(refAsReader)})`);
+    assert(typeof ar !== "string" && ar.upstreams_read === false && ar.acquisition_read === false && ar.thoughts[a] !== undefined && ar.thoughts[a].acquisition === null
+        && ar.thoughts[b]?.upstreams === null && ar.thoughts[b]?.more_upstreams === null
+        && refAsReader === "42501",
+      `a role that cannot read thought_upstreams nor thought_audit gets neither, each said read false, not refused; the backup's filter runs as its caller, refused without the ledger (${typeof ar === "string" ? ar : J_({ read: ar.upstreams_read, acq: ar.acquisition_read, a: ar.thoughts[a], b: ar.thoughts[b] })}, ${J_(refAsReader)})`);
 
     // The bound: more than 1000 standing thoughts asked raises 22023; 1000 answers.
     const bulk = (await q<{ id: string }>(`INSERT INTO thoughts (content, metadata) SELECT '[173] bulk ' || g, '{}'::jsonb FROM generate_series(1, 1001) g RETURNING id::text AS id`)).map((r) => r.id);
@@ -8801,20 +8810,22 @@ console.log("\n[173] Migration 191: the derivation read (SMD-3895 PR 3) — thou
     const standing = await forgottenRef(ref);
     await q(`SELECT forget_thought($1::uuid, $2::jsonb)`, [s, J_({ name: "[173] op", scope: "write" })]);
     const afterForget = await forgottenRef(ref);
-    const others = [await forgottenRef("markdown:[173]/t.md"), await forgottenRef("mark:down:[173]/s.md"), await forgottenRef("markdown"), await forgottenRef(null)];
+    // Another system of the same length with the same identity (review pass 1: no row held the system's half).
+    const others = [await forgottenRef("markdown:[173]/t.md"), await forgottenRef("mark:down:[173]/s.md"), await forgottenRef("obsidian:[173]/s.md"), await forgottenRef("markdown:[173]/S.md"),
+      await forgottenRef("markdown"), await forgottenRef(":[173]/s.md"), await forgottenRef(null)];
     const s2 = await made("the source imported again");
     await q(`SELECT record_thought_source($1::uuid, 'markdown', '[173]/s.md', 'canon S2', 'text/markdown')`, [s2]);
     const heldAgain = await forgottenRef(ref);
     assert(standing === false && afterForget === true && others.every((x) => x === false) && heldAgain === false,
-      `an import ref names a forgotten source once its holder is forgotten, until a source row holds it again; another identity, another split, no colon and NULL never (${J_({ standing, afterForget, others, heldAgain })})`);
+      `an import ref names a forgotten source once its holder is forgotten, until a source row holds it again; another identity, another split, another system of the same length, another case, no colon, no system and NULL never (${J_({ standing, afterForget, others, heldAgain })})`);
 
     // A re-apply replaces each function as it was: the reads answer the same.
     const before = J_(await prov([a, b]));
     let reapplied: string;
     try { reapplied = await reapply(file); } catch (e) { reapplied = `threw: ${(e as Error).message}`; }
     const after = J_(await prov([a, b]));
-    assert(reapplied === file && before === after && await forgottenRef(ref) === false,
-      `a re-apply of 191 replaces its functions as they were, the reads answering the same (${reapplied.slice(0, 60)})`);
+    assert(reapplied === file && /^191_/.test(reapplied) && before === after && await forgottenRef(ref) === false,
+      `a re-apply of 191 replaces its functions as they were and keeps its index, the reads answering the same (${reapplied.slice(0, 60)})`);
   } catch (e) {
     assert(false, `the section ran to its end (it threw: ${(e as Error).message.slice(0, 300)})`);
   } finally {
