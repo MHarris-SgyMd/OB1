@@ -17,7 +17,7 @@ import { REAPPLY, WINDOW_READS_FILE } from "./shared.ts";
 /** The rows this area adds, in the order it first adds each: its part of DIRECT_CHECKS (index.ts). */
 /** The support group's objects 190 added to it (SMD-3895 PR 2): checked by the upstreams row, not the support row. */
 const UPSTREAMS_OBJECTS: ReadonlySet<string> = new Set(["thought_upstreams", "thought_sources"]);
-export const CHECKS = ["worker claims", "ticket claims", "claim place", "review list", "priority", "open items", "deliverables", "approvals", "text provenance", "support", "upstreams", "impact", "link words", "validity", "subject repository", "thought mentions"];
+export const CHECKS = ["worker claims", "ticket claims", "claim place", "review list", "priority", "open items", "deliverables", "approvals", "text provenance", "support", "upstreams", "derivation read", "impact", "link words", "validity", "subject repository", "thought mentions"];
 
 /**
  * What a server role without some of the priority group's grants fails, in preflight's priority row (SMD-3664; 117's
@@ -748,6 +748,36 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "SIG_SQL" |
           "Grant the support group (SMD-3895): cd db && bun migrate.ts --url <the owner's connection string> --grant <role> --groups support (db/README.md, Grants for a capturing role).");
     } else {
       add("upstreams", "ok", "record_thought_upstreams, record_import_upstream, withdraw_thought_upstream, thought_upstreams and their table present; the server's role holds the grants on them");
+    }
+  }
+
+  /**
+   * Migration 191's derivation read (SMD-3895 PR 3): thought_provenance, which thought_support and thought_impact read
+   * in the statement that reads their answer, and its two helpers (the acquisition read and the backup's filter), under
+   * 191's signatures. Without them both reads still answer, `provenance` null, and db/backup.ts passes over
+   * thought_upstreams; so a brain before 191 is a skip, and a function missing where the ledger records 191, or one
+   * there beside another missing, a failure. Its grants are 190's: the upstreams row checks them.
+   */
+  {
+    const PROVENANCE_FNS = ["thought_provenance(uuid[])", "ob1_thought_acquisition(uuid[])", "ob1_upstream_forgotten_ref(text)"];
+    const pRows = await sql.unsafe(`
+            SELECT ARRAY(SELECT f FROM unnest(ARRAY[${PROVENANCE_FNS.map((f) => `'${f}'`).join(", ")}]) f WHERE to_regprocedure('public.' || f) IS NULL) AS missing`)
+      .then((r) => r as { missing: string[] }[], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
+    const pv = Array.isArray(pRows) ? pRows[0] : null;
+    const APPLY_191 = "Apply db/migrations/191_thought_provenance.sql.";
+    const without = "thought_support and thought_impact answer without how their thoughts were obtained (provenance null), and db/backup.ts passes over thought_upstreams";
+    if (!pv) {
+      add("derivation read", "warn", `could not verify: ${(pRows as Error).message}`, "The check reads 191's functions in public; the message says why it failed.");
+    } else if (pv.missing.length && ledger.has("191")) {
+      add("derivation read", "fail", `migration 191's ${pv.missing.join(", ")} missing though the ledger records 191: ${without}`, REAPPLY);
+    } else if (pv.missing.length && pv.missing.length < PROVENANCE_FNS.length) {
+      add("derivation read", "fail", `migration 191's ${pv.missing.join(", ")} missing beside the others: ${without}`, ledgerRemedy("191", APPLY_191));
+    } else if (pv.missing.length && ledgerPresent && !ledgerRead) {
+      add("derivation read", "warn", `${pv.missing.join(", ")} missing, and ${whyUnread}, so whether migration 191 is recorded is unknown; until they are there, ${without}`, ledgerRemedy("191", APPLY_191));
+    } else if (pv.missing.length) {
+      add("derivation read", "skip", `not checked — thought_provenance does not exist (migration 191 not applied); until it is, ${without}`);
+    } else {
+      add("derivation read", "ok", "thought_provenance, ob1_thought_acquisition and ob1_upstream_forgotten_ref present");
     }
   }
 

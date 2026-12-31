@@ -9971,6 +9971,56 @@ console.log("\n[54] Upstream entries through both doors (SMD-3895 PR 2, migratio
   }
 }
 
+console.log("\n[55] The derivation read through both doors (SMD-3895 PR 3, migration 191): thought_support on a summary of two notes copied from one report gives each source's acquisition and upstream entries in `provenance`, the report named under both and nothing counting them as one; thought_impact gives each thought its page lists the same; a thought with no source an empty map and no words for it; the MCP text saying each");
+{
+  const J = (x: unknown) => JSON.stringify(x);
+  type Prov = { upstreamsRead: boolean; thoughts: Record<string, { acquisition: { word: string; declaredAt: string; textChangedSince: boolean } | null; upstreams: { kind: string; ref: string; status: string }[] | null; moreUpstreams: number | null }> };
+  const made: string[] = [];
+  const keep = (...ids: unknown[]) => { for (const id of ids) if (typeof id === "string") made.push(id); };
+  try {
+    const report = await rest("POST", "/v1/thoughts", { content: "[55] provenance: the quarterly report itself" });
+    keep(report.body.id);
+    const a = await rest("POST", "/v1/thoughts", { content: "[55] provenance: note A, copied from the report", acquisition: "copied", upstreams: [{ kind: "url", ref: "https://example.com/q4-report" }, { kind: "thought", ref: report.body.id }] });
+    const b = await rest("POST", "/v1/thoughts", { content: "[55] provenance: note B, copied from the report too", acquisition: "copied", upstreams: [{ kind: "url", ref: "https://example.com/q4-report" }] });
+    keep(a.body.id, b.body.id);
+    const sum = await rest("POST", "/v1/thoughts", { content: "[55] provenance: a summary of notes A and B", acquisition: "inferred",
+      support: { entries: [{ source_id: a.body.id, relation: "summarises", set: 1 }, { source_id: b.body.id, relation: "summarises", set: 1 }], coverage: "complete" } });
+    keep(sum.body.id);
+    const sup = await rest("GET", `/v1/thoughts/${sum.body.id}/support`);
+    const p = sup.body.provenance as Prov;
+    const pa = p?.thoughts?.[String(a.body.id)], pb = p?.thoughts?.[String(b.body.id)];
+    const supMcp = await mcp("thought_support", { id: sum.body.id });
+    assert(a.status === 201 && b.status === 201 && sum.status === 201 && sup.status === 200 && (sup.body.entries as unknown[]).length === 2
+        && p.upstreamsRead === true && Object.keys(p.thoughts).length === 2
+        && pa?.acquisition?.word === "copied" && pa.acquisition.textChangedSince === false && pb?.acquisition?.word === "copied"
+        && pa.upstreams!.some((e) => e.ref === "https://example.com/q4-report" && e.status === "asserted") && pa.upstreams!.some((e) => e.kind === "thought" && e.ref === report.body.id)
+        && pb.upstreams!.length === 1 && pb.upstreams![0].ref === "https://example.com/q4-report" && pa.moreUpstreams === 0
+        && sup.body.state === "supported"
+        && !supMcp.isError && supMcp.text.includes("How the sources were obtained, and where their content came from")
+        && supMcp.text.includes(`- ${a.body.id}: acquisition copied, declared `) && supMcp.text.includes(`- ${b.body.id}: acquisition copied, declared `)
+        && (supMcp.text.match(/url "https:\/\/example\.com\/q4-report"/g) ?? []).length === 2,
+      `thought_support on a summary of two notes copied from one report gives both notes' acquisition and upstream entries, the report under each, the record still read supported (nothing counts them as one); over MCP each source on a line with its entries (${sup.status} ${JSON.stringify({ keys: p && Object.keys(p.thoughts).length, pa: pa?.acquisition?.word, pb: pb?.upstreams?.length })})`);
+
+    // thought_impact of note A: the summary rests on it; its provenance read beside it.
+    const imp = await rest("GET", `/v1/thoughts/${a.body.id}/impact`);
+    const ip = imp.body.provenance as Prov;
+    const impMcp = await mcp("thought_impact", { id: a.body.id });
+    assert(imp.status === 200 && (imp.body.entries as { class: string; id: string }[]).some((e) => e.class === "thought" && e.id === sum.body.id)
+        && ip?.upstreamsRead === true && ip.thoughts[String(sum.body.id)]?.acquisition?.word === "inferred" && J(ip.thoughts[String(sum.body.id)].upstreams) === "[]"
+        && !impMcp.isError && impMcp.text.includes("How the thoughts were obtained, and where their content came from") && impMcp.text.includes(`- ${sum.body.id}: acquisition inferred, declared `) && impMcp.text.includes("; no upstream entry"),
+      `thought_impact gives each thought its page lists with its acquisition and entries: the summary resting on note A, inferred, none (${imp.status} ${JSON.stringify(ip?.thoughts?.[String(sum.body.id)])})`);
+
+    // A thought with no source: an empty map, and no words for it.
+    const bare = await rest("GET", `/v1/thoughts/${report.body.id}/support`);
+    const bareMcp = await mcp("thought_support", { id: report.body.id });
+    assert(bare.status === 200 && bare.body.origin === "none" && J(bare.body.provenance) === J({ upstreamsRead: true, thoughts: {} }) && !bareMcp.text.includes("How the sources were obtained"),
+      `a thought with no source reads an empty provenance, and its words say nothing of one (${J(bare.body.provenance)})`);
+  } finally {
+    for (const id of made) await sql`DELETE FROM thoughts WHERE id = ${id}::uuid`;
+    await sql`DELETE FROM thoughts WHERE content LIKE '[55] provenance:%'`;
+  }
+}
+
 apiServer.stop();
 mcpServer.stop();
 await sql.close();

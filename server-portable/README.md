@@ -3038,7 +3038,7 @@ argument writes it and two tools read it, over REST and MCP alike:
 | --- | --- | --- | --- |
 | `capture_thought`'s `support` | `POST /v1/thoughts`, in the body | capture (refused a capture-only key) | the capture's value with `support`: record_support's answer, or null when none was sent |
 | `update_thought`'s `support` | `PATCH /v1/thoughts/{id}`, in the body | write | the edit's value with `support`; `supportOnly` when it came alone |
-| `thought_support` | `GET /v1/thoughts/{id}/support` | read | `{found, thoughtId, origin, state, coverage, thoughtMoved, entries, sets, facetId, writer, recipe, writtenAt}`; `{found: false}` for no thought, with `forgotten: true` for a forgotten one |
+| `thought_support` | `GET /v1/thoughts/{id}/support` | read | `{found, thoughtId, origin, state, coverage, thoughtMoved, entries, sets, facetId, writer, recipe, writtenAt, provenance}`; `{found: false}` for no thought, with `forgotten: true` for a forgotten one |
 | `thought_dependents` | `GET /v1/thoughts/{id}/dependents?limit=` | read | `{dependents: [{thoughtId, origin, relation, set, facetId}], truncated}` |
 
 - **The argument** is `{entries: [{source_id, source_fingerprint?, relation, set?}],
@@ -3133,6 +3133,18 @@ argument writes it and two tools read it, over REST and MCP alike:
   `truncated` says whether more stand: the cap is one under 173's own clamp of 2000, so
   that row is always one the brain gives. Neither is a refusal: an id that is no thought
   answers `thought_support` found false and `thought_dependents` no rows.
+- **Each source's provenance is read beside it** (SMD-3895 PR 3, migration 191).
+  `thought_support`'s `provenance` is `{upstreamsRead, thoughts}`, `thoughts` keyed by
+  each standing source's id: `acquisition` (the one its newest write declared,
+  `declaredAt`, and `textChangedSince`, true when a later edit changed its text, so the
+  word may describe an earlier text; null where none was declared) and `upstreams`
+  (its open entries and those marked unavailable, as `thought_upstreams` lists them, the
+  first 20, `moreUpstreams` the rest). It is read in the statement that reads
+  `support_of`, one snapshot. Nothing counts two sources copied from one report as one:
+  that is SMD-3905's. `upstreamsRead` false (a role without the grant on
+  `thought_upstreams`): the acquisitions alone, each `upstreams` null. A brain before
+  191: `provenance` null. `thought_impact` carries the same for each standing thought
+  its page lists.
 - A role without the `support` grant group, holding the capture group, has
   `update_thought` with `support` alone fail, naming the table; a capture or an edit with
   `support` answers, the thought written and its `support` `UNAVAILABLE`
@@ -3312,7 +3324,7 @@ read, over REST and MCP alike:
 
 | Tool | REST | Group | Answers |
 | --- | --- | --- | --- |
-| `thought_impact` | `GET /v1/thoughts/{id}/impact?fingerprint=&max_depth=&work_cap=&after=&limit=` | read | `{found, thoughtId, fingerprint, replaced, maxDepth, workCap, complete, cut, reachedDepth, visited, rows, counts, unread, entries, cursor}`; `{found: false, forgotten}` for no thought |
+| `thought_impact` | `GET /v1/thoughts/{id}/impact?fingerprint=&max_depth=&work_cap=&after=&limit=` | read | `{found, thoughtId, fingerprint, replaced, maxDepth, workCap, complete, cut, reachedDepth, visited, rows, counts, unread, entries, provenance, cursor}`; `{found: false, forgotten}` for no thought |
 
 - **What it walks.** The edges a thought rests on another by are followed: a support
   record's entry, a citation, `derived_from` on a thought with no record, and a lineage

@@ -63,6 +63,7 @@ import type { RevalidateCode, RevalidateResult, RevalidatedThought } from "./cor
 import { reasonWords } from "./core/eligible.ts";
 import type { ThoughtDependentsCode, ThoughtDependentsResult, ThoughtSupportCode, ThoughtSupportResult } from "./core/support.ts";
 import { DEPENDENTS_MAX, type SupportFault, type SupportWrite } from "./support.ts";
+import type { ProvenanceRead } from "./provenance.ts";
 import type { UpstreamEntry, UpstreamsFault, UpstreamsWrite } from "./upstreams.ts";
 import type { ThoughtUpstreamsCode, ThoughtUpstreamsResult, WithdrawUpstreamCode, WithdrawUpstreamResult } from "./core/upstreams.ts";
 import type { ThoughtImpactCode, ThoughtImpactResult } from "./core/impact.ts";
@@ -2925,6 +2926,32 @@ function upstreamEntryLine(e: UpstreamEntry): string {
     + `${e.askedStatus ? ` (${e.askedStatus} asked for; the brain sets the status)` : ""}, by ${e.writer ? `${quoted(e.writer.name, 80)}${e.writer.kind || e.writer.scope ? ` (${[e.writer.kind ? `${oneOf(["operator", "agent", "ingested"] as const, e.writer.kind) ?? "unclassified"} key` : null, e.writer.scope ? `${oneOf(["write", "capture"] as const, e.writer.scope) ?? "other"} scope` : null].filter(Boolean).join(", ")})` : ""}` : "no key named"} at ${e.recordedAt}`
     + `${e.closedAt ? `; closed ${e.closeReason} at ${e.closedAt}${e.closedBy ? ` by ${quoted(e.closedBy.name, 80)}` : ""}` : ""}`
     + `${e.mark && e.mark !== "unavailable" ? `; ${e.mark === "moved" ? "its source row has moved since (moved)" : `its thought is ${e.mark}`}` : e.mark === "unavailable" ? "; unavailable" : ""}`;
+}
+
+/**
+ * The derivation read's provenance (SMD-3895 PR 3, migration 191), as lines after thought_support's or thought_impact's
+ * entries: for each thought listed that stands, in the order first listed, its acquisition (the newest declared, and
+ * whether its text changed since) and its upstream entries, each on a line under it. Said once when the brain has no 191
+ * or the server's role cannot read thought_upstreams.
+ */
+function provenanceLines(p: ProvenanceRead | undefined, ids: readonly string[], what: "sources" | "thoughts"): string[] {
+  if (p === undefined) return [];
+  if (p === null) return [`How these ${what} were obtained is not read: this brain has no migration 191.`];
+  const seen = new Set<string>();
+  const lines: string[] = [];
+  for (const raw of ids) {
+    const id = raw.toLowerCase();
+    const t = p.thoughts[id];
+    if (!t || seen.has(id)) continue;
+    seen.add(id);
+    const a = t.acquisition;
+    const acq = a ? `acquisition ${a.word}, declared ${a.declaredAt}${a.textChangedSince ? "; its text changed since, so the word may describe an earlier text" : ""}` : "no acquisition declared";
+    const ups = t.upstreams === null ? "" : t.upstreams.length === 0 ? "; no upstream entry" : `; ${counted(t.upstreams.length + (t.moreUpstreams ?? 0), "upstream entry", "upstream entries")}${t.moreUpstreams ? `, the first ${t.upstreams.length} shown (thought_upstreams reads them all)` : ""}:`;
+    lines.push(`- ${id}: ${acq}${ups}`);
+    for (const e of t.upstreams ?? []) lines.push(`  ${upstreamEntryLine(e)}`);
+  }
+  if (!lines.length) return [];
+  return [`How the ${what} were obtained, and where their content came from (${p.upstreamsRead ? "each entry's status the brain's: verified, an import it read itself; asserted, a key's word; unknown, no key named" : "upstream entries not read: the server's role lacks the grant on thought_upstreams"}):`, ...lines];
 }
 
 /** Whether a write's answer holds an entry of the key's marked unavailable, kept by kind, ref and version alone. */
@@ -5953,7 +5980,7 @@ export const renderThoughtSupport = (o: Outcome<ThoughtSupportResult, ThoughtSup
        ...(v.sets.length ? [`Sets: ${v.sets.map((x) => `set ${x.set} ${x.standing ? "stands" : "falls"} (${counted(x.entries, "entry", "entries")})`).join("; ")}.`] : [])]
     : [];
   const entries = v.entries.length ? [`Entries (${v.entries.length}):`, ...v.entries.map((e) => `- ${e.sourceId}: ${e.relation}${e.set === null ? ", in no set" : `, set ${e.set}`} — ${e.sourceState}`)] : [];
-  return [head, ...record, ...entries].join("\n");
+  return [head, ...record, ...entries, ...provenanceLines(v.provenance, v.entries.map((e) => e.sourceId), "sources")].join("\n");
 }, unknownRefusal, AS_JSON);
 
 // ── Upstream entries (SMD-3895 PR 2, migration 190) ──────────────────────────
@@ -6039,7 +6066,8 @@ export const renderThoughtImpact = (o: Outcome<ThoughtImpactResult, ThoughtImpac
   const entries = v.entries.length ? [`Entries, open items first (${v.entries.length} on this page):`, ...v.entries.map(impactLine)]
     : v.rows ? ["No entry stands past the cursor now: a record changed since that page. Read again from the start."] : ["Nothing rests on it."];
   const more = v.cursor ? [`More follow. Cursor: ${v.cursor} — pass it as \`after\` with the same id, fingerprint and bounds. Each page walks again: an edit between pages may repeat or miss a row.`] : [];
-  return [head, reach, ...unread, coverage, ...entries, ...more].join("\n");
+  const provenance = provenanceLines(v.provenance, v.entries.filter((e) => e.class === "thought").map((e) => e.id), "thoughts");
+  return [head, reach, ...unread, coverage, ...entries, ...provenance, ...more].join("\n");
 }, (r) => r.code === "REFUSED_CURSOR" ? r.reason === "filters"
     ? "Refused: that cursor was made for another walk — pass it with the id, fingerprint, max_depth and work_cap of the page that ended with it, or leave out `after` to start from the first page."
     : "Refused: `after` is not a thought_impact cursor — pass the `cursor` the previous page ended with, as it was given."

@@ -15,6 +15,7 @@
  *   thoughts, ob1_entities, thought_entities, ob1_entity_edges   always (migrations 001 and 016)
  *   entities, edges                                               when present (schemas/entity-extraction)
  *   ingestion_jobs, ingestion_items                               when present (the retired smart-ingest schema's, in public)
+ *   thought_upstreams                                             when present (migration 190), filtered (below)
  *
  * A core table missing is a brain not migrated, and the run fails (exit 1). A
  * companion is exported only when a table of its name is there with the key
@@ -69,6 +70,17 @@
  * code over a backup in place. A companion an earlier run wrote the same date
  * and this one did not (since dropped) keeps its file, which the run names.
  *
+ * A thought's upstream entries (SMD-3895 PR 3), less every import entry naming a
+ * source a forget recorded that no source row holds again (191's
+ * ob1_upstream_forgotten_ref; the maintainer, 2026-12-30): a forgotten
+ * source's identity survives in plain text on other thoughts' entries
+ * (SMD-5766), and the backup does not carry it further. The filter is in the
+ * page query and in the count, and the run says how many rows it left out. A
+ * brain with the table and without 191 has no filter, so the table is passed
+ * over, named. An entry's `verified` status in the file is the brain's reading
+ * when the backup ran, no proof of anything: there is no restore, and a load
+ * of the file writes whatever status it holds.
+ *
  * Loading the files back into a brain is not a restore: the rows pass through
  * its triggers, so each thought gets a new capture event dated at the load and
  * loses its actor marks, and what the export leaves out (thought_chunks, the
@@ -119,6 +131,12 @@ export interface BackupTable {
   /** Rows per page; PAGE_SIZE when not given. Thoughts are large: a page is held in memory whole. */
   readonly pageSize?: number;
   readonly optional?: true;
+  /** Rows left out: a predicate over `r`, the row, in both the page query and the count. This file's constants, never input. */
+  readonly where?: string;
+  /** A function the filter calls (its regprocedure): a brain without it has the table passed over, named. */
+  readonly needs?: string;
+  /** Why rows are left out, as the run says it. */
+  readonly leftOutWhy?: string;
 }
 
 /** The tables, in the order they are read and summarised. */
@@ -131,6 +149,11 @@ export const BACKUP_TABLES: readonly BackupTable[] = [
   { name: "edges", key: ["id"], optional: true },
   { name: "ingestion_jobs", key: ["id"], optional: true },
   { name: "ingestion_items", key: ["id"], optional: true },
+  {
+    name: "thought_upstreams", key: ["id"], optional: true,
+    where: "NOT (r.kind = 'import' AND ob1_upstream_forgotten_ref(r.ref))", needs: "ob1_upstream_forgotten_ref(text)",
+    leftOutWhy: "import entries naming a forgotten source",
+  },
 ];
 
 /** Rows per page. */
@@ -167,6 +190,8 @@ export interface TableResult {
   file: string;
   /** A companion passed over: "absent", or what stands under its name instead. */
   skipped?: string;
+  /** Rows the table's filter left out (thought_upstreams'), counted in the same snapshot. */
+  leftOut?: number;
 }
 
 /**
@@ -187,8 +212,19 @@ async function companionProblem(tx: SQL, t: BackupTable): Promise<string | null>
   const kinds: Record<string, string> = { v: "a view", m: "a materialized view", S: "a sequence", i: "an index", f: "a foreign table", c: "a composite type" };
   if (row.kind !== "r" && row.kind !== "p") return `${kinds[row.kind] ?? `a relation of kind ${row.kind}`} (${row.schema}.${t.name})`;
   if ((row.pk ?? []).join(",") !== t.key.join(",")) return `a table of another shape (${row.schema}.${t.name}, primary key ${row.pk ? `(${row.pk.join(", ")})` : "none"}, not (${t.key.join(", ")}))`;
+  if (t.needs !== undefined) {
+    const [{ fn }] = (await tx.unsafe("SELECT to_regprocedure($1) IS NOT NULL AS fn", [t.needs])) as { fn: boolean }[];
+    if (!fn) return `${NO_FILTER}${t.needs}`;
+  }
   return null;
 }
+
+/** A table passed over because its filter's function is missing: the reason starts so, then names the function. */
+const NO_FILTER = "no filter: ";
+/** A passed-over table's reason as the run says it. */
+const passedOver = (problem: string) => problem.startsWith(NO_FILTER)
+  ? `not exported — its filter needs ${problem.slice(NO_FILTER.length)}, which this brain lacks (migration 191 adds it)`
+  : `not exported — ${problem} stands under the name`;
 
 /** This run's part of its files' names: the pid alone repeats (pid 1 in every container), so a random part beside it. */
 export const RUN_ID = `${process.pid}.${randomBytes(4).toString("hex")}`;
@@ -233,9 +269,9 @@ function humanSize(n: number): string {
 function pageQuery(t: BackupTable, first: boolean): string {
   const cols = t.key.map((c) => `r.${c}`).join(", ");
   const keys = t.key.map((c, i) => `r.${c}::text AS k${i}`).join(", ");
-  const after = first ? "" : ` WHERE (${cols}) > (${t.key.map((_, i) => `$${i + 1}`).join(", ")})`;
+  const conds = [...(first ? [] : [`(${cols}) > (${t.key.map((_, i) => `$${i + 1}`).join(", ")})`]), ...(t.where ? [`(${t.where})`] : [])];
   const limit = `$${first ? 1 : t.key.length + 1}`;
-  return `SELECT to_jsonb(r)::text AS j, ${keys} FROM ${t.name} r${after} ORDER BY ${cols} LIMIT ${limit}`;
+  return `SELECT to_jsonb(r)::text AS j, ${keys} FROM ${t.name} r${conds.length ? ` WHERE ${conds.join(" AND ")}` : ""} ORDER BY ${cols} LIMIT ${limit}`;
 }
 
 /** Write table `t` to `path`, created new, page by page; returns the rows and the page queries. Throws with the file left to the caller. */
@@ -312,7 +348,7 @@ export async function run(opts: BackupOptions): Promise<number> {
             const problem = found.get(t.name) === null ? await companionProblem(tx, t) : found.get(t.name)!;
             if (problem !== null) {
               results.push({ table: t.name, rows: 0, bytes: 0, pages: 0, file, skipped: problem });
-              w.out(`  ${t.name}: ${problem === "absent" ? "not on this brain" : `not exported — ${problem} stands under the name`}`);
+              w.out(`  ${t.name}: ${problem === "absent" ? "not on this brain" : passedOver(problem)}`);
               continue;
             }
           }
@@ -320,12 +356,15 @@ export async function run(opts: BackupOptions): Promise<number> {
           const { rows, pages } = await writeTable(tx, t, tmp, opts.pageSize ?? t.pageSize ?? PAGE_SIZE);
           // The count reads the whole table: unbounded, then the session's bound back.
           await tx.unsafe("SET LOCAL statement_timeout = 0");
-          const [{ n }] = (await tx.unsafe(`SELECT count(*)::bigint::text AS n FROM ${t.name}`)) as { n: string }[];
+          // A filtered table counts the rows it keeps and those it leaves out, by the same predicate, in one read.
+          const [{ n, left }] = (await tx.unsafe(t.where
+            ? `SELECT count(*) FILTER (WHERE ${t.where})::bigint::text AS n, count(*) FILTER (WHERE NOT (${t.where}))::bigint::text AS left FROM ${t.name} r`
+            : `SELECT count(*)::bigint::text AS n, NULL AS left FROM ${t.name}`)) as { n: string; left: string | null }[];
           await tx.unsafe("SELECT pg_catalog.set_config('statement_timeout', $1, true)", [bound]);
           if (String(rows) !== n) throw new Error(`wrote ${rows} row(s) of ${n} — the pages missed or repeated rows`);
-          const result = { table: t.name, rows, bytes: statSync(tmp).size, pages, file };
+          const result: TableResult = { table: t.name, rows, bytes: statSync(tmp).size, pages, file, ...(left !== null ? { leftOut: Number(left) } : {}) };
           results.push(result);
-          w.out(`  ${t.name}: ${rows} row(s)`);
+          w.out(`  ${t.name}: ${rows} row(s)${result.leftOut ? `, ${result.leftOut} left out (${t.leftOutWhy})` : ""}`);
           await opts.afterTable?.(result, tx);
         } catch (e) {
           throw new Error(`${t.name}: ${errorReason(e)}`);
@@ -361,8 +400,9 @@ export async function run(opts: BackupOptions): Promise<number> {
   for (const r of written) w.out(`${r.table.padEnd(width)}${String(r.rows).padStart(10)}${humanSize(r.bytes).padStart(11)}`);
   w.out(`${"Total".padEnd(width)}${String(written.reduce((s, r) => s + r.rows, 0)).padStart(10)}${humanSize(written.reduce((s, r) => s + r.bytes, 0)).padStart(11)}`);
   const absent = results.filter((r) => r.skipped === "absent").map((r) => r.table);
-  const passed = results.filter((r) => r.skipped !== undefined && r.skipped !== "absent").map((r) => r.table);
-  w.out(`Done: ${written.length} table(s) from one snapshot, in ${out}.${absent.length ? ` Not on this brain: ${absent.join(", ")}.` : ""}${passed.length ? ` Passed over, another relation under the name: ${passed.join(", ")}.` : ""}`);
+  const passed = results.filter((r) => r.skipped !== undefined && r.skipped !== "absent" && !r.skipped.startsWith(NO_FILTER)).map((r) => r.table);
+  const unfiltered = results.filter((r) => r.skipped?.startsWith(NO_FILTER)).map((r) => r.table);
+  w.out(`Done: ${written.length} table(s) from one snapshot, in ${out}.${absent.length ? ` Not on this brain: ${absent.join(", ")}.` : ""}${passed.length ? ` Passed over, another relation under the name: ${passed.join(", ")}.` : ""}${unfiltered.length ? ` Passed over, no filter on this brain: ${unfiltered.join(", ")}.` : ""}`);
   // A companion this run did not write, whose file of this date an earlier run did: not this snapshot's, and not
   // removed (it is the earlier run's backup), but said.
   const stale = results.filter((r) => r.skipped !== undefined && existsSync(r.file)).map((r) => r.file);

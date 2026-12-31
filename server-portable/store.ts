@@ -4186,7 +4186,8 @@ export interface ThoughtStore {
    * update_thought's `support` checks if_unchanged_since against, and names as the record's fingerprint.
    */
   thoughtVersion(id: string): Promise<{ at: string | null; fingerprint: string } | null>;
-  supportOf(thought: string): Promise<SupportRead>;
+  /** `provenance` (SMD-3895 PR 3): the sources' thought_provenance read in the same statement (null on a brain before 191); thought_support asks it, capture_deliverable's read does not. */
+  supportOf(thought: string, opts?: { provenance?: boolean }): Promise<SupportRead>;
   supportDependents(source: string, limit: number): Promise<SupportDependent[]>;
   /**
    * Upstream entries (SMD-3895 PR 2, migration 190). recordUpstreams: record_thought_upstreams in a short transaction
@@ -4202,7 +4203,8 @@ export interface ThoughtStore {
   /**
    * What correcting a thought touches (SMD-3897 PR 2, migration 177): thought_impact, one statement, with the version
    * asked about, the bounds, 177's key to continue after (null for the first page) and the page's size, its answer
-   * read by impact.ts's normaliseImpact. A brain before 177 throws, as one before 173 does for the support reads.
+   * read by impact.ts's normaliseImpact. A brain before 177 throws, as one before 173 does for the support reads. Since
+   * SMD-3895 PR 3 the page's thought rows' thought_provenance is read in the same statement (null before 191).
    */
   thoughtImpact(thought: string, opts: { fingerprint: string | null; maxDepth: number; workCap: number; after: string | null; limit: number }): Promise<ImpactRead>;
   /** A thought's derived_from (025), lower-cased, or null when it names none or the thought is not there: whether a thought capture_deliverable left is its own (SMD-1715 PR 2). */

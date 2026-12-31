@@ -5788,6 +5788,33 @@ else {
              // Before 190 the support row reads as it did: 190's objects are the upstreams row's alone.
              && /^✓\s+support\s/.test(supportLine(upAllAway.out)),
              `granted, the upstreams row is ok; a function of 190's gone fails naming it and 190's file; all gone with no ledger is a skip, the support row still ok; all gone where the ledger records 190 fails, the remedy the re-run; put back, ok again (${[okRun, upOneAway, upAllAway, upAllAwayRecorded, upBack].map((r) => upstreamsLine(r.out).slice(0, 90)).join(" | ")})`);
+      // 191's derivation read row (SMD-3895 PR 3): ok; one function gone a failure naming it and 191's file; all gone with no
+      // ledger a skip; all gone where the ledger records 191 a failure whose remedy is the re-run; put back, ok.
+      const provenanceLine = (out: string) => out.split("\n").find((l) => /^\s*\S+\s+derivation read\s{2,}\S/.test(l))?.trim() ?? "(no derivation read row)";
+      const PROVENANCE_OBJECTS = [["thought_provenance", "(uuid[])"], ["ob1_thought_acquisition", "(uuid[])"], ["ob1_upstream_forgotten_ref", "(text)"]] as const;
+      const away191 = async (which: readonly (typeof PROVENANCE_OBJECTS)[number][], recorded: boolean) => {
+        const s = new SQL({ url: LIVE, max: 1 });
+        for (const [name, args] of which) await s.unsafe(`ALTER FUNCTION ${name}${args} RENAME TO ${name}_away191`);
+        if (recorded) await s.unsafe(`CREATE TABLE schema_migrations (name text PRIMARY KEY, sha256 text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now()); INSERT INTO schema_migrations (name, sha256) VALUES ('191_thought_provenance.sql', 'test')`);
+        try { return await run(SQL_ENV); } finally {
+          if (recorded) await s.unsafe("DROP TABLE schema_migrations");
+          for (const [name, args] of which) await s.unsafe(`ALTER FUNCTION ${name}_away191${args} RENAME TO ${name}`);
+          await s.close();
+        }
+      };
+      const pvOneAway = await away191([PROVENANCE_OBJECTS[2]], false);
+      const pvAllAway = await away191(PROVENANCE_OBJECTS, false);
+      const pvAllAwayRecorded = await away191(PROVENANCE_OBJECTS, true);
+      const pvBack = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL });
+      assert(/^✓\s+derivation read\s+thought_provenance, ob1_thought_acquisition and ob1_upstream_forgotten_ref present$/.test(provenanceLine(okRun.out))
+             && /^✗\s+derivation read\s+migration 191's ob1_upstream_forgotten_ref\(text\) missing beside the others: thought_support and thought_impact answer without how their thoughts were obtained/.test(provenanceLine(pvOneAway.out))
+             && /Apply db\/migrations\/191_thought_provenance\.sql\./.test(fix(pvOneAway.out, "derivation read"))
+             && /^·\s+derivation read\s+not checked — thought_provenance does not exist \(migration 191 not applied\)/.test(provenanceLine(pvAllAway.out))
+             && /^✗\s+derivation read\s+migration 191's thought_provenance\(uuid\[\]\), ob1_thought_acquisition\(uuid\[\]\), ob1_upstream_forgotten_ref\(text\) missing though the ledger records 191/.test(provenanceLine(pvAllAwayRecorded.out))
+             && /The ledger records that migration but the schema installed is older/.test(fix(pvAllAwayRecorded.out, "derivation read"))
+             && /^✓\s+derivation read\s/.test(provenanceLine(pvBack.out))
+             && /^✓\s+upstreams\s/.test(upstreamsLine(pvAllAway.out)),
+             `granted, the derivation read row is ok; a function of 191's gone beside the others fails naming it and 191's file; all gone with no ledger is a skip, the upstreams row still ok; all gone where the ledger records 191 fails, the remedy the re-run; put back, ok again (${[okRun, pvOneAway, pvAllAway, pvAllAwayRecorded, pvBack].map((r) => provenanceLine(r.out).slice(0, 90)).join(" | ")})`);
       // 181 (SMD-5472) last defines support_of, support_dependents and the view: 173's remedy names 181 after it, and
       // 173 applied by hand where 181 stands is a warning naming 181, gone once 181 and then 182 are applied again.
       await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => /^173_/.test(f) });
