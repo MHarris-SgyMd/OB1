@@ -20,9 +20,10 @@ import { ITEM_STATUSES, type ItemStatus } from "./open-items.ts";
 import { dueInstant, levelOf, reasonOf, type PriorityScale } from "./priority-scale.ts";
 import { withCallWaits, type CallWaits } from "./model-call.ts";
 import { sensitivityOf } from "../db/sensitivity.ts";
+import type { WorkflowDeclaration } from "./plugin-workflows.ts";
 
 export { z };
-export type { PluginSql, PriorityScale, ModelAnswer, ModelRefusal, ModelRequest };
+export type { PluginSql, PriorityScale, ModelAnswer, ModelRefusal, ModelRequest, WorkflowDeclaration };
 
 /** The scope an operation needs, as a core tool's group: read, capture, or write (a service's key is no caller's). */
 export type PluginScope = ClientScope;
@@ -142,7 +143,8 @@ export interface PluginContext {
 
 export type Method = "GET" | "POST" | "PATCH" | "DELETE";
 
-export interface PluginOperation<I extends Shape = Shape, O extends Shape = Shape> {
+/** What an operation is to its callers, whichever way it is implemented. */
+export interface OperationContract<I extends Shape = Shape, O extends Shape = Shape> {
   title: string;
   description: string;
   /** The scope a key needs to call it — and to see it in tools/list and whoami. */
@@ -153,17 +155,35 @@ export interface PluginOperation<I extends Shape = Shape, O extends Shape = Shap
   input: I;
   /** What a success answers: the REST body, the MCP tool's structured content, the OpenAPI response schema. */
   output: O;
-  /** MCP hints; a read operation is read-only unless it says otherwise. */
+  /** MCP hints; a read operation is read-only unless it says otherwise. A workflow's `idempotentHint` is its declaration's `idempotent`, and is not written here. */
   annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean; idempotentHint?: boolean; openWorldHint?: boolean };
   /**
-   * The core operations its handler calls through ctx.call (SMD-5498). Left
-   * out, it calls none. Each must be one its own scope reaches (the load
+   * The core operations its handler calls through ctx.call (SMD-5498), or its
+   * workflow's run calls. Left out, it calls none. Each must be one its own scope reaches (the load
    * refuses a read operation listing capture_thought), and ctx.call refuses a
    * call not listed here.
    */
   calls?: readonly ToolName[];
-  handler(ctx: PluginContext, input: z.output<z.ZodObject<I>>): Promise<PluginOutcome<z.input<z.ZodObject<O>>>>;
 }
+
+/** An operation implemented by a function in the REST core's process. */
+export interface HandlerOperation<I extends Shape = Shape, O extends Shape = Shape> extends OperationContract<I, O> {
+  handler(ctx: PluginContext, input: z.output<z.ZodObject<I>>): Promise<PluginOutcome<z.input<z.ZodObject<O>>>>;
+  workflow?: undefined;
+}
+
+/**
+ * An operation implemented by one of its plugin's workflows (SMD-5503),
+ * named as the manifest's `workflows` names it. Its tool, schemas and scope
+ * are what a handler's would be. No server starts a workflow yet: a call
+ * answers UNAVAILABLE.
+ */
+export interface WorkflowOperation<I extends Shape = Shape, O extends Shape = Shape> extends OperationContract<I, O> {
+  workflow: string;
+  handler?: undefined;
+}
+
+export type PluginOperation<I extends Shape = Shape, O extends Shape = Shape> = HandlerOperation<I, O> | WorkflowOperation<I, O>;
 
 export interface PluginManifest {
   /** The plugin's name: its directory, its `OB1_PLUGINS` entry, its route segment and its tools' prefix. Lower-case letters, digits and hyphens. */
@@ -172,6 +192,13 @@ export interface PluginManifest {
   description: string;
   /** Each operation, keyed by its name: lower-case letters, digits and underscores. Its tool is `<name>_<key>`, a hyphen in the plugin's name read as `_`. */
   operations: Record<string, PluginOperation>;
+  /**
+   * Its n8n workflows (SMD-5503), one entry per file of its `workflows/`
+   * directory, keyed by the file's name without `.json`, each named by one
+   * operation. It is the plugin's `workflows.json`, imported: check 31 and
+   * provisioning read that file (plugin-workflows.ts).
+   */
+  workflows?: Record<string, WorkflowDeclaration>;
   /**
    * The plugin's pages in the operator GUI (SMD-2280): each a path under the
    * plugin's own and the label its nav entry shows. The REST core lists an
@@ -683,7 +710,7 @@ export function restrictedIn(text: string): string | null {
 /** A GUI page: its path under the plugin's (lower-case words and hyphens), and its nav label. */
 export type GuiPage = { path: string; label: string };
 
-/** One operation, its handler's input and answer typed from its own schemas. */
+/** One operation, its handler's input and answer typed from its own schemas; or one a workflow implements. */
 export function operation<I extends Shape, O extends Shape>(op: PluginOperation<I, O>): PluginOperation {
   return op as unknown as PluginOperation;
 }

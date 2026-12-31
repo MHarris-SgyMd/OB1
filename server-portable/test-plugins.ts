@@ -29,6 +29,9 @@ import { refusesEverything, resolveEgressPolicy } from "./egress.ts";
 import { mcpUnderTest, servedByMcpServer } from "./test-support.ts";
 import { definePlugin, ok, operation, refuse, z, type PluginContext, type PluginManifest } from "./plugin-sdk.ts";
 import { PLUGINS } from "../plugins/registry.ts";
+import { DECLARATIONS_FILE, DEFAULT_DEADLINE_S, declarationProblems, declaredWorkflows, RUN_DEADLINE_MAX_S, unmatchedWorkflows } from "./plugin-workflows.ts";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { pluginLoginPassword, pluginLoginUrl } from "../db/plugin-logins.mjs";
 
 const { assert, report } = createAssert();
@@ -1639,6 +1642,58 @@ console.log("\n[17] ctx.model: a handler's model call through the brain's provid
   })();
   assert(JSON.stringify(seen) === JSON.stringify([[{ actor: "reader", plugin: "example" }, { user: "hi", json: true }]]) && (ctxModel as { ok?: boolean })?.ok === true,
     `ctx.model.chat is the core's call for the handler's plugin, made as the caller's key (${JSON.stringify(seen)})`);
+}
+
+console.log("\n[18] A workflow as an operation's implementation (SMD-5503): its declaration, in the manifest and in the file it is read from");
+{
+  const flowOp = (fields: Record<string, unknown> = {}) => ({ title: "t", description: "d", scope: "write", method: "POST", path: "/x", input: { text: z.string() }, output: { id: z.string() }, workflow: "do-it", ...fields }) as never;
+  const flowPlugin = (workflows: unknown, operations: Record<string, never> = { x: flowOp() }) => definePlugin({ name: "flow-kit", title: "T", description: "D", operations, workflows: workflows as never });
+  assert(manifestProblems([flowPlugin({ "do-it": {} })]).length === 0, `an operation may name a declared workflow in place of a handler (${manifestProblems([flowPlugin({ "do-it": {} })]).join("; ")})`);
+  const cases: [string, PluginManifest, RegExp][] = [
+    ["a workflow the manifest does not declare", flowPlugin(undefined), /names workflow "do-it", which its manifest's workflows does not declare/],
+    ["a name every object has", flowPlugin({ "do-it": {} }, { x: flowOp(), y: flowOp({ path: "/y", workflow: "constructor" }) }), /names workflow "constructor", which its manifest's workflows does not declare/],
+    ["a handler beside the workflow", flowPlugin({ "do-it": {} }, { x: flowOp({ handler: async () => ok({ id: "a" }) }) }), /both a handler and a workflow/],
+    ["one workflow for two operations", flowPlugin({ "do-it": {} }, { x: flowOp(), y: flowOp({ path: "/y" }) }), /"y": names workflow "do-it", which operation "x" names already/],
+    ["a declared workflow no operation names", flowPlugin({ "do-it": {}, spare: {} }), /workflow "spare": no operation names it/],
+    ["idempotentHint beside a workflow", flowPlugin({ "do-it": {} }, { x: flowOp({ annotations: { idempotentHint: true } }) }), /states idempotentHint, which a workflow operation takes from its workflow's idempotent/],
+    ["a name no file could have", flowPlugin({ Do_It: {} }), /workflow "Do_It": a workflow's name is its file's/],
+  ];
+  for (const [label, manifest, want] of cases) assert(want.test(manifestProblems([manifest]).join("; ")), `${label} is refused (${manifestProblems([manifest]).join("; ") || "no problem found"})`);
+  const bad: [string, unknown, RegExp][] = [
+    ["a list", [], /is not an object of declarations/], ["null", null, /is not an object of declarations/], ["a declaration that is text", { a: "x" }, /a declaration is \{/],
+    ["a field it does not have", { a: { credentials: [] } }, /declares "credentials"/], ["a deadline of none", { a: { deadlineSeconds: 0 } }, /its deadlineSeconds/],
+    ["a part of a second", { a: { deadlineSeconds: 1.5 } }, /its deadlineSeconds/], ["a deadline past a day", { a: { deadlineSeconds: RUN_DEADLINE_MAX_S + 1 } }, /its deadlineSeconds/],
+    ["a deadline as text", { a: { deadlineSeconds: "30" } }, /its deadlineSeconds/], ["idempotent as text", { a: { idempotent: "true" } }, /its idempotent is not true or false/],
+  ];
+  for (const [label, value, want] of bad) assert(want.test(declarationProblems(value).join("; ")), `as a workflows block, ${label} is refused (${declarationProblems(value).join("; ") || "no problem found"})`);
+  assert(declarationProblems({ a: { deadlineSeconds: RUN_DEADLINE_MAX_S, idempotent: false }, "b-2": { deadlineSeconds: 1 } }).length === 0 && declarationProblems(undefined).length === 0, "a deadline of one second and of a day are sound, and so is no block");
+
+  // Loaded: the defaults filled in, the trigger's path from the names, the hint from the declaration.
+  const load = (d: unknown) => loadPlugins("flow-kit", [flowPlugin({ "do-it": d })])[0].operations[0];
+  assert(JSON.stringify(load({}).workflow) === JSON.stringify({ name: "do-it", path: "flow-kit/do-it", deadlineSeconds: DEFAULT_DEADLINE_S, idempotent: false }) && load({}).handler === undefined && load({}).annotations.idempotentHint === undefined, `loaded, a workflow has its trigger's path and the defaults (${JSON.stringify(load({}).workflow)})`);
+  assert(load({ deadlineSeconds: 5, idempotent: true }).workflow?.deadlineSeconds === 5 && load({ idempotent: true }).annotations.idempotentHint === true, "its own deadline is kept, and idempotent becomes the client's idempotentHint");
+  // Called: nothing starts one yet, so nothing runs, and the caller is told so.
+  const called = await runOperation(load({}), { core: {} as Core, principal: { name: "w", scope: "write" } as Principal }, { text: "a" });
+  assert(!called.ok && called.refusal.code === "UNAVAILABLE" && called.refusal.status === 503 && called.refusal.retryable === true, `a call of it is UNAVAILABLE, retryable (${JSON.stringify(called)})`);
+
+  // The file, as check 31 and provisioning read it.
+  const file = declaredWorkflows('{ "do-it": { "deadlineSeconds": 5, "idempotent": true }, "bad": { "deadlineSeconds": 0 } }');
+  assert(Bun.deepEquals(file.workflows, { "do-it": { deadlineSeconds: 5, idempotent: true } }, true) && file.names?.join() === "do-it,bad" && file.problems.length === 1 && /"bad"/.test(file.problems[0]), `an unsound declaration is said, and takes nothing from a sound one beside it (${JSON.stringify(file)})`);
+  for (const [label, text, want] of [["text that is not JSON", "{ a: {} }", /^is not JSON/], ["a list", "[]", /is not an object of declarations/], ["nothing", "", /^is not JSON/]] as const) {
+    const read = declaredWorkflows(text);
+    assert(want.test(read.problems.join()) && read.names === null && unmatchedWorkflows("crm", read, ["a.json"]).length === 0, `a file of ${label} is refused, and calls no workflow undeclared (${JSON.stringify(read)})`);
+  }
+  assert(Bun.deepEquals(declaredWorkflows(null), { workflows: {}, names: [], problems: [] }, true), "no file declares nothing");
+  // Each manifest in the tree holds its file's declarations, no more and no other: what the servers serve is what was checked.
+  for (const m of PLUGINS) {
+    const at = join(import.meta.dir, "..", "plugins", m.name, DECLARATIONS_FILE);
+    const read = declaredWorkflows(existsSync(at) ? readFileSync(at, "utf8") : null);
+    assert(read.problems.length === 0 && Bun.deepEquals(read.workflows, m.workflows ?? {}, true), `plugins/${m.name}: its manifest's workflows are its ${DECLARATIONS_FILE}'s (${JSON.stringify(read)})`);
+  }
+  const unmatched = (text: string | null, files: string[]) => unmatchedWorkflows("crm", declaredWorkflows(text), files).map((u) => `${u.file}: ${u.what}`);
+  assert(unmatched('{ "a": {} }', ["a.json"]).length === 0 && unmatched(null, []).length === 0, "a file for each declaration is a match");
+  assert(/^b\.json: is not declared: plugins\/crm\/workflows\.json has no "b"/.test(unmatched('{ "a": {} }', ["a.json", "b.json"]).join()) && /^null: declares workflow "a", which has no file/.test(unmatched('{ "a": {} }', []).join()), "a file not declared, and a declaration with no file, are each said");
+  assert(unmatched('{ "a": { "deadlineSeconds": 0 } }', ["a.json"]).length === 0, "a file whose declaration is unsound is not called undeclared");
 }
 
 report();
