@@ -1043,7 +1043,8 @@ async function writesArm() {
   if (captured.status !== 303 || !id) return bad(`the write key's capture: 303 to the new thought's page (${captured.status} → ${captured.location})`);
   console.log(`  ·  the write arm's thought: ${id}`);
   const capturedFlash = captured.setCookies.find((c) => c.startsWith(`${COOKIE}_captured=`)) ?? "";
-  assert(new RegExp(`^${COOKIE}_captured=${id}\\.new(\\.novector)?$`).test(capturedFlash), `the write key's capture: 303 to the new thought's page, with a flash cookie naming it new (${capturedFlash.replace(/=.*/, "=…")})`);
+  // Tagged with the session that captured (SMD-5420): 16 hex digits, then the thought's id.
+  assert(new RegExp(`^${COOKIE}_captured=[0-9a-f]{16}\\.${id}\\.new(\\.novector)?$`).test(capturedFlash), `the write key's capture: 303 to the new thought's page, with a flash cookie tagged with its session naming it new (${capturedFlash.replace(/=.*/, "=…")})`);
   const withCaptured = async (flash: string) => {
     const r = await fetch(`${BASE}/thoughts/${id}`, { redirect: "manual", headers: { cookie: `${cookie}; ${flash}` } });
     return { status: r.status, html: await r.text(), cleared: (r.headers.getSetCookie?.() ?? []).some((c) => c.startsWith(`${COOKIE}_captured=;`) && /Max-Age=0/i.test(c) && attributesHold(c)) };
@@ -1382,7 +1383,8 @@ async function writesArm() {
   const spoofed = await get(`/thoughts?deleted=${id}`);
   assert(spoofed.status === 200 && !spoofed.html.includes('data-testid="deleted"'), "a link naming a thought as deleted makes the list say nothing");
   const deleted = await post(`/thoughts/${id}/delete?/delete`, {});
-  assert(deleted.status === 303 && deleted.location === "/dashboard/thoughts" && deleted.flash === `${FLASH}=${id}`, `the write key deletes it: 303 to the list, with a flash cookie naming it (${deleted.status} → ${deleted.location})`);
+  // Tagged with the session that deleted it (SMD-5420): 16 hex digits, then the thought's id.
+  assert(deleted.status === 303 && deleted.location === "/dashboard/thoughts" && new RegExp(`^${FLASH}=[0-9a-f]{16}\\.${id}$`).test(deleted.flash), `the write key deletes it: 303 to the list, with a flash cookie tagged with its session naming it (${deleted.status} → ${deleted.location})`);
   const withFlash = async () => {
     const r = await fetch(`${BASE}/thoughts`, { redirect: "manual", headers: { cookie: `${cookie}; ${deleted.flash}` } });
     // Cleared with the attributes it was set with, or the browser keeps it.

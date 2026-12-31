@@ -24451,8 +24451,26 @@ if (want("19")) {
   assert(linkRow?.payload?.relation === "references" && linkRow.payload.target === "SMD-90002" && linkRow.payload.origin === "structured", `the link names its target by identity, origin structured (${JSON.stringify(linkRow?.payload)})`);
   const [mentionRow] = await sql`SELECT m.extraction_key AS k, en.name FROM thought_entities m JOIN ob1_entities en ON en.id = m.entity_id WHERE m.thought_id = ${structured.id}::uuid`;
   assert(mentionRow?.k === "source:linear" && mentionRow.name === "zqlabel", "the label is a mention under source:linear");
+  // The thought's own import as a verified upstream entry (SMD-3895 PR 2, migration 190), the importer's.
+  const [upRow] = await sql`SELECT kind, ref, version, status, writer_name FROM thought_upstreams WHERE thought_id = ${structured.id}::uuid AND closed_at IS NULL`;
+  const [srcHash] = await sql`SELECT canonical_hash AS h FROM thought_sources WHERE thought_id = ${structured.id}::uuid`;
+  assert(s1.structure?.upstream === "written" && upRow?.kind === "import" && upRow.ref === "linear:SMD-90001" && upRow.version === srcHash?.h && upRow.status === "verified" && upRow.writer_name === INGEST_ACTOR.name,
+    `the import is a verified upstream entry, ref <system>:<identity> at the canonical's hash, written by the importer (${JSON.stringify({ upstream: s1.structure?.upstream, upRow })})`);
+  // The import entry's write raising (a role short of the grant, say) is held to its savepoint (SMD-3895 PR 2 review
+  // pass 2): the record and its canonical land; the result says the entry was not written.
+  await sql.unsafe(`ALTER FUNCTION record_import_upstream(uuid) RENAME TO record_import_upstream_live19`);
+  await sql.unsafe(`CREATE FUNCTION record_import_upstream(p uuid) RETURNS jsonb LANGUAGE plpgsql AS $f$ BEGIN RAISE EXCEPTION 'live19: the entry write fails'; END $f$`);
+  const raising = docOf(corpusIngested(dumpOf({ ...SAMPLE_ISSUE, identifier: "SMD-90097", title: "A synthetic ticket whose entry fails", description: "Nothing linked.", project: null, labels: { nodes: [] }, createdAt: "2026-09-01T00:00:00.000Z" })));
+  ids.push(raising.id);
+  let sr: Awaited<ReturnType<typeof upsertRecord>> | null = null;
+  try { sr = await upsertRecord(sql, raising, "test-live@1"); } finally {
+    await sql.unsafe(`DROP FUNCTION record_import_upstream(uuid); ALTER FUNCTION record_import_upstream_live19(uuid) RENAME TO record_import_upstream`);
+  }
+  const [srcRaised] = await sql`SELECT count(*)::int AS n FROM thought_sources WHERE thought_id = ${raising.id}::uuid`;
+  assert(sr?.outcome === "inserted" && sr.structure?.canonical === "inserted" && sr.structure.upstream === "not written store_fault" && srcRaised.n === 1,
+    `an import entry's write that raises is held to its savepoint: the record and its canonical land, the result saying the entry was not written (${JSON.stringify(sr?.structure)})`);
   const s2 = await upsertRecord(sql, structured, "test-live@2");
-  assert(s2.outcome === "unchanged" && s2.structure?.canonical === "unchanged" && s2.structure.links.added === 0 && s2.structure.links.kept === 1 && s2.structure.links.closed === 0 && s2.structure.mentions === 0, `the same record again writes nothing at any of the four — the mention count is 0 written, not 1 re-inserted (${JSON.stringify(s2)})`);
+  assert(s2.outcome === "unchanged" && s2.structure?.canonical === "unchanged" && s2.structure.links.added === 0 && s2.structure.links.kept === 1 && s2.structure.links.closed === 0 && s2.structure.mentions === 0 && s2.structure.upstream === "unchanged", `the same record again writes nothing at any of the four — the mention count is 0 written, not 1 re-inserted (${JSON.stringify(s2)})`);
   // A shrinking array facet is a change the merge must write: containment would have called ["a"] contained in ["a","b"] and kept the stale list (first review pass).
   await sql`UPDATE thoughts SET metadata = metadata || '{"labels": ["a", "b"]}'::jsonb WHERE id = ${structured.id}::uuid`;
   const shrunk = await upsertRecord(sql, { ...structured, meta: { ...structured.meta, labels: ["a"] } }, "test-live@3");
