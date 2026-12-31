@@ -21,6 +21,7 @@ import { UUID_RE, type ActorStamp, type Citation, type ForgetEvidence, type Forg
 import { canRead, type Principal } from "../auth.ts";
 import { citeRows, type Ctx } from "./context.ts";
 import { SUPPORT_ENTRIES_MAX, supportUnavailable, type SupportRecordInput, type SupportWrite } from "../support.ts";
+import { UPSTREAM_READER_KINDS, upstreamsUnavailable, type UpstreamInput, type UpstreamsWrite } from "../upstreams.ts";
 import { EVIDENCE_LIMITS, META_BYTES_MAX, META_DEPTH_MAX, META_KEYS_MAX, META_SCALAR_KEYS, META_VALUE_MAX, SOURCE_RE, TICKET_META_KEYS, ok, refuse, type MetadataProblem, type Outcome, type Refusal } from "./refusal.ts";
 import type { Input } from "./schemas.ts";
 import { isoTime } from "./since.ts";
@@ -434,6 +435,12 @@ export type Captured = {
    * client_key matched a thought holding other text, which writes nothing.
    */
   support: SupportWrite | null;
+  /**
+   * The upstream entries' write (SMD-3895 PR 2, migration 190), made after the thought's in a write of its own, as the
+   * support record's: record_thought_upstreams's answer, or the server's UNAVAILABLE, the thought standing either way.
+   * Null when the capture sent no `upstreams`, and when a client_key matched a thought holding other text.
+   */
+  upstreams: UpstreamsWrite | null;
   /** The stance the capture declared and how many thoughts it cites (SMD-1733); absent when it declared none. */
   grounding?: GroundingReport;
   /** What became of the valid window the capture stated (SMD-2011 PR 3); absent when it stated none. */
@@ -449,7 +456,7 @@ function keyMatched(id: string, chatBase: string): Captured {
   return {
     id, existed: true, reader: true, tags: {},
     embeddings: { allowed: false, reason }, chat: { allowed: false, reason, base: chatBase },
-    chunks: 0, contextFailures: 0, headWindow: null, recapture: null, keyed: "matched", support: null,
+    chunks: 0, contextFailures: 0, headWindow: null, recapture: null, keyed: "matched", support: null, upstreams: null,
   };
 }
 
@@ -466,7 +473,7 @@ export function captureCallSeconds(cfg: Pick<EmbedConfig, "timeoutMs" | "chunkCo
   return Math.max(rounds * cfg.timeoutMs, jev ? requestTimeoutMs(jev, 1) : 0) / 1000;
 }
 
-export async function capture(ctx: Ctx, principal: Principal, { content, derived_from, supersedes, source, trust, metadata: clientMetadata, client_key, support, derived_from_versions, stance, acquisition, cites, allow_ungrounded, valid_from, valid_until }: Input<"capture_thought">, opts: { plugin?: string } = {}): Promise<Outcome<Captured>> {
+export async function capture(ctx: Ctx, principal: Principal, { content, derived_from, supersedes, source, trust, metadata: clientMetadata, client_key, support, upstreams, derived_from_versions, stance, acquisition, cites, allow_ungrounded, valid_from, valid_until }: Input<"capture_thought">, opts: { plugin?: string } = {}): Promise<Outcome<Captured>> {
   // What a key that cannot read is told and allowed — decided once here
   // and read below, in the catch too (fifth review pass: six scattered
   // canRead tests; sixth: one survived in the catch).
@@ -507,6 +514,10 @@ export async function capture(ctx: Ctx, principal: Principal, { content, derived
     // (SOURCE_NOT_FOUND, SOURCE_MOVED…) would tell a capture-only key whether a thought exists (the maintainer,
     // 2026-12-18). Refused before any model call, so nothing is written. Its derived_from stays open to it, trimmed.
     if (support !== undefined && !reader) return refuse({ code: "REFUSED_SUPPORT_SCOPE", retryable: false });
+    // Upstream entries (SMD-3895 PR 2): open to a capture-only key, its entries asserted, but for the kinds
+    // upstreamsScope names. Refused before any model call, so nothing is written.
+    const upstreamsBad = upstreamsScope(upstreams, reader);
+    if (upstreamsBad) return refuse(upstreamsBad);
     // The grounding arguments' shapes and scope (SMD-1733), before any name is read or model call paid for.
     const groundingBad = groundingProblem({ stance, acquisition, cites, allow_ungrounded }, reader);
     if (groundingBad) return refuse(groundingBad);
@@ -940,6 +951,8 @@ export async function capture(ctx: Ctx, principal: Principal, { content, derived
     const supportWrite = support !== undefined ? await writeSupport(ctx, principal, captured.id, support, "capture_thought", content)
       : versionsSent !== undefined ? await derivedRecord(ctx, principal, captured, derivedFrom, versionsSent, content) : null;
     if (supportWrite) await ctx.logActions(principal, supportWrite.cites);
+    // The upstream entries (SMD-3895 PR 2), on the thought this capture landed on, after it, as the record is.
+    const upstreamsWrite = upstreams !== undefined ? await writeUpstreams(ctx, principal, captured.id, upstreams, "capture_thought") : null;
 
     // What a key that cannot read may be told about the row: not whether
     // the text was already a thought, nor what it points at (first review
@@ -977,6 +990,7 @@ export async function capture(ctx: Ctx, principal: Principal, { content, derived
       // A capture-only key is told nothing of a record written from derived_from_versions (SMD-5645 PR 1): it is
       // written on a new thought alone, so its outcome would say whether the text was already captured.
       support: support === undefined && !reader ? null : supportWrite?.support ?? null,
+      upstreams: upstreamsWrite,
       ...(grounded.value?.report ? { grounding: grounded.value.report } : {}),
       // Whether the window stated is the row's: a reader's alone, as `existed` is (SMD-1298). That the brain is from
       // before 187 is said to any key: it is so of new and held text alike (review pass 2).
@@ -1127,6 +1141,34 @@ export async function writeSupport(ctx: Ctx, principal: Principal, thought: stri
   }
 }
 
+/** The tool upstream entries are written beside, named in the server's log when their write raises. */
+type UpstreamsWriter = "capture_thought" | "update_thought";
+
+/**
+ * The kinds a capture-only key may not name (SMD-3895 PR 2): a thought entry, whose UPSTREAM_NOT_FOUND would say whether
+ * a thought exists, and an import entry (the brain's own source row). Null when the key can read or names neither.
+ */
+function upstreamsScope(upstreams: UpstreamInput[] | undefined, reader: boolean): Extract<Refusal, { code: "REFUSED_UPSTREAMS_SCOPE" }> | null {
+  if (reader || !upstreams) return null;
+  const named = upstreams.find((u) => UPSTREAM_READER_KINDS.has(u.kind));
+  return named ? { code: "REFUSED_UPSTREAMS_SCOPE", retryable: false, kind: named.kind as "thought" | "import" } : null;
+}
+
+/**
+ * A thought's upstream entries (SMD-3895 PR 2, migration 190), written after the thought's own write in a short write
+ * of its own (the maintainer, 2026-12-29), as a support record is: the key's envelope with its scope, so the entries'
+ * writer is the key and its set the one replaced. Beside a write that landed, a raise is the value UNAVAILABLE
+ * (upstreamsUnavailable: the server's word, retryable for a store's fault alone), the error itself in the server's log.
+ */
+async function writeUpstreams(ctx: Ctx, principal: Principal, thought: string, entries: UpstreamInput[], writer: UpstreamsWriter): Promise<UpstreamsWrite> {
+  try {
+    return await (await ctx.store()).recordUpstreams({ thought, entries, actor: actorOf(ctx, principal), scope: writerScope(principal) });
+  } catch (e) {
+    console.error(readFailedLine(`${writer}: the upstream entries of thought ${thought} were not written, the thought's own write standing`, e));
+    return upstreamsUnavailable(e);
+  }
+}
+
 /** The keys of a thought's stamp, which the server writes and a caller's metadata cannot (050, 073). */
 export const STAMP_KEYS = ["actor_kind", "actor_name", "trust"] as const;
 /**
@@ -1190,6 +1232,10 @@ export type Updated = {
   support: SupportWrite | null;
   /** The edit sent `support` alone: the thought itself was not written, and `updatedAt` is not given. */
   supportOnly?: true;
+  /** The upstream entries' write (SMD-3895 PR 2), after the edit's, or alone; null when the edit sent no `upstreams`. */
+  upstreams: UpstreamsWrite | null;
+  /** The edit sent `upstreams` alone (or with `support` alone): the thought itself was not written. */
+  upstreamsOnly?: true;
   /** The stance the edit declared and how many thoughts it cites (SMD-1733); absent when it declared none. */
   grounding?: GroundingReport;
   /** The valid window as the edit left it (SMD-2011 PR 3); null from a brain before 187; absent when the edit named neither end. */
@@ -1247,14 +1293,17 @@ export async function targetNamed(ctx: Ctx, principal: Principal, name: string):
   return id && id !== name.toLowerCase() ? { id, byClientKey: name.toLowerCase() } : { id: name };
 }
 
-export async function updateThought(ctx: Ctx, principal: Principal, { id: name, content, metadata_patch, if_unchanged_since, supersedes, support, stance, acquisition, cites, allow_ungrounded, valid_from, valid_until }: Input<"update_thought">, opts: { plugin?: string } = {}): Promise<Outcome<Updated>> {
+export async function updateThought(ctx: Ctx, principal: Principal, { id: name, content, metadata_patch, if_unchanged_since, supersedes, support, upstreams, stance, acquisition, cites, allow_ungrounded, valid_from, valid_until }: Input<"update_thought">, opts: { plugin?: string } = {}): Promise<Outcome<Updated>> {
   // A support record alone is an update (SMD-3896 PR 2): of the record, not of the thought. A stance or cites alone is
   // one too (SMD-1733): the restatement, recorded as an audit event with an empty diff (046), and so is an acquisition
   // alone (SMD-3895: 188's update_thought counts it a declared event, as it counts a stance).
   // An end of the window alone is one (SMD-2011 PR 3), a clear among them.
   const ends = { valid_from, valid_until }, windowed = statesWindow(ends);
   const declares = stance !== undefined || acquisition !== undefined || (cites?.length ?? 0) > 0 || windowed;
-  if (content === undefined && metadata_patch === undefined && supersedes === undefined && support === undefined && !declares) return refuse({ code: "REFUSED_NOTHING_TO_UPDATE", retryable: false });
+  if (content === undefined && metadata_patch === undefined && supersedes === undefined && support === undefined && upstreams === undefined && !declares) return refuse({ code: "REFUSED_NOTHING_TO_UPDATE", retryable: false });
+  // Upstream entries' kinds a capture-only key may not name (SMD-3895 PR 2), as capture refuses them.
+  const upstreamsBad = upstreamsScope(upstreams, canRead(principal));
+  if (upstreamsBad) return refuse(upstreamsBad);
   // The grounding arguments' shapes and scope (SMD-1733), before anything is read.
   const groundingBad = groundingProblem({ stance, acquisition, cites, allow_ungrounded }, canRead(principal));
   if (groundingBad) return refuse(groundingBad);
@@ -1311,8 +1360,17 @@ export async function updateThought(ctx: Ctx, principal: Principal, { id: name, 
   // …and its once-in-a-set rule asked again on the names (review pass 2), before the thought or the record is written.
   const twice = support !== undefined ? supportTwice(support) : null;
   if (twice) return refuse(twice);
-  if (support !== undefined && content === undefined && metadata_patch === undefined && supersedes === undefined && !declares) {
-    return supportAlone(ctx, principal, { id, byClientKey, support, ifUnchangedSince: if_unchanged_since });
+  if ((support !== undefined || upstreams !== undefined) && content === undefined && metadata_patch === undefined && supersedes === undefined && !declares) {
+    // A record, entries, or both, and nothing of the thought (SMD-3895 PR 2): the record first, as alone; the entries
+    // after it, whatever the record answered, unless the call was refused (NOT_FOUND, a stale read); or entries alone,
+    // their thought checked as the record's is.
+    if (support === undefined) return upstreamsAlone(ctx, principal, { id, byClientKey, upstreams: upstreams!, ifUnchangedSince: if_unchanged_since });
+    const alone = await supportAlone(ctx, principal, { id, byClientKey, support, ifUnchangedSince: if_unchanged_since });
+    if (!alone.ok || upstreams === undefined) return alone;
+    const written = await writeUpstreams(ctx, principal, id, upstreams, "update_thought");
+    // The edit's open of the thought (034), which supportAlone logs only for a record that stood (review pass 1).
+    if (written.ok && !alone.value.support?.ok) await ctx.logActions(principal, [{ tool: "update_thought", targetId: id }]);
+    return ok({ ...alone.value, upstreams: written, upstreamsOnly: true });
   }
   // The edit's grounding (SMD-1733): what it rests on — its cites and its support record's sources — and an
   // inferred edit resting on nothing refused before its embedding is paid for. An edit offers no derived_from.
@@ -1322,7 +1380,7 @@ export async function updateThought(ctx: Ctx, principal: Principal, { id: name, 
   if (!grounded.ok && grounded.refusal.code === "UNGROUNDED" && !(await (await ctx.store()).thoughtVersion(id))) return refuse({ code: "NOT_FOUND", retryable: false, id });
   if (!grounded.ok) return grounded;
   // Cites that all named the edit's own thought, and nothing else to change: nothing to update (review pass 2).
-  if (grounded.value === null && !windowed && content === undefined && metadata_patch === undefined && supersedes === undefined && support === undefined) return refuse({ code: "REFUSED_NOTHING_TO_UPDATE", retryable: false });
+  if (grounded.value === null && !windowed && content === undefined && metadata_patch === undefined && supersedes === undefined && support === undefined && upstreams === undefined) return refuse({ code: "REFUSED_NOTHING_TO_UPDATE", retryable: false });
 
   // Only re-embed when the text actually changed. A metadata-only edit
   // must not spend two model calls, nor risk replacing a good vector.
@@ -1441,6 +1499,8 @@ export async function updateThought(ctx: Ctx, principal: Principal, { id: name, 
   // a fingerprint it names must be the new text's. Its sources' cites, a record written's alone, ride the edit's
   // batch, which is logged whether or not the record was written: the edit stands either way (review pass 1).
   const supportWrite = supportRecord !== undefined ? await writeSupport(ctx, principal, id, supportRecord, "update_thought", content) : null;
+  // The upstream entries (SMD-3895 PR 2), after the edit and its record, in a write of their own.
+  const upstreamsWrite = upstreams !== undefined ? await writeUpstreams(ctx, principal, id, upstreams, "update_thought") : null;
   await ctx.logActions(principal, [
     { tool: "update_thought", targetId: id },
     ...(typeof supersedes === "string" ? citeRows("update_thought", { supersedes }) : []),
@@ -1478,9 +1538,23 @@ export async function updateThought(ctx: Ctx, principal: Principal, { id: name, 
     headWindow: headWindowOf(embedded),
     ...(gate && !gate.embeddings.allowed ? { noVectorReason: gate.embeddings.reason } : {}),
     support: supportWrite?.support ?? null,
+    upstreams: upstreamsWrite,
     ...(grounded.value?.report ? { grounding: grounded.value.report } : {}),
     ...(windowed ? { window: result.window ?? null } : {}),
   });
+}
+
+/**
+ * if_unchanged_since for a write that leaves the thought itself (a support record alone, upstream entries alone): the
+ * thought's version as it stands, read and compared at milliseconds as update_thought compares it (148). No thought:
+ * NOT_FOUND; one written since: a stale read. Else the version read, whose fingerprint a record names.
+ */
+async function unchangedSince(ctx: Ctx, id: string, ifUnchangedSince: string): Promise<{ fingerprint: string } | { refusal: Refusal }> {
+  const version = await (await ctx.store()).thoughtVersion(id);
+  if (!version) return { refusal: { code: "NOT_FOUND", retryable: false, id } };
+  const given = new Date(isoTime(ifUnchangedSince, false) ?? ifUnchangedSince).getTime();
+  if (version.at !== null && new Date(version.at).getTime() > given) return { refusal: { code: "REFUSED_STALE_READ", retryable: false, id, currentUpdatedAt: new Date(version.at).toISOString() } };
+  return version;
 }
 
 /**
@@ -1497,10 +1571,8 @@ export async function updateThought(ctx: Ctx, principal: Principal, { id: name, 
 async function supportAlone(ctx: Ctx, principal: Principal, a: { id: string; byClientKey?: string; support: SupportRecordInput; ifUnchangedSince?: string }): Promise<Outcome<Updated>> {
   let record = a.support;
   if (a.ifUnchangedSince !== undefined) {
-    const version = await (await ctx.store()).thoughtVersion(a.id);
-    if (!version) return refuse({ code: "NOT_FOUND", retryable: false, id: a.id });
-    const given = new Date(isoTime(a.ifUnchangedSince, false) ?? a.ifUnchangedSince).getTime();
-    if (version.at !== null && new Date(version.at).getTime() > given) return refuse({ code: "REFUSED_STALE_READ", retryable: false, id: a.id, currentUpdatedAt: new Date(version.at).toISOString() });
+    const version = await unchangedSince(ctx, a.id, a.ifUnchangedSince);
+    if ("refusal" in version) return refuse(version.refusal);
     if (record.fingerprint === undefined) record = { ...record, fingerprint: version.fingerprint };
   }
   const { support, cites } = await recordSupportOf(ctx, principal, a.id, record, "update_thought");
@@ -1508,7 +1580,27 @@ async function supportAlone(ctx: Ctx, principal: Principal, a: { id: string; byC
   if (support.ok) await ctx.logActions(principal, [{ tool: "update_thought", targetId: a.id }, ...cites]);
   return ok({
     id: a.id, ...(a.byClientKey ? { byClientKey: a.byClientKey } : {}),
-    contentChange: null, metadataMerged: false, contextFailures: 0, headWindow: null, support, supportOnly: true,
+    contentChange: null, metadataMerged: false, contextFailures: 0, headWindow: null, support, supportOnly: true, upstreams: null,
+  });
+}
+
+/**
+ * update_thought with `upstreams` alone (SMD-3895 PR 2): the entries are written and the thought is not, as supportAlone
+ * writes a record alone. if_unchanged_since guards the thought as it stands, as there. A thought that is not there is
+ * refused NOT_FOUND, whether 190 says it never was or was forgotten. Every other refusal of the entries' is a value. A
+ * raise is the call's fault: nothing else was written. Entries written or unchanged are an edit's open of the thought.
+ */
+async function upstreamsAlone(ctx: Ctx, principal: Principal, a: { id: string; byClientKey?: string; upstreams: UpstreamInput[]; ifUnchangedSince?: string }): Promise<Outcome<Updated>> {
+  if (a.ifUnchangedSince !== undefined) {
+    const version = await unchangedSince(ctx, a.id, a.ifUnchangedSince);
+    if ("refusal" in version) return refuse(version.refusal);
+  }
+  const upstreams = await (await ctx.store()).recordUpstreams({ thought: a.id, entries: a.upstreams, actor: actorOf(ctx, principal), scope: writerScope(principal) });
+  if (!upstreams.ok && (upstreams.error === "THOUGHT_NOT_FOUND" || upstreams.error === "FORGOTTEN")) return refuse({ code: "NOT_FOUND", retryable: false, id: a.id });
+  if (upstreams.ok) await ctx.logActions(principal, [{ tool: "update_thought", targetId: a.id }]);
+  return ok({
+    id: a.id, ...(a.byClientKey ? { byClientKey: a.byClientKey } : {}),
+    contentChange: null, metadataMerged: false, contextFailures: 0, headWindow: null, support: null, upstreams, upstreamsOnly: true,
   });
 }
 

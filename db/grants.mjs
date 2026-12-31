@@ -307,6 +307,12 @@ export const ROLE_GRANTS = Object.freeze({
     // …and reads the proposal queue it posts from (review pass 2: through the
     // server group it also took UPDATE on ob1_agent_keys, for one SELECT).
     Object.freeze({ table: "supersession_proposals", privileges: Object.freeze(["SELECT"]),                     since: "029" }),
+    // The thought's own import as a verified upstream entry (190, SMD-3895 PR
+    // 2): ingest-structure.ts keeps it after the source row
+    // (record_import_upstream), closing any writer's that no longer matches,
+    // the backfill's included. Soft: without it the entry is
+    // not written, under a savepoint, and the structure stands.
+    Object.freeze({ table: "thought_upstreams", privileges: Object.freeze(["SELECT", "INSERT", "UPDATE"]),     since: "190" }),
   ]),
   // The opt-in query log (034, SMD-1295): the server writes one row per search
   // and one per follow-up touch, but ONLY when OB1_QUERY_LOG=on. INSERT is all
@@ -494,6 +500,13 @@ export const ROLE_GRANTS = Object.freeze({
     Object.freeze({ table: "ob1_superseded_by", privileges: Object.freeze(["SELECT"]), since: "068" }),
     Object.freeze({ table: "thought_forgotten", privileges: Object.freeze(["SELECT"]), since: "139" }),
     Object.freeze({ view: "thought_support_entries", privileges: Object.freeze(["SELECT"]), since: "173" }),
+    // Upstream entries (190, SMD-3895 PR 2): written by capture_thought's and
+    // update_thought's `upstreams` after the thought, closed by the next set or
+    // withdraw_upstream, read by thought_upstreams; every read's `moved` mark
+    // reads the thought's own source row. Soft as the record: without it the entries are
+    // not written (the reply's upstreams UNAVAILABLE), the thought standing.
+    Object.freeze({ table: "thought_upstreams", privileges: Object.freeze(["SELECT", "INSERT", "UPDATE"]), since: "190" }),
+    Object.freeze({ table: "thought_sources",   privileges: Object.freeze(["SELECT"]), since: "053" }),
   ]),
   // Coordinator runs (180, SMD-5500): the REST core's alone. It opens and
   // closes each run (coordinator_runs), keeps an open run's input and its

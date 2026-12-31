@@ -2440,7 +2440,13 @@ async function main(): Promise<void> {
     // edge-less until it next moved when the second failed (third review pass,
     // independent read).
     ...(has053 ? {
-      structure: async (id: string, s: Structure) => { await sql.begin(async (tx) => { await recordStructure(tx, id, s, run, { take: true }); }); },
+      // The run's actor for the transaction (SMD-3895 PR 2): the verified import entry recordStructure writes names it.
+      // An entry not written (a refusal, or a raise its savepoint kept from the structure) is said, as the importer's
+      // summary counts it (review pass 2: the result was dropped).
+      structure: async (id: string, s: Structure) => {
+        const r = await sql.begin(async (tx) => { await tx`SELECT set_config('ob1.actor', ${JSON.stringify(actorPayload(actor))}, true)`; return recordStructure(tx, id, s, run, { take: true }); });
+        if (r.upstream !== undefined && r.upstream !== "written" && r.upstream !== "unchanged") console.error(`  ${s.identity.system} ${s.identity.key}: its verified import entry ${r.upstream}`);
+      },
       // A ticket's dated sections find their row by identity (SMD-2059).
       holderOfIdentity: async (system: string, key: string) => {
         const [r] = await sql`SELECT ${rowColumns(sql)} FROM thoughts WHERE id = source_thought(${system}, ${key})`;

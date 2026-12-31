@@ -35,7 +35,7 @@ import { consolidateKey } from "./consolidate.ts";
 import { consolidatePassKey } from "./consolidate-decide.ts";
 import { METADATA_PROMPT_VERSION } from "./metadata.ts";
 import { pathFix, searchPathSchemas, withPublic, withPublicInOptions } from "./search-path.ts";
-import { apply039, bytesText, MATCH_THOUGHTS_SIGNATURE, MATCH_THOUGHTS_SIGNATURE_6, SEARCH_THOUGHTS_HYBRID_SIGNATURE, SEARCH_THOUGHTS_HYBRID_SIGNATURE_7, SEARCH_THOUGHTS_KEYWORD_SIGNATURE, UPDATE_THOUGHT_SIGNATURE } from "../db/plan-config.mjs";
+import { apply039, bytesText, memoryRows, memorySizing, MATCH_THOUGHTS_SIGNATURE, MATCH_THOUGHTS_SIGNATURE_6, SEARCH_THOUGHTS_HYBRID_SIGNATURE, SEARCH_THOUGHTS_HYBRID_SIGNATURE_7, SEARCH_THOUGHTS_KEYWORD_SIGNATURE, UPDATE_THOUGHT_SIGNATURE } from "../db/plan-config.mjs";
 import { ACCEPTED_CAVEAT_PREFIX, retagKey } from "../db/pass-keys.mjs";
 import { restartCommand } from "../db/pass-remedies.mjs";
 import { newReport, resolveSettings, type Check } from "./preflight/context.ts";
@@ -547,14 +547,54 @@ if (want("4")) {
   const indexSrc = readFileSync(join(SCHEMA_DIR, "index.ts"), "utf8");
   const runOrder = [...indexSrc.slice(indexSrc.indexOf("export async function run(")).matchAll(/await (\w+)\.check\(/g)].map((m) => m[1]);
   assert(JSON.stringify(runOrder) === JSON.stringify(AREAS), `run() calls every area once, in AREAS' order (${runOrder.join(", ")})`);
+  // Every add() call in a source that can add a row, between `from` and `to` (SMD-5610): a bare add(, or a method's,
+  // `ctx.add(…)` included, on anything but a Set the source makes or types as one (`seen.add(x)`); not `add()`, a
+  // comment's spelling. `at` is where its add( stands, and `name` its first argument when that is one string literal
+  // and nothing more.
+  const addCalls = (src: string, from = 0, to = src.length) => {
+    const sets = new Set([...src.matchAll(/\b([\w$]+)\s*(?::\s*(?:Weak)?Set<[^=]*)?=\s*new\s+(?:Weak)?Set\b|\b([\w$]+)\??\s*:\s*(?:Weak)?Set</g)].map((m) => m[1] ?? m[2]));
+    return [...src.matchAll(/(?<![\w$])add\((?!\))(?:\s*"([^"\\\n]*)"(?=\s*[,)]))?/g)]
+      .map((m) => ({ at: m.index ?? 0, name: m[1] as string | undefined }))
+      .filter(({ at }) => at >= from && at < to && !sets.has(/([\w$]+)\s*\??\.\s*$/.exec(src.slice(Math.max(0, at - 200), at))?.[1] ?? ""));
+  };
+  /** The line a call stands on, for a message. */
+  const lineAt = (src: string, at: number) => src.slice(src.lastIndexOf("\n", at) + 1, src.indexOf("\n", at)).trim();
+  // A call whose name is computed says nothing in the source of what it adds, so each is listed here (SMD-5610):
+  // its area, the call as the source spells it from its add(, and every name it can add, which the area's CHECKS
+  // must list where the call stands. A computed call listed nowhere fails, since a throw before it would leave its
+  // row unreported. memoryRows' names are read from memoryRows itself, over inputs that reach each of its own
+  // branches: no index, indexes that fit shared_buffers and ones that don't; none, one or two staging indexes left
+  // out; an empty heap, one of one page, one of ten, and one past the GIN-route gate, each against a work_mem its
+  // bitmaps pass (0) and one they fit; and a ledger 039 can be applied under, and a locked one.
+  const memoryNames = [...new Set([0, 1, 2 ** 40].flatMap((hnswBytes) => [0, 8192, 81920, 2 ** 40].flatMap((heapBytes) => [[], ["thoughts"], ["thoughts", "thought_chunks"]].flatMap((stagedTables) =>
+    [0, 2 ** 50].flatMap((workMemBytes) => (["pending", "locked"] as const).flatMap((state) =>
+      memoryRows(memorySizing({ hnswBytes, stagedBytes: stagedTables.length, stagedTables, sharedBuffersBytes: 1048576, heapBytes, blockSize: 8192, workMemBytes }), { ledger: { state } }).map((r) => r.name)))))))];
+  const COMPUTED: { area: string; call: string; names: string[] }[] = [
+    { area: "plan", call: "add(row.name, row.status, row.detail, row.fix)", names: memoryNames },
+  ];
   // First appearance in an area's source is the order it reports in, and the
   // catch blames the FIRST listed name not yet reported — so each list must be
-  // in that order, not merely the same set.
+  // in that order, not merely the same set. A listed computed call's names count
+  // where the call stands, in the order it can add them.
+  const unlisted: string[] = [];
+  const found = new Set<(typeof COMPUTED)[number]>();
   const areas = await Promise.all(AREAS.map(async (a) => {
     const src = readFileSync(join(SCHEMA_DIR, `${a}.ts`), "utf8");
     const { CHECKS } = (await import(`./preflight/schema/${a}.ts`)) as { CHECKS: string[] };
-    return { a, added: [...new Set([...src.matchAll(/add\("([^"]+)"/g)].map((m) => m[1]))], CHECKS };
+    const added = addCalls(src).flatMap(({ at, name }) => {
+      if (name !== undefined) return [name];
+      const entry = COMPUTED.find((c) => c.area === a && src.startsWith(c.call, at));
+      if (entry) found.add(entry);
+      else unlisted.push(`${a}: ${lineAt(src, at)}`);
+      return entry?.names ?? [];
+    });
+    return { a, added: [...new Set(added)], CHECKS };
   }));
+  assert(unlisted.length === 0, `every add() in an area names its check as a string literal, or is listed in [4]'s COMPUTED with the names it can add (${unlisted.join("; ") || "none unlisted"})`);
+  const stale = COMPUTED.filter((c) => !c.names.length || !found.has(c));
+  assert(stale.length === 0, `…and each COMPUTED entry is a call its area makes, with at least one name (${stale.map((c) => `${c.area}: ${c.call}`).join("; ") || `${COMPUTED.length} listed`})`);
+  const unnamed = COMPUTED.flatMap((c) => c.names.filter((n) => !areas.find((x) => x.a === c.area)?.CHECKS.includes(n)).map((n) => `${c.area}: ${n}`));
+  assert(unnamed.length === 0, `…and each name a COMPUTED call can add is in its area's CHECKS (${unnamed.join(", ") || COMPUTED.flatMap((c) => c.names).join(", ")})`);
   const off = areas.filter((x) => JSON.stringify(x.added) !== JSON.stringify(x.CHECKS));
   assert(off.length === 0, `each area's CHECKS names exactly the checks it adds, in the order it first adds each (${off.map((x) => `${x.a}: ${x.added.join(", ")}`).join("; ") || `${areas.length} areas`})`);
   const listed = [...DIRECT_CHECKS];
@@ -563,7 +603,7 @@ if (want("4")) {
   assert(new Set(listed).size === listed.length, `…and no check is listed by two areas: a row's adds live in one area (${listed.filter((n, i) => listed.indexOf(n) !== i).join(", ") || "none twice"})`);
   // An add() anywhere else in the block's try is in no list, so a throw before it would leave it silent: none in
   // preflight.ts's try around run(), and none in a file under preflight/schema/ that AREAS does not name (review
-  // passes 1 and 2).
+  // passes 1 and 2), whether its name is a literal or computed (SMD-5610).
   const pfSrc = readFileSync(join(HERE, "preflight.ts"), "utf8");
   const runAt = pfSrc.indexOf("await runSchemaChecks(");
   // The try the `if (conn)` before run() opens, not the nearest `try {` above run(): an inner try between them would
@@ -571,8 +611,8 @@ if (want("4")) {
   const tryFrom = pfSrc.indexOf("try {", pfSrc.lastIndexOf("if (conn) {", runAt)), tryTo = pfSrc.indexOf("} catch", runAt);
   assert(runAt > 0 && tryFrom > 0 && tryFrom < runAt && tryTo > runAt, "…the try around run() is found in preflight.ts");
   const elsewhere = [
-    ...[...pfSrc.slice(tryFrom, tryTo).matchAll(/add\("([^"]+)"/g)].map((m) => `preflight.ts's ${m[1]}`),
-    ...readdirSync(SCHEMA_DIR, { recursive: true }).map(String).filter((f) => f.endsWith(".ts") && !AREAS.includes(f.slice(0, -3)) && /add\("/.test(readFileSync(join(SCHEMA_DIR, f), "utf8"))),
+    ...addCalls(pfSrc, tryFrom, tryTo).map(({ at, name }) => `preflight.ts's ${name ?? lineAt(pfSrc, at)}`),
+    ...readdirSync(SCHEMA_DIR, { recursive: true }).map(String).filter((f) => f.endsWith(".ts") && !AREAS.includes(f.slice(0, -3)) && addCalls(readFileSync(join(SCHEMA_DIR, f), "utf8")).length > 0),
   ];
   assert(elsewhere.length === 0, `…and no add() sits elsewhere in the block's try: not in preflight.ts around run(), nor in a file under preflight/schema/ AREAS does not name (${elsewhere.join(", ") || "none"})`);
   assert(listed.every((n) => r.out.includes(n)), `…and an unreachable database names every one of them (${listed.filter((n) => !r.out.includes(n)).join(", ") || "all named"})`);
@@ -4702,6 +4742,11 @@ else {
       assert(/!  support\s+the server's role holds no thought_facets INSERT, thought_facets UPDATE: update_thought with support alone fails naming the table, and a capture's or an edit's support record is not written \(its reply says UNAVAILABLE, the thought standing\); every delete of a thought fails, as 042's citation guard and 084's close of relations read and write thought_facets as the caller \(the capture group's grants too: the write privileges row\)$/m.test(missingBoth.out)
              && /Grant the support group \(SMD-3896\): cd db && bun migrate\.ts --url <the owner's connection string> --grant <role> --groups support/.test(fix(missingBoth.out, "support")),
              `…and the support group it lacks is a warning naming each write, the support write alone failing for it, a capture's or an edit's record not written and every delete failing (${missingBoth.out.split("\n").find((l) => /!  support\s/.test(l))?.trim().slice(0, 260)})`);
+      // 190's upstream entries (SMD-3895 PR 2): the support group's writes on thought_upstreams, each named, the entries
+      // not written and the two tools failing, the support group the fix.
+      assert(/!  upstreams\s+the server's role holds no thought_upstreams INSERT, thought_upstreams UPDATE: thought_upstreams and withdraw_upstream fail naming the table, and a capture's or an edit's upstream entries are not written \(its reply says UNAVAILABLE, no_upstreams_grant, the thought standing\); nothing else fails$/m.test(missingBoth.out)
+             && /Grant the support group \(SMD-3895\): cd db && bun migrate\.ts --url <the owner's connection string> --grant <role> --groups support/.test(fix(missingBoth.out, "upstreams")),
+             `…and the upstream writes it lacks are a warning naming each, with the support group the fix (${missingBoth.out.split("\n").find((l) => /!  upstreams\s/.test(l))?.trim().slice(0, 200)})`);
       // …and one short of a table the reads need too (review pass 1): thought_forgotten's SELECT taken away, the
       // warning names thought_support failing as well, then the grant is put back.
       const runWithout = async (table: string) => {
@@ -5754,6 +5799,35 @@ else {
              && /The ledger records that migration but the schema installed is older/.test(fix(allAwayRecorded.out, "support"))
              && /^✓\s+support\s/.test(supportLine(supportBack.out)),
              `granted, the support row is ok; a function of 173's gone fails naming it and 173's file; all gone with no ledger is a skip; all gone where the ledger records 173 fails, the remedy the re-run; put back, ok again (${[okRun, oneAway, allAway, allAwayRecorded, supportBack].map((r) => supportLine(r.out).slice(0, 90)).join(" | ")})`);
+      // 190's upstreams row (SMD-3895 PR 2), granted: ok. Then 190's functions and table, each renamed away and put back:
+      // one gone is a failure naming it and 190's file; all gone with no ledger a skip; all gone where the ledger records
+      // 190 a failure whose remedy is the re-run.
+      const upstreamsLine = (out: string) => out.split("\n").find((l) => /^\s*\S+\s+upstreams\s{2,}\S/.test(l))?.trim() ?? "(no upstreams row)";
+      const UPSTREAMS_OBJECTS = [["FUNCTION", "record_thought_upstreams", "(uuid, jsonb)"], ["FUNCTION", "withdraw_thought_upstream", "(uuid, text, jsonb)"], ["FUNCTION", "thought_upstreams", "(uuid)"], ["FUNCTION", "record_import_upstream", "(uuid)"], ["TABLE", "thought_upstreams", ""]] as const;
+      const away190 = async (which: readonly (typeof UPSTREAMS_OBJECTS)[number][], recorded: boolean) => {
+        const s = new SQL({ url: LIVE, max: 1 });
+        for (const [kind, name, args] of which) await s.unsafe(`ALTER ${kind} ${name}${args} RENAME TO ${name}_away190`);
+        if (recorded) await s.unsafe(`CREATE TABLE schema_migrations (name text PRIMARY KEY, sha256 text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now()); INSERT INTO schema_migrations (name, sha256) VALUES ('190_thought_upstreams.sql', 'test')`);
+        try { return await run(SQL_ENV); } finally {
+          if (recorded) await s.unsafe("DROP TABLE schema_migrations");
+          for (const [kind, name, args] of which) await s.unsafe(`ALTER ${kind} ${name}_away190${args} RENAME TO ${name}`);
+          await s.close();
+        }
+      };
+      const upOneAway = await away190([UPSTREAMS_OBJECTS[1]], false);
+      const upAllAway = await away190(UPSTREAMS_OBJECTS, false);
+      const upAllAwayRecorded = await away190(UPSTREAMS_OBJECTS, true);
+      const upBack = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL });
+      assert(/^✓\s+upstreams\s+record_thought_upstreams, record_import_upstream, withdraw_thought_upstream, thought_upstreams and their table present; the server's role holds the grants on them$/.test(upstreamsLine(okRun.out))
+             && /^✗\s+upstreams\s+migration 190's withdraw_thought_upstream\(uuid,text,jsonb\) missing under 190's signature/.test(upstreamsLine(upOneAway.out))
+             && /Apply db\/migrations\/190_thought_upstreams\.sql\./.test(fix(upOneAway.out, "upstreams"))
+             && /^·\s+upstreams\s+not checked — thought_upstreams does not exist \(migration 190 not applied\)/.test(upstreamsLine(upAllAway.out))
+             && /^✗\s+upstreams\s+migration 190's record_thought_upstreams\(uuid,jsonb\), record_import_upstream\(uuid\), withdraw_thought_upstream\(uuid,text,jsonb\), thought_upstreams\(uuid\), the table thought_upstreams missing/.test(upstreamsLine(upAllAwayRecorded.out))
+             && /The ledger records that migration but the schema installed is older/.test(fix(upAllAwayRecorded.out, "upstreams"))
+             && /^✓\s+upstreams\s/.test(upstreamsLine(upBack.out))
+             // Before 190 the support row reads as it did: 190's objects are the upstreams row's alone.
+             && /^✓\s+support\s/.test(supportLine(upAllAway.out)),
+             `granted, the upstreams row is ok; a function of 190's gone fails naming it and 190's file; all gone with no ledger is a skip, the support row still ok; all gone where the ledger records 190 fails, the remedy the re-run; put back, ok again (${[okRun, upOneAway, upAllAway, upAllAwayRecorded, upBack].map((r) => upstreamsLine(r.out).slice(0, 90)).join(" | ")})`);
       // 181 (SMD-5472) last defines support_of, support_dependents and the view: 173's remedy names 181 after it, and
       // 173 applied by hand where 181 stands is a warning naming 181, gone once 181 and then 182 are applied again.
       await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => /^173_/.test(f) });
