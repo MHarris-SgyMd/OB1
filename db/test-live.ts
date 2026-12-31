@@ -76,7 +76,7 @@ import { METADATA_PROMPT, METADATA_PROMPT_VERSION, metadataRefused, tagsOverExis
 import { run as runRetag, SHAPE_NOTE, type RetagOptions } from "./retag.ts";
 import { parseRetagKey, RETAG_RECIPE_KEY_SQL, retagKey } from "./pass-keys.mjs";
 import { reachabilityReport, readHnswGraph, reachableFromEntry, type HnswElement, type HnswGraph } from "./hnsw-graph.ts";
-import { corpusIngested, docOf, docsOf, INGEST_ACTOR, ingestActor, recordId, recordStructure, runName, stampTier, upsertRecord, type Doc } from "./ingest-records.ts";
+import { corpusIngested, docOf, docsOf, INGEST_ACTOR, ingestActor, recordId, recordStructure, runName, stampTier, upsertRecord, upsertRecords, type Doc } from "./ingest-records.ts";
 import { identityHash, readForgottenIdentities } from "./ingest-structure.ts";
 import { labelNames, linearAdapter, renderIssue, SAMPLE_ISSUE, type LinearIssue } from "./ingest-linear.ts";
 import { ACTOR_NAME as SYNC_ACTOR, closedClaimsStep, formatClosedClaims, groupTicketRows, priorityStep, readTicketRows, rowColumns, sectionSupport, syncIssue, triggerGate, triggerPasses, type BrainRow, type Writer } from "./sync-linear.ts";
@@ -24382,13 +24382,16 @@ if (want("19")) {
   await (async () => {
     // 139 (SMD-1723): a record whose text was forgotten is 'forgotten' — counted and named, nothing written — not an
     // error that ends the run (review pass 4: every later run ended at it too).
+    // The run's way (SMD-4349): whether the ledger exists asked once, the answer passed to the record's upsert.
+    const viaRun = async (d: Doc): Promise<string> => { for await (const { result } of upsertRecords(sql, [d])) return result.outcome; return "none"; };
     const forgottenDoc = mk("fork", "1139", "a record forgotten later, SMD-1723");
     const firstGo = (await upsertRecord(sql, forgottenDoc)).outcome;
     await sql`SELECT forget_thought(${forgottenDoc.id}::uuid)`;
     const secondGo = (await upsertRecord(sql, forgottenDoc)).outcome;
-    assert(firstGo === "inserted" && secondGo === "forgotten", `a record whose text was forgotten comes back 'forgotten', not a crash (${firstGo}, ${secondGo})`);
+    const runGo = await viaRun(forgottenDoc);
+    assert(firstGo === "inserted" && secondGo === "forgotten" && runGo === "forgotten", `a record whose text was forgotten comes back 'forgotten', not a crash — from an upsert that asks for the ledger itself and through a run that asked once (${firstGo}, ${secondGo}, ${runGo})`);
     // …and edited since at its source, a text the refusal never saw: still forgotten, by its id (review pass 7), nothing written.
-    const editedGo = (await upsertRecord(sql, { ...forgottenDoc, content: "a record forgotten later, SMD-1723, edited at its source" })).outcome;
+    const editedGo = await viaRun({ ...forgottenDoc, content: "a record forgotten later, SMD-1723, edited at its source" });
     const editedRows = Number((await sql`SELECT count(*)::int AS c FROM thoughts WHERE id = ${forgottenDoc.id}::uuid`)[0].c);
     assert(editedGo === "forgotten" && editedRows === 0, `a forgotten record edited at its source stays forgotten, by its id (${editedGo}, ${editedRows} row(s))`);
     // A ticket the board sync wrote, under an id of its own, forgotten: the sync reads it from the ledger by its
@@ -24402,7 +24405,7 @@ if (want("19")) {
     const afterForget = (await readForgottenIdentities(sql, "linear")).has(identityHash("FG-1139"));
     const viaIngest: Doc = { ...mk("linear", "FG-1139", "a ticket forgotten later, SMD-1723, edited in Linear"),
       structure: { identity: { system: "linear", key: "FG-1139" }, canonical: { text: "c2", mediaType: "application/json" }, links: [], mentions: [] } as unknown as Doc["structure"] };
-    const ingestGo = (await upsertRecord(sql, viaIngest)).outcome;
+    const ingestGo = await viaRun(viaIngest);
     const ingestRows = Number((await sql`SELECT count(*)::int AS c FROM thoughts WHERE id = ${viaIngest.id}::uuid`)[0].c);
     assert(!beforeForget && afterForget && ingestGo === "forgotten" && ingestRows === 0,
       `the board sync reads a forgotten ticket from the ledger, and an ingest of it under another id, edited, stays out by its identity (${beforeForget}, ${afterForget}, ${ingestGo}, ${ingestRows})`);
