@@ -62,10 +62,10 @@ const JOINS = [
  * invisibly; and U+200C and U+200D anywhere but between two emoji or two letters of a script that uses them (JOINS),
  * so a family emoji, a Persian word and a Hindi one read as written, and a joiner inside or after a Latin word goes.
  * Dropped, not shown escaped (the maintainer's call): a flag spelled with tag characters shows as the plain black
- * flag. Part of UNSHOWN, so every reader of that gets it; pass-key.ts's judgeKeyText drops it from a key before
- * reading the key, so a key ending in a zero-width space prints as the clean one (SMD-3282). Global, as UNSHOWN.
+ * flag. Part of UNSHOWN, so every reader of that gets it. pass-key.ts's judgeKeyText does not read it: a judge key
+ * still shows these characters escaped (SMD-3282's half this change left open).
  */
-export const HIDDEN = new RegExp(String.raw`[\u200b\u2060\ufeff\p{Co}\u{e0000}-\u{e007f}]|${JOINER}(?!${JOINS})`, "gu");
+const HIDDEN = new RegExp(String.raw`[\u200b\u2060\ufeff\p{Co}\u{e0000}-\u{e007f}]|${JOINER}(?!${JOINS})`, "gu");
 
 /**
  * What a line of fenced text may not keep: the C0 and C1 controls but the tab
