@@ -65,7 +65,7 @@ const JOINS = [
  * so a family emoji, a Persian word and a Hindi one read as written, and a joiner inside or after a Latin word goes.
  * Dropped, not shown escaped (the maintainer's call): a flag spelled with tag characters shows as the plain black
  * flag. Part of UNSHOWN, so every reader of that gets it. pass-key.ts's judgeKeyText does not read it: a judge key
- * still shows these characters escaped (SMD-3282's half this change left open).
+ * shows these characters escaped, so that no key passes for another (SMD-3248's review pass 4).
  */
 const HIDDEN = new RegExp(String.raw`[\u200b\u2060\ufeff\p{Co}\u{e0000}-\u{e007f}]|${JOINER}(?!${JOINS})`, "gu");
 
