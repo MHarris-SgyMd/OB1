@@ -13145,7 +13145,7 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
   const rowBy = (name: string | null, agentId: string | null, kind: string | null, kindNow: string | null = null) => ({ name, agentId, kind, kindNow });
   /** --list's line, as db/consolidate-review.ts's printList writes it of what reviewersOf read, at the parts' indent. */
   const listLine = (r: ReturnType<typeof rowBy> | undefined) => `   decided by: ${reviewerText(listedReviewer(r))}`;
-  const cliSource = await Bun.file(`${import.meta.dir}/../db/consolidate-review.ts`).text();
+  const cliSource = await Bun.file(new URL("../db/consolidate-review.ts", import.meta.url)).text();
   assert(listLine(rowBy("op-key", AGENT_ID, "operator")) === "   decided by: op-key, operator"
       && listLine(rowBy("op-key", AGENT_ID, "operator")) === decidedBy({ reviewed_by: "op-key", reviewed_by_agent: true, reviewed_by_kind: "operator" })
       && listLine(rowBy("op-key", AGENT_ID, null, "operator")) === "   decided by: op-key, operator — classified after it decided"
