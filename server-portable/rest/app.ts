@@ -16,7 +16,7 @@ import { failure, refusalValue, RETRY_AFTER_SECONDS, type Refusal } from "../cor
 import { mayCall, scopeOf, unlocks, visibleToolNames, type ToolName } from "../tools.ts";
 import { JWT_SHAPE, UNREACHABLE_RETRY_AFTER_SECONDS } from "../oauth-edge.ts";
 import type { TokenCheck } from "../oauth-token.ts";
-import { asLive, runHook, runOperation, type LoadedHook, type LoadedOp, type LoadedPlugin } from "../core/index.ts";
+import { asLive, runHook, runOperation, RUN_END_PATH, type LoadedHook, type LoadedOp, type LoadedPlugin } from "../core/index.ts";
 import { boundAllows, isRunFailureNode, parseRunHeader, runBound, runDeclaration, runHeaderValue, runPrincipal, runRefusalOf, RUN_DIGEST_RE, RUN_SECRET_RE, type Bound, type RunRefusalCode } from "../core/index.ts";
 import { subscribe as subscribeJob } from "../jobs.ts";
 import { labelPart, withSseKeepalive } from "../sse.ts";
@@ -226,13 +226,9 @@ export const FORWARDER_HEADER = "x-brain-forwarder";
 export const RUN_HEADER = "x-brain-run";
 export const RUN_INPUT_PATH = "/v1/run-input";
 
-/**
- * The route of the coordinator's report of a run's end (SMD-5501 PR 2; docs/brain-coordinator.md, "Failure and
- * limits": the REST core records an end the coordinator reports with the `coordinate` key). On the main listener:
- * the coordinator is on no `runs` network. Inside the stack only, as a route a service's key reaches alone: a request
- * that came through /api is told there is no such route.
- */
-export const RUN_END_PATH = "/v1/run-end";
+// The route of the coordinator's report of a run's end is run-shapes.ts's to name (through the core), which
+// imports nothing: the coordinator's dispatch (db/dispatch.ts) posts to it.
+export { RUN_END_PATH };
 
 /**
  * The routes a service's key reaches alone, which read no caller and no run's id: the forwarder's question and the

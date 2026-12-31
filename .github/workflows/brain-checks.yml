@@ -1629,6 +1629,15 @@ jobs:
         working-directory: db
         run: bun test-slot-relay.ts
 
+      # SMD-5504 PR 1: the coordinator's dispatch — the request's and the
+      # answer's shapes, the read of the enabled plugins' workflow files, and
+      # the listener against a stand-in n8n and a stand-in REST core on the
+      # loopback: the trigger key and the handle alone sent, each end
+      # answered, a run's place held, its end reported. No database, no n8n.
+      - name: The coordinator's dispatch (no database)
+        working-directory: db
+        run: bun test-dispatch.ts
+
       # SMD-4712: db/ci-parity.sh's lock, one per user, db/parity-lock.sh — one
       # run at a time, a waiter naming its holder, a holder killed with kill -9
       # taken over, a Ctrl-C leaving no lock, OB1_PARITY_LOCK=off, and

@@ -1,0 +1,169 @@
+// The dispatch: how the REST core asks its brain's coordinator to start a run
+// it opened, and what the coordinator answers (SMD-5504; docs/brain-coordinator.md,
+// "An interactive tool call", steps 3, 4 and 6, and "The dispatch"). One
+// module for both sides, so neither holds a copy of the shape: the
+// coordinator's listener (db/dispatch.ts) reads a request with
+// readDispatchRequest and answers a DispatchAnswer; the REST core's sender
+// (SMD-5503) builds a DispatchRequest and reads the answer with
+// readDispatchAnswer.
+//
+// It imports the run's shapes alone (run-shapes.ts, which imports nothing):
+// the coordinator runs as root and takes on none of the REST core's graph.
+//
+// The request names the run by the sha256 of its id, never the id (the
+// author's choice, where the record had "the run id"): the coordinator needs
+// no bearer secret to start a run or to report its end, so its memory and its
+// log hold none. It names the workflow by its plugin and its file, never a
+// trigger's path: the coordinator reads the path from the file itself, and
+// starts only a path an enabled plugin's file serves.
+
+import { RUN_DIGEST_RE, RUN_SECRET_RE } from "./run-shapes.ts";
+
+/** The coordinator's dispatch listener, on the brain's own networks: published nowhere, and refused without the dispatch key. */
+export const DISPATCH_PORT = 8097;
+export const DISPATCH_PATH = "/v1/dispatch";
+/** Where the REST core reaches it in the stack (deploy/compose.yaml: the coordinator's name on `data` and `egress`). */
+export const DISPATCH_URL = `http://coordinator:${DISPATCH_PORT}${DISPATCH_PATH}`;
+/** The header the dispatch key travels in (chosen by the maintainer on 2026-12-30, beside `x-ob1-trigger`). */
+export const DISPATCH_HEADER = "x-ob1-dispatch";
+/** The setting both sides read the dispatch key from (chosen the same day): the REST core sends it, the coordinator checks it. */
+export const DISPATCH_KEY_ENV = "OB1_DISPATCH_KEY";
+/** The setting the coordinator reads its own `coordinate` key from, with which it reports a run's end (chosen the same day). */
+export const COORDINATE_KEY_ENV = "OB1_COORDINATE_KEY";
+
+/** The dispatch key is at least this long, as provisioning asks of the trigger key (`openssl rand -hex 32` gives 64). */
+export const MIN_STACK_KEY = 32;
+
+/** What is wrong with a key one of the stack's services sends in a header, or null: shorter than `min`, or not printable ASCII (a header would not carry it whole). The words never hold the key. */
+export function stackKeyProblem(setting: string, key: string, min: number = MIN_STACK_KEY): string | null {
+  if (key.length < min) return `${setting} is ${key.length} characters, under ${min}`;
+  if (!/^[\x21-\x7e]+$/.test(key)) return `${setting} holds a character that is not printable ASCII (a space, or one outside ASCII)`;
+  return null;
+}
+
+/** A dispatch request's body is a few short fields: more than this is no dispatch. */
+export const DISPATCH_BODY_MAX = 4096;
+/** A name in a request (a plugin's, a workflow's) is at most this long. */
+export const DISPATCH_NAME_MAX = 100;
+
+/** A run's class, as its row holds it (migration 180): PR 2's admission puts `live` ahead of `background`. */
+export const RUN_CLASSES = ["live", "background"] as const;
+export type RunClass = (typeof RUN_CLASSES)[number];
+
+/** What the REST core sends to start one execution of a run it opened: the whole request, and nothing of the run's input. */
+export type DispatchRequest = {
+  /** The run, by the sha256 of its id (core/runs.ts runDigestOf). */
+  run: string;
+  /** This execution's handle: the one thing the workflow's trigger is sent. */
+  handle: string;
+  class: RunClass;
+  /** The run's deadline, in milliseconds since the epoch. */
+  deadlineMs: number;
+  /** The plugin whose workflow this is. */
+  plugin: string;
+  /** The workflow: its file's name in `plugins/<plugin>/workflows/`, without `.json`. */
+  workflow: string;
+  /** Whether the declaration is idempotent: the retry rule reads it (SMD-5504 PR 3). */
+  idempotent: boolean;
+  /** A chained run's root, by the sha256 of its id; left out, the run is its own root (SMD-5506). */
+  root?: string;
+};
+
+const REQUEST_KEYS: readonly string[] = ["run", "handle", "class", "deadlineMs", "plugin", "workflow", "idempotent", "root"];
+const isName = (v: unknown): v is string => typeof v === "string" && v !== "" && v.length <= DISPATCH_NAME_MAX && v === v.trim();
+
+/** A parsed body as a request, or what is wrong with it: every field of its type, and no field this module does not name. The words name fields, never a value: a handle is a secret. */
+export function readDispatchRequest(value: unknown): { request: DispatchRequest } | { problem: string } {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return { problem: "the body is not a JSON object" };
+  const v = value as Record<string, unknown>;
+  const stranger = Object.keys(v).find((k) => !REQUEST_KEYS.includes(k));
+  if (stranger !== undefined) return { problem: `the body holds a field that is no part of a dispatch (${JSON.stringify(stranger.slice(0, 40))})` };
+  if (typeof v.run !== "string" || !RUN_DIGEST_RE.test(v.run)) return { problem: "run is not the sha256 of a run's id, 64 lower-case hex digits" };
+  if (typeof v.handle !== "string" || !RUN_SECRET_RE.test(v.handle)) return { problem: "handle is not 32 lower-case hex digits" };
+  if (!(RUN_CLASSES as readonly unknown[]).includes(v.class)) return { problem: `class is not one of ${RUN_CLASSES.join(", ")}` };
+  if (typeof v.deadlineMs !== "number" || !Number.isSafeInteger(v.deadlineMs) || v.deadlineMs <= 0) return { problem: "deadlineMs is not a whole number of milliseconds since the epoch" };
+  if (!isName(v.plugin)) return { problem: `plugin is not a name of 1 to ${DISPATCH_NAME_MAX} characters` };
+  if (!isName(v.workflow)) return { problem: `workflow is not a name of 1 to ${DISPATCH_NAME_MAX} characters` };
+  if (typeof v.idempotent !== "boolean") return { problem: "idempotent is not true or false" };
+  if (v.root !== undefined && (typeof v.root !== "string" || !RUN_DIGEST_RE.test(v.root))) return { problem: "root is not the sha256 of a run's id, 64 lower-case hex digits" };
+  return { request: { run: v.run, handle: v.handle, class: v.class as RunClass, deadlineMs: v.deadlineMs, plugin: v.plugin, workflow: v.workflow, idempotent: v.idempotent, ...(v.root === undefined ? {} : { root: v.root }) } };
+}
+
+/**
+ * What the coordinator answers a request it took (HTTP 200), by what it knows
+ * of the execution. Each code is a run failure code's shape (core/runs.ts
+ * RUN_FAILURE_CODE_RE), so the REST core can close the run with it.
+ *
+ * - `answered`: n8n answered 200 with JSON. `answer` is the last node's
+ *   output, unread: a value for the output schema or a `{ refusal }`, which
+ *   is the REST core's to tell apart.
+ * - `failed`: the workflow ran and did not answer so. Steps may have
+ *   committed.
+ * - `unavailable`: nothing was handed to n8n, or n8n said it ran nothing.
+ *   The REST core still closes by what it knows: a run whose handle was
+ *   spent is never told "nothing ran" (closeRun).
+ * - `outcome_unknown`: handed over, and lost or still running. Steps may
+ *   have committed.
+ */
+export const DISPATCH_CODES = {
+  failed: [
+    /** n8n answered 500: a node failed, or a timeout of the node's or the execution's passed (n8n's answers for these name no node). */
+    "WORKFLOW_FAILED",
+    /** n8n answered 200 with a body that is not JSON. */
+    "ANSWER_NOT_JSON",
+    /** n8n answered 200 with a body over DISPATCH_ANSWER_MAX. */
+    "ANSWER_TOO_LARGE",
+  ],
+  unavailable: [
+    /** No enabled plugin's file is this workflow, as the coordinator read them at its start. */
+    "NO_WORKFLOW",
+    /** The request reached the coordinator at or past the run's deadline. */
+    "PAST_DEADLINE",
+    /** n8n answered 403: the trigger key is not the one its credential holds. */
+    "TRIGGER_REFUSED",
+    /** n8n answered 404: no workflow is published at the trigger's path. */
+    "NOT_PUBLISHED",
+    /** n8n's name did not resolve, or the connection was refused: nothing was sent. */
+    "N8N_UNREACHABLE",
+  ],
+  outcome_unknown: [
+    /** The deadline passed with no answer from n8n. */
+    "DEADLINE_PASSED",
+    /** The connection to n8n was lost after the request was sent. */
+    "CONNECTION_LOST",
+    /** n8n answered a status that is none of 200, 403, 404 and 500. */
+    "TRIGGER_STATUS",
+    /** The coordinator was stopped while it waited. */
+    "COORDINATOR_STOPPED",
+  ],
+} as const;
+export type DispatchOutcome = keyof typeof DISPATCH_CODES;
+export type DispatchCode<O extends DispatchOutcome = DispatchOutcome> = (typeof DISPATCH_CODES)[O][number];
+
+export type DispatchAnswer =
+  | { outcome: "answered"; answer: unknown }
+  | { [O in DispatchOutcome]: { outcome: O; code: DispatchCode<O> } }[DispatchOutcome];
+
+/** The most of n8n's answer the coordinator hands back, in bytes: past it the run is `failed`, `ANSWER_TOO_LARGE`. */
+export const DISPATCH_ANSWER_MAX = 1_048_576;
+
+/** A parsed 200 body as the coordinator's answer, or null where it is none: an outcome this module names, with a code of that outcome's. */
+export function readDispatchAnswer(value: unknown): DispatchAnswer | null {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
+  const v = value as Record<string, unknown>;
+  const keys = Object.keys(v);
+  if (v.outcome === "answered") return keys.length === 2 && Object.hasOwn(v, "answer") ? { outcome: "answered", answer: v.answer } : null;
+  if (typeof v.outcome !== "string" || !Object.hasOwn(DISPATCH_CODES, v.outcome)) return null;
+  const outcome = v.outcome as DispatchOutcome;
+  if (keys.length !== 2 || typeof v.code !== "string" || !(DISPATCH_CODES[outcome] as readonly string[]).includes(v.code)) return null;
+  return { outcome, code: v.code } as DispatchAnswer;
+}
+
+/**
+ * How the coordinator refuses a request it did not take (a status other than
+ * 200, the body `{ "code": … }`): this request started nothing. `RUN_IN_FLIGHT`
+ * says an earlier execution of the run still holds its place, so two are
+ * never in flight together.
+ */
+export const DISPATCH_REFUSALS = { UNAUTHORIZED: 401, REFUSED_INPUT: 400, NO_ROUTE: 404, RUN_IN_FLIGHT: 409, STOPPING: 503 } as const;
+export type DispatchRefusal = keyof typeof DISPATCH_REFUSALS;

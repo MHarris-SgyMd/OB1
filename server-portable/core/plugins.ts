@@ -18,6 +18,7 @@ import type { GuiPage, HookAnswer, HookRequest, Method, PluginContext, PluginHoo
 import { CALLS, pathFields, type CallOptions } from "./calls.ts";
 import { failure } from "./refusal.ts";
 import { isRecord } from "../is-record.ts";
+import { pluginNames } from "../plugin-names.ts";
 import { withSpan } from "../spans.ts";
 import { asBackground } from "../model-call.ts";
 import { SPECS } from "./schemas.ts";
@@ -116,10 +117,8 @@ export type LoadedHook = { plugin: string; name: string; path: string; descripti
 /** An operation's tool name: `<plugin>_<key>`, the plugin's hyphens read as `_` so the name is one word to a client. */
 export const toolNameOf = (plugin: string, key: string): string => `${plugin.replace(/-/g, "_")}_${key}`;
 
-/** The plugin names OB1_PLUGINS lists: comma-separated, each trimmed, blanks dropped. */
-export function pluginNames(raw: string | undefined): string[] {
-  return (raw ?? "").split(",").map((n) => n.trim()).filter(Boolean);
-}
+// The plugin names OB1_PLUGINS lists are plugin-names.ts's to split, which imports nothing: the coordinator's dispatch reads them too.
+export { pluginNames };
 
 /** A field's JSON-schema type on one side of the parse, or null when it has none or cannot be stated. */
 function jsonSchemaType(field: z.ZodType, io: "input" | "output"): string | null {

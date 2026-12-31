@@ -15,9 +15,11 @@ import { isClientScope } from "../auth.ts";
 import type { RunClosed, RunEndRecorded, RunEndState, RunOpened, RunStanding, ThoughtStore } from "../store.ts";
 import { boundOf, type Bound, type Declaration } from "./bound.ts";
 import type { LoadedPlugin } from "./plugins.ts";
+import { RUN_DEADLINE_MAX_S, RUN_DIGEST_RE, RUN_END_PATH, RUN_SECRET_RE } from "../run-shapes.ts";
 
-/** A run's id or a handle: 128 random bits, as 32 lower-case hex digits. */
-export const RUN_SECRET_RE = /^[0-9a-f]{32}$/;
+// A run's id's, a handle's and a digest's shapes, its deadline's bound and the route its end is reported at are
+// run-shapes.ts's, which imports nothing: the coordinator's dispatch reads them too.
+export { RUN_DEADLINE_MAX_S, RUN_DIGEST_RE, RUN_END_PATH, RUN_SECRET_RE };
 
 /**
  * What `x-brain-run` carries (the maintainer's choice of 2026-12-24): the run's id and, after a dot, the execution
@@ -26,9 +28,6 @@ export const RUN_SECRET_RE = /^[0-9a-f]{32}$/;
  * one waits for the calls of an earlier execution already begun (newRunHandle), so none is in flight either.
  */
 export const RUN_HEADER_RE = /^([0-9a-f]{32})\.([1-9][0-9]{0,8})$/;
-
-/** The most seconds a run's deadline may be from its opening: a day. A run is a call's, a hook's or a task's, never a standing grant. */
-export const RUN_DEADLINE_MAX_S = 86_400;
 
 /** 128 random bits as 32 lower-case hex digits: a run's id, or a handle. */
 export const mintRunSecret = (): string => randomBytes(16).toString("hex");
@@ -198,9 +197,6 @@ export async function openRun(store: ThoughtStore, o: RunOpening): Promise<Opene
   });
   return { runId, runDigest: runDigestOf(runId), handle, ...opened };
 }
-
-/** The sha256 of a run's id (of its 16 bytes: runDigestOf) as 64 lower-case hex digits: how a close, a new handle and a reported end name a run, none of which needs its bearer secret. */
-export const RUN_DIGEST_RE = /^[0-9a-f]{64}$/;
 
 /** A failure's or a refusal's code as a run's row keeps one (migration 180's CHECK): upper-case words joined by underscores, at most 64 characters. */
 export const RUN_FAILURE_CODE_RE = /^(?=.{1,64}$)[A-Z][A-Z0-9]*(_[A-Z0-9]+)*$/;

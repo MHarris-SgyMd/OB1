@@ -3896,7 +3896,6 @@ const NOT_FORWARDED: Record<string, string> = {
 const FILE_ONLY: Record<string, string> = {
   OB1_AUTH_OPERATOR_PASSWORD: "the operator's sign-in password, which deploy/auth/provision.ts --init hashes into OB1_AUTH_OPERATOR_PASSWORD_HASH; the auth container is given the hash alone (SMD-2285)",
   OB1_RUN_KEYS: "the plugins' run keys, which deploy/orchestration/provision.ts puts into n8n's credentials (SMD-5502); the REST core is given their hashes alone, in MCP_ACCESS_KEYS, and no container the keys",
-  OB1_TRIGGER_KEY: "the run path's trigger key, which deploy/orchestration/provision.ts puts into n8n's credential for it (SMD-5502); nothing in the stack sends it until the coordinator's dispatch does (SMD-5504), which then takes it out of this list",
 };
 
 /** The names `type Env = { … }` declares in a server source, in order; null when the block is not there. */

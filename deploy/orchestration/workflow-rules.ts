@@ -200,6 +200,35 @@ export const problemText = (p: WorkflowProblem) => `${p.where}: ${p.what} (${p.r
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const object = (v: unknown): Record<string, unknown> => (isObject(v) ? v : {});
 const show = (v: unknown): string => { if (v === undefined) return "nothing"; try { return JSON.stringify(v) ?? String(v); } catch { return String(v); } };
+/** A length of time as rule 7 reads one: a positive, finite number, or undefined. */
+const positive = (v: unknown): number | undefined => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : undefined);
+
+/**
+ * Whether `path` is a trigger's path under `plugin`'s name (rule 11): the
+ * name, a `/`, then parts of lower-case letters, figures and hyphens joined
+ * by `/`. The coordinator's dispatch reads a file's path by this too
+ * (db/dispatch.ts), so it starts no trigger the rules would refuse.
+ */
+export const isTriggerPathOf = (plugin: string, path: unknown): path is string => typeof path === "string" && path.startsWith(`${plugin}/`) && /^[a-z0-9-]+(\/[a-z0-9-]+)*$/.test(path.slice(plugin.length + 1));
+
+/** A workflow's own execution timeout in milliseconds (`settings.executionTimeout`, which n8n reads in seconds), where it is a positive number (rule 7). */
+export const executionTimeoutMs = (workflow: unknown): number | undefined => {
+  const s = positive(object(object(workflow).settings).executionTimeout);
+  return s === undefined ? undefined : s * 1000;
+};
+
+/**
+ * Each HTTP Request node's own timeout in milliseconds (`options.timeout`),
+ * by the node's name; undefined where the node sets none that is a positive
+ * number (rule 7). The longest is what the coordinator's dispatch holds a
+ * run's place for once n8n's own answer is in (docs/brain-coordinator.md,
+ * "Failure and limits").
+ */
+export function nodeTimeoutsMs(workflow: unknown): { name: string; ms: number | undefined }[] {
+  const nodes = isObject(workflow) && Array.isArray(workflow.nodes) ? workflow.nodes : [];
+  return nodes.filter((n): n is Record<string, unknown> => isObject(n) && n.type === HTTP_REQUEST)
+    .map((n) => ({ name: typeof n.name === "string" ? n.name : "", ms: positive(object(object(n.parameters).options).timeout) }));
+}
 const strangers = (v: unknown, known: readonly string[]) => Object.keys(object(v)).filter((k) => !known.includes(k));
 
 /** Every expression under a value: n8n evaluates a string parameter that begins with `=`, and no other. */
@@ -445,7 +474,7 @@ export function workflowProblems(workflow: unknown, facts: WorkflowFacts): Workf
     else say(0, "settings", `hold ${show(k)}, a setting these rules do not read: a workflow's settings are ${SETTING_KEYS.join(", ")}`);
   }
   if (facts.deadlineMs !== undefined && !(Number.isFinite(facts.deadlineMs) && facts.deadlineMs > 0)) say(7, "the declaration", `gives a deadline of ${show(facts.deadlineMs)} ms, which is no length of time`);
-  const executionMs = typeof settings.executionTimeout === "number" && Number.isFinite(settings.executionTimeout) && settings.executionTimeout > 0 ? settings.executionTimeout * 1000 : undefined;
+  const executionMs = executionTimeoutMs(workflow);
   if (executionMs === undefined) say(7, "settings", `executionTimeout is ${show(settings.executionTimeout)}, not a positive number of seconds: the workflow sets its own execution timeout`);
   else if (facts.deadlineMs !== undefined && executionMs > facts.deadlineMs) say(7, "settings", `executionTimeout is ${settings.executionTimeout} s, past the declaration's deadline of ${facts.deadlineMs / 1000} s`);
 
@@ -477,7 +506,7 @@ export function workflowProblems(workflow: unknown, facts: WorkflowFacts): Workf
     if (p.responseMode !== "lastNode") say(11, where, `its responseMode is ${show(p.responseMode)}, not lastNode: the answer is the last node's`);
     if (p.responseData !== undefined && p.responseData !== "firstEntryJson" && p.responseData !== "allEntries") say(11, where, `answers with ${show(p.responseData)}: the answer is the last node's output, as JSON`);
     const prefix = `${facts.plugin}/`;
-    if (typeof p.path !== "string" || !p.path.startsWith(prefix) || !/^[a-z0-9-]+(\/[a-z0-9-]+)*$/.test(p.path.slice(prefix.length))) say(11, where, `its path is ${show(p.path)}, not ${show(prefix)} and then parts of lower-case letters, figures and hyphens, joined by \`/\`: a plugin's triggers are under its own name, so none takes another's`);
+    if (!isTriggerPathOf(facts.plugin, p.path)) say(11, where, `its path is ${show(p.path)}, not ${show(prefix)} and then parts of lower-case letters, figures and hyphens, joined by \`/\`: a plugin's triggers are under its own name, so none takes another's`);
     if (p.options !== undefined && (!isObject(p.options) || Object.keys(p.options).length > 0)) say(11, where, `sets trigger options (${Object.keys(object(p.options)).join(", ") || show(p.options)}): the trigger takes the handle as JSON and answers the last node's output, with nothing else set`);
     const creds = Object.keys(object(each.credentials));
     if (creds.length !== 1 || creds[0] !== KEY_CREDENTIAL_TYPE) say(11, where, `does not carry one ${KEY_CREDENTIAL_TYPE} credential, the trigger key's`);
@@ -590,8 +619,8 @@ export function workflowProblems(workflow: unknown, facts: WorkflowFacts): Workf
 
     // Rule 7.
     const timeout = options.timeout;
-    if (typeof timeout !== "number" || !Number.isFinite(timeout) || timeout <= 0) say(7, where, `its timeout (options.timeout) is ${show(timeout)}, not a positive number of milliseconds: n8n's execution timeout does not stop a node mid-request, so each node bounds its own wait for an answer`);
-    else if (executionMs !== undefined && timeout > executionMs) say(7, where, `its timeout is ${timeout} ms, past the execution timeout of ${executionMs} ms`);
+    if (positive(timeout) === undefined) say(7, where, `its timeout (options.timeout) is ${show(timeout)}, not a positive number of milliseconds: n8n's execution timeout does not stop a node mid-request, so each node bounds its own wait for an answer`);
+    else if (executionMs !== undefined && (timeout as number) > executionMs) say(7, where, `its timeout is ${timeout} ms, past the execution timeout of ${executionMs} ms`);
 
     // Rules 3 and 4: the fetch itself. The handle travels in its body and nowhere else, and it reads nothing more of the request it is handed.
     if (isFetch) {

@@ -83,6 +83,9 @@ import { hostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { followerKey, STAMP_TIMEOUT_MS, supervise, type FollowerState, type Supervisor } from "./supervise.ts";
 import { RELAY_PATH, RELAY_PORT, serveRelay, startRelay, type Relay, type RelayListener } from "./slot-relay.ts";
+import { dispatchSettings, readWorkflows, startDispatch, TRIGGER_KEY_ENV, type Dispatcher } from "./dispatch.ts";
+import { COORDINATE_KEY_ENV, DISPATCH_KEY_ENV, DISPATCH_PATH, DISPATCH_PORT } from "../server-portable/dispatch.ts";
+import { pluginNames } from "../server-portable/plugin-names.ts";
 import { relayKeyProblem } from "../server-portable/slots.ts";
 import { andList, consoleWriter, readNumber, wrapperLine, type Writer } from "./cli.ts";
 import { BOARD_INTERVAL_RULE, DEFAULT_BOARD_INTERVAL_S, MIN_STAMP_EVERY_S, rowWriter } from "./pass-stamp.ts";
@@ -201,9 +204,11 @@ export const SYNC_WAIT_MS = 2500;
  * The coordinator's own settings, handed to no child. PORT is the server's, which no pass reads. The slot broker's URL
  * and key are the brain's own to the host's broker (SMD-3379 PR 3b-1): only the coordinator holds them, and its
  * children ask through it (docs/brain-coordinator.md, row 2); OB1_SLOT_RELAY_KEY is its listener's and the api's
- * (PR 3b-2), no pass's.
+ * (PR 3b-2), no pass's. The dispatch's settings (SMD-5504) are its own as well: the dispatch key its listener
+ * checks, the trigger key it sends to n8n, the `coordinate` key it reports a run's end with, and OB1_PLUGINS, whose
+ * workflow files it reads: no pass runs a plugin, and compose hands the passes no plugin setting.
  */
-export const COORDINATOR_OWN: readonly string[] = ["OB1_PASSES", "PORT", "OB1_SLOT_BROKER_URL", "OB1_SLOT_BROKER_KEY", "OB1_SLOT_RELAY_KEY"];
+export const COORDINATOR_OWN: readonly string[] = ["OB1_PASSES", "PORT", "OB1_SLOT_BROKER_URL", "OB1_SLOT_BROKER_KEY", "OB1_SLOT_RELAY_KEY", DISPATCH_KEY_ENV, TRIGGER_KEY_ENV, COORDINATE_KEY_ENV, "OB1_PLUGINS"];
 
 /**
  * The relay's settings, where both are set: the broker's WebSocket URL and the brain's key to it; null where neither
@@ -483,6 +488,8 @@ export type CoordinatorOptions = {
   relay?: Relay | null;
   /** The port the api's listener takes, where OB1_SLOT_RELAY_KEY is set: RELAY_PORT unless a test asks for another (0, any free). */
   relayPort?: number;
+  /** The dispatch's own, where OB1_DISPATCH_KEY is set: its port (DISPATCH_PORT; 0, any free), n8n's and the REST core's origins and the plugins' directory, each the stack's unless a test plants another. */
+  dispatch?: { port?: number; n8n?: string; api?: string; pluginsDir?: string };
 };
 
 /** Start the children OB1_PASSES names; `done` settles with 0 once a stop has ended them all and the row says so. */
@@ -530,6 +537,8 @@ export function coordinate(opts: CoordinatorOptions): Supervisor {
   // no pass either, the relay is held for no one, and closed (review pass 5 of 3b-2).
   if (listening && !listener) relay?.apiBack?.();
   if (!listener && !plan.children.length && relay && opts.relay === undefined) { void relay.stop(); relay = null; }
+  // The dispatch (SMD-5504): OB1_DISPATCH_KEY set, the REST core asks this process to start each run it opens.
+  const dispatcher = listenForRuns(env, opts.dispatch ?? {}, writer.err);
   const children = plan.children.map((child) => {
     if (asRoot) removeOldHomes(child, writer.err);
     const l = launch(child, env, null, asRoot, writer.err);
@@ -561,7 +570,8 @@ export function coordinate(opts: CoordinatorOptions): Supervisor {
     : new Promise<void>((settle) => stopped.signal.addEventListener("abort", () => settle(), { once: true }));
   // The relay last: its close starts the broker's keeping of the api's calls, which the next coordinator's hello must
   // reach within (review pass 2 of 3b-2: the row's write after it lengthened that gap).
-  const done = ended.then(() => listener?.stop()).then(() => row.end()).then(() => relay?.stop()).then(() => 0);
+  // The dispatch first: its waiting requests are answered (COORDINATOR_STOPPED) while the REST core can still hear.
+  const done = ended.then(() => dispatcher?.stop()).then(() => listener?.stop()).then(() => row.end()).then(() => relay?.stop()).then(() => 0);
   return {
     done,
     stop(signal) {
@@ -595,6 +605,31 @@ function listenForApi(relay: Relay | null, key: string, port: number, err: (line
     return l;
   } catch (e) {
     err(`coordinator: could not listen on :${port} for the api (${(e as Error).message}) — ${own}`);
+    return null;
+  }
+}
+
+/**
+ * The dispatch's listener (SMD-5504 PR 1; db/dispatch.ts): OB1_DISPATCH_KEY set, the REST core asks this process to
+ * start each run it opens, and this starts the workflow's trigger in n8n, waits and reports. None, and nothing said,
+ * where the key is unset: the passes run as before. None, said, where a key of the three will not do or the port is
+ * taken: a workflow operation then answers UNAVAILABLE, and every core operation is served as before.
+ */
+function listenForRuns(env: Record<string, string | undefined>, o: NonNullable<CoordinatorOptions["dispatch"]>, err: (line: string) => void): Dispatcher | null {
+  const settings = dispatchSettings(env);
+  if (settings === null) return null;
+  if ("problem" in settings) { err(settings.problem); return null; }
+  const port = o.port ?? DISPATCH_PORT;
+  const host = env.OB1_LISTEN_HOST?.trim() || undefined;
+  try {
+    const { startable, lines } = readWorkflows(o.pluginsDir ?? join(HERE, "../plugins"), pluginNames(env.OB1_PLUGINS));
+    for (const line of lines) err(line);
+    const d = startDispatch({ ...settings, workflows: startable, port, log: err, ...(host ? { hostname: host } : {}), ...(o.n8n ? { n8n: o.n8n } : {}), ...(o.api ? { api: o.api } : {}) });
+    const names = [...startable.keys()];
+    err(`coordinator: starts the runs the REST core asks for, on :${d.port}${DISPATCH_PATH} (${DISPATCH_KEY_ENV}) — ${names.length ? `${names.length} workflow${names.length === 1 ? "" : "s"} of the enabled plugins: ${names.join(", ")}` : "no enabled plugin has a workflow file, so every request answers NO_WORKFLOW"}`);
+    return d;
+  } catch (e) {
+    err(`coordinator: could not listen on :${port} for runs (${(e as Error).message}) — a workflow operation answers UNAVAILABLE`);
     return null;
   }
 }
