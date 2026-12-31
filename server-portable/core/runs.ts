@@ -5,16 +5,17 @@
 // the run: that is what row 6 accepts in exchange for keeping every caller's own credential out of n8n. "Handle"
 // names the one-time fetch secret alone.
 //
-// The tables and their rules are migration 180's (SMD-5500). Closing a run, a new handle for a retry and the sweep of
-// runs nothing closes are SMD-5501's second PR; the operation kind that opens a run, SMD-5503's; the coordinator's
-// dispatch, SMD-5504's.
+// The tables and their rules are migration 180's (SMD-5500). This file also closes a run, makes a retry's handle and
+// records the coordinator's report of an end (SMD-5501's second PR); the sweep of the runs nothing closes is
+// run-sweep.ts. The operation kind that opens a run is SMD-5503's; the coordinator's dispatch, SMD-5504's.
 
 import { createHash, randomBytes } from "node:crypto";
 import type { Principal } from "../auth.ts";
 import { isClientScope } from "../auth.ts";
-import type { RunOpened, RunStanding, ThoughtStore } from "../store.ts";
+import type { RunClosed, RunEndRecorded, RunEndState, RunOpened, RunStanding, ThoughtStore } from "../store.ts";
 import { boundOf, type Bound, type Declaration } from "./bound.ts";
 import type { LoadedPlugin } from "./plugins.ts";
+import { RUN_DEADLINE_MAX_S } from "../plugin-workflows.ts";
 
 /** A run's id or a handle: 128 random bits, as 32 lower-case hex digits. */
 export const RUN_SECRET_RE = /^[0-9a-f]{32}$/;
@@ -22,19 +23,19 @@ export const RUN_SECRET_RE = /^[0-9a-f]{32}$/;
 /**
  * What `x-brain-run` carries (the maintainer's choice of 2026-12-24): the run's id and, after a dot, the execution
  * the fetch answered, the run's count of handles at that fetch. A call whose execution is not the run's current
- * count is refused, so once a retry's new handle is made no call of an earlier execution begins (row 16). A call of
- * an earlier execution already begun goes on: a new handle writes the input's row alone, which takes no lock a held call holds. Whether
- * making one waits for those is SMD-5501's PR 2's (review pass 1).
+ * count is refused, so once a retry's new handle is made no call of an earlier execution begins (row 16). Making
+ * one waits for the calls of an earlier execution already begun (newRunHandle), so none is in flight either.
  */
 export const RUN_HEADER_RE = /^([0-9a-f]{32})\.([1-9][0-9]{0,8})$/;
-
-/** The most seconds a run's deadline may be from its opening: a day. A run is a call's, a hook's or a task's, never a standing grant. */
-export const RUN_DEADLINE_MAX_S = 86_400;
 
 /** 128 random bits as 32 lower-case hex digits: a run's id, or a handle. */
 export const mintRunSecret = (): string => randomBytes(16).toString("hex");
 
-/** The sha256 of a run's id, in hex: what the run's row is keyed by, and what an audit row names (`actor_context.run`). */
+/**
+ * The sha256 of a run's id, in hex: what the run's row is keyed by, what an audit row names (`actor_context.run`),
+ * and how a close, a new handle and a reported end name the run. Taken over the id's 16 bytes, as migration 180
+ * takes it (`sha256(run_id)`), never over its 32 hex characters: a digest of the text names no run.
+ */
 export const runDigestOf = (runId: string): string => createHash("sha256").update(Buffer.from(runId, "hex")).digest("hex");
 
 /** `x-brain-run`'s value as the fetch answers it: the run's id and its execution. */
@@ -143,8 +144,12 @@ export type RunOpening = {
   input: unknown;
 };
 
-/** An opened run: its id, its first handle, and its deadline by the database's clock. Both secrets are shown this once. */
-export type OpenedRun = { runId: string; handle: string } & RunOpened;
+/**
+ * An opened run: its id, its first handle, and its deadline by the database's clock. Both secrets are shown this
+ * once. `runDigest` is the id's digest (runDigestOf), for the calls that name a run without its secret: closeRun,
+ * newRunHandle, and the coordinator's report.
+ */
+export type OpenedRun = { runId: string; runDigest: string; handle: string } & RunOpened;
 
 /**
  * Opens a run of an operation or a hook (SMD-5501's Work 1): its bound is the caller's scope intersected with the
@@ -189,5 +194,108 @@ export async function openRun(store: ThoughtStore, o: RunOpening): Promise<Opene
     deadlineSeconds: o.deadlineSeconds,
     input: o.input,
   });
-  return { runId, handle, ...opened };
+  return { runId, runDigest: runDigestOf(runId), handle, ...opened };
+}
+
+/** The sha256 of a run's id (of its 16 bytes: runDigestOf) as 64 lower-case hex digits: how a close, a new handle and a reported end name a run, none of which needs its bearer secret. */
+export const RUN_DIGEST_RE = /^[0-9a-f]{64}$/;
+
+/** A failure's or a refusal's code as a run's row keeps one (migration 180's CHECK): upper-case words joined by underscores, at most 64 characters. */
+export const RUN_FAILURE_CODE_RE = /^(?=.{1,64}$)[A-Z][A-Z0-9]*(_[A-Z0-9]+)*$/;
+
+/** The most characters of a failing node's name a run's row keeps (migration 180's CHECK). */
+export const RUN_FAILURE_NODE_MAX = 128;
+
+/** The code of a run closed past its deadline by the sweep, or by a reported end that found it so: nothing else had closed it. */
+export const RUN_SWEPT_CODE = "DEADLINE_PASSED";
+
+/**
+ * The longest a close, a new handle or a reported end waits for its run's rows, and so for the calls held on the
+ * run, in milliseconds, unless its caller names another. It is counted from the call, for both rows together, the
+ * time queued for a connection included. A call held past it leaves the run as it was
+ * (`held`): the caller asks again, and the sweep closes a run past its deadline once its last call ends.
+ */
+export const RUN_CLOSE_WAIT_MS = 5_000;
+
+/** A failing node's name as a run's row keeps one: not empty, trimmed, at most RUN_FAILURE_NODE_MAX characters, well-formed text, no control character. */
+export function isRunFailureNode(name: string): boolean {
+  // Characters as Postgres counts them (code points). No C0 or C1 control and no white space at either end: at least
+  // what 180's CHECK refuses (its `[[:cntrl:]]` and btrim), which stays the last word.
+  // Well-formed, too: a lone surrogate is no text Postgres takes.
+  const loneSurrogate = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
+  return name !== "" && name === name.trim() && !loneSurrogate.test(name) && [...name].length <= RUN_FAILURE_NODE_MAX && !/[\u0000-\u001f\u007f-\u009f]/.test(name);
+}
+
+/** How a run ended, as closeRun takes it: its state, and on an end that did not succeed a code and the failing node's name. */
+export type RunOutcome = {
+  state: RunEndState;
+  /** A refusal's code (a refused close needs one), or a failure's; never with `succeeded`. */
+  code?: string;
+  /** The failing node's name, where n8n's answer gives one: with `failed` or `outcome_unknown` alone. */
+  node?: string;
+  /** Whether the close also records the coordinator's report of n8n's end. */
+  ended?: boolean;
+};
+
+const assertRunDigest = (runDigest: string): void => {
+  if (!RUN_DIGEST_RE.test(runDigest)) throw new Error("a run is named here by the sha256 of its id, 64 lower-case hex digits (runDigestOf)");
+};
+
+/**
+ * Closes a run (SMD-5501's Work 5): the REST core's alone to call, with the run's state and, on an end that did not
+ * succeed, a code and the failing node's name. Migration 180 deletes the run's input in the same statement, and
+ * lets a run close once: a close of a closed run answers `already`, with the state it holds. The close waits for
+ * every call the REST core accepted for the run (row 16's third invariant), at most `waitMs`; past that the run is
+ * left open and the answer is `held`, for the caller to ask again or leave to the sweep. An outcome of `unavailable`
+ * (nothing ran) for a run whose handle was spent closes it `outcome_unknown` (row 16's first invariant: a caller is
+ * told to retry only when no handle was spent), so the answer's `state` is what the caller may be told. Throws on an
+ * outcome migration 180's CHECKs would refuse (a code on a success, none on a refusal, a node's name on a state that
+ * holds none, either out of shape): a caller's bug, never an answer.
+ */
+export async function closeRun(store: ThoughtStore, runDigest: string, outcome: RunOutcome, opts: { waitMs?: number } = {}): Promise<RunClosed> {
+  if (!store.closeRun) throw noRunStore(store);
+  assertRunDigest(runDigest);
+  if (outcome.code !== undefined && !RUN_FAILURE_CODE_RE.test(outcome.code)) throw new Error("a run's failure code is upper-case words joined by underscores, at most 64 characters");
+  if (outcome.state === "succeeded" && outcome.code !== undefined) throw new Error("a run that succeeded closes with no code");
+  if (outcome.state === "refused" && outcome.code === undefined) throw new Error("a refused run closes with its refusal's code");
+  if (outcome.node !== undefined && !(outcome.state === "failed" || outcome.state === "outcome_unknown")) throw new Error(`a failing node's name goes with a failed or an unknown outcome, not ${outcome.state}`);
+  if (outcome.node !== undefined && !isRunFailureNode(outcome.node)) throw new Error(`a failing node's name is not empty, trimmed, at most ${RUN_FAILURE_NODE_MAX} characters, well-formed text, and holds no control character`);
+  return store.closeRun(runDigest, { state: outcome.state, failureCode: outcome.code ?? null, failureNode: outcome.node ?? null, ended: outcome.ended === true, waitMs: opts.waitMs ?? RUN_CLOSE_WAIT_MS });
+}
+
+/** A new handle made: the handle, shown this once, the execution it begins, and whether the handle it replaced had been spent; or why none was made. */
+export type NewRunHandle =
+  | { status: "ok"; handle: string; execution: number; spentBefore: boolean }
+  | { status: "no_run" | "closed" | "past_deadline" | "spent" | "held" };
+
+/**
+ * A new handle for a run's next execution: a retry's (docs/brain-coordinator.md, "Failure and limits"). Minted here,
+ * 128 random bits, and kept as its digest alone; it replaces the run's last handle, spent or not, and ends the
+ * execution that handle began: every call of it is refused from then on (RUN_SUPERSEDED), and making the handle
+ * waits for those already begun (at most `waitMs`, then `held`), so two executions of one run never both act (row
+ * 16's second invariant). `whenSpent: "refuse"` makes none for a run whose last handle was spent: something ran, and
+ * the coordinator retries that only for a declaration marked idempotent (`"replace"`). Which it passes, and the
+ * route it asks through, are SMD-5504's.
+ */
+export async function newRunHandle(store: ThoughtStore, runDigest: string, opts: { whenSpent: "replace" | "refuse"; waitMs?: number }): Promise<NewRunHandle> {
+  if (!store.newRunHandle) throw noRunStore(store);
+  assertRunDigest(runDigest);
+  const handle = mintRunSecret();
+  const made = await store.newRunHandle(runDigest, handle, { whenSpent: opts.whenSpent, waitMs: opts.waitMs ?? RUN_CLOSE_WAIT_MS });
+  return made.status === "ok" ? { ...made, handle } : made;
+}
+
+/**
+ * Records the coordinator's report that n8n ended an execution of a run (SMD-5501's Work 5), with the failing
+ * node's name where n8n's answer gave one. The REST core stays the one closer: a report on a closed run adds the
+ * end's time and, once, the node's name where the run's state takes one, and changes nothing else; on an open run
+ * inside its deadline it records the end's time alone. A report that finds its run open past its deadline closes it
+ * as the sweep would (RUN_SWEPT_CODE; `unavailable` if no handle was spent, else `outcome_unknown`), the end in the
+ * close: migration 180 lets such a run only be closed. Throws on a node's name out of shape, which the route refuses first.
+ */
+export async function recordRunEnd(store: ThoughtStore, runDigest: string, opts: { node?: string; waitMs?: number } = {}): Promise<RunEndRecorded> {
+  if (!store.recordRunEnd) throw noRunStore(store);
+  assertRunDigest(runDigest);
+  if (opts.node !== undefined && !isRunFailureNode(opts.node)) throw new Error(`a failing node's name is not empty, trimmed, at most ${RUN_FAILURE_NODE_MAX} characters, well-formed text, and holds no control character`);
+  return store.recordRunEnd(runDigest, { node: opts.node ?? null, pastDeadlineCode: RUN_SWEPT_CODE, waitMs: opts.waitMs ?? RUN_CLOSE_WAIT_MS });
 }

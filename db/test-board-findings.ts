@@ -21,9 +21,10 @@ import { acceptance, FINDING_OUTCOMES_SQL, findingOutcome, findingsValue, type F
 import { PASS_SETTLED_PREFIX } from "../server-portable/consolidate.ts";
 import { egressRefusal } from "./worker-bootstrap.ts";
 import {
-  commentBody, DEFAULT_CAP, findingGate, findingLine, findingLines, FINDING_UNITS, findingSubject, groupFindings, groupWords,
+  ALLOW_HINT, commentBody, DEFAULT_CAP, findingGate, findingHint, findingLine, findingLines, findingsStep, FINDING_UNITS, findingSubject, groupFindings, groupWords, postFindings,
   boardOf, emptyReport, findingsWanted, reportLine, withoutFindingTerms, markerLine, markerWords, onlyWords, outcomes, passCode, readCap, summaryLine, type Finding, type FindingsReport,
 } from "./board-findings.ts";
+import type { SQL } from "bun";
 import { createAssert, type BooleanAssert } from "./test-support.ts";
 
 const { assert, report } = createAssert();
@@ -157,6 +158,55 @@ const f = (o: Partial<Finding> & Pick<Finding, "id" | "older" | "newer">): Findi
   ok(!findingGate(resolveEgressPolicy({ OB1_EGRESS_ALLOW: "type:digest" }))("a body").allowed && !findingGate(resolveEgressPolicy({ OB1_EGRESS_ALLOW: "type:finding,source:consolidation" }))("a body").allowed,
     "another sink's term does not, nor the words a capture might carry");
   ok(!findingGate(resolveEgressPolicy({ OB1_EGRESS_POLICY: "allow", OB1_EGRESS_DENY: "type:board-finding" }))("a body").allowed, "under allow, a deny term refuses it");
+}
+
+// ---------------------------------------------------------------------------
+// What a refusal advises (SMD-5749): ALLOW_HINT under a policy that parses;
+// under one that does not, which no term passes until it does, to correct the
+// knob that did not parse, and no term — up front and on each comment not posted.
+// ---------------------------------------------------------------------------
+{
+  ok(findingHint(resolveEgressPolicy({})) === ALLOW_HINT && findingHint(resolveEgressPolicy({ OB1_EGRESS_ALLOW: "type:capture" })) === ALLOW_HINT,
+    "under a policy that parses, the hint is ALLOW_HINT, word for word");
+  const noSql = null as unknown as SQL;
+  const parsedOff = await findingsStep(noSql, { LINEAR_COMMENT_API_KEY: "lin_api_c" });
+  ok("off" in parsedOff && parsedOff.off.startsWith("the egress gate refuses every comment: OB1_EGRESS_POLICY=deny (the default)") && parsedOff.off.endsWith(` — ${ALLOW_HINT}`),
+    `under the default deny, the step is off with ALLOW_HINT, as before (${"off" in parsedOff ? parsedOff.off : "not off"})`);
+  // One finding, refused at its turn: a stub answers selectFindings and the day's count, and records nothing else.
+  const stubSql = (): SQL => {
+    const tagged = (strings: TemplateStringsArray) => {
+      const q = strings.join("?");
+      if (/to_regclass/.test(q)) return Promise.resolve([{ proposals: false, relations: true }]);
+      if (/count\(DISTINCT/.test(q)) return Promise.resolve([{ n: 0 }]);
+      return Promise.reject(new Error(`unexpected statement: ${q}`));
+    };
+    const row = { kind: "relation", id: "00000000-0000-0000-0000-000000000001", word: "related", older: "SMD-1", newer: "SMD-2", a: "SMD-1", b: "SMD-2", verdict: null, confidence: null, reason: null, at: "2026-10-01T00:00:00.000Z" };
+    return Object.assign(tagged, { unsafe: () => Promise.resolve([row]) }) as unknown as SQL;
+  };
+  const refusedLines = async (policy: ReturnType<typeof resolveEgressPolicy>, hint?: string) => {
+    const lines: string[] = [];
+    const r = await postFindings({ sql: stubSql(), gql: null, cap: 5, dryRun: false, gate: findingGate(policy), log: (l) => lines.push(l), warn: (l) => lines.push(l), ...(hint === undefined ? {} : { hint }) });
+    return { refused: r.refused, text: lines.join("\n") };
+  };
+  const asBefore = await refusedLines(resolveEgressPolicy({}));
+  ok(asBefore.refused === 1 && asBefore.text.startsWith("  not posted on SMD-2: OB1_EGRESS_POLICY=deny") && asBefore.text.endsWith(` — ${ALLOW_HINT}`),
+    `with no hint given, a comment not posted says ALLOW_HINT, as before (${asBefore.text})`);
+  const unparsed: [string, Record<string, string>, string][] = [
+    ["a bad mode", { OB1_EGRESS_POLICY: "alow" }, "OB1_EGRESS_POLICY"],
+    ["a bad allow term", { OB1_EGRESS_ALLOW: "type:board-finding, actor" }, "OB1_EGRESS_ALLOW"],
+    ["a bad deny term", { OB1_EGRESS_POLICY: "allow", OB1_EGRESS_DENY: "phi" }, "OB1_EGRESS_DENY"],
+  ];
+  for (const [what, env, knob] of unparsed) {
+    const policy = resolveEgressPolicy(env);
+    const hint = findingHint(policy);
+    ok(hint.startsWith(`correct ${knob}, which did not parse`) && !/type:board-finding|OB1_EGRESS_ALLOW \(/.test(hint), `${what}: the hint says to correct ${knob} and names no term to add (${hint})`);
+    const off = await findingsStep(noSql, { LINEAR_COMMENT_API_KEY: "lin_api_c", ...env });
+    ok("off" in off && off.off.includes(policy.problems[0]) && off.off.endsWith(` — ${hint}`) && !/type:board-finding/.test(off.off),
+      `${what}: the step is off, naming the problem, with the hint and no term to add (${"off" in off ? off.off : "not off"})`);
+    const each = await refusedLines(policy, hint);
+    ok(each.refused === 1 && each.text.includes(policy.problems[0]) && each.text.endsWith(` — ${hint}`) && !/type:board-finding/.test(each.text),
+      `${what}: a comment not posted names the problem and gives the hint, no term to add (${each.text})`);
+  }
 }
 
 // ---------------------------------------------------------------------------
